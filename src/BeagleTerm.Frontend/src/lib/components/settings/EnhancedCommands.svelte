@@ -127,7 +127,7 @@
           <ul class="problems" data-testid="enhanced-problems">
             {#each info.problems as problem, i (i)}
               <li class="sk-error">
-                {#if problem.rule}<code>{problem.rule}</code> is not used. {/if}{problem.message}
+                {#if problem.rule}<code>{problem.rule}</code> is not used.{' '}{/if}{problem.message}
                 {#if problem.rule && editable && hasOneRule(stored, problem.rule)}
                   <button type="button" class="sk-btn" onclick={() => set(withoutRule(stored, problem.rule!))}>Remove it</button>
                 {/if}

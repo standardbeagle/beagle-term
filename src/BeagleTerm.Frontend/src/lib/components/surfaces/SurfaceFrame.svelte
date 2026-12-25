@@ -1,4 +1,7 @@
 <script lang="ts" module>
+  import { MAX_HREF, type PageLink } from './page-links';
+  import { frameFocus, ON_THE_WAY_MS } from './frame-focus';
+
   /**
    * The document a `frame` surface runs in. The policy is the FIRST thing in the head, before any of
    * the program's markup: a page's own `<head>` cannot come earlier, and a policy met later (in the
@@ -29,6 +32,52 @@
     const read = get.call.bind(get);
     const copy = structuredClone;
     parent.postMessage({ beagle: 1, type: 'hello', key: ${JSON.stringify(key)} }, '*', [port2]);
+    // The focus is the user's: until they went in here themselves (frame-focus.ts), no key reaches the page.
+    let keys = false;
+    // The window's word alone: they are still in here when the whole app is in the background, and the page may move its focus then (after the half second below).
+    let within = false, blurredAt = -Infinity;
+    // As they are now: a page can put its own in their place.
+    const own = (of, name) => Object.getOwnPropertyDescriptor(of.prototype, name);
+    const call = (fn) => Function.prototype.call.bind(fn);
+    const refuse = call(Event.prototype.preventDefault), end = call(Event.prototype.stopImmediatePropagation);
+    const madeAt = call(own(Event, 'timeStamp').get), now = performance.now.bind(performance);
+    const target = call(own(Event, 'target').get), kind = call(own(InputEvent, 'inputType').get);
+    // What the user drops into the page is meant for it.
+    const dropped = (e) => { try { return kind(e) === 'insertFromDrop'; } catch { return false; } };
+    const block = (e) => {
+      if (keys || !e.isTrusted || dropped(e)) return;
+      refuse(e);
+      end(e);
+    };
+    let pressedAt = -Infinity;
+    const pressed = (e) => {
+      if (!e.isTrusted) return;
+      pressedAt = now();
+      say({ beagle: 1, type: 'pressed', age: pressedAt - madeAt(e) });
+    };
+    // A finger that comes down may be about to swipe, which leads nowhere: it has pressed when it is lifted where it came down.
+    const pointerOf = call(own(PointerEvent, 'pointerType').get), xOf = call(own(MouseEvent, 'clientX').get), yOf = call(own(MouseEvent, 'clientY').get);
+    const far = Math.hypot;
+    let finger = null;
+    const down = (e) => {
+      if (!e.isTrusted) return;
+      if (pointerOf(e) === 'touch') finger = { x: xOf(e), y: yOf(e) }; else pressed(e);
+    };
+    const up = (e) => {
+      if (!e.isTrusted) return;
+      if (pointerOf(e) !== 'touch' || (finger && far(xOf(e) - finger.x, yOf(e) - finger.y) < 10)) pressed(e);
+    };
+    // A page that asks for the focus while the user is elsewhere is not heard: each time it got it, a key typed in that instant was dropped.
+    // Before the user's first press in here the browser does not give it away, and the page may choose its field. This is no protection:
+    // a page can take the focus in other ways (a modal dialog does), and is then shut (frame-focus.ts).
+    const hasFocus = Document.prototype.hasFocus.bind(document);
+    // A page that wants the focus back the moment it loses it has to wait too: the window's word that the user left is still on its way.
+    const mayAsk = () => (within && now() - blurredAt > ${ON_THE_WAY_MS}) || hasFocus() || navigator.userActivation?.hasBeenActive === false || now() - pressedAt < ${ON_THE_WAY_MS};
+    for (const [on, name] of [[window, 'focus'], [HTMLElement.prototype, 'focus'], [SVGElement.prototype, 'focus'],
+      [HTMLInputElement.prototype, 'select'], [HTMLTextAreaElement.prototype, 'select']]) {
+      const asks = on[name];
+      on[name] = function () { if (mayAsk()) return run(asks, this, arguments); };
+    }
     // Writing the document anew drops every listener and the root: ours are put back before the program goes on.
     const hear = addEventListener.bind(window), run = Reflect.apply, define = Object.defineProperty;
     const box = Function.prototype.call.bind(Element.prototype.getBoundingClientRect), ceil = Math.ceil;
@@ -39,6 +88,89 @@
       if (document.documentElement) observe(document.documentElement);
       if (document.body) observe(document.body);
     };
+    const hrefOf = (a) => {
+      const href = (a.getAttribute('href') ?? a.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ?? '\\0').trim();
+      // An empty javascript: address (\`javascript:void(0)\`) belongs to a click handler of the page's, which has done the work.
+      return href === '\\0' || /^javascript:(void)?\\W*(0|null)?\\W*$/i.test(href.replace(/[\\t\\n\\r]/g, '')) ? null : href;
+    };
+    // From the event's path, so a link around a shadow root counts.
+    const linkAt = (e) => {
+      for (const at of e.composedPath()) if (at instanceof Element && at.matches('a, area') && hrefOf(at) !== null) return at;
+      return null;
+    };
+    // A press the user made while this page was shut, which the window hands on (\`press\` below).
+    let handed = null;
+    const byUser = (e) => e.isTrusted || e === handed;
+    const follow = (e, a, theirs = byUser(e)) => {
+      const href = hrefOf(a);
+      if (href === null) return;
+      if (href[0] !== '#') {
+        if (theirs) say({ beagle: 1, type: 'link', href: href.slice(0, ${MAX_HREF + 1}), middle: e.button === 1, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey });
+        return;
+      }
+      if (e.button === 1) return;
+      let id = href.slice(1);
+      try { id = decodeURIComponent(id); } catch {}
+      const part = id && (document.getElementById(id) || document.getElementsByName(id)[0]);
+      if (part) part.scrollIntoView(); else if (!id || id === 'top') scrollTo(0, 0);
+    };
+    const followed = (e) => {
+      const a = e.defaultPrevented || e.button > 1 ? null : linkAt(e);
+      if (!a) return;
+      e.preventDefault();
+      follow(e, a);
+    };
+    // A handler of the page's that stops the event keeps it from \`followed\`; the engine would then load the address in here.
+    const later = setTimeout.bind(window);
+    const unstopped = (e) => {
+      const a = e.button > 1 ? null : linkAt(e);
+      if (!a) return;
+      const prevent = e.preventDefault.bind(e);
+      let declined = false;
+      const theirs = byUser(e);
+      define(e, 'preventDefault', { value: () => { declined = true; prevent(); } });
+      for (const name of ['stopPropagation', 'stopImmediatePropagation']) {
+        const stop = e[name].bind(e);
+        define(e, name, { value: () => {
+          stop();
+          if (e.defaultPrevented) return;
+          prevent();
+          later(() => { if (!declined) follow(e, a, theirs); });
+        } });
+      }
+    };
+    const under = Document.prototype.elementFromPoint, underIn = ShadowRoot.prototype.elementFromPoint, dispatch = EventTarget.prototype.dispatchEvent;
+    const rootOf = own(Element, 'shadowRoot').get, Mouse = MouseEvent, Pointer = PointerEvent;
+    const elementAt = (x, y) => {
+      let at = run(under, document, [x, y]);
+      for (let root, inner; at && (root = run(rootOf, at, [])) && (inner = run(underIn, root, [x, y])) && inner !== at;) at = inner;
+      return at;
+    };
+    // The element and all that holds it, out of shadow roots too.
+    const holders = (at) => { const all = []; for (; at; at = at.parentNode || at.host) if (at instanceof Element) all.push(at); return all; };
+    // Does here what the press would have done. As in a browser, one that ends on another element clicks what holds both.
+    const press = ({ fromX, fromY, x, y, shiftKey, ctrlKey, altKey, metaKey }) => {
+      const at = elementAt(fromX, fromY), end = elementAt(x, y);
+      if (!at || !end) return;
+      pressedAt = now();
+      const from = holders(at), both = holders(end).find((el) => from.includes(el));
+      const off = 'button:disabled, input:disabled, select:disabled, textarea:disabled';
+      const send = (Kind, type, on, clientX, clientY) => {
+        if (!on || on.closest(off)) return false;
+        const e = new Kind(type, { bubbles: true, cancelable: true, composed: true, view: window, detail: Kind === Mouse ? 1 : 0, clientX, clientY, shiftKey, ctrlKey, altKey, metaKey });
+        if (type === 'click') handed = e;
+        try { return run(dispatch, on, [e]); } finally { handed = null; }
+      };
+      send(Pointer, 'pointerdown', at, fromX, fromY);
+      if (send(Mouse, 'mousedown', at, fromX, fromY)) {
+        const field = from.find((el) => el.matches('input, textarea, select, button, a[href], summary, iframe, [tabindex], [contenteditable]'));
+        // On nothing that takes the keyboard, it leaves the field that had it.
+        if (field) field.focus({ preventScroll: true }); else if (document.activeElement) document.activeElement.blur();
+      }
+      send(Pointer, 'pointerup', end, x, y);
+      send(Mouse, 'mouseup', end, x, y);
+      send(Mouse, 'click', both, x, y);
+    };
     let top = -1;
     const ours = [
       ['pagehide', () => say({ beagle: 1, type: 'gone' }), true],
@@ -48,20 +180,27 @@
         report();
         measure();
       }, true],
+      ['pointerdown', down, true], ['pointerup', up, true], ['click', pressed, true],
+      ['blur', (e) => {
+        if (!e.isTrusted) return;
+        // A field hears it before the window does, and a page may take the focus back there.
+        if (target(e) === window) keys = false; else if (hasFocus()) return;
+        blurredAt = now();
+      }, true],
+      ['focus', (e) => { if (e.isTrusted && target(e) === window) say({ beagle: 1, type: 'focused' }); }, true],
+      ...['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'paste', 'compositionstart', 'compositionupdate', 'compositionend'].map((type) => [type, block, true]),
       ['scroll', () => {
         const t = Math.round(scrollY);
         if (t !== top) { top = t; say({ beagle: 1, type: 'scroll', top: t }); }
       }, { passive: true }],
       // This document has no address of its own: left to the browser, "#part" would load the window's page in here.
-      ['click', (e) => {
-        const a = !e.defaultPrevented && e.target instanceof Element ? e.target.closest('a[href^="#"]') : null;
-        if (!a) return;
-        e.preventDefault();
-        let id = a.getAttribute('href').slice(1);
-        try { id = decodeURIComponent(id); } catch {}
-        const part = id && (document.getElementById(id) || document.getElementsByName(id)[0]);
-        if (part) part.scrollIntoView(); else if (!id || id === 'top') scrollTo(0, 0);
-      }, false],
+      // Any other link is the window's to open, and only when the user followed it (page-links.ts).
+      ['click', unstopped, true],
+      ['auxclick', unstopped, true],
+      ['click', followed, false],
+      ['auxclick', followed, false],
+      // Middle-button down would start the engine's autoscroll over a link.
+      ['mousedown', (e) => { if (e.button === 1 && linkAt(e)) e.preventDefault(); }, false],
     ];
     const listen = () => { for (let i = 0; i < ours.length; i++) hear(ours[i][0], ours[i][1], ours[i][2]); };
     listen();
@@ -86,7 +225,9 @@
     });
     port.onmessage = (e) => {
       const m = read(e);
-      if (m.type === 'there') say({ beagle: 1, type: 'here', n: m.n }); else pass(m);
+      if (m.type === 'there') say({ beagle: 1, type: 'here', n: m.n }); else if (m.type === 'keys') keys = within = m.allowed === true;
+      // Read here, where the page cannot put another in its place, and done outside this port's event.
+      else if (m.type === 'press') later(() => press(m)); else pass(m);
     };
     inner.onmessage = (e) => {
       const m = e.data;
@@ -148,13 +289,22 @@
     | { type: 'height'; height: number }
     | { type: 'scroll'; top: number }
     | { type: 'here'; n: number }
-    | { type: 'gone' | 'loaded' }
+    | { type: 'pressed'; age: number }
+    | { type: 'gone' | 'loaded' | 'focused' }
+    | ({ type: 'link' } & PageLink)
     | null {
     if (!raw || typeof raw !== 'object') return null;
-    const m = raw as { beagle?: unknown; type?: unknown; actionId?: unknown; values?: unknown; height?: unknown; top?: unknown; n?: unknown };
+    const m = raw as { beagle?: unknown; type?: unknown; actionId?: unknown; values?: unknown; height?: unknown; top?: unknown; n?: unknown; age?: unknown };
     if (m.beagle !== 1) return null;
     if (m.type === 'here') return typeof m.n === 'number' ? { type: 'here', n: m.n } : null;
-    if (m.type === 'gone' || m.type === 'loaded') return { type: m.type };
+    if (m.type === 'pressed') return typeof m.age === 'number' && m.age >= 0 ? { type: 'pressed', age: m.age } : null;
+    if (m.type === 'gone' || m.type === 'loaded' || m.type === 'focused') return { type: m.type };
+    if (m.type === 'link') {
+      const { href, middle, shiftKey, ctrlKey, metaKey } = raw as Record<string, unknown>;
+      if (typeof href !== 'string') return null;
+      // One too long keeps a character over the limit, so it is refused in words.
+      return { type: 'link', href: href.slice(0, MAX_HREF + 1), middle: middle === true, shiftKey: shiftKey === true, ctrlKey: ctrlKey === true, metaKey: metaKey === true };
+    }
     if (m.type === 'height') return typeof m.height === 'number' && Number.isFinite(m.height) ? { type: 'height', height: m.height } : null;
     if (m.type === 'scroll') return typeof m.top === 'number' && Number.isFinite(m.top) && m.top >= 0 ? { type: 'scroll', top: m.top } : null;
     if (m.type !== 'action' || typeof m.actionId !== 'string' || !ACTION_ID.test(m.actionId)) return null;
@@ -174,10 +324,12 @@
   /**
    * A program's HTML page, in an iframe with an opaque origin (`sandbox="allow-scripts"` and nothing else — no same-origin, forms,
    * popups or navigation of this window). The only way out is the port of the document the window put there (frame-life.ts), in the
-   * shapes `readFrameMessage` accepts (an action, its height, its scroll position). An action goes to `onaction`, which sends it to the
+   * shapes `readFrameMessage` accepts (an action, a link the user followed, its height, its scroll position). An action goes to `onaction`, which sends it to the
    * emitter like a button press; without one the page answers nothing. A page that leaves its frame is put back once, then taken down.
    */
   import { onMount, untrack } from 'svelte';
+  import { originOf } from '$lib/stores/link-open.svelte';
+  import { followPageLink, notNow, type LinkOutcome } from './page-links';
   import { FrameLife, LAST_WORD_MS, STILL_THERE_MS } from './frame-life';
 
   interface Props {
@@ -197,8 +349,10 @@
   /** Null until the page has reported its height once; drawn at 160px until then. */
   let height = $state<number | null>(null);
   let error = $state<string | null>(null);
-  let tokens = ACTION_BURST;
-  let refilled = Date.now();
+  /** The last link the user followed. */
+  let link = $state<LinkOutcome | null>(null);
+  const actions = allowance();
+  const links = allowance();
 
   const life = new FrameLife();
   /** The page left twice: its frame is taken down. */
@@ -217,8 +371,12 @@
   /** Numbers the questions, so a late answer to an earlier one does not stand for the last. */
   let question = 0;
 
-  function open(key: string) {
+  /** The user was in the page when the window put another in its place: they still are. */
+  let wasWithin = false;
+
+  function open(key: string, keepFocus = true) {
     clearTimeout(asked);
+    wasWithin = keepFocus && frameFocus.holds(iframe);
     loaded = false;
     left = false;
     srcdoc = frameDocument(shownHtml, key);
@@ -231,7 +389,10 @@
       const prior = shownHtml;
       shownHtml = next;
       if (loaded && life.state === 'live' && swapsInPlace(prior) && swapsInPlace(next)) life.tell({ type: 'html', html: next });
-      else open(life.openFresh());
+      else {
+        link = null;
+        open(life.openFresh());
+      }
     });
   });
   const pageData = $derived.by(() => {
@@ -248,9 +409,20 @@
     push();
   });
 
+  $effect(() => {
+    const frame = iframe;
+    if (!frame) return;
+    const unguard = frameFocus.guard(frame, (allowed) => life.tell({ type: 'keys', allowed }), (press) => life.tell({ type: 'press', ...press }));
+    if (wasWithin) frameFocus.enter(frame);
+    wasWithin = false;
+    return unguard;
+  });
+
   function gone() {
     clearTimeout(asked);
-    if (life.gone(!!iframe && iframe.contentWindow !== frameWindow) === 'again') open(life.open());
+    const moved = !!iframe && iframe.contentWindow !== frameWindow;
+    // A page that left does not get the keyboard back by itself: the user may be typing elsewhere by the time it is there.
+    if (life.gone(moved) === 'again') open(life.open(), moved);
     else left = true;
   }
 
@@ -269,13 +441,18 @@
     check();
   }
 
-  function take(): boolean {
-    const now = Date.now();
-    tokens = Math.min(ACTION_BURST, tokens + ((now - refilled) / 1000) * ACTION_PER_SECOND);
-    refilled = now;
-    if (tokens < 1) return false;
-    tokens -= 1;
-    return true;
+  /** What a page may send of one kind; the user's links do not wait for its actions. */
+  function allowance(): () => boolean {
+    let tokens = ACTION_BURST;
+    let refilled = Date.now();
+    return () => {
+      const now = Date.now();
+      tokens = Math.min(ACTION_BURST, tokens + ((now - refilled) / 1000) * ACTION_PER_SECOND);
+      refilled = now;
+      if (tokens < 1) return false;
+      tokens -= 1;
+      return true;
+    };
   }
 
   async function onPage(port: MessagePort, raw: unknown) {
@@ -287,6 +464,8 @@
       if (m.n === question) clearTimeout(asked);
       return;
     }
+    if (m.type === 'pressed') return iframe ? frameFocus.pressed(iframe, m.age) : undefined;
+    if (m.type === 'focused') return iframe ? frameFocus.arrived(iframe) : undefined;
     if (m.type === 'loaded') {
       life.saidLoaded();
       return check();
@@ -300,7 +479,11 @@
       scrollTop = m.top;
       return;
     }
-    if (m.type !== 'action' || !onaction || !take()) return;
+    if (m.type === 'link') {
+      if (iframe) link = links() ? await followPageLink(m, originOf(iframe)) : notNow(m);
+      return;
+    }
+    if (m.type !== 'action' || !onaction || !actions()) return;
     error = await onaction(m.actionId, m.values);
   }
 
@@ -318,6 +501,7 @@
       // Chromium tells when the document is gone.
       port.addEventListener('close', () => { if (life.speaks(port)) gone(); });
       push();
+      frameFocus.fresh(iframe);
       // A small page can be done loading before its first word is read here.
       if (loaded && scrollTop > 0) life.tell({ type: 'scroll', top: scrollTop });
       check();
@@ -337,11 +521,21 @@
     <button type="button" onclick={() => open(life.openFresh())}>Show the page again</button>
   </div>
 {:else}
+  <!-- A screen reader can move the focus into a frame by ways nobody can tell from the page's own; this one is always the user's. -->
+  <div class="way-in">
+    <button type="button" class="go-in" data-testid="frame-go-in" aria-label={`Go into the page: ${title}`}
+      onclick={() => iframe && frameFocus.enter(iframe)}>Go into the page</button>
+  </div>
   <!-- A new frame for each load the window starts (each has a key of its own). -->
   {#key srcdoc}
     <iframe bind:this={iframe} {title} sandbox="allow-scripts" {srcdoc} class:fill
       referrerpolicy="no-referrer" style:height={fill ? null : `${height ?? 160}px`} onload={onLoad}></iframe>
   {/key}
+{/if}
+{#if link}
+  <div class="link" class:error={!link.opened} role={link.opened ? 'status' : 'alert'} data-testid="frame-link">
+    {link.opened ? 'Opened' : 'Not opened:'}{' '}<span class="address">{link.address}</span>{#if link.why}{'. '}{link.why}{/if}
+  </div>
 {/if}
 {#if error}<div class="error" role="alert">{error}</div>{/if}
 
@@ -362,11 +556,59 @@
     flex: 1 1 0;
     max-height: none;
   }
+  /* Seen while it has the focus; out of the layout, so the frame does not move. At the end of the line: a page's heading is at its start. */
+  .way-in {
+    position: relative;
+    z-index: 1;
+    flex: none;
+    height: 0;
+  }
+  .go-in {
+    position: absolute;
+    top: 4px;
+    right: 14px;
+    padding: 1px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    background: var(--bg-secondary);
+    color: var(--fg-primary);
+    font-size: calc(11 * var(--px));
+    cursor: pointer;
+  }
+  .go-in:hover {
+    background: var(--bg-hover);
+  }
+  .go-in:focus {
+    outline: 1px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .go-in:not(:focus) {
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   .left {
     padding: 12px;
     color: var(--text-muted);
   }
+  .link {
+    flex: none;
+    max-height: 5em;
+    overflow: auto;
+    padding: 4px 14px;
+    color: var(--text-muted);
+    font-size: calc(11 * var(--px));
+  }
+  .address {
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
   .error {
+    padding: 4px 14px;
     color: var(--accent-red, #d66);
     font-size: calc(11 * var(--px));
   }

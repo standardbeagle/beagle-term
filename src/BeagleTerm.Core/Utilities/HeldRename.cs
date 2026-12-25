@@ -18,8 +18,11 @@ public static class HeldRename
     public static bool MayPass(Exception ex) => ex is UnauthorizedAccessException
         || ex is IOException and not (FileNotFoundException or DirectoryNotFoundException or PathTooLongException);
 
-    /// <summary>Runs <paramref name="rename"/> until it succeeds or <see cref="Waits"/> are used up; the last failure is thrown.</summary>
-    public static void Run(Action rename, Action<TimeSpan>? sleep = null)
+    /// <summary>
+    /// Runs <paramref name="rename"/> until it succeeds or <see cref="Waits"/>, or the first <paramref name="retries"/> of them, are
+    /// used up; the last failure is thrown.
+    /// </summary>
+    public static void Run(Action rename, Action<TimeSpan>? sleep = null, int retries = int.MaxValue)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -28,7 +31,7 @@ public static class HeldRename
                 rename();
                 return;
             }
-            catch (Exception ex) when (attempt < Waits.Count && MayPass(ex))
+            catch (Exception ex) when (attempt < Math.Min(retries, Waits.Count) && MayPass(ex))
             {
                 (sleep ?? Thread.Sleep)(Waits[attempt]);
             }

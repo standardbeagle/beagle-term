@@ -30,7 +30,7 @@
 {/if}
 {#if left && takesAnswer}
   <p class="expiry" data-testid="post-round-expiry">
-    If you do not answer within {left}, {program}{#if defaults} will use: <strong>{defaults}</strong>{:else} will stop waiting{/if}.
+    If you do not answer within {left}, {program}{#if defaults}{' '}will use: <strong>{defaults}</strong>{:else}{' '}will stop waiting{/if}.
   </p>
 {/if}
 

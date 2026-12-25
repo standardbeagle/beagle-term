@@ -6,7 +6,7 @@ head:
     content: MCP tools for coding agents - by group | BeagleTerm
 ---
 
-`bctl mcp` is a Model Context Protocol server over standard input and output that gives coding agents 83 MCP tools. Through it, an agent can drive terminals, run operations the session server owns, message peer agents, post notices and interviews to your Inbox, manage desktops and surfaces, and coordinate fleet resources. Tool descriptions call the session server the daemon; they are the same thing.
+`bctl mcp` is a Model Context Protocol server over standard input and output that exposes BeagleTerm's MCP tools to coding agents. Through it, an agent can drive terminals, run operations the session server owns, message peer agents, post notices and interviews to your Inbox, manage desktops and surfaces, and coordinate fleet resources. Tool descriptions call the session server the daemon; they are the same thing.
 
 ## Register the BeagleTerm MCP server
 
@@ -49,6 +49,9 @@ Tools for inspecting and driving PTY terminals owned by the session server.
 | `terminal_watch` | read-only | Long-poll for screen or state changes, returning the screen, `changedRows`, cursor, state, and exit status (pass `since` on subsequent calls). |
 | `terminal_kill` | destructive | End a terminal and its process (supports `force`). |
 | `terminal_rename` | | Set a terminal's display name on its daemon (shown in tabs, Inbox, phone, and `terminal_list`). |
+| `shells_list` | read-only | List the Windows shells a WSL host can open (PowerShell 7, Windows PowerShell 5.1, and Command Prompt), or report why one is unavailable. |
+| `leftover_list` | read-only | List processes left running by ended agents or terminals, with each process marked as `clear` or `uncertain`. |
+| `leftover_reap` | | Immediately end every leftover process that `leftover_list` marks `clear`, leaving uncertain ones alone. |
 | `terminal_split` | | Show a terminal beside the foreground one (`off=true` closes), or start an agent `template` with a `task` in a new pane beside yours. |
 
 ## Operations, templates, and secrets
@@ -57,9 +60,9 @@ Tools for commands that outlive the chat and the window, for the host's agent te
 
 | Tool | Hint | Summary |
 | --- | --- | --- |
-| `run_command` | | Start a command array or agent `template` + `task` in the session server with optional `wait`, `secrets`, `tags`, `report_to`, and `end_with_parent`. |
+| `run_command` | | Start a command array or agent `template` + `task` in the session server with optional `wait`, `secrets`, `tags`, `report_to`, `end_with_parent`, `long_lived`, and `rerun` (run it again by itself if the session server stops while it runs; off by default). |
 | `operation_get` | read-only | Read an operation's state, exit code, and output tail by `id`. |
-| `operation_wait` | read-only | Block until an operation finishes or `timeout_seconds` passes (default 120, max 600); keeps waiting across a session-server replace. |
+| `operation_wait` | read-only | Block until an operation finishes or `timeout_seconds` passes (default 120, max 600); keeps waiting across a session-server replace. State `cut-off` means the session server stopped while it ran and it was not run again. |
 | `operation_cancel` | destructive | Stop a running operation by `id` (supports `force`). |
 | `templates_list` | read-only | List agent templates on the host (name, description, command, abridged role, and any file problems). |
 | `secret_list` | read-only | List keys stored in **Settings > Secrets** that the host holds (names, aliases, delivery, and expiry; never values). |
@@ -150,6 +153,9 @@ Tools for queueing project agent sessions (`claude` or `agy`) and connecting ext
 | `backlog_list` | read-only | List queued and active agent sessions grouped by project (`all=true` includes finished items). |
 | `backlog_remove` | destructive | Remove an item from the backlog (a running agent keeps running). |
 | `backlog_reorder` | | Move a queued item above `before_id` or to `position` (`top` or `bottom`) of its priority. |
+| `backlog_plan` | read-only | Estimate start and end ranges for queued and running backlog items from earlier runs, or preview a move (`move_id` with `before_id` or `position`) without changing anything. |
+| `project_work` | read-only | List a project's open pull requests with their checks, open issues, recently merged pull requests, and open worktrack tasks. |
+| `project_attention` | read-only | Report what waits for the user on a host or in one project (`needsYou`), and what an agent should pick up (`forAgents`). |
 | `backlog_pause` | | Pause starting queued items globally or for one `project` (running agents continue). |
 | `backlog_resume` | | Resume starting queued items after `backlog_pause`. |
 | `backlog_retry` | | Re-queue a failed or finished item. |
@@ -168,6 +174,7 @@ Tools for shared machine leases, `tman` capacity reservations, and process prove
 | `fleet_renew` | | Extend one or all leases held by this terminal by `hold_minutes` (1–720, default 30). |
 | `fleet_release` | destructive | Release one or all leases held or queued by this terminal. |
 | `fleet_status` | read-only | List shared machines, current holders, waiting queues, and which leases belong to this terminal. |
+| `machine_outlook` | read-only | Show each machine's free cores and memory, what runs and waits there with estimated times, and any maintenance in the next 7 days. |
 | `fleet_allocation` | read-only | Show every machine's `tman` queues, active allocations, agent holds, reservations, leases, and physical hosts. |
 | `fleet_stats` | read-only | Show per-host daily build, test, and CI statistics (runs, failures, CPU-hours, queue wait, utilisation, trend; default 14 days). |
 | `fleet_reserve` | | Book capacity (`kind`, optional `machine`, `queue`, `cores`, `mem_mb`, `slots`, `reason`, `wait_seconds`) in a machine's `tman` queue. |
@@ -185,7 +192,24 @@ Tools for shared machine leases, `tman` capacity reservations, and process prove
 | `powershell_exec` | | Run a PowerShell command in the window's session and return text lines, errors, and typed objects as JSON. |
 | `powershell_var` | read-only | Read a PowerShell variable (without `$`) from the window's session as JSON. |
 | `gui_status` | read-only | Read the window's active terminal status (working directory, git branch and state, running state). |
+| `user_formats` | read-only | Return the user's locale, time zone, 12 or 24 hour clock, and first day of the week for writing times to them. |
 | `http_request` | | Pre-fill the HTTP request panel from `curl`/`wget` `args` or a structured request, or send it directly with `send=true` (supports `{{secret:NAME}}`). |
+
+## Menu actions, status bar, and serving
+
+These tools add commands to the window's menus, put a line on the status bar, and start a folder's dev server.
+
+| Tool | Hint | What it does |
+| --- | --- | --- |
+| `action_register` | | Add a menu or palette command. Supply `id`, `title`, `targets`, and `command` (an argument list run in the chosen folder). The command is removed when this terminal ends unless `install` keeps it across restarts. |
+| `action_list` | read-only | List the commands available in the menus and command palette on this host, and with `path` report whether each command applies to that folder. |
+| `action_run` | | Run a menu action by `id` from `path`, with `wait_seconds` (up to 600) to wait and return its result. |
+| `action_remove` | destructive | Remove an installed command or one this terminal registered; a bundled command is hidden, not removed. |
+| `status_set` | | Put or replace a status-bar line (`key`, `text` up to 80 characters, tooltip `title`, `tone`, and `click` command) until `status_clear` removes it or the terminal ends. |
+| `status_list` | read-only | List every status-bar item on this host, both those coming from terminals and those coming from Settings. |
+| `status_clear` | | Remove this terminal's item from the status bar by `key`, clearing the short line added with `status_set`. |
+| `serve_list` | read-only | List how a folder or `.html`/`.svg` page at `path` can be served, including dev-server commands from its config, a static server, and which already run. |
+| `serve_run` | | Start a `serve_list` entry (`path`, `entry`) as an operation unless already running, wait until it listens (`timeout` 1 to 180 seconds, default 60), and return its URL. |
 
 ## Checks, activity, shutdown, and capabilities
 

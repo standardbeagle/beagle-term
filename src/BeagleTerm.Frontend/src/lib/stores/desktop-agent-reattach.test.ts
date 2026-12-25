@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /**
  * Agent chat (/acp) reattach across a reload.
@@ -69,6 +69,9 @@ function sent(type: string) {
 import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
 import { restoreStatus } from './restore-status.svelte';
+
+// Ends the requests a test leaves open, which would otherwise run out during a later test or file.
+afterEach(() => desktopStore.cleanup());
 
 /**
  * Answers the `copilot:transcript` request restore sent for `sessionId` (a legacy Copilot SDK chat):
@@ -616,6 +619,29 @@ describe('agent chat reattach on restore', () => {
         { sessionId: 'a-done', kind: 'acp', command: 'opencode', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps', recovered: true },
         { sessionId: 'p-done', kind: 'claude', command: 'claude', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps', recovered: true }
       ]));
+    });
+
+    it('never opens a /claude chat read-only that may still run, and opens it live once it is found', async () => {
+      // A server that crashed left it running, and the new one has not reached it: Resume would start a second CLI.
+      mockGetSessionManager.mockReturnValue({ id: 'sm-local', daemonInstanceId: 'daemon-B' });
+      restoreDesktopWithAgents([{ sessionId: 'p-left', kind: 'claude', command: 'claude', daemonInstanceId: 'daemon-A' }]);
+      await settle();
+      emit('sm:processes', {
+        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B', processes: [],
+        keptTranscripts: ['p-left'], verdicts: { 'p-left': { verdict: 'unverified' } }
+      });
+      expect(desktopStore.takePendingAgentRestores('d1')).toEqual([]);
+      expect(interruptions.reasonFor('p-left')).toBe('unverified');
+      expect(sent('desktop:forgetAttachment')).toEqual([]);
+
+      interruptions.entryFor('p-left')!.retry!();
+      await settle();
+      emit('sm:processes', {
+        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B', processes: [{ id: 'p-left', state: 'running' }],
+        keptTranscripts: ['p-left'], verdicts: { 'p-left': { verdict: 'alive' } }
+      });
+      expect(desktopStore.takePendingAgentRestores('d1')).toEqual([expect.not.objectContaining({ recovered: true })]);
+      expect(interruptions.reasonFor('p-left')).toBeUndefined();
     });
 
     it('reopens an ACP chat the host recovered from a previous daemon, read-only', async () => {

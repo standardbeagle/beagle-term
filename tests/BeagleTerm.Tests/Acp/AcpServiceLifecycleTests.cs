@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using BeagleTerm.Acp;
+using BeagleTerm.Agents;
 using Xunit;
 using Xunit.Abstractions;
 using BeagleTerm.Tests.Helpers;
@@ -191,6 +192,29 @@ public class AcpServiceLifecycleTests
     }
 
     /// <summary>
+    /// An agent that ends in the middle of a turn did not fail it, nor was it stopped when "Send now" had asked it to cancel: the prompt
+    /// queue goes on after a restart for the one, and not for the others.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATurnWhoseAgentEnds_EndsAsExited(bool interrupted)
+    {
+        var command = ResolveMockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        await using var svc = new AcpService();
+        var ended = new TaskCompletionSource<AgentTurnSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        svc.SessionIdle += (_, state) => ended.TrySetResult(state);
+
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-die", sendInitialPrompt: false).WaitAsync(Timeout);
+        _ = svc.StartTurn("acp-die", interrupted ? "/die-on-cancel" : "/die");
+        if (interrupted) svc.Abort("acp-die");
+
+        Assert.Equal(AgentTurnOutcomes.Exited, (await ended.Task.WaitAsync(Timeout)).LastOutcome?.Outcome);
+    }
+
+    /// <summary>
     /// Idle means "the turn is over", so whoever hears it must find the session free. It was raised
     /// before the in-flight flag cleared: a prompt sent on idle failed "still answering the
     /// previous prompt", and the daemon's acp.attached read busy=true for a turn that had ended —
@@ -302,7 +326,7 @@ public class AcpServiceLifecycleTests
 
         if (failure == "eof")
         {
-            await Assert.ThrowsAsync<IOException>(() => connection.RequestAsync("test/close-output", null).WaitAsync(Timeout));
+            await Assert.ThrowsAsync<AcpAgentGoneException>(() => connection.RequestAsync("test/close-output", null).WaitAsync(Timeout));
             await attempted.Task.WaitAsync(Timeout);
         }
         else if (failure == "cancel")

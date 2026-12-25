@@ -69,10 +69,16 @@ is not dialled, counts as using nothing, and its host's line stays what its othe
 
 **A budget of nothing says who has it** (`noCoresWhy`). A surface's budget is what its sibling leaves of the machine, so a healthy
 Windows box beside a busy distro reads `0/0`; the panel and `bctl fleet top` name the side that has the cores.
+Its bookings and other work can add up to more than the hardware: then it has all of them, never 10 of 8. Every budget is the one of
+that reading: it moves with what else runs there, so two views read seconds apart can differ.
 
 **A machine's times are read by its own clock.** Its queue report says what time it is there (`now`). When that is more than
 30 seconds from ours, every time in the report is moved by the difference and the machine carries `clockAheadSeconds`: a
 runner three hours ahead used to show its oldest waiter as just queued, and never as stalled.
+
+**Silent is normal.** A machine that was asked and does not answer (it carries `downSince`) is drawn in neutral tones, says since
+when it is offline, and does not flag its host. Red is for one the daemon has no way to ask (`unreachable` without `downSince`: a
+fault of the inventory) and for errors of a machine that does answer.
 
 Exit 255 or a timeout reads
 **unreachable** (the first such answer after a report reads **stale** and keeps that report); exit 127/9009 or a shell
@@ -98,11 +104,11 @@ Polling: the local machine every 5s (60s on a daemon that does not aggregate), w
 | the same, and the fleet is not open | — | 30 s, doubling to 5 min |
 
 A standing hold tman lists (a container's) is not work: it would keep the machine on the 60 s wait for as long as it stands.
-A machine that does not answer backs off because each failing read is an ssh start that often waits out its connect timeout.
+A machine that does not answer backs off because each failing read is a new ssh start that often waits out its connect timeout.
 While the fleet is open the back-off stops at a minute, so a machine that comes back is seen to within one.
 An answered poll ends the back-off, and a wake (opening the fleet, a booking here) still asks at once.
 
-What a poll costs over ssh: the queue and the runs (2 ssh starts), plus one `tman help hold` when the capabilities are due
+What a poll costs over ssh: the queue and the runs (2 reads over the kept connection, see below), plus one `tman help hold` when the capabilities are due
 (every 5 minutes), and 1 when the queue read gets no answer. Pinned by `FleetHostReadTests`.
 
 A look is a `fleet:allocation` read in the last two minutes, and `watching: false` in it says that the fleet is shown only
@@ -114,8 +120,13 @@ the long wait once it is known. A hold taken or ended here asks the machine at o
 looks. A run started elsewhere on an idle machine is seen after at most 2 minutes: a memory spike is an incident at that first sight, cores
 over the booking a minute later. 2 minutes is under every grace a check gives a silent machine (the shortest is 3).
 
-Each ssh read is a new ssh client and a new connection (OpenSSH on Windows cannot share one), so a machine the window is
-already connected to is read there instead: the daemon asks the window (`fleet.forwardRequested {plane: "host"}`) and the
+The reads go over one ssh connection per machine that the daemon keeps open (`Fleet/HeldSshShell.cs`: one ssh client whose remote end is
+`sh`, or `cmd` on Windows, reading the commands from its stdin; OpenSSH on Windows has no ControlMaster). A machine sees one login, and
+another only when the connection has dropped. What changes something (`kill`, `hold`, `start-now`) and the run history, read every 10
+minutes and as long as it likes, start an ssh of their own. A machine that lets no shell be held is read with
+an ssh a read, and tried again after an hour; one whose new connections time out twice in a row, after 10 minutes
+([states](../states/fleet-held-shell.md)). The kept connection forwards nothing the user's ssh config forwards for that host. A machine the window is already connected to is
+read there instead: the daemon asks the window (`fleet.forwardRequested {plane: "host"}`) and the
 window asks that host's own daemon (`fleet.hostRead {what: queue | runs | hold-help | disk | proc}`, read-only, fixed
 commands; `proc` names at most 128 pids). The window connects to nothing for this. No connection, an older window or daemon, or no answer in 10 seconds means ssh, as
 before, and a window that did not answer is not asked again for two minutes ([states](../states/fleet-host-read.md)).
@@ -153,19 +164,33 @@ against capacity). `program` is a program NAME, never its arguments (they can ca
 
 **Free disk per machine** (`volumes`, `alerts`; `Fleet/FleetDisk.cs`). tman's queue report has no disk figure,
 so the poller reads the filesystem holding the machine's home (where builds and worktrees live) itself, every
-2 minutes (`FleetMachinePoller.DiskEvery`): this host through `DriveInfo`, a POSIX machine (ssh, a WSL distro)
-with one bounded `df -Pk "$HOME"` through its tman transport's shell. `volumes` is that one `{mount, totalMb,
-freeMb, level}` and `alerts` the `disk` alert under the floor — the same `HostHealth` verdict and bars as a
-host BeagleTerm measures itself (low under 10% or 20 GB, an error under 3% or 5 GB, `BEAGLE_DISK_*` on the
-aggregating daemon). Unknown is absent, never an ok volume: a Windows machine reached over ssh (no POSIX shell
-to ask), a failed read (the figure before it is not kept) and an unreachable machine have neither field. The
+2 minutes (`FleetMachinePoller.DiskEvery`): a POSIX machine (this host, ssh, a WSL distro) with one bounded script of
+`df` through its tman transport's shell, which also reads how many files can still be made and the same two for the temporary
+folder; a Windows host this daemon runs on through `DriveInfo` (its home's drive, space only), and a Windows machine reached over ssh
+with one PowerShell line for the drive of the user's profile, every 10 minutes (`WindowsDiskEvery`),
+over a connection of its own and after the poll is out, so a slow PowerShell costs the polls nothing (the next one shows it).
+A read that keeps failing is tried after 2, 4 and 8 minutes, then as often as a good one. `volumes`
+is that one `{mount, totalMb, freeMb, level}` and `alerts` the `disk` alert under the floor — the same
+`HostHealth` verdict and bars as a host BeagleTerm measures itself (low under 10% or 20 GB, an error under 3%
+or 5 GB, `BEAGLE_DISK_*` on the aggregating daemon). Unknown is absent, never an ok volume: a failed read (the
+figure before it is not kept) and an unreachable machine have neither field. The
 panel draws it on the machine's line (`/ 675 MB free` and the ◧ icon); where BeagleTerm's own session server
 measures the same host, its fuller `volumes` replace the fleet's figure and its verdict replaces the fleet's
 disk alert. `bctl fleet status` and `fleet top` print it per machine (`unknown` where it is absent) with
 the daemon's warnings.
 
+**A disk that is almost full** (`Fleet/FleetDiskNotices.cs`). When the filesystem of a machine's home or of its temporary folder
+is at the error level (under 3% or 5 GB; for a folder kept in memory, and for the number of files, under 3% alone) and
+stays there for 3 minutes and two readings (a Windows machine over ssh is read every 10 minutes), the aggregating daemon tells the user, in the Inbox: what is short, how much is left, the largest files
+and folders there (`du`, read once, at the lowest priority, at most a minute; else "not known") and what can be done. One notice per
+machine, about everything that is short there, the home first. What it says goes by itself when there is room to spare: when the disk would
+not be short with two thirds of what is free. Read or dismissed, that does not come back before then; something else that runs short
+is said. A live upgrade or a restart does not hand the notice over, nor that it was read: what is still short is said again after 3 minutes.
+A machine that does not answer says nothing about its disk, nor does a reading that lacks the temporary folder or the number of files about
+those, so what was said stays as it is and nothing is raised. Files a filesystem does not count (btrfs), and macOS's, are not judged. Nothing is ever deleted. States: [disk-notice](../states/disk-notice.md).
+
 `actions` (`cancel`, `unreserve`) is what the asker may do, from the daemon's rules: the window may
-cancel anything; a terminal may act on what it owns (owner process, or its Claude session). A lease's
+cancel anything; a terminal may act on what it owns (what it or a process it provably started runs). A lease's
 id is its lease id and it is cancelled with `fleet:release`.
 A tman run or hold is cancelled with `tman kill <id>` on its machine: one that ended before the kill
 landed answers `not-found` (tman exits 3 when nothing matched; an older tman exits 0 and it reads as
@@ -227,7 +252,7 @@ tunnel: what runs on a host, not what work is sent to) are never rows; they are 
 screen (`HostDetails.svelte`, "Details ›") with their use, their limit or "no limit", and their share of the
 host. Open or closed is remembered per machine and place (`hostTreeStore`, the `ui:pref` key
 `hostTree.open`); the dock starts closed, the panel open. A closed machine is coloured and flagged `!` when a
-target is over its share, unknown or alerting, and shows every target's icons bubbled up.
+target is over its share, alerting, or unknown for another reason than being off or silent, and shows every target's icons bubbled up.
 
 **Overload, IO and drive space** are the daemon's verdicts (`HostHealth`, on every host's `procinfo.host`:
 `pressure`, `disks`, `volumes`, `alerts`), drawn as icons in the line and hidden when all is well: ▲ load
@@ -244,10 +269,16 @@ daemon of the host they judge.
 
 The snapshot marks every allocation that is **work** with its `group` — `build`; `test` (test, lint, e2e,
 review); `ci` (kind `ci`, or labelled `runner`/`job` by a CI runner's `fleet-run hold`); `other` (`job`, `other`,
-unlabelled) — and its `repo` (the `repo` label, else the last segment of the run's project root). Work is a
+unlabelled) — and its `repo` (the `repo` label, else the last segment of the run's project root, marked `repoIsFolder`: shown as "folder x", with no project priority, since tman finds a
+project's runs by the label). Work is a
 tman run or hold, or a reservation, of any kind but `agent`/`subagent`, outside the `agents` queue, that is
 not a service (a dev server is not a build) and not a lease. The kinds `ci` and `job` are shown but never
 booked from BeagleTerm (`FleetKinds.Shown` vs `FleetKinds.All`).
+
+A tman run started inside another one carries that run's id as `tmanParentId`. Running, it
+usually uses that run's booking and is not counted as another run; one that waits for a booking of its own, or
+whose outer entry is no counted run (an agent's slot, a service), is counted. `bctl fleet top` lists it under the run it is inside, by its own name, and
+the panel's table marks it "inside …".
 
 Each host carries `runs {running, waiting, oldestWaitSince?, attention?, stalledAfterMinutes}`, with
 `running`/`waiting` counted per group (`{build, test, ci, other, total}`); absent on a host with none. A
@@ -273,8 +304,10 @@ It is rolled up per **machine per hour** (UTC, by when each run ENDED; `FleetRun
 runs by outcome (below), cpu-seconds, wall-seconds, booked core-seconds (booked cores × wall, against
 cpu: booked vs used), the machine's cores, and the queue wait — exact nearest-rank p50/p90/max for the
 hour, plus a fixed histogram (`FleetRunWaits`: 0 / 5s / 15s / … / 2h buckets) that a day's percentiles are
-merged from. Counted: runs and holds that are work (not agent slots, services, or runs nested inside
-another tman run, whose cpu is their parent's).
+merged from. Counted: runs and holds that are work (not agent slots, services, containers' standing holds, or runs
+nested inside another tman run, whose cpu is their parent's). The live counts leave out the same, except
+that a nested run still waiting in line is counted as waiting. An hour counted before the holds were left out (`holdsLeftOut`
+false) keeps its numbers, and `fleet.stats` says how many of its runs may be holds (`otherMayBeHolds`). The daemon marks what counts with its `group`; the window counts those.
 
 **Outcomes, not "failures".** Failing tests are a success for the fleet: the run executed and delivered a
 verdict. Each run is counted by one vocabulary (`FleetRunOutcome`; the same rule and the same vectors,
@@ -340,13 +373,15 @@ wallHours, bookedCoreHours, waited, waitP50Seconds, waitP90Seconds, waitMaxSecon
 usedCores, utilisation, passed, verdicts, infraFailures, infraCauses, cancelledByOwner, cancelledBySystem,
 relocated, unknown, fleetFaults, infraFailureRate, unclassifiedRuns, unclassifiedFailures,
 bookedOverUsedCores, bookedOverPeakMem,
-unmeasuredCoreHours, unmeasuredRuns}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
+unmeasuredCoreHours, unmeasuredRuns, otherMayBeHolds}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
 classified runs, cancelled ones included; `verdicts` are the work's result; `failures` = `fleetFaults` +
 `unclassifiedFailures`, for older readers; the two `bookedOver…` ratios are booked over used, 1 = exact) (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
 over the host's cores, the largest any of its machines reported); `trend {verdict, windowDays,
 runsPerDayBefore/Recent, cpuHoursPerDayBefore/Recent, waitP90Before/Recent}` — the later half of the
-complete days against the earlier: `more-efficient` (more work at the same or lower p90 wait, or the
-same work at a clearly lower one), `less-efficient`, `mixed`, `steady`, or `not-enough-data`; and
+complete days against the earlier: `more-efficient` (more work without a clearly longer p90 wait, or the
+same work at a clearly shorter one; clearly is over 10% and 30 s), `less-efficient` (a clearly longer wait without
+more work), `mixed`, `steady` (no more work, about the same wait), `not-comparable` (older hours may count containers'
+holds as runs that never waited, and the verdict would differ without them), or `not-enough-data`; and
 `collection [{machine, collectedAt, attemptedAt, error, counted, behind}]`, when each machine of the inventory was last
 read; `behind` when that was over 30 minutes ago or never, so its latest work may be missing. Both views name those
 machines above the figures.
@@ -381,8 +416,8 @@ Efficiency section (`fleet:stats`) render it.
   released when it exits, so the queue counts it and agent-launched work waits behind it; the host may
   go over its slots meanwhile. Everything else waits as above: a terminal's `bctl` or MCP call (its
   token proves which terminal; one this daemon did not issue still counts as a terminal), a relay through
-  the window for one, a launch the daemon makes by itself (a backlog drain, an operation re-run after a
-  replace). The window's claim is unverified (security requirement 6): a same-user process posing as the window
+  the window for one, a launch the daemon makes by itself (a backlog drain, an operation started with `--rerun` that
+  a replace cut off). The window's claim is unverified (security requirement 6): a same-user process posing as the window
   could skip the wait. A caller cannot claim the user's rule: a
   token marks its connection a terminal's, which is never a window.
 - **A slot names where its terminal came from.** Each agent hold carries an `origin=<host>/<processId>`
@@ -434,7 +469,8 @@ Efficiency section (`fleet:stats`) render it.
 - **Queue wrap.** A spawn whose caller says `launch: operation|template|rerun` (bctl `op start`
   sends `operation`) runs as `tman run [--queue q] --label kind=<kind> --label owner=beagleterm
   --label btop=<token> -- cmd args` where the host has tman. The kind is the caller's, else inferred
-  (`FleetKinds.Infer`). tman, fleet-run and bt-e2e are never wrapped; a command the user types never
+  (`FleetKinds.Infer`). `launch: rerun` is a press of Rerun on a check; it has nothing to do with `rerun: true`, which
+  asks for a re-run after the server stopped. tman, fleet-run and bt-e2e are never wrapped; a command the user types never
   has `launch`.
 - **Long-lived launches book as services.** One decision, `LaunchBooking.IsLongLived`: the starter declared it
   (`process.spawn {longLived: true}` — `bctl op start --service`, run_command `long_lived`, `bctl serve run` /
@@ -552,7 +588,8 @@ wait for. Load nobody booked, and a machine slowed with no run over its booking,
 
 **Whose run** — the agent first. A terminal of this daemon named by the run (`FleetOveruse.ResolveOwner`:
 its `btproc` label, the snapshot's owner `btop`, the one agent terminal with its Claude `session`, the one
-named by its `agent` / `parent` label; ambiguous is none). Else core's provenance ([provenance.md](provenance.md)):
+named by its `agent` / `parent` label; ambiguous is none). For over-use, a run that
+carries only a name or a session is traced. An operation that has ended still names the agent that started it. Else core's provenance ([provenance.md](provenance.md)):
 the origin the snapshot already carries (`FleetOrigins`), else `provenance.of {host, run}` asked now — which
 finds a terminal on this daemon or on another host the window reaches (by its `origin` label, its process
 ancestry, or back through ssh). That is how a run started with a raw `ssh runner 'tman run …'` still reaches
@@ -585,8 +622,14 @@ And how to answer:
     bctl fleet overuse reply <incident> --action killed|finishing|fixed-future|restarting|needs-user [--note …]
 
 (MCP `fleet_overuse_reply`; RPC `fleet.overuseReply {incident, action, note}`, forwarded through the window
-from another host's daemon). Naming the incident, which only the told agent was sent, is what lets a reply
-through; a reply to an incident that has ended is accepted and changes nothing.
+from another host's daemon). Only the run's own terminal may answer, by the rule that lets it cancel the run
+(`FleetRpcHandler.IsCallersRun`), or the user's window; the incident's id and names on the run play no part in it. The run is a
+terminal's own when its label, owner or origin names that terminal, or a process that terminal provably started: an agent's `op start` is
+a process of its own, and the daemon records who started it from the token the start presented (`ProcessRpcHandler.StartersOf`). For a
+terminal on another host its own daemon says so, in the run's origin (`provenance.describe`, `startedBy`). Anyone else is refused as
+`not-yours`, with the name of the terminal that may answer where this host knows it. The note goes to the nearest agent over the operation (`AgentOver`), since an
+operation reads none; a run that only carries an agent's name is traced first. A reply from the run's terminal or the user to an incident
+that has ended is accepted and changes nothing.
 
 **Asking the user** — only when the agent cannot or does not deal with it (`FleetOveruse.EscalationOf`). The states of an incident are generated from
 the model that tests them, [overuse](../states/overuse.md); [overuse-escalation-race](../states/overuse-escalation-race.md)
@@ -641,11 +684,27 @@ large is `max(4, 25% of the machine)`. Sustained, it is a `fleet.overuse:` log l
 large. What it is on runner-a is mostly outside any run's tree by construction: the shared Postgres container
 five's tests use (a child of `containerd-shim`), CI, and services.
 
+**A run far over its predicted time** (`Fleet/FleetLongRuns.cs`) is the time half of the check. A run inside its
+booking can still hold the line up: booked for the eight minutes its history shows, it runs for an hour. Once a run has
+taken three times its predicted time (`predictedWallSeconds`, from at least 3 earlier runs) and at least 10 minutes, while
+another run has waited 5 minutes or more for room that this run holds (`OveruseRule.KeptOut`; its booking, or where admission
+is by measure what it uses and may still take), the agent that
+started it gets one note, typed when it is idle and in its mailbox otherwise. The note says how long the run has taken,
+what was predicted, how many runs wait and for how long, and how to end it. It needs no answer, the user is never asked and
+nothing is ended. A note that reaches nobody is tried 5 times, a minute apart, and then only recorded. Services, holds and
+nested runs are not held to a time. A machine that stops answering does not make its runs new: the agent is not told twice
+([long-run-note](../states/long-run-note.md)). What was told is not kept over a restart of the daemon, so a run that
+goes on past one can be named once more.
+
 **Observable**: a `fleet.overuse` bus event per step (`started`, `told`, `nudged`, `replied`, `asked`,
-`left`, `watching`, `raised`, `cancelled`, `ended`; [events.md](events.md)), a `fleet.overuse:` daemon log line per
+`left`, `watching`, `raised`, `cancelled`, `ended`, and `long-run-told` / `long-run-untold` for a run far over its
+predicted time; [events.md](events.md)), a `fleet.overuse:` daemon log line per
 step, and `overuse {since, booked, measured, stage, owner, incident, reasons, bookedMemMb, memMb, need, severe,
 reply, replyNote, escalated, ownerAddress, auto}` on the run in the snapshot, drawn as a marker on its row that
 follows the incident: `over booking: 11/1c · agent notified` → `· agent replied: finishing` → `· asked you`.
+
+A **lease** held by a command that does nothing gets the same treatment (its agent first, the user only if it merits):
+[A lease that looks stuck](fleet-leases.md#a-lease-that-looks-stuck).
 
 ## Holds
 
@@ -658,6 +717,17 @@ tman stops listing it.
 
 **A reservation made from the window** (`fleet:reserve`, no process) is owned by the window's
 connection to the daemon and ends when that connection does.
+
+A reservation has no TTL unless it asks for one, so none may outlive its terminal. A terminal that exits while it reserves
+leaves none behind: here the daemon looks again once the hold exists
+([reservation-exit-race](../states/reservation-exit-race.md)). For another machine
+([reservation-forward-race](../states/reservation-forward-race.md)):
+
+- The terminal's daemon records the request before it asks. When the terminal has gone, every window it is attached to, now or
+  within 24 hours, is asked to give back what it held. The daemon that takes over in a live upgrade does the same for the
+  terminals it adopts; give-backs that no window had carried by then are lost.
+- A window that cannot hand a grant over (its link is down, or the terminal was already told that it failed) gives it back.
+- The aggregator takes back what it grants to a window that is no longer connected.
 
 ## RPCs and reasons
 
@@ -680,7 +750,9 @@ tman 0.24 measures the room a machine really has. The snapshot carries what it s
   and each change of the content is a new `rev` pushed to every window;
 - per waiter, `priority`, `measuredSince`, `startNowAt`, `startNowBy`, `waitingOn`, `predictedMemMb`,
   `predictedCores`, and tman's `predictedStartAt` as `estimatedStartAt`; per running job, tman's
-  `predictedEndAt` as `estimatedEndAt`, `toComeMb`, `restPeakMb`. (`waitedSeconds` is not sent: it moves on
+  `predictedEndAt` as `estimatedEndAt` (only while the run's history speaks: 3 runs or more, and not yet past its
+  usual length; to any other run tman gives its age again, an end that never comes nearer), `toComeMb`,
+  `restPeakMb`. (`waitedSeconds` is not sent: it moves on
   every poll; the wait is `queuedAt`'s age.)
 - `bottleneck`, the daemon's verdict on a waiter (`FleetAggregator.BottleneckOf`): `false` when tman says it
   fits by measure (`measuredSince`), `shortage` when tman measures the machine and its memory or cores do not fit,
@@ -712,7 +784,12 @@ grant for the run its page named and asks once more with `grant`, which the daem
 -` on stdin. A grant is for one run on one machine, once, within a minute (`WindowGrantKey`; the format is tman's
 `WindowGrant`). It is never an argument, never logged and never forwarded between daemons. The private key is sealed
 in the instance's data directory (`window-key/`) under the platform's key store; `window-key/window-grant.pub` is the
-line each machine needs in `~/.tman/window-keys`. Only the desktop window on Windows signs
+line each machine needs in `~/.tman/window-keys`. The window offers it to every other host it is connected to
+(`fleet.windowKey {publicKey}` → `{state}`, window only), whose daemon puts it in when tman is set up there and has no
+key file yet (`added`). A file that is there is never changed: it has the key (`present`), or the window tells the user
+that the host trusts another window's (`other`), that others may write the file, which tman then ignores
+(`not-private`), or that no key in it can be used (`unusable`). To change the key, remove the file on that host and connect again. The window's own computer is not
+offered one. Only the desktop window on Windows signs
 in this version (`MessageRouterOptions.SignsWindowGrants`). The dev server, the web host and a window without a readable
 key ask unsigned.
 
@@ -721,12 +798,14 @@ The rule
 its own; an agent may lower its own run (the proof `fleet.cancel` uses) or its own project.
 Raising, and starting a waiting run now (`start-is-the-users`), are the user's: an agent sees its own run waiting, not whose place it takes. A run is lowered against the priority
 its machine reports when asked (`not-lower`, `priority-unknown`).
-A run is an agent's own when its terminal started it (the run's `btproc` label or its wrap) or carries its agent
-session. That is for a terminal of the aggregating daemon. A terminal on another host is proved by its own host's
+A run is an agent's own when its terminal started it (the run's `btproc` label, its wrap or its origin), or started the operation that did,
+also once that operation has ended (the last 4096 are remembered, until the daemon restarts). An agent session plays no part
+in it. That is for a terminal of the aggregating daemon. A terminal on another host is proved by its own host's
 daemon and relayed by the window, and owns the runs whose `origin` names that host and that terminal, both as the
 window says them. The host is compared by the id its daemon keeps (the window learns it when it connects), so an
 alias or a second route is the same host; where an id is not known, by the window's address for it. A run whose
 origin has no host is looked up once more when such a terminal asks, and is nobody's but the user's if that finds none.
+Only the run's own terminal or the user's window may answer, cancel or lower it (an agent may also lower its own project as a whole); a request without a proven terminal is refused on its own host (`no-identity`).
 Its own is what the daemon knows, never what the request says: the project its terminal is filed under (a remote
 agent's is written by its own host's daemon, `callerProject`, and believed only through the window), or a live or
 waiting run of its own with that repo label; any other is `not-your-project`. Lower means at or below the project's

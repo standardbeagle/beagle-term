@@ -131,6 +131,33 @@ describe('notices', () => {
     expect(notices.all).toEqual([]);
   });
 
+  it('opening takes what only informs off the Inbox; a question stays until the user puts it away', async () => {
+    const question = { kind: 'action', answerable: true, waits: 'new', cleared: false, question: { options: [{ id: 'a', label: 'A' }], multiple: false, freeText: false } };
+    await listed('sm1', null, [wire('news', { cleared: false }), wire('ask', question)]);
+    mockTryRequest.mockResolvedValue({ ok: true, value: {} });
+    const ids = () => notices.inInbox.map((n) => n.id).sort();
+    expect(ids()).toEqual(['ask', 'news']);
+
+    await notices.markRead(notices.all);
+    expect(ids()).toEqual(['ask']);
+    expect(notices.find('local', 'ask')).toMatchObject({ waits: 'seen', cleared: false });
+    // The host says the same: opened, and still listed.
+    notices.changed({ sessionId: 'sm1', notice: wire('ask', { ...question, readAt: '2026-12-01T09:05:00Z', waits: 'seen' }) });
+    expect(ids()).toEqual(['ask']);
+
+    await notices.clear(notices.inInbox);
+    expect(mockTryRequest).toHaveBeenLastCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['ask'], clear: true });
+    expect(ids()).toEqual([]);
+    expect(notices.find('local', 'ask')).toMatchObject({ answerable: true, waits: 'seen' });
+  });
+
+  it('lists a question again when its host refused to put it away', async () => {
+    await listed('sm1', null, [wire('ask', { kind: 'action', answerable: true, waits: 'seen', readAt: '2026-12-01T09:05:00Z', cleared: false })]);
+    mockTryRequest.mockResolvedValue({ ok: false, error: { message: 'No answer from the host' } });
+    expect(await notices.clear(notices.inInbox)).toMatch(/No answer/);
+    expect(notices.inInbox.map((n) => n.id)).toEqual(['ask']);
+  });
+
   it("keeps a notice the host refused to dismiss, and says why", async () => {
     await listed('sm1', null, [wire('a')]);
     mockTryRequest.mockResolvedValue({ ok: false, error: { message: 'Only the user\'s window can do that' } });
@@ -218,6 +245,7 @@ describe('windowEffectOf', () => {
     expect(windowEffectOf('open-file:/src/a.ts:12')).toEqual({ open: 'file', path: '/src/a.ts', line: 12 });
     expect(windowEffectOf('open-file:/src/a.ts')).toEqual({ open: 'file', path: '/src/a.ts', line: null });
     expect(windowEffectOf('open-file:C:\\w\\a.ts')).toEqual({ open: 'file', path: 'C:\\w\\a.ts', line: null });
+    expect(windowEffectOf('open-terminal:p7')).toEqual({ open: 'terminal', processId: 'p7' });
     expect(windowEffectOf('command:make deploy')).toBeNull();
     expect(windowEffectOf('open-panel:checks')).toBeNull();
     expect(windowEffectOf('event')).toBeNull();

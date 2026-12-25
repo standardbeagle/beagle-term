@@ -44,6 +44,8 @@ independently:
   host can drop state a full reset ends (the daemon's OSC 7501 program-status records).
 - **Reflow on resize** — width changes clipped long lines and left wrapped ones broken at the old
   margin.
+- **A narrower width keeps the whole row** — a line that is clipped rather than reflowed (the alternate screen) keeps the
+  cells beyond the margin for `BufferLine.WholeText()`, until the row is drawn anew up to there. The line itself is cut as before.
 
 `EMULATOR-GAPS.md` in the fork lists what is still *not* implemented and the symptom each
 omission produces. Read it before debugging a rendering problem — most gaps fail silently.
@@ -84,6 +86,10 @@ a fix that disappears on the next sync and never reaches upstream.
   macOS sends to syslog when no debugger is attached: about 680 journal lines per test run of the host app. They now
   go to `XTermTrace.Sink` (new, `XTermTrace.cs`), null by default, in which case nothing is formatted. The daemon wires
   it to its log when `BEAGLE_XTERM_TRACE=1`. Covered by `tests/BeagleTerm.Tests/SessionServer/XTermTraceTests.cs`.
+
+- **A wrap mark ends** (2026-12-25). A line feed to a row, and an erase of it, clear `IsWrapped`, as xterm.js does
+  (`Terminal.LineFeed`, `InputHandler.EraseInDisplay`, `EraseInLine`). The mark stayed, so a reflow joined two lines and moved
+  the cursor. Covered by `tests/BeagleTerm.Tests/SessionServer/PtyScreenStaleWrapTests.cs`.
 
 - **Bulk ASCII print path** (2026-10-16, performance). The emulator runs in the session daemon's
   PTY read loop, under the lock that orders delivery, so its speed capped live terminal throughput

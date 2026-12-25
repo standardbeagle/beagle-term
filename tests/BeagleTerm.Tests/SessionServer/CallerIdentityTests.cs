@@ -331,6 +331,57 @@ public class CallerIdentityTests
     }
 
     [Fact]
+    public async Task APaneMovedWhileTheUserIsAsked_IsClosedInTheWindowItIsInNow()
+    {
+        var rig = NewRig();
+        var (held, _, elsewhere) = BindPanes(rig);
+        var kill = CallAsync(rig, rig.Agent, "pane.kill", new { target = held, force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+        Assert.True(rig.Processes.Panes.Move(rig.Held.Model.Id, elsewhere));
+        await AllowAsync(rig, q);
+
+        Result(await kill.WaitAsync(Bound));
+        Assert.Contains("process.paneClosed", Heard(rig.OtherAgent));
+    }
+
+    [Fact]
+    public async Task ATargetMovedWhileTheUserIsAsked_IsJoinedWhereItIsNow()
+    {
+        var rig = NewRig();
+        var (held, target, elsewhere) = BindPanes(rig);
+        var join = CallAsync(rig, rig.Agent, "pane.join", new { source = held, target, force = "user" });
+        var q = await QuestionAsync(rig, rig.Held.Model.Id);
+        Assert.True(rig.Processes.Panes.Move(rig.Caller.Model.Id, elsewhere));
+        await AllowAsync(rig, q);
+
+        Assert.Equal(PaneRegistry.WindowId(elsewhere), Result(await join.WaitAsync(Bound)).GetProperty("windowId").GetString());
+        Assert.True(rig.Processes.Panes.TryGet(rig.Held.Model.Id, out var pane));
+        Assert.Equal(elsewhere, pane.Window);
+    }
+
+    /// <summary>The user's terminal, the asking one and one held by another client, each in a window of its own.</summary>
+    private static (string Held, string Asking, int Elsewhere) BindPanes(Rig rig)
+    {
+        int Bind(ManagedProcess p)
+        {
+            var number = rig.Processes.Panes.Allocate();
+            rig.Processes.Panes.Bind(p.Model.Id, number, number, cwd: "/w");
+            return number;
+        }
+        rig.Processes.SeedOwnerForTest(rig.AgentHeld.Model.Id, rig.OtherAgent.Client.Id);
+        return (PaneRegistry.PaneId(Bind(rig.Held)), PaneRegistry.PaneId(Bind(rig.Caller)), Bind(rig.AgentHeld));
+    }
+
+    private static async Task AllowAsync(Rig rig, SurfaceRecord q) =>
+        Result(await CallAsync(rig, rig.Window, "surface.action",
+            new { ownerProcessId = q.OwnerProcessId, id = q.Id, actionId = UserConsent.AllowAction }));
+
+    private static string Heard(Peer peer)
+    {
+        lock (peer.Sink) return Encoding.UTF8.GetString(peer.Sink.ToArray());
+    }
+
+    [Fact]
     public async Task ForceUser_IsRefused_WhenTheUserDenies()
     {
         var rig = NewRig();

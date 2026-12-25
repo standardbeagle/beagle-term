@@ -14,7 +14,7 @@ DEPLOY_PAYLOAD_INPUTS=(
     src/BeagleTerm.SessionServer src/BeagleTerm.Capabilities src/BeagleTerm.Core src/BeagleTerm.Services
     src/BeagleTerm.PtyHost third_party/XTerm.NET src/BeagleTerm.Frontend/terminal-identity.json
     docs/privacy/telemetry-schema.v1.json tools/bctl NOTICE
-    Directory.Build.props Directory.Build.targets Directory.Packages.props global.json nuget.config .editorconfig
+    Precompile.targets Directory.Build.props Directory.Build.targets Directory.Packages.props global.json nuget.config .editorconfig
     scripts/build.sh scripts/deploy-cache.sh
 )
 # What goes into the frontend bundle (changelog.json is rewritten from git on every build).

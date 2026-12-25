@@ -7,10 +7,14 @@
 //
 // Two desktops, d1 and d2, empty (a desktop with work in it is DesktopShutdownRpcTests' and DesktopWorkStop's).
 // Observed through desktop.list: each desktop's row and its detachedAt, and how many rows the host has.
+//
+// Unprotected (unprotected/desktops.kdl), a host makes a desktop when its last tab is closed: statewalk check finds create, closeLast,
+// and a row that nobody asked for.
+//
 // Refusals are the driver's reading of desktop.reattach's answer, which is never an error: {reattached: false,
 // known: true} is `already-attached`, {known: false} is `unknown`.
 //
-// Not modelled: work on a desktop (processes and session attachments, which shutdown ends first), expected and
+// Not modelled: work on a desktop (processes and session attachments, which shutdown ends first: desktop-shutdown-race.kdl), expected and
 // force on shutdown, the active desktop, a tmux window's desktop that closes with its last pane, renames and
 // order, the window-side copy (keepsAWindowTab: true) and forwarding to another host.
 model "desktops"

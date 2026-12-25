@@ -191,6 +191,19 @@ internal sealed class ClaudeStreamWatcher(Action<ClaudeFact> onFact, bool startM
     private readonly System.Buffers.ArrayBufferWriter<byte> _tail = new();
     private bool _discarding = startMidStream;
 
+    /// <summary>The partial line it holds and whether it skips the rest of one: the next session server's goes on from here.</summary>
+    internal (byte[] Tail, bool Discarding) ExportForHandover() => (_tail.WrittenSpan.ToArray(), _discarding);
+
+    internal void RestoreFromHandover(byte[] tail, bool discarding)
+    {
+        _tail.Clear();
+        _discarding = discarding || tail.Length > MaxLineBytes;
+        if (!_discarding) _tail.Write(tail);
+    }
+
+    /// <summary>Output is missing here: what follows may be the middle of another line.</summary>
+    internal void LosePlace() => RestoreFromHandover([], discarding: true);
+
     public void Feed(ReadOnlySpan<byte> chunk)
     {
         try

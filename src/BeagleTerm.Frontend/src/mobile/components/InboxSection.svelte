@@ -9,7 +9,7 @@
    */
   import { onDestroy, tick, untrack } from 'svelte';
   import { asks } from '$lib/stores/post-model';
-  import { dismissible, type InboxRow, type InboxSection } from '../inbox-model';
+  import { clearsWithAll, dismissible, type InboxRow, type InboxSection } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { createNeedsRound } from '../needs-round.svelte';
   import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
@@ -245,7 +245,7 @@
   let helpOpen = $state(false);
 
   /** What "Clear all" clears: this section's rows that can be cleared on their host. */
-  const clearRows = $derived(clearable ? rows.filter(dismissible) : []);
+  const clearRows = $derived(clearable ? rows.filter(clearsWithAll) : []);
   let clearing = $state(false);
   let clearError = $state<string | null>(null);
 

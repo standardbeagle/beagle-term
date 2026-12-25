@@ -26,15 +26,30 @@ public sealed partial class SessionServer
     /// <summary>How long the successor gets to answer a request passed on to it, and this daemon waits for those answers before it stops.</summary>
     internal static readonly TimeSpan PassOnTimeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// How long the requests for a terminal that are under way get to finish once the successor has the terminals. The terminals run
+    /// there meanwhile; only what is asked of them here waits.
+    /// </summary>
+    internal static readonly TimeSpan LetGoTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>Test seam: a longer <see cref="LetGoTimeout"/>, for a test that holds such a request.</summary>
+    internal TimeSpan? LetGoTimeoutForTests { get; set; }
+
     internal const string UpgradingReason = "upgrading";
     private const string RequestsStage = "requests";
     /// <summary>Not tried again: what a file refuses now it refuses in half a minute too.</summary>
     private const string SaveStage = "save";
     private const string BacklogNotSaved = "the backlog could not be saved";
-    private const string UpgradingMessage = "This host's session server is handing over to a newer one and did not do this; ask again in a few seconds";
+    internal const string UpgradingMessage = "This host's session server is handing over to a newer one and did not do this; ask again in a few seconds";
 
     /// <summary>Test seam: the gate requests wait at during a hand-over.</summary>
     internal HandoverGate HandoverGateForTests => _handoverGate;
+
+    internal T HandlerForTests<T>() where T : RpcHandlerBase => Handlers().OfType<T>().Single();
+
+    private IHandoverParticipant[] HandoverParticipants() => [.. Handlers().OfType<IHandoverParticipant>()];
+
+    internal IEnumerable<string> ClientIdsForTests => _clients.Keys;
 
     /// <summary>Test seam: a shorter <see cref="RequestDrainTimeout"/>, for a test whose request overruns it.</summary>
     internal TimeSpan? RequestDrainTimeoutForTests { get; set; }
@@ -53,6 +68,8 @@ public sealed partial class SessionServer
         for (var attempt = 1; ; attempt++)
         {
             var outcome = await UpgradeCoreAsync(startAdopter, ct).ConfigureAwait(false);
+            if (!outcome.Upgraded && outcome.Stage == SaveStage) RefusedOverSave(outcome.Reason);
+            else _saveRefusal = null; // not over a save: the next such refusal is a first one again
             if (outcome.Upgraded || outcome.Stage != RequestsStage || attempt == MaxRequestTries) return outcome;
             var waiting = System.Diagnostics.Stopwatch.StartNew();
             if ((await Task.WhenAll(_handoverGate.OverdueDoneAsync(left), BacklogSettledAsync(left)).WaitAsync(ct).ConfigureAwait(false)).Contains(false))
@@ -63,6 +80,34 @@ public sealed partial class SessionServer
             left = waiting.Elapsed < left ? left - waiting.Elapsed : TimeSpan.Zero;
             ServerLog.Log($"live-upgrade: what was under way has ended; trying again ({attempt + 1} of {MaxRequestTries})");
         }
+    }
+
+    // ---- what could not be saved ----
+
+    /// <summary>The last upgrade refused because a file could not be saved: its words, and until when no other is worth trying.</summary>
+    private sealed record SaveRefusal(string Why, long Until, int Count);
+    private volatile SaveRefusal? _saveRefusal;
+
+    /// <summary>Test seam: the clock <see cref="SaveRefusal.Until"/> is read against.</summary>
+    internal Func<long> TicksForTests { get; set; } = static () => Environment.TickCount64;
+
+    /// <summary>A minute, then twice as long each time, up to half an hour: not every file can say when it works again.</summary>
+    private void RefusedOverSave(string? why)
+    {
+        var count = (_saveRefusal?.Count ?? 0) + 1;
+        _saveRefusal = new(why ?? "a file could not be saved", TicksForTests() + (long)TimeSpan.FromMinutes(Math.Min(30, 1 << Math.Min(count - 1, 5))).TotalMilliseconds, count);
+    }
+
+    /// <summary>
+    /// Why an upgrade would be refused over a save now, for the user, or null. Whoever wants one waits for this to go and then tries
+    /// again (<c>AutoLiveUpgrade</c>), so that a disk that is full for hours delays an upgrade and does not end it.
+    /// </summary>
+    internal string? NotSavedForUpgrade()
+    {
+        foreach (var participant in HandoverParticipants())
+            if (participant.NotSaved(TimeSpan.Zero) is { } why) return why;
+        if (_processHandler.Ledger?.NotSaved() is { } unrecorded) return unrecorded;
+        return _saveRefusal is { } refused && TicksForTests() < refused.Until ? refused.Why : null;
     }
 
     // ---- the backlog, which acts without being asked ----
@@ -121,10 +166,13 @@ public sealed partial class SessionServer
     {
         switch (rule)
         {
-            case HandoverRule.HangUp:
+            case HandoverRule.HangUp or HandoverRule.HereThenHangUp:
+            // The successor makes one that names a handed session wait until this daemon has gone, which would wait for its answer.
+            case HandoverRule.HereThenPassOn when request.GetStringParam("sessionManagerId") is not null:
                 // No answer is the answer: the connection ends with this daemon, in a moment, and the client asks the next one.
                 return;
             case HandoverRule.AskAgain:
+            case HandoverRule.HereThenPassOn when HandoverPolicy.ForcesUser(request):
                 await RefuseUpgradingAsync(client, request, ct).ConfigureAwait(false);
                 return;
             case HandoverRule.StartThere:

@@ -1,6 +1,6 @@
 name: Models
 
-# The daemon's state models (tests/Statewalk/README.md): checked, driven against the daemon's own handlers, and model-checked with TLC.
+# The state models (tests/Statewalk/README.md): checked, driven against the daemon's own handlers or the window's own code, and model-checked with TLC.
 # testwalk and statewalk come from nuget.org, pinned. GitHub-hosted, so it takes no fleet runner.
 on:
   push:
@@ -37,6 +37,17 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
+      # The window driver runs on node over the window's packages; the tier's own build node installs them.
+      - uses: pnpm/action-setup@v4
+        if: matrix.tier == 'models'
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        if: matrix.tier == 'models'
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: src/BeagleTerm.Frontend/pnpm-lock.yaml
       - name: Install testwalk and statewalk
         run: |
           dotnet tool install -g Testwalk --version 0.2.6
@@ -60,7 +71,10 @@ jobs:
             mv "$jar.tmp" "$jar"
           fi
       # The drivers make a store per scenario and the daemon syncs each write to disk; the runner's disk took most of the tier's time.
+      # 4 to 9 minutes on a normal machine. A hosted machine ten times slower took 46 and was not done (2026-12-25); past the limit
+      # the step fails, and a rerun gets another machine.
       - name: testwalk --tier ${{ matrix.tier }}
+        timeout-minutes: 20
         env:
           TMPDIR: /dev/shm
         run: testwalk --tier ${{ matrix.tier }} --events none

@@ -38,6 +38,7 @@ import FleetPanel from './FleetPanel.svelte';
 import FleetHostCard from './FleetHostCard.svelte';
 import FleetDockLines from './FleetDockLines.svelte';
 import FleetStats from './FleetStats.svelte';
+import { calendarDay } from '$lib/utils/formats.svelte';
 import { fixtureSnapshot, NOW } from './fleet-fixtures';
 import { fleetAllocationStore } from '$lib/stores/fleet-allocation.svelte';
 import { fleetLeaseStore } from '$lib/stores/fleet-leases.svelte';
@@ -378,7 +379,8 @@ describe('FleetDockLines (the dock\'s fleet section)', () => {
 
   it('draws ONE line per physical host with its state, cpu and memory sparklines, agents and runs', async () => {
     const onOpen = vi.fn();
-    render(FleetDockLines, { snapshot: fixtureSnapshot({ usage }), onOpen });
+    const allocations = fixtureSnapshot().allocations.map((a) => (a.id === 'r1' || a.id === 'r2' ? { ...a, group: 'test' as const } : a));
+    render(FleetDockLines, { snapshot: fixtureSnapshot({ usage, allocations }), onOpen });
     await settle();
     const lines = [...host!.querySelectorAll<HTMLElement>('[data-testid="dock-fleet-host"]')];
     expect(lines.map((l) => [l.dataset.host, l.dataset.state])).toEqual([
@@ -393,8 +395,8 @@ describe('FleetDockLines (the dock\'s fleet section)', () => {
     expect(path.split('M').filter(Boolean)).toHaveLength(1);
     expect(hub.querySelectorAll('[data-testid="fleet-sparkline"]')[0].querySelectorAll('circle.lone')).toHaveLength(1);
     expect(hub.querySelector('[data-testid="dock-fleet-agents"]')!.textContent).toBe('3');
-    expect(hub.querySelector('[data-testid="dock-fleet-runs"]')!.textContent).toBe('2·1');
-    expect(hub.getAttribute('aria-label')).toBe('hub, ok, CPU 40%, memory 50%, agents 3 of 4, 2 running, 1 waiting. Open the Fleet panel at hub');
+    expect(hub.querySelector('[data-testid="dock-fleet-runs"]')!.textContent).toBe('1·1');
+    expect(hub.getAttribute('aria-label')).toBe('hub, ok, CPU 40%, memory 50%, agents 3 of 4, 1 running, 1 waiting. Open the Fleet panel at hub');
 
     // Over capacity: the scale widens, a dashed 100% line is drawn and the name says so.
     const ab = lines[1].querySelector('[data-testid="fleet-sparkline"]')!;
@@ -506,7 +508,7 @@ describe('FleetStats (the efficiency view)', () => {
   // cancelled: ended while queued; its own column. The fleet's faults apart from verdicts (failing tests, the work's
   // result), with failures from before runs were classified shown as "+N?", never as fleet faults.
   const total = { ...day('', 30, 600), date: '', failures: 3, cancelled: 4, fleetFaults: 1, infraFailureRate: 0.05,
-    infraCauses: { 'queue-timeout': 1 }, verdicts: 6, unclassifiedFailures: 2, bookedOverUsedCores: 2.04, unknown: 7, unmeasuredCoreHours: 9.5, unmeasuredRuns: 3 };
+    infraCauses: { 'queue-timeout': 1 }, verdicts: 6, unclassifiedFailures: 2, bookedOverUsedCores: 2.04, unknown: 7, unmeasuredCoreHours: 9.5, unmeasuredRuns: 3, otherMayBeHolds: 12 };
 
   it("asks the daemon for its days and draws its answer: the trend, the chart and a row per host", async () => {
     answers['fleet:stats'] = async () => ({ ok: true, value: {
@@ -524,6 +526,9 @@ describe('FleetStats (the efficiency view)', () => {
     expect(asked.find((a) => a.type === 'fleet:stats')!.payload).toEqual({ days: 2 });
     expect(q('[data-testid="fleet-stats-trend"]').dataset.verdict).toBe('not-enough-data');
     expect(q('[data-testid="fleet-stats-chart"]').querySelectorAll('rect.bar')).toHaveLength(2);
+    // Days are the reader's to read: never the wire's "2026-12-03".
+    expect(q('[data-testid="fleet-stats"]').textContent).not.toContain('2026-12-0');
+    expect(q('[data-testid="fleet-stats-chart"]').querySelector('title')!.textContent).toBe(`${calendarDay('2026-12-03')}: 10 runs`);
     const rows = [...host!.querySelectorAll<HTMLElement>('[data-testid="fleet-stats-host"]')];
     expect(rows.map((r) => [...r.querySelectorAll('td')].map((td) => td.textContent))).toEqual([
       ['buildhost3', '15', '30', '0s', '10m', '25%', '2x', '1+2? (5%)', '6', '4'],
@@ -532,6 +537,8 @@ describe('FleetStats (the efficiency view)', () => {
     expect(q('[data-testid="fleet-stats-unknown"]').textContent!.trim()).toBe('7 runs ended without an exit status anybody saw: neither passed nor failed.');
     expect(q('[data-testid="fleet-stats-unmeasured"]').textContent!.replace(/\s+/g, ' ').trim())
       .toBe('9.5 of the 60 booked core-hours are 3 runs whose CPU tman cannot see (Windows jobs booked from WSL): not in Used or Booked.');
+    expect(q('[data-testid="fleet-stats-holds"]').textContent!.trim())
+      .toBe("Up to 12 of the 30 runs may be containers' holds, not work: hours counted before those were left out.");
     const faults = q('[data-testid="fleet-stats-faults"]');
     expect(faults.title).toBe('queue-timeout 1');
     expect(faults.classList.contains('has-faults')).toBe(true);
@@ -592,6 +599,24 @@ describe('a machine that does not answer', () => {
     expect(line('buildhost3').querySelector('[data-col="cpu"]')).toBeNull();
     expect(line('basebox').classList.contains('gone')).toBe(false);
     expect(line('basebox').querySelector('[data-col="cpu"]')).not.toBeNull();
+  });
+
+  // Off or out of reach is normal; a machine the daemon has no way to ask (no downSince) is a fault of the setup.
+  const REASONS: Array<[string, Record<string, unknown>, boolean]> = [
+    ['silent', { downSince: NOW - 62 * MIN, answeredAt: NOW - 63 * MIN, error: 'did not answer in time' }, true],
+    ['impossible to ask', { error: 'the inventory gives no ssh or wsl target for it' }, false]
+  ];
+  it.each(REASONS)('its card is neutral only when it is merely silent: %s', async (_, over, neutral) => {
+    const el = await show(over);
+    expect(el.querySelector('[data-testid="fleet-surface-state"]')!.classList.contains('silent')).toBe(neutral);
+    expect(el.querySelector('[data-testid="fleet-surface-error"]')!.classList.contains('calm')).toBe(neutral);
+  });
+
+  it.each(REASONS)('its dock line is neutral only when it is merely silent: %s', async (_, over, neutral) => {
+    render(FleetDockLines, { snapshot: down(over), onOpen: vi.fn() });
+    await settle();
+    const marks = [...q('[data-testid="dock-fleet-host"][data-host="buildhost3"]').querySelectorAll('.state-unreachable')];
+    expect(marks.map((x) => x.classList.contains('silent'))).toEqual([neutral, neutral]);
   });
 
   it('says so of one that never answered', async () => {

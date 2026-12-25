@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -34,7 +33,7 @@ const secretUsage = `bctl secret — use and add the keys the user stores in Bea
   bctl secret run --askpass <name> [--askpass-user <u>] -- <cmd> [args]
                                                   answer <cmd>'s ssh / sudo -A / git password prompts with <name>
                                                   instead of putting it in the environment
-  bctl secret set <name> [--from-env VAR] [--alias VAR]... [--description d] [--delivery auto|on-request]
+  bctl secret set <name> [--from-env VAR] [--alias VAR]... [--description d] [--delivery auto|auto-agents|on-request]
                     [--hosts scope,...] [--replace]
                                                   add a secret to the vault; it is set as <name> and as each --alias (for
                                                   projects that expect another name; --env VAR is the old spelling of one).
@@ -45,6 +44,10 @@ const secretUsage = `bctl secret — use and add the keys the user stores in Bea
   bctl secret import <VAR>... [--description d] [--hosts scope,...] [--replace]
                                                   store each variable from this environment under its own name:
                                                   direnv exec . bctl secret import B2_APPLICATION_KEY_ID B2_APPLICATION_KEY
+  bctl secret delivery auto|auto-agents|on-request <name>...
+                                                  how secrets already in the vault reach new terminals: in every one but
+                                                  an agent's, in agents' too, or only through "secret run". The value stays as it is. All of them change
+                                                  or none; on a WSL/SSH host the window asks you to approve, once for all
   bctl secret git-helper [--secret <name>] [--username <u>] get
                                                   a git credential helper: git config credential.https://github.com.helper
                                                   '!bctl secret git-helper --secret GITHUB_TOKEN'
@@ -62,8 +65,8 @@ const secretUsage = `bctl secret — use and add the keys the user stores in Bea
                                                   the computer that runs BeagleTerm only
 
 There is no command that prints a value: put it in a process's environment with "run" instead.
-Exit codes for set/import/restore: 2 a variable is not set, 3 already stored or undecided conflicts, 4 declined or unanswered.
-With 1 the message says what went wrong; the vault may hold the secret all the same when it says to check there.
+Exit codes for set/import/delivery/restore: 2 a variable or secret is not there, 3 already stored or undecided conflicts, 4 declined or unanswered.
+With 1 the message says what went wrong; the vault may have been changed all the same when it says to check there.
 "list" and "has" take --host wsl://… | ssh://… like "term", for another host; the rest work on this host.`
 
 func cmdSecret(args []string) {
@@ -75,7 +78,7 @@ func cmdSecret(args []string) {
 		return
 	}
 	host, rest := takeHostFlag(args[1:])
-	if (args[0] == "run" || args[0] == "set" || args[0] == "import" || args[0] == "restore" || args[0] == "backup-hook" ||
+	if (args[0] == "run" || args[0] == "set" || args[0] == "import" || args[0] == "delivery" || args[0] == "restore" || args[0] == "backup-hook" ||
 		args[0] == "backup-status") && host != "" {
 		fatal("secret " + args[0] + " works on this host; --host is for list and has")
 	}
@@ -157,8 +160,7 @@ type childRunner func(argv []string, env map[string]string) (int, error)
 // runSecret is cmdSecret after the connection is open, returning the exit status; the tests drive it.
 func runSecret(c caller, sub string, args []string, run childRunner, out, errOut io.Writer) int {
 	fail := func(code int, format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return code
+		return failSaidWith(code, errOut, "bctl: ", format, a...)
 	}
 	status := func() (secretStatus, json.RawMessage, error) {
 		var st secretStatus
@@ -229,6 +231,9 @@ func runSecret(c caller, sub string, args []string, run childRunner, out, errOut
 	case "set", "import":
 		return runSecretStore(c, sub, args, defaultStoreInput(), out, errOut)
 
+	case "delivery":
+		return runSecretDelivery(c, args, out, errOut)
+
 	case "backup-status":
 		return runBackupStatus(c, args, out, errOut)
 
@@ -292,6 +297,10 @@ func runSecret(c caller, sub string, args []string, run childRunner, out, errOut
 				env[name] = v.Value
 			}
 		}
+		// The command may run for hours, and the connection has done its work: it gives its place back.
+		if conn, ok := c.(io.Closer); ok {
+			_ = conn.Close()
+		}
 		code, err := run(argv, env)
 		if err != nil {
 			return fail(127, "%v", err)
@@ -324,12 +333,11 @@ func runChild(argv []string, env map[string]string) (int, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = mergeEnv(os.Environ(), env)
-	signal.Ignore(os.Interrupt)
-	defer signal.Reset(os.Interrupt)
+	defer leaveInterruptToChild()()
 	err := cmd.Run()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode(), nil
+		return childExitCode(exitErr), nil
 	}
 	if err != nil {
 		return 0, err

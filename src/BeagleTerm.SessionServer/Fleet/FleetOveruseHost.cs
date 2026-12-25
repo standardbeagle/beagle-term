@@ -25,6 +25,8 @@ internal sealed class FleetOveruseHost(
         catch (Exception) { return ActivityClassifier.Unknown; }
     }
 
+    public string AgentOver(string processId) => processes.AgentOver(processId);
+
     public async Task<bool> SendAsync(string processId, string text, bool typed, CancellationToken ct) =>
         (await messages.SendFromDaemonAsync(processId, FleetOveruse.SenderName, text, typed, ct).ConfigureAwait(false)).Delivered;
 
@@ -80,7 +82,7 @@ internal sealed class FleetOveruseHost(
         var how = "provenance:" + answer.Method;
         var name = t.Name ?? t.Agent;
         if (processes.TryGetLiveProcess(t.ProcessId, out _)) return new OveruseTrace(true, t.ProcessId, null, name, how);
-        return t.HostKey is { } hk ? new OveruseTrace(false, t.ProcessId, hk, name, how) : null;
+        return t.HostKey is { } hk ? new OveruseTrace(false, t.AgentOver ?? t.ProcessId, hk, name, how) : null;
     }
 
     public async Task<TmanRunRecord?> EndOfAsync(string machine, string runId, CancellationToken ct)
@@ -98,7 +100,7 @@ internal sealed class FleetOveruseHost(
         catch (JsonException) { return null; }
     }
 
-    public Task<bool> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct) =>
+    public Task<bool?> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct) =>
         messages.SendFromDaemonToHostAsync(hostKey, processId, FleetOveruse.SenderName, text, ct);
 
     public async Task<IReadOnlyDictionary<int, IReadOnlyList<int>>?> AncestorsAsync(string machine, IReadOnlyList<int> pids, CancellationToken ct)
@@ -161,12 +163,8 @@ internal sealed class FleetOveruseHost(
         var result = await TmanExec.RunAsync(poller.Transport, ["release", holdId, "--reason", "over-use ended"],
             FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
         if (result.Verdict(poller.Transport.ViaSsh) != "ok") return false;
-        var outcome = TmanExec.KillOutcome(result.ExitCode);
-        if (outcome == TmanKillOutcome.Failed) return false;
+        if (TmanExec.KillOutcome(result.ExitCode) == TmanKillOutcome.Failed) return false;
         poller.Wake();
-        // The user asked for the run to stop, and it has: it ended on its own before the kill landed. That is
-        // what an older tman's exit 0 reported too; only the cancel event, which would say the user ended it, is skipped.
-        if (outcome == TmanKillOutcome.NotLive) return true;
-        return true;
+        return true; // also when the booking was gone already: nothing is held any more
     }
 }

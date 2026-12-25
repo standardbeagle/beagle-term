@@ -7,23 +7,17 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.Statewalk;
 
 /// <summary>
-/// Drives the BeagleTerm daemon for statewalk. It hosts the daemon's own handlers in this process
-/// (<see cref="LeaseDriver"/>: FleetRpcHandler over a lease table; <see cref="OveruseDriver"/>: the over-use
-/// check behind FleetRpcHandler; <see cref="MailboxDriver"/>: MessageRpcHandler over two terminals;
-/// <see cref="ProgramStatusDriver"/>: one terminal's program status records behind ProcessRpcHandler;
-/// <see cref="ClaudeHandoverDriver"/>: a /claude chat handed to a terminal and back;
-/// <see cref="ChatThreadDriver"/>: a message on its way from a chat into its own thread;
-/// <see cref="ChatJudgeDriver"/>: a waiting message, and the judge's late answer about it;
-/// <see cref="ChatAutoMoveDriver"/>: the same where the message moves by itself;
-/// <see cref="DesktopsDriver"/>: DesktopRpcHandler over a temp desktops.db; <see cref="DaemonOverFiles"/>: messages,
-/// surfaces and posts over a temp posts.db; <see cref="HostConnectionDriver"/>: the window's connection manager over a
-/// fake host; <see cref="BacklogSlotDriver"/>: a backlog's running cap over a claude terminal's hooks) and sends
-/// them the JSON-RPC requests <c>bctl</c> and the MCP tools send, each reset on a fresh test clock and a
-/// fresh temp directory. Nothing here opens a socket, reads the user's configuration or reaches a running daemon,
-/// so the user's own terminals and fleet are never touched. Which driver answers is chosen by the model's fixture.
+/// Drives the BeagleTerm daemon for statewalk. It hosts the daemon's own handlers in this process and sends them the
+/// JSON-RPC requests <c>bctl</c> and the MCP tools send, each reset on a fresh test clock and a fresh temp directory.
+/// Nothing here opens a socket (LiveUpgradeRollbackDriver binds its own), reads the user's configuration or reaches a
+/// running daemon, so the user's own terminals and fleet are never touched. The model's fixture picks the driver, which
+/// names it (<see cref="Fixtures"/>); what a driver hosts, sends and observes is in its own summary.
 /// </summary>
 static class Program
 {
+    /// <summary>The exit code when a driver names no fixture, shares one or cannot be made: a mistake in this assembly, said in one line.</summary>
+    private const int BadDriver = 3;
+
     static async Task<int> Main()
     {
         // Before any daemon type loads: its log, its instance and its path settings are this run's own, so
@@ -33,13 +27,20 @@ static class Program
         Environment.SetEnvironmentVariable("BEAGLE_DEBUG_LOG_DIR", Path.Combine(scratch, "debug"));
         Environment.SetEnvironmentVariable("BEAGLE_PATHS_FILE", Path.Combine(scratch, "no-paths.conf"));
         Environment.SetEnvironmentVariable("BEAGLETERM_INSTANCE", "statewalk");
-
         var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
         var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
         IScenarioDriver? driver = null;
         string? line;
         try
         {
+            // Only this call: anything else that goes wrong here is a crash, and aborts.
+            try { Fixtures.Find(); }
+            catch (InvalidOperationException e)
+            {
+                Console.Error.WriteLine($"driver: {e.Message}");
+                return BadDriver;
+            }
+
             while ((line = await input.ReadLineAsync()) != null)
             {
                 if (line.Trim().Length == 0) continue;
@@ -63,73 +64,8 @@ static class Program
                             break;
                         case "reset":
                             driver?.Dispose();
-                            driver = request.Fixture switch
-                            {
-                                LeaseDriver.Fixture => new LeaseDriver(Path.Combine(scratch, "r" + Guid.NewGuid().ToString("N")[..8])),
-                                OveruseDriver.Fixture => new OveruseDriver(),
-                                MailboxDriver.Fixture => new MailboxDriver(),
-                                ProgramStatusDriver.Fixture => new ProgramStatusDriver(),
-                                ActivityQuietDriver.Fixture => new ActivityQuietDriver(),
-                                ActivityWaitDriver.Fixture => new ActivityWaitDriver(),
-                                PromptAnswerDriver.Fixture => new PromptAnswerDriver(),
-                                PromptAskedAgainDriver.Fixture => new PromptAskedAgainDriver(),
-                                BacklogSlotDriver.Fixture => new BacklogSlotDriver(),
-                                BacklogFolderDriver.Fixture => new BacklogFolderDriver(),
-                                HookOrderDriver.Fixture => new HookOrderDriver(),
-                                QuestionAskedDriver.Fixture => new QuestionAskedDriver(),
-                                OutcomeSettleDriver.Fixture => new OutcomeSettleDriver(),
-                                WaitClearDriver.Fixture => new WaitClearDriver(),
-                                HandoverTurnTimesDriver.Fixture => new HandoverTurnTimesDriver(),
-                                ClaudeHandoverDriver.Fixture => new ClaudeHandoverDriver(Path.Combine(scratch, "ch" + Guid.NewGuid().ToString("N")[..8])),
-                                ChatThreadDriver.Fixture => new ChatThreadDriver(Path.Combine(scratch, "ct" + Guid.NewGuid().ToString("N")[..8])),
-                                ChatAutoMoveDriver.Fixture => new ChatAutoMoveDriver(Path.Combine(scratch, "ca" + Guid.NewGuid().ToString("N")[..8])),
-                                ChatJudgeDriver.Fixture => new ChatJudgeDriver(Path.Combine(scratch, "cj" + Guid.NewGuid().ToString("N")[..8])),
-                                DesktopsDriver.Fixture => new DesktopsDriver(Path.Combine(scratch, "d" + Guid.NewGuid().ToString("N")[..8])),
-                                TakeoverDriver.Fixture => new TakeoverDriver(Path.Combine(scratch, "t" + Guid.NewGuid().ToString("N")[..8])),
-                                LeaseExitDriver.Fixture => new LeaseExitDriver(),
-                                WaiterDriver.Fixture => new WaiterDriver(),
-                                EscalationDriver.Fixture => new EscalationDriver(),
-                                PollDriver.Fixture => new PollDriver(),
-                                FollowDriver.Fixture => new FollowDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
-                                FollowAnswerDriver.Fixture => new FollowAnswerDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
-                                FollowRecoveryDriver.Fixture => new FollowRecoveryDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
-                                ReplyHearerDriver.Fixture => new ReplyHearerDriver(Path.Combine(scratch, "rh" + Guid.NewGuid().ToString("N")[..8])),
-                                FollowClearDriver.Fixture => new FollowClearDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
-                                HostConnectionDriver.Fixture => new HostConnectionDriver(ModelHost.Shared()),
-                                HostConnectionDriver.SshFixture => new HostConnectionDriver(ModelHost.Ssh()),
-                                HostDropDriver.Fixture => new HostDropDriver(),
-                                HostLeftAndBackDriver.Fixture => new HostLeftAndBackDriver(),
-                                WindowSubscriptionDriver.Fixture => new WindowSubscriptionDriver(),
-                                HostStopDriver.Fixture => new HostStopDriver(),
-                                HostOvertakenDriver.Fixture => new HostOvertakenDriver(),
-                                HostJoinDriver.Fixture => new HostJoinDriver(),
-                                AnswersDriver.Fixture => new AnswersDriver(Path.Combine(scratch, "a" + Guid.NewGuid().ToString("N")[..8])),
-                                MailboxDurableDriver.Fixture => new MailboxDurableDriver(Path.Combine(scratch, "m" + Guid.NewGuid().ToString("N")[..8])),
-                                AnswerAckRaceDriver.Fixture => new AnswerAckRaceDriver(Path.Combine(scratch, "ar" + Guid.NewGuid().ToString("N")[..8])),
-                                AnswerHeardDriver.Fixture => new AnswerHeardDriver(Path.Combine(scratch, "ah" + Guid.NewGuid().ToString("N")[..8])),
-                                AnswerChangedDriver.Fixture => new AnswerChangedDriver(Path.Combine(scratch, "ac" + Guid.NewGuid().ToString("N")[..8])),
-                                AnswerTwiceRaceDriver.Fixture => new AnswerTwiceRaceDriver(Path.Combine(scratch, "at" + Guid.NewGuid().ToString("N")[..8])),
-                                HandoverRequestsDriver.Fixture => new HandoverRequestsDriver(Path.Combine(scratch, "hr" + Guid.NewGuid().ToString("N")[..8])),
-                                MailReaderRaceDriver.Fixture => new MailReaderRaceDriver(Path.Combine(scratch, "mr" + Guid.NewGuid().ToString("N")[..8])),
-                                TileStartRaceDriver.Fixture => new TileStartRaceDriver(Path.Combine(scratch, "ts" + Guid.NewGuid().ToString("N")[..8])),
-                                OutboxCourierDriver.Fixture => new OutboxCourierDriver(Path.Combine(scratch, "oc" + Guid.NewGuid().ToString("N")[..8])),
-                                OutboxOldReceiverDriver.Fixture => new OutboxOldReceiverDriver(Path.Combine(scratch, "oo" + Guid.NewGuid().ToString("N")[..8])),
-                                OutboxTwoCouriersDriver.Fixture => new OutboxTwoCouriersDriver(Path.Combine(scratch, "ot" + Guid.NewGuid().ToString("N")[..8])),
-                                OutboxDrainDriver.Fixture => new OutboxDrainDriver(Path.Combine(scratch, "od" + Guid.NewGuid().ToString("N")[..8])),
-                                OutboxNowDriver.Fixture => new OutboxNowDriver(Path.Combine(scratch, "on" + Guid.NewGuid().ToString("N")[..8])),
-                                OutboxPhoneDriver.Fixture => new OutboxPhoneDriver(Path.Combine(scratch, "op" + Guid.NewGuid().ToString("N")[..8])),
-                                OutboxSameIdDriver.Fixture => new OutboxSameIdDriver(Path.Combine(scratch, "os" + Guid.NewGuid().ToString("N")[..8])),
-                                OutboxAnswerDriver.Fixture => new OutboxAnswerDriver(Path.Combine(scratch, "oa" + Guid.NewGuid().ToString("N")[..8])),
-                                OutboxSettingDriver.Fixture => new OutboxSettingDriver(Path.Combine(scratch, "oe" + Guid.NewGuid().ToString("N")[..8])),
-                                UserConsentDriver.Fixture => new UserConsentDriver(),
-                                SecretStoreDriver.Fixture => new SecretStoreDriver(),
-                                LoadDriver.Fixture => new LoadDriver(),
-                                SaveDownloadDriver.Fixture => new SaveDownloadDriver(Path.Combine(scratch, "sd" + Guid.NewGuid().ToString("N")[..8])),
-                                DbLimitDriver.Fixture => new DbLimitDriver(Path.Combine(scratch, "db" + Guid.NewGuid().ToString("N")[..8])),
-                                DbLimitThreadDriver.Fixture => new DbLimitThreadDriver(),
-                                _ => null,
-                            };
-                            reply = driver is null ? Reply.Unsupported($"no fixture '{request.Fixture}'")
+                            driver = Fixtures.Make(request.Fixture, scratch);
+                            reply = driver is null ? Reply.Fault($"no driver names the fixture '{request.Fixture}'")
                                 : await driver.StartAsync() ?? Reply.Ok();
                             break;
                         case "perform":
@@ -198,6 +134,12 @@ sealed class Peer
 
     public JsonElement? Reply(int id) => _sink.Reply(id);
 
+    /// <summary>The last notification of <paramref name="method"/>.</summary>
+    public JsonElement? Told(string method) => _sink.Told(method);
+
+    /// <summary>The notifications it was sent, in order.</summary>
+    public IReadOnlyList<JsonElement> Notices => _sink.Notices;
+
     /// <summary>Completes when the daemon has written another whole frame. Take it before looking for a reply, so one
     /// written in between is not waited for.</summary>
     public Task NextFrame => _sink.NextFrame;
@@ -208,9 +150,19 @@ sealed class Peer
         private readonly object _gate = new();
         private readonly List<byte> _partial = [];
         private readonly Dictionary<int, JsonElement> _replies = [];
+        private readonly List<JsonElement> _notices = [];
         private TaskCompletionSource _next = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task NextFrame { get { lock (_gate) return _next.Task; } }
+        public IReadOnlyList<JsonElement> Notices { get { lock (_gate) return [.. _notices]; } }
+        public JsonElement? Told(string method)
+        {
+            lock (_gate)
+            {
+                var last = _notices.FindLastIndex(n => n.GetProperty("method").GetString() == method);
+                return last < 0 ? null : _notices[last];
+            }
+        }
         public JsonElement? Reply(int id) { lock (_gate) return _replies.TryGetValue(id, out var frame) ? frame : null; }
 
         private void Take(ReadOnlySpan<byte> bytes)
@@ -225,6 +177,7 @@ sealed class Peer
                     {
                         var frame = JsonSerializer.Deserialize<JsonElement>(_partial.ToArray());
                         if (frame.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.Number) _replies.TryAdd(i.GetInt32(), frame);
+                        else if (frame.TryGetProperty("method", out _)) _notices.Add(frame);
                         framed = true;
                     }
                     _partial.Clear();

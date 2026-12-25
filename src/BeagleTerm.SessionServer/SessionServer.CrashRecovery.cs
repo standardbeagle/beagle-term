@@ -87,7 +87,7 @@ public sealed partial class SessionServer
         {
             started?.Invoke();
             var live = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var p in _processHandler.HandoverCandidates())
+            foreach (var p in _processHandler.HandoverCandidates().Concat(_processHandler.PipeHandoverCandidates()))
             {
                 if (p.Connection is not HostPtyConnection { Client: { IsClosed: false } client } host) continue;
                 if (!client.Has(BeagleTerm.PtyHost.Protocol.PtyHostProtocol.Features.Note)) return;
@@ -136,27 +136,25 @@ public sealed partial class SessionServer
 
     private async Task WriteCrashNoteAsync(ManagedProcess p, HostPtyConnection host, PtyHostClient client)
     {
-        var manager = ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault();
+        var manager = ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault() is { } handed
+            ? handed with { WindowHeld = false } : null; // as the terminal's (NoteOf)
         // Its runspace is on another machine: nothing here can give the terminal its session back.
         if (manager?.ConnectionKind == nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote)) return;
 
         _crashNotes.TryGetValue(p.Id, out var last);
         if (last is not null && last.Session != host.Session) last = null;
+        if (!p.HasScreen)
+        {
+            await WritePipeNoteAsync(p, host, client, manager, last).ConfigureAwait(false);
+            return;
+        }
 
         var (screen, offset) = (last?.Screen, last?.Offset ?? 0);
         var screenDue = CrashNotes.ScreenDue(last?.Offset, host.Consumed, !Secrets.SecretLeaseCache.Process.Redaction.IsEmpty);
         if (screenDue && p.Pump.CheckpointScreen() is { } now) (screen, offset) = now;
         else if (last is null) return; // a secret's possible start is held back this instant: the next pass
 
-        var stable = Environment.TickCount64 - _servingSince >= CrashNotes.StableAfter.TotalMilliseconds;
-        var note = new CrashNote
-        {
-            DaemonInstanceId = InstanceId,
-            Lineage = PredecessorInstanceIds.Count > 0 ? [.. PredecessorInstanceIds] : null,
-            Attempts = stable ? 0 : _adoptedAttempts.GetValueOrDefault(p.Id),
-            Manager = manager,
-            Process = ForNote(_processHandler.DescribeForHandover(p, -1, -1, screen: null, new HostTerminal(host.PipeName, host.Session, 0))),
-        };
+        var note = NoteOf(p, host, manager);
         var facts = WithoutOutputTime(note).Write();
         if (last is not null && last.Offset == offset && string.Equals(last.Facts, facts, StringComparison.Ordinal)) return;
 
@@ -170,6 +168,49 @@ public sealed partial class SessionServer
         _crashNotes[p.Id] = new WrittenNote(host.Session, facts, screen, offset);
     }
 
+    /// <summary>What a note says of a process besides its output: the offset is filled in by who knows it.</summary>
+    private CrashNote NoteOf(ManagedProcess p, HostPtyConnection host, HandedManager? manager)
+    {
+        var stable = Environment.TickCount64 - _servingSince >= CrashNotes.StableAfter.TotalMilliseconds;
+        return new CrashNote
+        {
+            DaemonInstanceId = InstanceId,
+            Lineage = PredecessorInstanceIds.Count > 0 ? [.. PredecessorInstanceIds] : null,
+            Attempts = stable ? 0 : _adoptedAttempts.GetValueOrDefault(p.Id),
+            Manager = manager,
+            Process = ForNote(_processHandler.DescribeForHandover(p, -1, -1, screen: null, new HostTerminal(host.PipeName, host.Session, 0))),
+        };
+    }
+
+    /// <summary>
+    /// The note of a pipes process (<c>/claude</c>). Its conversation is in its transcript, where every chunk says where in
+    /// the stream it ends, so the note holds only what the line protocol's readers knew at one place in it. Nothing waits
+    /// for the file: what it has not taken yet when this server crashes, the host has. Written after every pass with output,
+    /// not after a quarter of the ring as a screen is, because it is small.
+    /// </summary>
+    private async Task WritePipeNoteAsync(ManagedProcess p, HostPtyConnection host, PtyHostClient client, HandedManager? manager, WrittenNote? last)
+    {
+        CrashNote note;
+        long offset;
+        for (var tries = 1; ; tries++)
+        {
+            if (p.CheckpointPipeState() is not { } now) return;
+            offset = now.Offset;
+            note = NoteOf(p, host, manager);
+            note = note with { Format = CrashNote.PipeFormat, Process = note.Process! with { PipeState = now.State } };
+            // All of it of one moment: a turn that ended in between would end again on the next server.
+            if (p.StandsAt(offset)) break;
+            if (tries == 5) return; // the last note stands, and the next pass tries again
+        }
+        var facts = WithoutOutputTime(note).Write();
+        if (last is not null && last.Offset == offset && string.Equals(last.Facts, facts, StringComparison.Ordinal)) return;
+
+        var text = (note with { Process = note.Process! with { Host = new HostTerminal(host.PipeName, host.Session, offset) } }).Write();
+        // Refused when the process is no longer ours, or in the middle of one huge line: the last note stands, and the next pass tries again.
+        if (await client.NoteAsync(host.Session, text, CancellationToken.None).ConfigureAwait(false))
+            _crashNotes[p.Id] = new WrittenNote(host.Session, facts, null, offset);
+    }
+
     /// <summary>
     /// When output last arrived changes with every chunk and the next server learns it from the replay; when it last needed
     /// input moves with every tick of a wait: neither is a reason to write.
@@ -181,17 +222,20 @@ public sealed partial class SessionServer
             {
                 Activity = p.Activity is { } activity ? activity with { LastOutputAt = null } : null,
                 Turn = p.Turn is { } turn ? turn with { LastNeedsInputAt = null } : null,
+                PipeState = p.PipeState is { } pipe ? pipe with { LastOutputAt = null } : null,
             },
         };
 
     /// <summary>
     /// The user's unsent line moves with every key and is gone by the time a crash is over; and how long it is may be how
-    /// long a password is, which no note keeps. A held resume line may be typed after the note was written.
+    /// long a password is, which no note keeps; how many keys were taken says the same. A held resume line may be typed after the note was written.
     /// </summary>
     internal static HandedProcess ForNote(HandedProcess p) => p with
     {
         Activity = p.Activity is { Draft: not null } activity ? activity with { Draft = null } : p.Activity,
         HeldResume = p.HeldResume is { } held ? held.LeftToUser() : null,
+        TypedKeys = null,
+        WindowHeld = false, // who held it when the note was written says little about when it is read
     };
 
     /// <summary>
@@ -321,8 +365,9 @@ public sealed partial class SessionServer
         get
         {
             ReadingLeftForTests?.Invoke();
+            var unread = _hostUnread; // first: a pass names what is left before it clears this
             var ids = _left.Values.ToList();
-            return ([.. ids.OfType<string>()], _hostUnread || ids.Any(i => i is null));
+            return ([.. ids.OfType<string>()], unread || ids.Any(i => i is null));
         }
     }
 
@@ -378,6 +423,7 @@ public sealed partial class SessionServer
                     {
                         var all = _left.ToArray(); // gone, with all it held
                         _hostUnread = false;
+                        if (scan) HostScanned();
                         NoteLeft([], [.. all.Select(l => l.Key)]);
                         await _messageHandler.OnNeverTakenOverAsync([.. all.Select(l => l.Value).OfType<string>()]).ConfigureAwait(false);
                     }
@@ -421,7 +467,7 @@ public sealed partial class SessionServer
                 foreach (var l in tried.OfType<Left>()) _left[l.Session] = l.ProcessId ?? _left.GetValueOrDefault(l.Session);
                 NoteHeldElsewhere(client, listed);
                 if (unread) _hostUnread = false;
-                if (scan) _scanHost = false;
+                if (scan) HostScanned();
                 // One another server holds now has not ended.
                 var ended = gone.Except(listed.Select(s => s.Session)).Concat(tried.OfType<Ended>().Select(t => t.Session))
                     .Select(s => _left.GetValueOrDefault(s)).OfType<string>().ToList();
@@ -446,6 +492,8 @@ public sealed partial class SessionServer
     private Timer? _heldTimer;
     private Timer? _scanTimer;
     private volatile bool _scanHost;
+    /// <summary>That look is still to come: terminals nobody named may run in the host until then.</summary>
+    private volatile bool _hostScanDue;
 
     /// <summary>How often the host is asked whether another server let its terminals go.</summary>
     internal TimeSpan HeldElsewhereRetryEvery { get; set; } = TimeSpan.FromSeconds(30);
@@ -475,7 +523,21 @@ public sealed partial class SessionServer
     private void ScheduleHostScan()
     {
         lock (_leftLock)
-            _scanTimer ??= new Timer(_ => { _scanHost = true; _ = TakeOverLeftAsync(); }, null, HostScanDelay, Timeout.InfiniteTimeSpan);
+        {
+            // Again until one look came about: a host may not answer, and another pass may be under way.
+            _scanTimer ??= new Timer(_ => { _scanHost = true; _ = TakeOverLeftAsync(); }, null, HostScanDelay, HostScanDelay);
+            _hostScanDue = true;
+        }
+    }
+
+    private void HostScanned()
+    {
+        lock (_leftLock)
+        {
+            _scanHost = _hostScanDue = false;
+            _scanTimer?.Dispose();
+            _scanTimer = null;
+        }
     }
 
     private void StopHostWatches()
@@ -490,7 +552,7 @@ public sealed partial class SessionServer
     }
 
     private abstract record TakeOver(uint Session);
-    private sealed record Recovered(uint Session, CrashNote Note, HostPtyConnection Connection, IReadOnlyList<ReplayPiece> Replay) : TakeOver(Session);
+    private sealed record Recovered(uint Session, CrashNote Note, HostPtyConnection Connection, IReadOnlyList<ReplayPiece> Replay, bool Exited) : TakeOver(Session);
     /// <summary>Cannot be taken over, now or later: its terminal is ended.</summary>
     private sealed record Ended(uint Session) : TakeOver(Session);
     /// <summary>Did not answer in time: left running, and tried again (<see cref="TakeOverLeftAsync"/>).</summary>
@@ -517,19 +579,39 @@ public sealed partial class SessionServer
             // One whose program has ended is taken over for its exit code and last screen. It gets no new notes, so nothing
             // would ever reset its count: it has none.
             if (session.Exited) note = note with { Attempts = 0 };
+            long? skipTo = null;
+            var noted = note.Process.Host!.Offset;
             if (note.Attempts >= CrashNote.MaxAttempts)
             {
                 // Its saved screen or the output after it may be what takes servers down. The program is neither: it is
                 // taken over from here on, with an empty screen until it draws again.
-                note = note with { Process = note.Process with { Screen = null, Host = note.Process.Host! with { Offset = kept.SentTo } } };
+                note = note with
+                {
+                    Process = note.Process with
+                    {
+                        Screen = null,
+                        Host = note.Process.Host! with { Offset = kept.SentTo },
+                        PipeState = note.Process.PipeState is { } was ? WithoutItsReaders(was) : null,
+                    },
+                };
+                skipTo = kept.SentTo;
                 ServerLog.Log($"crash-recovery: {note.Attempts} session servers in a row went down soon after taking over {Short(processId)} " +
                     $"(pid {session.Pid}); taking it over without its saved screen");
             }
             var from = note.Process!.Host!.Offset;
+            var pipe = note.Process.PipeState;
+            if (pipe is not null)
+                (pipe, from) = await WithConversationAsync(processId, pipe, noted, kept.SentTo, skipTo, step.Token).ConfigureAwait(false);
             connection = await client.AttachAsync(session.Session, from, session.Pid, step.Token).ConfigureAwait(false);
             // Counted before its state is used: should that be what takes this server down, the next one sees it.
             if (!session.Exited) note = note with { Attempts = note.Attempts + 1 };
             await client.NoteAsync(session.Session, note.Write(), step.Token).ConfigureAwait(false);
+
+            if (pipe is not null)
+            {
+                // Nothing of a pipe is replayed on the side: what the transcript lacks is read as live output, into the ring and the file.
+                return new Recovered(session.Session, note with { Process = note.Process with { PipeState = pipe } }, connection, [], session.Exited);
+            }
 
             // What the last server had put into its screen is replayed onto the screen here, silently, before anything observes the
             // terminal: its bells and notifications were raised once already. What came after it is read live.
@@ -563,7 +645,7 @@ public sealed partial class SessionServer
                 output.SetLength(0);
                 missing = 0;
             }
-            return new Recovered(session.Session, note, connection, replay);
+            return new Recovered(session.Session, note, connection, replay, session.Exited);
         }
         catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or PtyHostRequestException or InvalidDataException)
         {
@@ -576,12 +658,90 @@ public sealed partial class SessionServer
         }
     }
 
+    /// <summary>A chat whose servers keep going down: what their readers held is left out. The conversation is not.</summary>
+    private static HandedPipeState WithoutItsReaders(HandedPipeState was) => new()
+    {
+        Ring = was.Ring,
+        LastOutputAt = was.LastOutputAt,
+        TurnTrackingRequested = was.TurnTrackingRequested,
+        ClaudeInit = was.ClaudeInit is { } init ? init with { Line = null, Overlong = true } : null,
+        ClaudeArgv = was.ClaudeArgv,
+        ClaudeCwd = was.ClaudeCwd,
+        TranscriptBound = was.TranscriptBound,
+        Secrets = was.Secrets,
+        AtUnknownPlace = true,
+    };
+
+    /// <summary>
+    /// <paramref name="state"/>, which is exact at <paramref name="noted"/>, with its conversation from the transcript, and
+    /// where in the stream to read on: where the transcript ends. Its lines are kept as they are, never read again from the
+    /// host, whose output is raw: the last server had replaced the values of secrets this one may not hold. The file and the
+    /// note need not agree. Of a file that is ahead, the readers are given the rest; what one that is behind is read
+    /// anew, the readers have had (<see cref="HandedPipeState.ReadThrough"/>).
+    /// <paramref name="skipTo"/>: what the file lacks before this is left out, and said to be missing.
+    /// </summary>
+    private async Task<(HandedPipeState State, long From)> WithConversationAsync(string processId, HandedPipeState state, long noted, long sent, long? skipTo, CancellationToken ct)
+    {
+        if (_transcripts is not { } store) return (state, skipTo ?? noted);
+        try
+        {
+            if (await store.LoadAsync(ManagedProcess.TranscriptKind, processId, ct).ConfigureAwait(false) is not { } kept) return (state, skipTo ?? noted);
+            var lines = kept.Lines;
+            long from;
+            if (PipeStreamMark.End(lines) is { } end && end.Offset <= sent)
+            {
+                from = end.Offset;
+                if (end.Lines < lines.Count)
+                {
+                    // The start of a chunk whose end was held back as a possible secret: the host sends all of it.
+                    lines = [.. lines.Take(end.Lines)];
+                    await store.ResetAsync(ManagedProcess.TranscriptKind, processId, kept.Header, lines, ct).ConfigureAwait(false);
+                }
+            }
+            else
+            {
+                // At most the last moments stand in it twice. Something missing would be worse.
+                from = noted;
+                ServerLog.Log($"crash-recovery: the transcript of {Short(processId)} does not say where it ends; it is kept whole and continued from its note");
+            }
+
+            var behind = PipeStreamMark.Behind(lines, noted);
+            var chunks = new List<string>(lines.Count);
+            var unread = 0;
+            for (var i = 0; i < lines.Count; i++)
+            {
+                if (i == behind.Line) unread = chunks.Count;
+                if (!PipeStreamMark.Is(lines[i]) && System.Buffers.Text.Base64.IsValid(lines[i])) chunks.Add(lines[i]);
+            }
+            if (behind.Line >= lines.Count) unread = chunks.Count;
+            // Numbered back from the last one, whose number clients were given; the file may hold more or fewer than the ring did.
+            var counts = state.Ring ?? new RingHandover(0, 0, 0, false, []);
+            var next = Math.Max(counts.NextSeq + chunks.Count - unread, chunks.Count);
+            var left = skipTo is { } to && to > from ? to - from : 0;
+            return (state with
+            {
+                Ring = counts with { NextSeq = next, HeadTorn = false, Chunks = [.. chunks.Select((c, i) => new RingChunk(next - chunks.Count + i, c))] },
+                ReadThrough = from < noted && left == 0 ? noted : 0,
+                Unread = !state.AtUnknownPlace && unread < chunks.Count ? unread : null,
+                AtUnknownPlace = state.AtUnknownPlace || (from > noted && !behind.Exact),
+                LeftOut = left,
+            }, from + left);
+        }
+        // Not a reason to end a chat that runs, nor to show it empty: it is asked for again.
+        catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException)
+        {
+            throw new IOException($"the transcript could not be read or written: {ex.GetType().Name}", ex);
+        }
+    }
+
     /// <summary>The recovered terminals as a handover's package: what <see cref="AdoptHandover"/> takes.</summary>
     private static AdoptionPackage PackageOf(IReadOnlyList<Recovered> taken)
     {
         // The last server's terminals can carry notes from before it (it went before it wrote its own): the longest
         // lineage is the newest server, and every other one named is its ancestor.
         var newest = taken.MaxBy(r => r.Note.Lineage?.Count ?? 0)!.Note;
+        var terminals = taken.Where(r => r.Note.Process!.PipeState is null).ToList();
+        var pipes = taken.Where(r => r.Note.Process!.PipeState is not null).ToList();
         var manifest = new HandoverManifest
         {
             FormatVersion = HandoverManifest.HostFormat,
@@ -589,12 +749,14 @@ public sealed partial class SessionServer
             DonorLineage = [.. (newest.Lineage ?? []).Concat(taken.SelectMany(r => (r.Note.Lineage ?? []).Prepend(r.Note.DaemonInstanceId))).Distinct()],
             DonorPid = 0, // gone already: nothing waits for it
             AnswersOnDisk = true,
-            Processes = taken.Select(r => r.Note.Process!).ToList(),
+            Processes = terminals.Select(r => r.Note.Process!).ToList(),
+            Pipes = pipes.Count > 0 ? pipes.Select(r => r.Note.Process!).ToList() : null,
             Managers = taken.Select(r => r.Note.Manager).OfType<HandedManager>().DistinctBy(m => m.Id).ToList(),
         };
-        return new AdoptionPackage(manifest, [.. taken.Select(r => r.Connection)], [], [])
+        return new AdoptionPackage(manifest, [.. terminals.Select(r => r.Connection)], [], [], [.. pipes.Select(r => r.Connection)])
         {
-            Replays = [.. taken.Select(r => r.Replay)],
+            Replays = [.. terminals.Select(r => r.Replay)],
+            Ended = taken.Where(r => r.Exited).Select(r => r.Note.Process!.Id).ToHashSet(StringComparer.Ordinal),
         };
     }
 

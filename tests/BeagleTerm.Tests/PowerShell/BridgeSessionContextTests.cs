@@ -478,6 +478,24 @@ public class BridgeSessionContextTests : IDisposable
         Assert.Null(await _context.ResolveLaunchAsync("htop"));
     }
 
+    // The daemon does not know the session the line was typed in: said as that, so the page can reconnect and ask again.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Resolve_WhenTheNamedSessionHasEnded_SaysSo(bool launch)
+    {
+        _manager.Bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, null, new JsonRpcError(JsonRpcProtocol.InvalidParams,
+            "Session manager not found",
+            JsonDocument.Parse("""{"sessionManagerId":"sm-old","daemonInstanceId":"d2"}""").RootElement)));
+
+        var ex = await Assert.ThrowsAsync<SessionEndedException>(async () =>
+        {
+            if (launch) await _context.ResolveLaunchAsync("cdsp", "sm-old");
+            else await _context.ResolvePtyAsync("git status", "sm-old");
+        });
+        Assert.Equal(SessionEndedException.Text, ErrorSanitizer.ForClient(ex));
+    }
+
     [Theory]
     [InlineData("""{"argv": null}""")]
     [InlineData("""{"argv": []}""")]

@@ -21,7 +21,7 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { railClock } from '$lib/stores/rail.svelte';
   import { ago } from '$lib/utils/review-list';
-  import { KIND_WORD, noticeHeadline, noticeTldr } from '$lib/utils/notice-acts';
+  import { callsToAct, kindWord, noticeHeadline, noticeTldr } from '$lib/utils/notice-acts';
 
   interface Props {
     windowKey: string;
@@ -92,8 +92,8 @@
     <span class="name">{name}</span>
     <span class="count">{unread.length ? `${unread.length} unread` : list.length || lists.earlier.length ? 'all read' : 'no notices'}</span>
     <span class="grow"></span>
-    {#if unread.length}
-      <button type="button" class="link" onclick={() => void notices.markRead(list).then(report)}>Mark all read</button>
+    {#if list.some((n) => !n.cleared)}
+      <button type="button" class="link" onclick={() => void notices.clear(list).then(report)}>Mark all read</button>
     {/if}
     {#if list.length}
       <button type="button" class="link" data-testid="notices-dismiss-all" onclick={() => void notices.dismiss(list).then(report)}>Dismiss all</button>
@@ -119,11 +119,11 @@
     {#each items as n (n.id)}
       {@const headline = noticeHeadline(n)}
       {@const tldr = noticeTldr(n)}
-      {@const verb = n.answerable ? 'Answer' : n.kind === 'action' ? 'Act' : 'Read'}
+      {@const verb = n.answerable ? 'Answer' : callsToAct(n) ? 'Act' : 'Read'}
       <li
         class="notice"
         class:unread={!n.readAt}
-        class:action={n.kind === 'action'}
+        class:action={callsToAct(n)}
         class:shown={shownRef?.hostKey === n.hostKey && shownRef?.noticeId === n.id}
         data-notice={n.id}
         data-testid="project-notice"
@@ -132,12 +132,12 @@
           type="button"
           class="head"
           data-testid="notice-row"
-          title={n.kind === 'action' ? 'Open it beside the terminals to act on it' : 'Read it beside the terminals'}
+          title={callsToAct(n) ? 'Open it beside the terminals to act on it' : 'Read it beside the terminals'}
           onclick={() => openBeside(n)}
         >
           <span class="top">
             <span class="dot" aria-hidden="true"></span>
-            <span class="kind" class:warn={n.severity !== 'info'}>{KIND_WORD[n.kind]}</span>
+            <span class="kind" class:warn={n.severity !== 'info' && !n.resolved}>{kindWord(n)}</span>
             <span class="grow"></span>
             <span class="when"><When at={n.updatedAt}>{ago(n.updatedAt, railClock.now)}</When></span>
           </span>
@@ -181,6 +181,8 @@
     align-items: baseline;
     gap: 6px;
     min-width: 0;
+    /* The list's filter button lies over its top right corner (DesktopSidebar, .filter-pin): with the card's own edge, 38px clear. */
+    padding-right: 26px;
   }
   .name {
     font-weight: 600;

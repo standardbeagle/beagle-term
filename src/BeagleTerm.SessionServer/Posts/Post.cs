@@ -5,14 +5,40 @@ using BeagleTerm.Capabilities;
 
 namespace BeagleTerm.SessionServer.Posts;
 
-/// <summary>A button on a post. <see cref="Effect"/>: <c>event</c>, <c>open-panel:&lt;id&gt;</c>, <c>open-file:&lt;path&gt;[:&lt;line&gt;]</c>, <c>command:&lt;line&gt;</c>.</summary>
+/// <summary>A button on a post. <see cref="Effect"/>: <c>event</c>, <c>open-panel:&lt;id&gt;</c>, <c>open-file:&lt;path&gt;[:&lt;line&gt;]</c>, <c>open-terminal:&lt;process id&gt;</c>, <c>command:&lt;line&gt;</c>.</summary>
 internal sealed record PostAction(string Id, string Label, string Effect);
 
-/// <summary>Who posted: the terminal its token proved, by name, the agent running in it, and its pane.</summary>
-internal sealed record PostFrom(string? ProcessId, string? Name, string? Agent, string? PaneId = null);
+/// <summary>
+/// Who posted: the terminal its token proved, by name, the agent running in it, and its pane; and the owner it proved by a
+/// secret, for a program that is another process next time.
+/// </summary>
+internal sealed record PostFrom(string? ProcessId, string? Name, string? Agent, string? PaneId = null, NoticeOwner? Owner = null);
 
-/// <summary>The user pressed one of a post's actions.</summary>
-internal sealed record PostPressed(string ActionId, DateTime At);
+/// <summary>
+/// The terminal a post is about, when that is not the one that posted it: where "Go to terminal" goes, and the name its label
+/// says. <see cref="Host"/> is another host's owner key, as a window reported it; null for this host. Checked when it is
+/// posted (<see cref="TerminalReference"/>); it may have ended since, which the window says.
+/// </summary>
+internal sealed record PostTerminal(string ProcessId, string Name, string? PaneId = null, string? Host = null)
+{
+    internal object Wire() => new { processId = ProcessId, name = Name, paneId = PaneId, host = Host };
+}
+
+/// <summary>
+/// The user pressed one of a post's actions. <see cref="Said"/>: what came of it, in words for the user, where the daemon asked the
+/// question itself (<see cref="PressOutcome"/>); null where the press only tells the poster.
+/// </summary>
+internal sealed record PostPressed(string ActionId, DateTime At, string? Said = null);
+
+/// <summary>
+/// What came of a press on a question this daemon asked itself: what to tell the user, or why nothing was done. A refused press is not
+/// recorded, so the question stands with its buttons.
+/// </summary>
+internal sealed record PressOutcome(string? Said, string? Refused)
+{
+    internal static PressOutcome Done(string said) => new(said, null);
+    internal static PressOutcome Refuse(string why) => new(null, why);
+}
 
 /// <summary>
 /// What a post asked for no longer applies, and why (<see cref="InboxRule"/> decides): <c>pressed</c>,
@@ -77,7 +103,7 @@ internal sealed record PostAnswer(string? ActionId, IReadOnlyList<string> Choice
 /// <item>Asking: <see cref="Actions"/> (buttons), a simple <see cref="Ask"/> (options and/or free text), or the
 /// surface's own actions and fields.</item>
 /// <item>Lifecycle: <see cref="State"/> <c>open</c> → <c>answered</c> | <c>dismissed</c> | <c>withdrawn</c>;
-/// <see cref="ReadAt"/>; <see cref="Resolved"/> (<see cref="InboxRule"/>); the <see cref="Answer"/>;
+/// <see cref="ReadAt"/>; <see cref="ClearedAt"/>; <see cref="Resolved"/> (<see cref="InboxRule"/>); the <see cref="Answer"/>;
 /// <see cref="DismissedAt"/> — out of the queue, kept as a record (a post that asked).</item>
 /// <item>Where: its project (<see cref="ProjectKey"/>), its poster (<see cref="From"/>), its
 /// <see cref="Thread"/> — the id its answer is queued under, shared by every round of one interview.</item>
@@ -119,6 +145,25 @@ internal sealed record Post(
     bool Standing = false)
 {
     /// <summary>
+    /// When the user took it off their lists without answering ("Mark read", "Clear"). Unlike <see cref="ReadAt"/>, which opening it
+    /// sets too: a question that was opened is still to be answered (<see cref="PostStore.Cleared"/>). Null in a file from before it
+    /// was kept, so a question that was open then is listed again.
+    /// </summary>
+    public DateTime? ClearedAt { get; init; }
+
+    /// <summary>
+    /// The client a question was dismissed on (<see cref="ClientKinds"/>). Its own field, because <see cref="Resolved"/> keeps the first
+    /// reason: of a question whose terminal had ended first, nothing said that the user took it away, or where.
+    /// </summary>
+    public string? DismissedOn { get; init; }
+
+    /// <summary>
+    /// The processes that asked under its <see cref="Key"/> before the one that does now: one that still waits is told that its question
+    /// was replaced, however late it comes. Null when there were none.
+    /// </summary>
+    public IReadOnlyList<string>? AskedBefore { get; init; }
+
+    /// <summary>
     /// When what it says now was posted: a post replaced under its <see cref="Key"/> keeps its id and <see cref="CreatedAt"/>, and what the
     /// user was writing was for the one before. Unlike <see cref="UpdatedAt"/> it stands when the post is read or settled. Null in a file
     /// from before it was kept.
@@ -130,6 +175,20 @@ internal sealed record Post(
     /// is: the poster finds it and does not say the same again. Withdrawn it goes, for it is no longer so.
     /// </summary>
     public bool Standing { get; init; } = Standing;
+
+    /// <summary>The terminal it is about, when its poster named one; null: the poster's own.</summary>
+    public PostTerminal? Terminal { get; init; }
+
+    /// <summary>Whether it leads the user to <paramref name="processId"/>: as the terminal it is about, or by a button.</summary>
+    internal bool IsAbout(string processId) =>
+        Terminal?.ProcessId == processId || Actions.Any(a => a.Effect == TerminalReference.Effect + processId);
+
+    /// <summary>It leads to <paramref name="to"/>, where the agent of <paramref name="from"/> goes on.</summary>
+    internal Post About(string from, string to, string? paneId) => this with
+    {
+        Terminal = Terminal?.ProcessId == from ? Terminal with { ProcessId = to, PaneId = paneId } : Terminal,
+        Actions = [.. Actions.Select(a => a.Effect == TerminalReference.Effect + from ? a with { Effect = TerminalReference.Effect + to } : a)],
+    };
 
     /// <summary><see cref="Scope"/>: about the host as a whole (a server, a disk), not one project. Filed under <see cref="HostProjectKey"/>.</summary>
     internal const string HostScope = "host";
@@ -182,8 +241,9 @@ internal sealed record Post(
 
         string Said(Post p) => JsonSerializer.Serialize(p with
         {
-            From = asked.From, ReadAt = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null, DismissedAt = null,
-            Answer = null, Cwd = null, Repo = null, Routing = null,
+            From = asked.From, ReadAt = null, ClearedAt = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null, DismissedAt = null,
+            Terminal = null, Actions = [.. p.Actions.Select(a => a.Effect.StartsWith(TerminalReference.Effect, StringComparison.Ordinal) ? a with { Effect = TerminalReference.Effect } : a)],
+            Answer = null, Cwd = null, Repo = null, Routing = null, AskedBefore = null,
             Surface = p.Surface is null ? null : p.Surface with { Placement = "" },
             Round = p.Round is null ? null : p.Round with
             {

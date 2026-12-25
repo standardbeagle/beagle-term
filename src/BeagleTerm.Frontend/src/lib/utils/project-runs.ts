@@ -11,7 +11,7 @@
  */
 
 export type RunLineKind = 'build' | 'test' | 'lint' | 'ci';
-export type RunLineState = 'running' | 'waiting' | 'passed' | 'failed' | 'cancelled';
+export type RunLineState = 'running' | 'waiting' | 'passed' | 'failed' | 'cancelled' | 'cut-off';
 
 export interface RunLine {
   /** Unique across sources: `<source>:<id>`. */

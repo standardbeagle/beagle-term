@@ -279,6 +279,9 @@ internal sealed class LocalServerUnavailableException : InvalidOperationExceptio
         if (ex is OperationCanceledException or TimeoutException)
             return StillStarting(ex);
 
+        if (Policy.WindowsBlock.CodeOf(ex) is { } blocked)
+            return new(Prefix + Policy.WindowsBlock.Say("BeagleTerm.SessionServer", blocked), ex);
+
         if (ex is System.ComponentModel.Win32Exception)
             return new(Prefix + "Windows refused to start it (blocked by security software, or a damaged install). " +
                        "Reinstall BeagleTerm or allow BeagleTerm.SessionServer in your security software.", ex);
