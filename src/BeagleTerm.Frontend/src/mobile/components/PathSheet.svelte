@@ -88,7 +88,7 @@
 </script>
 
 <BottomSheet title={shown ? (shown.kind === 'url' ? 'Link' : 'File path') : 'Links on this screen'} {onclose}
-  testid={shown?.kind === 'url' ? 'link-sheet' : shown ? 'path-sheet' : 'links-sheet'} compact>
+  testid={shown?.kind === 'url' ? 'link-sheet' : shown ? 'path-sheet' : 'links-sheet'} compact padded>
   {#if shown}
     <p class="path" data-testid="path-sheet-path">{label}</p>
     {#if onComputerOnly(shown)}
