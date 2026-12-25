@@ -15,7 +15,7 @@ and `whenIdle`. The window and the CLI only render it and pass facts.
 |---|---|---|
 | `server.announceShutdown {action, reason, graceSeconds, whenIdle, untilIdle, immediately, replaceWith}` | window / operator | start a plan, or join the one in force (switch it to `whenIdle` or `untilIdle`, or `immediately` proceed). Reply: `{pending, proceeding, id, state, deadline, remainingMs, whenIdle, untilIdle, working, needsInput, terminals, plan}` |
 | `server.shutdownPreview` | anyone authenticated | the dry run, asked BEFORE a replace: `{total, working, needsInput, idle, other, quiet, graceSeconds, terminals: [{processId, paneId, name, state, cwd}], plan?}`. Announces nothing |
-| `server.cancelShutdown {id?, reason?}` | window / operator | cancel a pending plan. `{cancelled, reason: none-pending \| other-plan \| proceeding}` |
+| `server.cancelShutdown {id?, reason?, notComing?}` | window / operator | cancel a pending plan. With `id` and `notComing`, whoever announced a live upgrade says that it does not come after all, which also ends one that proceeds. `{cancelled, reason: none-pending \| other-plan \| proceeding}` |
 | `server.shutdownStatus` | anyone authenticated | `{pending, proceeding, plan\|null}`; `health.shutdown` carries the short flag |
 | `server.shutdown {reason, immediately, graceSeconds, whenIdle}` | window / operator | the existing stop; now announces first when terminals are running, `immediately` keeps the old behaviour |
 

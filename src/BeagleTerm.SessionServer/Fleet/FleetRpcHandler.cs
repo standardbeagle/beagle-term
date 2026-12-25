@@ -500,7 +500,9 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
         var callerPid = CallerIdentity.Of(client, request).ProcessId;
         if (callerPid is not null && !_isLive(callerPid)) callerPid = null;
         if (needsHolder && callerPid is null) { await FailAsync(client, request, "no-identity", ct); return; }
-        if (method is "fleet.release" or "fleet.unreserve" or "fleet.cancel" && callerPid is null) { await FailAsync(client, request, "no-identity", ct); return; }
+        // These act on what belongs to a terminal, so the terminal that asks is proven here first.
+        if (method is "fleet.release" or "fleet.unreserve" or "fleet.cancel" or "fleet.overuseReply" or "fleet.prio" or "fleet.startNow" && callerPid is null)
+        { await FailAsync(client, request, "no-identity", ct); return; }
 
         var args = new JsonObject();
         foreach (var f in ForwardFields)

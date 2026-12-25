@@ -84,7 +84,7 @@ internal sealed class PsRemoteLedger
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             File.WriteAllText(tmp, JsonSerializer.Serialize(entries));
-            File.Move(tmp, _path, overwrite: true);
+            SharedFile.Replace(tmp, _path);
         }
         catch (Exception ex)
         {

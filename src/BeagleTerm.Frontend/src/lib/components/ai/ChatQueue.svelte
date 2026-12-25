@@ -58,11 +58,25 @@
         <span class="queue-count">{waiting} queued</span>
         {#if queue.paused}
           <span class="queue-paused" role="status" data-testid="chat-queue-paused">Paused: {queue.paused}</span>
+          {#if queue.canSendUnsaved}
+            <button type="button" class="q-btn" onclick={() => onOp({ op: 'sendUnsaved' })} data-testid="chat-queue-send-unsaved"
+              title="Sends without saving first, until saving works again. After a restart, a prompt sent this way can be listed again.">Send anyway</button>
+          {/if}
           <button type="button" class="q-btn" onclick={() => onOp({ op: 'resume' })} data-testid="chat-queue-resume">Resume</button>
         {:else if queue.heldForUpgrade}
           <span class="queue-paused" role="status">Waiting for the session server update</span>
         {/if}
       </div>
+    {/if}
+    {#if queue.canSendUnsaved}
+      <p class="queue-paused queue-unsaved" role="status" data-testid="chat-queue-not-saved">
+        Not saved: {queue.saveProblem ?? 'the file could not be written'}. BeagleTerm keeps trying.
+        Send anyway doesn't wait for that; after a restart, check for prompts that are missing or listed again.
+      </p>
+    {:else if queue.notSaved && queue.items.length > 0}
+      <p class="queue-paused queue-unsaved" role="status" data-testid="chat-queue-not-saved">
+        These prompts aren't saved to disk yet{queue.saveProblem ? ` (${queue.saveProblem})` : ''}, so a restart would lose them. BeagleTerm keeps trying.
+      </p>
     {/if}
     <ul class="queue-items">
       {#each queue.items as item (item.id)}
@@ -189,6 +203,7 @@
     border-radius: 4px;
     font: inherit;
   }
+  .queue-unsaved { margin: 0; }
   .q-btn {
     padding: 1px 8px;
     background: var(--bg-tertiary);

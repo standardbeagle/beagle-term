@@ -263,7 +263,7 @@ public sealed class FleetStuckLeasesTests
         rig.Rows.Add(rig.Lease(quietFor: TimeSpan.Zero));
         rig.Rows.Add(Waiter(rig, "box-win"));
         await rig.PassAsync(Half);
-        Assert.True(rig.Check.Reply(rig.Mark!.Incident, "killed", null, null, Holder.ProcessId).Ok);
+        Assert.True(rig.Check.Reply(rig.Mark!.Incident, "killed", null, null, Holder).Ok);
         await rig.PassAsync(TimeSpan.FromMinutes(13));
         Assert.Empty(rig.Open);
         await rig.PassAsync(TimeSpan.FromMinutes(4));
@@ -336,11 +336,12 @@ public sealed class FleetStuckLeasesTests
         await rig.PassAsync(Half + TimeSpan.FromMinutes(17));
         var before = Assert.Single(rig.Open);
         var incident = rig.Mark!.Incident;
-        Assert.Equal("not-yours", rig.Check.Reply(incident, "finishing", null, null, "p-wait").Reason);
+        Assert.Equal("not-yours", rig.Check.Reply(incident, "finishing", null, null, Holder with { ProcessId = "p-wait" }).Reason);
+        Assert.Equal("not-yours", rig.Check.Reply(incident, "finishing", null, null, Holder with { Host = "elsewhere" }).Reason);
         Assert.Equal("not-yours", rig.Check.Reply(incident, "finishing", null, null, null).Reason);
         Assert.Equal(before, Assert.Single(rig.Open));
 
-        Assert.True(rig.Check.Reply(incident, "needs-user", "is this deploy still wanted?", null, Holder.ProcessId).Ok);
+        Assert.True(rig.Check.Reply(incident, "needs-user", "is this deploy still wanted?", null, Holder).Ok);
         await rig.PassAsync(TimeSpan.FromMinutes(1));
         var asked = Assert.Single(rig.Open);
         Assert.NotEqual(before.Id, asked.Id);
@@ -353,8 +354,8 @@ public sealed class FleetStuckLeasesTests
     public void Reply_NamesAnIncidentAndAKnownAction()
     {
         using var rig = new Rig();
-        Assert.Equal("bad-request", rig.Check.Reply("sl-1", "shrug", null, null, Holder.ProcessId).Reason);
-        Assert.Equal("not-found", rig.Check.Reply("sl-1", "finishing", null, null, Holder.ProcessId).Reason);
+        Assert.Equal("bad-request", rig.Check.Reply("sl-1", "shrug", null, null, Holder).Reason);
+        Assert.Equal("not-found", rig.Check.Reply("sl-1", "finishing", null, null, Holder).Reason);
         Assert.False(rig.Check.TryAnswer("x", FleetStuckLeases.QuestionIdPrefix + "1", FleetStuckLeases.LeaveChoice));
     }
 }
