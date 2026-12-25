@@ -608,6 +608,10 @@ The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reor
   sentence;
 - one section per project, each with its own pause toggle and an Add form (prompt, agent, priority,
   title);
+- the Add form opens with the host, project, agent and priority the user last chose. The daemon remembers them
+  (`BacklogChoices`, `backlog-choices.json` beside `backlog.db`; `choices` in `backlog.list` and `backlog.state`), from
+  adds made in a window only. Which host was last added to is kept by this computer's daemon (`backlog.choseHost`); a
+  host that is away stays chosen and says so;
 - rows with a `StateRing`, the title, a priority badge, why it waits or why it failed, and actions to
   move up or down, remove and retry, and "Clear finished" for the host;
 - for a running item, a link that focuses its terminal.

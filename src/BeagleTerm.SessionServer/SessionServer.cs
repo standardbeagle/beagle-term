@@ -389,7 +389,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         Capabilities.RepoIdentityCache repos, ProcessRpcHandler processes)
     {
         var dir = isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
-        var handler = new Projects.ProjectRpcHandler(new Projects.ProjectRegistry(Path.Combine(dir, "projects.db")))
+        // A test daemon's projects are all in temp folders: it judges none unless the test does.
+        var offer = isolatedStateRoot is null ? new Projects.ProjectOffer(Projects.FolderPlaces.ForThisHost()) : null;
+        var handler = new Projects.ProjectRpcHandler(new Projects.ProjectRegistry(Path.Combine(dir, "projects.db"), offer: offer))
         {
             ResolveRepo = cwd => repos.Get(cwd),
         };
@@ -401,6 +403,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         var posts = new Posts.PostStore(postsPath,
             legacy: new Posts.PostLegacySources(Path.Combine(dir, "notices.db"), Path.Combine(dir, "reviews.db"), Posts.PostRpcHandler.LegacyProjectOf),
             disk: new DiskSpaceGuard(postsPath, DiskSpaceGuard.FloorFromEnvironment(), "post store writes"));
+        offer?.Reasons.Add(new("unread notices", Keys: () => posts.IsPersistent ? posts.UnreadProjects() : null));
         processes.TileStarts.OpenFile = posts.OpenFile;
         processes.TileStarts.Load();
         var notices = new Posts.PostRpcHandler(posts, handler)
@@ -1282,6 +1285,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         var tracker = new Checks.CheckTracker(new Checks.CheckStore(file), RepoRootOf, _projectHandler.Config is { } config ? config.RecognizersFor : null);
         _processHandler.Checks = tracker;
         _checkStore = tracker.Store;
+        _checkStore.Beginning = folder => _projectHandler?.Registry.UseAt(folder);
         _checkHandler = new Checks.CheckRpcHandler(tracker, RepoRootOf) { Bus = _events };
     }
 
@@ -1335,7 +1339,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             {
                 var found = registry.Find(reference);
                 if (found.Entry is not null || found.Ambiguous.Count > 0 || !Path.IsPathFullyQualified(reference)) return found;
-                repos.Get(reference); // its Observed hook records the repository
+                // Asked for by name, so a temp folder counts too, as opening it would.
+                if (repos.Get(reference) is { State: BeagleTerm.Capabilities.RepoIdentityStates.Repo } repo) registry.Record(reference, repo, opened: true);
                 return registry.Find(reference);
             },
             Terminals = _projectSummaryHandler.TerminalsOfAsync,
@@ -1523,6 +1528,17 @@ public sealed partial class SessionServer : IAsyncDisposable
             AgentFolders = () => _processHandler.AgentFolders().Concat(_acpHandler.AgentFolders()),
             HasSession = () => _processHandler.CanStartBacklogItem,
         };
+        _projectHandler.Registry.Offer?.Reasons.AddRange(
+        [
+            new("backlog", Keys: () => service.Store.IsPersistent
+                ? service.List().Select(i => i.Project).Concat(_backlogHandler.Sources!.List().Select(s => s.Project)) : null),
+            new("running terminals", Folders: () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly)
+                .Select(p => _processHandler.CurrentCwdOf(p) ?? p.LaunchCwd).OfType<string>()),
+            new("running chats", Folders: _acpHandler.AgentFolders),
+            new("running operations", Folders: () => _operations.List(runningOnly: true).Select(o => o.Cwd).OfType<string>()),
+            new("running checks", Folders: () => (_checkStore?.List() ?? []).Where(r => r.State == Checks.CheckStates.Running)
+                .Select(r => r.Cwd ?? r.RepoRoot).OfType<string>()),
+        ]);
         _processHandler.HasOpenQuestion = HasOpenQuestion;
         // Its sources (DESIGN.md §8): other systems' work, imported and leased just before each item starts. The adapter
         // starts nothing until a source of its kind is configured.
@@ -1531,6 +1547,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             ResolveRepo = cwd => _smHandler.Repos.Get(cwd),
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
+            Choices = new Backlog.BacklogChoices(Path.Combine(dir, "backlog-choices.json")),
         };
         _processHandler.ExitObserved = (pid, code) => service.OnExited(pid, code);
         // The threads a /claude chat starts share the backlog's count of agents.
@@ -1596,6 +1613,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             SweepAbandonedSessionManagers();
             SweepExitedProcesses();
             _follow.Schedule();
+            _ = _projectHandler.Registry.ReviewIfDue();
         }), null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
     }
 
