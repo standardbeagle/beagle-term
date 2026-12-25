@@ -171,6 +171,8 @@ public sealed class NeedsYouTests
         Assert.Equal(("", ""), Decide([earlier with { ClearedAt = Now }], [At(state: "idle", said: "Shall I merge it?")]));
         var since = new ActivityWhy.Why(ActivityWhy.NeedsYou, "Waiting on you", "Which branch?", null, Now, null);
         Assert.Equal(("waiting", ""), Decide([earlier], [At(state: "needs-input", why: since)]));
+        // A guess read off the screen later may be of the same question, which still stands there.
+        Assert.Equal(("", ""), Decide([earlier], [At(inferred: InferredStatus.NeedsInput)]));
         // A prompt on its screen is another wait.
         var prompt = new PromptView("p", "Do you want to proceed?", [], []);
         Assert.Equal(("permission", ""), Decide([Note(ask: Choice) with { ReadAt = Now, ClearedAt = Now }], [At(state: "needs-input", prompt: prompt)]));

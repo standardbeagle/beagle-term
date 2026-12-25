@@ -179,7 +179,8 @@ internal static class NeedsYou
         }
         if (t.Outcome is { Kind: ActivityPublisher.AskedKind } outcome && !Quieted(outcome.At))
             return In(t, AttentionKinds.Question, outcome.Said, outcome.At);
-        if (t.Inferred is { State: StateSummary.InferredStatus.NeedsInput } guess && !Quieted(guess.At))
+        // A guess is as old as the screen it was read off, not as what is asked there: the question put away may still stand on it.
+        if (quietedAt is null && t.Inferred is { State: StateSummary.InferredStatus.NeedsInput } guess)
             return In(t, AttentionKinds.Waiting, guess.Title, guess.At) with { Guess = true };
         return null;
     }

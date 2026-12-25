@@ -194,7 +194,8 @@ terminal that has it in hand. Without one, nobody on this host has.
 - **A plan's questions are one wait**, answered together in their item. An item the user put back, or whose plan is being
   written again, asks nothing. Nor does any on a host that starts items without a plan.
 - **What the user put away stays away**: a dismissed notice, a question cleared or marked read without an answer, a cleared
-  wait, an ignored terminal. The terminal that asked such a question is not listed in its place.
+  wait, an ignored terminal. The terminal that asked such a question is not listed in its place, unless it stops at a prompt or
+  says itself that it waits for something that came up later. A guess read off its screen does not count: it may be of the same question.
 - **Empty is an answer.** Drafts, running checks and pull requests in the merge queue are in neither list.
 - **An agent's notice is the user's only when it asks**: a question, a title, summary or last line that ends on a question
   mark, or `--demand decide`. Kind `action` alone, or calling itself blocked, makes it an agent's.
