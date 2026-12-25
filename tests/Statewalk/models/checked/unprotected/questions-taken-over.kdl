@@ -1,0 +1,92 @@
+// UNPROTECTED VARIANT of ../questions-taken-over.kdl, for evidence only: what an agent says is enough, and nothing is looked at again.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-questions-taken-over"
+
+actor "user" role="user"
+actor "other" role="agent"
+actor "daemon" role="daemon"
+
+machine "First" {
+    state "Ended" initial=#true terminal=#true observe="no terminal runs its conversation" description="The agent that asked has ended."
+    state "Resumed" terminal=#true observe="a terminal runs its conversation" description="It runs again, as a new process."
+    instance "a"
+
+    action "resume" environment=#true description="the user resumes the first agent" {
+        move from="Ended" to="Resumed"
+        roles "user"
+    }
+}
+
+machine "Other" {
+    state "Runs" initial=#true terminal=#true observe="its terminal runs" description="The agent that goes on with the work."
+    state "Ended" terminal=#true observe="its terminal has ended" description="It is gone."
+    instance "b"
+
+    action "end" environment=#true description="the other agent ends" {
+        move from="Runs" to="Ended"
+        roles "daemon"
+    }
+}
+
+machine "Card" {
+    state "None" initial=#true terminal=#true observe="no card" description="Nobody has said anything."
+    state "Open" observe="the card waits in Needs you" description="The user is asked."
+    state "Yes" terminal=#true observe="Give them was pressed" description="The user gives them."
+    state "No" terminal=#true observe="Do not give them was pressed, or the card cleared" description="The user does not."
+    state "Gone" terminal=#true observe="the card was taken back" description="There is nothing left to decide."
+    instance "c"
+
+    action "declare" description="the other agent says it goes on with the work" {
+        move from="None" to="Open"
+        roles "agent"
+        requires "a is Ended and b is Runs and q is Waits"
+    }
+    action "yes" description="the user presses Give them" {
+        move from="Open" to="Yes"
+        roles "user"
+    }
+    action "no" description="the user presses Do not give them, or clears the card" {
+        move from="Open" to="No"
+        roles "user"
+    }
+    action "takeBack" environment=#true description="a pass finds nothing left to decide" {
+        move from="Open" to="Gone"
+        roles "daemon"
+        requires "a is Resumed or b is Ended or not (q is Waits)"
+    }
+}
+
+machine "Questions" {
+    state "Waits" initial=#true terminal=#true observe="from is the ended process" description="Kept for the first agent; the user can answer."
+    state "WithFirst" terminal=#true observe="from is the resumed process" description="The resumed agent has them."
+    state "WithOther" terminal=#true observe="from is the other process" description="The other agent has them."
+    instance "q"
+
+    action "backToFirst" environment=#true description="a pass gives them to the agent that was resumed" {
+        move from="Waits" to="WithFirst"
+        roles "daemon"
+        requires "a is Resumed"
+    }
+    action "give" environment=#true description="the agent said so: a pass gives them to it" {
+        move from="Waits" to="WithOther"
+        roles "daemon"
+        requires "not (c is None) and a is Ended"
+        effect instance="g" from="No" to="InTime"
+    }
+    action "giveLate" environment=#true description="a pass gives them to it without a look at the first agent" {
+        move from="Waits" to="WithOther"
+        roles "daemon"
+        requires "not (c is None) and a is Resumed"
+        effect instance="g" from="No" to="TooLate"
+    }
+}
+
+machine "Given" {
+    state "No" initial=#true terminal=#true observe="the log names no hand-over" description="They were not given away."
+    state "InTime" terminal=#true observe="the log names the hand-over" description="Given while the first agent had not been resumed."
+    state "TooLate" terminal=#true observe="the log names the hand-over" description="Given although the first agent ran again."
+    instance "g"
+}
+
+invariant "only-the-users-yes" "q is WithOther => c is Yes"
+invariant "a-resumed-agent-comes-first" "not (g is TooLate)"
