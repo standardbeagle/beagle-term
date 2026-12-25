@@ -212,7 +212,8 @@ terminal that has it in hand. Without one, nobody on this host has.
   pushed. The window adds its own dialogs, a chat panel's question, a terminal another window holds, a question that came up
   since the host was last asked, and what it sees itself of a host without this method. A question it saw answered or put away
   goes at once, and an older answer does not bring it back ([its states](../states/needs-you-one-list.md)). A message that wants
-  something done and asks nothing is in the Inbox under "To review" and is not counted.
+  something done and asks nothing is in the Inbox under "To review" and is not counted. So is a terminal another window holds
+  while its own question is listed: the question is what waits, and the terminal can still be taken over there.
   The phone's pages go by `project.overview`.
 - **Missing:** a permission question inside a chat panel (`/acp`, `/copilot`) is known only to the window that shows it.
 

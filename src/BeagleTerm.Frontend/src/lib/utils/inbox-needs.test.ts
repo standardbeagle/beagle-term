@@ -156,6 +156,19 @@ describe('a terminal stands in one section', () => {
     expect([now.needs, now.working, now.review, now.noStatus].map(keys)).toEqual([['return:i'], ['thread:t2'], [], []]);
   });
 
+  it('stands under To review, not counted, when another window holds it and its own question is listed: Take over stays', () => {
+    const taken = row('return:i', 'needs', { kind: 'return', interruptionId: 'i', reason: 'held-elsewhere', daemonProcessId: 't1' }, { act: { act: 'take-over', interruptionId: 'i' } });
+    const posts = [post('a', { from: by('t1') as never })];
+    const { lists: now, counted, total } = shown({ needs: [taken], working: [terminal('t1', 'working'), terminal('t2', 'working')] },
+      [at('local', [wait({ noticeId: 'a', owner: by('t1') })])], { posts });
+    expect([now.needs, now.review, now.working].map(keys)).toEqual([['project-notice:a'], ['return:i'], ['thread:t2']]);
+    expect(now.review[0]).toMatchObject({ section: 'review', act: { act: 'take-over' } });
+    expect([counted.length, total]).toEqual([1, 1]);
+    // With the question put away it is what waits again.
+    const after = shown({ needs: [taken] }, [at('local', [wait({ noticeId: 'a', owner: by('t1') })])], { posts: [post('a', { from: by('t1') as never, cleared: true })] });
+    expect([after.lists.needs, after.lists.review].map(keys)).toEqual([['return:i'], []]);
+  });
+
   it('leaves No status too', () => {
     const now = shown({ noStatus: [terminal('t1', 'no-status')] }, [at('local', [wait({ kind: 'waiting', owner: by('t1') })])]).lists;
     expect([now.needs.length, now.noStatus.length]).toEqual([1, 0]);

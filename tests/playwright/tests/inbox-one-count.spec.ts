@@ -60,10 +60,10 @@ for (const colorScheme of ['dark', 'light'] as const) {
       await expect(tab.getByTestId('lens-count')).toHaveText('4', { timeout: 60_000 });
       await tab.click();
       await expect(page.getByTestId('inbox-needs-count')).toHaveText('4');
-      // Longest waiting first; a row the window has itself keeps its own name.
+      // Longest waiting first; a row the window has itself keeps its own name. It has that row once its desktop is restored, seconds after the list on a busy runner.
       await expect(titles(page)).toHaveText([
         'Keep the old price columns for one more release?', 'Import the November orders on staging?', 'Which region goes first?', 'Ship the billing migration'
-      ]);
+      ], { timeout: 30_000 });
       await expect(page.getByTestId('questions-pill')).toContainText('4 need you');
       await expect(rows(page).first().getByTestId('inbox-act')).toHaveText('Answer');
       await expect(rows(page).nth(1).getByTestId('inbox-act')).toHaveText('Open the terminal');

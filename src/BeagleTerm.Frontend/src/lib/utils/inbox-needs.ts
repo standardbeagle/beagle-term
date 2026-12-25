@@ -6,6 +6,7 @@
  * here may go back into it. A wait the window has a row for keeps that row, wherever `buildInbox` had put it; one that only a
  * daemon knows gets a plain row. What the window had under Needs you and the list does not count goes:
  *   - a notice that wants something done and asks nothing: to To review. An agent can do it; the user may read it;
+ *   - a terminal another window holds whose own card asks: to To review, where it can still be taken over. The card is what waits;
  *   - a prompt or question its daemon does not list, or a terminal whose own card asks: off. It is over, or it is that card's.
  *
  * Without a list (nobody keeps one) everything is as the window sees it.
@@ -87,6 +88,9 @@ function asNeeds(row: InboxEntry, since: number): InboxEntry {
 /** A notice that wants something done and asks the user nothing. */
 const forAnAgent = (row: InboxEntry): InboxEntry => ({ ...row, section: 'review', orb: 'unv', phrases: ['something to do', ...row.phrases.slice(1)] });
 
+/** A terminal another window holds, whose wait has a row of its own: what can be done about the terminal stays. */
+const heldBeside = (row: InboxEntry): InboxEntry => ({ ...row, section: 'review', orb: 'unv' });
+
 export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNeeds {
   if (!list) {
     const counted = eligibleOf(seen);
@@ -137,6 +141,15 @@ export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNe
     needs.push(row);
   }
 
+  const heldRows: InboxEntry[] = [];
+  for (const e of seen.needs) {
+    if (used.has(e.key) || !isHeldElsewhere(e)) continue;
+    const id = terminalOf(e);
+    if (id !== null && waiting.has(id)) continue;
+    if (id !== null) waiting.add(id);
+    heldRows.push(heldBeside(e));
+  }
+
   const elsewhere = (e: InboxEntry) => !used.has(e.key) && !waiting.has(terminalOf(e) ?? '');
   /** A host's card says how many wait there that have no row of their own. */
   const told = (e: InboxEntry): InboxEntry => {
@@ -144,7 +157,7 @@ export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNe
     return here === 0 ? e : { ...e, foldedNeeds: e.foldedNeeds! - here || undefined };
   };
   const counted = needs.map(told);
-  const left = seen.needs.filter((e) => e.item.kind === 'project-notice' && !used.has(e.key)).map(forAnAgent);
+  const left = [...seen.needs.filter((e) => e.item.kind === 'project-notice' && !used.has(e.key)).map(forAnAgent), ...heldRows];
   const review = [...seen.review.filter(elsewhere).map(told), ...left];
   if (left.length > 0) review.sort((a, b) => (b.since ?? 0) - (a.since ?? 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 

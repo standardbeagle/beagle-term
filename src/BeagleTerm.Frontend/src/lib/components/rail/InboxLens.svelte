@@ -49,6 +49,7 @@
    * opens and stays. The card's button is its own Tab stop inside the item.
    */
   import { askText } from '$lib/utils/ask-text';
+  import { isHeldElsewhere } from '$lib/utils/questions';
   import { onMount, tick } from 'svelte';
   import { openNode } from '$lib/utils/rail-open';
   import type { ActivateRef } from '$lib/utils/rail-nodes';
@@ -173,8 +174,8 @@
 
   const ignored = $derived(ignoredTerminals());
 
-  /** A message that wants something done: opening it does not settle it, as it does the other rows of To review. */
-  const staysUntilCleared = (e: InboxEntry): boolean => e.item.kind === 'project-notice' && e.item.action && !!e.clear;
+  /** A message that wants something done, or a terminal another window holds: opening it does not settle it, as it does the other rows of To review. */
+  const staysUntilCleared = (e: InboxEntry): boolean => !!e.clear && ((e.item.kind === 'project-notice' && e.item.action) || isHeldElsewhere(e));
 
   /** Hide one card's ask. The keyboard goes to the next card (else the one before), so a run of them clears by key. */
   function clear(entry: InboxEntry) {
@@ -707,7 +708,7 @@
     data-kind={entry.item.kind}
     onkeydown={(e) => handleKeydown(e, entry)}
     onfocus={() => { stopKey = entry.key; }}
-    onclick={(e) => { if ((e.target as HTMLElement).closest('button')) return; run(entry.open ?? entry.act); }}
+    onclick={(e) => { if ((e.target as HTMLElement).closest('button')) return; run(entry.open ?? (isHeldElsewhere(entry) ? null : entry.act)); }}
   >
     {@render lead(entry, false)}
     <span class="tx">
