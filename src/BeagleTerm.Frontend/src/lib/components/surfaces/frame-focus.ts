@@ -13,7 +13,7 @@
 
 /** How long after the key or the press the focus may arrive in the page: it is another process, and may be slow. */
 export const ON_THE_WAY_MS = 500;
-/** The page's word of a press can come after the focus it moved. Waited for only while the pointer is over the page. */
+/** The page's word of a press can come after the focus it moved. Waited for only while the pointer is over the page, and the page is open. */
 export const PRESS_WORD_MS = 100;
 /** The browser tells nobody when the focus goes from one frame to another, or moves while the window is in the background. */
 export const LOOK_EVERY_MS = 250;
@@ -115,8 +115,9 @@ export class FrameFocus {
     }
     if (at === this.#within) return;
     if (this.#usersOwn(at)) return this.#goIn(at);
+    // A shut page can still ask for the focus, but takes no press: there is no word to wait for, and the user's keys would be dropped meanwhile.
     // One wait at a time: a page that asks again and again would otherwise make it last.
-    if (waited || !at.matches(':hover')) return this.#giveBack(at);
+    if (waited || at.inert || !at.matches(':hover')) return this.#giveBack(at);
     this.#waiting ??= setTimeout(() => {
       this.#waiting = undefined;
       this.look(true);

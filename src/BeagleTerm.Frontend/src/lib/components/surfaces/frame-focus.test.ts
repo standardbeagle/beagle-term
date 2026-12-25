@@ -107,6 +107,16 @@ describe('FrameFocus', () => {
     expect(document.activeElement).toBe(terminal);
   });
 
+  it('gives it back at once when a shut page asks again, though a finger rests on it', () => {
+    const { el } = frame(true);
+    el.focus();
+    expect(document.activeElement, 'an open page: a press may be on its way').toBe(el);
+    vi.advanceTimersByTime(PRESS_WORD_MS);
+    expect(el.inert).toBe(true);
+    HTMLElement.prototype.focus.call(el);
+    expect(document.activeElement).toBe(terminal);
+  });
+
   it('puts a press right whose word came after the focus went back', () => {
     const { el, tell } = frame();
     el.focus();
