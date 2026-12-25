@@ -167,7 +167,7 @@
   }
 </script>
 
-<div class="post-card" data-testid="post-card" data-post-id={post.id} data-state={post.state} data-owner={post.from.processId} tabindex="-1">
+<div class="post-card" data-testid="post-card" data-post-id={post.id} data-session-manager-id={post.sessionManagerId} data-state={post.state} data-owner={post.from.processId} tabindex="-1">
   <p class="asker" data-testid="post-asker">
     <span class="who" title={asker}>{asker}</span>
     <span class="where">{post.projectName} · {hostLabelOf(post.hostKey)}</span>

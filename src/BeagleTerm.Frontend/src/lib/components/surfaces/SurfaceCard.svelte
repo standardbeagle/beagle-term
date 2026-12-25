@@ -211,8 +211,7 @@
         const { desktopStore } = await import('$lib/stores/desktop.svelte');
         const host = hostKeyOfRoute(surface.sessionManagerId);
         error = await openSurfaceTarget(surface, action.effect.target, {
-          // A port is forwarded by a session on the host.
-          openPage: (r) => openPage({ ...r, sessionManagerId: sessionOnHost() ?? r.sessionManagerId }),
+          openPage,
           viewerOwner: () => pickViewerOwner(
             desktopStore.desktops,
             [desktopStore.locateDaemonProcessPane(surface.ownerProcessId)?.desktopId, desktopStore.activeDesktopId],
@@ -284,7 +283,7 @@
 
 <section class="surface" class:flash class:bare class:fit class:pane-fill={fill} data-kind={surface.kind} data-state={surface.state}
   data-testid={readOnly ? `archived-surface-${surface.id}` : `surface-${surface.id}`}
-  aria-label={surface.title ?? surface.id} bind:this={root}>
+  data-session-manager-id={surface.sessionManagerId} aria-label={surface.title ?? surface.id} bind:this={root}>
   {#if !bare && !fill}
   <header>
     {#if collapsible}
