@@ -236,7 +236,7 @@
     {#if t.root && !prompt?.detail.includes(t.root)}<p class="asker" data-testid="asked-in">Working in {t.root}</p>{/if}
     {#if where}<p class="asker" data-testid="asked-where">{where}</p>{/if}
     <!-- Also while the screen is between two questions: it says what came of the press. -->
-    {#if onScreen(i)}<PromptChoices {prompt} agent={t.agent} onAnswer={(id, choice) => answer(t, id, choice)} />{/if}
+    {#if onScreen(i)}<PromptChoices {prompt} agent={t.agent} mayNot={planAccess.mayNotAnswer} onAnswer={(id, choice) => answer(t, id, choice)} />{/if}
   {/if}
 {/snippet}
 
@@ -309,7 +309,7 @@
         <section tabindex="-1" aria-labelledby="project-needs" data-plan-section="project-needs">
           <div class="sec"><h3 id="project-needs">Needs you</h3>
             <span>{project.counts.needsYou === 0 ? '0. No question, permission or sign-in waits for you' : count(project.counts.needsYou)}</span></div>
-          {#if needsYou.length > 0}<AttentionList items={needsYou} total={project.counts.needsYou} {now} {manyHosts} forUser under={inPlace} inPlace={(i) => promptOf(i) !== null} />{/if}
+          {#if needsYou.length > 0}<AttentionList items={needsYou} total={project.counts.needsYou} {now} {manyHosts} forUser under={inPlace} inPlace={(i) => promptOf(i) !== null && !planAccess.mayNotAnswer} />{/if}
         </section>
         {#if forAgents.length > 0}
           <section tabindex="-1" aria-labelledby="project-agents" data-plan-section="project-agents">

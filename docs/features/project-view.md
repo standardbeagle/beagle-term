@@ -279,7 +279,9 @@ bottom and the same Add work form as a full page. They load with the first one o
 sessions or terminals along (`mobile-import-boundary.test.ts`): which hosts can be asked comes through `stores/host-routes.ts`,
 and opening a terminal, a web page or an inbox row through `stores/plan-shell.ts`. The window binds both (`host-links.svelte.ts`,
 `plan-shell-window.ts`), the phone binds its own (`src/mobile/phone-plan.svelte.ts`). What the device may do is asked again
-with every page. An app update waits while the form has text, and opens the same page again after its reload.
+with every page. Whether it may answer an agent's question is told the same way (`mayAnswerPrompt` of its session). A device
+that may not reads the question and its choices with one sentence in place of the buttons, and the gate stays the judge.
+An app update waits while the form has text, and opens the same page again after its reload.
 
 A project sheet's **Summary** tab (`src/mobile/components/ProjectSummary.svelte`) shows the six
 sections as one column of cards. A phone's project is one host's project, so it asks that host for

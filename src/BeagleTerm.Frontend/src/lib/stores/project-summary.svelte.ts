@@ -15,6 +15,7 @@
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
 import { pageVisibility, whileVisible } from './page-visibility.svelte';
+import { planAccess } from './plan-access.svelte';
 import { stepIndex } from './view-nav';
 import { mergeProjects, parseSummaryHosts } from '$lib/utils/project-summary';
 import { answerPrompt, type PromptAnswerResult } from '$lib/utils/prompt-answer';
@@ -104,8 +105,11 @@ function createProjectSummaryStore() {
   }
 
   /** The user's press on a choice of the question a terminal shows, sent to that terminal's host. */
-  function answer(at: { hostKey: string; processId: string }, promptId: string, choice: PromptChoice): Promise<PromptAnswerResult> {
-    return answerPrompt(tryRequest, at, promptId, choice);
+  async function answer(at: { hostKey: string; processId: string }, promptId: string, choice: PromptChoice): Promise<PromptAnswerResult> {
+    const result = await answerPrompt(tryRequest, at, promptId, choice);
+    // Taken away while the question stood there: the sentence takes the place of its buttons.
+    if (result.barred) planAccess.answerRefused();
+    return result;
   }
 
   return {

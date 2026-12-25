@@ -46,6 +46,7 @@ import ProjectPage from './ProjectPage.svelte';
 import { NOW, ORCHARD, PAPERKITE, TIDEPOOL, answerPlan, scenes, summaryFor, summaryOf, type PlanScene, type SceneName } from './plan-fixtures';
 import '$lib/stores/host-links.svelte';
 import '$lib/stores/plan-shell-window';
+import { MAY_NOT_ANSWER, planAccess } from '$lib/stores/plan-access.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { askNavView } from '$lib/stores/view-nav';
 import { notices } from '$lib/stores/posts.svelte';
@@ -91,6 +92,7 @@ afterEach(async () => {
   page = null;
   planView.close();
   notices.closePanel();
+  planAccess.reset();
   projectPlanStore.reset();
   await projectSummaryStore.refresh();
   host.remove();
@@ -219,6 +221,34 @@ describe('a project', () => {
     // The choices are the way to answer: the way to the terminal is the quieter one.
     expect(waits[0].querySelector('.plan-btn.primary')).toBeNull();
     expect([...new Set(world.asked)].filter((t) => !t.startsWith('plan:'))).toEqual(['project:summary']);
+  });
+
+  it('shows a question it may not answer with its choices to read, one sentence why, and the filled way to the terminal', async () => {
+    const s = scenes.normal();
+    const waits = s.overview[0].result!.attention.needsYou;
+    waits[0] = { ...waits[0], kind: 'permission', surfaceId: null, noticeId: null };
+    const summary = summaryOf(s) as Reply;
+    summary.hosts[0].summary!.projects[0].terminals[0].prompt = {
+      id: 'p-1', question: 'Do you want to proceed?', detail: ['npm test'], choices: [{ index: 1, label: 'Yes', title: 'Yes' }, { index: 2, label: 'No', title: 'No' }]
+    };
+    planAccess.ofDevice(false, true);
+    await show(s, ORCHARD, summary);
+    const row = () => all('[data-testid="plan-waits"]')[0];
+    const choices = () => [...row().querySelectorAll<HTMLButtonElement>('[data-testid="prompt-choice"]')];
+    const read = world.answer!;
+    // The scope went after the page had asked: the device gate is the judge.
+    world.answer = (type, payload) => {
+      if (type !== 'project:answerPrompt') return read(type, payload);
+      throw Object.assign(new Error('Not allowed'), { code: 'backend', payload: { code: 'forbidden' } });
+    };
+    await vi.waitFor(() => { flushSync(); expect(choices()[0]?.disabled).toBe(false); }, { timeout: 5_000 });
+    press(choices()[0]);
+    await vi.waitFor(() => { flushSync(); expect(choices()).toHaveLength(0); }, { timeout: 5_000 });
+    expect(words(row().querySelector('[data-testid="prompt-result"]'))).toBe('Nothing was sent.');
+    expect(words(row().querySelector('[data-testid="prompt-may-not"]'))).toBe(MAY_NOT_ANSWER);
+    expect(words(row().querySelector('[data-testid="prompt-choices-read"]'))).toContain('Yes');
+    expect(words(row())).toContain('npm test');
+    expect(row().querySelector('.plan-btn.primary')).not.toBeNull();
   });
 
   it('keeps what came of a press in sight when the question changed meanwhile', async () => {
