@@ -672,10 +672,11 @@ internal static class SshConfigReader
     /// the next sync throw on its by-alias dictionary.
     /// </summary>
     /// <param name="readIncluded">Reads one included file for a caller with a limit; null reads it whole.</param>
+    /// <param name="leaveOut">Included paths a caller does not want touched at all; they are skipped like missing ones.</param>
     internal static IReadOnlyList<(string Alias, SshHostConfig Config)> ListHosts(
-        IEnumerable<string> lines, string baseDir, Func<string, string[]>? readIncluded = null)
+        IEnumerable<string> lines, string baseDir, Func<string, string[]>? readIncluded = null, Func<string, bool>? leaveOut = null)
     {
-        var blocks = ParseBlocks(ExpandIncludes(lines, baseDir, 0, readIncluded));
+        var blocks = ParseBlocks(ExpandIncludes(lines, baseDir, 0, readIncluded, leaveOut));
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var hosts = new List<(string, SshHostConfig)>();
         foreach (var block in blocks)
@@ -708,7 +709,7 @@ internal static class SshConfigReader
     /// missing file or glob is skipped, as OpenSSH skips it.
     /// </summary>
     internal static IEnumerable<string> ExpandIncludes(IEnumerable<string> lines, string baseDir, int depth,
-        Func<string, string[]>? readIncluded = null)
+        Func<string, string[]>? readIncluded = null, Func<string, bool>? leaveOut = null)
     {
         foreach (var raw in lines)
         {
@@ -725,14 +726,14 @@ internal static class SshConfigReader
 
             foreach (var spec in SplitIncludeArgs(value))
             {
-                foreach (var file in ResolveIncludeFiles(spec, baseDir))
+                foreach (var file in ResolveIncludeFiles(spec, baseDir, leaveOut))
                 {
                     string[] included;
                     try { included = (readIncluded ?? File.ReadAllLines)(file); }
                     catch (IOException) { continue; }
                     catch (UnauthorizedAccessException) { continue; }
 
-                    foreach (var line in ExpandIncludes(included, baseDir, depth + 1, readIncluded))
+                    foreach (var line in ExpandIncludes(included, baseDir, depth + 1, readIncluded, leaveOut))
                         yield return line;
                 }
             }
@@ -757,11 +758,12 @@ internal static class SshConfigReader
         if (current.Length > 0) yield return current.ToString();
     }
 
-    private static IEnumerable<string> ResolveIncludeFiles(string spec, string baseDir)
+    private static IEnumerable<string> ResolveIncludeFiles(string spec, string baseDir, Func<string, bool>? leaveOut)
     {
         var path = ExpandTilde(spec);
         if (!Path.IsPathRooted(path))
             path = Path.Combine(baseDir, path);
+        if (leaveOut?.Invoke(path) == true) yield break;
 
         var dir = Path.GetDirectoryName(path);
         var name = Path.GetFileName(path);

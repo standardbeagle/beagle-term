@@ -131,6 +131,53 @@ public sealed class StartSourcesTests : IDisposable
         Assert.All(entries, e => Assert.Null(e.Uri));
     }
 
+    [Theory]
+    [InlineData(@"\\server\tools", true)]
+    [InlineData("//server/tools", true)]
+    [InlineData(@"\\?\UNC\server\tools", true)]
+    [InlineData(@"\\wsl.localhost\Ubuntu\usr\bin", true)]
+    [InlineData(@"Z:\tools", true)]
+    [InlineData(@"\\?\z:\tools", true)]
+    [InlineData(@"C:\tools", false)]
+    [InlineData(@"\\?\C:\tools", false)]
+    [InlineData(@"\tools", false)]
+    [InlineData("tools", false)]
+    public void APathOnAnotherComputer_IsToldFromItsSpellingAndDrive(string path, bool network) =>
+        Assert.Equal(network, NetworkPath.IsWindows(path, drive => drive is 'Z' or 'z'));
+
+    /// <summary>A dead share holds a read for minutes, so nothing on one is even asked for: not a program, not a file.</summary>
+    [Fact]
+    public void WhatIsOnAnotherComputer_IsNeverTouched()
+    {
+        Program(_bin, "claude");
+        var touched = new List<string>();
+        var computer = new StartComputer(() => [@"\\server\tools", _bin, @"Z:\tools"], Path.Combine(_dir, "ssh_config"), new Registry(new()
+        {
+            [PowerShellSource.InstalledKey + @"\{share}"] = new() { ["SemanticVersion"] = "7.4.0", ["InstallLocation"] = @"\\server\pwsh" },
+            [PowerShellSource.InstalledKey + @"\{drive}"] = new() { ["SemanticVersion"] = "7.3.0", ["InstallLocation"] = @"Z:\pwsh" },
+        }), _ => null)
+        {
+            OnNetwork = p => NetworkPath.IsWindows(p, drive => drive == 'Z'),
+            ProgramIn = (name, folder) => { touched.Add(folder); return BeagleTerm.Acp.AgentExecutableResolver.FindInDirectory(name, folder); },
+            FileExists = file => { touched.Add(file); return File.Exists(file); },
+        };
+        Assert.Empty(new PowerShellSource(computer).Read().Entries);
+        Assert.Equal("claude", Assert.Single(new AgentSource(computer).Read().Entries).Command);
+        Assert.NotEmpty(touched);
+        Assert.All(touched, t => Assert.StartsWith(_bin, t));
+    }
+
+    [Fact]
+    public void Ssh_IsNotReadFromAnotherComputer_NorIsWhatItIncludes()
+    {
+        var config = Path.Combine(_dir, "ssh_config");
+        var away = Path.Combine(_dir, "away");
+        File.WriteAllText(away, "Host away\n");
+        File.WriteAllText(config, $"Include \"{away}\"\nHost here\n");
+        Assert.Equal(["here"], new SshSource(config, p => p == away).Read().Entries.Select(e => e.Name));
+        Assert.Throws<IOException>(() => new SshSource(config, _ => true).Read());
+    }
+
     [Fact]
     public void PowerShell_IsTheOneOnPath_ThenOthersInstalledBesideIt_ThenWindowsPowerShell()
     {

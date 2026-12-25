@@ -19,7 +19,8 @@ internal interface IStartRegistry
 
 /// <summary>
 /// Where the sources read: the one seam between them and this computer. Nothing here runs a program, asks WSL, contacts a
-/// host or starts a shell; each member is a file, a registry key or a list of folders.
+/// host or starts a shell; each member is a file, a registry key or a list of folders. A folder on another computer is
+/// left out before anything in it is asked for (<see cref="OnNetwork"/>): a dead share holds a read for minutes.
 /// </summary>
 internal sealed record StartComputer(
     Func<IReadOnlyList<string>> PathFolders,
@@ -27,6 +28,20 @@ internal sealed record StartComputer(
     IStartRegistry? Registry,
     Func<string, string?> FileVersion)
 {
+    /// <summary>Is this path on another computer? Told from the path alone, without touching it.</summary>
+    public Func<string, bool> OnNetwork { get; init; } = NetworkPath.Is;
+
+    /// <summary>The program of this name in this folder.</summary>
+    public Func<string, string, string?> ProgramIn { get; init; } = AgentExecutableResolver.FindInDirectory;
+
+    public Func<string, bool> FileExists { get; init; } = File.Exists;
+
+    /// <summary>The folders of PATH that are on this computer.</summary>
+    public IReadOnlyList<string> LocalFolders() => [.. PathFolders().Where(folder => !OnNetwork(folder))];
+
+    public string? FirstIn(IReadOnlyList<string> folders, string command) =>
+        folders.Select(folder => ProgramIn(command, folder)).FirstOrDefault(found => found is not null);
+
     public static StartComputer This { get; } = new(
         () => [.. AgentExecutableResolver.SplitPath(CurrentPath()).Distinct(
             OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)],
@@ -53,6 +68,39 @@ internal sealed record StartComputer(
     }
 }
 
+/// <summary>
+/// Whether a path leads to another computer, from its spelling and its drive letter: a share, or a drive mapped to one. The
+/// path itself is never opened. Windows only: elsewhere a mounted folder looks like any other, and is not told apart.
+/// </summary>
+internal static class NetworkPath
+{
+    public static bool Is(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try { return IsWindows(Path.GetFullPath(path), IsNetworkDrive); }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) { return true; } // not a path to look in
+    }
+
+    internal static bool IsWindows(string path, Func<char, bool> isNetworkDrive)
+    {
+        path = path.Replace('/', '\\');
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal))
+        {
+            path = path[4..];
+            if (path.StartsWith("Volume{", StringComparison.OrdinalIgnoreCase)) return false;
+            if (!HasDrive(path)) return true; // \\?\UNC\server\share
+        }
+        if (path.StartsWith(@"\\", StringComparison.Ordinal)) return true; // \\wsl.localhost too: opening it starts the distro
+        return HasDrive(path) && isNetworkDrive(path[0]);
+
+        static bool HasDrive(string p) => p.Length > 1 && p[1] == ':' && char.IsAsciiLetter(p[0]);
+    }
+
+    /// <summary>Asked of Windows' own table of drives. A mapped drive that is not connected may have no root at all.</summary>
+    private static bool IsNetworkDrive(char letter) =>
+        new DriveInfo(letter.ToString()).DriveType is DriveType.Network or DriveType.NoRootDirectory;
+}
+
 internal static class StartPlaces
 {
     /// <summary>The sources in the order the list has them. WSL is a place to look in only where there is a registry.</summary>
@@ -60,7 +108,7 @@ internal static class StartPlaces
     [
         new PowerShellSource(computer),
         .. computer.Registry is { } registry ? [new WslSource(registry)] : Array.Empty<IStartSource>(),
-        new SshSource(computer.SshConfigPath),
+        new SshSource(computer.SshConfigPath, computer.OnNetwork),
         new AgentSource(computer),
     ];
 
@@ -76,13 +124,14 @@ internal sealed class PowerShellSource(StartComputer computer) : IStartSource
 {
     internal const string InstalledKey = @"HKLM\SOFTWARE\Microsoft\PowerShellCore\InstalledVersions";
     internal const string WindowsPowerShellKey = @"HKLM\SOFTWARE\Microsoft\PowerShell\3\PowerShellEngine";
+    private const int MaxLinks = 10;
 
     public string Id => StartSources.PowerShell;
 
     public StartReading Read()
     {
         var entries = new List<StartEntry>();
-        var onPath = AgentExecutableResolver.FindOnPath("pwsh", computer.PathFolders());
+        var onPath = computer.FirstIn(computer.LocalFolders(), "pwsh");
         var onPathVersion = onPath is null ? null : VersionOfPwsh(onPath);
         if (onPath is not null) entries.Add(Entry("pwsh", onPathVersion, "pwsh"));
 
@@ -93,7 +142,7 @@ internal sealed class PowerShellSource(StartComputer computer) : IStartSource
             if (string.IsNullOrWhiteSpace(version) || version == onPathVersion) continue;
             var folder = computer.Registry.Value($@"{InstalledKey}\{key}", "InstallLocation") ?? computer.Registry.Value($@"{InstalledKey}\{key}", "InstallDir");
             var file = string.IsNullOrWhiteSpace(folder) ? null : Path.Combine(folder, "pwsh.exe");
-            if (file is null || file.Contains('\'') || !File.Exists(file)) continue;
+            if (file is null || file.Contains('\'') || computer.OnNetwork(file) || !computer.FileExists(file)) continue;
             entries.Add(Entry($"pwsh:{version}", version, $"/x '{file}'"));
         }
 
@@ -110,9 +159,14 @@ internal sealed class PowerShellSource(StartComputer computer) : IStartSource
     {
         try
         {
-            var target = File.ResolveLinkTarget(program, returnFinalTarget: true)?.FullName ?? program;
-            var dll = Path.Combine(Path.GetDirectoryName(target) ?? "", "pwsh.dll");
-            return File.Exists(dll) ? computer.FileVersion(dll) : null;
+            // One link at a time, so that none is followed to another computer.
+            for (var links = 0; File.ResolveLinkTarget(program, returnFinalTarget: false) is { } target; links++)
+            {
+                if (links == MaxLinks || computer.OnNetwork(target.FullName)) return null;
+                program = target.FullName;
+            }
+            var dll = Path.Combine(Path.GetDirectoryName(program) ?? "", "pwsh.dll");
+            return computer.FileExists(dll) ? computer.FileVersion(dll) : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; } // the program is there; only its version is not known
     }
@@ -152,7 +206,7 @@ internal sealed class WslSource(IStartRegistry registry) : IStartSource
 }
 
 /// <summary>The hosts <c>~/.ssh/config</c> names, in its order. No host is contacted.</summary>
-internal sealed class SshSource(string configPath) : IStartSource
+internal sealed class SshSource(string configPath, Func<string, bool>? onNetwork = null) : IStartSource
 {
     /// <summary>The most read in one look: the config and the files it includes, each time one is included.</summary>
     internal const int MaxConfigBytes = 1024 * 1024;
@@ -161,11 +215,13 @@ internal sealed class SshSource(string configPath) : IStartSource
 
     public StartReading Read()
     {
+        // There may be one; it is not read over the network, so what it holds is not known.
+        if (onNetwork?.Invoke(configPath) == true) throw new IOException("the SSH config is on another computer");
         var left = MaxConfigBytes;
         string[] lines;
         try { lines = Lines(configPath); }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return new([]); }
-        var hosts = SshConfigReader.ListHosts(lines, Path.GetDirectoryName(Path.GetFullPath(configPath)) ?? ".", Lines);
+        var hosts = SshConfigReader.ListHosts(lines, Path.GetDirectoryName(Path.GetFullPath(configPath)) ?? ".", Lines, onNetwork);
         return new([.. hosts.Select(h => new StartEntry($"{Id}:{h.Alias}", Id, h.Alias,
             Address: h.Config.HostName is { Length: > 0 } name && !string.Equals(name, h.Alias, StringComparison.OrdinalIgnoreCase) ? name : null,
             Uri: $"workspace://{h.Alias}"))]);
@@ -197,8 +253,8 @@ internal sealed class AgentSource(StartComputer computer) : IStartSource
 
     public StartReading Read()
     {
-        var folders = computer.PathFolders();
-        return new([.. TerminalNaming.AgentCommands.Where(c => AgentExecutableResolver.FindOnPath(c, folders) is not null)
+        var folders = computer.LocalFolders();
+        return new([.. TerminalNaming.AgentCommands.Where(c => computer.FirstIn(folders, c) is not null)
             .Select(c => new StartEntry($"{Id}:{c}", Id, TerminalNaming.AgentName(c), Command: c))]);
     }
 }
