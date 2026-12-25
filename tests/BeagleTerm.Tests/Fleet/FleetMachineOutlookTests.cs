@@ -69,6 +69,14 @@ public sealed class FleetMachineOutlookTests
         Assert.Equal(((long?)null, (bool?)null), (machine.Runs[2].ExpectedStartAt, machine.Runs[2].HoldsPlace));
     }
 
+    [Fact]
+    public void ARunsProject_IsTheOneItNames_NeverTheFolderItRunsIn()
+    {
+        var machine = Outlook(Queue("", Running("plain", ",\"projectRoot\":\"/srv/shop\"") + ","
+            + Running("named").Replace("\"kind\":\"test\"", "\"kind\":\"test\",\"repo\":\"shop\"")));
+        Assert.Equal([("named", "shop"), ("plain", null)], machine.Runs.Select(r => (r.Id, r.Project)).OrderBy(r => r.Id));
+    }
+
     [Theory]
     [InlineData("stale")]
     [InlineData("unreachable")]

@@ -430,7 +430,7 @@ internal static class TmanJson
     internal static string? RepoOf(IReadOnlyDictionary<string, string> labels, string? projectRoot)
     {
         if (NamesRepo(labels)) return Bound(labels["repo"], 128);
-        if (string.IsNullOrWhiteSpace(projectRoot) || labels.ContainsKey("agentkind")) return null;
+        if (string.IsNullOrWhiteSpace(projectRoot) || labels.ContainsKey("agentkind") || labels.GetValueOrDefault("kind") is "agent" or "subagent") return null;
         var trimmed = projectRoot.TrimEnd('/', '\\');
         var cut = trimmed.LastIndexOfAny(['/', '\\']);
         var name = cut >= 0 ? trimmed[(cut + 1)..] : trimmed;

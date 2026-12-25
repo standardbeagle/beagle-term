@@ -149,6 +149,7 @@ public sealed class FleetLiveRunsTests
         Assert.Equal("proj", TmanJson.RepoOf(new Dictionary<string, string>(), @"C:\src\proj"));
         Assert.Null(TmanJson.RepoOf(new Dictionary<string, string>(), null));
         Assert.Null(TmanJson.RepoOf(new Dictionary<string, string> { ["agentkind"] = "claude" }, "/home/u"));
+        Assert.Null(TmanJson.RepoOf(new Dictionary<string, string> { ["kind"] = "agent", ["owner"] = "beagleterm" }, "/home/u"));   // our own hold for one
         Assert.False(TmanJson.NamesRepo(new Dictionary<string, string> { ["repo"] = "" }));
     }
 

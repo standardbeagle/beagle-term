@@ -195,7 +195,7 @@ internal sealed partial class FleetRpcHandler
 
     /// <summary>
     /// Whether the caller belongs to the project, as the daemon knows it: the project its terminal is filed under (by this
-    /// daemon, or by its own host's and relayed by the window), or a live or waiting run of its own with that repo label.
+    /// daemon, or by its own host's and relayed by the window), or a live or waiting run of its own with that repo label (a folder of that name is not one).
     /// </summary>
     private bool IsCallersProject(FleetAllocations alloc, JsonRpcRequest request, FleetHolder holder, string repo)
     {
@@ -203,7 +203,7 @@ internal sealed partial class FleetRpcHandler
         // a local caller's own callerProject is never read.
         var filed = holder.Host == FleetHolder.LocalHost ? ProjectOf?.Invoke(holder.ProcessId) : request.GetStringParam(CallerProjectParam);
         return string.Equals(filed, repo, StringComparison.Ordinal)
-            || alloc.Snapshot().Allocations.Any(a => a.Source == "tman" && a.Repo == repo && a.State is "waiting" or "running" or "held"
+            || alloc.Snapshot().Allocations.Any(a => a.Source == "tman" && a.Repo == repo && a.RepoIsFolder != true && a.State is "waiting" or "running" or "held"
                 && alloc.Poller(a.Machine)?.Last.State == "ok" && IsCallersRun(alloc, a, holder));
     }
 
@@ -219,9 +219,9 @@ internal sealed partial class FleetRpcHandler
         var reports = await Task.WhenAll(alloc.Pollers.Where(p => p.Last.State == "ok").Select(p => QueueNowAsync(p, ct))).ConfigureAwait(false);
         if (FleetQueueControl.ProjectPriorityIn(await project.ConfigureAwait(false), repo) is not { } current || reports.Any(r => r is null)) return null;
         var waiting = reports.SelectMany(r => r!.Queues).SelectMany(q => q.Entries)
-            .Where(e => e.State == "waiting" && e.Repo == repo).Select(e => e.Queueing?.Priority)
+            .Where(e => e.State == "waiting" && e.Repo == repo && TmanJson.NamesRepo(e.Labels)).Select(e => e.Queueing?.Priority)
             .Concat(alloc.Snapshot().Allocations
-                .Where(a => a.Source == "tman" && a.State == "waiting" && a.Repo == repo && alloc.Poller(a.Machine)?.Last.State != "ok")
+                .Where(a => a.Source == "tman" && a.State == "waiting" && a.Repo == repo && a.RepoIsFolder != true && alloc.Poller(a.Machine)?.Last.State != "ok")
                 .Select(a => a.Priority));
         return new ProjectPriorities(current, waiting.ToList());
     }
