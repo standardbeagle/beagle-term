@@ -644,19 +644,19 @@ function written(all: Piece[], may: (p: Piece) => boolean): TypedPiece[] {
   return pieces;
 }
 
-/** Keys as the text they leave: Backspace applied, an Enter as its sign. `erased`: how many letters before it they take back. */
+/** Keys as the text they leave: Backspace applied, an Enter as its sign, another control key as a terminal writes it (^C). `erased`: how many letters before it they take back. */
 export const lettersOf = (keys: string) => fold(keys, '\u23ce');
 
 function fold(keys: string, enter: string): { text: string; erased: number } {
   let erased = 0;
   const out: string[] = [];
   // A line end inside a paste is a new line, not an Enter.
-  const plain = keys.replace(PASTE, (_, text: string) => text.replace(/\r\n?/g, '\n')).replace(PASTE_MARKS, '').replace(BOX_LINES, '\n').replace(LONG_KEY, '\u241b');
+  const plain = keys.replace(PASTE, (_, text: string) => text.replace(/\r\n?/g, '\n')).replace(PASTE_MARKS, '').replace(BOX_LINES, '\n').replace(LONG_KEY, '\x1b');
   for (const c of plain) {
     if (c === '\x7f' || c === '\b') {
       if (out.length) out.pop();
       else erased++;
-    } else out.push(c === '\r' ? enter : c < ' ' && c !== '\n' ? String.fromCharCode(0x2400 + c.charCodeAt(0)) : c);
+    } else out.push(c === '\r' ? enter : c < ' ' && c !== '\n' ? `^${String.fromCharCode(0x40 + c.charCodeAt(0))}` : c);
   }
   return { text: out.join(''), erased };
 }

@@ -665,6 +665,12 @@ describe('typing queue', () => {
     expect(lettersOf('ab\x7f\x7f\x7f\x7fc')).toEqual({ text: 'c', erased: 2 });
   });
 
+  it('a control key reads as a terminal writes it, an arrow as one key, and Backspace takes back all of it', () => {
+    expect(lettersOf('a\x03')).toEqual({ text: 'a^C', erased: 0 });
+    expect(lettersOf('a\x1b[A')).toEqual({ text: 'a^[', erased: 0 });
+    expect(lettersOf('a\x03\x7f')).toEqual({ text: 'a', erased: 0 });
+  });
+
   it('is full at its limit, says how much it refused, and sends nothing cut short by itself', () => {
     const t = rig();
     t.rest();
