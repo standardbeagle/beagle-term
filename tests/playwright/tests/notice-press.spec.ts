@@ -60,6 +60,15 @@ test('Trust says that it was saved, in the window and on the phone', async ({ lo
     // Seen without scrolling, however long the notice's text is.
     await expect(column.getByTestId('post-accepted')).toBeInViewport({ ratio: 1 });
     await expect(column.getByRole('button', { name: 'Trust', exact: true })).toHaveCount(0);
+    // Handled: it asks for nobody, and the text that asked is gone.
+    await expect(column).not.toContainText('Needs you');
+    await expect(column).not.toContainText('ignored until you trust it');
+    const listed = sidebar.getByTestId('project-notice').filter({ hasText: TITLE });
+    await expect(listed).toHaveCount(1);
+    await expect(listed).not.toContainText('Needs you');
+    // The list's filter button lies over that corner: neither covers the other.
+    const [filter, close] = await Promise.all([sidebar.getByTestId('rail-filter-button').boundingBox(), sidebar.getByRole('button', { name: 'Close notices' }).boundingBox()]);
+    expect(close!.x + close!.width).toBeLessThanOrEqual(filter!.x);
     await shoot(page, info, 'trusted-window');
     await expect(column).toHaveCount(0, { timeout: 10_000 });
     await expect(card).toHaveCount(0);

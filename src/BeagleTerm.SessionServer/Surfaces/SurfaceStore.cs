@@ -63,6 +63,9 @@ internal sealed record SurfaceRecord(
 
     public string Key => SurfaceStore.KeyOf(OwnerProcessId, Id);
 
+    /// <summary>The terminal it is about, when its emitter named one; null: the emitter's own.</summary>
+    public Posts.PostTerminal? Terminal { get; init; }
+
     /// <summary>Whether <paramref name="other"/> asks the same: a redrawn surface keeps its id and may ask something else.</summary>
     internal bool StillAsks(SurfaceRecord other) => ReferenceEquals(this, other)
         || (Kind == other.Kind && Title == other.Title && Data.GetRawText() == other.Data.GetRawText() && Actions.SequenceEqual(other.Actions));
@@ -1040,6 +1043,13 @@ internal sealed class SurfaceStore
         return ids.Length;
     }
 
+    /// <summary>Whether a surface of another terminal, still up, is about <paramref name="processId"/>.</summary>
+    internal bool LeadsTo(string processId)
+    {
+        lock (_lock)
+            return _owners.Any(o => o.Key != processId && !o.Value.Gone && o.Value.Surfaces.Values.Any(r => r.Terminal?.ProcessId == processId));
+    }
+
     /// <summary>
     /// What <paramref name="from"/> asked the user and has not heard becomes <paramref name="to"/>'s, the process that
     /// resumed its agent (<see cref="ConversationFollow"/>): its open questions and their answers, on disk first
@@ -1051,6 +1061,7 @@ internal sealed class SurfaceStore
     {
         IReadOnlyList<Posts.Post> changed;
         List<string> surfaces = [];
+        List<(string Owner, string Id)> about = [];
         lock (_unheardGate)
         {
             lock (_lock)
@@ -1086,12 +1097,21 @@ internal sealed class SurfaceStore
                     }
                     if (!source.Gone) surfaces = [.. moved.Select(p => p.AnswerThread).Where(source.Surfaces.ContainsKey)];
                 }
+                // Whoever shows it: a surface about the terminal that ended is about the one its agent goes on in.
+                foreach (var (process, owner) in _owners)
+                    foreach (var r in owner.Surfaces.Values.Where(r => r.Terminal?.ProcessId == from).ToList())
+                    {
+                        owner.Surfaces[r.Id] = r with { Terminal = r.Terminal! with { ProcessId = to, PaneId = paneId }, Seq = NextSeq() };
+                        about.Add((process, r.Id));
+                    }
             }
             SyncLocked(to);
         }
         // The question is in the Inbox, answerable; its old place beside a terminal whose agent has left is not.
         foreach (var id in surfaces) Remove(from, id, "withdrawn");
         foreach (var p in changed) posts.Announce(p);
+        foreach (var (owner, id) in about)
+            if (Get(owner, id) is { } now) Announce(now); // as it is now: one closed meanwhile stays closed
         Wake(from);
         Wake(to);
         return true;
