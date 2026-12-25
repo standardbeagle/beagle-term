@@ -84,7 +84,7 @@ async function answer(request) {
         : { result: 'fault', message: `this driver speaks protocol 1, not ${request.protocol}` };
     case 'reset': {
       const start = scenarios[request.fixture];
-      if (!start) return { result: 'unsupported', message: `no fixture '${request.fixture}'` };
+      if (!start) return { result: 'fault', message: `no scenario names the fixture '${request.fixture}'` };
       // The last scenario's deadlines go with it.
       mock.timers.reset();
       mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });

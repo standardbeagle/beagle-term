@@ -20,6 +20,9 @@ public partial class StatewalkModelsTests
     [GeneratedRegex(@"\bconst string Fixture = ""([^""]+)""")]
     private static partial Regex FixtureOfDriver();
 
+    [GeneratedRegex(@"^export const fixture = '([^']+)'", RegexOptions.Multiline)]
+    private static partial Regex FixtureOfScenario();
+
     [GeneratedRegex(@"\A// UNPROTECTED VARIANT of (?:\.\./)?([\w-]+)\.kdl", RegexOptions.IgnoreCase)]
     private static partial Regex VariantOf();
 
@@ -41,6 +44,18 @@ public partial class StatewalkModelsTests
             $"{Models}/{m.Name} names the fixture '{m.Fixture}', and no driver has `public const string Fixture = \"{m.Fixture}\"` (tests/Statewalk/Driver)."));
         Assert.All(drivers, d => Assert.True(models.Any(m => m.Fixture == d), $"a driver names the fixture '{d}', and no model in {Models} does."));
         Assert.Equal(drivers.Distinct(StringComparer.Ordinal).Count(), drivers.Count);
+    }
+
+    [Fact]
+    public void EveryModelOfTheWindow_HasOneScenario_AndEveryScenarioAModel()
+    {
+        const string scenarios = "src/BeagleTerm.Frontend/src/test-setup/statewalk";
+        var models = Directory.GetFiles(At($"{Models}/window"), "*.kdl").Select(f => FixtureOfModel().Match(Read(f)).Groups[1].Value).Order(StringComparer.Ordinal).ToList();
+        var starts = Directory.GetFiles(At(scenarios), "*.ts").Where(f => Path.GetFileName(f) != "scenarios.ts")
+            .Select(f => FixtureOfScenario().Match(Read(f)) is { Success: true } m ? m.Groups[1].Value : $"{Path.GetFileName(f)} names no fixture").Order(StringComparer.Ordinal).ToList();
+        Assert.NotEmpty(models);
+        Assert.True(models.SequenceEqual(starts),
+            $"The fixtures of {Models}/window and the `export const fixture` lines in {scenarios} differ. Models: {string.Join(", ", models)}. Scenarios: {string.Join(", ", starts)}.");
     }
 
     [Fact]
