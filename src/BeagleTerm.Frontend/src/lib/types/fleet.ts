@@ -260,6 +260,8 @@ export interface FleetAllocation {
   source?: 'tman' | 'lease' | 'beagleterm' | string;
   /** The booking's id in tman, when it differs from `id` (a hold BeagleTerm supervises). */
   tmanId?: string;
+  /** The tman run on the same machine this one runs inside: a part of that run, not another one. */
+  tmanParentId?: string;
   /** Why it was booked, as its booker said (a reservation's reason, a lease's). */
   reason?: string;
   /** What the window may do to it, when the daemon says. See `allocationActions`. */

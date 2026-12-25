@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.Terminal;
 using Xunit;
 
 namespace BeagleTerm.Tests.Fleet;
@@ -51,6 +53,15 @@ public sealed class FleetMachineOutlookTests
 
     private static string Running(string id, string more = "") =>
         $$"""{"id":"{{id}}","state":"running","name":"{{id}}","cores":1,"memMb":512,"labels":{"kind":"test"},"admittedAt":"2026-12-19T11:50:00Z"{{more}}}""";
+
+    /// <summary>A run inside another carries that run's labels: a reader can tell the two apart only when it is told which is inside which.</summary>
+    [Fact]
+    public void TheSnapshot_SaysWhichRunARunIsInside()
+    {
+        var runs = Snapshot((Spec("big"), Poll("ok"))).Allocations;
+        Assert.Contains("\"tmanParentId\":\"suite\"", JsonSerializer.Serialize(runs.Single(a => a.Id == "inner"), JsonRpcProtocol.SerializerOptions));
+        Assert.DoesNotContain("tmanParentId", JsonSerializer.Serialize(runs.Single(a => a.Id == "suite"), JsonRpcProtocol.SerializerOptions));
+    }
 
     [Fact]
     public void AMachine_ShowsWhatIsFree_AndItsRunsWithTheOneStartItsTmanStandsBy()

@@ -260,6 +260,10 @@ tman run or hold, or a reservation, of any kind but `agent`/`subagent`, outside 
 not a service (a dev server is not a build) and not a lease. The kinds `ci` and `job` are shown but never
 booked from BeagleTerm (`FleetKinds.Shown` vs `FleetKinds.All`).
 
+A tman run started inside another one carries that run's id as `tmanParentId`. It is a part of that run: it books
+nothing itself and is not counted again. `bctl fleet top` lists it under the run it is inside, by its own name, and
+the panel's table marks it "inside …".
+
 Each host carries `runs {running, waiting, oldestWaitSince?, attention?, stalledAfterMinutes}`, with
 `running`/`waiting` counted per group (`{build, test, ci, other, total}`); absent on a host with none. A
 waiting run past `BEAGLE_FLEET_WAIT_STALLED_MINUTES` (default 15) is `attention: "stalled"` on the run

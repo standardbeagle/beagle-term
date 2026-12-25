@@ -218,11 +218,13 @@ type fleetAllocation struct {
 	QueuedAt   *int64          `json:"queuedAt"`
 	AdmittedAt *int64          `json:"admittedAt"`
 	Source     string          `json:"source"`
-	Reason     string          `json:"reason"`
-	Actions    []string        `json:"actions"`
-	Group      string          `json:"group"`
-	Attention  string          `json:"attention"`
-	Repo       string          `json:"repo"`
+	// The tman run on the same machine it runs inside: a part of that run, which books nothing itself.
+	TmanParentID string   `json:"tmanParentId"`
+	Reason       string   `json:"reason"`
+	Actions      []string `json:"actions"`
+	Group        string   `json:"group"`
+	Attention    string   `json:"attention"`
+	Repo         string   `json:"repo"`
 	// Repo is only the folder it started in: the run names no project.
 	RepoIsFolder bool        `json:"repoIsFolder"`
 	Stuck        *fleetStuck `json:"stuck"`
@@ -399,9 +401,14 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 		}
 		return allocs[i].State < allocs[j].State
 	})
+	allocs, inside := nestUnderParents(allocs)
 	fmt.Fprintf(w, "\n%-22s %-16s %-9s %-9s %-18s %-40s %s\n", "ID", "MACHINE", "KIND", "STATE", "COST", "WHAT", "WHEN / WHO")
 	for _, a := range allocs {
 		what := firstNonEmpty(a.AgentLabel, a.Name, a.Program, a.Reason)
+		if depth := inside[allocKey{a.Machine, a.ID}]; depth > 0 {
+			// Its labels are the outer run's: only its own name tells the two apart.
+			what = strings.Repeat("  ", depth-1) + "- " + firstNonEmpty(a.Name, a.Program, a.AgentLabel, a.Reason)
+		}
 		if a.Repo != "" {
 			what += " " + repoCell(a)
 		}
@@ -415,6 +422,50 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 	if s.Omitted > 0 {
 		fmt.Fprintf(w, "%d more not shown: the daemon lists %d at most\n", s.Omitted, len(s.Allocations))
 	}
+}
+
+type allocKey struct{ machine, id string }
+
+// nestUnderParents puts each run that runs inside another listed one right under it, and says how deep each is. What
+// names a run that is not listed stays where it was; runs that only name each other come last.
+func nestUnderParents(allocs []fleetAllocation) ([]fleetAllocation, map[allocKey]int) {
+	listed := make(map[allocKey]bool, len(allocs))
+	for _, a := range allocs {
+		listed[allocKey{a.Machine, a.ID}] = true
+	}
+	children := map[allocKey][]fleetAllocation{}
+	var roots []fleetAllocation
+	for _, a := range allocs {
+		parent := allocKey{a.Machine, a.TmanParentID}
+		if a.TmanParentID != "" && a.TmanParentID != a.ID && listed[parent] {
+			children[parent] = append(children[parent], a)
+		} else {
+			roots = append(roots, a)
+		}
+	}
+	out := make([]fleetAllocation, 0, len(allocs))
+	depths := map[allocKey]int{}
+	placed := map[allocKey]bool{}
+	var place func(a fleetAllocation, depth int)
+	place = func(a fleetAllocation, depth int) {
+		key := allocKey{a.Machine, a.ID}
+		if placed[key] {
+			return
+		}
+		placed[key] = true
+		depths[key] = depth
+		out = append(out, a)
+		for _, c := range children[key] {
+			place(c, depth+1)
+		}
+	}
+	for _, a := range roots {
+		place(a, 0)
+	}
+	for _, a := range allocs { // a ring of parents has no root
+		place(a, 0)
+	}
+	return out, depths
 }
 
 // repoCell is the project a run says it is, or the folder it started in, called one.
@@ -474,14 +525,18 @@ func allocationWhen(a fleetAllocation, now time.Time) []string {
 		parts = append(parts, "past its usual "+ageText(usual))
 	}
 	if waiting {
-		if on := firstNonEmpty(a.WaitingOn, a.WaitReason); on != "" {
+		on := firstNonEmpty(a.WaitingOn, a.WaitReason)
+		if what, full := strings.CutSuffix(on, " full"); full && a.Bottleneck == "false" && a.StartNowAt == 0 {
+			on = "all " + what + " booked" // booked, not used: the room is there
+		}
+		if on != "" {
 			parts = append(parts, oneLine(stripControl(on), 80))
 		}
 		switch {
 		case a.StartNowAt > 0:
 			parts = append(parts, "start-now asked for")
 		case a.Bottleneck == "false":
-			parts = append(parts, "there is room for it now, but others have it booked (the user can start it)")
+			parts = append(parts, "but there is room for it now (the user can start it)")
 		}
 		if a.Priority != 0 {
 			parts = append(parts, fmt.Sprintf("priority %+d", a.Priority))

@@ -82,7 +82,7 @@ func TestFleetTop_SaysWhatARunBooks_WhenItEnds_AndWhyItWaits(t *testing.T) {
 		"run-ends": {"6c 4.0 GB ", "2m · ends about " + at(5) + " · story@hub"},
 		"run-in":   {"books nothing", "vitest folder shop"},
 		"run-late": {"10m · past its usual 5m · codex@hub"},
-		"w-false":  {"wait#2", "waiting 3m · starts about " + at(2) + " · cores full · there is room for it now, but others have it booked (the user can start it) · priority +3"},
+		"w-false":  {"wait#2", "waiting 3m · starts about " + at(2) + " · all cores booked · but there is room for it now (the user can start it) · priority +3"},
 		"w-short":  {"2c 2.0 GB 1 slot", "waiting 20m · memory pressure · start-now asked for · a long wait · using more than it booked"},
 	} {
 		for _, w := range want {
@@ -93,6 +93,38 @@ func TestFleetTop_SaysWhatARunBooks_WhenItEnds_AndWhyItWaits(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "0 slot") || !strings.HasSuffix(rows["run-new"], " 2m") {
 		t.Errorf("a run with no slots and no end to give:\n%s", out)
+	}
+}
+
+// A run inside another one has that run's labels, so it read as the same run listed twice.
+func TestFleetTop_ListsARunInsideAnother_UnderIt_ByItsOwnName(t *testing.T) {
+	snap := `{"rev":1,"at":1764590400000,"machines":[],"allocations":[
+	 {"id":"deepest","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"unit","program":"dotnet","tmanParentId":"inner"},
+	 {"id":"other","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"lint","cores":1,"memMb":512},
+	 {"id":"inner","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"unit","name":"testf","tmanParentId":"outer"},
+	 {"id":"outer","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"unit","cores":6,"memMb":4096},
+	 {"id":"orphan","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"left","tmanParentId":"ended"},
+	 {"id":"elsewhere","machine":"n","kind":"test","state":"running","source":"tman","agentLabel":"far","tmanParentId":"outer"},
+	 {"id":"ring-a","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"ra","tmanParentId":"ring-b"},
+	 {"id":"ring-b","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"rb","tmanParentId":"ring-a"}]}`
+	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
+	if code := cli.run([]string{"top"}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	var ids []string
+	rows := map[string]string{}
+	_, table, _ := strings.Cut(out.String(), "WHEN / WHO\n")
+	for _, l := range strings.Split(strings.TrimSpace(table), "\n") {
+		id, rest, _ := strings.Cut(l, " ")
+		ids, rows[id] = append(ids, id), rest
+	}
+	if got := strings.Join(ids, " "); got != "other outer inner deepest orphan elsewhere ring-a ring-b" {
+		t.Errorf("order %q", got)
+	}
+	for id, want := range map[string]string{"outer": " unit ", "inner": " - testf ", "deepest": "   - dotnet ", "orphan": " left ", "elsewhere": " far "} {
+		if !strings.Contains(rows[id], want) {
+			t.Errorf("%s lacks %q: %q", id, want, rows[id])
+		}
 	}
 }
 

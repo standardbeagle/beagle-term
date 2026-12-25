@@ -67,3 +67,16 @@ describe('FleetAllocations: started by', () => {
     expect(t.querySelector('[data-testid="fleet-origin"]')!.textContent).toBe('started by claude on hub');
   });
 });
+
+describe('FleetAllocations: a run inside another', () => {
+  it('says which run it is a part of, and nothing when that run is not listed or on another machine', () => {
+    const el = render([
+      run('outer', { agentLabel: 'unit tests' }),
+      run('inner', { tmanParentId: 'outer', cores: undefined, memMb: undefined }),
+      run('orphan', { tmanParentId: 'ended' }),
+      run('elsewhere', { tmanParentId: 'outer', machine: 'box' })
+    ]);
+    const inside = (id: string) => el.querySelector(`[data-allocation-id="${id}"] [data-testid="fleet-inside"]`)?.textContent;
+    expect([inside('outer'), inside('inner'), inside('orphan'), inside('elsewhere')]).toEqual([undefined, 'inside unit tests', undefined, undefined]);
+  });
+});
