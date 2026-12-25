@@ -248,6 +248,7 @@ describe('a pressed button', () => {
   });
 
   it('says why the page stays, once it is answered', async () => {
+    mockTryRequest.mockResolvedValue({ ok: true, value: {} });
     const kept = (el: HTMLElement) => el.querySelector('[data-testid="surface-keep"]')?.textContent;
     const { el } = await render(page(1, { keep: 'You compare it tomorrow' }));
     expect(kept(el)).toBeUndefined();
