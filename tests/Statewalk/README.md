@@ -53,15 +53,8 @@ protection, so it must fail `statewalk check`: generating the pages stops when o
 `src/BeagleTerm.Frontend/scripts/statewalk-driver.mjs` speaks the same protocol on node. Vite loads the window's modules
 with its server build (`$state` is a plain variable and effects do not run, so no component is driven), happy-dom stands in for the page, and the real message bus talks to the scenario, which plays the
 backend. Timers are node's mock timers, so a deadline passes at once. The scenarios are in
-`src/BeagleTerm.Frontend/src/test-setup/statewalk/`, one file per fixture, found by its `export const fixture`; the type check covers them. It
+`src/BeagleTerm.Frontend/src/test-setup/statewalk/`, one file per fixture, found by its `export const fixture`; what it plays is in its header. The type check covers them. It
 draws nothing: what is on screen, focus and typing stay with the mounted tests.
-
-- `a-chat-asking-for-its-agent` (`agent-chat-start.ts`): the start and end of an agent chat
-  (`stores/agent-chat-lifecycle.ts`), with the scenario as the host and as the component's calls to it.
-- `a-chat-taking-up-its-agent` (`agent-chat-attach.ts`): the same lifecycle for a chat that attaches to an agent which already
-  runs, with what the agent says before, during and after.
-- `a-terminal-tile-to-bring-back` (`terminal-tile-restore.ts`): one terminal tile after a reload (`stores/desktop-restore.ts`),
-  through the whole desktop store: its connects, the host's word on its terminal, and a tab or tile closed meanwhile.
 
 ## The driver
 
