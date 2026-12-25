@@ -59,6 +59,8 @@ describe('what the host says', () => {
   /** A document of its own, so that nothing here reaches the test's. */
   function page() {
     const doc = document.implementation.createHTMLDocument();
+    // A document in no window counts as hidden.
+    Object.defineProperty(doc, 'hidden', { value: false });
     const visibility = createPageVisibility(doc);
     visibility.start();
     return { doc, visibility, dormant: () => doc.documentElement.hasAttribute('data-dormant') };
