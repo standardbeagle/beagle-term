@@ -11,6 +11,7 @@ import type {
   OverviewCounts, OverviewResult, PlanHost, PlannedItem, ProjectOverview, PullRequest, SourceRead, StepId, TrackedTask, TrackedTasks,
   WorkFinish, WorkLate, WorkPiece, WorkResult, WorkStage
 } from '$lib/types/project-plan';
+import { answerCorrection, type KeptByHost } from './correct-fixtures';
 import { answerGoals } from './goal-fixtures';
 import type { Goal, GoalLink, GoalsResult, GoalSuggestion } from '$lib/types/project-goals';
 
@@ -38,7 +39,7 @@ export const late = (o: Partial<WorkLate> = {}): WorkLate =>
 export const piece = (id: string, title: string, o: Partial<WorkPiece> = {}): WorkPiece => ({
   id, title, titleFrom: 'pull-request', branch: id.startsWith('branch:') ? id.slice(7) : null, mergedBefore: null, folders: [], pullRequests: [],
   terminals: [], earlier: [], earlierTotal: 0, backlog: [], issues: [], issuesMore: false, tasks: [], finish: null, stage: stage('branch', 'working'), late: null,
-  goal: null, goalChoice: null, suggestions: [], ...o
+  goal: null, goalChoice: null, corrections: [], suggestions: [], ...o
 });
 
 export const waiting = (kind: string, title: string, o: Partial<AttentionItem> = {}): AttentionItem => ({
@@ -164,7 +165,7 @@ export const SUGGESTS: GoalSuggestion = {
 
 export const PASSKEYS = piece('branch:feat/passkeys', 'Move sign-in to passkeys', {
   titleFrom: 'backlog', terminals: [agent('t-auth', 'auth', 'needs-input')], folders: ['/home/mira/orchard-api'],
-  backlog: [{ id: 'b-passkeys', title: 'Passkey sign-in', state: 'running', priority: 'high', by: 'terminal' }],
+  backlog: [{ id: 'b-passkeys', title: 'Passkey sign-in', state: 'running', priority: 'high', by: 'terminal', processId: 't-auth' }],
   stage: stage('branch', 'waits-for-user', { since: NOW - 52 * MIN }),
   goal: { id: SIGN_IN.id, title: SIGN_IN.title, state: 'open', dueOn: '2026-03-20' }, goalChoice: 'v-2'
 });
@@ -178,7 +179,7 @@ const STALE = piece('branch:fix/slow-login', 'Faster first sign-in', {
   earlier: [{ processId: 't-old', name: 'login', agent: 'claude', now: 'ended', firstSeenAt: NOW - 3 * DAY, lastSeenAt: NOW - 26 * HOUR, by: 'seen' }], earlierTotal: 1
 });
 export const LOADTEST = piece('item:b-load', 'Load test the new sign-in', {
-  titleFrom: 'backlog', stage: stage('task', 'queued', { done: [] }), backlog: [{ id: 'b-load', title: 'Load test the new sign-in', state: 'queued', priority: 'normal', by: 'itself' }],
+  titleFrom: 'backlog', stage: stage('task', 'queued', { done: [] }), backlog: [{ id: 'b-load', title: 'Load test the new sign-in', state: 'queued', priority: 'normal', by: 'itself', processId: null }],
   suggestions: [SUGGESTS]
 });
 const OFFLINE = piece('branch:feat/offline', 'Offline sync for the phone app', { terminals: [agent('t-sync', 'sync', 'needs-input')], pullRequests: [{ number: 88, by: 'branch' }], stage: stage('pull-request', 'draft') });
@@ -251,6 +252,8 @@ export interface PlanScene {
   behind?: Array<{ hostKey: string; label: string; connected: boolean }>;
   /** What a merge replaced, by the goal's id. */
   replaced?: Record<string, Goal[]>;
+  /** What the user corrected, and the pieces as they are proven (correct-fixtures.ts). */
+  corrected?: { said: KeptByHost[]; overview: PlanHost<OverviewResult>[]; work: Record<string, WorkResult> };
   deleted?: Record<string, { goal: Goal; pieces: Array<{ project: string; piece: string; choice: string }> }>;
 }
 
@@ -706,6 +709,7 @@ export function answerPlan(scene: PlanScene, type: string, payload: Record<strin
     case 'backlog:list':
       if (!scene.listed) throw new Error(`No such question: ${type}`);
       return asSent(scene.listed);
+    case 'piece:correct': return answerCorrection(scene, payload);
     case 'plan:move':
       makeMove(scene, payload);
       return asSent({ hostKey: payload.hostKey, undo: UNDO });

@@ -1,0 +1,162 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// Mounts the REAL components; force Svelte's client build (see file-editor.test.ts).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
+});
+vi.mock('$lib/stores/messages', () => ({
+  send, on: () => () => {}, getConnectionStatus: () => 'connected', onConnectionChange: () => () => {}, discardQueued: () => {}
+}));
+
+const { world, opened, send } = vi.hoisted(() => ({
+  send: vi.fn(),
+  world: { scene: null as unknown, asked: [] as Array<{ type: string; payload: Record<string, unknown> }>, answer: null as null | ((type: string, payload: Record<string, unknown>) => Promise<unknown>) },
+  opened: { posts: [] as string[], pages: [] as unknown[], terminals: [] as string[], refuse: null as string | null }
+}));
+vi.mock('$lib/stores/rpc', () => ({
+  tryRequest: async (type: string, payload: Record<string, unknown> = {}) => {
+    world.asked.push({ type, payload });
+    try { return { ok: true, value: await world.answer!(type, payload) }; } catch (error) { return { ok: false, error }; }
+  }
+}));
+vi.mock('$lib/stores/posts.svelte', () => ({ posts: {
+  all: [{ id: 'post-1', hostKey: 'local', from: { processId: 't-auth' }, surface: { id: 's-1' } }], closed: []
+}, notices: { openPanel: () => {}, unreadCount: () => 0 } }));
+vi.mock('$lib/utils/post-open', () => ({ openPostInColumn: async (p: { id: string }) => { opened.posts.push(p.id); return true; } }));
+vi.mock('$lib/stores/browser-open', () => ({ openPage: async (r: unknown) => { opened.pages.push(r); return null; } }));
+vi.mock('$lib/stores/show-terminal', () => ({
+  showTerminal: (id: string) => { opened.terminals.push(id); return true; },
+  pressShowTerminal: async (id: string, show: () => boolean) => { if (opened.refuse) return opened.refuse; show(); return id ? null : null; }
+}));
+vi.mock('$lib/stores/desktop.svelte', () => ({ desktopStore: { activeDesktopId: 'd1', locateDaemonProcessPane: () => null } }));
+vi.mock('$lib/stores/center-focus.svelte', () => ({ centerFocus: { request: () => {} } }));
+vi.mock('$lib/stores/unplaced.svelte', () => ({ unplacedStore: { start: () => () => {} } }));
+
+import { flushSync, mount, tick, unmount } from 'svelte';
+import AllProjects from './AllProjects.svelte';
+import { NOW, answerPlan, scenes, type PlanScene } from './plan-fixtures';
+import { withCorrection } from './correct-fixtures';
+import { refusal } from './goal-fixtures';
+import '$lib/stores/host-links.svelte';
+import '$lib/stores/plan-shell-window';
+import { pieceCorrections } from '$lib/stores/piece-corrections.svelte';
+import { planAccess } from '$lib/stores/plan-access.svelte';
+import { planGroup } from '$lib/stores/plan-group.svelte';
+import { planView } from '$lib/stores/plan-view.svelte';
+import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
+import { projectPlanStore } from '$lib/stores/project-plan.svelte';
+import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
+
+let host: HTMLElement;
+let page: Record<string, unknown> | null = null;
+const one = <T extends HTMLElement = HTMLElement>(q: string) => host.querySelector<T>(q);
+const all = (q: string) => [...host.querySelectorAll<HTMLElement>(q)];
+const words = (e: Element | null) => e?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+const press = (e: HTMLElement) => { e.focus(); e.click(); flushSync(); };
+
+async function settle() { for (let i = 0; i < 6; i++) { await new Promise((r) => setTimeout(r)); flushSync(); await tick(); } }
+async function show(scene: PlanScene, by: 'project' | 'goal' = 'project') {
+  world.answer = async (type, payload) => (type === 'ui:pref:get' ? { key: payload.key, value: by } : answerPlan(scene, type, payload));
+  planView.open('overview');
+  page = mount(AllProjects, { target: host, props: { now: NOW } });
+  await settle();
+}
+const id = (name: string) => `[data-testid="${name}"]`;
+const at = (name: string) => one(id(name))!;
+const changes = () => world.asked.filter((a) => a.type === 'piece:correct').map((a) => a.payload);
+async function openPiece(title: string) { press(all(id('plan-piece')).find((e) => words(e.querySelector('.title')) === title)!); await settle(); }
+
+beforeEach(() => {
+  useFormats({ locale: 'en-GB', timeZone: 'UTC', hourCycle: 'h23', firstDay: 1 });
+  host = document.body.appendChild(document.createElement('div'));
+  Object.assign(opened, { posts: [], pages: [], terminals: [], refuse: null });
+  world.asked = [];
+});
+afterEach(async () => {
+  if (page) await unmount(page);
+  page = null;
+  planView.close();
+  projectPlanStore.reset();
+  planAccess.reset();
+  planGroup.reset();
+  projectGoalsStore.reset();
+  pieceCorrections.reset();
+  host.remove();
+  useFormats(resolveFormats());
+});
+
+const part = (name: string) => all(id('piece-part')).find((e) => words(e).startsWith(name))!;
+const pressIn = (e: HTMLElement, name: string) => press([...e.querySelectorAll<HTMLElement>('button')].find((b) => words(b) === name)!);
+const choose = (e: HTMLElement, value: string) => { (e as HTMLSelectElement).value = value; e.dispatchEvent(new Event('change', { bubbles: true })); flushSync(); };
+const submit = async (name: string) => { at(name).dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true })); await settle(); };
+
+describe('what belongs to a piece, corrected', () => {
+  it('is taken out without a question, and Undo puts it back', async () => {
+    await show(scenes.normal());
+    await openPiece('Rate limits per customer');
+    expect(one(id('piece-said'))).toBeNull();
+    press(at('piece-correct-open'));
+    pressIn(part('Agent limits'), 'Does not belong');
+    await settle();
+    expect(changes()).toEqual([{ hostKey: 'local', project: expect.any(String), piece: 'branch:feat/rate-limits', part: 'terminal:t-limits', belongs: false, seen: null }]);
+    expect(part('Agent limits')).toBeUndefined();
+    expect(words(at('piece-said'))).toBe('“limits”: you said it does not belong here.Take back');
+    expect(words(at('correct-undo-bar'))).toContain('“limits” was taken out of “Rate limits per customer”.');
+    expect(document.activeElement).not.toBe(document.body);
+    press(at('correct-undo'));
+    await settle();
+    expect(part('Agent limits')).toBeDefined();
+    expect(one(id('piece-said'))).toBeNull();
+    expect(one(id('correct-undo-bar'))).toBeNull();
+  });
+
+  it('is put with other work, and a branch needs a name', async () => {
+    await show(scenes.normal());
+    await openPiece('Rate limits per customer');
+    press(at('piece-correct-open'));
+    pressIn(part('Pull request #41'), 'Put elsewhere');
+    await submit('piece-move');
+    expect(words(at('piece-move'))).toContain('Choose where it belongs.');
+    choose(at('piece-move-to'), 'new');
+    await submit('piece-move');
+    expect(words(at('piece-move'))).toContain('Give the name of a branch, without spaces.');
+    expect(changes()).toEqual([]);
+    choose(at('piece-move-to'), 'branch:feat/passkeys');
+    await submit('piece-move');
+    expect(changes()[0]).toMatchObject({ piece: 'branch:feat/passkeys', part: 'pr:41', belongs: true, seen: null });
+    await openPiece('Move sign-in to passkeys');
+    expect(words(at('plan-detail'))).toContain('#41you put it here');
+    expect(words(at('piece-said'))).toContain('Pull request #41: you put it here.');
+  });
+
+  it('that somebody was faster with says so there, and changes nothing', async () => {
+    await show(scenes.normal());
+    await openPiece('Rate limits per customer');
+    const answer = world.answer!;
+    world.answer = async (t, p) => { if (t === 'piece:correct') throw refusal('changed', 'What belongs to this work was changed meanwhile'); return answer(t, p); };
+    press(at('piece-correct-open'));
+    pressIn(part('Agent limits'), 'Does not belong');
+    await settle();
+    expect(words(at('piece-correct-fault'))).toBe('What belongs to this work was changed meanwhile. Look at it as it is now, and choose again.');
+    expect(one(id('correct-undo-bar'))).toBeNull();
+  });
+
+  it('is only shown on a paired device', async () => {
+    planAccess.ofDevice(true, true);
+    await show(withCorrection());
+    await openPiece('Rate limits per customer');
+    expect(words(at('piece-said'))).toBe('“limits”: you said it does not belong here.');
+    expect(at('piece-correct').querySelector('button')).toBeNull();
+  });
+});

@@ -10,7 +10,7 @@ import { joined } from './plan-words';
 import { windowKeyOf } from './rail-projects';
 import type {
   Account, AccountsResult, AttentionItem, BacklogPlan, LikelyRange, Machine, MachinesResult, OverviewCounts, OverviewResult, PlanHost, PlannedItem,
-  PieceTerminal, ProjectOverview, SourceRead, StepId, WorkFinish, WorkLate, WorkPiece, WorkStage
+  PieceBacklogItem, PieceTerminal, ProjectOverview, SourceRead, StepId, WorkCorrection, WorkFinish, WorkLate, WorkPiece, WorkStage
 } from '$lib/types/project-plan';
 import type { GoalSuggestion } from '$lib/types/project-goals';
 
@@ -27,10 +27,14 @@ export interface FromHost {
 }
 
 /** A piece, and every host that knows it. `hostKey` is the one whose word about it is shown, and the one to act on. */
-export interface PlanPiece extends Omit<WorkPiece, 'terminals' | 'suggestions'>, FromHost {
+export interface PlanPiece extends Omit<WorkPiece, 'terminals' | 'backlog' | 'corrections' | 'suggestions'>, FromHost {
   onHosts: FromHost[];
   /** Each with the host it runs on: a piece may have terminals on several. */
   terminals: Array<PieceTerminal & FromHost>;
+  /** Each with the host whose backlog it is in. */
+  backlog: Array<PieceBacklogItem & FromHost>;
+  /** Each with the host it is kept on. */
+  corrections: Array<WorkCorrection & Pick<FromHost, 'hostKey' | 'hostLabel'>>;
   /** Each with the host it was made on, the only one that can take it. */
   suggestions: Array<GoalSuggestion & Pick<FromHost, 'hostKey' | 'hostLabel'>>;
   /** The host whose `goal` and `goalChoice` are shown: the user's next choice is made there. */
@@ -118,6 +122,7 @@ function mergePiece(same: PlanPiece[]): PlanPiece {
     earlier: rest.flatMap((p) => p.earlier),
     earlierTotal: rest.reduce((n, p) => n + p.earlierTotal, 0),
     backlog: rest.flatMap((p) => p.backlog),
+    corrections: rest.flatMap((p) => p.corrections),
     issues: byId(rest.map((p) => p.issues), (x) => x.number),
     issuesMore: rest.some((p) => p.issuesMore),
     tasks: byId(rest.map((p) => p.tasks), (x) => x.id),
@@ -138,7 +143,10 @@ export function mergePieces(lists: PlanPiece[][]): PlanPiece[] {
 export const piecesFrom = (pieces: WorkPiece[], h: FromHost): PlanPiece[] => {
   const tag: FromHost = { hostKey: h.hostKey, hostLabel: h.hostLabel, ...(h.old ? { old: true } : {}) };
   const at = { hostKey: h.hostKey, hostLabel: h.hostLabel };
-  return pieces.map((p) => ({ ...p, ...tag, onHosts: [tag], goalHost: h.hostKey, terminals: p.terminals.map((t) => ({ ...t, ...tag })), suggestions: p.suggestions.map((s) => ({ ...s, ...at })) }));
+  return pieces.map((p) => ({
+    ...p, ...tag, onHosts: [tag], goalHost: h.hostKey, terminals: p.terminals.map((t) => ({ ...t, ...tag })), backlog: p.backlog.map((b) => ({ ...b, ...tag })),
+    corrections: p.corrections.map((c) => ({ ...c, ...at })), suggestions: p.suggestions.map((s) => ({ ...s, ...at }))
+  }));
 };
 
 /**

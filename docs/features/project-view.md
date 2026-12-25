@@ -288,6 +288,10 @@ alone, as the goals are, and is kept beside them in `goals.db`.
   backlog lists it.
 - **Kept on one host.** Each host answers for its own terminals and items, and a correction of a pull request or a task is not
   carried to another host that lists the same one. A host keeps 5000; the next is refused as `full`.
+- **In the window** a piece's detail says what was corrected, with "Take back", and "Correct what belongs to it" takes a part out,
+  puts it with other work or on a branch, and adds a task (`piece:correct`). A pull request or a task is corrected on every
+  connected host that has the piece, one after the other; a host that gives no answer now is named. Undo says again what was
+  replaced. A paired device shows the corrections and changes none.
 
 ## Every project at once: `project.overview`
 

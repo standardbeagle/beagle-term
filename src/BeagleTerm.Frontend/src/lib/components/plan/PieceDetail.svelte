@@ -7,13 +7,14 @@
   import { planShell } from '$lib/stores/plan-shell';
   import type { LinkProof } from '$lib/types/project-plan';
   import AttentionList from './AttentionList.svelte';
+  import PieceCorrect from './PieceCorrect.svelte';
   import PieceGoal from './PieceGoal.svelte';
   import PlanDetail from './PlanDetail.svelte';
   import StageSquares from './StageSquares.svelte';
   import WhenDone from './WhenDone.svelte';
 
-  interface Props { piece: PlanPiece; project: PlanProject; overview: PlanOverview; accounts?: PlanAccount[]; now: number; manyHosts?: boolean; onClose: () => void }
-  let { piece, project, overview, accounts = [], now, manyHosts = false, onClose }: Props = $props();
+  interface Props { piece: PlanPiece; project: PlanProject; overview: PlanOverview; accounts?: PlanAccount[]; now: number; manyHosts?: boolean; tasks?: Array<{ id: string; title: string }>; onClose: () => void }
+  let { piece, project, overview, accounts = [], now, manyHosts = false, tasks, onClose }: Props = $props();
 
   const STATES: Record<string, string> = { working: 'at work', 'needs-input': 'waits for you', idle: 'idle', stalled: 'gone quiet', ready: 'idle', unknown: '' };
   const waits = $derived(waitsOn(piece, project, overview));
@@ -77,6 +78,7 @@
     {#each piece.backlog as b (b.id)}<dt>Backlog</dt><dd>{b.title}, {b.state.replace(/-/g, ' ')}{@render proof(b.by)}</dd>{/each}
     {#each piece.folders as f (f)}<dt>Folder</dt><dd class="mono">{f}</dd>{/each}
   </dl>
+  <PieceCorrect {piece} {project} {tasks} />
   {#if missing.length > 0}
     <h4>What it does not have</h4>
     <dl data-testid="plan-missing">{#each missing as m (m.name)}<dt>{m.name}</dt><dd class="none">{m.text}</dd>{/each}</dl>
