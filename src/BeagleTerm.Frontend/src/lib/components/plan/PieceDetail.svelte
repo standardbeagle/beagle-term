@@ -1,7 +1,7 @@
 <script lang="ts">
   /** A piece of work in full, beside the page it is on: what it waits for, how far it is, when it is likely done, and what belongs to it. */
-  import { compareNames, count, full } from '$lib/utils/formats.svelte';
-  import { emptyWords, onHost, waitsOn } from '$lib/utils/plan-overview';
+  import { count, full } from '$lib/utils/formats.svelte';
+  import { accountRisks, onHost, waitsOn } from '$lib/utils/plan-overview';
   import { missingLinks, proofWords } from '$lib/utils/plan-project';
   import { ageText, finishWords, lateDetail, spanText, stageWords, stepMarks, type PlanAccount, type PlanOverview, type PlanPiece, type PlanProject } from '$lib/utils/project-plan';
   import { openTerminalOf, openWebPage } from '$lib/stores/plan-open';
@@ -21,12 +21,7 @@
   const late = $derived(lateDetail(piece, now));
   const missing = $derived(missingLinks(piece, project));
   const started = $derived(piece.finish?.startedAt ?? null);
-  /** Which account an agent uses is not known; where its host has only one of its kind, it is that one's limit that can stop it. */
-  const risks = $derived([...new Set(piece.terminals.map((t) => t.agent).filter((a) => a !== null))].flatMap((agent) => {
-    const own = accounts.filter((a) => a.provider === agent && piece.onHosts.some((h) => h.hostKey === a.hostKey));
-    const words = own.length === 1 ? emptyWords(own[0], now) : null;
-    return words ? [`${own[0].name}: ${words.charAt(0).toLowerCase()}${words.slice(1)}`] : [];
-  }).sort(compareNames));
+  const risks = $derived(accountRisks(piece, accounts, now));
 
   const pageOf = (number: number) => (project.url && project.github.state !== 'not-github' ? `${project.url}/pull/${number}` : null);
   let refused = $state<string | null>(null);
