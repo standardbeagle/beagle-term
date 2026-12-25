@@ -201,7 +201,10 @@ internal sealed class ProjectMessageHandler : IMessageHandler
             scope.Error("Invalid request", "bad-request");
             return;
         }
-        var reply = await _pipeline.SendAsync(sessionManagerId, rpcMethod, args, scope);
+        // A path is the session's host's; a key, and the list itself, are the daemon's own records.
+        var reply = args.ContainsKey("path") || args.ContainsKey("paths")
+            ? await _pipeline.SendHostWorkAsync(sessionManagerId, rpcMethod, args, scope)
+            : await _pipeline.SendAsync(sessionManagerId, rpcMethod, args, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {

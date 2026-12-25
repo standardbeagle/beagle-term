@@ -39,6 +39,8 @@
   import { questionsStore } from '$lib/stores/questions.svelte';
   import { railStore } from '$lib/stores/rail.svelte';
   import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
+  import { actsOnQuestion, askedAs, createQuestionHold, ownActs } from '$lib/utils/question-hold.svelte';
+  import QuestionChanged from '$lib/components/QuestionChanged.svelte';
   import PostCard from '$lib/components/posts/PostCard.svelte';
   import {
     noticeColumn, NOTICE_COLUMN_MIN_WIDTH, NOTICE_COLUMN_MAX_WIDTH, NOTICE_COLUMN_DEFAULT_WIDTH,
@@ -92,6 +94,18 @@
       : gone ? gone.reason : ref && notices.listed(ref.hostKey) ? 'missing' : 'waiting'
   );
 
+  /** Another post opens here by itself, and the user may be pressing on the one before still. */
+  const hold = createQuestionHold();
+  // Asked anew under the same id: the card stays, the question does not.
+  let liveAs: { id: string; as: string } | null = null;
+  $effect(() => {
+    const now = live && live.answerable ? { id: `${live.hostKey}\u0000${live.id}`, as: askedAs(live) } : null;
+    untrack(() => {
+      if (now && liveAs && now.id === liveAs.id && now.as !== liveAs.as) hold.replaced(false);
+      liveAs = now;
+    });
+  });
+
   // A new question takes over a column left on a finished one (a finished interview stayed on screen
   // while the next one waited only in the Inbox). Only one that arrives after the column last changed:
   // `known` is the questions there were then. Plain, not reactive: read by the effect that writes it.
@@ -110,7 +124,10 @@
       // A question that arrived while the shown one was still live is new to it too: it takes over
       // once the shown one finishes.
       const next = questionTakingOver(current, questions, known);
-      if (next) noticeColumn.open(desktopId, next);
+      if (next) {
+        hold.replaced(!caughtUp && !!current && ownActs.has(askedAs(current)), false);
+        noticeColumn.open(desktopId, next);
+      }
     });
   });
 
@@ -157,18 +174,22 @@
 
   // The question on screen was answered or dismissed (here, or anywhere else): the next one opens.
   let wasAsking: string | null = null;
+  let wasAskedAs = '';
   $effect(() => {
     const key = live && live.answerable ? questionKeyOf(live) : null;
+    const as = live ? askedAs(live) : '';
     const at = ref ? `post:${ref.hostKey}:${ref.noticeId}` : null;
     untrack(() => {
       if (key) {
         wasAsking = key;
+        wasAskedAs = as;
         caughtUp = false;
         return;
       }
       if (wasAsking && wasAsking === at) {
         const from = wasAsking;
         wasAsking = null;
+        hold.replaced(ownActs.has(wasAskedAs));
         if (!advance(from)) {
           // No question left: the project's next notice, else nothing is waiting and the column goes.
           const rest = panels.filter((n) => questionKeyOf(n) !== from && inQueue(n));
@@ -249,6 +270,7 @@
     const p = live;
     if (!p) return;
     if (!p.cleared) void posts.clear([p]).then(report);
+    hold.replaced(true);
     const rest = panels.filter((n) => !(n.hostKey === p.hostKey && n.id === p.id));
     if (!rest.length) {
       close();
@@ -278,6 +300,7 @@
   /** Dismissed (the card's Dismiss, or D): a question's next one is opened by the effect above; a notice's next is the queue's. */
   function afterDismiss(p: Post) {
     if (asks(p)) return;
+    hold.replaced(true);
     const rest = panels.filter((n) => !(n.hostKey === p.hostKey && n.id === p.id));
     if (rest.length) openPost(rest[0]);
     else close();
@@ -293,6 +316,11 @@
       dismissible: !!live
     });
     if (!action) return;
+    if (actsOnQuestion(action.type) && hold.blocks(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const multiple = !!shown.question?.multiple;
     let handled = true;
     switch (action.type) {
@@ -498,6 +526,7 @@
     tabindex="-1"
     bind:this={columnEl}
     onkeydown={onKey}
+    onclickcapture={(e) => { if ((e.target as Element).closest('[data-testid="post-card"]')) hold.stopClick(e); }}
   >
     <!-- The ARIA window-splitter pattern, as the split panes' handles are. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -569,6 +598,7 @@
       <PostCard post={shown} live={status === 'live'} {overlays} onError={report}
         onDismissed={() => afterDismiss(shown)} onMarkRead={markReadAndNext} />
     {/if}
+    <QuestionChanged {hold} />
   </aside>
 {/if}
 

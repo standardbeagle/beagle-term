@@ -528,6 +528,24 @@ describe('overlay lifetime across detach and shutdown', () => {
     expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: keptId });
   });
 
+  it('opening another file over unsaved edits keeps them for the next open, as closing does', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openEditor(overlay, '/notes.md', { ownerProcessId: 'p' });
+    manager.updateEditorBuffer(overlay, 'half-written', true);
+
+    manager.openEditor(overlay, '/other.md', { ownerProcessId: 'p' });
+    expect(overlay.editorContent).toBeNull();
+    expect(overlay.editorDirty).toBe(false);
+    expect(mockSend).toHaveBeenCalledWith('desktop:recordAttachment', expect.objectContaining({
+      desktopId: 'd1', payload: expect.objectContaining({ path: '/notes.md', draft: 'half-written', kept: true })
+    }));
+
+    manager.openEditor(overlay, '/notes.md', { ownerProcessId: 'p' });
+    expect(overlay.editorContent).toBe('half-written');
+    expect(overlay.editorDirty).toBe(true);
+  });
+
   it('a clean editor keeps nothing when it closes', () => {
     const manager = createOverlayManager(() => {});
     const overlay = manager.getOrCreateOverlay('d1');
@@ -541,9 +559,10 @@ describe('overlay lifetime across detach and shutdown', () => {
   it('a kept draft restored after a reload is not opened, and comes back when its file is', () => {
     const manager = createOverlayManager(() => {});
     const overlay = manager.getOrCreateOverlay('d1');
-    manager.restoreKeptDraft('d1', { kind: 'editor', path: '/notes.md', draft: 'from before the reload', ownerProcessId: 'p', kept: true });
+    manager.restoreKeptDraft('d1', { kind: 'editor', path: '/notes.md', draft: 'from before the reload', ownerProcessId: 'p', kept: true, attachmentId: 'editor-kept:d1:as-recorded' });
     expect(overlay.editingFilePath).toBeNull();
     manager.openEditor(overlay, '/notes.md', { ownerProcessId: 'p' });
+    expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'editor-kept:d1:as-recorded' });
     expect(overlay.editorContent).toBe('from before the reload');
     expect(overlay.editorDirty).toBe(true);
   });

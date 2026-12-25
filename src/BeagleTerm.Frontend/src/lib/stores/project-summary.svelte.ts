@@ -14,7 +14,8 @@
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
-import { pageVisibility, whileVisible } from './page-visibility.svelte';
+import { whileInUse } from './page-use';
+import { pageVisibility } from './page-visibility.svelte';
 import { stepIndex } from './view-nav';
 import { mergeProjects, parseSummaryHosts } from '$lib/utils/project-summary';
 import { answerPrompt, type PromptAnswerResult } from '$lib/utils/prompt-answer';
@@ -70,7 +71,7 @@ function createProjectSummaryStore() {
   function start(): () => void {
     if (viewers++ === 0) {
       void refresh();
-      stopPoll = whileVisible(onVisible, PROJECT_SUMMARY_POLL_MS);
+      stopPoll = whileInUse(onVisible, PROJECT_SUMMARY_POLL_MS);
     }
     let stopped = false;
     return () => {

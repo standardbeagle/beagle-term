@@ -473,6 +473,76 @@ describe('one act puts the column away (model question-panel-close)', () => {
     expect(noticeColumn.refOf('dA')).toBeUndefined();
   });
 
+  describe('a press on its way when the question changes by itself', () => {
+    const ask = (id: string, over: Record<string, unknown> = {}) =>
+      wire(id, { kind: 'action', key: id, title: `Pick ${id}`, body: null, question: { ...question, recommended: ['a'] }, answerable: true, ...over });
+    const elsewhere = (id: string) => emit('post:changed', { sessionManagerId: 'sm1',
+      post: ask(id, { state: 'answered', answerable: false, answer: { choices: ['a'], text: null, via: 'event', at: 'x' } }) });
+    const press = (over: KeyboardEventInit = {}) => column()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...over }));
+    const sendButton = () => column()!.querySelector<HTMLButtonElement>('[data-testid="post-send"]')!;
+    const answersSent = () => mockTryRequest.mock.calls.filter(([m]) => m === 'post:answer' || m === 'notice:answer').map(([, p]) => (p as { id: string }).id);
+    const said = () => column()!.querySelector('[data-testid="question-changed"]')!.textContent!.trim();
+
+    beforeEach(async () => {
+      await listed([ask('p1'), ask('p2', { createdAt: '2026-12-01T09:01:00Z' })]);
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'p1')!);
+      await settle();
+      vi.useFakeTimers();
+    });
+
+    it('never answers the question that came, and says that it changed', async () => {
+      elsewhere('p1');
+      await settle();
+      expect(column()!.dataset.noticeId).toBe('p2');
+      press();
+      press({ key: '2' });
+      sendButton().click();
+      await settle();
+      expect(answersSent()).toEqual([]);
+      expect(column()!.querySelector('button[data-option="b"]')!.getAttribute('aria-pressed')).toBe('false');
+      expect(said()).toContain('just changed');
+
+      vi.advanceTimersByTime(701);
+      press();
+      await settle();
+      expect(answersSent()).toEqual(['p2']);
+    });
+
+    it('holds also when the same question is asked anew', async () => {
+      emit('post:changed', { sessionManagerId: 'sm1', post: ask('p1', { title: 'Pick another', postedAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-01T10:00:00Z' }) });
+      await settle();
+      sendButton().click();
+      await settle();
+      expect(answersSent()).toEqual([]);
+    });
+
+    it('holds the question that takes over All caught up', async () => {
+      elsewhere('p2');
+      await answerShown('p1');
+      vi.advanceTimersByTime(1000);
+      emit('post:changed', { sessionManagerId: 'sm1', post: ask('p3', { createdAt: '2026-12-01T09:05:00Z' }) });
+      await settle();
+      expect(column()!.dataset.noticeId).toBe('p3');
+      press();
+      await settle();
+      expect(answersSent()).toEqual(['p1']);
+    });
+
+    it('an answer given here opens the next one ready, but not to the same press', async () => {
+      await answerShown('p1');
+      expect(column()!.dataset.noticeId).toBe('p2');
+      press({ repeat: true });
+      sendButton().dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2 }));
+      await settle();
+      expect(answersSent()).toEqual(['p1']);
+      expect(said()).toBe('');
+      press();
+      await settle();
+      expect(answersSent()).toEqual(['p1', 'p2']);
+    });
+  });
+
   it('a notice opened while All caught up is said keeps the column', async () => {
     await listed([wire('q1', { kind: 'action', title: 'Pick q1', body: null, question, answerable: true })]);
     render(NoticeColumn, { desktopId: 'dA' });
@@ -650,10 +720,16 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
 
     given.apply({ daemonInstanceId: 'w', rev: 4, items: [item('waiting')] });
     await settle();
-    mockTryRequest.mockResolvedValueOnce({ ok: true, value: {} });
+    // Another window answered, and its Take back came where this page's Send was: a press on its way is not one on it.
     takeBack()!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenLastCalledWith('delivery:takeBack', { id: 'd-1' });
+    expect(mockTryRequest).not.toHaveBeenCalledWith('delivery:takeBack', { id: 'd-1' });
+    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 701);
+    mockTryRequest.mockResolvedValueOnce({ ok: true, value: {} });
+    takeBack()!.click();
+    later.mockRestore();
+    await settle();
+    expect(mockTryRequest).toHaveBeenCalledWith('delivery:takeBack', { id: 'd-1' });
     expect(note()).toBeNull();
     expect(col.querySelector('[data-testid="post-send"]')).not.toBeNull();
   });

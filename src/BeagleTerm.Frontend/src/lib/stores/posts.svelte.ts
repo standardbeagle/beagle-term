@@ -22,6 +22,7 @@ import { on } from './messages';
 import { onSessionManagerGone } from './session-manager-gone';
 import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { tryRequest } from './rpc';
+import { askedAs, ownActs } from '$lib/utils/question-hold.svelte';
 import { desktopStore } from './desktop.svelte';
 import { attentionStore } from './attention.svelte';
 import { editRounds } from './edit-rounds.svelte';
@@ -321,6 +322,13 @@ export function createPostsStore() {
    * its reply was lost is not given twice. `settled`: the question ended before it.
    */
   async function give(n: Post, input: PostAnswerInput): Promise<{ refused: string | null; settled?: boolean }> {
+    ownActs.mark(askedAs(n));
+    const done = await deliver(n, input);
+    if (done.refused) ownActs.undo(askedAs(n));
+    return done;
+  }
+
+  async function deliver(n: Post, input: PostAnswerInput): Promise<{ refused: string | null; settled?: boolean }> {
     const waits = given.find('answer', n.hostKey, n.id);
     if (waits && isUnderway(waits)) return { refused: 'You answered this already. Take that answer back to give another' };
     const answerId = mintGivenId();
@@ -448,9 +456,11 @@ export function createPostsStore() {
     /** Dismisses notices: gone from the host. */
     async dismiss(list: readonly Notice[]): Promise<string | null> {
       let refused: string | null = null;
+      for (const n of list) ownActs.mark(askedAs(n));
       for (const [sessionManagerId, group] of byManager(list)) {
         const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:dismiss' : 'notice:dismiss', { sessionManagerId, ids: group.map((n) => n.id) });
         if (!outcome.ok) {
+          for (const n of group) ownActs.undo(askedAs(n));
           refused ??= outcome.error.message;
           continue;
         }
@@ -571,7 +581,12 @@ surfaces.useAnswerer((s, actionId, values) => {
   const host = hostKeyOfRoute(s.sessionManagerId);
   const post = posts.all.find((p) => p.state === 'open' && p.surface?.id === s.id && p.from.processId === s.ownerProcessId
     && (host ? p.hostKey === host : p.sessionManagerId === s.sessionManagerId));
-  if (!post || !posts.keepsPosts(post.hostKey) || s.kind === 'frame' || !post.surface?.actions.some((a) => a.id === actionId && a.effect.type === 'event')) return null;
+  if (!post) return null;
+  if (!posts.keepsPosts(post.hostKey) || s.kind === 'frame' || !post.surface?.actions.some((a) => a.id === actionId && a.effect.type === 'event')) {
+    // Answered as its surface, and shown as its post.
+    ownActs.mark(askedAs(post));
+    return null;
+  }
   return posts.give(post, { actionId, ...(values ? { values } : {}) });
 });
 

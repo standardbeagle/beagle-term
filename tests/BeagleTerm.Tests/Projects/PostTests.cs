@@ -896,6 +896,14 @@ public sealed class PostTests : IDisposable
         var kept = await rig.Handler.AnswerAsync(new(post.Id, "approve", null, [], null, post.UpdatedAt, Id: "d-" + new string('3', 32), Origin: "h-" + new string('a', 32), Seq: 1), CancellationToken.None);
         Assert.Equal((null, "answered"), (kept.Via, kept.Reason));
         Assert.Equal(0, rig.Surfaces.EventCount(Agent));
+
+        // Asked again on the same panel: an act on it is about that question, not the first one.
+        _time.Advance(TimeSpan.FromMinutes(1));
+        var again = record with { Title = "Ship it now?", Seq = rig.Surfaces.NextSeq() };
+        Assert.Equal(SurfaceStore.PutResult.Ok, rig.Surfaces.Put(again));
+        var second = rig.Handler.Delivery.Opened(again, Repo("app"), null, null)!;
+        Assert.NotEqual(post.Id, second.Id);
+        Assert.Equal(second.Id, rig.Handler.Delivery.PostOf(Agent, "plan")!.Id);
     }
 
     // ---- migration -------------------------------------------------------------------------------
