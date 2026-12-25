@@ -350,10 +350,10 @@ internal sealed class FleetStuckLeases : IDisposable
     }
 
     /// <summary>
-    /// The holder's answer (<c>fleet.overuseReply</c>), with the over-use check's own words for it. The incident is on everybody's
-    /// screen, so it proves nothing: only the terminal that holds the lease (<paramref name="processId"/>, as proven) may answer.
+    /// The holder's answer (<c>fleet.overuseReply</c>), with the over-use check's own words for it. Only the terminal
+    /// that holds the lease (<paramref name="from"/>, as proven) may answer.
     /// </summary>
-    public FleetOveruse.ReplyOutcome Reply(string? incident, string? action, string? note, string? by, string? processId)
+    public FleetOveruse.ReplyOutcome Reply(string? incident, string? action, string? note, string? by, FleetHolder? from)
     {
         if (string.IsNullOrEmpty(incident) || incident.Length > 64 || action is null || !FleetOveruse.Actions.Contains(action, StringComparer.Ordinal))
             return new(false, "bad-request");
@@ -363,7 +363,7 @@ internal sealed class FleetStuckLeases : IDisposable
         lock (_gate)
         {
             if (_watches.Values.FirstOrDefault(w => w.Incident == incident) is not { } w) return new(false, "not-found");
-            if (processId != w.Lease.Holder.ProcessId) return new(false, "not-yours");
+            if (from is null || !w.Lease.Holder.SameAs(from)) return new(false, "not-yours");
             w.Reply = new FleetOveruse.AgentReply(action, string.IsNullOrEmpty(clean) ? null : clean, _time.GetUtcNow(), by);
             if (action == FleetOveruse.NeedsUser) w.Left = false;
             (stage, open) = (w.Stage, w.Since is not null);

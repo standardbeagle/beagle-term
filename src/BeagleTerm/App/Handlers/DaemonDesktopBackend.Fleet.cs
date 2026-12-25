@@ -23,6 +23,10 @@ internal sealed partial class DaemonDesktopBackend
          "fleet.allocation", "fleet.reserve", "fleet.unreserve", "fleet.cancel", "fleet.stats",
          "fleet.overuseReply", "fleet.startNow", "fleet.prio"];
 
+    /// <summary>Those that act on what belongs to a terminal: the request names the terminal that asks.</summary>
+    private static readonly HashSet<string> FleetNeedsTerminal =
+        ["fleet.release", "fleet.unreserve", "fleet.cancel", "fleet.overuseReply", "fleet.startNow", "fleet.prio"];
+
     /// <summary>The reasons a forward answer may carry back; the daemon's own fixed set, nothing else.</summary>
     private static readonly HashSet<string> FleetReasons =
         ["bad-request", "no-identity", "unknown", "busy", "not-found", "not-yours", "in-use", "invalid", "not-saved", "unreachable", "failed",
@@ -319,6 +323,7 @@ internal sealed partial class DaemonDesktopBackend
                 (ok, result, reason) = (read is not null, read, read is null ? why ?? "unreachable" : null);
             }
             else if (method is null || !FleetForwardable.Contains(method)) reason = "bad-request";
+            else if (FleetNeedsTerminal.Contains(method) && string.IsNullOrEmpty(Str(p, "processId"))) reason = "no-identity";
             else if (plane is not (null or "lease" or "allocation")) reason = "bad-request";
             else
             {

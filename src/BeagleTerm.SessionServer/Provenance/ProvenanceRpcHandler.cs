@@ -217,7 +217,11 @@ internal sealed class ProvenanceRpcHandler : RpcHandlerBase
         }
         var desktop = DesktopOf(processId);
         return new TerminalInfo(OriginStamp.HostId, processId, pane, _processes.NameOf(processId) ?? m.Model.Name, m.DetectedAgent,
-            project?.Key, project?.Name, desktop?.Id, desktop?.Name);
+            project?.Key, project?.Name, desktop?.Id, desktop?.Name)
+        {
+            StartedBy = _processes.StartersOf(processId) is { Count: > 0 } over ? over : null,
+            AgentOver = _processes.AgentOver(processId) is var agent && agent != processId ? agent : null,
+        };
     }
 
     /// <summary>The desktop recorded here that shows the terminal, whichever host runs it.</summary>
@@ -311,6 +315,7 @@ internal sealed class ProvenanceRpcHandler : RpcHandlerBase
     {
         found = true, host = t.Host, processId = t.ProcessId, paneAddress = t.PaneAddress, name = t.Name, agent = t.Agent,
         projectKey = t.ProjectKey, projectName = t.ProjectName, desktopId = t.DesktopId, desktopName = t.DesktopName, hostKey = t.HostKey,
+        startedBy = t.StartedBy, agentOver = t.AgentOver,
     };
 
     private static object FoundSocket(SocketAnswer a) => new
@@ -346,7 +351,10 @@ internal sealed class ProvenanceRpcHandler : RpcHandlerBase
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty("found", out var f) && f.ValueKind == JsonValueKind.True
             && S(e, "processId") is { } id && OriginStamp.IsProcessId(id)
             ? new TerminalInfo(S(e, "host") ?? "?", id, S(e, "paneAddress"), S(e, "name"), S(e, "agent"), S(e, "projectKey"), S(e, "projectName"),
-                S(e, "desktopId"), S(e, "desktopName"), S(e, "hostKey"), S(e, "hostId") is { } hid && DeliveryStore.IsHostId(hid) ? hid : null)
+                S(e, "desktopId"), S(e, "desktopName"), S(e, "hostKey"), S(e, "hostId") is { } hid && DeliveryStore.IsHostId(hid) ? hid : null,
+                e.TryGetProperty("startedBy", out var by) && by.ValueKind == JsonValueKind.Array
+                    ? by.EnumerateArray().Take(ProcChain.MaxHops).Where(b => b.ValueKind == JsonValueKind.String).Select(b => b.GetString()!).Where(OriginStamp.IsProcessId).ToList() : null,
+                S(e, "agentOver") is { } agent && OriginStamp.IsProcessId(agent) ? agent : null)
             : null;
 
     internal static SocketAnswer? ReadSocket(JsonElement e)

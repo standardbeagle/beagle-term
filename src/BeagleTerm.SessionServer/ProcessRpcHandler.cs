@@ -248,12 +248,49 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         return live;
     }
 
+    /// <summary>
+    /// The terminals over a process, nearest first: the one whose program started it, the one that started that, and so on. Only links
+    /// recorded from a token (<see cref="RecordStarter"/>).
+    /// </summary>
+    internal IReadOnlyList<string> StartersOf(string processId)
+    {
+        var over = new List<string>();
+        for (var at = processId; ; at = over[^1])
+        {
+            if (_startedBy.TryGetValue(at, out var up)) { if (up == processId || over.Contains(up)) return over; over.Add(up); continue; }
+            if (_endedStarters.TryGetValue(at, out var before)) over.AddRange(before.Where(id => id != processId && !over.Contains(id)));
+            return over;
+        }
+    }
+
+    /// <summary>
+    /// Who started a process that has ended: its run can outlive it (an operation that was stopped, and the run it waited for), and is
+    /// still theirs. The last <see cref="MaxEndedStarters"/> are kept.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, IReadOnlyList<string>> _endedStarters = new(StringComparer.Ordinal);
+    private readonly ConcurrentQueue<string> _endedOrder = new();
+    internal const int MaxEndedStarters = 4096;
+
+    /// <summary>
+    /// The agent to tell about what <paramref name="processId"/> runs: itself, or, when no agent is at work in it (an operation that only
+    /// waits for a run), the nearest live agent over it. Itself when there is none.
+    /// </summary>
+    internal string AgentOver(string processId)
+    {
+        bool IsAgent(string id) => TryGetLiveProcess(id, out var p) && p.CurrentActivity(DateTime.UtcNow) is not null && p.DetectedAgent is not null;
+        return IsAgent(processId) ? processId : StartersOf(processId).FirstOrDefault(IsAgent) ?? processId;
+    }
+
     /// <summary>What a terminal that has gone had started goes on under the one that started it.</summary>
     private void PassOnStarted(string processId)
     {
-        if (!_startedBy.TryRemove(processId, out var starter)) return;
+        if (!_startedBy.TryGetValue(processId, out var starter)) return;
+        // Kept, and its children moved, before the link goes: whoever asks meanwhile finds the way up.
+        if (_endedStarters.TryAdd(processId, StartersOf(processId))) _endedOrder.Enqueue(processId);
+        while (_endedStarters.Count > MaxEndedStarters && _endedOrder.TryDequeue(out var oldest)) _endedStarters.TryRemove(oldest, out _);
         foreach (var (child, by) in _startedBy)
             if (by == processId) _startedBy.TryUpdate(child, starter, by);
+        _startedBy.TryRemove(processId, out _);
     }
 
     /// <summary>

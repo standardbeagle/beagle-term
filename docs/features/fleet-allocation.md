@@ -170,7 +170,7 @@ disk alert. `bctl fleet status` and `fleet top` print it per machine (`unknown` 
 the daemon's warnings.
 
 `actions` (`cancel`, `unreserve`) is what the asker may do, from the daemon's rules: the window may
-cancel anything; a terminal may act on what it owns (owner process, or its Claude session). A lease's
+cancel anything; a terminal may act on what it owns (what it or a process it provably started runs). A lease's
 id is its lease id and it is cancelled with `fleet:release`.
 A tman run or hold is cancelled with `tman kill <id>` on its machine: one that ended before the kill
 landed answers `not-found` (tman exits 3 when nothing matched; an older tman exits 0 and it reads as
@@ -558,7 +558,8 @@ wait for. Load nobody booked, and a machine slowed with no run over its booking,
 
 **Whose run** — the agent first. A terminal of this daemon named by the run (`FleetOveruse.ResolveOwner`:
 its `btproc` label, the snapshot's owner `btop`, the one agent terminal with its Claude `session`, the one
-named by its `agent` / `parent` label; ambiguous is none). Else core's provenance ([provenance.md](provenance.md)):
+named by its `agent` / `parent` label; ambiguous is none). For over-use, a run that
+carries only a name or a session is traced. An operation that has ended still names the agent that started it. Else core's provenance ([provenance.md](provenance.md)):
 the origin the snapshot already carries (`FleetOrigins`), else `provenance.of {host, run}` asked now — which
 finds a terminal on this daemon or on another host the window reaches (by its `origin` label, its process
 ancestry, or back through ssh). That is how a run started with a raw `ssh runner 'tman run …'` still reaches
@@ -591,8 +592,14 @@ And how to answer:
     bctl fleet overuse reply <incident> --action killed|finishing|fixed-future|restarting|needs-user [--note …]
 
 (MCP `fleet_overuse_reply`; RPC `fleet.overuseReply {incident, action, note}`, forwarded through the window
-from another host's daemon). Naming the incident, which only the told agent was sent, is what lets a reply
-through; a reply to an incident that has ended is accepted and changes nothing.
+from another host's daemon). Only the run's own terminal may answer, by the rule that lets it cancel the run
+(`FleetRpcHandler.IsCallersRun`), or the user's window; the incident's id and names on the run play no part in it. The run is a
+terminal's own when its label, owner or origin names that terminal, or a process that terminal provably started: an agent's `op start` is
+a process of its own, and the daemon records who started it from the token the start presented (`ProcessRpcHandler.StartersOf`). For a
+terminal on another host its own daemon says so, in the run's origin (`provenance.describe`, `startedBy`). Anyone else is refused as
+`not-yours`, with the name of the terminal that may answer where this host knows it. The note goes to the nearest agent over the operation (`AgentOver`), since an
+operation reads none; a run that only carries an agent's name is traced first. A reply from the run's terminal or the user to an incident
+that has ended is accepted and changes nothing.
 
 **Asking the user** — only when the agent cannot or does not deal with it (`FleetOveruse.EscalationOf`). The states of an incident are generated from
 the model that tests them, [overuse](../states/overuse.md); [overuse-escalation-race](../states/overuse-escalation-race.md)
@@ -756,12 +763,14 @@ The rule
 its own; an agent may lower its own run (the proof `fleet.cancel` uses) or its own project.
 Raising, and starting a waiting run now (`start-is-the-users`), are the user's: an agent sees its own run waiting, not whose place it takes. A run is lowered against the priority
 its machine reports when asked (`not-lower`, `priority-unknown`).
-A run is an agent's own when its terminal started it (the run's `btproc` label or its wrap) or carries its agent
-session. That is for a terminal of the aggregating daemon. A terminal on another host is proved by its own host's
+A run is an agent's own when its terminal started it (the run's `btproc` label, its wrap or its origin), or started the operation that did,
+also once that operation has ended (the last 4096 are remembered, until the daemon restarts). An agent session plays no part
+in it. That is for a terminal of the aggregating daemon. A terminal on another host is proved by its own host's
 daemon and relayed by the window, and owns the runs whose `origin` names that host and that terminal, both as the
 window says them. The host is compared by the id its daemon keeps (the window learns it when it connects), so an
 alias or a second route is the same host; where an id is not known, by the window's address for it. A run whose
 origin has no host is looked up once more when such a terminal asks, and is nobody's but the user's if that finds none.
+Only the run's own terminal or the user's window may answer, cancel or lower it (an agent may also lower its own project as a whole); a request without a proven terminal is refused on its own host (`no-identity`).
 Its own is what the daemon knows, never what the request says: the project its terminal is filed under (a remote
 agent's is written by its own host's daemon, `callerProject`, and believed only through the window), or a live or
 waiting run of its own with that repo label; any other is `not-your-project`. Lower means at or below the project's
