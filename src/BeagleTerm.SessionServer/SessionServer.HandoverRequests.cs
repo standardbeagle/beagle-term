@@ -32,6 +32,9 @@ public sealed partial class SessionServer
     /// </summary>
     internal static readonly TimeSpan LetGoTimeout = TimeSpan.FromSeconds(1);
 
+    /// <summary>Test seam: a longer <see cref="LetGoTimeout"/>, for a test that holds such a request.</summary>
+    internal TimeSpan? LetGoTimeoutForTests { get; set; }
+
     internal const string UpgradingReason = "upgrading";
     private const string RequestsStage = "requests";
     /// <summary>Not tried again: what a file refuses now it refuses in half a minute too.</summary>

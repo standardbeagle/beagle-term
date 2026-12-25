@@ -342,6 +342,18 @@ public class CheckTrackerTests
         Assert.Equal(CheckStates.Cancelled, s.Get(live.RunId)!.State);
     }
 
+    /// <summary>A kill nobody asked for (out of memory) alarms; the one that ends a run that ignored its hang-up does not.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AKilledRun_AlarmsOnlyWhereNobodyAskedForIt(bool asked)
+    {
+        var (t, s) = Make();
+        var live = t.Start("p1", null, "cargo", ["test"], "/repo")!;
+        await t.OnExited("p1", 137, null, cancelled: asked)!.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(!asked, s.Get(live.RunId)!.Outcome!.Alerts);
+    }
+
     [Fact]
     public async Task OnExited_SettlesFromTheScreen_WhenNothingStreamed()
     {

@@ -32,7 +32,7 @@ export type TypedOutcome =
   | { kind: 'sent'; whileHeld: boolean }
   /** Kept here: the note says why and what can be done. */
   | { kind: 'waiting' }
-  | { kind: 'refused'; code: string; message: string; data?: Record<string, unknown> };
+  | { kind: 'refused'; code: string; message: string; data?: Record<string, unknown>; /** One of them may have gone in. */ unsure?: boolean };
 
 interface InputReply { typed?: TypedAnswer | null; typedWhileHeld?: boolean | null }
 
@@ -275,7 +275,7 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
       if (waiters.length && queue.view().state !== 'idle') {
         // Their answer will not come, and the text is still theirs unless they were told that it waits here.
         const theirs = !promised;
-        settle({ kind: 'refused', code: 'process-exited', message: '' });
+        settle({ kind: 'refused', code: 'process-exited', message: '', unsure: true });
         if (theirs) {
           queue.discard();
           queue.forgetThrown();

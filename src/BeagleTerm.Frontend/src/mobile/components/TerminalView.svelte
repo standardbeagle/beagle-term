@@ -8,6 +8,7 @@
    * computer, or a terminal another window holds (then "Type anyway" resends naming that window, which keeps the
    * terminal and shows every key). The screen itself is read-only: the phone never attaches or resizes it.
    */
+  import { holdUpdates } from '../update-holds';
   import { onMount, untrack } from 'svelte';
   import StateRing from '$lib/components/StateRing.svelte';
   import type { ActivityState } from '$lib/utils/activity-state';
@@ -26,6 +27,7 @@
   import QuickReplies from './QuickReplies.svelte';
   import HeldNotice from './HeldNotice.svelte';
   import MicButton from './MicButton.svelte';
+  import RecentCommands from './RecentCommands.svelte';
   import CountMark from '$lib/components/marks/CountMark.svelte';
   import { unreadWords } from '$lib/utils/unread-messages';
   import { clock, full } from '$lib/utils/formats.svelte';
@@ -53,9 +55,16 @@
      */
     when?: { said: string; at: number } | null;
     now?: number;
+    /**
+     * The command this terminal was started for, if any; asked for once. It is typed when the shell is at its prompt, as
+     * its session server sees it, and stands in the box until then.
+     */
+    takeLine?: () => string | null;
+    /** The view closed, and that command (as it stands in the box) was not typed. Not called when it may have been. */
+    onunrun?: (line: string) => void;
   }
 
-  let { transport, target, name, scopes, onclose, unread = 0, onmessages, when = null, now = Date.now() }: Props = $props();
+  let { transport, target, name, scopes, onclose, unread = 0, onmessages, when = null, now = Date.now(), takeLine, onunrun }: Props = $props();
 
   // One view per opened terminal: the parent keys this component on the process id.
   // svelte-ignore state_referenced_locally
@@ -66,6 +75,8 @@
     return () => {
       view.stop();
       browser.stop();
+      closed = true;
+      if (!composing) handBack();
     };
   });
 
@@ -214,22 +225,69 @@
     }
   }
 
-  let text = $state('');
+  /** The command waiting for the prompt. Null once it was sent, by itself or with Send: it is never sent twice by itself. */
+  let toRun = $state(untrack(() => takeLine?.() ?? null));
+  let text = $state(untrack(() => toRun ?? ''));
+  const drawn = $derived(!!view.screen?.lines.some((l) => l.trim()));
+  let closed = false;
+  /** The command was not typed yet, for all this view knows: closing gives it back, and no update may reload the page. */
+  let owed = untrack(() => toRun !== null);
+  let releaseHold = owed ? holdUpdates() : null;
+  const giveBack = untrack(() => onunrun);
+  function settled() {
+    owed = false;
+    releaseHold?.();
+    releaseHold = null;
+  }
+  function handBack() {
+    if (owed && text.trim()) giveBack?.(text);
+    settled();
+  }
+  $effect(() => {
+    if (drawn && untrack(() => toRun !== null)) untrack(() => void runAtPrompt());
+  });
+  const FIRST_LOOK_MS = 250, NEXT_LOOK_MS = 1000, LOOKS = 30;
+  let looking = false;
+  /** The prompt was never recognised (one the user drew themselves, say): the line is theirs to send. */
+  let unseen = $state<string | null>(null);
+  /** Something asks before the prompt: Send would answer it. */
+  let asks = $state(false);
+  async function runAtPrompt() {
+    if (looking) return;
+    looking = true;
+    let wait = FIRST_LOOK_MS;
+    for (let looks = 0; looks < LOOKS; ) {
+      await new Promise((r) => setTimeout(r, wait));
+      wait = NEXT_LOOK_MS;
+      // Changed in the box, or sent, meanwhile: then it is the user's.
+      if (closed || toRun === null || text !== toRun || view.screen?.exited) break;
+      if (sending || composing) continue;
+      const line = toRun;
+      const outcome = await onItsWay(() => view.typeAtPrompt(line, () => { text = unsent(text, line); settled(); }, settled));
+      if (outcome === 'done') break;
+      asks = outcome === 'asks';
+      // Only a look that was made counts: offline, nothing was asked.
+      if (outcome !== 'offline' && ++looks === LOOKS) unseen = line;
+    }
+    if (!closed) toRun = null;
+  }
   async function send() {
     // Enter does not go through the Send button, so a second one must not type the same line twice.
     if (sending || composing) return;
     const sent = text;
+    toRun = null;
     // Also when it goes in only after "Type anyway": until then the words stay, and what was written since is kept.
-    await onItsWay(() => view.compose(sent, () => (text = unsent(text, sent))));
+    await onItsWay(() => view.compose(sent, () => { text = unsent(text, sent); settled(); }, settled));
   }
   /** A line of the box is on its way. Not `view.status`: a drag or an attachment meanwhile has its own word there. */
   let composing = $state(false);
-  async function onItsWay(request: () => Promise<unknown>) {
+  async function onItsWay<T>(request: () => Promise<T>): Promise<T> {
     composing = true;
     try {
-      await request();
+      return await request();
     } finally {
       composing = false;
+      if (closed) handBack(); // it closed meanwhile, not knowing yet
     }
   }
   async function typeAnyway() {
@@ -441,8 +499,20 @@
       <QuickReplies replies={quickReplies.list} disabled={sending} onreply={(t) => void view.compose(t)} />
     {/if}
 
+    {#if toRun !== null}
+      <p class="muted" role="status" data-testid="terminal-waiting">
+        {asks ? 'It is asking something first. Your command runs after that, at the prompt.' : 'Runs when the shell shows its prompt. Send runs it now.'}
+      </p>
+    {:else if unseen !== null && unseen === text}
+      <p class="muted" role="status" data-testid="terminal-unseen">Not run: the shell’s prompt was not recognised. Look at the screen, then tap Send.</p>
+    {/if}
+    {#if !target.agent && !text}
+      <RecentCommands limit={3} disabled={sending} onpick={(c) => { text = c; compose?.focus(); }} />
+    {/if}
+
     <form class="compose" onsubmit={(e) => { e.preventDefault(); void send(); }}>
       <textarea bind:this={compose} bind:value={text} rows="1" maxlength="4096" placeholder={target.agent ? 'Message the agent' : 'Type a command'}
+        autocapitalize={target.agent ? 'sentences' : 'off'} {...{ autocorrect: target.agent ? 'on' : 'off' }} spellcheck={!!target.agent}
         enterkeyhint="send" onkeydown={onKeydown} onpaste={(e) => attachFrom(pastedFiles(e.clipboardData), e)}
         data-testid="terminal-compose" aria-label="Compose"></textarea>
       <MicButton value={text} onvalue={(v) => (text = v)} disabled={sending || composing} />

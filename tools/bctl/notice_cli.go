@@ -496,7 +496,9 @@ func cmdNotice(args []string) {
 	}
 	defer c.Close()
 	env := noticeEnv{stdin: readStdin, readFile: os.ReadFile, getwd: os.Getwd, now: time.Now, getenv: os.Getenv, ownersDir: noticeOwnersDir}
-	os.Exit(runNotice(c, args[0], rest, asJSON, env, os.Stdout, os.Stderr))
+	f := followReplace(c, func() (*Client, error) { return connectForOp(host) })
+	defer f.Close()
+	os.Exit(runNotice(f, args[0], rest, asJSON, env, os.Stdout, os.Stderr))
 }
 
 // noticeEnv is what runNotice reads from outside the connection; the tests replace it.
@@ -543,8 +545,7 @@ func notWithdrawnText(reason string) string {
 
 func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	cwd, _ := env.getwd()
 	call := func(method string, params map[string]any) (json.RawMessage, int) {

@@ -272,6 +272,24 @@ internal sealed class EventBridge : IDisposable
                 () => manager.OlderServerAttached += onOlder,
                 () => manager.OlderServerAttached -= onOlder);
 
+            // A host that keeps an early build for now: a STATUS for its tag (which build, until when), never a message.
+            EventHandler<EarlyBuildAttachedEventArgs> onEarly = (_, e) =>
+            {
+                try
+                {
+                    _sender.Send("connection:earlyBuildAttached", new
+                    {
+                        connectionKey = e.ConnectionKey,
+                        build = e.Mark.Build,
+                        until = e.Mark.Until.ToUnixTimeMilliseconds(),
+                    });
+                }
+                catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:earlyBuildAttached for {e.ConnectionKey}: {ex.Message}"); }
+            };
+            _tracker.Track(
+                () => manager.EarlyBuildAttached += onEarly,
+                () => manager.EarlyBuildAttached -= onEarly);
+
             // A replace stopped waiting and started (the daemon's grace ran out, every terminal went idle, or the
             // user said now): the window turns "replaces when idle" into progress.
             EventHandler<OlderServerAttachedEventArgs> onReplacing = (_, e) =>

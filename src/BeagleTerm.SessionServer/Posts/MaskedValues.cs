@@ -21,13 +21,17 @@ internal static class MaskedValues
         List<string>? names = null;
         foreach (var f in fields.EnumerateArray())
             if (f.ValueKind == JsonValueKind.Object && IsMasked(f) && f.TryGetProperty("name", out var n)
-                && n.ValueKind == JsonValueKind.String && given.TryGetProperty(n.GetString()!, out _))
+                && n.ValueKind == JsonValueKind.String && given.TryGetProperty(n.GetString()!, out var value) && !IsEmpty(value))
                 (names ??= []).Add(n.GetString()!);
         if (names is null) return (values, null);
         var kept = JsonObject.Create(given)!;
         foreach (var name in names) kept[name] = null;
         return (JsonSerializer.SerializeToElement(kept), names);
     }
+
+    /// <summary>Nothing was typed (a form sends every field, also with Cancel): there is no value to keep from anyone.</summary>
+    private static bool IsEmpty(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Null || value.ValueKind == JsonValueKind.String && value.GetString() is "";
 
     private static bool IsMasked(JsonElement field) =>
         field.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String && t.GetString()?.ToLowerInvariant() is "password" or "secret"

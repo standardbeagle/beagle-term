@@ -37,6 +37,8 @@ export interface TypingRequest {
   onTyped?: () => void;
   /** How "Type anyway" repeats it when it is more than one request: keys kept under their numbers (`typed-keys.svelte.ts`). */
   repeat?: (holderClientId: string) => Promise<TypingOutcome>;
+  /** No answer says whether it went in, so it may have. */
+  onUnknown?: () => void;
 }
 
 /** A send refused because a window has the terminal open: what to repeat, and who to name. */
@@ -63,6 +65,9 @@ interface SendReply {
   holderClientId?: string | null;
 }
 
+/** Failures that do not say whether the terminal got it: a lost link, silence, a daemon lost on the way. */
+const FATE_UNKNOWN: readonly string[] = ['timeout', 'disconnected', 'backend', 'delivery-uncertain'];
+
 /** `msg:send` waits for its Enter to be confirmed. */
 const MESSAGE_TIMEOUT_MS = 120_000;
 
@@ -71,6 +76,12 @@ const routed = (at: TypingTarget): Record<string, unknown> => (at.sessionManager
 /** Keys at a terminal; `any` for a plain shell, which takes the Full terminal scope's request. */
 export function keysRequest(at: TypingTarget, keys: string, any = false): TypingRequest {
   return { method: any ? 'screen:inputAny' : 'screen:input', payload: { processId: at.processId, data: keysToBase64(keys), ...routed(at) } };
+}
+
+/** A line for a plain shell that nobody watches go in: the session server types it only at the shell's own prompt. */
+export function atPromptRequest(at: TypingTarget, line: string): TypingRequest {
+  const keys = keysRequest(at, line + '\r', true);
+  return { ...keys, payload: { ...keys.payload, atPrompt: true }, words: line };
 }
 
 /** A line to an agent as the user's own words, with its Enter: typed now, whatever the agent is doing (a busy TUI queues it itself). */
@@ -104,6 +115,7 @@ async function send(transport: MobileTransport, request: TypingRequest, force?: 
     { ...request.payload, ...(force ? { force } : {}) },
     request.timeoutMs ? { timeoutMs: request.timeoutMs } : undefined
   );
+  if (!outcome.ok && FATE_UNKNOWN.includes(refusalCode(outcome.error))) request.onUnknown?.();
   if (!outcome.ok) return refused(request, refusalCode(outcome.error), outcome.error.message, refusalData(outcome.error).holderClientId);
   const reply = outcome.value;
   // A message's refusal can come as the outcome of its delivery, inside an answer that is no error.

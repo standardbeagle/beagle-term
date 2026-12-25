@@ -171,8 +171,7 @@ func cmdProject(args []string) {
 
 func runProject(c caller, sub string, args []string, asJSON bool, getwd func() (string, error), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	switch sub {
 	case "work":

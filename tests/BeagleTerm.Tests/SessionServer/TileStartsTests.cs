@@ -1,6 +1,7 @@
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Data.Sqlite;
 using System.Text.Json;
 using Xunit;
@@ -370,7 +371,6 @@ public class TileStartsTests : IDisposable
         _starts.RowTile = id => id == "p1" ? "t1" : null;
         var start = _starts.Replacing("p1", "b")!;
         Assert.True(_starts.Of("t1").UnderWay);
-        Assert.Null(_starts.Replacing("p1", "b"));
         _starts.Replaced("p1", "p2", "b");
         start.StartedAs("p2");
         start.Finish(abandoned: false);
@@ -379,6 +379,30 @@ public class TileStartsTests : IDisposable
         _starts.Replacing("p2", "b")!.Finish(abandoned: false);
         Assert.Equal(("p2", false), _starts.Of("t1"));
         Assert.Null(_starts.Replacing("nobodys", "b"));
+    }
+
+    /// <summary>
+    /// Two respawns of one pane: when the first comes to nothing, the tile is still being started, for a desktop's shutdown and
+    /// for a window that asks.
+    /// </summary>
+    [Fact]
+    public async Task APaneRespawnedTwiceAtOnce_IsUnderWayUntilBothAreDone()
+    {
+        Run("p1", Keys());
+        var first = _starts.Replacing("p1", "b")!;
+        var second = _starts.Replacing("p1", "c")!;
+        first.Finish(abandoned: true);
+        Assert.True(_starts.Of("t1").UnderWay);
+
+        End("p1");
+        var asks = _starts.Take(Keys(replaces: "p1"), "a");
+        Assert.Null(asks.Mine);
+        var waits = _starts.WaitAsync(asks.Other!, CancellationToken.None);
+        Assert.False(waits.IsCompleted);
+        second.Finish(abandoned: true);
+        Assert.Equal(TileStarts.Outcome.Abandoned, await waits.WaitAsync(TestTimeouts.Hang));
+        Assert.False(_starts.Of("t1").UnderWay);
+        Assert.NotNull(_starts.Take(Keys(replaces: "p1"), "a").Mine);
     }
 
     /// <summary>An inline terminal has no tile: its restart is known by the terminal it continues, and that one's by it.</summary>

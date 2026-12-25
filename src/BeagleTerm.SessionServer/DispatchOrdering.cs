@@ -616,6 +616,12 @@ internal static class DispatchOrdering
             or "process.ackOutput";
 
     /// <summary>
+    /// Waits that only look: when their connection ends, they end too. Never add a method that takes or changes something
+    /// (a message, a surface's answer): it would be lost between the two.
+    /// </summary>
+    public static bool EndsWithItsConnection(string method) => method is "operation.wait" or "process.waitActivity";
+
+    /// <summary>
     /// Requests a client may abandon with <c>$/cancelRequest</c> (<see cref="ClientRequestCancellations"/>):
     /// side-effect-free reads that are superseded at keystroke rate and share a session's chain with
     /// <c>sm.exec</c>. Cancelling one skips it if still queued and stops its pipeline if running.
