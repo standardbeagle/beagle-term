@@ -143,12 +143,15 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
     private async Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (await NoVaultAsync(client, request, ct) is not { } vault) return;
+        // `forHost`: only what that host may be given. Said back, so a caller asking for a host's part never takes the whole for it.
+        var forHost = request.GetStringParam("forHost");
         await client.ReplyAsync(request, new
         {
             protection = vault.Protector.Kind,
             osProtected = vault.Protector.IsOsProtected,
-            secrets = vault.List().Select(Describe),
-            conflicts = vault.Conflicts().Select(WireConflict),
+            secrets = vault.List().Where(m => forHost is null || SecretPolicy.Allows(m.Scopes, forHost)).Select(Describe),
+            conflicts = forHost is null ? vault.Conflicts().Select(WireConflict) : [],
+            forHost,
         }, ct);
     }
 
