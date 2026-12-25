@@ -118,7 +118,7 @@
       </label>
       <label class:disabled={!collectorLive}>
         <input type="radio" name="feedback-destination" value="collector" bind:group={destination} disabled={!collectorLive} />
-        BeagleTerm's feedback service (private){#if !collectorLive} — not running yet{/if}
+        BeagleTerm's feedback service (private){#if !collectorLive}{' '}— not running yet{/if}
       </label>
     </fieldset>
 

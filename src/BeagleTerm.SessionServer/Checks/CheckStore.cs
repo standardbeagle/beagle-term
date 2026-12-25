@@ -28,7 +28,12 @@ internal sealed class CheckStore
     private readonly TimeProvider _time;
     private int _saveQueued;
 
-    /// <summary>Called outside the lock with a copy of the run, after every change.</summary>
+    private readonly Announcements _announcements = new("check store");
+
+    /// <summary>
+    /// Called outside the lock with a copy of the run, after every change and in the order the changes were made: a run's
+    /// findings are published off the thread that ends it, and must not be announced as "running" after its end.
+    /// </summary>
     public Action<CheckRun, Phase>? Changed { get; set; }
 
     public CheckStore(CheckRecordFile? file = null, TimeProvider? time = null)
@@ -51,10 +56,14 @@ internal sealed class CheckStore
 
     public static string NewId() => "chk-" + Guid.NewGuid().ToString("N")[..12];
 
+    /// <summary>Told the folder of a run about to start, before it is in the list.</summary>
+    internal Action<string?>? Beginning { get; set; }
+
     /// <summary>Starts a run. Returns its copy.</summary>
     public CheckRun Begin(CheckRun run)
     {
-        CheckRun? lost = null;
+        if (run.State == CheckStates.Running) Beginning?.Invoke(run.Cwd ?? run.RepoRoot);
+        CheckRun copy;
         lock (_gate)
         {
             if (_running.Count >= MaxRunning)
@@ -67,14 +76,14 @@ internal sealed class CheckStore
                 // It ended as far as this store can tell: kept in the history like any other end.
                 _finished.Add(oldest);
                 TrimLocked();
-                lost = oldest.Copy();
+                AnnounceLocked(oldest.Copy(), Phase.Finished);
                 ServerLog.Log($"check store full ({MaxRunning} running): dropped {oldest.Id}");
             }
             _running[run.Id] = run;
+            copy = run.Copy();
+            AnnounceLocked(copy, Phase.Started);
         }
-        if (lost is not null) Raise(lost, Phase.Finished);
-        var copy = Snapshot(run);
-        Raise(copy, Phase.Started);
+        Say();
         return copy;
     }
 
@@ -82,26 +91,25 @@ internal sealed class CheckStore
     public bool Update(string id, CheckCounts counts, IReadOnlyList<CheckDiagnostic> diagnostics,
         IReadOnlyList<CheckFailedTest> failedTests, bool truncated, string? source = null)
     {
-        CheckRun copy;
         lock (_gate)
         {
             if (!_running.TryGetValue(id, out var run)) return false;
             Apply(run, counts, diagnostics, failedTests, truncated, source);
-            copy = run.Copy();
+            AnnounceLocked(run.Copy(), Phase.Updated);
         }
-        Raise(copy, Phase.Updated);
+        Say();
         return true;
     }
 
     /// <summary>Ends a run with its outcome. False when it was not running (already finished, or never known).</summary>
     public bool Finish(string id, string state, int? exitCode, CheckCounts? counts = null,
         IReadOnlyList<CheckDiagnostic>? diagnostics = null, IReadOnlyList<CheckFailedTest>? failedTests = null,
-        bool truncated = false, string? source = null, string? adapterError = null)
+        bool truncated = false, string? source = null, string? adapterError = null, bool stopped = false)
     {
-        CheckRun copy;
         lock (_gate)
         {
             if (!_running.Remove(id, out var run)) return false;
+            run.Stopped = stopped;
             run.AdapterError = adapterError;
             if (counts is not null) Apply(run, counts, diagnostics ?? run.Diagnostics, failedTests ?? run.FailedTests, truncated || run.Truncated, source);
             run.State = CheckStates.IsTerminal(state) ? state : CheckStates.Failed;
@@ -109,9 +117,9 @@ internal sealed class CheckStore
             run.EndedAt = Now;
             _finished.Add(run);
             TrimLocked();
-            copy = run.Copy();
+            AnnounceLocked(run.Copy(), Phase.Finished);
         }
-        Raise(copy, Phase.Finished);
+        Say();
         QueueSave();
         return true;
     }
@@ -162,8 +170,6 @@ internal sealed class CheckStore
 
     private static (string, string, string) Key(CheckRun r) => (CheckPaths.Normalize(r.RepoRoot) ?? "", r.Kind, r.Tool);
 
-    private static CheckRun Snapshot(CheckRun r) => r.Copy();
-
     private static void Apply(CheckRun run, CheckCounts counts, IReadOnlyList<CheckDiagnostic> diagnostics,
         IReadOnlyList<CheckFailedTest> failedTests, bool truncated, string? source)
     {
@@ -188,10 +194,15 @@ internal sealed class CheckStore
         }
     }
 
-    private void Raise(CheckRun copy, Phase phase)
+    /// <summary>Puts a change in line to be announced, under the lock it was made under.</summary>
+    private void AnnounceLocked(CheckRun copy, Phase phase) => _announcements.Add(() => Changed?.Invoke(copy, phase));
+
+    private void Say()
     {
-        try { Changed?.Invoke(copy, phase); }
-        catch (Exception ex) { ServerLog.Log($"check change callback failed: {ex.GetType().Name}"); }
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("checks.announcing");
+#endif
+        _announcements.Say();
     }
 
     /// <summary>Writes the record off the caller's thread; a burst of finishes is one write.</summary>

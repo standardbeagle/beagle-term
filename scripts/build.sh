@@ -170,6 +170,11 @@ if [ "${BEAGLE_SELF_CONTAINED:-}" = "1" ]; then
     echo "Self-contained app: the package carries the .NET runtime"
 fi
 
+# The commit a Windows package names in `build-commit` (push-windows-commit.sh compares it with the installed one). Read
+# before anything is built: a build writes into the checkout. Empty outside a git checkout: the package then names none.
+BUILD_COMMIT="$(git -C "$REPO_ROOT" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+if [ -n "$BUILD_COMMIT" ] && [ -n "$(git -C "$REPO_ROOT" status --porcelain)" ]; then BUILD_COMMIT="$BUILD_COMMIT changed"; fi
+
 echo "Building BeagleTerm ($CONFIGURATION) for: ${RIDS[*]}"
 
 # Independent steps run side by side (the frontend, each session-server flavour, the app). What shares an
@@ -198,10 +203,17 @@ lane_join() { # <name>: wait for it, print what it said, fail the build if it fa
     done
 }
 
-# Restore once for all RIDs, before anything runs side by side: every later step is --no-restore.
+# The files the session server beside the app runs first ship as machine code (Precompile.targets), so the first shell
+# does not wait for them to be compiled. The app loads the same copies, so its publish gets the property too. BEAGLE_PRECOMPILE=off builds without it. Never passed to a payload publish.
+PRECOMPILE_ARG="-p:BeaglePrecompile=true"
+VERIFY_ARGS=(-ExpectPrecompiled)
+if [ "${BEAGLE_PRECOMPILE:-}" = off ]; then PRECOMPILE_ARG="-p:BeaglePrecompile=false"; VERIFY_ARGS=(); fi
+
+# Restore once for all RIDs, before anything runs side by side: every later step is --no-restore. The restore is what
+# fetches the compiler that precompiling needs.
 step "Restoring packages..."
-dotnet restore "$PROJECT"
-dotnet restore "$SESSION_SERVER"
+dotnet restore "$PROJECT" "$PRECOMPILE_ARG"
+dotnet restore "$SESSION_SERVER" "$PRECOMPILE_ARG"
 [ "${BEAGLE_NO_WEB:-}" = "1" ] || dotnet restore "$WEB_HOST"
 
 # Build frontend once upfront, then skip per-RID with SkipFrontend.
@@ -237,6 +249,7 @@ publish_local_server() { # <rid> <stage>
     dotnet publish "$SESSION_SERVER" \
         -c "$CONFIGURATION" \
         -r "$1" \
+        "$PRECOMPILE_ARG" \
         -p:SkipSessionServer=true \
         -p:SkipFrontend=true \
         -o "$2" \
@@ -263,6 +276,7 @@ publish_app() { # <rid>; publish_local_server has already filled "$LANE_LOGS/ser
         -c "$CONFIGURATION" \
         -r "$rid" \
         -o "$outdir" \
+        "$PRECOMPILE_ARG" \
         -p:SkipFrontend=true \
         -p:SkipSessionServer=true \
         --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
@@ -339,6 +353,7 @@ publish_app() { # <rid>; publish_local_server has already filled "$LANE_LOGS/ser
     esac
     copy_agent_plugin "$outdir"
     copy_notice "$outdir"
+    case "$rid" in win-*) if [ -n "$BUILD_COMMIT" ]; then printf '%s\n' "$BUILD_COMMIT" > "$outdir/build-commit"; fi ;; esac
     # The menu icon scripts/install.sh gives the .desktop entry (Linux) and the launcher bundle (macOS).
     case "$rid" in win-*) ;; *) cp -f "$REPO_ROOT/assets/icon/beagle-term-256.png" "$outdir/beagle-term.png" ;; esac
 }
@@ -537,7 +552,7 @@ step "Verifying packages"
 verify_failed=0
 for rid in "${RIDS[@]}"; do
     outdir="$PUBLISH_DIR/$rid"
-    if pwsh -NoProfile -File "$REPO_ROOT/scripts/verify-package.ps1" -Path "$outdir" -Rid "$rid"; then
+    if pwsh -NoProfile -File "$REPO_ROOT/scripts/verify-package.ps1" -Path "$outdir" -Rid "$rid" ${VERIFY_ARGS[@]+"${VERIFY_ARGS[@]}"}; then
         echo "  $rid: ok"
     else
         verify_failed=1

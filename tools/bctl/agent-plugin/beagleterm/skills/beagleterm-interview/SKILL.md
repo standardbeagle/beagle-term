@@ -30,6 +30,9 @@ alone is a `notice_post` question (beagleterm-notices); a document to approve is
   earlier answer waits for a later round. A `statechart`, `tree`, `chart` or `sketch` question is
   worth three ordinary ones: put at most one or two in a round, and count each as three against the
   hint.
+- **Say what is optional.** Every question is required unless it has `required: false`. The user sees
+  "Optional" on it and can send without it; it comes back in `leftEmpty`, which is settled: do not ask
+  it again. End with `{title: "Anything else?", kind: "text"}` if you want: it is optional by itself.
 - **Skipped means later, not no.** The user can send what they have answered; the rest come back in
   `skipped`. Ask them again in a later round (or decide them yourself if they stop mattering), and
   do not read a skip as an answer.
@@ -69,8 +72,8 @@ you would give, and `why` is one line on what it buys or costs.
         {id: "never", title: "Anything it must never hold?", kind: "text"}]}
 
 It waits up to 600 seconds and returns `status` with `answers` (each with its `label`, `note`,
-`delegated` or `acceptedRecommendation`, `skipped`, and `seconds` spent on it), `text`, one decision
-line per question, `skipped` (the ids sent back unanswered), `seconds` (the round's total) and
+`delegated` or `acceptedRecommendation`, `skipped` or `leftEmpty`, and `seconds` spent on it), `text`, one decision
+line per question, `skipped` (the ids to ask again), `leftEmpty` (optional, left without an answer), `seconds` (the total) and
 `nextRoundHint`. Statuses:
 
 | status | what to do |

@@ -23,7 +23,7 @@ internal sealed class WebAuth : IDisposable
         Store = store;
         Pairing = new Pairing(store, approver, _time);
         Sessions = new DeviceSessions(store, _time);
-        Approvals = new WebApprovals(store, _time);
+        Approvals = new WebApprovals(store, _time) { Grant = GrantScope };
         Hub = hub ?? new DeviceSocketHub(_time);
     }
 
@@ -157,6 +157,13 @@ internal sealed class WebAuth : IDisposable
         DiagnosticLog.Log($"[WebAuth] {scope} {(enabled ? "on" : "off")} for {deviceId}");
         return Rescope(deviceId);
     }
+
+    /// <summary>
+    /// Turns a scope on for a device that asked for it itself, with the user verified (<see cref="WebApprovals.ScopeGrant"/>).
+    /// Whether it may (<c>approve</c>) is decided in the same write, so this never undoes a change made at the computer.
+    /// </summary>
+    private bool GrantScope(string deviceId, string scope) =>
+        Store.AddWebDeviceScope(deviceId, scope, ifItHas: DeviceGate.Approve) && Rescope(deviceId);
 
     /// <summary>
     /// One request the user's window relays from another computer through this computer's session server

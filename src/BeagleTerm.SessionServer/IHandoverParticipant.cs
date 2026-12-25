@@ -1,0 +1,24 @@
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// A request handler with a part in a live upgrade: it writes a file the next daemon reads, or holds something for a
+/// terminal that the next daemon must know of. A handler takes part by implementing this; <see cref="SessionServer"/> asks
+/// each of its handlers that does, and names none.
+/// </summary>
+internal interface IHandoverParticipant
+{
+    /// <summary>
+    /// Writes its file down and leaves it alone from here on: the next daemon reads it now. Null when that is done, else what
+    /// could not be saved, which ends the upgrade; this daemon then carries on.
+    /// </summary>
+    string? HoldWrites();
+
+    /// <summary>The upgrade failed and this daemon carries on, writing again. Called whether or not its writes were held.</summary>
+    void ResumeWrites();
+
+    /// <summary>On the next daemon: these terminals are its own now.</summary>
+    void OnProcessesAdopted(IEnumerable<string> processIds);
+
+    /// <summary>On the daemon that ends: these terminals are about to leave it, which is not their exit.</summary>
+    void OnProcessesHandedOver(IEnumerable<string> processIds);
+}

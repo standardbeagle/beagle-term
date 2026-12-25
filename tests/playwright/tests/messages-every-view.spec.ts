@@ -164,6 +164,12 @@ test.describe('messages in every view', () => {
       await expect(notice(`News ${token}`)).toBeVisible();
       await shootBoth(page, 'notices-earlier', queue);
 
+      // Opened and unanswered: still in the window's Inbox. The one that only informs has left it.
+      await desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="inbox"]').click();
+      const inboxRow = (title: string) => desktopSidebar(page).locator('[data-inbox-key^="project-notice:"]').filter({ hasText: title });
+      await expect(inboxRow(`Which ${token}`), 'opening the question took it off the window’s Inbox').toBeVisible();
+      await expect(inboxRow(`News ${token}`)).toHaveCount(0);
+
       // ---- 1. two messages, and the mark in every view ------------------------------------------------------
       await selectSessionsLens(page);
       // From desktop 2: desktop 1 is folded, so its row speaks for its terminals; desktop 2 has nothing.

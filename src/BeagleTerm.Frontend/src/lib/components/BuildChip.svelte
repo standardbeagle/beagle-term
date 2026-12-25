@@ -203,8 +203,8 @@
       <footer class="muted" data-testid="build-source">
         {#if deploy.summary}<div>{deploy.summary}</div>{/if}
         <div>
-          {deploy.source ?? 'Deploy status'}{#if ago(deploy.updatedAt)} · as of <When at={deploy.updatedAt}>{ago(deploy.updatedAt)}</When>{/if}
-          {#if deploy.stale}<span class="stale" data-testid="build-stale"> · may be out of date</span>{/if}
+          {deploy.source ?? 'Deploy status'}{#if ago(deploy.updatedAt)}{' '}· as of <When at={deploy.updatedAt}>{ago(deploy.updatedAt)}</When>{/if}
+          {#if deploy.stale}<span class="stale" data-testid="build-stale">{' '}· may be out of date</span>{/if}
         </div>
       </footer>
     {:else if update.phase !== 'disabled' && build}

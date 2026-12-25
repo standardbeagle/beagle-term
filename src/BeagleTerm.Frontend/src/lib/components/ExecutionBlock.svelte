@@ -6,6 +6,7 @@
   import ExplainPanel from './assist/ExplainPanel.svelte';
   import PipelineXray from './object-grid/PipelineXray.svelte';
   import ObjectResult from './object-grid/ObjectResult.svelte';
+  import TypingNote from './TypingNote.svelte';
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
   import ConsolePrompt from './ConsolePrompt.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
@@ -304,6 +305,7 @@
       ended: !!execution.endTime,
       exitCode: execution.exitCode ?? null,
       exitKnown: execution.exitCode !== undefined,
+      outcome: execution.outcome,
       disconnected: !execution.endTime && !!sm && sm.state !== 'connected',
       agent: !!activity?.agent,
       now: activityClock.now
@@ -504,6 +506,7 @@
   {#snippet tileBadges()}
     {#if execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded}{@render lifecycleBadge()}{/if}
     {@render stateBadges()}
+    <TypingNote processId={execution.endTime ? null : liveSessionId} />
   {/snippet}
   {#snippet tileStatus()}
     {#if isFullscreen && hiddenAttention > 0}
@@ -647,9 +650,10 @@
     {:else if execution.endTime}
       <!-- Ended with no status to report (one the daemon could not learn — a terminal adopted in a
            live upgrade — or a block ended for it): no verdict, never a ✗. -->
-      <span class="badge exit-unknown" data-testid="exit-unknown" title="Ended — its exit status is not known">ended</span>
+      <span class="badge exit-unknown" data-testid="exit-unknown" title={causeWords(execution.outcome) ?? 'Ended — its exit status is not known'}>ended</span>
     {/if}
     {@render stateBadges()}
+    {#if hasPty}<TypingNote processId={execution.endTime ? null : liveSessionId} />{/if}
     {#if ptyContext}
       <span class="pty-context" data-testid="pty-context">
         {#if ptyContext.where}

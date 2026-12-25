@@ -184,6 +184,16 @@ challenge ones above, `401 bad-challenge` (unknown, used, or for another card/de
 | `bad-signature` | `bad-origin` | `bad-rp` | `no-user-verification` | `sign-count`, `410 gone` (the card is no longer
 open), `503 unavailable`.
 
+**`POST /api/scope/challenge`** `{ scope: "chats" }` → the same payload as the consent challenge. The device asks to
+have one of its own scopes turned on. The challenge is `nonce(16) ‖ SHA-256("beagleterm-scope-v1\n" deviceId "\n"
+scope)`: single use, 60 s. Refusals: `403 forbidden` (no `approve` scope), `403 not-grantable` (any scope but `chats`:
+those are turned on at the computer), `409 not-registered`, `400 bad-request`, `429 rate-limited`.
+
+**`POST /api/scope/grant`** `{ scope, credentialId, clientDataJSON, authenticatorData, signature }` →
+`{ granted: true, scope }`. Verified as a consent answer is; then the scope is added to the device's row if the row has
+`approve` at that moment (else `403 forbidden`), and the device's open sockets have it at once. Every refusal consumes the
+challenge; the `401` words are the consent answer's.
+
 Secrets and SSH credential prompts are not consent cards: no scope or assertion reaches `secret:*` or `auth:*`, and a
 secret store is approved only by the local window.
 
@@ -221,7 +231,8 @@ ticks it on the approval card, and can be turned on or off per device in Setting
 (§3.6). `approve` is off unless the user ticks it on the approval card or turns it on per device in Settings › Remote
 access (`remote:setApprove`), and is revocable the same way. `agents` ("Start agents") is off until the user turns it
 on per device in Settings › Remote access (`remote:setStartAgents`), and is revocable the same way. `files` ("Transfer
-files") likewise (`remote:setFiles`). `approve`'s socket list is empty: a consent card is answered only
+files") likewise (`remote:setFiles`). `chats` ("Agent chats") likewise (`remote:setChats`), and a device with `approve`
+may also turn it on for itself with a fresh assertion (`/api/scope/*`, §2.5). `approve`'s socket list is empty: a consent card is answered only
 over `/api/consent/*` with a fresh WebAuthn assertion (§2.5), never by a frame — `surface:action` on a `beagle-` id is
 refused whatever the device's scopes.
 
@@ -459,7 +470,7 @@ type against the scope:
 | Request | Daemon call | Allowed into |
 | --- | --- | --- |
 | `screen:input { processId, data (base64), force? }` (respond) | `process.input { device: true }` | an agent's terminal (`DetectedAgent`) |
-| `screen:inputAny { … }` (terminal) | `process.input { device: true, fullTerminal: true }` | any terminal |
+| `screen:inputAny { …, atPrompt? }` (terminal) | `process.input { device: true, fullTerminal: true, atPrompt? }` | any terminal; with `atPrompt`, only a shell proven to be at its prompt (`ShellPromptProbe`) |
 | `msg:send { processId, text, force? }` (respond) | `msg.send { mode: "typed", interrupt: true, device: true }` | an agent's terminal; typed now as the user's own words (no `[from …]` header), whatever the agent is doing — a terminal is never queued by BeagleTerm, a busy TUI queues the line itself — its Enter confirmed; refused beside an unsent line at the computer |
 
 Refused, with `<type>:error { error, code, … }` (the session server's words; `code` is its reason):
@@ -470,6 +481,8 @@ Refused, with `<type>:error { error, code, … }` (the session server's words; `
 | `secret-prompt` | the cursor row is a password, passphrase, PIN, OTP or token prompt — never typed into from a phone, Full terminal or not |
 | `draft-present` | someone has an unsent line in that terminal at the computer: nothing is written, not even Esc or ^C (either would clear it) |
 | `held` (+ `holderClientId`) | another window holds the terminal; resending with `force: <holderClientId>` types the keys there, visibly, and the window keeps it ("Type anyway") |
+| `question`, `not-at-prompt` | `atPrompt` only: the terminal asks something, or its shell is not (provably) at its prompt |
+| `cannot-check` | `atPrompt` only: the owning daemon does not declare `input.atPrompt` and would type the line into whatever is there |
 | `too-old` | the owning daemon does not declare `input.device` |
 | `exited`, `read-only`, `forbidden`, `limit` | as named |
 
@@ -480,7 +493,8 @@ folder from its own record of the project (the most recently active checkout tha
 root) and the program (the user's default shell), so no client names a path or a command. The terminal starts unheld
 in the host's first live session manager: no client's disconnect ends it, and the desktop window's dock lists it as
 unplaced until a desktop shows it. The phone then opens it like any other terminal (watch, and type with Full
-terminal). Refused with `code`:
+terminal). "Run a command" is this request and then a line typed there with `atPrompt`: the command is never part of the request, so one
+whose answer was lost has run nothing (`docs/states/phone-run-command.md`). Refused with `code`:
 
 | `code` | When |
 | --- | --- |

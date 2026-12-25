@@ -358,6 +358,38 @@ export function overuseText(a: FleetAllocation): string {
   return `${parts.join(' ')} · ${o.stage === 'replied' && o.reply ? `${stage}: ${o.reply}` : stage}`;
 }
 
+const STUCK_STAGE: Record<string, string> = {
+  started: 'its agent could not be told yet',
+  told: 'its agent was told',
+  replied: 'its agent replied',
+  asked: 'asked you',
+  left: 'you left it held',
+};
+
+/** "looks stuck for 9h · its agent was told · 2 waiting": a lease the daemon marked, for its chip. '' when not marked. */
+export function stuckText(a: FleetAllocation, now: number): string {
+  const s = a.stuck;
+  if (!s) return '';
+  const parts = [`looks stuck for ${ageText(s.since, now)}`, STUCK_STAGE[s.stage] ?? s.stage];
+  if (s.stage === 'replied' && s.reply) parts[1] += `: ${s.reply}`;
+  if (s.waiting) parts.push(`${s.waiting} waiting`);
+  return parts.join(' · ');
+}
+
+/** The chip's tooltip: who holds it, what was seen and since when, and its agent's answer. */
+export function stuckTitle(a: FleetAllocation, now: number): string {
+  const s = a.stuck;
+  if (!s) return '';
+  const lines = [s.measured
+    ? `The command holding ${a.machine} has done nothing since ${clockText(s.since, now)}: no CPU, nothing read or written, no run of its own`
+    : `Nothing has run on ${a.machine} since ${clockText(s.since, now)}`];
+  if (a.owner) lines.push(`held by ${a.owner.name ?? a.owner.processId ?? 'an unknown terminal'} on ${a.owner.host}`);
+  if (s.replyNote) lines.push(`"${s.replyNote}"`);
+  if (s.escalated) lines.push(`asked you: ${OVERUSE_ESCALATED[s.escalated] ?? s.escalated}`);
+  lines.push(`incident ${s.incident}`);
+  return lines.join('\n');
+}
+
 /** The marker's tooltip: the incident, its agent's answer and why it reached the user. */
 export function overuseTitle(a: FleetAllocation): string {
   const o = a.overuse;
@@ -542,7 +574,7 @@ const WAITING = new Set(['waiting', 'queued']);
 
 /**
  * The dock's line: "hub 3/4 agents · buildhost3 2 running · 1 waiting". A machine with an agent slot
- * budget says its slots; one with live runs says how many; a machine that cannot be read says so;
+ * budget says its slots; one with live runs says how many, else that it is leased; a machine that cannot be read says so;
  * an idle healthy one says nothing. Null when there is nothing to say.
  */
 export function fleetSummary(snapshot: FleetSnapshot | null, now: number = Date.now()): string | null {
@@ -558,19 +590,22 @@ export function fleetSummary(snapshot: FleetSnapshot | null, now: number = Date.
       parts.push(`${m.name} ${coresText(surfaceBooked(m, 'slots'))}/${coresText(slotBudget)} agents`);
       continue;
     }
-    const running = snapshot.allocations.filter((a) => a.machine === m.name && LIVE.has(a.state)).length;
+    const running = snapshot.allocations.filter((a) => a.machine === m.name && a.group && LIVE.has(a.state)).length;
     if (running > 0) parts.push(`${m.name} ${running} running`);
+    else if (snapshot.allocations.some((a) => a.machine === m.name && a.source === 'lease' && LIVE.has(a.state))) parts.push(`${m.name} leased`);
   }
-  const waiting = snapshot.allocations.filter((a) => WAITING.has(a.state)).length;
+  // An agent waiting for a slot is no run, but it is waiting all the same.
+  const waiting = snapshot.allocations.filter((a) => (a.group || a.kind === 'agent' || a.kind === 'subagent') && WAITING.has(a.state)).length;
   if (waiting > 0) parts.push(`${waiting} waiting`);
   return parts.length > 0 ? parts.join(' · ') : 'all idle';
 }
 
+/** The runs of a machine: what the daemon put in a group (not a container's standing hold, a service, or a run inside another). */
 export function machineRunCounts(snapshot: FleetSnapshot, machine: string): { running: number; waiting: number } {
   let running = 0;
   let waiting = 0;
   for (const a of snapshot.allocations) {
-    if (a.machine !== machine) continue;
+    if (a.machine !== machine || !a.group) continue;
     if (LIVE.has(a.state)) running++;
     else if (WAITING.has(a.state)) waiting++;
   }

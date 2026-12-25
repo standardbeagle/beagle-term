@@ -1,0 +1,87 @@
+// UNPROTECTED VARIANT of ../host-left-and-back.kdl, for evidence only: a connect says connected once, before its connection is in place
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// The user presses Disconnect and then, before it has got to its last step, asks for the host again
+// (RemoteConnectionManagerBase: Disconnect, TriggerReconnect, GetOrCreateAsync). The two presses are two threads of the
+// window. Disconnect marks the host as left, then takes its connection out; its last step tells the tab. A Reconnect
+// before the second step finds the host still connected, and Disconnect then takes that connection out all the same. One
+// after it connects anew: the tab hears connected (ask), and only then is the connection in place (publish).
+// publish is one step here: the connection is in the registry first, and whether a Disconnect spoke since is then looked
+// up under the gate that Disconnect's last step holds.
+//
+// Safety: a host that is connected reads connected (`back-is-said`), and once Disconnect has finished, one that is not and
+// that nothing is connecting reads disconnected (`left-is-said`). Three unprotected variants (unprotected/):
+// host-left-and-back tells the tab whatever has happened since: disconnect, take, ask, publish, tellLate.
+// host-left-and-back-silent says nothing once the user has come back: disconnect, reconnect, take, tellLate.
+// host-left-and-back-once does not say connected again as the connection comes in: disconnect, take, ask, tell, publish.
+model "unprotected-host-left-and-back-once"
+fixture "host-connected-leaving"
+
+actor "window" role="window"
+
+machine "Leave" {
+    state "Idle" initial=#true terminal=#true observe="(Disconnect is not pressed)" description="The host is connected."
+    state "Held" observe="(Disconnect has marked the host as left, and has cancelled nothing)" description="Disconnect has just begun."
+    state "Leaving" observe="(Disconnect has taken the connection out, and has not told the tab)" description="Disconnect has begun."
+    state "Done" terminal=#true observe="(Disconnect has returned)" description="Disconnect has finished."
+    instance "u"
+
+    action "disconnect" environment=#true description="Disconnect: mark the host as left" {
+        move from="Idle" to="Held"
+        roles "window"
+    }
+    action "take" environment=#true description="Disconnect: take the connection out" {
+        move from="Held" to="Leaving"
+        roles "window"
+        effect instance="c" from="Up" to="Down"
+    }
+    action "tell" environment=#true description="Disconnect: tell the tab" {
+        move from="Leaving" to="Done"
+        roles "window"
+        requires "c is Down" bound=#true
+        effect instance="w" from="Connected" to="Disconnected"
+    }
+    action "tellLate" environment=#true description="Disconnect sees that the host is back, and says nothing" {
+        move from="Leaving" to="Done"
+        roles "window"
+        requires "c is Up" bound=#true
+    }
+}
+
+machine "Return" {
+    state "Idle" initial=#true terminal=#true observe="(nobody has asked for the host again)" description="Nobody asked for the host again."
+    state "Connecting" observe="(a connect has said connected, and its connection is not in place yet)" description="The host is being connected again."
+    state "Back" terminal=#true observe="(the host was asked for again)" description="The user asked for the host again."
+    instance "r"
+
+    action "reconnect" environment=#true description="Reconnect finds the host still connected" {
+        move from="Idle" to="Back"
+        roles "window"
+        requires "u is Held" bound=#true
+    }
+    action "ask" environment=#true description="Reconnect: the host connects, and the tab is told" {
+        move from="Idle" to="Connecting"
+        roles "window"
+        requires "c is Down" bound=#true
+        effect instance="w" from="Disconnected" to="Connected"
+    }
+    action "publish" environment=#true description="The new connection is in place" {
+        move from="Connecting" to="Back"
+        roles "window"
+        effect instance="c" from="Down" to="Up"
+    }
+}
+
+machine "Host" {
+    state "Up" initial=#true terminal=#true observe="the host has a usable connection" description="The host is connected."
+    state "Down" terminal=#true observe="the host has no usable connection" description="The host is not connected."
+    instance "c"
+}
+
+machine "Tab" {
+    state "Connected" initial=#true terminal=#true observe="the last state the tab heard is connected" description="The tab says the host is connected."
+    state "Disconnected" terminal=#true observe="the last state the tab heard is disconnected" description="The tab says the host is disconnected."
+    instance "w"
+}
+
+invariant "back-is-said" "c is Up => w is Connected"
+invariant "left-is-said" "(u is Done and c is Down and r in (Idle, Back)) => w is Disconnected"

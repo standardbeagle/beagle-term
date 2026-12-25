@@ -223,6 +223,81 @@ type fleetAllocation struct {
 	Group      string          `json:"group"`
 	Attention  string          `json:"attention"`
 	Repo       string          `json:"repo"`
+	Stuck      *fleetStuck     `json:"stuck"`
+	Hold       bool            `json:"hold"`
+	Service    bool            `json:"service"`
+	// Where the run came from, when the daemon could trace it.
+	Origin *fleetOriginView `json:"origin"`
+	// A waiter's: what its queue lacks for it, whether only bookings hold it ("false") or the room is not there
+	// ("shortage"), its place (-9..9), and a start-now asked for with what that still waits on.
+	WaitReason string `json:"waitReason"`
+	Bottleneck string `json:"bottleneck"`
+	Priority   int    `json:"priority"`
+	StartNowAt int64  `json:"startNowAt"`
+	WaitingOn  string `json:"waitingOn"`
+	// What its history says; absent where it says nothing.
+	PredictedWallSeconds float64 `json:"predictedWallSeconds"`
+	// The daemon's verdict: under way for longer than its usual length.
+	PastUsual        bool  `json:"pastUsual"`
+	EstimatedEndAt   int64 `json:"estimatedEndAt"`
+	EstimatedStartAt int64 `json:"estimatedStartAt"`
+	// The daemon's over-use case on it, when there is one.
+	Overuse json.RawMessage `json:"overuse"`
+}
+
+type fleetOriginView struct {
+	Host    string `json:"host"`
+	Agent   string `json:"agent"`
+	Name    string `json:"name"`
+	Desktop string `json:"desktop"`
+}
+
+// fleetStuck is the daemon's mark on a lease that looks stuck (docs/features/fleet-leases.md).
+type fleetStuck struct {
+	Since     int64  `json:"since"`
+	Measured  bool   `json:"measured"`
+	Stage     string `json:"stage"`
+	Incident  string `json:"incident"`
+	Waiting   int    `json:"waiting"`
+	Reply     string `json:"reply"`
+	ReplyNote string `json:"replyNote"`
+}
+
+// renderStuckLeases prints one line per lease the daemon finds stuck: which machine, who holds it, since when, who waits.
+func renderStuckLeases(w io.Writer, allocs []fleetAllocation, now time.Time) {
+	for _, a := range allocs {
+		if a.Stuck == nil {
+			continue
+		}
+		who := "an unknown terminal"
+		if a.Owner != nil {
+			who = firstNonEmpty(a.Owner.Name, a.Owner.ProcessID) + "@" + a.Owner.Host
+		}
+		since := time.UnixMilli(a.Stuck.Since)
+		what := "its command has done nothing"
+		if !a.Stuck.Measured {
+			what = "nothing has run there"
+		}
+		line := fmt.Sprintf("%s: the lease held by %s looks stuck: %s since %s (%s)", a.Machine, oneLine(stripControl(who), 80), what,
+			userFormats().clock(since, now), ageText(now.Sub(since)))
+		if a.Stuck.Waiting > 0 {
+			line += fmt.Sprintf("; %d waiting", a.Stuck.Waiting)
+		}
+		switch {
+		case a.Stuck.Reply != "":
+			line += "; its agent answered " + a.Stuck.Reply
+			if a.Stuck.ReplyNote != "" {
+				line += ": " + oneLine(stripControl(a.Stuck.ReplyNote), 120)
+			}
+		case a.Stuck.Stage == "started":
+			line += "; its agent could not be told yet"
+		case a.Stuck.Stage == "asked":
+			line += "; the user was asked"
+		case a.Stuck.Stage == "told":
+			line += "; its agent was told"
+		}
+		fmt.Fprintf(w, "%s [%s]\n", line, a.Stuck.Incident)
+	}
 }
 
 type fleetSnapshot struct {
@@ -309,6 +384,7 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 		fmt.Fprintf(w, "%-20s %-8s %-13s %-14s %-24s %s\n", m.Name, m.Role, stateCell(m, now), m.Host, diskCell(m), strings.Join(qs, "; "))
 	}
 	renderSilentMachines(w, s.Machines, now)
+	renderStuckLeases(w, s.Allocations, now)
 	renderMachineAlerts(w, s.Machines)
 	if len(s.Allocations) == 0 {
 		fmt.Fprintln(w, "\nNothing allocated.")
@@ -321,46 +397,111 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 		}
 		return allocs[i].State < allocs[j].State
 	})
-	fmt.Fprintf(w, "\n%-22s %-16s %-9s %-9s %-10s %-24s %s\n", "ID", "MACHINE", "KIND", "STATE", "COST", "WHAT", "WHO / SINCE")
+	fmt.Fprintf(w, "\n%-22s %-16s %-9s %-9s %-18s %-40s %s\n", "ID", "MACHINE", "KIND", "STATE", "COST", "WHAT", "WHEN / WHO")
 	for _, a := range allocs {
-		cost := ""
-		switch {
-		case a.Slots != nil:
-			cost = fmt.Sprintf("%d slot", *a.Slots)
-		case a.Cores != nil:
-			cost = coresText(*a.Cores) + "c"
-			if a.MemMb != nil {
-				cost += fmt.Sprintf(" %dM", *a.MemMb)
-			}
-		}
 		what := firstNonEmpty(a.AgentLabel, a.Name, a.Program, a.Reason)
 		if a.Repo != "" {
 			what += " " + a.Repo
-		}
-		who := ""
-		if a.Owner != nil {
-			who = firstNonEmpty(a.Owner.Name, a.Owner.ProcessID) + "@" + a.Owner.Host
-		}
-		since := a.AdmittedAt
-		if since == nil {
-			since = a.QueuedAt
-		}
-		if since != nil {
-			who += " " + now.Sub(time.UnixMilli(*since)).Truncate(time.Second).String()
 		}
 		state := a.State
 		if a.State == "waiting" && a.Position != nil {
 			state = fmt.Sprintf("wait#%d", *a.Position)
 		}
-		if a.Attention != "" {
-			// The daemon's verdict: this run has waited past the threshold (activity state "stalled").
-			who += " " + a.Attention
-		}
-		fmt.Fprintf(w, "%-22s %-16s %-9s %-9s %-10s %-24s %s\n", a.ID, a.Machine, a.Kind, state, cost, clipCell(what, 24), strings.TrimSpace(who))
+		fmt.Fprintf(w, "%-22s %-16s %-9s %-9s %-18s %-40s %s\n", a.ID, a.Machine, a.Kind, state, costCell(a), clipCell(what, 40),
+			strings.Join(append(allocationWhen(a, now), allocationWho(a)...), " · "))
 	}
 	if s.Omitted > 0 {
 		fmt.Fprintf(w, "%d more not shown: the daemon lists %d at most\n", s.Omitted, len(s.Allocations))
 	}
+}
+
+// costCell is what a run books: cores and memory, and its slots where it books any (tman sends 0 for a run that books none).
+func costCell(a fleetAllocation) string {
+	var parts []string
+	if a.Cores != nil && *a.Cores > 0 {
+		parts = append(parts, coresText(*a.Cores)+"c")
+	}
+	if a.MemMb != nil && *a.MemMb > 0 {
+		parts = append(parts, mbText(*a.MemMb))
+	}
+	if a.Slots != nil && *a.Slots > 0 {
+		word := "slots"
+		if *a.Slots == 1 {
+			word = "slot"
+		}
+		parts = append(parts, fmt.Sprintf("%d %s", *a.Slots, word))
+	}
+	return strings.Join(parts, " ")
+}
+
+// allocationWhen is how long it has run or waited, when it is likely to end or start, and what a waiter waits on: the
+// daemon's facts and verdicts, in words.
+func allocationWhen(a fleetAllocation, now time.Time) []string {
+	waiting := a.State == "waiting" || a.State == "queued"
+	since := a.AdmittedAt
+	if waiting || since == nil {
+		since = a.QueuedAt
+	}
+	var parts []string
+	if since != nil {
+		age := ageText(now.Sub(time.UnixMilli(*since)))
+		if waiting {
+			age = "waiting " + age
+		}
+		parts = append(parts, age)
+	}
+	usual := time.Duration(a.PredictedWallSeconds * float64(time.Second))
+	switch {
+	case waiting && a.EstimatedStartAt > now.UnixMilli():
+		parts = append(parts, "starts about "+clockText(time.UnixMilli(a.EstimatedStartAt), now))
+	case a.State == "running" && a.EstimatedEndAt > now.UnixMilli():
+		parts = append(parts, "ends about "+clockText(time.UnixMilli(a.EstimatedEndAt), now))
+	case a.PastUsual && usual > 0:
+		parts = append(parts, "past its usual "+ageText(usual))
+	}
+	if waiting {
+		if on := firstNonEmpty(a.WaitingOn, a.WaitReason); on != "" {
+			parts = append(parts, oneLine(stripControl(on), 80))
+		}
+		switch {
+		case a.StartNowAt > 0:
+			parts = append(parts, "start-now asked for")
+		case a.Bottleneck == "false":
+			parts = append(parts, "fits now, only bookings hold it (start-now)")
+		}
+		if a.Priority != 0 {
+			parts = append(parts, fmt.Sprintf("priority %+d", a.Priority))
+		}
+	}
+	if a.Attention != "" {
+		// The daemon's verdict: this run has waited past the threshold (activity state "stalled").
+		parts = append(parts, a.Attention)
+	}
+	if a.Overuse != nil {
+		parts = append(parts, "using more than it booked")
+	}
+	return parts
+}
+
+// allocationWho is the terminal it belongs to: its holder, else where the daemon traced it to.
+func allocationWho(a fleetAllocation) []string {
+	name, host := "", ""
+	if o := a.Owner; o != nil {
+		name, host = o.Name, o.Host
+	}
+	if o := a.Origin; name == "" && o != nil {
+		name, host = firstNonEmpty(o.Name, o.Agent, o.Desktop), o.Host
+	}
+	if o := a.Owner; name == "" && o != nil { // nobody knows its name
+		name, host = o.ProcessID, o.Host
+	}
+	switch {
+	case name == "":
+		return nil
+	case host == "":
+		return []string{stripControl(name)}
+	}
+	return []string{stripControl(name) + "@" + host}
 }
 
 // coresText is a count of cores as the window writes it: one decimal at most, so a sum of tenths is not 1.9000000000000008.
@@ -399,10 +540,11 @@ func siblingOf(machines []fleetMachineView, m fleetMachineView, booker bool) str
 func trimFloat(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 
 func clipCell(s string, n int) string {
-	if len(s) <= n {
+	r := []rune(s)
+	if len(r) <= n {
 		return s
 	}
-	return s[:n-1] + "~"
+	return string(r[:n-1]) + "~"
 }
 
 func allocationOf(raw json.RawMessage, key string) (fleetAllocation, error) {

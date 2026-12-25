@@ -70,7 +70,9 @@ export function chatRefusal(code: string | null, message: string): string {
 export function createMobileChats(
   transport: Pick<MobileTransport, 'request'>,
   /** The routing ids to list (null: this computer), from the inbox's hosts. */
-  routes: () => readonly (string | null)[]
+  routes: () => readonly (string | null)[],
+  /** What is on the screen now (`MobileInboxOptions.where`). */
+  whereNow?: () => string
 ) {
   let byRoute = $state<Record<string, ChatSummary[]>>({});
   let errors = $state<Record<string, string>>({});
@@ -81,6 +83,7 @@ export function createMobileChats(
   let stopped = false;
 
   const keyOf = (via: string | null) => via ?? '';
+  const where = whereNow ?? (() => opened?.chatId ?? '');
 
   async function listRoute(via: string | null): Promise<void> {
     const outcome = await transport.request<unknown>('chat:list', via ? { sessionManagerId: via } : {});
@@ -154,6 +157,7 @@ export function createMobileChats(
      * it, with what was written since (`rest`) in its box. Resolves to a refusal, or null.
      */
     async start(project: { key: string; via: string | null }, agent: ChatAgent, prompt: string, rest?: () => string): Promise<string | null> {
+      const before = where();
       const outcome = await transport.request<{ chatId?: string }>('chat:start', {
         project: project.key,
         agent,
@@ -162,19 +166,21 @@ export function createMobileChats(
       }, { timeoutMs: 60_000 });
       if (!outcome.ok) return chatRefusal(codeOf(outcome.error), outcome.error.message);
       if (!outcome.value.chatId) return 'Your computer did not start the chat.';
-      opened = { chatId: outcome.value.chatId, via: project.via, agent, draft: rest?.() ?? '' };
+      // Only while the user is where they asked from: whatever they opened meanwhile stays in front.
+      if (where() === before) opened = { chatId: outcome.value.chatId, via: project.via, agent, draft: rest?.() ?? '' };
       void refresh();
       return null;
     },
     /** An ended chat started again over its conversation (`chat:resume`). Opens the new one. */
     async resume(chat: OpenChat): Promise<string | null> {
+      const before = where();
       const outcome = await transport.request<{ chatId?: string }>('chat:resume', {
         chatId: chat.chatId,
         ...(chat.via ? { sessionManagerId: chat.via } : {})
       }, { timeoutMs: 60_000 });
       if (!outcome.ok) return chatRefusal(codeOf(outcome.error), outcome.error.message);
       if (!outcome.value.chatId) return 'Your computer did not start the chat.';
-      opened = { chatId: outcome.value.chatId, via: chat.via, agent: chat.agent };
+      if (where() === before) opened = { chatId: outcome.value.chatId, via: chat.via, agent: chat.agent };
       void refresh();
       return null;
     },

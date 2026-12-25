@@ -47,5 +47,14 @@ describe('exitWords', () => {
     expect(exitWords(2)).toBe('exit 2');
     expect(exitWords(127, { outcome: 'infra-failed', cause: 'tool-missing', alerts: true })).toBe('failed · exit 127');
     expect(exitWords(null, { outcome: 'infra-failed', cause: 'lost', alerts: true })).toBe('failed · lost');
+    expect(exitWords(null, { outcome: 'infra-failed', cause: 'never-ran', alerts: true })).toBe('did not start');
+  });
+
+  it('says why nobody knows how a run ended, in the daemon\'s words and without a code', () => {
+    const reason = "The result isn't known: this system can't report it after an update.";
+    const o = parseRunOutcome({ outcome: 'unknown', cause: 'untold-after-update', alerts: false, reason });
+    expect(causeWords(o)).toBe(reason);
+    expect(exitWords(null, o)).toBe('ended · result not known');
+    expect(exitWords(null)).toBe('ended');
   });
 });

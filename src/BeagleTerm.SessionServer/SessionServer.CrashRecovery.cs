@@ -136,7 +136,8 @@ public sealed partial class SessionServer
 
     private async Task WriteCrashNoteAsync(ManagedProcess p, HostPtyConnection host, PtyHostClient client)
     {
-        var manager = ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault();
+        var manager = ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault() is { } handed
+            ? handed with { WindowHeld = false } : null; // as the terminal's (NoteOf)
         // Its runspace is on another machine: nothing here can give the terminal its session back.
         if (manager?.ConnectionKind == nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote)) return;
 
@@ -186,12 +187,14 @@ public sealed partial class SessionServer
 
     /// <summary>
     /// The user's unsent line moves with every key and is gone by the time a crash is over; and how long it is may be how
-    /// long a password is, which no note keeps. A held resume line may be typed after the note was written.
+    /// long a password is, which no note keeps; how many keys were taken says the same. A held resume line may be typed after the note was written.
     /// </summary>
     internal static HandedProcess ForNote(HandedProcess p) => p with
     {
         Activity = p.Activity is { Draft: not null } activity ? activity with { Draft = null } : p.Activity,
         HeldResume = p.HeldResume is { } held ? held.LeftToUser() : null,
+        TypedKeys = null,
+        WindowHeld = false, // who held it when the note was written says little about when it is read
     };
 
     /// <summary>
@@ -490,7 +493,7 @@ public sealed partial class SessionServer
     }
 
     private abstract record TakeOver(uint Session);
-    private sealed record Recovered(uint Session, CrashNote Note, HostPtyConnection Connection, IReadOnlyList<ReplayPiece> Replay) : TakeOver(Session);
+    private sealed record Recovered(uint Session, CrashNote Note, HostPtyConnection Connection, IReadOnlyList<ReplayPiece> Replay, bool Exited) : TakeOver(Session);
     /// <summary>Cannot be taken over, now or later: its terminal is ended.</summary>
     private sealed record Ended(uint Session) : TakeOver(Session);
     /// <summary>Did not answer in time: left running, and tried again (<see cref="TakeOverLeftAsync"/>).</summary>
@@ -563,7 +566,7 @@ public sealed partial class SessionServer
                 output.SetLength(0);
                 missing = 0;
             }
-            return new Recovered(session.Session, note, connection, replay);
+            return new Recovered(session.Session, note, connection, replay, session.Exited);
         }
         catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or PtyHostRequestException or InvalidDataException)
         {
@@ -595,6 +598,7 @@ public sealed partial class SessionServer
         return new AdoptionPackage(manifest, [.. taken.Select(r => r.Connection)], [], [])
         {
             Replays = [.. taken.Select(r => r.Replay)],
+            Ended = taken.Where(r => r.Exited).Select(r => r.Note.Process!.Id).ToHashSet(StringComparer.Ordinal),
         };
     }
 

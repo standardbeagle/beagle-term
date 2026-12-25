@@ -114,6 +114,30 @@ public sealed class SecretStoreRpcTests : IAsyncDisposable
         Assert.DoesNotContain(Canary, _caller.Text());
     }
 
+    /// <summary>A window names what its user saw replaced; one that came into the vault since refuses the whole store.</summary>
+    [Fact]
+    public async Task WithAVault_OnlyTheNamedSecretsAreReplaced_OrNothingIsStored()
+    {
+        var vault = SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector());
+        vault.Put("SEEN", Canary);
+        vault.Put("UNSEEN", Canary);
+        var cache = new SecretLeaseCache();
+        var handler = new SecretRpcHandler(vault, cache);
+
+        await Send(handler, _caller, "secret.store", new { secrets = new[] { Item("SEEN", Canary + "x"), Item("UNSEEN", Canary + "x"), Item("NEW", Canary) },
+            replace = true, mayReplace = new[] { "SEEN" } }).WaitAsync(Bound);
+        var refused = Last(_caller).GetProperty("error").GetProperty("data");
+        Assert.Equal("exists", refused.GetProperty("reason").GetString());
+        Assert.Equal(["UNSEEN"], refused.GetProperty("names").EnumerateArray().Select(n => n.GetString()));
+        Assert.Equal(["SEEN", "UNSEEN"], vault.List().Select(m => m.Name));
+        Assert.All(vault.List(), m => Assert.Null(m.RotatedAt));
+
+        await Send(handler, _caller, "secret.store", new { secrets = new[] { Item("SEEN", Canary + "x"), Item("NEW", Canary) },
+            replace = true, mayReplace = new[] { "SEEN" } }).WaitAsync(Bound);
+        Assert.Equal(["NEW", "SEEN", "UNSEEN"], vault.List().Select(m => m.Name));
+        Assert.Equal(Canary + "x", cache.AutoEnvironment()["SEEN"]);
+    }
+
     [Fact]
     public async Task BadInput_IsRefused_BeforeAnythingIsStored()
     {
