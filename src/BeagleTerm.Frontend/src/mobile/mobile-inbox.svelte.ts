@@ -22,7 +22,7 @@
  * The daemon owns every answer; nothing here is persisted. A reload (or a phone that slept) re-lists.
  */
 import { flushSync } from 'svelte';
-import { asks, asRead, parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-model';
+import { asks, asRead, parseOver, type Post, type PostAnswerInput } from '$lib/stores/post-model';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { answerToGive, createGivenList, hostDidNotAnswer, keepsAnswerTo, mintGivenId, notSentAway, withGiven } from '$lib/stores/given-list.svelte';
@@ -291,8 +291,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   const rowHostVia = (routing: string | null): RowHost =>
     routing && hosts.has(routing) ? { key: hosts.get(routing)!.key, via: routing } : THIS_COMPUTER;
 
-  function put(raw: unknown, sessionManagerId: string | null): void {
-    const p = parsePost(raw, hostKeyOf(sessionManagerId), sessionManagerId ?? '');
+  /** `before`: what was held of the post, where the list it stood in has been replaced. */
+  function put(raw: unknown, sessionManagerId: string | null, before: Record<string, Post> = posts): void {
+    const p = parseOver(raw, hostKeyOf(sessionManagerId), sessionManagerId ?? '', (id) => before[id]);
     if (!p) return;
     const prior = posts[p.id];
     // A late frame never undoes a newer one.
@@ -361,9 +362,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     else feed.delete(host);
     // The host's set, replaced: a post missing from a fresh listing is gone.
     const kept: Record<string, Post> = {};
-    for (const [id, p] of Object.entries(posts)) if (p.hostKey !== host) kept[id] = p;
+    const before = posts;
+    for (const [id, p] of Object.entries(before)) if (p.hostKey !== host) kept[id] = p;
     posts = kept;
-    for (const raw of outcome.value.posts ?? []) put(raw, via);
+    for (const raw of outcome.value.posts ?? []) put(raw, via, before);
     listed = true;
     listError = null;
     flushSync();

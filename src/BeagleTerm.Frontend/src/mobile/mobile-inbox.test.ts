@@ -873,6 +873,30 @@ describe('swipe to clear, with Undo', () => {
     store.stop();
   });
 
+  it('what was cleared stays away where the daemon says only that it was read, and comes back when it is asked anew', async () => {
+    const at = (ms: number) => new Date(NOW + ms).toISOString();
+    let post = askPost();
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [post] }),
+      'post:read': (p) => ok({ ids: p.ids })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    expect(await store.clearAll(store.inbox.needs)).toBeNull();
+    expect(store.inbox.needs).toEqual([]);
+
+    post = askPost({ readAt: at(1), updatedAt: at(1) });
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post });
+    expect(store.inbox.needs).toEqual([]);
+    await store.refresh();
+    expect(store.inbox.needs).toEqual([]);
+
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ postedAt: at(2), updatedAt: at(2) }) });
+    expect(store.inbox.needs.map((r) => r.key)).toEqual(['post:n-ask']);
+    store.stop();
+  });
+
   it('a page that closes inside the window clears what was swiped, as the user asked', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const t = fakeTransport({
