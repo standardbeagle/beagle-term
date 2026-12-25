@@ -27,7 +27,9 @@ variable, `secret list` says so, that variable is set as neither, and `secret ru
 fails with an error that names them: tell the user to remove the alias from one in Settings > Secrets.
 
 Delivery `auto` means the variable is already set in every terminal started after the key reached
-this host. A terminal opened before that, and every `on-request` secret, needs `secret run`.
+this host, except one started as an agent: you do not have it in your environment, and the tile says
+which were left out. `auto-agents` ones you have. Everything else needs `secret run`: an `on-request`
+secret, an `auto` one for you, and any secret in a terminal opened before the key came.
 
 ## Run a command with them
 
@@ -79,7 +81,7 @@ pipe a value from a command whose output you can see, and never add a key the us
 ## Backups (the user's, not yours)
 
 `bctl secret delivery on-request NAME...` stops new terminals from getting those secrets by
-themselves (`auto` puts them back); the value stays, and the user approves once in the window for all
+themselves (`auto` puts them back, `auto-agents` for agents too); the value stays, and the user approves once in the window for all
 of them. Run it only when the user asked for the change.
 
 `bctl secret backup-status` says whether the vault has a recovery key and when the last good

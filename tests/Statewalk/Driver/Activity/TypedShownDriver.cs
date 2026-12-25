@@ -5,13 +5,30 @@ using BeagleTerm.SessionServer;
 namespace BeagleTerm.Statewalk;
 
 /// <summary>
-/// models/typed-shown.kdl against <see cref="TypedEchoWatch"/> over a <see cref="PtyScreen"/> the driver draws Claude Code's
-/// box on, and models/typed-proof.kdl and typed-asks.kdl, whose box has shown an x when an Enter is typed. The window is what it was told and what output it got, in that order of arrival. Observed: where the user sees each letter.
+/// models/typed-shown.kdl against <see cref="TypedEchoWatch"/>, the watch that says when typed letters are shown, over a
+/// <see cref="PtyScreen"/> the driver draws on. It reads and draws as Claude Code does, each when the model says; its clock stands
+/// still. The window is what it was told and what output it got, in that order of arrival. Observed: where the user sees each letter.
 /// </summary>
-sealed class TypedShownDriver : IScenarioDriver, ITypedTerminal
+sealed class TypedShownDriver() : TypedBoxDriver(enter: false)
 {
-    public const string Fixture = "claude-reads-late", EnterFixture = "claude-behind-an-enter", AsksFixture = "claude-asks-for-a-secret";
+    public const string Fixture = "claude-reads-late";
+}
 
+/// <summary>models/typed-proof.kdl: the same box, which has shown an x when an Enter is typed. Observed: whether letters typed behind it may show.</summary>
+sealed class TypedEnterDriver() : TypedBoxDriver(enter: true)
+{
+    public const string Fixture = "claude-behind-an-enter";
+}
+
+/// <summary>models/typed-asks.kdl: starts as <see cref="TypedEnterDriver"/> does; then the program puts a box that asks for a key in the place of its message box, and hangs.</summary>
+sealed class TypedAsksDriver() : TypedBoxDriver(enter: true)
+{
+    public const string Fixture = "claude-asks-for-a-secret";
+}
+
+/// <summary>What the three above share: Claude Code's box on a screen, and the watch over it.</summary>
+abstract class TypedBoxDriver : IScenarioDriver, ITypedTerminal
+{
     private const int Cols = 40;
     private readonly PtyScreen _screen = new("sw-typed-shown", Cols, 12);
     private readonly TypedEchoWatch _watch;
@@ -21,7 +38,7 @@ sealed class TypedShownDriver : IScenarioDriver, ITypedTerminal
     private readonly bool _enter;
     private bool _asks;
 
-    public TypedShownDriver(bool enter = false)
+    protected TypedBoxDriver(bool enter)
     {
         _watch = new TypedEchoWatch("sw-typed-shown", this, new StandingClock());
         _enter = enter;

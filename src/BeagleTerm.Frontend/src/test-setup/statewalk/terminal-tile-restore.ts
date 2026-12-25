@@ -23,7 +23,9 @@ interface Connect {
   released?: boolean;
 }
 
-export function bringBackTerminalTile({ link, passTime }: ScenarioHost): Scenario {
+export const fixture = 'a-terminal-tile-to-bring-back';
+
+export function start({ link, passTime }: ScenarioHost): Scenario {
   const [desktopId, tileId, terminalId] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
   const connects = new Map<string, Connect>();
   let term: 'Running' | 'Exited' | 'LostToRestart' | 'Unplaced' | 'Ended' = 'Running';

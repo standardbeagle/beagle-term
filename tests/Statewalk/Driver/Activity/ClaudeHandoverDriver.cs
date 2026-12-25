@@ -12,7 +12,7 @@ namespace BeagleTerm.Statewalk;
 /// models/claude-handover.kdl against a ProcessRpcHandler and a real session manager whose programs are
 /// <see cref="FeedPty"/>s. The chat's CLI, once killed, holds back its last words and the end of its output
 /// (<see cref="FeedPty.HoldsItsEnd"/>): the daemon sees the program gone and its exit not yet reported for as long as the
-/// scenario stays there. The terminal's start parks in this driver's spawn.
+/// scenario stays there. The terminal's start parks in this driver's spawn (<c>terminal.spawn</c>).
 ///
 /// Bindings:
 ///   begin            process.handover {to: terminal} from the window that holds the chat, on its own task
