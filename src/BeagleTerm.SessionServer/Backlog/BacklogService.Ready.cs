@@ -217,7 +217,7 @@ internal sealed partial class BacklogService
             if (item.State is not (BacklogStates.Entered or BacklogStates.Ready)) return (Outcome.NotQueued, item);
             if (!held && item.HeldByUser && !byUser) return (Outcome.UsersHold, item);
             if (item.Move is null && held == (item.HeldAt is not null) && (!held || !byUser || item.HeldByUser)) return (Outcome.Done, item);
-            updated = held ? item with { State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = byUser || item.HeldByUser, StartAskedAt = null, Move = null }
+            updated = held ? item with { State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = byUser || (item.Move?.HeldByUser ?? item.HeldByUser), StartAskedAt = null, Move = null }
                 : item with { HeldAt = null, HeldByUser = false, Move = null, State = PlansFirst ? item.State : NewState };
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
@@ -234,12 +234,15 @@ internal sealed partial class BacklogService
     public (Outcome Outcome, BacklogItem? Item) HoldForMove(string id, string by) => ChangeWaiting(id, item => item with
     {
         State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = true, StartAskedAt = null,
-        Move = item.Move is { } before ? before with { By = by } : new BacklogMove(by, item.HeldAt, item.HeldByUser, item.StartAskedAt),
+        Move = item.Move is { } before ? before with { By = by, Edited = false }
+            : new BacklogMove(by, item.HeldAt, item.HeldByUser, item.StartAskedAt, item.PlanRevision),
     });
 
     /// <summary>The move came to nothing: the item is as it was before. <c>NotMoving</c>: it is not this move's any more.</summary>
     public (Outcome Outcome, BacklogItem? Item) EndMove(string id, string by) => ChangeWaiting(id, item => item.Move is { } m && m.By == by
-        ? item with { HeldAt = m.HeldAt, HeldByUser = m.HeldByUser, StartAskedAt = m.StartAskedAt, Move = null, State = PlansFirst ? item.State : NewState }
+        ? item with { HeldAt = m.HeldAt, HeldByUser = m.HeldByUser, Move = null, State = PlansFirst ? item.State : NewState,
+            // "Start now" was for the plan the user saw then.
+            StartAskedAt = m.PlanRevision == item.PlanRevision ? m.StartAskedAt : null }
         : null);
 
     private (Outcome, BacklogItem?) ChangeWaiting(string id, Func<BacklogItem, BacklogItem?> change)

@@ -82,15 +82,15 @@ function createWorkActs() {
     setPriority: (r: WorkRow, to: BacklogPriority) => (to === r.item.priority ? Promise.resolve(true) : run(r, 'change the priority of', () => backlogStore.setPriority(r.hostKey, r.item.id, to))),
     /** Gives it to another host, which plans it again. True once that host has it. */
     async rehost(r: WorkRow, to: string): Promise<boolean> {
-      let heldThere = false;
+      let heldAs: string | null = null;
       const moved = await run(r, 'move', async () => {
-        const a = await tryRequest<{ heldThere?: boolean }>('plan:rehost', { hostKey: r.hostKey, id: r.item.id, to }, { timeoutMs: REHOST_TIMEOUT_MS });
+        const a = await tryRequest<{ id?: string; heldThere?: boolean }>('plan:rehost', { hostKey: r.hostKey, id: r.item.id, to }, { timeoutMs: REHOST_TIMEOUT_MS });
         if (!a.ok) return a.error.message;
-        heldThere = a.value?.heldThere === true;
+        if (a.value?.heldThere === true) heldAs = `${to} ${a.value.id}`;
         return null;
       });
-      // It is there, and waits for a word that got lost on the way.
-      if (moved && heldThere) say(r.key, `"${r.item.title}" is ${hostText(to)} now, and is still held back there: open it and press "Let it go on".`);
+      // It is there, and waits for a word that got lost on the way. Said of the item it is there: letting that go on settles it.
+      if (moved && heldAs) say(heldAs, `"${r.item.title}" is ${hostText(to)} now, and is still held back there: open it and press "Let it go on".`);
       return moved;
     },
     /** True once it is gone. */

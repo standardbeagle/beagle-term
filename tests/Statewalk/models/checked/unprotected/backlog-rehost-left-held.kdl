@@ -30,6 +30,19 @@ machine "Item" {
         roles "daemon"
         requires "m in (Idle, Done, TakenBack, Cut) and n in (Idle, Done, TakenBack, Cut)" bound=#true
         requires "c is Started or d is Started" bound=#true
+        effect instance="e" from="Edited" to="Same"
+    }
+}
+
+machine "Task" {
+    state "Same" initial=#true terminal=#true observe="what the last move read"
+    state "Edited" terminal=#true observe="another prompt, title or priority since"
+    instance "e"
+
+    action "edit" environment=#true description="another window or an agent changes the task while it is held back for a move" {
+        move from="Same" to="Edited"
+        roles "daemon"
+        requires "h in (HeldForM, HeldForN)" bound=#true
     }
 }
 
@@ -86,7 +99,7 @@ machine "HandOver" {
     state "HeldHere" observe="its host has said that it is held back for this move"
     state "Added" observe="the other host has said that it has it"
     state "Refused" observe="its host has said that it is not this move's any more"
-    state "NotSaved" observe="its host has said that it could not save the removal"
+    state "NotSaved" observe="its host has said that it could not save the removal, or that the task was changed"
     state "CopyGone" observe="the other host has said that the copy is gone"
     state "Removed" observe="its host has said that it is gone there"
     state "Done" terminal=#true observe="plan:rehost:result"
@@ -99,6 +112,7 @@ machine "HandOver" {
         roles "window"
         requires "h in (Waiting, HeldForN) and d in (Absent, Held)" bound=#true
         effect instance="h" from="Waiting" to="HeldForM"
+        effect instance="e" from="Edited" to="Same"
         effect instance="h" from="HeldForN" to="HeldForM"
     }
     action "put-back-m" description="the other host refuses it: backlog.hold {held: false, move}, which changes only what this move holds" {
@@ -115,6 +129,7 @@ machine "HandOver" {
         move from="Added" to="Removed"
         roles "window"
         requires "h is HeldForM" bound=#true
+        requires "e is Same" bound=#true
         effect instance="h" from="HeldForM" to="Gone"
     }
     action "refuse-m" description="the same, of one that was let go on, has begun, is gone or is another move's" {
@@ -128,7 +143,7 @@ machine "HandOver" {
         effect instance="c" from="Held" to="Absent"
         effect instance="c" from="Waiting" to="Absent"
     }
-    action "not-saved-m" description="its host can't write the removal down" {
+    action "not-saved-m" description="its host can't write the removal down, or says that the task was changed" {
         move from="Added" to="NotSaved"
         roles "window"
         requires "h is HeldForM" bound=#true
@@ -170,7 +185,7 @@ machine "SecondHandOver" {
     state "HeldHere" observe="its host has said that it is held back for this move"
     state "Added" observe="the other host has said that it has it"
     state "Refused" observe="its host has said that it is not this move's any more"
-    state "NotSaved" observe="its host has said that it could not save the removal"
+    state "NotSaved" observe="its host has said that it could not save the removal, or that the task was changed"
     state "CopyGone" observe="the other host has said that the copy is gone"
     state "Removed" observe="its host has said that it is gone there"
     state "Done" terminal=#true observe="plan:rehost:result"
@@ -183,6 +198,7 @@ machine "SecondHandOver" {
         roles "window"
         requires "h in (Waiting, HeldForM) and c in (Absent, Held)" bound=#true
         effect instance="h" from="Waiting" to="HeldForN"
+        effect instance="e" from="Edited" to="Same"
         effect instance="h" from="HeldForM" to="HeldForN"
     }
     action "put-back-n" description="the other host refuses it: backlog.hold {held: false, move}, which changes only what this move holds" {
@@ -199,6 +215,7 @@ machine "SecondHandOver" {
         move from="Added" to="Removed"
         roles "window"
         requires "h is HeldForN" bound=#true
+        requires "e is Same" bound=#true
         effect instance="h" from="HeldForN" to="Gone"
     }
     action "refuse-n" description="the same, of one that was let go on, has begun, is gone or is another move's" {
@@ -212,7 +229,7 @@ machine "SecondHandOver" {
         effect instance="d" from="Held" to="Absent"
         effect instance="d" from="Waiting" to="Absent"
     }
-    action "not-saved-n" description="its host can't write the removal down" {
+    action "not-saved-n" description="its host can't write the removal down, or says that the task was changed" {
         move from="Added" to="NotSaved"
         roles "window"
         requires "h is HeldForN" bound=#true
@@ -256,5 +273,6 @@ invariant "one-agent-there" "not (c in (Waiting, Started) and d in (Waiting, Sta
 invariant "never-lost" "not (h is Gone and c is Absent and d is Absent)"
 invariant "not-left-held-first" "not (m is TakenBack and h is HeldForM)"
 invariant "not-left-held-second" "not (n is TakenBack and h is HeldForN)"
+invariant "edit-not-lost" "not (h is Gone and e is Edited)"
 invariant "goes-on-first" "not (m is Done and c is Held)"
 invariant "goes-on-second" "not (n is Done and d is Held)"

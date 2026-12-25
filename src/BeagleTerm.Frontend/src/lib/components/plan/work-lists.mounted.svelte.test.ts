@@ -400,6 +400,8 @@ describe('the backlog on Next days', () => {
     expect(one('work-refused')).toBeNull();
     await answer('plan:rehost', { hostKey: 'me@box:22', id: 'x1', heldThere: true });
     expect(words(one('work-refused'))).toMatch(/^"Task e1" is on .* now, and is still held back there: open it and press "Let it go on"\./);
+    // Of the item it is there, so that letting that one go on takes it away.
+    expect(workActs.refused.map((r) => r.about)).toEqual(['me@box:22 x1']);
 
     // One that names a folder of its host stays there.
     await click(titleOf('e2'));

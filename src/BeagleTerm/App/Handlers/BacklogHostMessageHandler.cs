@@ -96,10 +96,11 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
         if (held.Refused) return (null, $"Nothing was changed. {held.Refusal}", held.Reason);
         if (held.Result is not { } answer || !answer.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object)
             return (null, "Its host did not answer. The item stays there, and may be held back now.", "no-word");
-        if (!answer.TryGetProperty("wasHeld", out var was))
+        // One from before a move had a name takes the last step's "let it go on" for the user's, whoever held it.
+        if (!answer.TryGetProperty("wasHeld", out var was) || !answer.TryGetProperty("heldByUser", out var who))
             return (null, "Its host's session server is too old for that. The item stays there, held back: let it go on.", "unsupported");
         var wasHeld = was.ValueKind == JsonValueKind.True;
-        var agentsHold = wasHeld && answer.TryGetProperty("heldByUser", out var who) && who.ValueKind == JsonValueKind.False;
+        var agentsHold = wasHeld && who.ValueKind == JsonValueKind.False;
 
         if (OnlyHere(item) is { } why) return (null, await PutBackAsync(why).ConfigureAwait(false), "only-here");
 
@@ -117,17 +118,25 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
         if (added.Result is not { } got || !got.TryGetProperty("item", out var copy) || Str(copy, "id", MaxIdChars) is not { } newId)
             return (null, "The other host did not say whether it has the item now. It is held back here and there, so it can't start twice: let one go on, and remove the other.", "no-word");
 
-        // Somebody may have let it go on, removed it or moved it meanwhile: then the copy is one too many.
-        var removed = await AskAsync(here, "backlog.remove", new { id, move }).ConfigureAwait(false);
+        // Somebody may have changed it, let it go on, removed it or moved it meanwhile: then the copy is one too many.
+        var removed = await AskAsync(here, "backlog.remove", new { id, move, ifWaiting = true }).ConfigureAwait(false);
         if (removed.Refused)
         {
             var gone = await AskAsync(there, "backlog.remove", new { id = newId, ifWaiting = true }).ConfigureAwait(false);
             if (gone.Done || gone.Reason == "not-found")
-                return (null, removed.Reason == "not-saved" ? await PutBackAsync("Its host could not save the change").ConfigureAwait(false) : $"It was not moved. {removed.Refusal}.", removed.Reason);
+                return (null, removed.Reason switch
+                {
+                    "not-saved" => await PutBackAsync("Its host could not save the change").ConfigureAwait(false),
+                    "edited" => await PutBackAsync(removed.Refusal!).ConfigureAwait(false),
+                    "not-found" => "It was not moved. It was taken out of the backlog meanwhile.",
+                    _ => $"It was not moved. {removed.Refusal}.",
+                }, removed.Reason);
             // Somebody let the copy go on. The item here must not go on beside it.
             if (gone.Reason is "not-queued" or "starting")
                 return removed.Reason == "not-found" ? (newId, null, null)
                     : (null, "The other host has begun with it, and it is still listed on its own host too: remove it there.", removed.Reason);
+            if (removed.Reason == "not-found")
+                return (null, "It was taken out of the backlog of its host meanwhile. The other host may still have a copy, held back.", "no-word");
             return (null, $"It was not moved. {removed.Refusal}. It is listed on both hosts now: let one go on, and remove the other.", removed.Reason);
         }
         if (!removed.Done)
@@ -143,7 +152,7 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
             var text = $"It stays on its host. {reason.TrimEnd('.')}.";
             var free = await AskAsync(here, "backlog.hold", new { id, held = false, move }).ConfigureAwait(false);
             // Not this move's any more: whoever changed it said what becomes of it.
-            return free.Done || wasHeld || free.Reason is "not-moving" or "not-queued" or "not-found" ? text : text + " It is held back there now: let it go on.";
+            return free.Done || (wasHeld && !agentsHold) || free.Reason is "not-moving" or "not-queued" or "not-found" ? text : text + " It is held back there now: let it go on.";
         }
     }
 

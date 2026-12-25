@@ -6,10 +6,14 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <summary>A git worktree a backlog item runs in: made from <see cref="Checkout"/> at <see cref="BaseSha"/>, on <see cref="Branch"/>.</summary>
 internal sealed record BacklogWorktree(string Path, string Branch, string BaseSha, string Checkout);
 
-/// <summary>A worktree of an earlier start, with the state it was left in (<see cref="BacklogItem.WorktreeState"/>).</summary>
-/// <summary>One move of an item to another host (<c>plan:rehost</c>), and how the item was held before the first of them began.</summary>
-internal sealed record BacklogMove(string By, DateTime? HeldAt, bool HeldByUser, DateTime? StartAskedAt);
+/// <summary>
+/// One move of an item to another host (<c>plan:rehost</c>), and how the item was held before the first of them began.
+/// <paramref name="PlanRevision"/>: the plan its "Start now" was for. <paramref name="Edited"/>: the task was changed since this
+/// move read it, so the copy it made is of the old one.
+/// </summary>
+internal sealed record BacklogMove(string By, DateTime? HeldAt, bool HeldByUser, DateTime? StartAskedAt, int PlanRevision = 0, bool Edited = false);
 
+/// <summary>A worktree of an earlier start, with the state it was left in (<see cref="BacklogItem.WorktreeState"/>).</summary>
 internal sealed record BacklogKeptWorktree(BacklogWorktree Worktree, string State);
 
 /// <summary>Where the worktree would be could not be put on record, so it was not made.</summary>

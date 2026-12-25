@@ -246,6 +246,91 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         Assert.Empty(_there.Items);
     }
 
+    /// <summary>The copy is of the old task: it goes, and the changed one goes on where it is.</summary>
+    [Theory]
+    [InlineData("prompt")]
+    [InlineData("title")]
+    [InlineData("priority")]
+    [InlineData("order")]
+    public async Task OneThatIsChangedMeanwhile_KeepsTheChange_AndStays(string what)
+    {
+        var id = await _here.AddAsync("Fix the login");
+        await _here.AddAsync("Another");
+        var service = _here.Backlog.Service;
+        _there.After = ("backlog.add", () => Assert.Equal(BacklogService.Outcome.Done, what switch
+        {
+            "prompt" => service.Update(id, null, null, "Fix the logout").Outcome,
+            "title" => service.Update(id, null, "Logout", null).Outcome,
+            "priority" => service.Update(id, "urgent", null, null).Outcome,
+            _ => service.Reorder(new(id, null, "top", "urgent")).Outcome,
+        }));
+        var (type, said) = await RehostAsync(id);
+        Assert.Equal(("plan:rehost:error", "It stays on its host. It was changed while it was being moved."), (type, said.GetProperty("error").GetString()));
+        var item = service.Store.Get(id)!;
+        Assert.True(item is { Prompt: "Fix the logout" } or { Title: "Logout" } or { Priority: "urgent" });
+        Assert.Null(item.HeldAt);
+        Assert.Null(item.Move);
+        Assert.Empty(_there.Items);
+        // The next one takes the task as it is now.
+        _there.After = null;
+        Assert.Equal("plan:rehost:result", (await RehostAsync(id)).Type);
+        Assert.Equal((item.Prompt, item.Title, item.Priority), (Assert.Single(_there.Items).Prompt, _there.Items[0].Title, _there.Items[0].Priority));
+    }
+
+    [Fact]
+    public async Task AnotherPlaceInLine_IsNoOtherTask()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        await _here.AddAsync("Another");
+        _there.After = ("backlog.add", () => Assert.Equal(BacklogService.Outcome.Done, _here.Backlog.Service.Reorder(new(id, null, "bottom")).Outcome));
+        Assert.Equal("plan:rehost:result", (await RehostAsync(id)).Type);
+    }
+
+    /// <summary>The hold for the move counts as the user's only while it is moved.</summary>
+    [Fact]
+    public async Task OneAnAgentHoldsBackMeanwhile_IsTheAgentsToLetGoOn()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        var service = _here.Backlog.Service;
+        _there.After = ("backlog.add", () => service.SetHeld(id, true, byUser: false));
+        Assert.Equal("plan:rehost:error", (await RehostAsync(id)).Type);
+        Assert.NotNull(Assert.Single(_here.Items).HeldAt);
+        Assert.Equal(BacklogService.Outcome.Done, service.SetHeld(id, false, byUser: false).Outcome);
+    }
+
+    [Fact]
+    public async Task OneAnAgentHeldBack_ThatCannotBePutBack_IsSaidToBeHeld()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        _here.Backlog.Service.SetHeld(id, true, byUser: false);
+        _there.Refuse = "backlog.add";
+        _there.After = ("backlog.fit", () => _here.Silent = "backlog.hold");
+        Assert.EndsWith("It is held back there now: let it go on.", (await RehostAsync(id)).Payload.GetProperty("error").GetString());
+    }
+
+    /// <summary>The user is not told to remove the only one that is left.</summary>
+    [Fact]
+    public async Task OneTakenOutMeanwhile_WhoseCopyGivesNoWord_IsNotSaidToBeOnBothHosts()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        _there.After = ("backlog.add", () => { _here.Backlog.Service.Remove(id); _there.Silent = "backlog.remove"; });
+        Assert.Equal("It was taken out of the backlog of its host meanwhile. The other host may still have a copy, held back.",
+            (await RehostAsync(id)).Payload.GetProperty("error").GetString());
+    }
+
+    /// <summary>"Start now" was for the plan the user saw.</summary>
+    [Fact]
+    public async Task OneWithAnotherPlanSince_IsNotStartedNow_WhenItCannotMove()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        var service = _here.Backlog.Service;
+        service.Store.Put(service.Store.Get(id)! with { StartAskedAt = new DateTime(2026, 12, 24, 8, 0, 0, DateTimeKind.Utc) });
+        _there.Refuse = "backlog.add";
+        _there.After = ("backlog.fit", () => service.Store.Put(service.Store.Get(id)! with { PlanRevision = 7 }));
+        Assert.Equal("plan:rehost:error", (await RehostAsync(id)).Type);
+        Assert.Null(Assert.Single(_here.Items).StartAskedAt);
+    }
+
     [Fact]
     public async Task OneThatWasToStartNow_StillIs_WhenItCannotMove()
     {
