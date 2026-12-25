@@ -122,6 +122,11 @@ type fleetCLI struct {
 	now       func() time.Time
 	runChild  func(argv []string, env []string) int
 	heartbeat time.Duration
+	// worked says whether this command's own process tree did anything since it was last asked, and whether that can be
+	// told at all; nil where it cannot (treeActivity).
+	worked func() (active, known bool)
+	// Work the daemon has not been told of: a renewal that failed keeps it for the next.
+	unsaid bool
 	// sleep waits between attempts at a window that did not answer; nil means time.Sleep.
 	sleep func(time.Duration)
 }
@@ -442,6 +447,9 @@ func (f *fleetCLI) lease(args []string) int {
 	}
 
 	fmt.Fprintf(f.errOut, "bctl: fleet: %s is yours (lease %s); running %s\n", l.Resource, l.ID, cmd[0])
+	if f.worked == nil {
+		f.worked = (&treeActivity{root: "/proc", pid: os.Getpid()}).worked
+	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -475,8 +483,16 @@ func (f *fleetCLI) lease(args []string) int {
 // expired) is asked for again by its machine's name, so the command keeps the machine it is using
 // when nobody else took it in between; it says so either way.
 func (f *fleetCLI) keepAlive(l fleetLease) fleetLease {
-	_, err := f.c.Call("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "whileConnected": true})
+	params := map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "whileConnected": true}
+	if f.worked != nil {
+		if active, known := f.worked(); known {
+			f.unsaid = f.unsaid || active
+			params["active"] = f.unsaid
+		}
+	}
+	_, err := f.c.Call("fleet.renew", params)
 	if err == nil {
+		f.unsaid = false
 		return l
 	}
 	var rpcErr *RPCError
@@ -705,6 +721,7 @@ func (f *fleetCLI) statusMachines() {
 		fmt.Fprintf(f.out, "%-20s %-13s %s\n", m.Name, stateCell(m, now), disk)
 	}
 	renderSilentMachines(f.out, s.Machines, now)
+	renderStuckLeases(f.out, s.Allocations, now)
 	renderMachineAlerts(f.out, s.Machines)
 }
 
