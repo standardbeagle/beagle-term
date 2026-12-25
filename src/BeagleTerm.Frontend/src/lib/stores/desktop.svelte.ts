@@ -153,7 +153,7 @@ function createDesktopStore() {
     activeDesktopId ? desktops.find((d) => d.id === activeDesktopId) : undefined
   );
 
-  let unsubscribes: (() => void)[] = [];
+  const unsubscribes: (() => void)[] = [];
 
   /**
    * Tracks a one-shot subscription so cleanup() can drop it if its reply never comes, and drops
@@ -1011,9 +1011,11 @@ function createDesktopStore() {
   // reconnected under a new one (the backend retires the old) — so the restart was asked of a
   // manager that no longer exists.
   const restartInline = (ownerProcessId: string, rec: RestartRecord, sessionManagerId?: string, choice?: RestartChoice) =>
-    restartInlinePty({
+    // Said first: with no tab there is no session to ask what the line runs, and none to connect again.
+    !membership.ownerOf(ownerProcessId) ? { ok: false as const, message: RESTART_OWNER_GONE } : restartInlinePty({
       rules: () => settingsStore.effectiveResumeRules,
       spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info),
+      reconnect: (owner) => restore.rebindProcess(owner),
       cwd: { suggest: suggestRestartCwd }
     }, ownerProcessId, rec, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId, choice);
   // Resume (OSC 7577): the program's own command, as its daemon recorded it — same owner, same
@@ -2515,8 +2517,8 @@ function createDesktopStore() {
   }
 
   function cleanup() {
-    unsubscribes.forEach((unsub) => unsub());
-    unsubscribes = [];
+    // Emptied first: a one-shot subscription takes itself off the list, which made a walk over it skip the next one.
+    for (const unsub of unsubscribes.splice(0)) unsub();
     runtime.reset();
     turnIndex.reset();
     restoreResults.reset();

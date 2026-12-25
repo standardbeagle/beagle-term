@@ -9,12 +9,13 @@
  * an agent's conversation stays in its own history whatever happens to its terminal.
  */
 import type { DesktopProcess } from '$lib/types/desktop';
+import { stoppedOnRequest } from '$lib/utils/run-outcome';
 
 /** How long a failed one is in front of the user before it counts as seen. */
 export const SEEN_MS = 8_000;
 
 /** What the rule reads of a program: a desktop's process, or background work in the dock (dock-work.svelte.ts). */
-export type EndedCandidate = Pick<DesktopProcess, 'id' | 'type' | 'state' | 'exitCode'>;
+export type EndedCandidate = Pick<DesktopProcess, 'id' | 'type' | 'state' | 'exitCode' | 'exitOutcome'>;
 
 export interface EndedLeaveDeps {
   desktops(): ReadonlyArray<{ id: string; processes: readonly EndedCandidate[] }>;
@@ -26,9 +27,9 @@ export interface EndedLeaveDeps {
   dismiss(desktopId: string, processId: string): void;
 }
 
-/** Whether the user should see that it ended: anything but a clean exit. */
-function worthSeeing(p: Pick<DesktopProcess, 'exitCode'>): boolean {
-  return p.exitCode !== 0;
+/** Whether the user should see that it ended: anything but a clean exit or an end somebody asked for. */
+function worthSeeing(p: Pick<DesktopProcess, 'exitCode' | 'exitOutcome'>): boolean {
+  return p.exitCode !== 0 && !stoppedOnRequest(p.exitOutcome);
 }
 
 export function createEndedLeave(deps: EndedLeaveDeps) {

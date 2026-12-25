@@ -20,8 +20,8 @@ internal sealed partial class ProcessRpcHandler
 {
     internal const string BacklogTagPrefix = "backlog:";
 
-    /// <summary>A terminal of this daemon exited, with its code: the backlog finishes the item that started it.</summary>
-    internal Action<string, int>? ExitObserved { get; set; }
+    /// <summary>A terminal of this daemon exited, with its code (null: not known): the backlog finishes the item that started it.</summary>
+    internal Action<string, int?>? ExitObserved { get; set; }
 
     /// <summary>Test seam: the spawn itself.</summary>
     internal Func<string, string[], string, CancellationToken, Task<ManagedProcess>>? SpawnBacklogOverride { get; set; }

@@ -158,10 +158,21 @@ after every change, still without touching the repository.
 | Key | Button | What it does |
 |-----|--------|--------------|
 | `J` / `K` or the arrow keys | | Go to the commit below or above |
-| `Alt+J` / `Alt+K` | **Move down** / **Move up** | Change the order |
+| `Alt+J` / `Alt+K` | **Move down** / **Move up** | Change the order. You can also drag a commit on the right |
 | `F` | **Fold into the one below** | Make one commit of the two, with the message of the one below |
+| `S` | **Fold and join messages** | The same, with both messages. Lines such as `Signed-off-by:` go to the end, each once |
+| `Shift+F` | **Fold into…** | Then choose any other commit: click it, or go to it and press `Enter`. That one keeps its place and message |
+| `R` | **Edit message** | Write a new message. `Ctrl+Enter` saves it, `Escape` leaves it as it was |
 | `D` | **Drop** | Leave the commit out. It stays on the left, crossed out, with **Put back** |
+| `Shift+J` / `Shift+K` | `Shift`+click | Select several commits next to each other on the right. The keys and buttons above, and dragging, then act on all of them |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | **Undo** / **Redo** | Go back and forward through your changes |
+
+Two keys help you look around. `/` (or **Find**, on longer branches) finds a commit by its message or the start of
+its hash; `Enter` goes to the next one and `Escape` closes it. While you hold `B`, the right side shows your
+branch without your changes.
+
+On a long branch, more than eight commits in a row that you did not change are one line. Click it to see them. The
+newest eight commits, conflicts and commits with another branch on them always have their own line.
 
 Every change is also a button in the row of versions above the columns, so you can go back to any of them;
 **As it is now** is your branch without changes. To take a folded commit out again, choose it on the left.
@@ -217,7 +228,7 @@ fetches its contents fresh:
 | Commit graph | `git:dag` | `count`, `all` |
 | Blame | `git:blame` | `path`, `startLine`, `endLine` |
 | Rebase preview | `git:historyPreview` | `onto` (nothing when the host picks the main branch) |
-| Edit the rebase preview | `git:historyEdit` | `version`, `name`, `steps`, `dropped`, `branch` |
+| Edit the rebase preview | `git:historyEdit` | `version`, `name`, `steps`, `dropped`, `messages`, `branch` |
 | Go to a version of it | `git:historyGoTo` | `version`, `at`, `branch` |
 
 A blame object that names no file can't be refilled, so it is not stored. A panel you

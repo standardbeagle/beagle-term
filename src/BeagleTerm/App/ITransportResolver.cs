@@ -58,6 +58,9 @@ internal interface ITransportResolver
     /// <summary>Every host the user disconnected (<see cref="ISessionBridgeManager.DisconnectedByUser"/>), over all managers.</summary>
     IReadOnlyDictionary<string, string> DisconnectedByUser => new Dictionary<string, string>();
 
+    /// <summary>Every connected host that keeps an early build (<see cref="ISessionBridgeManager.EarlyBuilds"/>), over all managers.</summary>
+    IReadOnlyDictionary<string, BeagleTerm.Utilities.EarlyBuildMark> EarlyBuilds => new Dictionary<string, BeagleTerm.Utilities.EarlyBuildMark>();
+
     /// <summary><see cref="ISessionBridgeManager.ConnectAgain"/>, on whichever manager served the key.</summary>
     bool ConnectAgain(string connectionKey) => false;
 

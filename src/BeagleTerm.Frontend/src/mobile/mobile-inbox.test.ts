@@ -665,7 +665,7 @@ describe('clearing the inbox from the phone', () => {
     expect(row.key).toBe('post:n-done');
 
     expect(await store.dismiss(row)).toBeNull();
-    expect(t.sent.find((s) => s.method === 'post:dismiss')?.payload).toEqual({ sessionManagerId: 'sm-1', ids: ['n-done'] });
+    expect(t.sent.find((s) => s.method === 'post:dismiss')?.payload).toEqual({ sessionManagerId: 'sm-1', ids: ['n-done'], closed: true });
     expect(store.inbox.done).toEqual([]);
     expect(store.rowStatus('post:n-done')).toBeUndefined();
 
@@ -766,10 +766,35 @@ describe('clearing the inbox from the phone', () => {
     expect(await store.clearAll(store.inbox.done)).toBeNull();
     const dismisses = t.sent.filter((s) => s.method === 'post:dismiss').map((s) => s.payload);
     expect(dismisses).toHaveLength(2);
-    expect(dismisses).toContainEqual({ sessionManagerId: 'sm-1', ids: ['l-1', 'l-2'] });
-    expect(dismisses).toContainEqual({ sessionManagerId: route, ids: ['r-1'] });
+    expect(dismisses).toContainEqual({ sessionManagerId: 'sm-1', ids: ['l-1', 'l-2'], closed: true });
+    expect(dismisses).toContainEqual({ sessionManagerId: route, ids: ['r-1'], closed: true });
     expect(t.sent.filter((s) => s.method === 'process:settle-outcome').map((s) => s.payload)).toEqual([{ processId: 'p-done', sessionManagerId: 'sm-1', at: NOW - 10_000 }]);
     expect(store.inbox.done).toEqual([]);
+    store.stop();
+  });
+
+  it('Clear all under Done leaves a question that ended without the user, and one its host says has asked again', async () => {
+    const at = new Date(NOW - 5_000).toISOString();
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [
+        answeredPost('n-done'), answeredPost('n-again'),
+        askPost({ id: 'n-text', kind: 'action', question: null, replyable: false, answerable: false, readAt: at, updatedAt: at, resolved: { reason: 'poster-gone', at } }),
+        askPost({ id: 'n-gone', kind: 'action', question: { options: [], freeText: true }, answerable: false, readAt: at, updatedAt: at, resolved: { reason: 'poster-gone', at } })
+      ] }),
+      'post:dismiss': (p) => ok({ dismissed: 1, ids: (p.ids as string[]).filter((id) => id !== 'n-again') })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    expect(store.inbox.done.map((r) => r.key).sort()).toEqual(['post:n-again', 'post:n-done', 'post:n-gone', 'post:n-text']);
+    expect(await store.clearAll(store.inbox.done)).toBeNull();
+    const sent = t.sent.filter((s) => s.method === 'post:dismiss').map((s) => s.payload);
+    expect(sent).toHaveLength(1);
+    expect([...(sent[0].ids as string[])].sort()).toEqual(['n-again', 'n-done']);
+    expect(store.inbox.done.map((r) => r.key).sort()).toEqual(['post:n-again', 'post:n-gone', 'post:n-text']);
+    // Its own ✕ still takes it.
+    expect(await store.dismiss(store.inbox.done.find((r) => r.key === 'post:n-gone')!)).toBeNull();
+    expect(store.inbox.done.map((r) => r.key).sort()).toEqual(['post:n-again', 'post:n-text']);
     store.stop();
   });
 
@@ -950,6 +975,34 @@ describe('every terminal, grouped by project', () => {
     expect(await store.newTerminal(project, 'windows:pwsh')).toBeNull();
     expect(t.sent.find((s) => s.method === 'process:spawnInProject')?.payload)
       .toEqual({ project: 'repo:/w/web', shell: 'windows:pwsh', sessionManagerId: 'sm-r' });
+    store.stop();
+  });
+
+  it('a command to run is not in the request, and the terminal it was started for gets it once', async () => {
+    let answers = 0;
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      // The first answer is lost: a terminal may have started, with nothing typed into it.
+      'process:spawnInProject': () => ++answers === 1
+        ? { ok: false, error: new RpcError('timeout', 'process:spawnInProject', 'c', 'No answer') }
+        : ok({ processId: 'p-run', sessionManagerId: 'sm-1', name: 'bash' })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const place = { id: 'local|web', label: 'web', key: 'repo:/w/web', name: 'web', hostKey: 'local', via: null };
+    store.run.line = 'npm test';
+    expect(await store.run.go(place)).toBe(false);
+    expect(store.run.problem?.text).toBe('No answer. The command has not run.');
+    expect(store.run.line).toBe('npm test');
+    expect(await store.run.go(place)).toBe(true);
+    expect(store.opened?.processId).toBe('p-run');
+    expect(store.run.line).toBe('');
+    expect(t.sent.filter((s) => s.method === 'process:spawnInProject').map((s) => s.payload))
+      .toEqual([{ project: 'repo:/w/web' }, { project: 'repo:/w/web' }]);
+    expect(store.run.takeLine('p-other')).toBeNull();
+    expect(store.run.takeLine('p-run')).toBe('npm test');
+    expect(store.run.takeLine('p-run')).toBeNull();
     store.stop();
   });
 

@@ -76,6 +76,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `runner-a-one-run` (`Fleet/OveruseDriver`): the over-use check behind `FleetRpcHandler`, over a fake tman
   (`OveruseDriver.Snapshot`): runner-a with one run whose tree burns the cores and holds the memory the scenario
   sets, and the machine's pressure and memory in use, polled every 15 s of test time.
+- `runner-a-held-by-a-command` (`Fleet/StuckLeaseDriver`): the lease table and the check for leases that look stuck behind one
+  `FleetRpcHandler`; the driver is the command (it renews every 30 s of test time and says whether it did anything) and the fake tman.
 - `runner-a-long-run` (`Fleet/LongRunDriver`): the real over-use check over a fake tman whose run is inside its booking and
   over its predicted time; the notes typed into its agent's terminal are counted.
 - `lead-and-claude-mate` (`Mailbox/MailboxDriver`): `MessageRpcHandler` over a `ProcessRpcHandler` holding two
@@ -109,6 +111,15 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `backlog-one-slot` (`Backlog/BacklogSlotDriver`): a backlog with a running cap of one whose item runs a claude terminal,
   its hooks sent as `bctl activity hook` sends them, with the service's tick after every step. The items behind it start in
   fake terminals; handler, terminal and service read one test clock.
+- `two-keys-nobody-answered` (`Activity/TypedKeysDriver`): one bash terminal typed into with numbered keys. An upgrade is the
+  next handler over the record the last one hands over, a crash one without it; a reconnect is another client of the same handler; which program is in front is set by the driver.
+- `claude-reads-late` (`Activity/TypedShownDriver`): the watch that says when typed letters are shown, over the session server's
+  own screen. The driver reads and draws as Claude Code does, each when the model says; its clock stands still.
+  `claude-behind-an-enter` is the same with an Enter in a box that has text: whether letters typed behind it may show.
+  `claude-asks-for-a-secret` starts there too: the program puts a box that asks for a key in the place of its message box, and hangs.
+- `a-line-the-shell-reads-at-once` (`Activity/TypedLineDriver`): the same question at a shell's prompt. The driver holds the
+  terminal's write of the Enter open, so the shell reads it and starts a program before `process.input` has returned. Or an
+  agent presses Enter there, and the driver looks at what the window was told before it got the next output.
 - `a-project-in-a-temp-folder` (`Projects/ProjectOfferDriver`): the project registry with the daemon's rule for what lists
   offer, over folders of the driver's own, on a test clock.
 - `claude-turn-hooks` (`Activity/HookOrderDriver`) and `agent-turns` (`Activity/OutcomeSettleDriver`): a claude
@@ -219,21 +230,33 @@ the poll inside `FleetMachinePoller.Run`.
 | `window-subscription` | `window-subscription` (`Hosts/WindowSubscriptionDriver`) | none: the real `DaemonDesktopBackend`, `HostLinks`, routes and forwarding over two connections without a transport, one host used by two names, with a tab on it or without |
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
 | `answer-is-heard` | `agent-asked-without-waiting` (`Durable/AnswerHeardDriver`) | none (the hooks are its order) |
+| `masked-answer-kept` | `agent-asked-for-a-password` (`Durable/MaskedAnswerDriver`) | none |
 | `pressed-button` | `a-page-with-buttons` (`Durable/PressedButtonDriver`) | none (its two overlaps are in `SurfaceRpcTests.UnheardAnswers`) |
 | `answer-twice-race` | `one-question-in-two-windows` (`Durable/AnswerTwiceRaceDriver`) | `surface.action.checked`, `post.answer.addressed` |
 | `answer-changed-race` | `a-question-a-program-may-change` (`Follow/AnswerChangedDriver`) | `post.answer.addressed` |
 | `prompt-answer-race` | `one-prompt-on-two-devices` (`Activity/PromptAnswerDriver`) | `prompt.answer.checked` |
 | `prompt-asked-again` | `an-answered-prompt-still-up` (`Activity/PromptAskedAgainDriver`) | none (the test clock is its order) |
+| `prompt-late-arrow` | `an-arrow-the-program-has-not-read` (`Activity/PromptLateArrowDriver`) | none (the test clock is its order) |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
 | `backlog-folder-race` | `two-items-in-one-project` (`Backlog/BacklogFolderDriver`) | the driver's own source: `Claim` answers when the step says so |
 | `backlog-lease-end-race` | `an-imported-run-about-to-end` (`Backlog/BacklogLeaseEndDriver`) | the service's own words, none in the product: `Changed` (an exit on record, not yet reported) and `Removed` (the item is out); the driver's own tracker answers when the step says so |
+| `backlog-pull-race` | `an-imported-item-at-work` (`Backlog/BacklogPullDriver`) | none: the driver's own tracker makes its answer when it is asked and sends it when the step says so |
+| `backlog-sources-told` | `a-backlog-nobody-watches` (`Backlog/BacklogSourcesToldDriver`) | none: the sources' own word `Changed` waits in the driver until the step that says it |
 | `chat-thread-race` | `chat-with-a-waiting-message` (`Chat/ChatThreadDriver`) | `chat.thread.saved` |
 | `chat-auto-move-race` | `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`) | `chat.judge.answered` |
 | `chat-judge-race` | `chat-being-judged` (`Chat/ChatJudgeDriver`) | `chat.judge.answered` |
+| `check-announce-race` | `a-check-under-way` (`Checks/CheckAnnounceDriver`) | `checks.announcing` |
+| `surface-feed-race` | `a-surface-in-two-hands` (`Surfaces/SurfaceFeedDriver`) | none: the store's own words `Changed` and `Removed` wait in the driver until the step that says them |
 | `tile-start-race` | `one-tile-in-two-windows` (`Durable/TileStartRaceDriver`) | `process.spawn.claimed`, `process.spawn.recorded` |
+| `pane-respawns` | `a-pane-respawned-twice` (`Durable/PaneRespawnsDriver`) | none: `TileStarts` is called directly |
 | `desktop-shutdown-race` | `a-desktop-with-one-tile` (`Desktops/DesktopShutdownRaceDriver`) | `session.stop.read`, `process.spawn.claimed`; the driver's own fake terminal: `terminal.spawn` |
 | `user-consent-race` | `an-agent-asks-the-user` (`Durable/UserConsentDriver`) | `consent.timeUp` |
+| `status-command-race` | `a-command-on-the-status-bar` (`Status/StatusCommandDriver`) | `status.item.writing`, in the store's own writes, and `status.run.over`, which only says that a run has ended |
+| `event-watch-race` | `a-client-about-to-watch-events` (`Events/EventWatchDriver`) | `events.subscribed` |
 | `secret-store-race` | `a-host-asks-to-store-a-secret` (`Secrets/SecretStoreDriver`) | `secret.store.declining` |
+| `secret-lend-race` | `a-secret-held-here` (`Secrets/SecretLendDriver`) | `secret.lending` |
+| `project-trust-race` | `one-project-answered-twice` (`Projects/ProjectTrustDriver`) | `trust.saving` |
+| `project-registry-race` | `one-project-in-three-hands` (`Projects/ProjectRegistryDriver`) | `registry.saving` |
 | `powershell-load-race` | `no-session-yet` (`PowerShell/LoadDriver`) | the driver's own load: `load.halfway` |
 | `db-limit-race` | `an-endless-db-query` (`Database/DbLimitDrivers`) | `db.query.stepping` |
 | `db-limit-thread-race` | `no-db-limit-set` (`Database/DbLimitDrivers`) | `db.limits.leaving` |

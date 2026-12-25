@@ -35,6 +35,10 @@ export interface TypingRequest {
   stillAsked?: () => Asks | Promise<Asks>;
   /** The server took it, at once or after "Type anyway" (the compose box empties here, and nowhere earlier). */
   onTyped?: () => void;
+  /** How "Type anyway" repeats it when it is more than one request: keys kept under their numbers (`typed-keys.svelte.ts`). */
+  repeat?: (holderClientId: string) => Promise<TypingOutcome>;
+  /** No answer says whether it went in, so it may have. */
+  onUnknown?: () => void;
 }
 
 /** A send refused because a window has the terminal open: what to repeat, and who to name. */
@@ -44,7 +48,8 @@ export interface HeldSend {
 }
 
 export interface TypingOutcome {
-  kind: 'sent' | 'not-submitted' | 'refused';
+  /** `waiting`: kept by the phone, which sends it when the terminal can be reached. */
+  kind: 'sent' | 'not-submitted' | 'waiting' | 'refused';
   text: string;
   /** The refusal's code, when it was refused. */
   code?: string;
@@ -60,6 +65,9 @@ interface SendReply {
   holderClientId?: string | null;
 }
 
+/** Failures that do not say whether the terminal got it: a lost link, silence, a daemon lost on the way. */
+const FATE_UNKNOWN: readonly string[] = ['timeout', 'disconnected', 'backend', 'delivery-uncertain'];
+
 /** `msg:send` waits for its Enter to be confirmed. */
 const MESSAGE_TIMEOUT_MS = 120_000;
 
@@ -68,6 +76,12 @@ const routed = (at: TypingTarget): Record<string, unknown> => (at.sessionManager
 /** Keys at a terminal; `any` for a plain shell, which takes the Full terminal scope's request. */
 export function keysRequest(at: TypingTarget, keys: string, any = false): TypingRequest {
   return { method: any ? 'screen:inputAny' : 'screen:input', payload: { processId: at.processId, data: keysToBase64(keys), ...routed(at) } };
+}
+
+/** A line for a plain shell that nobody watches go in: the session server types it only at the shell's own prompt. */
+export function atPromptRequest(at: TypingTarget, line: string): TypingRequest {
+  const keys = keysRequest(at, line + '\r', true);
+  return { ...keys, payload: { ...keys.payload, atPrompt: true }, words: line };
 }
 
 /** A line to an agent as the user's own words, with its Enter: typed now, whatever the agent is doing (a busy TUI queues it itself). */
@@ -86,9 +100,13 @@ function refusalData(error: RpcError): Record<string, unknown> {
 }
 
 /** A refusal in the phone's words. Held asks a question, so only a refusal that can be accepted is worded as one. */
-function refused(request: TypingRequest, code: string | null | undefined, message: string | undefined, holder: unknown): TypingOutcome {
+export function refused(request: TypingRequest, code: string | null | undefined, message: string | undefined, holder: unknown): TypingOutcome {
   const held = code === 'held' && typeof holder === 'string' && holder ? { request, holderClientId: holder } : null;
   return { kind: 'refused', text: refusalText(code === 'held' && !held ? 'user-held' : code, message), code: code ?? undefined, held };
+}
+
+export function sent(whileHeld: boolean | null | undefined): TypingOutcome {
+  return { kind: 'sent', text: whileHeld ? 'Sent. Your computer’s window has it open too, and shows what you type.' : 'Sent.', held: null };
 }
 
 async function send(transport: MobileTransport, request: TypingRequest, force?: string): Promise<TypingOutcome> {
@@ -97,6 +115,7 @@ async function send(transport: MobileTransport, request: TypingRequest, force?: 
     { ...request.payload, ...(force ? { force } : {}) },
     request.timeoutMs ? { timeoutMs: request.timeoutMs } : undefined
   );
+  if (!outcome.ok && FATE_UNKNOWN.includes(refusalCode(outcome.error))) request.onUnknown?.();
   if (!outcome.ok) return refused(request, refusalCode(outcome.error), outcome.error.message, refusalData(outcome.error).holderClientId);
   const reply = outcome.value;
   // A message's refusal can come as the outcome of its delivery, inside an answer that is no error.
@@ -105,11 +124,7 @@ async function send(transport: MobileTransport, request: TypingRequest, force?: 
   if (request.method === 'msg:send' && reply?.reason === 'not-submitted') {
     return { kind: 'not-submitted', text: 'Typed, but its Enter did not take. Press Enter below.', held: null };
   }
-  return {
-    kind: 'sent',
-    text: reply?.typedWhileHeld ? 'Sent. Your computer’s window has it open too, and shows what you type.' : 'Sent.',
-    held: null
-  };
+  return sent(reply?.typedWhileHeld);
 }
 
 /** Sends it. When a window has the terminal open, the outcome's `held` is what `acceptHeld` takes. */
@@ -129,5 +144,5 @@ export async function acceptHeld(transport: MobileTransport, held: HeldSend): Pr
   if (offline()) return notYet('Not connected, so nothing was sent. Type it once the phone is connected again?');
   if (asks === 'unknown') return notYet('Nothing was sent: the terminal’s screen is not here yet. Try again in a moment.');
   if (asks === 'changed') return { kind: 'refused', text: 'Nothing was sent. The terminal asks something else now.', code: 'changed', held: null };
-  return send(transport, held.request, held.holderClientId);
+  return held.request.repeat?.(held.holderClientId) ?? send(transport, held.request, held.holderClientId);
 }
