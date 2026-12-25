@@ -208,7 +208,7 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
                 var branch = piece.StartsWith(GoalRules.Branch, StringComparison.Ordinal) ? piece[GoalRules.Branch.Length..] : null;
                 if (branch is not null && branch == work.GitHub?.DefaultBranch) throw Bad("Several agents work on the default branch, so it is no piece of work");
                 // Its branch may have nothing else on it yet. A task alone makes no piece of work: it would be shown nowhere.
-                if (target is null && (branch is null || isTask)) throw new GoalStore.Refusal(GoalRefusals.NotFound, "There is no such piece of work now (project.work lists them)");
+                if (target is null && (branch is null || isTask)) throw new GoalStore.Refusal(GoalRefusals.NotFound, "There is no such piece of work now");
                 if (proof is not null) return new WorkCorrectionChange(null, []);
             }
             else if (proof is null)

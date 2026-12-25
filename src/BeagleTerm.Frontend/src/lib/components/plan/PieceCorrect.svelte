@@ -48,8 +48,8 @@
       : to === NEW_BRANCH && !isPlaceable(branch.trim()) ? { at: 'branch', text: 'Give the name of a branch, without spaces.' } : null;
     if (wrong) return;
     const target = to === NEW_BRANCH ? branchPiece(branch.trim()) : to;
-    const title = project.pieces.find((x) => x.id === target)?.title;
-    void say(stepsTo(project, piece, part, target), `${partName(project, part.id)} was put ${title ? `with “${title}”` : `on the branch ${branch.trim()}`}.${untold(hostsTo(project, part))}`);
+    const known = project.pieces.find((x) => x.id === target);
+    void say(stepsTo(project, piece, part, target), `${partName(project, part.id)} was put ${known ? `with “${known.title}”` : `on the branch ${branch.trim()}`}.${untold(hostsTo(project, part, known))}`);
   }
   function addTask(e: SubmitEvent) {
     e.preventDefault();

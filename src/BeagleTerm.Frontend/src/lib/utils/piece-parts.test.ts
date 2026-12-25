@@ -80,6 +80,22 @@ describe('what is asked', () => {
     expect(stepsWithTask(projectOf([p, q]), q, { id: 'k', title: 'K' })).toMatchObject([{ piece: 'branch:y', part: 'task:k', belongs: true, seen: 'v2' }]);
   });
 
+  it('puts a task on the hosts that have where it goes, and takes it out on those that have where it was', () => {
+    const tasks = [{ id: 'k', title: 'K', status: null, by: 'backlog' }];
+    const moves = (here: WorkPiece[], there: WorkPiece[], old = false) => {
+      const pieces = mergePieces([on(LOCAL, here, old), on(SECOND, there)]);
+      const project = projectOf(pieces);
+      const [x, y] = ['branch:x', 'branch:y'].map((id) => pieces.find((p) => p.id === id)!);
+      const [part] = partsOf(x);
+      return { offered: placesFor(project, x, part).map((p) => p.id), steps: stepsTo(project, x, part, 'branch:y').map((s) => [s.hostKey, s.piece, s.belongs]), told: hostsTo(project, part, y).map((h) => h.hostKey).sort() };
+    };
+    const [x, y] = [piece('branch:x', 'X', { tasks }), piece('branch:y', 'Y')];
+    expect(moves([x, y], [x])).toEqual({ offered: ['branch:y'], steps: [[LOCAL, 'branch:y', true], [LOCAL, 'branch:x', false], [SECOND, 'branch:x', false]], told: [LOCAL, SECOND].sort() });
+    expect(moves([y], [x])).toEqual({ offered: ['branch:y'], steps: [[LOCAL, 'branch:y', true], [SECOND, 'branch:x', false]], told: [LOCAL, SECOND].sort() });
+    // Only a silent host has it: there is nowhere to put the task, so it stays.
+    expect(moves([y], [x], true)).toMatchObject({ offered: [], steps: [] });
+  });
+
   it('offers work without a branch only where its host has the part too', () => {
     const [here] = on(LOCAL, [piece('branch:x', 'X', { terminals: [agent('t1')] })]);
     const [there, branch] = on(SECOND, [piece('item:a', 'A'), piece('branch:y', 'Y')]);

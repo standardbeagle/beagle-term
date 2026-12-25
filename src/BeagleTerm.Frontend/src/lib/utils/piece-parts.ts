@@ -46,15 +46,19 @@ export function partsOf(p: PlanPiece): PiecePart[] {
 export const canTakeOut = (p: PlanPiece, part: PiecePart): boolean =>
   isTask(part.id) || p.branch !== null || (part.by === 'user' && p.corrections.some((c) => c.part === part.id && c.belongs));
 
-/** Who has to be told where a part goes: of a pull request every host that lists it, though one may have it with other work already. */
-export function hostsTo(project: Pick<PlanProject, 'pieces'>, part: PiecePart): FromHost[] {
-  if (!part.id.startsWith('pr:')) return part.hosts;
-  const all = [...part.hosts, ...project.pieces.flatMap((p) => p.pullRequests.filter((r) => `pr:${r.number}` === part.id).flatMap((r) => r.onHosts))];
+/**
+ * Who has to be told where a part goes: of a pull request every host that lists it, though one may have it with other work already;
+ * of a task those that have `target` too, which need not have the piece it leaves.
+ */
+export function hostsTo(project: Pick<PlanProject, 'pieces'>, part: PiecePart, target?: PlanPiece): FromHost[] {
+  if (!isTask(part.id) && !part.id.startsWith('pr:')) return part.hosts;
+  const all = isTask(part.id) ? [...part.hosts, ...(target?.onHosts ?? [])] : [...part.hosts, ...project.pieces.flatMap((p) => p.pullRequests.filter((r) => `pr:${r.number}` === part.id).flatMap((r) => r.onHosts))];
   return all.filter((h, i) => all.findIndex((x) => x.hostKey === h.hostKey) === i);
 }
 
-/** The other pieces a part can be put with. One without a branch is known only to its own hosts. */
+/** The other pieces a part can be put with. One without a branch is known only to its own hosts, and a task is put on those. */
 export function placesFor(project: Pick<PlanProject, 'pieces'>, p: PlanPiece, part: PiecePart): PlanPiece[] {
+  if (isTask(part.id)) return project.pieces.filter((x) => x.id !== p.id && x.onHosts.some((h) => !h.old));
   const asked = hostsTo(project, part).filter((h) => !h.old);
   return project.pieces.filter((x) => x.id !== p.id && (x.branch !== null || asked.every((h) => x.onHosts.some((on) => on.hostKey === h.hostKey))));
 }
@@ -89,12 +93,15 @@ export function stepsOut(project: Pick<PlanProject, 'key' | 'parts' | 'pieces'>,
   });
 }
 
-/** `to`: a piece, or `branch:` and a name that nothing is on yet. A task that is put elsewhere is taken out of here as well. */
+/**
+ * `to`: a piece, or, for anything but a task, `branch:` and a name that nothing is on yet. A task is put there on the hosts that
+ * have that piece, and taken out of here on those that have this one: they need not be the same.
+ */
 export function stepsTo(project: Pick<PlanProject, 'key' | 'parts' | 'pieces'>, p: PlanPiece, part: PiecePart, to: string): CorrectStep[] {
   const target = project.pieces.find((x) => x.id === to);
-  const put = stepsOn(project, { ...part, hosts: hostsTo(project, part) },
-    (h) => ({ piece: to, belongs: true, seen: isTask(part.id) ? (target ? seenOf(project, target, part.id, h.hostKey) : null) : seenOf(project, p, part.id, h.hostKey) }));
-  return isTask(part.id) ? [...put, ...stepsOut(project, p, part)] : put;
+  if (!isTask(part.id)) return stepsOn(project, { ...part, hosts: hostsTo(project, part) }, (h) => ({ piece: to, belongs: true, seen: seenOf(project, p, part.id, h.hostKey) }));
+  const put = target ? stepsOn(project, { ...part, hosts: target.onHosts }, (h) => ({ piece: to, belongs: true, seen: seenOf(project, target, part.id, h.hostKey) })) : [];
+  return put.length > 0 ? [...put, ...stepsOut(project, p, part)] : [];
 }
 
 /** A tracker's task that nothing shows to belong here. */
