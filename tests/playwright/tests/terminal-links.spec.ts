@@ -22,23 +22,29 @@ import { e2eTmpdir } from '../fixtures/temp';
 const active = '.desktop-content:not(.hidden) ';
 const viewerLayer = (page: Page) => page.locator(`${active}.overlay-layer.viewer-layer`);
 
-/** Viewport pixel of the middle of the first cell of `needle` in the inline terminal showing it, or null. */
+/**
+ * Viewport pixel of the middle of the first cell of `needle` in the inline terminal showing it, or null. A long temporary
+ * folder makes the terminal break the line anywhere, inside `needle` too, so wrapped rows are read as the one line they are.
+ */
 async function cellOf(page: Page, needle: string): Promise<{ x: number; y: number } | null> {
   return page.evaluate(({ selector, needle }) => {
     for (const el of [...document.querySelectorAll(selector)].reverse()) {
       const term = (el as HTMLElement & {
         __beagleXterm?: {
           cols: number; rows: number;
-          buffer: { active: { length: number; viewportY: number; getLine(i: number): { translateToString(trim?: boolean): string } | undefined } };
+          buffer: { active: { length: number; viewportY: number; getLine(i: number): { isWrapped: boolean; translateToString(trim?: boolean): string } | undefined } };
         };
       }).__beagleXterm;
       const screen = el.querySelector('.xterm-screen');
       if (!term || !screen) continue;
       const b = term.buffer.active;
       for (let i = b.length - 1; i >= 0; i--) {
-        const col = b.getLine(i)?.translateToString(true).indexOf(needle) ?? -1;
-        if (col < 0) continue;
-        const row = i - b.viewportY;
+        let text = b.getLine(i)?.translateToString() ?? '';
+        for (let next = i + 1; b.getLine(next)?.isWrapped; next++) text += b.getLine(next)!.translateToString();
+        const at = text.indexOf(needle);
+        if (at < 0) continue;
+        const col = at % term.cols;
+        const row = i + Math.floor(at / term.cols) - b.viewportY;
         if (row < 0 || row >= term.rows) return null;
         const r = screen.getBoundingClientRect();
         const w = r.width / term.cols, h = r.height / term.rows;
