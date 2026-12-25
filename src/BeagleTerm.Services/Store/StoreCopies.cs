@@ -25,6 +25,36 @@ public static class StoreCopies
         path = Path.GetFullPath(path);
         // A copy from the future (the clock was wrong) counts for nothing.
         if (NewestFirst(path, now).Select(TakenAt).Any(t => t <= now && now - t < Every)) return Outcome.NotDue;
+        var outcome = Write(path, $"{path}.copy-{now.UtcDateTime.ToString(Stamp, CultureInfo.InvariantCulture)}", now, log, free);
+        if (outcome == Outcome.Copied) Rotate(path, now, log);
+        return outcome;
+    }
+
+    /// <summary>
+    /// The database as it is before its schema changes, for going back to an older build, which cannot read it afterwards. One file
+    /// per schema version ("desktops.db.schema-23") and the newest three of those, apart from the daily copies: those of the next
+    /// days, in the new schema, must not push it out, nor starts that fail one after the other push out the daily ones.
+    /// </summary>
+    internal static Outcome TakeBeforeSchemaChange(string path, int version, DateTimeOffset now, Action<string> log, Func<long>? free = null)
+    {
+        path = Path.GetFullPath(path);
+        log($"{path} gets a new schema: copying it first, as version {version}");
+        // As at every start, a large file's pages are not all read: the caller waits for this one.
+        var outcome = Write(path, $"{path}{SchemaKind}{version}", now, log, free, version, Length(path) <= StoreCheck.MaxBytesAtStart);
+        if (outcome != Outcome.Copied) return outcome;
+        foreach (var old in Beside(path, SchemaKind).OrderByDescending(f => int.TryParse(f[(path.Length + SchemaKind.Length)..], out var v) ? v : int.MaxValue).Skip(Kept).ToList())
+        {
+            Drop(old);
+            log($"{old} is no longer kept");
+        }
+        return outcome;
+    }
+
+    private const string SchemaKind = ".schema-";
+
+    /// <param name="version">Given, a copy of any other schema version is thrown away: another process has changed the database meanwhile.</param>
+    private static Outcome Write(string path, string target, DateTimeOffset now, Action<string> log, Func<long>? free, int? version = null, bool everyPage = true)
+    {
         var temp = $"{path}.copying-{Environment.ProcessId}";
         try
         {
@@ -32,7 +62,7 @@ public static class StoreCopies
             var need = Length(path) + Length(path + "-wal");
             if (!new DiskRoom(path, free).HasRoomFor(need, out var room))
             {
-                log($"no copy of {path} today: it needs {DiskRoom.Describe(need, room)}");
+                log($"no copy of {path} now: it needs {DiskRoom.Describe(need, room)}");
                 return Outcome.NoRoom;
             }
             using (var from = StoreCheck.Connect(path, SqliteOpenMode.ReadWrite))
@@ -43,11 +73,15 @@ public static class StoreCopies
                 using var one = to.CreateCommand();
                 one.CommandText = "PRAGMA journal_mode = DELETE"; // one file, nothing beside it
                 one.ExecuteNonQuery();
-                StoreCheck.Run(to);
+                StoreCheck.Run(to, everyPage);
+                if (version is { } expected && StoreCheck.SchemaVersion(to) is var found && found != expected)
+                {
+                    log($"no copy of {path} was kept: another process has already made it version {found}");
+                    return Outcome.Failed;
+                }
             }
             using (var f = new FileStream(temp, FileMode.Open, FileAccess.ReadWrite)) f.Flush(flushToDisk: true);
-            File.Move(temp, $"{path}.copy-{now.UtcDateTime.ToString(Stamp, CultureInfo.InvariantCulture)}", overwrite: true);
-            Rotate(path, now, log);
+            File.Move(temp, target, overwrite: true);
             return Outcome.Copied;
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or StoreDamagedException or SessionStoreSchemaTooNewException)

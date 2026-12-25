@@ -5,7 +5,7 @@
 // A finished /claude thread rests: the daemon stopped its CLI. Its next message starts the CLI again in the same
 // conversation, once there is room for one more agent. That start can fail, and it can also end with nobody knowing
 // whether the CLI runs (the PTY host did not answer). Two CLIs in one conversation must never come from a message or an
-// edit of the queue; the user, told of the doubt, may press Resume. That Resume may have to wait for room, and is over
+// edit of the queue; the user, told of the doubt, may press Continue. That may have to wait for room, and is over
 // when what it was to send is removed meanwhile. Every CLI that is started or runs holds a slot of its own: the slot of a
 // start that failed goes back in the same step that lets the next one begin.
 //

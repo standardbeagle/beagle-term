@@ -76,6 +76,10 @@ that reading: it moves with what else runs there, so two views read seconds apar
 30 seconds from ours, every time in the report is moved by the difference and the machine carries `clockAheadSeconds`: a
 runner three hours ahead used to show its oldest waiter as just queued, and never as stalled.
 
+**Silent is normal.** A machine that was asked and does not answer (it carries `downSince`) is drawn in neutral tones, says since
+when it is offline, and does not flag its host. Red is for one the daemon has no way to ask (`unreachable` without `downSince`: a
+fault of the inventory) and for errors of a machine that does answer.
+
 Exit 255 or a timeout reads
 **unreachable** (the first such answer after a report reads **stale** and keeps that report); exit 127/9009 or a shell
 saying the command is not found reads **no-tman**.
@@ -270,7 +274,7 @@ tunnel: what runs on a host, not what work is sent to) are never rows; they are 
 screen (`HostDetails.svelte`, "Details ›") with their use, their limit or "no limit", and their share of the
 host. Open or closed is remembered per machine and place (`hostTreeStore`, the `ui:pref` key
 `hostTree.open`); the dock starts closed, the panel open. A closed machine is coloured and flagged `!` when a
-target is over its share, unknown or alerting, and shows every target's icons bubbled up.
+target is over its share, alerting, or unknown for another reason than being off or silent, and shows every target's icons bubbled up.
 
 **Overload, IO and drive space** are the daemon's verdicts (`HostHealth`, on every host's `procinfo.host`:
 `pressure`, `disks`, `volumes`, `alerts`), drawn as icons in the line and hidden when all is well: ▲ load
@@ -800,7 +804,12 @@ grant for the run its page named and asks once more with `grant`, which the daem
 -` on stdin. A grant is for one run on one machine, once, within a minute (`WindowGrantKey`; the format is tman's
 `WindowGrant`). It is never an argument, never logged and never forwarded between daemons. The private key is sealed
 in the instance's data directory (`window-key/`) under the platform's key store; `window-key/window-grant.pub` is the
-line each machine needs in `~/.tman/window-keys`. Only the desktop window on Windows signs
+line each machine needs in `~/.tman/window-keys`. The window offers it to every other host it is connected to
+(`fleet.windowKey {publicKey}` → `{state}`, window only), whose daemon puts it in when tman is set up there and has no
+key file yet (`added`). A file that is there is never changed: it has the key (`present`), or the window tells the user
+that the host trusts another window's (`other`), that others may write the file, which tman then ignores
+(`not-private`), or that no key in it can be used (`unusable`). To change the key, remove the file on that host and connect again. The window's own computer is not
+offered one. Only the desktop window on Windows signs
 in this version (`MessageRouterOptions.SignsWindowGrants`). The dev server, the web host and a window without a readable
 key ask unsigned.
 

@@ -48,6 +48,7 @@ func TestParseNoticeAction_SplitsAtTheFirstEqualsThenTheFirstColon(t *testing.T)
 		{"ok=Looks good:event", noticeAction{"ok", "Looks good", "event"}},
 		{"log=Show log:open-file:build/push.log:120", noticeAction{"log", "Show log", "open-file:build/push.log:120"}},
 		{"p=Status:open-panel:gitStatus", noticeAction{"p", "Status", "open-panel:gitStatus"}},
+		{"go=Go there:open-terminal:%7", noticeAction{"go", "Go there", "open-terminal:%7"}},
 		{"run=Retry:command:make test ARGS=a=b", noticeAction{"run", "Retry", "command:make test ARGS=a=b"}},
 	}
 	for _, c := range cases {
@@ -84,6 +85,22 @@ func TestNoticePostSendsTheParamsAndPrintsTheID(t *testing.T) {
 	second, _ := acts[1].(map[string]any)
 	if second["id"] != "log" || second["label"] != "Log" || second["effect"] != "open-file:a.log:3" {
 		t.Fatalf("action %v", second)
+	}
+}
+
+func TestNoticePostNamesTheTerminalItIsAbout(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"notice.post": {`{"notice":{"id":"n-1"},"replaced":false}`}}}
+	code, _, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "Press a key there", "--terminal", "%7")
+	if p := c.last("notice.post"); code != 0 || p["terminal"] != "%7" || p["title"] != "Press a key there" {
+		t.Fatalf("exit %d: %s; params %v", code, errOut, p)
+	}
+	// This daemon answered without it: an older one, which leads the user to the author's terminal.
+	if !strings.Contains(errOut, terminalTooOld) {
+		t.Fatalf("an older daemon's silence was not said: %q", errOut)
+	}
+	c.answers["notice.post"] = []string{`{"notice":{"id":"n-1","terminal":{"processId":"p7","name":"neon"}}}`}
+	if _, _, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "t", "--terminal", "%7"); errOut != "" {
+		t.Fatalf("stderr %q", errOut)
 	}
 }
 

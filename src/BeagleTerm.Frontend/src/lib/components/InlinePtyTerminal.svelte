@@ -82,6 +82,7 @@
   import type { ExecutionRenderState } from '$lib/types';
   import { bufferText, registerCopySource } from '$lib/utils/block-copy';
   import { screenRuns, textPieces, type TextPiece } from '$lib/terminal/screen-text';
+  import { drawPieces, linkAt } from '$lib/terminal/screen-text-dom';
   import { themeStore } from '$lib/theme/theme.svelte';
   import { typographyStore } from '$lib/theme/typography.svelte';
   import { isInlinePtyExitWatched, publishInlinePtyExited } from '$lib/stores/inline-pty-exits';
@@ -413,11 +414,6 @@
     } else {
       overlayManager.openViewer(overlay, target, { ownerProcessId: owner?.processId ?? null });
     }
-  }
-  function openTextPath(event: MouseEvent, match: PathMatch) {
-    event.preventDefault();
-    event.stopPropagation();
-    void openPath(match);
   }
 
   /** What this terminal can do with a path it printed (link-actions.ts), and doing it. */
@@ -1949,21 +1945,22 @@
   });
 
   /** A link in the text view opens the way the canvas's do (linkContext). */
-  function openTextLink(event: MouseEvent, href: string) {
+  function openTextLink(event: MouseEvent) {
+    const link = linkAt(event);
+    if (!link) return;
     event.preventDefault();
     event.stopPropagation();
-    void openLink(href, linkOrigin(), targetFromModifiers(event));
+    if (link.piece.href) void openLink(link.piece.href, linkOrigin(), targetFromModifiers(event));
+    else void openPath(link.piece.path!);
   }
-  function textPathMenu(event: MouseEvent, match: PathMatch) {
+  function textLinkMenu(event: MouseEvent) {
+    const link = linkAt(event);
+    if (!link) return;
     event.preventDefault();
     event.stopPropagation();
-    linkMenu.showPath(menuLinkOf(match), pathMenuContext(), { x: event.clientX, y: event.clientY },
-      event.currentTarget as HTMLElement);
-  }
-  function textLinkMenu(event: MouseEvent, href: string) {
-    event.preventDefault();
-    event.stopPropagation();
-    linkMenu.show(href, linkOrigin(), { x: event.clientX, y: event.clientY });
+    const at = { x: event.clientX, y: event.clientY };
+    if (link.piece.href) linkMenu.show(link.piece.href, linkOrigin(), at);
+    else linkMenu.showPath(menuLinkOf(link.piece.path!), pathMenuContext(), at, link.el);
   }
 
   // A drag in flight when the component goes away would otherwise leave two window
@@ -2034,7 +2031,10 @@
   {/if}
   {#if textShown && pieces}
     <!-- One terminal row per line; the breaks are text nodes so a selection's text has them. A break
-         the terminal made by wrapping is marked, so a copy rejoins the line (block-copy.ts). -->
+         the terminal made by wrapping is marked, so a copy rejoins the line (block-copy.ts). Its links are
+         real ones, with their own keys; the handlers here only catch their clicks. -->
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <pre
       class="pty-text"
       data-testid="pty-text"
@@ -2043,21 +2043,10 @@
       style:line-height={textLineHeight > 0 ? `${textLineHeight}px` : null}
       style:background={textTheme.background}
       style:color={textTheme.foreground}
-    >{#each pieces as piece}{#if piece.wrap}<span class="pty-wrap">{'\n'}</span>{:else if piece.href}<a
-      href={piece.href}
-      style={piece.style || null}
-      draggable="false"
-      onclick={(e) => openTextLink(e, piece.href!)}
-      oncontextmenu={(e) => textLinkMenu(e, piece.href!)}
-    >{piece.text}</a>{:else if piece.path}<a
-      href="file://{piece.path.path}"
-      class="pty-path"
-      style={piece.style || null}
-      draggable="false"
-      title="Open {piece.path.path}"
-      onclick={(e) => openTextPath(e, piece.path!)}
-      oncontextmenu={(e) => textPathMenu(e, piece.path!)}
-    >{piece.text}</a>{:else if piece.style}<span style={piece.style}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</pre>
+      onclick={openTextLink}
+      oncontextmenu={textLinkMenu}
+      {@attach (pre) => drawPieces(pre, pieces)}
+    ></pre>
   {/if}
   {#if spawnFailure}
     <div class="spawn-failure" role="alert">{spawnFailure}</div>
@@ -2256,13 +2245,13 @@
     font-variant-ligatures: none;
   }
 
-  .pty-text a {
+  .pty-text :global(a) {
     color: inherit;
     text-decoration: underline dotted;
     cursor: pointer;
   }
 
-  .pty-text a:hover {
+  .pty-text :global(a:hover) {
     text-decoration-style: solid;
   }
 

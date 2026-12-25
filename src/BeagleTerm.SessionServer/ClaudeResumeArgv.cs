@@ -190,6 +190,13 @@ internal sealed class ClaudeInitScanner(Action<string> onSessionId)
         catch (JsonException) { }
     }
 
+    /// <summary>Output is missing here: what follows may be the middle of another line.</summary>
+    internal void LosePlace()
+    {
+        _line.Clear();
+        _overlong = true;
+    }
+
     /// <summary>The scanner's state for a live upgrade: the partial line, how much it has read, and the id it last saw.</summary>
     internal HandedClaudeInit ExportForHandover() =>
         new(_overlong ? null : Convert.ToBase64String(_line.ToArray()), _seen, _overlong, _last);

@@ -7,11 +7,15 @@
  * asked while no viewer is there or nobody can see the window.
  */
 import { flushSync, untrack } from 'svelte';
+import { LINK_DOWN_CODE } from './late-delivery';
 import { tryRequest, type RpcError } from './rpc';
-import { pageVisibility, whileVisible } from './page-visibility.svelte';
+import { MAY_NOT_MOVE, planAccess } from './plan-access.svelte';
+import { REQUEST_TIMEOUT_MS, answerOf, createSource, type Source } from './plan-source.svelte';
 import { NO_MOVE, isBusy, isFromBefore, step, type MoveEvent, type MoveRequest, type PlanMove } from './plan-move';
-import { CALM, nextPace, readingOf, type Pace } from '$lib/utils/plan-pace';
-import { parseAccounts, parseBacklogPlan, parseHosts, parseMachines, parseOverview, parseUndo, parseWork } from '$lib/utils/project-plan-parse';
+import { readingOf } from '$lib/utils/plan-pace';
+import { withNeedsYou } from '$lib/utils/needs-you-list';
+import { needsYou } from './needs-you.svelte';
+import { parseAccounts, parseBacklogPlan, parseMachines, parseOverview, parseUndo, parseWork } from '$lib/utils/project-plan-parse';
 import {
   backlogLines, mergeAccounts, mergeMachines, mergeOverviews, silentHosts, sourcesOf, type FromHost, type PlanAccount, type PlanLine, type PlanMachine, type PlanOverview,
   type PlanProject, type PlanSource
@@ -22,139 +26,9 @@ export type PlanRead = 'overview' | 'machines' | 'accounts' | 'backlog';
 export const PLAN_READS: readonly PlanRead[] = ['overview', 'machines', 'accounts', 'backlog'];
 
 export const PLAN_POLL_MS: Record<PlanRead | 'work', number> = { overview: 15_000, machines: 15_000, backlog: 15_000, work: 15_000, accounts: 60_000 };
-/** While a host is still reading its projects, a later ask knows more: the first of those comes after this (plan-pace.ts). */
-export const PLAN_READING_MS = 3_000;
-const REQUEST_TIMEOUT_MS = 25_000;
-
-/** A host that gives no answer now keeps its last one, with the reason; its `at` says how old it is. */
-function keepLast<T>(next: PlanHost<T>[], prior: PlanHost<T>[]): PlanHost<T>[] {
-  return next.map((h) => (h.result !== null || h.unsupported ? h : { ...h, result: prior.find((p) => p.hostKey === h.hostKey)?.result ?? null }));
-}
-
-interface Source<T> {
-  readonly hosts: PlanHost<T>[];
-  readonly loaded: boolean;
-  readonly error: string | null;
-  /** Something on screen shows it. */
-  readonly watched: boolean;
-  start(): () => void;
-  /**
-   * Asks now, or joins the ask that is out. `anew`: that one may be from before a change, so ask once more after it.
-   * `reread`: the daemons read their sources anew, in the ask after the one that is out if there is one.
-   */
-  refresh(o?: { anew?: boolean; reread?: boolean }): Promise<void>;
-  reset(): void;
-}
-
-/**
- * One question to every host. `ask` gives the hosts' answers or throws; `take` may refuse one that is from before a change the
- * page has made (it is then asked again).
- */
-function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollMs: number, o: { reading?: (h: PlanHost<T>[]) => Record<string, number>; mark?: () => number; isOld?: (mark: number) => boolean; taken?: (h: PlanHost<T>[]) => void } = {}): Source<T> {
-  let hosts = $state.raw<PlanHost<T>[]>([]);
-  let loaded = $state(false);
-  let error = $state<string | null>(null);
-  let raw = '';
-  let viewers = 0;
-  let stopPoll: (() => void) | undefined;
-  let soon: ReturnType<typeof setTimeout> | undefined;
-  let pace: Pace = CALM;
-  let out: Promise<void> | null = null;
-  let again = false;
-  let rereadNext = false;
-  let turn = 0;
-
-  async function read(reread: boolean) {
-    const mine = turn;
-    const mark = o.mark?.() ?? 0;
-    let next: PlanHost<T>[] | null = null;
-    let failed: string | null = null;
-    try { next = await ask(reread); } catch (e) { failed = e instanceof Error ? e.message : String(e); }
-    if (mine !== turn) return;
-    if (next === null) {
-      // Could not ask is not "nothing there": the last answer stays, with its age.
-      if (error !== failed) { error = failed; flushSync(); }
-    } else if (o.isOld?.(mark)) {
-      again = true;
-    } else {
-      const text = JSON.stringify(next);
-      if (!loaded || error !== null || text !== raw) {
-        raw = text;
-        hosts = keepLast(next, hosts);
-        loaded = true;
-        error = null;
-        flushSync();
-      }
-      o.taken?.(hosts);
-    }
-    clearTimeout(soon);
-    if (viewers === 0 || !o.reading) return;
-    pace = nextPace(reread ? CALM : pace, o.reading(hosts), PLAN_READING_MS, pollMs);
-    // At the poll's own length the poll does it.
-    if (pace.waitMs > 0 && pace.waitMs < pollMs) soon = setTimeout(() => { if (viewers > 0 && pageVisibility.isVisible()) void refresh(); }, pace.waitMs);
-  }
-
-  function refresh(how: { anew?: boolean; reread?: boolean } = {}): Promise<void> {
-    if (how.reread) rereadNext = true;
-    if (out) {
-      if (how.anew || how.reread) again = true;
-      return out;
-    }
-    let mine: Promise<void> | null = null;
-    mine = (async () => {
-      try {
-        do {
-          const reread = rereadNext;
-          again = rereadNext = false;
-          await read(reread);
-        } while (again);
-      } finally {
-        // In the same turn as the last look at `again`: one asked for between the two would be lost.
-        if (out === mine) out = null;
-      }
-    })();
-    out = mine;
-    return mine;
-  }
-
-  return {
-    get hosts() { return hosts; },
-    get loaded() { return loaded; },
-    get error() { return error; },
-    get watched() { return viewers > 0; },
-    start() {
-      // Called from an effect: what an ask reads must not start it again.
-      untrack(() => {
-        if (viewers++ > 0) return;
-        pace = CALM;
-        if (pageVisibility.isVisible()) void refresh();
-        stopPoll = whileVisible(() => void refresh(), pollMs);
-      });
-      let stopped = false;
-      return () => {
-        if (stopped) return;
-        stopped = true;
-        if (--viewers === 0) { stopPoll?.(); stopPoll = undefined; clearTimeout(soon); }
-      };
-    },
-    refresh,
-    reset() {
-      turn++;
-      stopPoll?.();
-      stopPoll = undefined;
-      clearTimeout(soon);
-      viewers = 0;
-      hosts = []; loaded = false; error = null; raw = ''; again = rereadNext = false; out = null; pace = CALM;
-    }
-  };
-}
-
-const answerOf = async <T>(type: string, payload: Record<string, unknown>, parse: (v: unknown) => T): Promise<PlanHost<T>[]> => {
-  const r = await tryRequest<unknown>(type, payload, { timeoutMs: REQUEST_TIMEOUT_MS });
-  if (!r.ok) throw r.error;
-  return parseHosts(r.value, parse);
-};
 const NOT_CONNECTED = 'The host is not connected';
+/** Refusals that say nothing about the move itself: the host was not asked, or could not write it down. */
+const MAY_ASK_AGAIN: readonly unknown[] = [LINK_DOWN_CODE, 'not-connected', 'not-saved'];
 const noAnswer = (h: FromHost, error: string): PlanHost<never> => ({ hostKey: h.hostKey, label: h.hostLabel, kind: '', result: null, error, unsupported: false });
 const asked = (reread: boolean) => (reread ? { refresh: true } : {});
 
@@ -168,13 +42,20 @@ function createProjectPlanStore() {
   const machines = createSource<MachinesResult>(() => answerOf('plan:machines', {}, parseMachines), PLAN_POLL_MS.machines);
   const accounts = createSource<AccountsResult>(() => answerOf('plan:accounts', {}, parseAccounts), PLAN_POLL_MS.accounts);
   const backlog = createSource<BacklogPlan>(() => answerOf('plan:backlog', {}, parseBacklogPlan), PLAN_POLL_MS.backlog, {
+    changedBy: ['backlog:changed', 'backlog:removed', 'backlog:state'],
     mark: () => move.changes,
     isOld: (mark) => isFromBefore(move, mark),
     taken: (hosts) => { for (const h of hosts) if (h.result && h.error === null) tell({ is: 'line', hostKey: h.hostKey, order: h.result.order }); }
   });
   const reads = { overview, machines, accounts, backlog };
 
-  const merged = $derived(mergeOverviews(overview.hosts));
+  const read = $derived(mergeOverviews(overview.hosts));
+  needsYou.alsoRead(() => overview.hosts.map((h) => ({ ...h, result: h.result && h.result.attention })));
+  /** What needs the user is the window's one list, the same as in its bar; the phone has only its read. */
+  const merged = $derived.by(() => {
+    const list = needsYou.list;
+    return read && list ? withNeedsYou(read, list) : read;
+  });
   const allMachines = $derived(mergeMachines(machines.hosts));
   const allAccounts = $derived(mergeAccounts(accounts.hosts));
   const lines = $derived(backlogLines(backlog.hosts).map((l) => (l.hostKey === move.hostKey && move.preview ? { ...l, plan: move.preview } : l)));
@@ -237,9 +118,18 @@ function createProjectPlanStore() {
         const payload = r.do === 'move' ? { hostKey: r.hostKey, ...r.move, order: r.order } : { hostKey: r.hostKey, ...r.undo };
         const a = await tryRequest<{ undo?: unknown }>('plan:move', payload, { timeoutMs: REQUEST_TIMEOUT_MS });
         if (a.ok) return tell({ is: 'applied', undo: parseUndo(a.value?.undo) });
+        const why = (a.error.payload as { code?: unknown } | undefined)?.code;
+        if (a.error.code === 'backend' && why === 'forbidden') {
+          planAccess.refused();
+          return tell({ is: 'refused', sure: true, again: false, text: `${r.do === 'move' ? 'Nothing was moved.' : 'The move was not undone.'} ${MAY_NOT_MOVE}` });
+        }
+        const again = MAY_ASK_AGAIN.includes(why);
+        if (why === LINK_DOWN_CODE) {
+          return tell({ is: 'refused', sure: true, again, text: `${r.do === 'move' ? 'Nothing was moved.' : 'The move was not undone.'} This window has no connection to BeagleTerm at the moment.` });
+        }
         // The backend says `no-word` when the host was asked and gave no answer.
-        const sure = a.error.code === 'backend' && (a.error.payload as { code?: unknown } | undefined)?.code !== 'no-word';
-        tell({ is: 'refused', sure, text: sure ? a.error.message : 'No answer came, so it is not known whether this was done. The line is being read again.' });
+        const sure = a.error.code === 'backend' && why !== 'no-word';
+        tell({ is: 'refused', sure, again, text: sure ? a.error.message : 'No answer came, so it is not known whether this was done. The line is being read again.' });
       }
     }
   }
@@ -275,7 +165,7 @@ function createProjectPlanStore() {
     /** The user's own "read again": the daemons read their sources anew. */
     async refresh(): Promise<void> {
       await Promise.all([
-        overview.refresh({ reread: true }), machines.refresh({ anew: true }), accounts.refresh({ anew: true }), backlog.refresh({ anew: true }),
+        overview.refresh({ reread: true }), machines.refresh({ anew: true }), accounts.refresh({ anew: true }), backlog.refresh({ anew: true }), needsYou.refresh(),
         work?.source.watched ? work.source.refresh({ reread: true }) : undefined
       ]);
     },

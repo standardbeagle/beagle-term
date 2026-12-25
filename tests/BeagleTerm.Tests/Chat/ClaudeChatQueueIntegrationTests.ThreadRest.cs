@@ -289,7 +289,7 @@ public sealed partial class ClaudeChatQueueIntegrationTests
     }
 
     /// <summary>
-    /// "Press Resume to try again" is said when Resume can work. Said while the failed CLI's exit is still being handled,
+    /// "Press Continue to try again" is said when Continue can work. Said while the failed CLI's exit is still being handled,
     /// a quick Resume found the CLI "not ended", failed too, and the thread never answered.
     /// </summary>
     [SkippableFact]
