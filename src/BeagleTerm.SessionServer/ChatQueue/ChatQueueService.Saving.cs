@@ -201,8 +201,9 @@ internal sealed partial class ChatQueueService
             if (_writesHeld) break; // the next daemon's files now
             try
             {
-                // A chat has that id again and has written there: the file is its own.
-                if (!_chats.TryGetValue(file.Id, out var again) || !(file.ThreadList ? again.Threads.Count > 0 : again.Persisted || again.Items.Count > 0))
+                // A chat has that id again and has written there, or had it and still needs the file: it is that chat's own.
+                if (!HasFilesOf(file.Id, except: null, file.ThreadList ? s => s.OldThreadIds : s => s.OldQueueIds)
+                    && (!_chats.TryGetValue(file.Id, out var again) || !(file.ThreadList ? again.Threads.Count > 0 : again.Persisted || again.Items.Count > 0)))
                     await (file.ThreadList ? ThreadStore!.DeleteAsync(file.Id) : _store!.DeleteAsync(file.Id)).ConfigureAwait(false);
                 lock (_deletes) _deletes.Remove(file);
             }
