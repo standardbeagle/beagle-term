@@ -1,0 +1,123 @@
+namespace BeagleTerm.SessionServer.Backlog;
+
+/// <summary>Why an item is not ready to run.</summary>
+internal static class NotReady
+{
+    public const string NoPlan = "no-plan";
+    /// <summary>The user put it back; it waits until they let it go on.</summary>
+    public const string Held = "held";
+    /// <summary>The user wants its plan written again; until that is done, or came to nothing, the old one does not count.</summary>
+    public const string PlannedAgain = "planned-again";
+    /// <summary>The plan has a question only the user can answer.</summary>
+    public const string Question = "question";
+    /// <summary>Main has changed in the plan's area; somebody has to look.</summary>
+    public const string CodeChanged = "code-changed";
+    /// <summary>Main keeps changing there, and an agent has looked as often as it may for now (<see cref="PlanChecks"/>).</summary>
+    public const string KeepsChanging = "keeps-changing";
+    /// <summary>It needs another item's work on main first.</summary>
+    public const string WaitsFor = "waits-for";
+    /// <summary>The item it needs is no longer in the backlog, so nobody can say whether its work landed; or its work was given up.</summary>
+    public const string NeedsMissing = "needs-missing";
+    /// <summary>Another item that is ready, at work, or not yet on main changes or relies on the same files.</summary>
+    public const string Overlaps = "overlaps";
+    /// <summary>Another item is at work in this repository without a plan, so what it changes is not known.</summary>
+    public const string UnplannedWork = "unplanned-work";
+}
+
+/// <summary>Whether an item may be ready, and if not why: the item it waits for, and the path or question it is about.</summary>
+internal sealed record ReadyVerdict(string? Why, string? ItemId = null, string? About = null)
+{
+    public static readonly ReadyVerdict Ready = new((string?)null);
+    public bool IsReady => Why is null;
+}
+
+/// <summary>What the rule needs of an item: its plan, and whether and where it holds files.</summary>
+/// <param name="Repository">Items share files only within one repository.</param>
+/// <param name="Holds">It is ready, starts, runs, or its work is not on main yet (and was not given up).</param>
+/// <param name="Changed">What it really changed so far, which counts beside what its plan names.</param>
+/// <param name="Landed">Its work is on main.</param>
+/// <param name="ChecksSpent">An agent has looked at its plan again as often as it may for now.</param>
+/// <param name="Held">The user put it back.</param>
+/// <param name="PlanAsked">The user asked for its plan, and it is not written yet.</param>
+/// <param name="GivenUp">Its work will not get to main.</param>
+internal sealed record PlannedItem(string Id, string Repository, WorkPlan? Plan, bool Holds, IReadOnlyList<string> Changed, bool Landed,
+    bool ChecksSpent = false, bool Held = false, bool PlanAsked = false, bool GivenUp = false);
+
+/// <summary>
+/// How often an agent looks again at one item's plan because main changed there. Each look costs AI usage, and an item in a
+/// busy place would ask for one with every merge. The looks are kept on the item, not the plan, so a rewritten plan does
+/// not start the count anew. A user who asks for a look gets it.
+/// </summary>
+/// <param name="AtMost">Looks within <paramref name="Within"/>.</param>
+/// <param name="Apart">After a look, the next waits this long, so one look covers a run of merges.</param>
+internal sealed record PlanChecks(int AtMost, TimeSpan Within, TimeSpan Apart)
+{
+    public static readonly PlanChecks Default = new(3, TimeSpan.FromHours(24), TimeSpan.FromMinutes(30));
+
+    public bool Spent(IEnumerable<DateTime> looks, DateTime now) => looks.Count(l => l > now - Within) >= AtMost;
+
+    /// <summary>When an agent may look again; <paramref name="now"/> or earlier means at once.</summary>
+    public DateTime NextAt(IReadOnlyList<DateTime> looks, DateTime now)
+    {
+        var recent = looks.Where(l => l > now - Within).Order().ToList();
+        if (recent.Count == 0) return now;
+        var apart = recent[^1] + Apart;
+        if (recent.Count < AtMost) return apart;
+        var oldestLeaves = recent[^AtMost] + Within;
+        return oldestLeaves > apart ? oldestLeaves : apart;
+    }
+}
+
+/// <summary>
+/// The one rule for "Ready to run" (docs/design/backlog/READY.md; statewalk model <c>backlog-ready</c>): every ready item can start at
+/// any time, in any order, beside every other ready or running one. Pure: the service asks it when it makes an item
+/// ready, and again in the same step that starts one.
+/// </summary>
+internal static class BacklogReadiness
+{
+    public static ReadyVerdict Weigh(PlannedItem item, IEnumerable<PlannedItem> items, SharedFiles shared)
+    {
+        if (item.Held) return new(NotReady.Held);
+        if (item.Plan is not { } plan) return new(NotReady.NoPlan);
+        if (plan.Questions.Count > 0) return new(NotReady.Question, About: plan.Questions[0]);
+        if (plan.ChangedSince.Count > 0) return new(item.ChecksSpent ? NotReady.KeepsChanging : NotReady.CodeChanged, About: plan.ChangedSince[0]);
+        if (item.PlanAsked) return new(NotReady.PlannedAgain);
+        var others = items.Where(i => i.Id != item.Id).ToList();
+        foreach (var id in plan.DependsOn)
+        {
+            if (others.FirstOrDefault(i => i.Id == id) is not { GivenUp: false } needed) return new(NotReady.NeedsMissing, id);
+            if (!needed.Landed) return new(NotReady.WaitsFor, id);
+        }
+        foreach (var other in others.Where(i => i.Holds && i.Repository == item.Repository))
+        {
+            if (other.Plan is null) return new(NotReady.UnplannedWork, other.Id);
+            if (Overlap(item, other, shared) is { } path) return new(NotReady.Overlaps, other.Id, path);
+        }
+        return ReadyVerdict.Ready;
+    }
+
+    /// <summary>A path one of them changes and the other changes or relies on; null when they can go side by side.</summary>
+    public static string? Overlap(PlannedItem a, PlannedItem b, SharedFiles shared)
+    {
+        string[] Changes(PlannedItem i) => [.. shared.Without([.. i.Plan?.Touches ?? [], .. i.Changed])];
+        var (changesA, changesB) = (Changes(a), Changes(b));
+        return WorkArea.FirstMeeting(changesA, [.. changesB, .. shared.Without(b.Plan?.ReliesOn ?? [])])
+            ?? WorkArea.FirstMeeting(shared.Without(a.Plan?.ReliesOn ?? []), changesB);
+    }
+
+    /// <summary>
+    /// The plan against a newer main: <paramref name="changed"/> are the paths that differ between the commit it was
+    /// checked against and <paramref name="head"/>. None of them in its area: it holds for the new commit too. Otherwise
+    /// it keeps the commit it was checked against, and says what changed, until somebody has looked. A shared file
+    /// (<see cref="SharedFiles"/>) never makes a plan wrong.
+    /// </summary>
+    public static WorkPlan Against(WorkPlan plan, string head, IEnumerable<string> changed, SharedFiles shared, DateTime now)
+    {
+        if (head == plan.CheckedCommit) return plan;
+        string[] area = [.. plan.Touches, .. plan.ReliesOn];
+        var hits = shared.Without(changed).Where(c => area.Any(a => WorkArea.Meets(a, c))).ToList();
+        return hits.Count > 0
+            ? plan with { ChangedSince = hits }
+            : plan.ChangedSince.Count > 0 ? plan : plan with { CheckedCommit = head, CheckedAt = now };
+    }
+}

@@ -48,6 +48,9 @@ vi.mock('$lib/stores/rpc', async (orig) => ({
 const mermaidRender = vi.hoisted(() => vi.fn(async () => ({ svg: '<svg id="m"><rect width="4" height="4"/><text>Deploy</text><script>alert(1)</script></svg>' })));
 vi.mock('mermaid', () => ({ default: { initialize: () => {}, render: mermaidRender } }));
 
+const { planItems, planRefusal } = vi.hoisted(() => ({ planItems: [] as unknown[], planRefusal: { why: null as string | null } }));
+vi.mock('$lib/stores/plan-item-open', () => ({ openPlanItem: (i: unknown) => { planItems.push(i); return planRefusal.why; } }));
+
 import { mount, unmount, tick, flushSync } from 'svelte';
 
 // jsdom (this file's environment: DOMPurify needs a DOM happy-dom does not get right, see markdown.ts)
@@ -66,6 +69,7 @@ import { questionsStore } from '$lib/stores/questions.svelte';
 import { needsUser } from '$lib/stores/post-model';
 import { RpcError } from '$lib/stores/rpc';
 import { shownIn } from '../../test-setup/program-page';
+import { waiting } from './plan/plan-fixtures';
 
 const PROJECT = 'origin:github.com/acme/app';
 
@@ -1315,6 +1319,31 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     expect(cards).toHaveLength(2);
     expect(cards[0].querySelector('button[data-option="a"] ~ *')).not.toBeNull();
     expect(cards[1].children).toHaveLength(1);
+  });
+
+  it('opens the backlog item whose plan asks, and says why when it cannot', async () => {
+    const item = { ...waiting('question', 'Which store?', { itemId: 'b1' }), hostKey: 'local', hostLabel: 'this PC' };
+    const key = 'listed:local:b1';
+    const items = vi.spyOn(questionsStore(), 'items', 'get').mockReturnValue(
+      [{ kind: 'listed', key, since: item.since, title: item.title, asker: null, where: null, group: null, item }] as never);
+    try {
+      render(NoticeColumn, {});
+      noticeColumn.openOther(key);
+      await settle();
+      const go = column()!.querySelector<HTMLButtonElement>('[data-testid="notice-column-go"]')!;
+      expect(go.textContent?.trim()).toBe('Answer');
+      go.click();
+      await settle();
+      expect(planItems).toEqual([item]);
+      planRefusal.why = 'It is not in the backlog any more.';
+      go.click();
+      await settle();
+      expect(column()!.textContent).toContain('It is not in the backlog any more.');
+    } finally {
+      items.mockRestore();
+      planItems.length = 0;
+      planRefusal.why = null;
+    }
   });
 
   it('presses no button of an interview for Enter on a message that asks nothing any more', async () => {

@@ -30,11 +30,12 @@ import { processConnectionKey } from '$lib/stores/connection.svelte';
 import { connectionKindFromString } from '$lib/utils/connection';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { interruptions, lostSessionLine } from '$lib/stores/interruptions.svelte';
+import { describeGone } from '$lib/utils/gone-work';
 import { pressRunsAgain } from '$lib/utils/run-again';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { ptyReattach } from '$lib/stores/pty-reattach';
-import { hostRecovery } from '$lib/stores/host-recovery.svelte';
+import { hostKeyOfSessionManager, hostRecovery } from '$lib/stores/host-recovery.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
 import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
 import { taskStore } from '$lib/stores/tasks.svelte';
@@ -62,7 +63,7 @@ import { requestCopilotTranscript } from './legacy-copilot';
 import { unverifiedReason, verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
 import { readonlyTerminals } from './readonly-terminals.svelte';
 import { isReadonlyRow, READONLY_LOST_DETAIL, readonlyLostText } from '$lib/utils/readonly-terminal';
-import { mergeRules, parseContinuable, parseResumable, planTileRestart, recordArgv, returnsBy, type RestartChoice, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeCommand, type ResumeRule } from '$lib/utils/process-resume';
+import { mergeRules, parseContinuable, parseResumable, planTileRestart, recordArgv, returnsBy, type RestartChoice, type RestartInvocation, type RestartRecord, type RestartResult, type ResumeCommand, type ResumeRule, type Continuable } from '$lib/utils/process-resume';
 import { tileArgv } from '$lib/utils/desktop-pty-tile';
 import { parsePlace } from '$lib/utils/process-place';
 import { restartNeedsChoice, startCwdFor, type StartCwd, type StartCwdDeps } from './restart-cwd';
@@ -273,6 +274,18 @@ function tileArgvList(p: { command?: string | null; args?: readonly string[] | n
 /** A recorded argv, only when it is a non-empty list of strings. */
 function recordedArgv(value: unknown): string[] | null {
   return Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === 'string') ? [...value] : null;
+}
+
+/** Where a restart opens: after a restart of the computer the folder the daemon says it was in, else the recorded start. */
+function whereNow(lost: Continuable | undefined, recorded: string | null | undefined): string | undefined {
+  return (lost?.gone ? lost.cwd || recorded : recorded || lost?.cwd) || undefined;
+}
+
+/** What the block standing in for a lost terminal says. */
+function lostText(lost: Continuable | undefined, sessionManagerId: string, command: string | null | undefined, runsAgain: boolean): string {
+  return lost?.gone
+    ? `${describeGone(lost.gone, hostKeyOfSessionManager(sessionManagerId))} — ${command || 'session'}`
+    : lostSessionLine(command ?? '', runsAgain);
 }
 
 interface ConnectsOut { inFlight: number; closed: DesktopProcess | null; ended: boolean; bound: boolean }
@@ -2390,7 +2403,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
           exec.createLostSessionExecution(
             ownerProcessId,
             rec.command || '(session)',
-            lostSessionLine(rec.command, pressRunsAgain(continuable[rec.sessionId], rec)),
+            lostText(continuable[rec.sessionId], sessionManagerId, rec.command, pressRunsAgain(continuable[rec.sessionId], rec)),
             rec.sessionId,
             // Where it ran, from its record: the tombstone says so as the live block did.
             { cwd: rec.cwd ?? undefined, sessionManagerId }
@@ -2483,14 +2496,14 @@ export function createDesktopRestore(deps: RestoreDeps) {
         restart: (sessionId, choice, byItself) => {
           const rec = mine.find((r) => r.sessionId === sessionId);
           return deps.restartInlinePty(ownerProcessId, {
-            command: rec?.command ?? '', argv: rec?.argv, cwd: rec?.cwd || continuable[sessionId]?.cwd, continueOf: sessionId,
+            command: rec?.command ?? '', argv: rec?.argv, cwd: whereNow(continuable[sessionId], rec?.cwd), continueOf: sessionId,
             ...(byItself ? { byItself } : {})
           }, sessionManagerId, choice);
         },
         restartNeedsCwd: (sessionId) => {
           const rec = mine.find((r) => r.sessionId === sessionId);
           // The daemon's record of where its work was counts as recorded (its restart starts there in any case).
-          return restartNeedsChoice(rec?.cwd || continuable[sessionId]?.cwd, recordArgv({ command: rec?.command ?? '', argv: rec?.argv }));
+          return restartNeedsChoice(whereNow(continuable[sessionId], rec?.cwd), recordArgv({ command: rec?.command ?? '', argv: rec?.argv }));
         },
         runsAgain: (sessionId) => {
           const rec = mine.find((r) => r.sessionId === sessionId);
@@ -2515,7 +2528,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
           })
           : undefined,
         // Whether it comes back by itself, and how, is the daemon's decision.
-        autoRestart: (sessionId) => returnsBy(continuable[sessionId])
+        autoRestart: (sessionId) => returnsBy(continuable[sessionId]),
+        gone: (sessionId) => continuable[sessionId]?.gone
       });
     }
 
@@ -3018,7 +3032,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         exec.createLostSessionExecution(
           processId,
           command || '(session)',
-          lostSessionLine(command || tileArgvList(p).join(' '), tileRunsAgain),
+          lostText(tileContinuable, sessionManagerId, command || tileArgvList(p).join(' '), tileRunsAgain),
           daemonProcessId,
           // The directory the tile was started in, as its row records it (`startCwd`).
           { cwd: p.startCwd, sessionManagerId }
@@ -3033,7 +3047,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // Where a restart runs: the tile's recorded start, else where the daemon recorded its work at the cut. The
         // daemon starts a restart naming `continueOf` in its record's directory regardless (WorkCwd.ForSpawn); this
         // only spares the user a "Restart in…" question the daemon can already answer.
-        const restartCwd = p.startCwd || tileContinuable?.cwd;
+        const restartCwd = whereNow(tileContinuable, p.startCwd);
         interruptions.report({
           sessionManagerId,
           sessionIds: [daemonProcessId],
@@ -3086,7 +3100,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
               // followed by `claude attach <id>`, as on an inline restart (inline-pty-restart.ts).
               if (executionId) followBackgroundRefusal(executionId, plan.run, spawnInTile);
               flushSync();
-              return { ok: true };
+              // Named only for the note a reopened shell carries (noteReopened).
+              return { ok: true, ...(executionId && tileContinuable?.gone ? { executionId } : {}) };
             };
             const where = startCwdFor(restartCwd, tileArgvList(p), currentManager(), choice, deps.restartCwd);
             return where instanceof Promise ? where.then(startIn) : startIn(where);
@@ -3137,7 +3152,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
             }
             : undefined,
           // Whether it comes back by itself, and how, is the daemon's decision.
-          autoRestart: () => returnsBy(tileContinuable)
+          autoRestart: () => returnsBy(tileContinuable),
+          gone: () => tileContinuable?.gone
         });
         flushSync();
       });

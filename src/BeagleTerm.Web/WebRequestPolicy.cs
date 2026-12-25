@@ -24,6 +24,8 @@ internal readonly record struct WebDecision(int Status, string? Reason)
 /// <item><b>Origin</b>, when a request carries one, matches exactly: <c>http://127.0.0.1:&lt;port&gt;</c>, or
 /// <c>https://</c> plus a configured name. <c>null</c> and every other origin are refused. No CORS header is
 /// ever sent, so no other origin can read a response either.</item>
+/// <item><b>Caller</b> (<see cref="CallerAllowed"/>): a request a page of any other origin caused is refused on every
+/// address, a page on another port of the same name included. Only opening a page of the app in a tab is left.</item>
 /// <item><b>WebSocket</b>: every upgrade is refused with 403. No device can authenticate yet (pairing is W3),
 /// and an unauthenticated socket would be a window with the user's authority.</item>
 /// <item><b>Paths</b>: <c>/session-file</c> (arbitrary files on any host the window reaches) and
@@ -78,6 +80,19 @@ internal sealed partial class WebRequestPolicy
         return false;
     }
 
+    /// <summary>
+    /// The browser's own word on who caused a request (Fetch Metadata), one rule for every address. Another port of this name is
+    /// another origin but the <c>same-site</c>, so a SameSite cookie comes along and a plain GET names no Origin: only this tells it
+    /// apart. Allowed are the app itself (<c>same-origin</c>), the user's own act (<c>none</c>: an address typed, a home screen
+    /// icon, a notification), and a link that opens a page of the app in a tab of its own: never a frame, never <c>/api/</c>, never
+    /// a socket. A client that sends no such header (a browser from before it, or no browser) is left to the Origin and session checks.
+    /// </summary>
+    /// <param name="path">The request path, already unescaped.</param>
+    public static bool CallerAllowed(string method, string path, bool upgrade, string? site, string? mode, string? dest) =>
+        string.IsNullOrEmpty(site) || site is "same-origin" or "none"
+        || (!upgrade && method is "GET" or "HEAD" && mode == "navigate" && dest == "document"
+            && !path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>The paths the window serves from its backend and the web host never does.</summary>
     public static bool IsRefusedPath(string path) =>
         path.Equals("/session-file", StringComparison.OrdinalIgnoreCase)
@@ -105,6 +120,10 @@ internal sealed partial class WebRequestPolicy
         new("X-Frame-Options", "DENY"),
         new("X-Content-Type-Options", "nosniff"),
         new("Cache-Control", "no-store"),
+        // The same rule as CallerAllowed, kept by the browser: no other origin embeds a script, a picture or a file from here.
+        new("Cross-Origin-Resource-Policy", "same-origin"),
+        // A page that opened the app keeps no hold of its window: it cannot send the tab elsewhere later, or close it.
+        new("Cross-Origin-Opener-Policy", "same-origin"),
     ];
 
     /// <summary>The empty page a program's own page is drawn in (public/frame.html), framed by the app.</summary>

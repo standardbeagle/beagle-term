@@ -100,7 +100,7 @@ describe('a project', () => {
     expect(part('issues')).toContain('1 more is not listed here.');
     expect(part('tasks')).toContain('Ask the bank for a test account');
     expect(part('runs')).toContain('Unit tests');
-    expect(part('backlog')).toContain('BeagleTerm\'s own line of work, not the task tracker');
+    expect(words(one('[data-testid="project-backlog"]'))).toMatch(/1 running.*Passkey sign-in/);
     expect(part('merged')).toContain('took 6 h');
     expect(part('terminals')).toContain('auth Needs you');
     expect(part('checks')).toContain('No runs seen yet.');
@@ -111,7 +111,7 @@ describe('a project', () => {
     expect(part('pull-requests')).toContain('The GitHub command line tool is not on this host.');
     expect(part('tasks')).toContain('No task tracker is connected');
     expect(part('runs')).toContain('No build or test run of this project');
-    expect(part('backlog')).toContain('Nothing of this project');
+    expect(words(one('[data-testid="project-backlog"]'))).toContain('Nothing waits or runs');
     expect(host.querySelectorAll('[role="alert"]')).toHaveLength(0);
   });
 

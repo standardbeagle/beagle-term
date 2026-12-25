@@ -51,6 +51,8 @@
   import PanelActs from '$lib/components/posts/PanelActs.svelte';
   import { actLabel } from '$lib/components/rail/InboxLens.svelte';
   import { attentionAct, attentionWords } from '$lib/utils/plan-overview';
+  import type { PlanAttentionItem } from '$lib/utils/project-plan';
+  import { openPlanItem } from '$lib/stores/plan-item-open';
   import { openAttention } from '$lib/stores/plan-open';
   import { given } from '$lib/stores/given.svelte';
   import {
@@ -471,10 +473,15 @@
     if (otherSurface) error = await surfaces.dismiss(otherSurface);
   }
 
-  /** To where the question is asked: its terminal, or its dialog. The panel stays, and the keyboard goes there. */
+  async function openListed(item: PlanAttentionItem) {
+    const why = attentionAct(item).act === 'item' ? openPlanItem(item) : await openAttention(item);
+    if (why) error = why;
+  }
+
+  /** To where the question is asked: its terminal, its dialog, or the backlog item whose plan asks. The panel stays, and the keyboard goes there. */
   function goTo() {
     if (other?.kind === 'listed') {
-      void openAttention(other.item).then((why) => { if (why) error = why; });
+      void openListed(other.item);
       return;
     }
     const act = other && (other.kind === 'request' || other.kind === 'thread') ? other.entry.act ?? other.entry.open : null;
@@ -934,7 +941,7 @@
           {#if act}<button type="button" class="mark-read" data-testid="notice-column-go" onclick={goTo}>{actLabel(act)}</button>{/if}
         </div>
       {:else if other?.kind === 'listed'}
-        <!-- Its daemon lists it and this window holds nothing of it: an outage, a prompt it does not show. -->
+        <!-- Its daemon lists it and this window holds nothing of it: a question in a plan, an outage. -->
         {@const act = attentionAct(other.item)}
         <div class="plain" data-testid="notice-column-elsewhere">
           <p class="what">{other.title}</p>

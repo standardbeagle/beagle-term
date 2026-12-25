@@ -1,4 +1,5 @@
 using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
 using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Surfaces;
@@ -8,7 +9,7 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// <summary>
 /// The ONE rule for what waits for the user and what an agent should pick up, for every project view, <c>bctl</c> and
 /// agent that asks (<c>project.attention</c>). It reads what the owners of these things say now (the notices, the
-/// surfaces, the terminals, GitHub's last answer) and keeps nothing.
+/// surfaces, the terminals, the backlog, GitHub's last answer) and keeps nothing.
 ///
 /// <para>The user is needed for four things only: a question or decision somebody put to them, a prompt a program stopped
 /// at, a sign-in only they can give, and something of BeagleTerm's own that does not work for them now. Everything else
@@ -35,7 +36,9 @@ internal static class NeedsYou
     /// <summary>A project's pull requests as last read, with what they belong to (<see cref="WorkPieces"/>).</summary>
     internal sealed record Work(string Key, string Name, GitHubWork GitHub, IReadOnlyList<WorkPiece> Pieces);
 
-    internal sealed record Facts(IReadOnlyList<Post> Posts, IReadOnlyList<SurfaceRecord> Surfaces, IReadOnlyList<Terminal> Terminals);
+    /// <param name="Planned">The backlog items whose plan asks the user something (<see cref="BacklogService.AskingUser"/>).</param>
+    internal sealed record Facts(IReadOnlyList<Post> Posts, IReadOnlyList<SurfaceRecord> Surfaces, IReadOnlyList<Terminal> Terminals,
+        IReadOnlyList<BacklogItem>? Planned = null);
 
     /// <summary>
     /// Whether a surface waits for the user: one asked to be reviewed, or a consent the daemon asks for. The daemon posts
@@ -88,6 +91,11 @@ internal static class NeedsYou
             else if (!t.PutAway && t.Live.Agent is not null && t.Live.Why?.Level == ActivityWhy.Stuck && !asking.Contains(t.Live.ProcessId))
                 agents.Add(In(t, AttentionKinds.Quiet, t.Live.Why.Headline, t.Live.Why.AgeFrom ?? t.Live.StartedAt));
         }
+
+        // One item is one wait, however many questions its plan has: they are answered together.
+        foreach (var i in facts.Planned ?? [])
+            if (i.Plan is { Questions.Count: > 0 } plan)
+                user.Add(new AttentionItem(AttentionKinds.Question, Short(plan.Questions[0]) ?? i.Title, Ms(plan.WrittenAt), i.Project, i.ProjectName, ItemId: i.Id));
 
         foreach (var work in works)
             foreach (var pr in work.GitHub.PullRequests)

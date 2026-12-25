@@ -139,7 +139,7 @@ function isOver(i: PlanAttentionItem, post: Post | undefined, seen: Seen, ask: n
   const gone = (id: string) => (seen.ended.get(id) ?? -1) >= ask;
   if (!post) {
     if (i.noticeId !== null) return gone(noticeAt(i.hostKey, i.noticeId));
-    if (i.owner === null) return false;
+    if (i.owner === null || i.itemId !== null) return false;
     // A notice outlives the daemon it was given to, a terminal does not.
     if (stopped) return true;
     if (i.surfaceId !== null) return gone(surfaceAt(i.owner.processId, i.surfaceId));
@@ -156,7 +156,7 @@ function asItem(q: QuestionItem, hostKey: string): PlanAttentionItem {
   return {
     kind: q.kind === 'thread' ? 'waiting' : q.kind === 'request' ? 'decision' : 'question',
     title: q.title, since: q.since, key: post?.projectKey ?? null, project: post?.projectName || null, projectKey: post?.windowKey ?? null,
-    guess: false, noticeId: post?.id ?? null, surfaceId: q.kind === 'surface' ? q.surface.id : null, number: null, url: null, readAt: null,
+    guess: false, noticeId: post?.id ?? null, surfaceId: q.kind === 'surface' ? q.surface.id : null, itemId: null, number: null, url: null, readAt: null,
     owner: owner === null ? null : { processId: owner, name: q.asker ?? q.where ?? 'a terminal', agent: null },
     hostKey, hostLabel: hostLabelOf(hostKey, null), heldKey: q.key
   };
@@ -167,7 +167,7 @@ function asQuestion(i: PlanAttentionItem, post: Post | undefined): QuestionItem 
   const base = { since: i.since, title: i.title, asker: i.owner?.name ?? null, where: i.project, group: i.projectKey };
   return post
     ? { ...base, kind: 'post', key: `post:${post.hostKey}:${post.id}`, post }
-    : { ...base, kind: 'listed', key: `listed:${i.hostKey}:${i.noticeId ?? i.surfaceId ?? i.owner?.processId ?? i.since}`, item: i };
+    : { ...base, kind: 'listed', key: `listed:${i.hostKey}:${i.noticeId ?? i.surfaceId ?? i.itemId ?? i.owner?.processId ?? i.since}`, item: i };
 }
 
 export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
@@ -187,7 +187,7 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
       if (isOver(item, post, src.seen, h.result.ask, src.stopped.has(h.result.daemonInstanceId))) continue;
       const held = post ? heldFor((q) => q.kind === 'post' && q.post.hostKey === post.hostKey && q.post.id === post.id)
         : item.surfaceId !== null ? heldFor((q) => q.kind === 'surface' && q.surface.id === item.surfaceId && (item.owner === null || q.surface.ownerProcessId === item.owner.processId))
-        : item.noticeId === null && item.owner !== null ? heldFor((q) => q.kind === 'thread' && terminalOf(q) === item.owner!.processId && !asksItself(q, src.holds))
+        : item.itemId === null && item.noticeId === null && item.owner !== null ? heldFor((q) => q.kind === 'thread' && terminalOf(q) === item.owner!.processId && !asksItself(q, src.holds))
         : undefined;
       const question = held ? { ...held, since: item.since } : asQuestion(item, post);
       if (used.has(question.key)) continue;

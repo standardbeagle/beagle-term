@@ -73,7 +73,7 @@ export async function open(browser: Browser, baseURL: string | undefined, size: 
   }
 }
 
-/** What is wider than the page, or runs out of its own box without being meant to scroll or to end in "…". */
+/** What is wider than the page, runs out of its own box without being meant to scroll or to end in "…", or lies over the text beside it. */
 export const overflowing = (frame: Locator) => frame.evaluate((el) => {
   const right = el.getBoundingClientRect().right + 1;
   return [...el.querySelectorAll<HTMLElement>('*')].filter((e) => {
@@ -83,7 +83,9 @@ export const overflowing = (frame: Locator) => frame.evaluate((el) => {
     let clipped = false;
     for (let a = e.parentElement; a && a !== el; a = a.parentElement) if (getComputedStyle(a).overflowX !== 'visible') { clipped = true; break; }
     const scrolls = e.scrollWidth > e.clientWidth + 1 && ['auto', 'scroll'].includes(getComputedStyle(e).overflowX);
-    return scrolls || (!clipped && r.right > right);
+    // Buttons kept at the right of their column run out of it at the left.
+    const covers = e.parentElement?.classList.contains('acts') && r.left < e.parentElement.getBoundingClientRect().left - 1;
+    return scrolls || covers || (!clipped && r.right > right);
   }).map((e) => `${e.tagName}.${e.className} ${e.textContent?.trim().slice(0, 40)}`);
 });
 

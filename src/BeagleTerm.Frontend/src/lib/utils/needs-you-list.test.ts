@@ -14,14 +14,13 @@ const ASK = 2;
 const iso = (ms: number) => new Date(ms).toISOString();
 
 const item = (over: Partial<AttentionItem>): AttentionItem => ({
-  kind: 'question', title: 'Which one?', since: AT - 500, key: null, project: null, guess: false, noticeId: null, surfaceId: null,
+  kind: 'question', title: 'Which one?', since: AT - 500, key: null, project: null, guess: false, noticeId: null, surfaceId: null, itemId: null,
   number: null, url: null, readAt: null, owner: null, ...over
 });
 const at = (hostKey: string, needsYou: AttentionItem[], o: { total?: number; error?: string } = {}): PlanHost<AskedAttention> => ({
   hostKey, label: hostKey, kind: 'ssh', error: o.error ?? null, unsupported: false,
   result: { ask: ASK, at: AT, daemonInstanceId: `daemon-${hostKey}`, needsYou, needsYouTotal: o.total ?? needsYou.length, forAgents: [], forAgentsTotal: 0, forAgentsAtLeast: false, terminalsNotPlaced: 0, projectsNotRead: 0 }
 });
-const owner = { processId: 't7', name: 'x', agent: null };
 const tooOld = (hostKey: string): PlanHost<AskedAttention> => ({ hostKey, label: hostKey, kind: 'ssh', result: null, error: 'too old', unsupported: true });
 
 const post = (id: string, over: Partial<Post> = {}): Post => ({
@@ -53,11 +52,11 @@ const cameUp = (key: string, asks: number): Seen => ({ since: new Map([[key, ask
 const keys = (o: Partial<NeedsYouSources>) => from(o).waits.map((w) => w.question.key);
 
 describe('needsYouFrom: the daemon decides', () => {
-  it('counts what a daemon lists and the window does not see: a prompt, an outage', () => {
-    const list = from({ hosts: [at('local', [item({ key: 'repo:/w/web', project: 'web', owner }), item({ kind: 'outage', noticeId: 'n9' })])] });
+  it('counts what a daemon lists and the window does not see: a question in a plan, an outage', () => {
+    const list = from({ hosts: [at('local', [item({ itemId: 'b1', key: 'repo:/w/web', project: 'web' }), item({ kind: 'outage', noticeId: 'n9' })])] });
     expect(list.total).toBe(2);
     expect(list.waits.map((w) => w.question.kind)).toEqual(['listed', 'listed']);
-    expect(list.waits.find((w) => w.item.owner !== null)!.item.projectKey).toBe('local:local|/w/web');
+    expect(list.waits.find((w) => w.item.itemId === 'b1')!.item.projectKey).toBe('local:local|/w/web');
   });
 
   it('does not count what its daemon was asked about and leaves out', () => {
@@ -88,11 +87,11 @@ describe('needsYouFrom: the daemon decides', () => {
   });
 
   it('adds those a host counts and does not list', () => {
-    expect(from({ hosts: [at('local', [item({ owner })], { total: 5 })] }).total).toBe(5);
+    expect(from({ hosts: [at('local', [item({ itemId: 'b1' })], { total: 5 })] }).total).toBe(5);
   });
 
   it('keeps the last word of a host that is silent now, marked as old', () => {
-    const [w] = from({ hosts: [at('cellar', [item({ owner })], { error: 'no answer' })] }).waits;
+    const [w] = from({ hosts: [at('cellar', [item({ itemId: 'b1' })], { error: 'no answer' })] }).waits;
     expect(w.item.old).toBe(true);
   });
 });

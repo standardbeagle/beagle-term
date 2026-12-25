@@ -33,7 +33,7 @@ export type QuestionItem =
   | (QuestionBase & { kind: 'post'; post: Post })
   | (QuestionBase & { kind: 'surface'; surface: Surface })
   | (QuestionBase & { kind: 'request' | 'thread'; entry: InboxEntry })
-  /** One its daemon lists and the window holds nothing of: an outage, a prompt it does not show (needs-you-list.ts). */
+  /** One its daemon lists and the window holds nothing of: a question in a plan, an outage (needs-you-list.ts). */
   | (QuestionBase & { kind: 'listed'; item: PlanAttentionItem });
 
 export interface QuestionSources {

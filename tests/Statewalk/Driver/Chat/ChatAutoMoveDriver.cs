@@ -132,11 +132,15 @@ sealed class ChatAutoMoveDriver : IScenarioDriver
                 await _queue.ApplyAsync(Chat, "threadUndo", null, _item);
                 _decided = _back = true;
                 return Reply.Done();
-            case "folderFails" or "folderFailsIdle":
+            case "folderFails":
                 _folder.SetException(new ChatQueueRefusedException("no folder"));
-                _failed = await Waits.UntilAsync(() => Item() is not { } item
-                    || ((string)item["state"]! == ChatQueueStates.Queued && item["suggested"] is not null));
+                _failed = await Waits.UntilAsync(() => Item() is { } item
+                    && (string)item["state"]! == ChatQueueStates.Queued && item["suggested"] is not null);
                 return _failed ? Reply.Done() : Reply.Fault("the message did not come back, marked");
+            case "folderFailsIdle":
+                // The message is marked first and sent after it: the mark alone does not say that the step is over.
+                _folder.SetException(new ChatQueueRefusedException("no folder"));
+                return await Waits.UntilAsync(() => Item() is null && Given() > 0) ? Reply.Done() : Reply.Fault("the message was not sent here");
             case "turnEnds" or "turnEndsMoving":
                 Volatile.Write(ref _running, false);
                 await _queue.OnTurnEndedAsync(Chat, ++_turn, AgentTurnOutcomes.Done).WaitAsync(TimeSpan.FromSeconds(20));
@@ -144,6 +148,8 @@ sealed class ChatAutoMoveDriver : IScenarioDriver
             default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
         }
     }
+
+    private int Given() { lock (_given) return _given.Count; }
 
     private Dictionary<string, object?>? Item() => _queue.Snapshot(Chat).Items.FirstOrDefault(i => (string)i["id"]! == _item);
 
@@ -159,8 +165,7 @@ sealed class ChatAutoMoveDriver : IScenarioDriver
 
     private Reply Message()
     {
-        int given;
-        lock (_given) given = _given.Count;
+        var given = Given();
         var queue = _queue.Snapshot(Chat);
         if (queue.Paused is { } why) return Reply.Fault($"the queue is paused: {why}");
         if (Volatile.Read(ref _asked) != 1) return Reply.Fault("the judge was asked again");

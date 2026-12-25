@@ -94,6 +94,44 @@ public sealed class WebHostHttpTests : IAsyncLifetime
             Assert.DoesNotContain("access-control-", r.Head, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// A page on another port of the same name is the same site: its GET brings the cookie and names no Origin.
+    /// Every kind of address is asked, so one that goes around the rule shows here.
+    /// </summary>
+    [Theory]
+    [InlineData("GET", "/")]
+    [InlineData("GET", "/index.html")]
+    [InlineData("GET", WebHost.VersionPath)]
+    [InlineData("GET", "/missing")]
+    [InlineData("GET", "/api/session")]
+    [InlineData("POST", "/api/session")]
+    [InlineData("GET", WebDownloads.FilePath + "x")]
+    [InlineData("GET", "/ws")]
+    public async Task APageOfAnotherOrigin_IsRefusedOnEveryAddress(string method, string path)
+    {
+        string[] upgrade = path == "/ws"
+            ? ["Origin: https://" + Name, "Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="]
+            : [];
+        string[] body = method == "POST" ? ["Origin: https://" + Name, "Content-Type: application/json", "Content-Length: 0"] : [];
+        foreach (var site in new[] { "same-site", "cross-site" })
+        {
+            var refused = await SendAsync(method, path, Name, ["Sec-Fetch-Site: " + site, "Sec-Fetch-Mode: no-cors", "Sec-Fetch-Dest: empty", .. upgrade, .. body]);
+            Assert.Equal(403, refused.Status);
+            Assert.Contains("Cross-Origin-Resource-Policy: same-origin", refused.Head);
+        }
+        // The same request from the app itself gets past the rule, so it is the rule that refused.
+        var own = await SendAsync(method, path, Name, ["Sec-Fetch-Site: same-origin", .. upgrade, .. body]);
+        Assert.NotEqual(403, own.Status);
+    }
+
+    [Fact]
+    public async Task ALinkFromAnotherPage_StillOpensTheApp()
+    {
+        string[] link = ["Sec-Fetch-Site: same-site", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: document"];
+        Assert.Equal(302, (await SendAsync("GET", "/", Name, link)).Status);
+        Assert.Equal(200, (await SendAsync("GET", "/index.html", Name, link)).Status);
+    }
+
     [Fact]
     public async Task EveryResponse_CarriesTheSecurityHeaders_RefusalsIncluded()
     {

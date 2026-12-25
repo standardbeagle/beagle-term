@@ -43,7 +43,6 @@ const WAITING: Record<string, number> = {
   'lib/components/posts/PostCard.svelte': 1,
   'lib/components/project/ProjectDockLines.svelte': 1,
   'lib/components/project/ProjectPanel.svelte': 1,
-  'lib/components/rail/BacklogLens.svelte': 3,
   'lib/components/rail/DesktopRow.svelte': 1,
   'lib/components/rail/ProjectNotices.svelte': 1,
   'lib/components/rail/ProjectsLens.svelte': 1,

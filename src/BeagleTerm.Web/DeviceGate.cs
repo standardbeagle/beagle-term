@@ -140,6 +140,16 @@ internal static partial class DeviceGate
     /// </summary>
     private static readonly string[] BacklogMove = ["plan:move"];
 
+    /// <summary>
+    /// Start agents too: have an item planned now, start a ready one first or hold it back, answer a
+    /// plan's question. Each is about something that is in the backlog already.
+    /// </summary>
+    private static readonly string[] BacklogReady = ["backlog:planNow", "backlog:start", "backlog:hold", "backlog:answerPlan"];
+
+    /// <summary>All that a device's <see cref="BacklogReady"/> may carry.</summary>
+    private static readonly FrozenSet<string> BacklogReadyFields =
+        new[] { "sessionManagerId", "sessionId", "id", "revision", "held", "answers", "correlationId", "requestId" }.ToFrozenSet(StringComparer.Ordinal);
+
     /// <summary>Pushed: a host's backlog changed (to every socket, like the other host-wide pushes).</summary>
     private static readonly string[] BacklogPushes = ["backlog:changed", "backlog:removed", "backlog:state"];
 
@@ -282,7 +292,7 @@ internal static partial class DeviceGate
         }.Concat(AgentInput).ToFrozenSet(StringComparer.Ordinal),
         [Approve] = FrozenSet<string>.Empty,
         [Terminal] = AnyTerminalInput.Concat(NewTerminal).Concat(AddonSwitch).ToFrozenSet(StringComparer.Ordinal),
-        [Agents] = AgentStart.Concat(BacklogMove).Concat(AddonSwitch).ToFrozenSet(StringComparer.Ordinal),
+        [Agents] = AgentStart.Concat(BacklogMove).Concat(BacklogReady).Concat(AddonSwitch).ToFrozenSet(StringComparer.Ordinal),
         [Files] = FileTransfer.Concat(FileBrowse).Concat(FileEdit).ToFrozenSet(StringComparer.Ordinal),
         [Chats] = ChatTypes.ToFrozenSet(StringComparer.Ordinal),
     }.ToFrozenDictionary(StringComparer.Ordinal);
@@ -309,6 +319,8 @@ internal static partial class DeviceGate
         }
         if (type == "backlog:add") return RefuseAgentStart(payload);
         if (type == "plan:move") return RefuseMove(payload);
+        if (BacklogReady.Contains(type))
+            return payload.ValueKind == JsonValueKind.Object && payload.EnumerateObject().All(f => BacklogReadyFields.Contains(f.Name)) ? null : "agents";
         if (type == "acp:setPermission" && IsUserOnly(payload) && !scopes.Contains(Terminal)) return "scope";
         if (FileEdit.Contains(type) && !scopes.Contains(Terminal)) return "scope";
         if (type is "chat:start" or "chat:resume") return RefuseChatStart(scopes, type, payload);

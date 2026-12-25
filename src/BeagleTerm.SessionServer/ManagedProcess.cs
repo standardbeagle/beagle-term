@@ -33,6 +33,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// used to be parseable lines. For a pipe the ring is the transcript, replayed on attach.
     /// </summary>
     private readonly PtyOutputPump _pump;
+    private readonly TerminalAnswerWriter? _answers;
+
+    /// <summary>See <see cref="TerminalAnswerWriter.UnderWay"/>.</summary>
+    internal int AnswersUnderWay => _answers?.UnderWay ?? 0;
 
     /// <summary>Id of the client currently holding this process, or null when detached.</summary>
     public string? AttachedClientId => _pump.AttachedClientId;
@@ -1675,6 +1679,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             _pump.OscObserver = OnOsc;
             _pump.ResetObserver = OnFullReset;
+            // A read-only terminal has no program that reads.
+            if (connection is not FeedConnection)
+                _pump.Answer = (_answers = new TerminalAnswerWriter($"Process {id}", bytes =>
+                {
+                    if (Model.State == ProcessModelState.Exited) return;
+                    lock (_inputWriteLock) WriteLocked(bytes, typist: null);
+                })).Write;
             // Nested alternate screens stack only for genuine nesting, which needs to know who is
             // drawing (Terminal.AltScreenStack.cs); null where that cannot be known.
             _pump.ScreenOwners = _foreground = PtyScreenOwners.For(connection);
@@ -2516,10 +2527,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             if (!_answeredQuestions.Take(name)) return null;
         }
+        if (!_pump.TakesReply(name)) return null; // the daemon has answered it (TerminalQuestions)
         var written = false;
         try
         {
-            var outcome = WriteInputUnless(null, base64Data, fromUser, typist);
+            var outcome = WriteInputUnless(null, base64Data, fromUser, typist, named: true);
             written = outcome is null;
             return outcome;
         }
@@ -2576,14 +2588,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal InputOutcome? WriteInputUnless(Func<InputOutcome?> refuse, string base64Data) => WriteInputUnless(refuse, base64Data, false, null);
 
-    private InputOutcome? WriteInputUnless(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist)
+    private InputOutcome? WriteInputUnless(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist, bool named = false)
     {
         Interlocked.Increment(ref _inputsUnderWay);
-        try { return WriteCounted(refuse, base64Data, fromUser, typist); }
+        try { return WriteCounted(refuse, base64Data, fromUser, typist, named); }
         finally { Interlocked.Decrement(ref _inputsUnderWay); }
     }
 
-    private InputOutcome? WriteCounted(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist)
+    private InputOutcome? WriteCounted(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist, bool named)
     {
         byte[] bytes;
         try { bytes = DecodeInput(base64Data); }
@@ -2592,6 +2604,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             RefuseTyping(typist, base64Data);
             throw;
         }
+        if (!named) _pump.NoteTyped(bytes);
         // What was in force before the key: a question the program asks in reply to it is a new one, and stays.
         var (reported, records) = ReportedNow();
         var at = StatusClock.GetUtcNow().UtcDateTime;

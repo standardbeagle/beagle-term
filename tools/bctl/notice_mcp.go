@@ -219,6 +219,24 @@ func noticeMCPTools() []mcpTool {
 				return listed, err
 			},
 		},
+		{
+			Name: "notice_takeover",
+			Description: "You go on with the work of an agent that ENDED, in another conversation: ask the user whether you get " +
+				"its open questions, the answers it has not read and its messages, instead of asking them again. The user sees one " +
+				"card that names you both, and decides; nothing is yours before. A message in your mailbox says how it ended. " +
+				"An agent that was resumed gets them by itself: do not call this for your own conversation. " +
+				"Returns {asked, noticeId, title, hint}.",
+			InputSchema: schema(map[string]map[string]any{
+				"id": str("The id of any one question that agent asked (notice_list)."),
+			}, "id"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				id := strArg(a, "id")
+				if id == "" {
+					return "", errors.New("id is required")
+				}
+				return noticeCall(s, a, "notice.takeOver", map[string]any{"id": id})
+			},
+		},
 	}
 }
 

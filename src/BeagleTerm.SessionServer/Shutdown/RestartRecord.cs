@@ -24,6 +24,8 @@ internal sealed record RestartEntry
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? PaneWindow { get; init; }
     /// <summary>The conversation of a chat, or of the agent its shell ran: <c>acp:&lt;id&gt;</c>, <c>claude:&lt;id&gt;</c>.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Conversation { get; init; }
+    /// <summary>A <c>/claude</c> chat: a program without a screen. It comes back as its conversation, never as a terminal.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool Chat { get; init; }
     /// <summary>It ended by itself, at this time. A computer going down ends the shells before the server that watches them.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public DateTimeOffset? EndedAt { get; init; }
 
@@ -62,12 +64,17 @@ internal sealed record RestartEntry
 /// <param name="RestartedAt">When the computer started again, when that is what ended it.</param>
 internal sealed record LostWork(RestartEntry Entry, string Cause, DateTimeOffset? RestartedAt)
 {
+    /// <summary>The computer, or the sign-in, that ran it is over (<see cref="BootIdentity.EndedEverything"/>).</summary>
+    public bool EndedEverything { get; init; }
+
     /// <summary>
     /// The folder to open it in, instead of the one a window asked for: where the user was, when the window only named where
-    /// the terminal was first started (or nothing). A folder the user chose in the window is theirs.
+    /// the terminal was first started (or nothing). A folder the user chose in the window is theirs; after a restart of the
+    /// computer the window was told the folder (<see cref="LostWorkAnswer"/>), so the one it names is always that.
     /// </summary>
     internal string? FolderInsteadOf(string? asked) =>
-        string.IsNullOrEmpty(asked) || Entry.StartedIn is { } started && SamePath(asked, started) ? Entry.Folder : null;
+        // Claude finds a conversation by the folder it was started in.
+        Entry.Chat ? null : string.IsNullOrEmpty(asked) || !EndedEverything && Entry.StartedIn is { } started && SamePath(asked, started) ? Entry.Folder : null;
 
     private static bool SamePath(string a, string b) => string.Equals(Path.TrimEndingDirectorySeparator(a), Path.TrimEndingDirectorySeparator(b),
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
@@ -192,8 +199,8 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
                 if (StillRuns(server) || _time.GetUtcNow() - server.WrittenAt > Ttl) return null;
                 var cause = BootIdentity.CauseOf(server.Boot, _boot);
                 // It ended while the computer ran on: that was its own end, not a loss.
-                if (entry.EndedAt is not null && cause != LossCauses.Machine) return null;
-                return new(entry, cause, cause == LossCauses.Machine ? _boot.At : null);
+                if (entry.EndedAt is not null && !BootIdentity.EndedEverything(server.Boot, _boot)) return null;
+                return new(entry, cause, cause == LossCauses.Machine ? _boot.At : null) { EndedEverything = BootIdentity.EndedEverything(server.Boot, _boot) };
             }
             return null;
         }

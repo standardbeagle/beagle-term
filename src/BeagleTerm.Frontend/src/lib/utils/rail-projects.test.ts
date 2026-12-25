@@ -74,6 +74,9 @@ describe('buildProjects (spec v11 §6)', () => {
     expect(v.other).toEqual([]);
     // An unpinned folder the host recorded is where a raw terminal was: not a Recent project either.
     expect(v.recent).toEqual([]);
+    // Unless work waits for it.
+    const scratch = regEntry('folder:devbox|/srv/scratch', 'scratch', '/srv/scratch', false);
+    expect(buildProjects([], [], [scratch], [], 0, new Set([scratch.key])).recent.map((r) => r.name)).toEqual(['scratch']);
   });
 
   it('a pinned folder project is single-system: the same path on two hosts is two projects', () => {

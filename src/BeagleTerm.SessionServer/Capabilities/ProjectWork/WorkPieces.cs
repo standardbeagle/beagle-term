@@ -92,10 +92,10 @@ internal static class WorkPieces
             // It stands in another repository, whose branches say nothing here: the item is what it belongs to.
             if (item.ProcessId is { } starter && away.Remove(starter, out var gone)) piece.Terminals.Add((gone, WorkLinkProofs.Terminal));
         }
-        foreach (var item in BacklogOrder.WithinProject(items.Where(i => i.State == BacklogStates.Queued)))
+        foreach (var item in BacklogOrder.WithinProject(items.Where(i => i.IsWaiting)))
             Of("item:" + item.Id).Items.Add((item, WorkLinkProofs.Itself));
         // Work that ended and a shell say something about a piece that is there, and make none.
-        foreach (var item in items.Where(i => !i.IsActive && i.State != BacklogStates.Queued))
+        foreach (var item in items.Where(i => !i.IsActive && !i.IsWaiting))
             if (item.Worktree is { } tree && drafts.TryGetValue("branch:" + tree.Branch, out var piece)) piece.Items.Add((item, WorkLinkProofs.Branch));
         foreach (var (at, branch) in shells)
             if (drafts.TryGetValue("branch:" + branch, out var piece)) piece.Terminals.Add((at, WorkLinkProofs.Branch));
