@@ -507,17 +507,17 @@ public sealed partial class SessionServer : IAsyncDisposable
             SettleOutcome = (pid, at) => _processHandler.SettleOutcome?.Invoke(pid, at) ?? false,
             OutcomeOf = pid => _activityPublisher?.OutcomeOf(pid),
         };
-        void Acted(string pid)
+        void Heard(string pid, Action<string> act)
         {
             if (!follow.HasOpenItems(pid)) return;
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                try { follow.Acted(pid); }
+                try { act(pid); }
                 catch (Exception ex) { ServerLog.Log($"inbox follow: act on {pid} failed ({ex.GetType().Name})"); }
             });
         }
-        _processHandler.UserActed = Acted;
-        _surfaceHandler.Answered = Acted;
+        _processHandler.UserActed = pid => Heard(pid, follow.Acted);
+        _surfaceHandler.Answered = pid => Heard(pid, follow.Answered);
         _processHandler.Looked = follow.Look;
         return follow;
     }
@@ -575,6 +575,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             _messageHandler.StartDeliveries();
             _messageHandler.MailUnheardAnswers(_noticeHandler.Delivery);
+            _noticeHandler.Store.PutAwayReadQuestions();
             // A terminal that ended while no daemon ran, or before this rule: what it asked is told so now.
             foreach (var pid in _noticeHandler.Store.GonePosters()) PosterGone(pid);
         };
