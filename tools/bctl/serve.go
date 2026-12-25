@@ -61,7 +61,8 @@ func serveUsage() string {
   bctl serve run <entry> [<path>] [--host <uri>] [--no-wait] [--timeout <s>]   Start one (an id or label from
                                  the list, or "static") as an operation in that folder; waits until it listens and
                                  prints its URL (open it with: bctl open --panel <url>). One already running is
-                                 not started again`
+                                 not started again. A server comes back by itself after the session server
+                                 stopped; any other script (build, deploy) does not`
 }
 
 func parseServeArgs(args []string) (serveOptions, error) {
@@ -145,6 +146,13 @@ func pickServeEntry(d serveDetect, name string) (serveEntry, error) {
 		}
 		return serveEntry{}, fmt.Errorf("%q names %d entries; give one of: %s", name, len(byLabel), strings.Join(ids, ", "))
 	}
+}
+
+// isServer says whether an entry is a server, which is meant to keep running and so is started again after the
+// session server stopped. The daemon marks those (serveLike), and the static server is one by what it is. serve.detect
+// lists a project's other scripts too (build, deploy): those are commands, and a command never runs again by itself.
+func (d serveDetect) isServer(e serveEntry) bool {
+	return e.ServeLike || (d.Static != nil && e.ID == d.Static.ID)
 }
 
 func writeServeList(w io.Writer, d serveDetect) {
@@ -270,7 +278,8 @@ func serveRun(c caller, path, name string, wait bool, timeoutSec int) (map[strin
 		}
 		return result, nil
 	}
-	opID, processID, err := startSpawn(c, spawnSpec{cwd: d.Directory, command: append([]string{*entry.Command}, entry.Args...), title: entry.Title, longLived: true})
+	opID, processID, err := startSpawn(c, spawnSpec{cwd: d.Directory, command: append([]string{*entry.Command}, entry.Args...), title: entry.Title,
+		longLived: true, rerun: d.isServer(entry)})
 	if err != nil {
 		return nil, err
 	}
@@ -330,7 +339,8 @@ func serveMCPTools() []mcpTool {
 			Name: "serve_run",
 			Description: "Start one entry from serve_list (its id, its label such as \"dev\", or \"static\") as an operation in that " +
 				"folder, wait until it listens and return its url, operationId and processId. One already running is not started " +
-				"again (alreadyRunning: true, with its url). Then show the page with the ui tool's browser domain or " +
+				"again (alreadyRunning: true, with its url). A server comes back by itself after the session server stopped; any " +
+				"other script (build, deploy) does not. Then show the page with the ui tool's browser domain or " +
 				"`bctl open --panel <url>`.",
 			InputSchema: schema(map[string]map[string]any{
 				"path":    pathProp,

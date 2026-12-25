@@ -320,7 +320,7 @@ public sealed class ShutdownLiveUpgradeTests
         var text = ShutdownPlanner.LiveNoteText("replaced by a newer build", comesBack: true);
         Assert.Contains("keeps running", text);
         Assert.Contains("carry on", text);
-        Assert.Contains("restarts this terminal by itself", text);
-        Assert.DoesNotContain("restarts this terminal by itself", ShutdownPlanner.LiveNoteText("r", comesBack: false));
+        Assert.Contains("resumes its conversation by itself", text);
+        Assert.DoesNotContain("resumes its conversation by itself", ShutdownPlanner.LiveNoteText("r", comesBack: false));
     }
 }

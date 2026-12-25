@@ -387,8 +387,8 @@ Efficiency section (`fleet:stats`) render it.
   released when it exits, so the queue counts it and agent-launched work waits behind it; the host may
   go over its slots meanwhile. Everything else waits as above: a terminal's `bctl` or MCP call (its
   token proves which terminal; one this daemon did not issue still counts as a terminal), a relay through
-  the window for one, a launch the daemon makes by itself (a backlog drain, an operation re-run after a
-  replace). The window's claim is unverified (security requirement 6): a same-user process posing as the window
+  the window for one, a launch the daemon makes by itself (a backlog drain, an operation started with `--rerun` that
+  a replace cut off). The window's claim is unverified (security requirement 6): a same-user process posing as the window
   could skip the wait. A caller cannot claim the user's rule: a
   token marks its connection a terminal's, which is never a window.
 - **A slot names where its terminal came from.** Each agent hold carries an `origin=<host>/<processId>`
@@ -440,7 +440,8 @@ Efficiency section (`fleet:stats`) render it.
 - **Queue wrap.** A spawn whose caller says `launch: operation|template|rerun` (bctl `op start`
   sends `operation`) runs as `tman run [--queue q] --label kind=<kind> --label owner=beagleterm
   --label btop=<token> -- cmd args` where the host has tman. The kind is the caller's, else inferred
-  (`FleetKinds.Infer`). tman, fleet-run and bt-e2e are never wrapped; a command the user types never
+  (`FleetKinds.Infer`). `launch: rerun` is a press of Rerun on a check; it has nothing to do with `rerun: true`, which
+  asks for a re-run after the server stopped. tman, fleet-run and bt-e2e are never wrapped; a command the user types never
   has `launch`.
 - **Long-lived launches book as services.** One decision, `LaunchBooking.IsLongLived`: the starter declared it
   (`process.spawn {longLived: true}` — `bctl op start --service`, run_command `long_lived`, `bctl serve run` /
