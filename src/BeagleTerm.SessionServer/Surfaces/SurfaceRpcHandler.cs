@@ -648,14 +648,15 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, bad, ct);
             return;
         }
-        // Not named: it stays about the terminal it was about.
-        var about = TerminalReference.Read(request.GetParam("terminal"), LocateTerminal);
+        // Not named: it stays about the terminal it was about. A null says it is about the emitter's own again.
+        var terminal = request.GetParam("terminal");
+        var about = TerminalReference.Read(terminal, LocateTerminal);
         if (about.Error is not null)
         {
             await RefuseAsync(client, request, new(about.Error, new { reason = about.Reason }), ct);
             return;
         }
-        var (put, stored) = Store.PutAndGet(outcome.Record! with { Terminal = about.Terminal ?? prior.Terminal }, update: true);
+        var (put, stored) = Store.PutAndGet(outcome.Record! with { Terminal = terminal is null ? prior.Terminal : about.Terminal }, update: true);
         if (PutRefusal(put) is { } refusal)
         {
             await RefuseAsync(client, request, refusal, ct);

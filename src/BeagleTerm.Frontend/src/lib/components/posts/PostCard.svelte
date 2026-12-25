@@ -61,7 +61,11 @@
     onMarkRead?: () => void;
   }
 
-  let { post, live = true, overlays, onError = () => {}, onDismissed = () => {}, showDismiss = true, onMarkRead }: Props = $props();
+  let { post, live = true, overlays, onError: tell, onDismissed = () => {}, showDismiss = true, onMarkRead }: Props = $props();
+
+  /** What a press could not do, said here when whoever shows the card does not say it (the carousel). */
+  let refusal = $state<string | null>(null);
+  const onError = (message: string | null) => (tell ? tell(message) : (refusal = message));
 
   const open = $derived(live && inQueue(post));
   /** The live surface this post is, when its emitter still shows it: drawn here, answered here. */
@@ -180,6 +184,7 @@
       <span class="muted">its terminal is not on a desktop</span>
     {/if}
   </p>
+  {#if refusal}<p class="refusal" role="alert" data-testid="post-refusal">{refusal}</p>{/if}
   <!-- Above the scroll: with the focus on an option far down a long text, the question is still there to read. -->
   <h2 class="title" class:stale={!live} class:unread={!post.readAt && open}>{noticeHeadline(post)}</h2>
   <div class="scroll" class:stale={!live}>
@@ -349,6 +354,12 @@
     flex: none;
   }
   .where,
+  .refusal {
+    margin: 0;
+    padding: 4px 14px;
+    color: var(--accent-red);
+    font-size: var(--fs-meta);
+  }
   .muted {
     color: var(--text-muted);
     overflow: hidden;

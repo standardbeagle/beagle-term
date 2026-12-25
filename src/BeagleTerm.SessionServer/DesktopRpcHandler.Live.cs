@@ -59,7 +59,7 @@ internal sealed partial class DesktopRpcHandler
     private sealed record DesktopCandidate(string Id, string Name, string? Owner, bool Local, bool Detached);
 
     private sealed record ProcessCandidate(string Id, string? DaemonProcessId, string Name, string DesktopId,
-        string DesktopName, string? Owner, bool Local);
+        string DesktopName, string? Owner, bool Local, string? RunsOn = null);
 
     /// <summary>
     /// <c>desktop.resolve {desktop?, process?}</c> → <c>{desktop?: answer, process?: answer}</c>, each
@@ -138,12 +138,15 @@ internal sealed partial class DesktopRpcHandler
         var own = _layout.ListDesktops().Desktops;
         var ownIds = own.Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
         var processes = own.SelectMany(d => d.Processes.Select(p =>
-                new ProcessCandidate(p.Id, p.DaemonProcessId, p.Name, d.Id, d.Name, null, true)))
+                new ProcessCandidate(p.Id, p.DaemonProcessId, p.Name, d.Id, d.Name, null, true, RemoteSourceOf(p.SourceKind, p.SourceUri))))
             .Concat(_forwarding.Directory.Where(e => !ownIds.Contains(e.Id)).SelectMany(e => e.Processes.Select(p =>
                 new ProcessCandidate(p.Id, p.DaemonProcessId, p.Name, e.Id, e.Name, e.Owner, false))))
             .ToList();
         return DesktopReference.Resolve(processes, reference, p => p.Id, p => p.Name, p => p.DaemonProcessId);
     }
+
+    /// <summary>The host a tile's terminal runs on when it is not this one: a desktop here can show another host's.</summary>
+    private static string? RemoteSourceOf(string? kind, string? uri) => kind is null or "local" && string.IsNullOrEmpty(uri) ? null : uri ?? kind;
 
     /// <summary>
     /// The terminal a post names (<see cref="TerminalReference"/>): one that runs here by its pane or process id
@@ -154,21 +157,24 @@ internal sealed partial class DesktopRpcHandler
     {
         if (live(who) is { } here) return new(here);
         if (who[0] == '%') return TerminalReference.Answer.Unknown(who);
-        var (match, hits) = ResolveProcess(who);
-        var shown = called(who).ToList();
-        if (shown.Count > 0)
+        var found = new Dictionary<string, Posts.PostTerminal>(StringComparer.Ordinal);
+        foreach (var t in called(who)) found.TryAdd(t.ProcessId, t);
+        var byName = found.Count > 0;
+        // One terminal can be drawn on two desktops, also on another host's: that is still one.
+        foreach (var h in ResolveProcess(who).Hits)
         {
-            // Another host's of the same name makes it a guess, and a guess sends the user to the wrong terminal.
-            var far = hits.Any(h => !h.Local && h.DaemonProcessId is { Length: > 0 } && string.Equals(h.Name, who, StringComparison.OrdinalIgnoreCase));
-            return shown.Count > 1 || far ? TerminalReference.Answer.Ambiguous(who) : new(shown[0]);
+            if (h.DaemonProcessId is not { Length: > 0 } id || found.ContainsKey(id)) continue;
+            // Beside a terminal of exactly this name, only another of exactly this name makes it a guess.
+            if (byName && !string.Equals(h.Name, who, StringComparison.OrdinalIgnoreCase)) continue;
+            if (live(id) is { } running) found[id] = running;
+            else if (!h.Local || h.RunsOn is not null) found[id] = new(id, h.Name, Host: h.RunsOn ?? h.Owner);
         }
-        // One terminal can be drawn on two desktops: that is still one.
-        var ids = hits.Select(h => h.DaemonProcessId).OfType<string>().Where(id => id.Length > 0).Distinct(StringComparer.Ordinal).ToList();
-        if (match == DesktopReferenceMatch.Many && ids.Count > 1) return TerminalReference.Answer.Ambiguous(who);
-        if (ids.Count != 1) return TerminalReference.Answer.Unknown(who);
-        var hit = hits.First(h => h.DaemonProcessId == ids[0]);
-        if (!hit.Local) return new(new Posts.PostTerminal(ids[0], hit.Name, Host: hit.Owner));
-        return live(ids[0]) is { } running ? new(running) : TerminalReference.Answer.Unknown(who);
+        return found.Count switch
+        {
+            0 => TerminalReference.Answer.Unknown(who),
+            1 => new(found.Values.First()),
+            _ => TerminalReference.Answer.Ambiguous(who),
+        };
     }
 
     /// <summary>

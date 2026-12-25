@@ -509,6 +509,26 @@ public class DesktopChangedRpcTests : IAsyncLifetime
         Assert.Equal(here, Locate("build", here).Terminal);
         Assert.Equal("ambiguous-terminal", Locate("build", here, here with { ProcessId = "here-2" }).Reason);
         Assert.Equal("ambiguous-terminal", Locate("psbash-neon", here with { Name = "psbash-neon" }).Reason);
+        // One this host runs, shown on another host's desktop: still one.
+        Assert.Equal("proc-9", Locate("psbash-neon", here with { ProcessId = "proc-9", Name = "psbash-neon" }).Terminal!.ProcessId);
+    }
+
+    /// <summary>A desktop of this host can show a terminal of another: this daemon does not run it, and it is no ended one.</summary>
+    [Fact]
+    public async Task ATerminalOfAnotherHost_OnADesktopOfThisOne_IsFound_AndAnEndedOneHereIsNot()
+    {
+        await _cli.SendAsync("desktop.create", new { id = "mixed", name = "mixed" });
+        Result(await _cli.SendAsync("desktop.addProcess", new { desktopId = "mixed", process = new
+            { id = "far-tile", name = "neon", type = "pty", daemonProcessId = "proc-far", sourceKind = "ssh", sourceUri = "ssh://me@box" } }));
+        Result(await _cli.SendAsync("desktop.addProcess", new { desktopId = "mixed", process = new
+            { id = "own-tile", name = "gone", type = "pty", daemonProcessId = "proc-gone" } }));
+        var handler = _server.DesktopsForTests;
+        foreach (var who in new[] { "neon", "proc-far" })
+        {
+            var found = handler.LocateTerminal(who, _ => null, _ => []).Terminal;
+            Assert.Equal(("proc-far", "ssh://me@box"), (found!.ProcessId, found.Host));
+        }
+        Assert.Equal("no-terminal", handler.LocateTerminal("gone", _ => null, _ => []).Reason);
     }
 
     /// <summary>

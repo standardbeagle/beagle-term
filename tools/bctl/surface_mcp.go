@@ -57,7 +57,7 @@ func surfaceCall(s *mcpServer, a map[string]any, method string, params map[strin
 		if err != nil {
 			return "", errors.New(msgRefusalText(err))
 		}
-		return string(r), nil
+		return withTerminalNote(params, r), nil
 	})
 }
 
@@ -357,7 +357,8 @@ func askSurface(c caller, self, id string, params map[string]any, waitSeconds fl
 	if err != nil {
 		return "", err
 	}
-	if _, err := c.Call("surface.post", params); err != nil {
+	posted, err := c.Call("surface.post", params)
+	if err != nil {
 		return "", errors.New(msgRefusalText(err))
 	}
 	// Acknowledged with the wait below, so they cannot answer it, and only once the new question is up.
@@ -371,6 +372,9 @@ func askSurface(c caller, self, id string, params map[string]any, waitSeconds fl
 		return "", err
 	}
 	got.ackAll()
+	if terminalNotTaken(params, posted) {
+		return withTerminalNote(params, []byte(answer)), nil
+	}
 	return answer, nil
 }
 

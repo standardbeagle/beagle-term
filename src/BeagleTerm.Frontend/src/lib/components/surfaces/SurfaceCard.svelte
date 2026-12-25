@@ -206,8 +206,12 @@
   /** To the terminal it is about. Imported where it is used, as below: the card does not pull the desktop store in. */
   async function goThere() {
     if (!surface.terminal) return;
-    const { goToTerminal } = await import('$lib/utils/post-owner');
-    error = await goToTerminal(surface.terminal);
+    try {
+      const { goToTerminal } = await import('$lib/utils/post-owner');
+      error = await goToTerminal(surface.terminal);
+    } catch {
+      error = 'The button could not be carried out.';
+    }
   }
 
   async function press(action: SurfaceAction) {

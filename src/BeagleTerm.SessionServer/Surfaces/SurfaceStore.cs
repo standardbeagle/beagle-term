@@ -918,6 +918,13 @@ internal sealed class SurfaceStore
         return ids.Length;
     }
 
+    /// <summary>Whether a surface of another terminal, still up, is about <paramref name="processId"/>.</summary>
+    internal bool LeadsTo(string processId)
+    {
+        lock (_lock)
+            return _owners.Any(o => o.Key != processId && !o.Value.Gone && o.Value.Surfaces.Values.Any(r => r.Terminal?.ProcessId == processId));
+    }
+
     /// <summary>
     /// What <paramref name="from"/> asked the user and has not heard becomes <paramref name="to"/>'s, the process that
     /// resumed its agent (<see cref="ConversationFollow"/>): its open questions and their answers, on disk first
@@ -929,6 +936,7 @@ internal sealed class SurfaceStore
     {
         IReadOnlyList<Posts.Post> changed;
         List<string> surfaces = [];
+        List<SurfaceRecord> about = [];
         lock (_unheardGate)
         {
             lock (_lock)
@@ -964,12 +972,21 @@ internal sealed class SurfaceStore
                     }
                     if (!source.Gone) surfaces = [.. moved.Select(p => p.AnswerThread).Where(source.Surfaces.ContainsKey)];
                 }
+                // Whoever shows it: a surface about the terminal that ended is about the one its agent goes on in.
+                foreach (var (process, owner) in _owners)
+                    foreach (var r in owner.Surfaces.Values.Where(r => r.Terminal?.ProcessId == from).ToList())
+                    {
+                        var next = r with { Terminal = r.Terminal! with { ProcessId = to, PaneId = paneId }, Seq = NextSeq() };
+                        owner.Surfaces[r.Id] = next;
+                        if (process != from) about.Add(next);
+                    }
             }
             SyncLocked(to);
         }
         // The question is in the Inbox, answerable; its old place beside a terminal whose agent has left is not.
         foreach (var id in surfaces) Remove(from, id, "withdrawn");
         foreach (var p in changed) posts.Announce(p);
+        foreach (var r in about) Announce(r);
         Wake(from);
         Wake(to);
         return true;

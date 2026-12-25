@@ -18,6 +18,8 @@ import { surfaces } from '$lib/stores/surfaces.svelte';
 import { interviewPopup, isInterview } from '$lib/stores/interview-popup.svelte';
 import { openReviewHome } from './review-homes';
 import type { InboxAct } from './inbox-items';
+import { desktopStore } from '$lib/stores/desktop.svelte';
+import { flashTerminal } from './flash-terminal';
 import { openNode, type ChatSelector } from './rail-open';
 import { workFocusOf } from './rail-nodes';
 import { hostReconnect } from './connection-summary';
@@ -54,13 +56,25 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       // An ended turn's row is read by being opened.
       if (act.act === 'open' && act.settles) turnOutcomes.settle(act.settles);
       openNode(act.ref, ctx.chats);
+      // The user may be there already, or it may have left meanwhile: the press is answered either way.
+      if (act.act === 'go-terminal' && act.ref.to === 'process') {
+        const { desktopId, processId } = act.ref;
+        if (!desktopStore.desktops.find((d) => d.id === desktopId)?.processes.some((p) => p.id === processId)) {
+          (ctx.notice ?? ctx.say)?.('That terminal is no longer on its desktop.');
+          return;
+        }
+        flashTerminal(act.ref);
+      }
       if (!ctx.stay) ctx.focusWork?.(workFocusOf(act.ref));
       return;
     case 'show-terminal': {
       const id = act.daemonProcessId;
       void pressShowTerminal(id, () => showTerminal(id)).then((refused) => {
         if (refused) (ctx.notice ?? ctx.say)?.(refused);
-        else if (!ctx.stay) ctx.focusWork?.();
+        else {
+          flashTerminal(id);
+          if (!ctx.stay) ctx.focusWork?.();
+        }
       });
       return;
     }

@@ -143,7 +143,7 @@ func noticeMCPTools() []mcpTool {
 					if err != nil {
 						return "", err
 					}
-					return fmt.Sprintf(`{"posted":%s,"answer":%s}`, posted, answer), nil
+					return fmt.Sprintf(`{"posted":%s,"answer":%s}`, withTerminalNote(params, posted), answer), nil
 				})
 			},
 		},
@@ -241,13 +241,44 @@ func noticeCall(s *mcpServer, a map[string]any, method string, params map[string
 		if err != nil {
 			return "", errors.New(noticeRefusalText(err))
 		}
-		return string(r), nil
+		return withTerminalNote(params, r), nil
 	})
 }
 
 // aboutTerminal describes the terminal argument of every tool that posts something for the user.
 const aboutTerminal = "The terminal this is about, when it is not yours: %N, a process id or a name. \"Go to terminal\" then goes there " +
 	"and says its name. Name it whenever you ask the user to do something in another terminal. One that does not run is an error."
+
+// terminalTooOld is said when a daemon took a post and not the terminal it is about: an older one ignores the field.
+const terminalTooOld = "the session server is older than \"terminal\": this was posted, but \"Go to terminal\" leads to YOUR terminal. " +
+	"Say in the text which terminal you mean."
+
+// terminalNotTaken reports whether params named a terminal and the record the daemon answered with has none.
+func terminalNotTaken(params map[string]any, reply []byte) bool {
+	if name, _ := params["terminal"].(string); name == "" {
+		return false
+	}
+	type record struct {
+		Terminal json.RawMessage `json:"terminal"`
+	}
+	var r struct{ Notice, Surface record }
+	if json.Unmarshal(reply, &r) != nil {
+		return false
+	}
+	taken := func(x record) bool { return len(x.Terminal) > 0 && string(x.Terminal) != "null" }
+	return !taken(r.Notice) && !taken(r.Surface)
+}
+
+// withTerminalNote adds the note to a tool's reply, for an author who sees nothing else.
+func withTerminalNote(params map[string]any, reply []byte) string {
+	var m map[string]json.RawMessage
+	if !terminalNotTaken(params, reply) || json.Unmarshal(reply, &m) != nil {
+		return string(reply)
+	}
+	m["warning"], _ = json.Marshal(terminalTooOld)
+	out, _ := json.Marshal(m)
+	return string(out)
+}
 
 // answerComesHint is where an answer goes when the asker does not wait (AnswerMail.ComesHint in the daemon).
 const answerComesHint = `If you do not wait for it (notice_wait), the answer comes to your mailbox, from "user (answer)".`

@@ -701,6 +701,9 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		if code != 0 {
 			return code
 		}
+		if terminalNotTaken(params, raw) {
+			fmt.Fprintln(errOut, "bctl: "+terminalTooOld)
+		}
 		if asJSON {
 			fmt.Fprintln(out, string(raw))
 			return 0

@@ -94,6 +94,14 @@ func TestNoticePostNamesTheTerminalItIsAbout(t *testing.T) {
 	if p := c.last("notice.post"); code != 0 || p["terminal"] != "%7" || p["title"] != "Press a key there" {
 		t.Fatalf("exit %d: %s; params %v", code, errOut, p)
 	}
+	// This daemon answered without it: an older one, which leads the user to the author's terminal.
+	if !strings.Contains(errOut, terminalTooOld) {
+		t.Fatalf("an older daemon's silence was not said: %q", errOut)
+	}
+	c.answers["notice.post"] = []string{`{"notice":{"id":"n-1","terminal":{"processId":"p7","name":"neon"}}}`}
+	if _, _, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "t", "--terminal", "%7"); errOut != "" {
+		t.Fatalf("stderr %q", errOut)
+	}
 }
 
 func TestNoticePostPrintsTheDaemonsHintOnStderr_AndOnlyTheIDOnStdout(t *testing.T) {

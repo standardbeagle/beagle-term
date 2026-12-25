@@ -65,7 +65,7 @@ type interviewRequest struct {
 	Summary   map[string]any
 	Done      *string
 	Placement string
-	// Terminal: the terminal the questions are about, when that is not the asker's. Kept for the later rounds.
+	// Terminal: the terminal the questions are about, when that is not the asker's. Named again with each round of questions.
 	Terminal string
 	Wait     float64
 	Now      func() time.Time
@@ -528,6 +528,12 @@ func currentInterview(c caller, self, id string) (map[string]any, bool, error) {
 
 // publish posts the page the first time and updates its data after; the same html never reloads it.
 func publish(c caller, req interviewRequest, data map[string]any, exists bool) error {
+	_, err := publishSaying(c, req, data, exists)
+	return err
+}
+
+// publishSaying is publish, with what the asker should hear about the page (an older daemon took no terminal).
+func publishSaying(c caller, req interviewRequest, data map[string]any, exists bool) (string, error) {
 	data["app"] = interviewApp
 	data["html"] = interviewHTML
 	params := map[string]any{"as": req.Self, "id": req.ID, "data": data}
@@ -547,12 +553,18 @@ func publish(c caller, req interviewRequest, data map[string]any, exists bool) e
 	}
 	if req.Terminal != "" {
 		params["terminal"] = req.Terminal
+	} else if exists && len(req.Questions) > 0 {
+		// New questions are about what they name: an earlier round's terminal would send the user to the wrong one.
+		params["terminal"] = nil
 	}
-	_, err := c.Call(method, params)
+	raw, err := c.Call(method, params)
 	if err != nil {
-		return errors.New(msgRefusalText(err))
+		return "", errors.New(msgRefusalText(err))
 	}
-	return nil
+	if terminalNotTaken(params, raw) {
+		return terminalTooOld, nil
+	}
+	return "", nil
 }
 
 // ---- one call ---------------------------------------------------------------------------------
@@ -641,7 +653,8 @@ func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := publish(c, req, data, exists); err != nil {
+	note, err := publishSaying(c, req, data, exists)
+	if err != nil {
 		return nil, err
 	}
 	// Acknowledged with the next wait, once the new round is up. Answers among them were never read: the agent gets
@@ -654,6 +667,9 @@ func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 	}
 	if len(earlier) > 0 {
 		out["earlier"] = earlier
+	}
+	if note != "" && out["warning"] == nil {
+		out["warning"] = note
 	}
 	return out, nil
 }
