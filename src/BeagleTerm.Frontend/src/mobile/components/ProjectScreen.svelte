@@ -23,6 +23,7 @@
   import { onDestroy, untrack } from 'svelte';
   import ChatRow from './ChatRow.svelte';
   import { CHATS_SCOPE, type MobileChats } from '../chats.svelte';
+  import type { Approvals } from '../approvals';
 
   interface Props {
     store: MobileInboxStore;
@@ -34,9 +35,12 @@
     scopes?: readonly string[];
     /** The `/acp` chats: this project's are listed beside its terminals, and "Start agent" can start one. */
     chats?: MobileChats;
+    /** For turning agent chats on from "Start agent"; and called when that may have changed what this phone may do. */
+    approvals?: Approvals | null;
+    onscopes?: () => void;
   }
 
-  let { store, group, onclose, transport, scopes = [], chats }: Props = $props();
+  let { store, group, onclose, transport, scopes = [], chats, approvals = null, onscopes }: Props = $props();
 
   // Listed while the sheet is open.
   const releaseChats = untrack(() => (chats && group.key ? chats.hold() : null));
@@ -117,7 +121,7 @@
         {/if}
         {#if agents}
           <StartAgent {agents} canStart={scopes.includes(START_AGENTS_SCOPE)} onopen={jump}
-            canChat={scopes.includes(CHATS_SCOPE)}
+            canChat={scopes.includes(CHATS_SCOPE)} {scopes} {approvals} {onscopes}
             onstartchat={chats && group.key ? (agent, prompt) => chats.start({ key: group.key!, via: group.via }, agent, prompt) : undefined} />
         {/if}
       {:else if id === 'messages'}
