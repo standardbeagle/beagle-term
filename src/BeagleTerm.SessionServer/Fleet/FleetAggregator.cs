@@ -54,7 +54,9 @@ internal sealed record FleetMachineWire(
     // How far its clock is ahead of the daemon's (behind: negative); the times it gave are corrected by it. Absent when it is right.
     long? ClockAheadSeconds = null,
     // Why its queue has no cores to give while it runs nothing itself: its sibling has them (NoCoresWhyOf). Absent when it has some.
-    string? NoCoresWhy = null);
+    string? NoCoresWhy = null,
+    // While it does not answer: what was started from here and ran or waited there when it last did (FleetAwayRuns). Absent when nothing was.
+    FleetAwayWire? Away = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
     FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
