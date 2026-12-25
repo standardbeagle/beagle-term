@@ -12,7 +12,7 @@ namespace BeagleTerm.Statewalk;
 /// as it waits, each saying whether it knows of a window.
 ///
 /// Bindings: use = surface.usePick from the window; dismiss* = surface.close {by: user}; closeDesktop =
-/// <see cref="SurfaceStore.ClosePicksOf"/>; cancel = surface.cancelPick; windowCloses = the window's client cleaned up,
+/// <see cref="SurfaceStore.ClosePicksOf"/>, which DesktopRpcHandler calls; cancel = surface.cancelPick; windowCloses = the window's client cleaned up,
 /// windowOpens = surface.list {subscribe, window}; dropped cancels the request in flight, as a connection that goes does; upgrade
 /// = the table exported from one daemon and imported in the next, which the program asks before the window is back; restart = the next daemon without it. hour and lapse move
 /// the clock of <see cref="SurfaceStore.PickGrace"/>.

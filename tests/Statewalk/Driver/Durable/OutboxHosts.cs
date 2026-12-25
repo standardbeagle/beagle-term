@@ -10,6 +10,7 @@ namespace BeagleTerm.Statewalk;
 /// Two hosts for the outbox models: a lead on the sending one, a mate on the receiving one, each daemon a
 /// <see cref="DaemonOverFiles"/> over its own directory. The courier is the driver: each of its steps is one call, so the order
 /// of the calls is the interleaving. A send never waits for the answer (<c>AnswerWithin</c> is zero).
+/// The window's own courier (<c>DeliveryCourier</c>) is tested in <c>MessageRpcTests.Delivery</c>.
 /// </summary>
 sealed class OutboxHosts : IDisposable
 {

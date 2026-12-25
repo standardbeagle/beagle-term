@@ -57,8 +57,7 @@ internal sealed class ProjectMessageHandler : IMessageHandler
         register("notice:read", p => RelayAsync("notice:read", "notice.read", p, ReadArgs));
         register("notice:dismiss", p => RelayAsync("notice:dismiss", "notice.dismiss", p, NoticeSetArgs));
         register("notice:action", p => RelayAsync("notice:action", "notice.action", p,
-            q => Str(q, "id", MaxIdChars) is { } id && Str(q, "actionId", MaxIdChars) is { } action
-                ? new() { ["id"] = id, ["actionId"] = action } : null));
+            ActionArgs));
         register("notice:answer", p => RelayAsync("notice:answer", "notice.answer", p, AnswerArgs));
         // post:* — every post (notices and questions alike); post:list subscribes this window to post:changed /
         // post:removed. A daemon without posts answers method-not-found, relayed as `unsupported`: the page then
@@ -70,8 +69,7 @@ internal sealed class ProjectMessageHandler : IMessageHandler
         register("post:read", p => RelayAsync("post:read", "post.read", p, ReadArgs));
         register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, q => SetArgs(q, "closed")));
         register("post:action", p => RelayAsync("post:action", "post.action", p,
-            q => Str(q, "id", MaxIdChars) is { } id && Str(q, "actionId", MaxIdChars) is { } action
-                ? new() { ["id"] = id, ["actionId"] = action } : null));
+            ActionArgs));
         register("post:answer", p => RelayAsync("post:answer", "post.answer", p, AnswerArgs));
         // Both sides of a Program Edit diff offer, read by the daemon when the user opens it.
         register("post:roundDiff", p => RelayAsync("post:roundDiff", "post.roundDiff", p,
@@ -81,6 +79,15 @@ internal sealed class ProjectMessageHandler : IMessageHandler
     private const int MaxChoices = 8;
     private const int MaxAnswerChars = 4000;
     private const int MaxValuesChars = 16 * 1024;
+
+    /// <summary>A press on a post's button, with the version of the post it was pressed on (its updatedAt), as for an answer.</summary>
+    private static Dictionary<string, object?>? ActionArgs(JsonElement p)
+    {
+        if (Str(p, "id", MaxIdChars) is not { } id || Str(p, "actionId", MaxIdChars) is not { } action) return null;
+        var args = new Dictionary<string, object?> { ["id"] = id, ["actionId"] = action };
+        if (Str(p, "seen", 40) is { } seen) args["seen"] = seen;
+        return args;
+    }
 
     /// <summary>The answer as the user gave it; the daemon decides whether it fits the notice.</summary>
     private static Dictionary<string, object?>? AnswerArgs(JsonElement p)

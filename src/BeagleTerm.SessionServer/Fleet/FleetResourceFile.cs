@@ -67,7 +67,7 @@ internal sealed class FleetResourceFile(string path)
                 w.Flush();
                 fs.Flush(flushToDisk: true);
             }
-            File.Move(tmp, path, overwrite: true);
+            SharedFile.Replace(tmp, path);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

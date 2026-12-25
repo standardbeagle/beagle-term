@@ -429,7 +429,7 @@ public sealed partial class SessionServer
         // A pipes process the PTY host runs moves too, to a successor of this build (which adopts them).
         foreach (var p in _processHandler.PipeHandoverCandidates()) moving.Add(p.Id);
         var shells = _sessionManagers.Values.Count(sm => sm.ConnectionKind != BeagleTerm.Sessions.ConnectionKind.PsRemote);
-        return new Shutdown.LiveUpgradeReadiness(true, null, moving, shells);
+        return new Shutdown.LiveUpgradeReadiness(true, null, moving, shells) { NotSaved = NotSavedForUpgrade() };
     }
 
     /// <summary>Why the terminals cannot be handed over, or null when they can.</summary>
@@ -577,6 +577,13 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: {problem}");
                 return new UpgradeOutcome(false, stage, problem);
             }
+            // Here, while the terminals still run: a file known to be behind costs them no pause.
+            foreach (var participant in HandoverParticipants())
+                if (participant.NotSaved(TimeSpan.FromSeconds(1)) is { } behind)
+                {
+                    ServerLog.Log($"live-upgrade: {behind}");
+                    return new UpgradeOutcome(false, SaveStage, behind);
+                }
             closedFor = closing;
             if (WhileRequestsWaitForTests is { } meanwhile) await meanwhile().ConfigureAwait(false);
             // A terminal started while the successor did moves too.

@@ -85,18 +85,19 @@ internal sealed class SecretLeaseCache
     }
 
     /// <summary>
-    /// What a new terminal on this host starts with: every unexpired <c>auto</c> secret, under its name
+    /// What a new terminal on this host starts with (<paramref name="agent"/>: one started as an agent,
+    /// <see cref="AgentStart"/>): every unexpired <c>auto</c> secret it may have, under its name
     /// and each of its aliases. A variable two held secrets set is in it under neither — never a pick —
     /// and is in <see cref="Conflicts"/> (and the daemon log) instead.
     /// </summary>
-    public IReadOnlyDictionary<string, string> AutoEnvironment()
+    public IReadOnlyDictionary<string, string> AutoEnvironment(bool agent = false)
     {
         lock (_gate)
         {
             PruneLocked();
             var env = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var (variable, lease) in _byVariable)
-                if (lease.Delivery == SecretDelivery.Auto) env[variable] = lease.Value;
+                if (SecretDelivery.InTerminal(lease.Delivery, agent)) env[variable] = lease.Value;
             return env;
         }
     }

@@ -246,7 +246,7 @@ internal sealed class HttpClientStore
                 stream.Write(bytes);
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temp, path, overwrite: true);
+            SharedFile.Replace(temp, path);
             return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

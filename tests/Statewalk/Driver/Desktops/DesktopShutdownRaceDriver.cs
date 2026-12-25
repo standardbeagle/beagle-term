@@ -15,7 +15,7 @@ namespace BeagleTerm.Statewalk;
 ///
 /// Bindings: shutdown = desktop.shutdown on its own task, which parks at <c>session.stop.read</c>; forgets, keeps = it goes
 /// on, and is answered; ask = process.spawn {startOf: tile}, which parks at <c>process.spawn.claimed</c>; start = it goes on
-/// to the fake terminal's start, which holds it; opens = that returns; recorded = desktop.updateProcess with the process id;
+/// to the fake terminal's start, which holds it (<c>terminal.spawn</c>); opens = that returns; recorded = desktop.updateProcess with the process id;
 /// exits = the program ends; tooLate = the parked request goes on, and is refused; split, splitOpens = the same start for a
 /// tile that is on another desktop. Observed: desktop.list, and which programs run.
 /// </summary>
