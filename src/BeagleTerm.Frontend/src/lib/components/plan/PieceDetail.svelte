@@ -7,6 +7,7 @@
   import { planShell } from '$lib/stores/plan-shell';
   import type { LinkProof } from '$lib/types/project-plan';
   import AttentionList from './AttentionList.svelte';
+  import PieceGoal from './PieceGoal.svelte';
   import PlanDetail from './PlanDetail.svelte';
   import StageSquares from './StageSquares.svelte';
   import WhenDone from './WhenDone.svelte';
@@ -50,6 +51,7 @@
 
   <h4>What belongs to it</h4>
   <dl>
+    <PieceGoal {piece} {project} {now} />
     {#each piece.terminals as t (t.processId)}
       <dt>Agent</dt>
       <dd>{[t.name, t.agent && t.agent !== t.name ? t.agent : null, STATES[t.state] ?? t.state].filter(Boolean).join(', ')}, {t.old ? lastKnown(t.hostLabel) : `for ${spanText(now - t.startedAt)}`}

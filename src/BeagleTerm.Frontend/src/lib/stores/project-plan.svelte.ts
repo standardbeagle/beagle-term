@@ -26,6 +26,8 @@ export type PlanRead = 'overview' | 'machines' | 'accounts' | 'backlog';
 export const PLAN_READS: readonly PlanRead[] = ['overview', 'machines', 'accounts', 'backlog'];
 
 export const PLAN_POLL_MS: Record<PlanRead | 'work', number> = { overview: 15_000, machines: 15_000, backlog: 15_000, work: 15_000, accounts: 60_000 };
+/** A piece says which goal it is under, so a change of the goals is a change of these answers. */
+const GOALS_CHANGED = ['goal:changed'];
 const NOT_CONNECTED = 'The host is not connected';
 /** Refusals that say nothing about the move itself: the host was not asked, or could not write it down. */
 const MAY_ASK_AGAIN: readonly unknown[] = [LINK_DOWN_CODE, 'not-connected', 'not-saved'];
@@ -37,6 +39,7 @@ function createProjectPlanStore() {
 
   const overview = createSource<OverviewResult>((re) => answerOf('plan:overview', asked(re), parseOverview), PLAN_POLL_MS.overview, {
     reading: readingOf,
+    changedBy: GOALS_CHANGED,
     taken: () => { if (work?.source.watched && work.source.hosts.length === 0) void work.source.refresh({ anew: true }); }
   });
   const machines = createSource<MachinesResult>(() => answerOf('plan:machines', {}, parseMachines), PLAN_POLL_MS.machines);
@@ -72,7 +75,7 @@ function createProjectPlanStore() {
           .then((h) => h[0] ?? noAnswer(p, NOT_CONNECTED))
           .catch((e: RpcError) => noAnswer(p, e.message))));
       return answers;
-    }, PLAN_POLL_MS.work);
+    }, PLAN_POLL_MS.work, { changedBy: GOALS_CHANGED });
   }
 
   /** Reads one project in full while it is shown. The project's hosts come from the overview, so that is read too. */
@@ -168,6 +171,10 @@ function createProjectPlanStore() {
         overview.refresh({ reread: true }), machines.refresh({ anew: true }), accounts.refresh({ anew: true }), backlog.refresh({ anew: true }), needsYou.refresh(),
         work?.source.watched ? work.source.refresh({ reread: true }) : undefined
       ]);
+    },
+    /** The pieces once more, after a change that they show. An ask that is out may be from before it. */
+    async rereadPieces(): Promise<void> {
+      await Promise.all([overview, work?.source].map((x) => (x?.watched ? x.refresh({ anew: true }) : undefined)));
     },
 
     get move(): PlanMove { return move; },

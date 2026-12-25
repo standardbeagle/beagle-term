@@ -24,15 +24,16 @@
     /** A PlanDetail; undefined while none is open. */
     detail?: Snippet;
     onClose?: () => void;
+    /** The frame's own element, for a page that moves the keyboard between its parts. */
+    frame?: HTMLElement;
     children: Snippet;
   }
-  let { title, sources = [], actions, back, onRefresh, detail, onClose = planShell.leave, children }: Props = $props();
+  let { title, sources = [], actions, back, onRefresh, detail, onClose = planShell.leave, frame = $bindable(), children }: Props = $props();
 
   const SOURCE_STATE: Record<PlanSource['state'], string> = { ok: '', old: 'Old: ', off: 'Not there: ', error: 'Problem: ' };
   /** A text that starts its own sentence gets a colon before it. Not in the markup: Svelte reads `{/` as a closing block. */
   const colonBefore = (text: string) => (/^\p{Lu}/u.test(text) ? ':' : '');
   let heading: HTMLHeadingElement;
-  let frame: HTMLElement;
   /** Not known (0) until it is laid out. */
   let width = $state(0);
   /** The width of `@container plan` below: the sources then scroll with the page, which has little height to give them. */
@@ -50,7 +51,7 @@
   function onKeydown(e: KeyboardEvent) {
     if (e.key !== 'Escape' || e.defaultPrevented || detail) return;
     // Another part of the window has the keyboard: its Escape is not the page's.
-    if (e.target !== document.body && !frame.contains(e.target as Node)) return;
+    if (e.target !== document.body && !frame?.contains(e.target as Node)) return;
     e.preventDefault();
     onClose();
   }

@@ -18,6 +18,7 @@
   import { MAY_NOT_WORK, planAccess } from '$lib/stores/plan-access.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
+  import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
   import { planShell } from '$lib/stores/plan-shell';
   import { projectRegistry } from '$lib/stores/project-registry.svelte';
   import { createWorkMove } from '$lib/stores/work-move.svelte';
@@ -43,6 +44,8 @@
   const axis = $derived<PlanAxis>({ now, spanMs: hours * 3_600_000 });
 
   $effect(() => projectPlanStore.start('overview', 'machines', 'accounts', 'backlog'));
+  // A move says what it does to the days of the goals.
+  $effect(() => projectGoalsStore.start());
   onMount(planShell.watchTerminals);
 
   /** Projects something is still imported for, that their host no longer lists: they have no page of their own to stop it on. */

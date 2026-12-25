@@ -4,6 +4,7 @@
  */
 import type { Component } from 'svelte';
 import type { PlanAttentionItem } from '$lib/utils/project-plan';
+import type { SharedNoticeRead } from '$lib/utils/project-summary';
 import type { ActionPlace } from './ui-actions.svelte';
 
 export interface PlanShell {
@@ -20,8 +21,12 @@ export interface PlanShell {
   /** Actions of a place (docs/features/ui-actions.md): the route to its host, and what draws the buttons. */
   actionRoute?(hostKey: string): string | undefined;
   Actions?: Component<{ place: ActionPlace; label?: string }>;
-  /** The project panel from before the planning pages. */
-  earlierPanel?: { open(projectKey: string): void; readonly isOpen: boolean };
+  /** Where a terminal is, or would open, as a sentence. Null when it is in front already, or not known. */
+  whereOpens?(processId: string): string | null;
+  /** The notices as they are read here, live. Without it the summary's own count is all there is. */
+  sharedNotices?: SharedNoticeRead;
+  /** Shows a project's notices, by the window's key. */
+  openNotices?(projectKey: string): void;
 }
 
 const NOWHERE = 'It cannot be opened from here.';
@@ -38,5 +43,7 @@ export const planShell = {
   watchTerminals: (): (() => void) => bound?.watchTerminals?.() ?? (() => {}),
   actionRoute: (hostKey: string): string | undefined => bound?.actionRoute?.(hostKey),
   get Actions() { return bound?.Actions; },
-  get earlierPanel() { return bound?.earlierPanel; }
+  whereOpens: (processId: string): string | null => bound?.whereOpens?.(processId) ?? null,
+  get sharedNotices() { return bound?.sharedNotices; },
+  get openNotices() { return bound?.openNotices; }
 };

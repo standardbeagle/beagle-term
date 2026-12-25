@@ -49,7 +49,7 @@
   import MessagesSheet from './components/MessagesSheet.svelte';
   import { edgeSwipeOpen } from './edge-drawer';
   import { quickReplies } from './quick-replies.svelte';
-  import type { ProjectGroup } from './terminals-model';
+  import { groupAt, type ProjectAt, type ProjectGroup } from './terminals-model';
   import ChatsView from './components/ChatsView.svelte';
   import ChatView from './components/ChatView.svelte';
   import { createMobileChats, type MobileChats } from './chats.svelte';
@@ -87,6 +87,8 @@
   let addonsOpen = $state(false);
   /** A project's own screen, in a bottom sheet. */
   let project = $state<ProjectGroup | null>(null);
+  /** The tab it opens on, when it is not the first. */
+  let projectTab = $state<'messages' | undefined>();
   let refreshing = $state(false);
   let pull = $state<{ distance: number; phase: PullPhase | 'refreshing' }>({ distance: 0, phase: 'idle' });
   let pullEl = $state<HTMLElement | null>(null);
@@ -239,6 +241,13 @@
     view = 'inbox';
     focusRef = ref;
     return true;
+  }
+
+  /** A project's Messages, over the planning pages. */
+  function showMessages(at: ProjectAt): void {
+    if (!store) return;
+    projectTab = 'messages';
+    project = groupAt(store.terminals, at, store.remoteHosts.find((h) => h.connectionKey === at.hostKey)?.sessionManagerId ?? null);
   }
 
   onMount(() => {
@@ -454,7 +463,7 @@
 
   {#if store && transport && planView.isOpen}
     {#await loadPlanScreen() then { default: PlanScreen }}
-      <PlanScreen places={store} {transport} offline={store.link === 'disconnected'} {showRow} />
+      <PlanScreen places={store} {transport} offline={store.link === 'disconnected'} {showRow} {showMessages} />
     {:catch}
       <section class="gate over" data-testid="mobile-plan-failed">
         <h2>The project pages did not load</h2>
@@ -491,7 +500,7 @@
 
   {#if store && project && !opened && !openedChat}
     {#key project.id}
-      <ProjectScreen {store} transport={transport ?? undefined} {scopes} group={project} onclose={() => (project = null)}
+      <ProjectScreen {store} transport={transport ?? undefined} {scopes} group={project} tab={projectTab} onclose={() => { project = null; projectTab = undefined; }}
         {canRun} chats={chats ?? undefined} {approvals} onscopes={readScopes} />
     {/key}
   {/if}

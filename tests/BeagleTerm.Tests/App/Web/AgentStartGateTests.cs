@@ -65,6 +65,33 @@ public sealed class AgentStartGateTests
         Assert.True(DeviceGate.MaySend(type + ":result"));
     }
 
+    [Theory]
+    [InlineData("goal:list")]
+    [InlineData("goal:history")]
+    public void TheUsersGoals_AreAnObserveRead(string type)
+    {
+        Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], type, P(new { id = "g1" })));
+        Assert.True(DeviceGate.MaySend(type + ":result"));
+    }
+
+    /// <summary>The user sets goals in the window on their computer. No permission a device can be given changes one.</summary>
+    [Theory]
+    [InlineData("goal:create")]
+    [InlineData("goal:edit")]
+    [InlineData("goal:delete")]
+    [InlineData("goal:restore")]
+    [InlineData("goal:link")]
+    [InlineData("goal:unlink")]
+    [InlineData("goal:take")]
+    [InlineData("goal:refuse")]
+    [InlineData("goal:merge")]
+    public void NoDeviceChangesAGoal(string type)
+    {
+        Assert.NotNull(DeviceGate.Refuse([.. DeviceGate.Scopes.Keys], type, P(new { hostKey = "local", id = "g1", revision = 1 })));
+        Assert.False(WebHost.Gate.Allows(type));
+        Assert.False(DeviceGate.MaySend(type + ":result"));
+    }
+
     /// <summary>What the page "Next days" sends to move an item, and to undo that.</summary>
     [Theory]
     [InlineData("""{"correlationId":"c1","hostKey":"local","id":"b","beforeId":"a","order":"o1"}""")]

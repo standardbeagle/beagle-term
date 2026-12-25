@@ -6,10 +6,12 @@
 import { hostRoutes, type LinkedHost } from '$lib/stores/host-routes';
 import { planShell } from '$lib/stores/plan-shell';
 import { planView } from '$lib/stores/plan-view.svelte';
+import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
 import { attentionAct } from '$lib/utils/plan-overview';
 import type { PlanAttentionItem } from '$lib/utils/project-plan';
 import type { MobileTransport } from './transport';
 import type { RemoteHost } from './mobile-inbox.svelte';
+import type { ProjectAt } from './terminals-model';
 
 const LOCAL = 'local';
 const VIA = 'host:';
@@ -25,6 +27,8 @@ let hosts: readonly RemoteHost[] = [];
 let places: PhonePlaces | null = null;
 /** Shows a row of the inbox (`term:<processId>`, `post:<postId>`); false when it is not there. */
 let showRow: (ref: string) => boolean = () => false;
+/** Shows one host's messages of a project. */
+let showMessages: (at: ProjectAt) => void = () => {};
 let stop: (() => void) | null = null;
 
 const linked = new Set<(host: LinkedHost) => void>();
@@ -84,11 +88,18 @@ async function openAttention(i: PlanAttentionItem): Promise<string | null> {
   return i.owner ? openTerminal(i.owner.processId) : 'The inbox does not have it any more. It may have been answered already.';
 }
 
-planShell.bind({ openTerminal, openWebPage, openAttention, leave: () => planView.close() });
+/** The phone lists a project's messages by host: the one with the most that are unread. */
+function openNotices(projectKey: string): void {
+  const [most] = [...(projectSummaryStore.byKey(projectKey)?.parts ?? [])].sort((a, b) => b.summary.counts.unreadNotices - a.summary.counts.unreadNotices);
+  if (most) showMessages({ hostKey: most.hostKey, key: most.summary.key, name: most.summary.name });
+}
+
+planShell.bind({ openTerminal, openWebPage, openAttention, openNotices, leave: () => planView.close() });
 
 /** Follows this phone's hosts until the next call; called whenever a page is opened, and again after a new pairing. */
-export function followPhone(from: PhonePlaces, transport: MobileTransport, row: (ref: string) => boolean): void {
+export function followPhone(from: PhonePlaces, transport: MobileTransport, row: (ref: string) => boolean, messages: (at: ProjectAt) => void): void {
   showRow = row;
+  showMessages = messages;
   if (places === from) return;
   stop?.();
   places = from;

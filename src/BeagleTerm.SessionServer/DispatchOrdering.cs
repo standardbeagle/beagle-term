@@ -390,6 +390,9 @@ internal static class DispatchOrdering
         Add(Unordered, "project.work");
         Add(Unordered, "project.attention");
         Add(Unordered, "project.overview");
+        // The user's goals. What they click holds in the order they clicked it; a suggestion waits for git and is judged by the store.
+        Add(Unordered, "project.goals", "goal.records", "goal.history", "goal.suggest");
+        Add((_, _) => "goals", "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.take", "goal.refuse");
         // machines.outlook reads a snapshot, or measures this computer. No stream.
         Add(Unordered, "machines.outlook");
         // accounts.outlook waits for one shared read of the providers, under its own lock. No stream.

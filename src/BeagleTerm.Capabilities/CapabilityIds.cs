@@ -41,6 +41,9 @@ public static class CapabilityIds
     /// <summary>Every project of the host in one answer: what waits, what is under way, what is likely to be done next.</summary>
     public const string ProjectOverview = "projectoverview";
 
+    /// <summary>What the user works towards, and which pieces of work are under it.</summary>
+    public const string ProjectGoals = "projectgoals";
+
     /// <summary>The machines work can run on: what is free, what runs and waits there, and maintenance.</summary>
     public const string MachineOutlook = "machineoutlook";
 

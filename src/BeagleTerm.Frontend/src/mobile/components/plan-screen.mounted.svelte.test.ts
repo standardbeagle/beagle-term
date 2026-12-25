@@ -33,13 +33,14 @@ vi.mock('$lib/stores/rpc', () => ({
 
 import { flushSync, mount, tick, unmount } from 'svelte';
 import PlanScreen from './PlanScreen.svelte';
-import { scenes, answerPlan } from '$lib/components/plan/plan-fixtures';
+import { ORCHARD, TIDEPOOL, scenes, answerPlan, summaryFor, summaryOf } from '$lib/components/plan/plan-fixtures';
 import { addWork } from '$lib/stores/add-work.svelte';
 import { hostRoutes, type LinkedHost } from '$lib/stores/host-routes';
 import { planAccess } from '$lib/stores/plan-access.svelte';
 import { planShell } from '$lib/stores/plan-shell';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
+import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
 import { workActs } from '$lib/stores/work-acts.svelte';
 import type { PlanAttentionItem } from '$lib/utils/project-plan';
 import type { WorkRow } from '$lib/utils/work-list';
@@ -54,6 +55,7 @@ const remote = (state: RemoteHost['state']): RemoteHost =>
 let hosts = $state.raw<RemoteHost[]>([]);
 const opened: string[] = [];
 const rows: string[] = [];
+const messages: unknown[] = [];
 let link: ((status: LinkStatus, reconnected: boolean) => void) | null = null;
 let mayMove = true;
 const transport = {
@@ -68,7 +70,7 @@ const tab = (name: string) => document.querySelector<HTMLButtonElement>(`[data-t
 async function settle() { for (let i = 0; i < 8; i++) { await new Promise((r) => setTimeout(r)); flushSync(); await tick(); } }
 async function show(offline = false) {
   const places = { get remoteHosts() { return hosts; }, open: (id: string) => { opened.push(id); return id !== 'gone'; } };
-  page = mount(PlanScreen, { target: host, props: { places, transport, offline, showRow: (ref: string) => rows.includes(ref) } });
+  page = mount(PlanScreen, { target: host, props: { places, transport, offline, showRow: (ref: string) => rows.includes(ref), showMessages: (at: unknown) => { messages.push(at); } } });
   await settle();
 }
 
@@ -77,7 +79,7 @@ beforeEach(() => {
   world.asked = [];
   world.answer = (type, payload) => answerPlan(scenes.busyLine(), type, payload);
   hosts = [];
-  opened.length = rows.length = 0;
+  opened.length = rows.length = messages.length = 0;
   mayMove = true;
 });
 afterEach(async () => {
@@ -87,6 +89,7 @@ afterEach(async () => {
   addWork.prompt = '';
   planAccess.reset();
   projectPlanStore.reset();
+  projectSummaryStore.reset();
   host.remove();
 });
 
@@ -110,6 +113,51 @@ describe('the planning pages on the phone', () => {
     await settle();
     tab('project').click();
     expect(planView.projectKey).toBe(first);
+  });
+
+  it('reaches a project that only the summary knows, and does not ask for the summary while the overview has them all', async () => {
+    const asks = () => world.asked.filter((a) => a.type === 'project:summary').length;
+    const answer = (scene: ReturnType<typeof scenes.normal>, failed: boolean) => {
+      const summary = summaryOf(scenes.normal());
+      world.answer = (type, payload) => {
+        if (type === 'project:summary') return summaryFor(summary, payload);
+        if (failed && type === 'plan:overview') throw Object.assign(new Error('The computer did not answer in time'), { code: 'timeout' });
+        return answerPlan(scene, type, payload);
+      };
+    };
+    answer(scenes.normal(), false);
+    planView.open('days');
+    await show();
+    expect(tab('project').disabled).toBe(false);
+    expect(asks()).toBe(0);
+    await unmount(page!);
+    projectPlanStore.reset();
+
+    // The overview could not be read at all.
+    answer(scenes.normal(), true);
+    await show();
+    expect(asks()).toBeGreaterThan(0);
+    expect(tab('project').disabled).toBe(false);
+    tab('project').click();
+    await settle();
+    expect(planView.projectKey).not.toBeNull();
+    expect(document.querySelector('[data-testid="project-not-here"]')).toBeNull();
+    const picks = [...document.querySelectorAll<HTMLOptionElement>('[data-testid="project-picker"] option')].map((x) => x.value);
+    expect(picks).toEqual(expect.arrayContaining([ORCHARD, TIDEPOOL]));
+  });
+
+  it('opens a project’s messages on the host that has the most unread', async () => {
+    const summary = summaryOf(scenes.normal()) as { hosts: Array<{ hostKey: string; summary: { projects: Array<{ key: string; counts: Record<string, number> }> } }> };
+    const here = summary.hosts.filter((h) => h.summary.projects.some((p) => p.key === ORCHARD));
+    here.at(-1)!.summary.projects.find((p) => p.key === ORCHARD)!.counts.unreadNotices = 2;
+    world.answer = (type, payload) => (type === 'project:summary' ? summaryFor(summary, payload) : answerPlan(scenes.normal(), type, payload));
+    planView.open('project', { projectKey: ORCHARD });
+    await show();
+    const line = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="project-counts"] button')].find((b) => /notice/.test(b.textContent!))!;
+    line.click();
+    expect(messages).toEqual([{ hostKey: here.at(-1)!.hostKey, key: ORCHARD, name: 'orchard-api' }]);
+    // The sheet lies over the page, which is there again when it is closed.
+    expect(planView.isOpen).toBe(true);
   });
 
   it('asks again with every page what the device may do', async () => {

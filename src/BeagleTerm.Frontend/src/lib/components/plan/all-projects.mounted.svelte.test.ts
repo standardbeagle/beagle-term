@@ -31,7 +31,7 @@ vi.mock('$lib/stores/rpc', () => ({
 }));
 vi.mock('$lib/stores/posts.svelte', () => ({ posts: {
   all: [{ id: 'post-1', hostKey: 'local', from: { processId: 't-auth' }, surface: { id: 's-1' } }], closed: []
-} }));
+}, notices: { openPanel: () => {}, unreadCount: () => 0 } }));
 vi.mock('$lib/utils/post-open', () => ({ openPostInColumn: async (p: { id: string }) => { opened.posts.push(p.id); return true; } }));
 vi.mock('$lib/stores/browser-open', () => ({ openPage: async (r: unknown) => { opened.pages.push(r); return null; } }));
 vi.mock('$lib/stores/show-terminal', () => ({
@@ -50,6 +50,7 @@ import { LOCAL, NOW, ORCHARD, PAPERKITE, answerPlan, scenes, type PlanScene, typ
 import '$lib/stores/host-links.svelte';
 import '$lib/stores/plan-shell-window';
 import { planView } from '$lib/stores/plan-view.svelte';
+import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
 import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 
@@ -81,6 +82,7 @@ afterEach(async () => {
   page = null;
   planView.close();
   projectPlanStore.reset();
+  projectGoalsStore.reset();
   host.remove();
   useFormats(resolveFormats());
 });
@@ -97,7 +99,7 @@ describe('All projects', () => {
 
   it('asks for no source that it does not show', async () => {
     await show('normal');
-    expect([...new Set(world.asked)].sort()).toEqual(['plan:accounts', 'plan:machines', 'plan:overview']);
+    expect([...new Set(world.asked)].sort()).toEqual(['goal:list', 'plan:accounts', 'plan:machines', 'plan:overview', 'ui:pref:get']);
   });
 
   it('folds a project nobody is on, and opens it in place', async () => {

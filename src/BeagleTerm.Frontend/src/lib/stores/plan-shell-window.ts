@@ -4,9 +4,10 @@ import { leavePlan } from './plan-leave';
 import { openAttention, openTerminalOf, openWebPage } from './plan-open';
 import { planShell } from './plan-shell';
 import { pressShowTerminal } from './show-terminal';
-import { projectPanel } from './project-summary.svelte';
+import { notices } from './posts.svelte';
 import { actionRoute } from './ui-actions-wiring';
 import { unplacedStore } from './unplaced.svelte';
+import { whereOpens } from './where-opens';
 
 planShell.bind({
   openTerminal: (processId) => openTerminalOf(processId),
@@ -17,5 +18,7 @@ planShell.bind({
   watchTerminals: () => unplacedStore.start(),
   actionRoute: (hostKey) => actionRoute(hostKey) ?? undefined,
   Actions: UiActionButtons,
-  earlierPanel: projectPanel
+  whereOpens,
+  sharedNotices: notices,
+  openNotices: (projectKey) => notices.openPanel(projectKey)
 });
