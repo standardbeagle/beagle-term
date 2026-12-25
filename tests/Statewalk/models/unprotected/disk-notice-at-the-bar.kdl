@@ -1,0 +1,79 @@
+// UNPROTECTED VARIANT of ../disk-notice.kdl, for evidence only: the notice goes as soon as the disk is over the bar
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A machine of the fleet whose disk is almost full (docs/features/fleet-allocation.md, "A disk that is almost full"; FleetDiskNotices,
+// FleetDisk.Shortages). Work there soon fails, so the user is told, once, and the notice goes by itself when there is room again.
+// One machine, runner-a, whose disk the aggregating daemon reads.
+//
+// Safety: a notice stands for a disk that is short now, and only for one (`told-means-short`), and a disk that is short is never
+// passed over in silence (`quiet-means-room`). Three things would break that: taking a machine that does not answer for one that has
+// room again, taking a little room for enough (the notice would come and go at the bar), and a live upgrade, which carries the notice
+// to a daemon that has not put it up.
+//
+// Observed through the questions up: exactly one in Told, none in Quiet and Read.
+//
+// Environment: the disk's readings, and time through a test clock. An upgrade is a second check over the same questions.
+//
+// Not modelled (unit tests, FleetDiskNoticesTests): files and the temporary folder, the largest folders, a surface that refuses the notice.
+model "unprotected-fleet-disk-notice-at-the-bar"
+fixture "runner-a-with-a-disk"
+
+actor "user" role="user"
+
+machine "Disk" {
+    state "Quiet" initial=#true observe="no notice is up, and none was read since there was last room"
+    state "Told" observe="one notice is up"
+    state "Read" observe="the user has read the notice: none is up, and none comes back before there was room again"
+
+    field "room" type="string" initial="room" observe="the disk as last read: room, little (just over the bar), or none (short)"
+
+    instance "d1"
+
+    action "fills" environment=#true description="the disk is almost full, and stays so for four minutes" {
+        move from="Quiet" to="Told"
+        move from="Told" to="Told"
+        move from="Read" to="Read"
+        roles "user"
+        set "room" "'none'"
+        clock by="PT4M"
+    }
+    action "spike" environment=#true description="the disk is almost full for a minute, and has room again: nobody is told" {
+        move from="Quiet" to="Quiet"
+        roles "user"
+        clock by="PT2M"
+    }
+    action "aLittleRoom" environment=#true description="something is deleted, just enough to be over the bar: the notice stays" {
+        move from="Told" to="Quiet"
+        move from="Read" to="Read"
+        roles "user"
+        set "room" "'little'"
+        clock by="PT4M"
+    }
+    action "roomAgain" environment=#true description="there is room to spare again: the notice goes" {
+        move from="Told" to="Quiet"
+        move from="Read" to="Quiet"
+        roles "user"
+        set "room" "'room'"
+        clock by="PT4M"
+    }
+    action "silence" environment=#true description="the machine does not answer for ten minutes: that says nothing about its disk" {
+        move from="Quiet" to="Quiet"
+        move from="Told" to="Told"
+        move from="Read" to="Read"
+        roles "user"
+        clock by="PT10M"
+    }
+    action "upgradeWithRoom" environment=#true description="a live upgrade; the new daemon finds the notice of the one before it, and room on the disk" {
+        move from="Quiet" to="Quiet"
+        move from="Told" to="Quiet"
+        roles "user"
+        set "room" "'room'"
+        clock by="PT4M"
+    }
+    action "userReads" environment=#true description="the user presses OK, or dismisses the notice" {
+        move from="Told" to="Read"
+        roles "user"
+    }
+
+    invariant "told-means-short" "self is Told => room != 'room'"
+    invariant "quiet-means-room" "self is Quiet => room == 'room'"
+}

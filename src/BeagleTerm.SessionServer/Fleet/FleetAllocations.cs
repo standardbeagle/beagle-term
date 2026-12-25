@@ -144,8 +144,11 @@ internal sealed partial class FleetAllocations : IDisposable
     internal void StartOveruseCheck(ProcessRpcHandler processes, MessageRpcHandler messages,
         Surfaces.SurfaceRpcHandler surfaces, Events.EventBus? bus)
     {
-        if (!Aggregates || !FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
+        if (!Aggregates || _diskNotices is not null) return;
         var host = new FleetOveruseHost(this, processes, messages, surfaces.Store, bus);
+        _diskNotices = new FleetDiskNotices(new FleetDiskNoticesHost(this, host), DiskThresholds, _time);
+        _diskQuestions = surfaces.RegisterDaemonQuestions(FleetDiskNotices.QuestionIdPrefix, _diskNotices.TryAnswer);
+        if (!FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
         var overuse = new FleetOveruse(host);
         _overuseQuestions = surfaces.RegisterDaemonQuestions(FleetOveruse.QuestionIdPrefix, overuse.TryAnswer);
         UseOveruse(overuse);
@@ -172,6 +175,9 @@ internal sealed partial class FleetAllocations : IDisposable
         var before = Annotate;
         Annotate = before is null ? annotate : s => annotate(before(s));
     }
+
+    private FleetDiskNotices? _diskNotices;
+    private IDisposable? _diskQuestions;
 
     private FleetStuckLeases? _stuckLeases;
     private IDisposable? _stuckLeaseQuestions;
@@ -888,6 +894,8 @@ internal sealed partial class FleetAllocations : IDisposable
 
     public void Dispose()
     {
+        _diskQuestions?.Dispose();
+        _diskNotices?.Dispose();
         _overuseQuestions?.Dispose();
         _provenance?.Dispose();
         _overuse?.Dispose();
