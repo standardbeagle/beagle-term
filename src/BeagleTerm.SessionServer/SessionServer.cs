@@ -18,7 +18,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, ManagedSession> _sessions = new();
     /// <summary>
-    /// Live clients, counted against <see cref="MaxClients"/> in <see cref="AcceptLoopAsync"/>.
+    /// Live clients. How many there may be, by what each is: <see cref="ClientPlaces"/>.
     /// A client is removed only when its read loop exits (<see cref="HandleClientAsync"/>'s
     /// finally, via <c>ReadLineAsync</c> returning null) — clean EOF, cancellation, or an I/O
     /// fault. No TCP keepalive is configured on the socket, so a genuinely half-open peer (network
@@ -104,7 +104,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _projectWorkHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
+        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
     ];
 
@@ -206,6 +206,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
     private readonly ProcessRpcHandler _processHandler;
     private readonly OperationStore _operations = new();
+
+    /// <summary>Test seam: the runs it knows.</summary>
+    internal OperationStore OperationsForTest => _operations;
     private readonly OperationRpcHandler _operationHandler;
     // The event bus (docs/design/process-model §4): producers below emit into it; events.* serves it.
     private readonly Events.EventBus _events = new();
@@ -227,6 +230,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Checks.CheckStore? _checkStore;
     private Capabilities.ProjectView.ProjectSummaryRpcHandler _projectSummaryHandler = null!;
     private Capabilities.ProjectWork.ProjectWorkRpcHandler _projectWorkHandler = null!;
+    private Capabilities.ProjectWork.ProjectOverviewRpcHandler _projectOverviewHandler = null!;
     private readonly Capabilities.MachineOutlook.MachineOutlookRpcHandler _machineOutlookHandler = new();
     private readonly Capabilities.AccountOutlook.AccountOutlookRpcHandler _accountOutlookHandler = new();
     private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
@@ -1319,21 +1323,30 @@ public sealed partial class SessionServer : IAsyncDisposable
             Operations = () => _operations.List(),
             HasOpenQuestion = id => posts.OpenFrom(id).Any(InboxRule.IsQuestion),
             UnreadNotices = key => posts.List(key, unreadOnly: true).Count,
-            Stood = (terminal, project, repo) => _projectWorkHandler.Sightings.Record(terminal, project.Key, repo.Branch),
+            Stood = (terminal, project, repo) => _projectWorkHandler.Host.Sightings.Record(terminal, project.Key, repo.Branch),
         };
         _capabilities.Catalog.Register(_projectSummaryHandler);
         WireProjectWork();
     }
 
     /// <summary>
-    /// <c>project.work</c>: a project's pull requests, issues, tasks and pieces of work. A folder this host has not seen yet is identified and
+    /// <c>project.work</c>, <c>project.attention</c> and <c>project.overview</c>, over one read of each repository. A folder this host has not seen yet is identified and
     /// recorded, as opening it would.
     /// </summary>
     private void WireProjectWork()
     {
         var registry = _projectHandler.Registry;
         var repos = _smHandler.Repos;
-        _projectWorkHandler = new Capabilities.ProjectWork.ProjectWorkRpcHandler
+        var host = new Capabilities.ProjectWork.HostWork
+        {
+            Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
+            Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
+            Items = () => _backlogHandler.Service.List(), // wired after this one
+            Projects = registry.ListOffered,
+            Everywhere = _projectSummaryHandler.EveryTerminalAsync,
+            Asking = WhatAsks,
+        };
+        _projectWorkHandler = new Capabilities.ProjectWork.ProjectWorkRpcHandler(host)
         {
             Find = reference =>
             {
@@ -1343,15 +1356,10 @@ public sealed partial class SessionServer : IAsyncDisposable
                 if (repos.Get(reference) is { State: BeagleTerm.Capabilities.RepoIdentityStates.Repo } repo) registry.Record(reference, repo, opened: true);
                 return registry.Find(reference);
             },
-            Terminals = _projectSummaryHandler.TerminalsOfAsync,
-            Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
-            Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
-            Items = () => _backlogHandler.Service.List(), // wired after this one
-            Projects = registry.List,
-            Everywhere = _projectSummaryHandler.EveryTerminalAsync,
-            Asking = WhatAsks,
         };
         _capabilities.Catalog.Register(_projectWorkHandler);
+        _projectOverviewHandler = new Capabilities.ProjectWork.ProjectOverviewRpcHandler(host);
+        _capabilities.Catalog.Register(_projectOverviewHandler);
         _machineOutlookHandler.Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct);
         _capabilities.Catalog.Register(_machineOutlookHandler);
         _capabilities.Catalog.Register(_accountOutlookHandler);
@@ -2214,22 +2222,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         await Task.WhenAll(writes);
     }
 
-    /// <summary>
-    /// Ceiling on simultaneously connected clients (GUI + any E2E/test harness sockets sharing
-    /// this daemon). Read fresh on every accept (cheap; accepts are not a hot path) rather than
-    /// cached at startup, so a test can flip <c>BEAGLE_MAX_CLIENTS</c> per case without a process
-    /// restart. Past this ceiling, a new socket used to be closed with no word to anyone and no
-    /// trace in the log — the connecting side saw a bare disconnect indistinguishable from a
-    /// crashed daemon.
-    /// </summary>
-    internal static int MaxClients
-    {
-        get
-        {
-            var raw = Environment.GetEnvironmentVariable("BEAGLE_MAX_CLIENTS");
-            return int.TryParse(raw, out var configured) && configured > 0 ? configured : 16;
-        }
-    }
+    /// <summary>The places its connections hold: a window's are never taken by programs.</summary>
+    private readonly ClientPlaces _places = new();
+
+    /// <summary>Test seam: the places in use.</summary>
+    internal ClientPlaces PlacesForTest => _places;
 
     /// <summary>
     /// Starts the accept loop over the bound listener. The server lifetime is made once and kept across a re-bind
@@ -2247,8 +2244,11 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         while (!listening.IsCancellationRequested)
         {
+            var arrived = false; // the room taken for the next connection is that connection's
             try
             {
+                await _places.ArriveAsync(listening);
+                arrived = true;
                 var clientSocket = await _listener!.AcceptAsync(listening);
                 // The socket's directory keeps other users out; this checks the connection itself (Windows: the
                 // peer's process token). The rule is WhyRefuseClient's.
@@ -2258,15 +2258,9 @@ public sealed partial class SessionServer : IAsyncDisposable
                     try { clientSocket.Dispose(); } catch (ObjectDisposedException) { }
                     continue;
                 }
-                var currentCount = _clients.Count;
-                if (currentCount >= MaxClients)
-                {
-                    ServerLog.Log($"Rejecting new client: at capacity ({currentCount}/{MaxClients}, " +
-                        "set BEAGLE_MAX_CLIENTS to raise it).");
-                    await RejectOverCapacityAsync(clientSocket, listening);
-                    continue;
-                }
                 var client = new ServerClient(clientSocket) { Callers = _callers };
+                client.Place = _places.Enter(none => _ = RefuseSilentAsync(client, none));
+                arrived = false;
 
                 if (_clients.TryAdd(client.Id, client))
                 {
@@ -2282,6 +2276,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 }
                 else
                 {
+                    client.Place.Dispose();
                     await client.DisposeAsync();
                 }
             }
@@ -2292,32 +2287,27 @@ public sealed partial class SessionServer : IAsyncDisposable
             {
                 Console.Error.WriteLine($"Accept error: {ex.Message}");
             }
+            finally
+            {
+                if (arrived) _places.NobodyArrived();
+            }
         }
     }
 
     /// <summary>
-    /// Tells a client refused for capacity why, before closing it. Best-effort: the socket is
-    /// brand new and has sent nothing, so there is no request id to answer — this is a
-    /// notification, not a reply, and a client that cannot even read one line is no worse off
-    /// than under the old silent close.
+    /// Ends a connection that never said anything and that there is no place for. It asked nothing, so there is no id to
+    /// answer: it is told why in a notification. Disposing it ends its read loop, which cleans up as for any other.
     /// </summary>
-    private static async Task RejectOverCapacityAsync(Socket clientSocket, CancellationToken cancellationToken)
+    private static async Task RefuseSilentAsync(ServerClient client, NoPlace none)
     {
-        var rejected = new ServerClient(clientSocket);
+        ServerLog.Log($"No place for client {client.Id[..8]}, which has said nothing: {none.Message}");
         try
         {
-            var notification = JsonRpcProtocol.SerializeNotification("server.clientLimitReached", new
-            {
-                message = "session server client limit reached",
-                maxClients = MaxClients,
-            });
-            await rejected.WriteLineAsync(notification, cancellationToken);
+            await client.WriteLineAsync(JsonRpcProtocol.SerializeNotification("server.clientLimitReached",
+                new { message = none.Message, maxClients = none.Limit }), CancellationToken.None);
         }
-        catch { /* best effort: the point is to close it either way */ }
-        finally
-        {
-            await rejected.DisposeAsync();
-        }
+        catch { /* best effort: it is closed either way */ }
+        finally { await client.DisposeAsync(); }
     }
 
     /// <summary>
@@ -2372,6 +2362,15 @@ public sealed partial class SessionServer : IAsyncDisposable
                     continue;
                 }
 
+                // On the read loop, before anything is started for it: a request without a place has done nothing.
+                if (client.Place?.For(request, client.IsAuthenticated) is { } none)
+                {
+                    ServerLog.Log($"No place for client {client.Id[..8]} ({request.Method}): {none.Message}");
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, none.Message, none.Data, cancellationToken);
+                    if (client.Place.Kind == PlaceKind.Arriving) break;
+                    continue;
+                }
+
                 // Handled on the read loop itself, never queued: a cancel that waited on the chain
                 // of the request it cancels would arrive after that request had already run.
                 if (request.Method == ClientRequestCancellations.CancelMethod)
@@ -2399,7 +2398,9 @@ public sealed partial class SessionServer : IAsyncDisposable
                 // with the connection (disconnect token): nobody is listening after a disconnect.
                 var progress = RequestProgress.Begin(client, request, disconnect.Token);
                 var abandon = cancellations.Begin(request, cancellationToken);
-                var handlerToken = abandon?.Token ?? cancellationToken;
+                // A wait nobody is left to hear ends with the connection: it kept its execution slot for up to an hour.
+                var handlerToken = abandon?.Token
+                    ?? (DispatchOrdering.EndsWithItsConnection(request.Method) ? disconnect.Token : cancellationToken);
                 Func<ValueTask>? cleanup = progress is null && abandon is null ? null : async () =>
                 {
                     cancellations.End(request, abandon);
@@ -2421,7 +2422,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                             : DispatchAsync(client, request, handlerToken, progress),
                         disconnect.Token, cleanup, line.Length,
                         onBusy: () => ReplyBusyAsync(client, request, disconnect.Token),
-                        bypassExecutionSlot: DispatchOrdering.IsByteStreamInput(request.Method));
+                        bypassExecutionSlot: DispatchOrdering.IsByteStreamInput(request.Method),
+                        serverSlots: _dispatchCapacity.SlotsFor(client.Place?.Kind));
                 }
                 catch
                 {
@@ -2552,6 +2554,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("deregister", () =>
         {
             _clients.TryRemove(client.Id, out _);
+            client.Place?.Dispose();
             NoteClientDisconnected();
         });
         await RunCleanupStepAsync("dispose", () => client.DisposeAsync().AsTask());
@@ -2609,6 +2612,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private readonly DispatchCapacity _dispatchCapacity = new();
 
+    /// <summary>Test seam: execution slots that waiting programs hold.</summary>
+    internal int WaitSlotsHeldForTest => DispatchCapacity.DefaultMaxExecuting - _dispatchCapacity.WaitSlots.CurrentCount;
+
     private Task ReplyBusyAsync(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -2625,8 +2631,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         return request.IsNotification
             ? client.WriteLineAsync(JsonRpcProtocol.SerializeNotification("server.busy",
                 new { method = request.Method }), cancellationToken)
-            : client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                ClientDispatchScheduler.BusyMessage, cancellationToken);
+            : client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                ClientDispatchScheduler.BusyMessage, new { reason = ClientDispatchScheduler.BusyReason }, cancellationToken);
     }
 
     /// <summary>
@@ -2889,19 +2895,20 @@ public sealed partial class SessionServer : IAsyncDisposable
             _capabilities.FileTree.WatchCount, _capabilities.Db.ClientContainerCount,
             _smHandler.TrackedExecutionCount);
         var memory = HealthResources.Memory();
+        var places = _places.Snapshot();
 
         if (reason is not null)
         {
             await client.WriteResponseAsync(request.Id,
                 new { status, reason, starting, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
-                    sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
+                    sessionManagers, detachedSessionManagers, persistence, events, resources, memory, places },
                 cancellationToken);
         }
         else
         {
             await client.WriteResponseAsync(request.Id,
                 new { status, starting, pid = Environment.ProcessId, instanceId = InstanceId, predecessorInstanceId = PredecessorInstanceId, predecessorInstanceIds = PredecessorInstanceIds, hostName = ComputerName.Current, clientId = client.Id, shutdown = ShutdownFlag(),
-                    sessionManagers, detachedSessionManagers, persistence, events, resources, memory },
+                    sessionManagers, detachedSessionManagers, persistence, events, resources, memory, places },
                 cancellationToken);
         }
     }
@@ -2990,6 +2997,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _addons?.Dispose();
         _fleetHandler?.Dispose();
         _statusHandler.Dispose();
+        await RunDisposeStepAsync("project-overview", () => _projectOverviewHandler.DisposeAsync().AsTask());
         _idleTimer?.Dispose();
         _idleTrim?.Dispose();
         // Every way a daemon ends (SIGTERM, idle shutdown, the run loop's end) cuts off what still runs in
@@ -3228,6 +3236,9 @@ internal sealed class ServerClient : IAsyncDisposable
     private int _faulted; // 1 = transport is dead; stop writing and let the read loop unwind
 
     public string Id { get; }
+
+    /// <summary>The place it holds (<see cref="ClientPlaces"/>). Null for one that came by no socket.</summary>
+    internal ClientPlaces.Place? Place { get; set; }
 
     /// <summary>
     /// Whether the client has successfully authenticated.

@@ -953,6 +953,34 @@ describe('every terminal, grouped by project', () => {
     store.stop();
   });
 
+  it('a command to run is not in the request, and the terminal it was started for gets it once', async () => {
+    let answers = 0;
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      // The first answer is lost: a terminal may have started, with nothing typed into it.
+      'process:spawnInProject': () => ++answers === 1
+        ? { ok: false, error: new RpcError('timeout', 'process:spawnInProject', 'c', 'No answer') }
+        : ok({ processId: 'p-run', sessionManagerId: 'sm-1', name: 'bash' })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const place = { id: 'local|web', label: 'web', key: 'repo:/w/web', name: 'web', hostKey: 'local', via: null };
+    store.run.line = 'npm test';
+    expect(await store.run.go(place)).toBe(false);
+    expect(store.run.problem?.text).toBe('No answer. The command has not run.');
+    expect(store.run.line).toBe('npm test');
+    expect(await store.run.go(place)).toBe(true);
+    expect(store.opened?.processId).toBe('p-run');
+    expect(store.run.line).toBe('');
+    expect(t.sent.filter((s) => s.method === 'process:spawnInProject').map((s) => s.payload))
+      .toEqual([{ project: 'repo:/w/web' }, { project: 'repo:/w/web' }]);
+    expect(store.run.takeLine('p-other')).toBeNull();
+    expect(store.run.takeLine('p-run')).toBe('npm test');
+    expect(store.run.takeLine('p-run')).toBeNull();
+    store.stop();
+  });
+
   it('a terminal opened while a slow host starts the new one stays in front', async () => {
     let started!: (outcome: RpcOutcome<unknown>) => void;
     const t = fakeTransport({

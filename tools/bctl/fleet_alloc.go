@@ -223,6 +223,7 @@ type fleetAllocation struct {
 	Group      string          `json:"group"`
 	Attention  string          `json:"attention"`
 	Repo       string          `json:"repo"`
+	Stuck      *fleetStuck     `json:"stuck"`
 	Hold       bool            `json:"hold"`
 	Service    bool            `json:"service"`
 	// Where the run came from, when the daemon could trace it.
@@ -249,6 +250,54 @@ type fleetOriginView struct {
 	Agent   string `json:"agent"`
 	Name    string `json:"name"`
 	Desktop string `json:"desktop"`
+}
+
+// fleetStuck is the daemon's mark on a lease that looks stuck (docs/features/fleet-leases.md).
+type fleetStuck struct {
+	Since     int64  `json:"since"`
+	Measured  bool   `json:"measured"`
+	Stage     string `json:"stage"`
+	Incident  string `json:"incident"`
+	Waiting   int    `json:"waiting"`
+	Reply     string `json:"reply"`
+	ReplyNote string `json:"replyNote"`
+}
+
+// renderStuckLeases prints one line per lease the daemon finds stuck: which machine, who holds it, since when, who waits.
+func renderStuckLeases(w io.Writer, allocs []fleetAllocation, now time.Time) {
+	for _, a := range allocs {
+		if a.Stuck == nil {
+			continue
+		}
+		who := "an unknown terminal"
+		if a.Owner != nil {
+			who = firstNonEmpty(a.Owner.Name, a.Owner.ProcessID) + "@" + a.Owner.Host
+		}
+		since := time.UnixMilli(a.Stuck.Since)
+		what := "its command has done nothing"
+		if !a.Stuck.Measured {
+			what = "nothing has run there"
+		}
+		line := fmt.Sprintf("%s: the lease held by %s looks stuck: %s since %s (%s)", a.Machine, oneLine(stripControl(who), 80), what,
+			userFormats().clock(since, now), ageText(now.Sub(since)))
+		if a.Stuck.Waiting > 0 {
+			line += fmt.Sprintf("; %d waiting", a.Stuck.Waiting)
+		}
+		switch {
+		case a.Stuck.Reply != "":
+			line += "; its agent answered " + a.Stuck.Reply
+			if a.Stuck.ReplyNote != "" {
+				line += ": " + oneLine(stripControl(a.Stuck.ReplyNote), 120)
+			}
+		case a.Stuck.Stage == "started":
+			line += "; its agent could not be told yet"
+		case a.Stuck.Stage == "asked":
+			line += "; the user was asked"
+		case a.Stuck.Stage == "told":
+			line += "; its agent was told"
+		}
+		fmt.Fprintf(w, "%s [%s]\n", line, a.Stuck.Incident)
+	}
 }
 
 type fleetSnapshot struct {
@@ -335,6 +384,7 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 		fmt.Fprintf(w, "%-20s %-8s %-13s %-14s %-24s %s\n", m.Name, m.Role, stateCell(m, now), m.Host, diskCell(m), strings.Join(qs, "; "))
 	}
 	renderSilentMachines(w, s.Machines, now)
+	renderStuckLeases(w, s.Allocations, now)
 	renderMachineAlerts(w, s.Machines)
 	if len(s.Allocations) == 0 {
 		fmt.Fprintln(w, "\nNothing allocated.")

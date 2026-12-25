@@ -188,8 +188,7 @@ const restoreUsage = "usage: bctl secret restore <file> [--keep newer|local|back
 
 func runSecretRestore(c caller, args []string, in backupInput, out, errOut io.Writer) int {
 	fail := func(code int, format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return code
+		return failSaidWith(code, errOut, "bctl: ", format, a...)
 	}
 	keep, args := takeStringFlag(args, "--keep")
 	keyEnv, args := takeStringFlag(args, "--key-from-env")

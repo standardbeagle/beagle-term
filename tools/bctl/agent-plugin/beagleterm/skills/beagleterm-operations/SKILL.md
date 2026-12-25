@@ -27,7 +27,8 @@ verdict with `notice_post` (beagleterm-notices).
 
 The command runs in the daemon, not under your shell: it keeps going when this process, the chat
 or the window ends. Everything after `--` belongs to the command. `op wait` exits with the
-command's exit code; 124 means still running, 125 unknown id, 130 cancelled. Every `op` verb takes
+command's exit code; 124 means still running, 125 unknown id, 130 cancelled, 75 the session server had
+no place for another program (the run is not affected; a wait asks again until its time is over). Every `op` verb takes
 `--host wsl://… | ssh://…` like `term`.
 
 MCP: `run_command` starts one, then `operation_wait`, `operation_get`, `operation_cancel`.

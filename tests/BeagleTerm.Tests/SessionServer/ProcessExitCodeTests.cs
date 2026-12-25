@@ -62,6 +62,28 @@ public class ProcessExitCodeTests
     }
 
     /// <summary>
+    /// A program a signal ended has no exit code of its own: the library says 0 and the signal apart, and 0 alone read
+    /// as a run that passed. It is reported as a shell would, which <c>RunOutcome</c> knows (137: killed).
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("kill -KILL $$", 137)]
+    [InlineData("kill -TERM $$", 143)]
+    [InlineData("exit 3", 3)]
+    public async Task AProgramEndedByASignal_IsNotReportedAsZero(string script, int code)
+    {
+        Skip.If(OperatingSystem.IsWindows(), "signals are Unix-only");
+        var connection = await PortaPtySpawn.SpawnAsync(new PtyOptions
+        {
+            Name = "sh", App = "/bin/sh", CommandLine = ["-c", "sleep 0.2; " + script], Cols = 80, Rows = 24,
+            Cwd = AppContext.BaseDirectory, Environment = new Dictionary<string, string>(),
+        }, CancellationToken.None);
+        var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var process = new ManagedProcess(Model(), connection, (_, _, c) => exited.TrySetResult(c));
+        process.AttachAndStartReading(null);
+        Assert.Equal(code, await exited.Task.WaitAsync(TestTimeouts.Hang));
+    }
+
+    /// <summary>
     /// On Windows the output does not end with the program, so nothing ever looked for the code: a command that was
     /// over before the daemon listened (<c>cmd /c echo ready</c>) stayed "running" for good.
     /// </summary>
