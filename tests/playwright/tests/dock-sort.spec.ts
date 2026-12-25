@@ -85,6 +85,11 @@ test.describe('the order of the docked cards', () => {
     await expect.poll(ids).toEqual([second, first]);
     await expect(dockOpen(dockCards(page).first())).toBeFocused();
     // In a contrast theme the ring is the button's own outline: drawn inside, since the card clips what is outside it.
+    // Reached with the plain arrows: after the mouse, the browser shows no ring for a key pressed together with Alt.
+    await page.keyboard.press('ArrowDown');
+    await expect(dockOpen(dockCards(page).last())).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(dockOpen(dockCards(page).first())).toBeFocused();
     await page.emulateMedia({ forcedColors: 'active' });
     try {
       expect(await dockOpen(dockCards(page).first()).evaluate((el) => {
