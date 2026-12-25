@@ -12,14 +12,12 @@ internal sealed partial class SurfaceRpcHandler
 {
     private void RegisterPicks()
     {
-        Store.HasWindow = () => HasWindow;
+        // A phone shows none.
+        Store.WindowConnected = () => _subscribers.Values.Any(c => c.IsLocalWindow);
         Register("surface.waitPick", RpcWork.Plumbing, HandleWaitPick);
         Register("surface.usePick", RpcWork.Plumbing, HandleUsePick);
         Register("surface.cancelPick", RpcWork.Plumbing, HandleCancelPick);
     }
-
-    /// <summary>Whether the user has a window that shows this daemon's tables (a phone shows none).</summary>
-    private bool HasWindow => _subscribers.Values.Any(c => c.IsLocalWindow);
 
     /// <summary>Why this record cannot wait for ticks, or null.</summary>
     private Refusal? PickRefusal(SurfaceRecord record)
@@ -28,7 +26,7 @@ internal sealed partial class SurfaceRpcHandler
         var rows = record.Data.GetProperty("rows").GetArrayLength();
         if (rows == 0 || SurfaceStore.RowIds(record.Data).Count() != rows)
             return new("Ticking needs rows, each with an 'id'", new { reason = "pick-needs-ids" });
-        return HasWindow ? null : new("No BeagleTerm window is open for ticking rows; open BeagleTerm and run the command again", new { reason = "no-window" });
+        return Store.HasWindow ? null : new("No BeagleTerm window is open for ticking rows; open BeagleTerm and run the command again", new { reason = "no-window" });
     }
 
     /// <summary>

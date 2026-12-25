@@ -26,11 +26,47 @@ internal sealed partial class SurfaceStore
 
     internal enum PickUse { Done, NoSurface, Ended, BadRows }
 
-    /// <summary>Whether the user has a window that shows this daemon's tables.</summary>
-    internal Func<bool> HasWindow { get; set; } = () => false;
+    /// <summary>
+    /// How long after a live upgrade the donor's window counts as open before it has subscribed here. The programs that
+    /// wait are often back sooner than it, and would be told that the user had closed it.
+    /// </summary>
+    internal static readonly TimeSpan WindowReturns = TimeSpan.FromSeconds(15);
 
-    /// <summary>The clock of <see cref="PickGrace"/>.</summary>
+    /// <summary>Whether a window that shows this daemon's tables is connected.</summary>
+    internal Func<bool> WindowConnected { get; set; } = () => false;
+
+    /// <summary>Whether the user has such a window: a connected one, or the donor's, which is on its way.</summary>
+    internal bool HasWindow
+    {
+        get { lock (_lock) if (_windowDue is not null) return true; return WindowConnected(); }
+    }
+
+    private ITimer? _windowDue;
+
+    /// <summary>This daemon took over from one that had a window.</summary>
+    internal void ExpectWindow()
+    {
+        lock (_lock)
+            _windowDue ??= PickClock.CreateTimer(CallbackGuard.ForTimer("window after an upgrade", m => ServerLog.Log(m), WindowSettled, PickClock),
+                null, WindowReturns, Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>A window has subscribed, or the donor's did not come back in time: from now on the connections say.</summary>
+    internal void WindowSettled()
+    {
+        lock (_lock)
+        {
+            _windowDue?.Dispose();
+            _windowDue = null;
+        }
+        PicksMoved();
+    }
+
+    /// <summary>The clock of <see cref="PickGrace"/> and <see cref="WindowReturns"/>.</summary>
     internal TimeProvider PickClock { get; set; } = TimeProvider.System;
+
+    /// <summary>An ended wait as a live upgrade hands it over.</summary>
+    internal sealed record EndedPick(string Id, PickEnd End);
 
     private sealed class PickWaiter
     {
@@ -69,14 +105,24 @@ internal sealed partial class SurfaceStore
     {
         if (record.Pick is not { } pick) return;
         if (_pickWaiters.Remove(pick.Id, out var waiter)) waiter.Grace?.Dispose();
-        // How it first ended stands: a table closed after its rows were returned still returned them.
-        if (_endedPicks.TryAdd(pick.Id, (record.OwnerProcessId, pick.Stands ? end : new(pick.State, pick.Rows))))
-        {
-            _endedPickOrder.Enqueue(pick.Id);
-            while (_endedPickOrder.Count > MaxEndedPicks) _endedPicks.Remove(_endedPickOrder.Dequeue());
-        }
+        RememberEndLocked(record.OwnerProcessId, pick.Id, pick.Stands ? end : new(pick.State, pick.Rows));
         _picksMoved.TrySetResult();
         _picksMoved = NewSignal();
+    }
+
+    /// <summary>How it first ended stands: a table closed after its rows were returned still returned them.</summary>
+    private void RememberEndLocked(string owner, string pickId, PickEnd end)
+    {
+        if (!_endedPicks.TryAdd(pickId, (owner, end))) return;
+        _endedPickOrder.Enqueue(pickId);
+        while (_endedPickOrder.Count > MaxEndedPicks) _endedPicks.Remove(_endedPickOrder.Dequeue());
+    }
+
+    /// <summary>The ended waits of one owner, for a live upgrade: the program may not have heard yet, and its table may be gone.</summary>
+    private List<EndedPick>? EndedPicksLocked(string owner)
+    {
+        var ended = _endedPickOrder.Where(id => _endedPicks[id].Owner == owner).Select(id => new EndedPick(id, _endedPicks[id].End)).ToList();
+        return ended.Count > 0 ? ended : null;
     }
 
     private void StartGraceLocked(string owner, string id, string pickId, PickWaiter waiter) =>
@@ -174,7 +220,7 @@ internal sealed partial class SurfaceStore
                 Task moved;
                 PickEnd now;
                 lock (_lock) (now, moved) = (ReadPickLocked(owner, id, pickId), _picksMoved.Task);
-                var window = HasWindow();
+                var window = HasWindow;
                 var remaining = deadline - DateTime.UtcNow;
                 if (now.State != SurfacePick.Waiting || (sawWindow is { } saw && saw != window) || remaining <= TimeSpan.Zero) return (now, window);
                 try { await moved.WaitAsync(remaining, ct).ConfigureAwait(false); }

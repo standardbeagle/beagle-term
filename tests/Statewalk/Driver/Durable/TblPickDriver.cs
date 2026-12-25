@@ -14,7 +14,7 @@ namespace BeagleTerm.Statewalk;
 /// Bindings: use = surface.usePick from the window; dismiss* = surface.close {by: user}; closeDesktop =
 /// <see cref="SurfaceStore.ClosePicksOf"/>; cancel = surface.cancelPick; windowCloses = the window's client cleaned up,
 /// windowOpens = surface.list {subscribe, window}; dropped cancels the request in flight, as a connection that goes does; upgrade
-/// = the table exported from one daemon and imported in the next, restart = the next daemon without it. hour and lapse move
+/// = the table exported from one daemon and imported in the next, which the program asks before the window is back; restart = the next daemon without it. hour and lapse move
 /// the clock of <see cref="SurfaceStore.PickGrace"/>.
 /// Observed: the table's record (Wait while it stands, Button), else surface.waitPick's answer (Wait, Rows). What the
 /// program was told is held to the same answer: another is <c>HeardWrong</c>.
@@ -169,10 +169,14 @@ sealed class TblPickDriver : IScenarioDriver
                 return Reply.Done();
             case "upgrade" or "restart":
                 var handed = r.Action == "upgrade" ? Store.ExportOwner(_terminal) : null;
-                var (waited, window) = (_wait is not null, _window is not null);
+                var (waited, window, expected) = (_wait is not null, _window is not null, r.Action == "upgrade" && Store.HasWindow);
                 await DropAsync();
                 NextDaemon();
+                if (expected) Store.ExpectWindow();
                 if (handed is not null) Store.ImportOwner(handed);
+                // The program is back before the window: it must not hear that the user closed it.
+                if (waited && handed is not null && (await ProgramAsync("surface.waitPick", WaitArgs(0))).GetProperty("result").GetProperty("window").GetBoolean() != _knowsWindow)
+                    return Reply.Fault("after the upgrade the program is told of a window that came or went, and none did");
                 if (window) await OpenWindowAsync();
                 if (!waited) return Reply.Done();
                 Ask();
@@ -192,7 +196,7 @@ sealed class TblPickDriver : IScenarioDriver
                 return Reply.Done();
             case "asksAgain":
                 // What it knows of a window may be old by now; it is told at once.
-                _knowsWindow = Store.HasWindow();
+                _knowsWindow = Store.HasWindow;
                 Ask();
                 return Reply.Done();
             case "hearsRows" or "hearsTheEnd":
@@ -215,7 +219,7 @@ sealed class TblPickDriver : IScenarioDriver
             case "Button":
                 return Reply.Ok(Offered ? "Offered" : "Withdrawn");
             case "Window":
-                return Reply.Ok((_wait is not null ? _knowsWindow : Store.HasWindow()) ? "Open" : "Gone");
+                return Reply.Ok((_wait is not null ? _knowsWindow : Store.HasWindow) ? "Open" : "Gone");
             case "Program" when _wait is { } wait:
                 return Reply.Ok(wait.Reply.IsCompleted ? "Answered" : "Waits");
             case "Program":

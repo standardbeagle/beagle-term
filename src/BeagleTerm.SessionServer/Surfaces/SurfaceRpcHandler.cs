@@ -521,7 +521,8 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
     {
         if (await OwnerAsync(client, request, ct) is not { } owner) return;
         var carrier = request.GetStringParam("carrier") ?? "rpc";
-        if (!RpcCarriers.Contains(carrier))
+        // A table made at the prompt is only ever published: its dismissal tells nobody, and a post's asker would wait on.
+        if (carrier == PromptCarrier || !RpcCarriers.Contains(carrier))
         {
             await RefuseAsync(client, request, new("Unknown carrier", new { reason = "bad-carrier" }), ct);
             return;
@@ -618,7 +619,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
             return;
         }
         ServerLog.Log($"surface.publish: {owner.Id}/{stored.Id} kind={stored.Kind} bytes={stored.Bytes}");
-        await client.ReplyAsync(request, new { surface = Wire(stored), window = HasWindow }, ct);
+        await client.ReplyAsync(request, new { surface = Wire(stored), window = Store.HasWindow }, ct);
     }
 
     /// <summary>
@@ -776,7 +777,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
         {
             _subscribers[client.Id] = client;
             if (LateRegistration.UndoIfClientGone(client, () => _subscribers.TryRemove(client.Id, out _))) return;
-            if (client.IsLocalWindow) Store.PicksMoved();
+            if (client.IsLocalWindow) Store.WindowSettled();
         }
         await client.ReplyAsync(request, new
         {

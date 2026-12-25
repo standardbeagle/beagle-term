@@ -653,6 +653,7 @@ public sealed partial class SessionServer
                 FdCount = fds.Count,
                 Pipes = handedPipes.Count > 0 ? handedPipes : null,
                 Surfaces = surfaces.Count > 0 ? surfaces : null,
+                SurfaceWindow = _surfaceHandler.Store.HasWindow,
                 AnswersOnDisk = true,
                 Starts = _processHandler.TileStarts.Export() is { Count: > 0 } starts ? starts : null,
             };
@@ -1076,6 +1077,7 @@ public sealed partial class SessionServer
         _projectWorkHandler.Host.Sightings.Reload();
         if (!manifest.AnswersOnDisk)
             _surfaceHandler.Store.ForgetSaved(manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id));
+        if (manifest.SurfaceWindow) _surfaceHandler.Store.ExpectWindow();
         foreach (var owner in manifest.Surfaces ?? []) _surfaceHandler.Store.ImportOwner(owner);
         _processHandler.TileStarts.Import(manifest.Starts);
         _processHandler.TileStarts.Load();

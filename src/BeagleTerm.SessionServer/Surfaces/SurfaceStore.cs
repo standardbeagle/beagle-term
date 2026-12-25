@@ -997,10 +997,11 @@ internal sealed partial class SurfaceStore
         lock (_lock)
         {
             if (!_owners.TryGetValue(ownerProcessId, out var owner) || owner.Gone) return null;
-            if (owner.Surfaces.Count == 0 && owner.Events.Count == 0 && owner.Values.Count == 0) return null;
+            var endedPicks = EndedPicksLocked(ownerProcessId);
+            if (owner.Surfaces.Count == 0 && owner.Events.Count == 0 && owner.Values.Count == 0 && endedPicks is null) return null;
             return new LiveUpgrade.HandedSurfaceOwner(ownerProcessId,
                 owner.Surfaces.Values.OrderBy(r => r.Seq).ToList(), owner.Events.ToList())
-            { Values = owner.Values.Count > 0 ? owner.Values.ToList() : null };
+            { Values = owner.Values.Count > 0 ? owner.Values.ToList() : null, EndedPicks = endedPicks };
         }
     }
 
@@ -1015,6 +1016,7 @@ internal sealed partial class SurfaceStore
         List<SurfaceRecord> expired = [];
         lock (_lock)
         {
+            foreach (var p in handed.EndedPicks ?? []) RememberEndLocked(handed.OwnerProcessId, p.Id, p.End);
             foreach (var r in handed.Records)
             {
                 if (r is null || r.OwnerProcessId != handed.OwnerProcessId) continue;

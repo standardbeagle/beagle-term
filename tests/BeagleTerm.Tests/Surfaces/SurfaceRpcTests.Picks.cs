@@ -202,6 +202,52 @@ public partial class SurfaceRpcTests
     }
 
     [Fact]
+    public async Task ALiveUpgrade_CarriesHowAWaitEnded_AlsoWithoutItsTable()
+    {
+        var rig = NewRig();
+        var pick = await PublishPickAsync(rig);
+        Result(await CallAsync(rig, rig.Gui, "surface.close", new { ownerProcessId = "p-agent", id = "tbl", by = "user" }));
+        var handed = JsonSerializer.Deserialize<HandedSurfaceOwner>(JsonSerializer.Serialize(rig.Handler.Store.ExportOwner("p-agent")!))!;
+        var next = new SurfaceStore();
+        next.ImportOwner(handed);
+        var (end, _) = await next.WaitPickAsync("p-agent", "tbl", pick, true, TimeSpan.Zero, CancellationToken.None);
+        Assert.Equal((SurfaceStore.PickClosed, "dismissed"), (end.State, end.Reason));
+    }
+
+    [Fact]
+    public async Task AfterALiveUpgrade_TheDonorsWindowCountsAsOpen_UntilItIsBackOrLate()
+    {
+        var clock = new FakeTimeProvider();
+        var store = new SurfaceStore { PickClock = clock };
+        var rig = NewRig(store);
+        store.ExpectWindow();
+        var reply = Result(await CallAsync(rig, rig.Cli, "surface.publish", PickTable()));
+        Assert.True(reply.GetProperty("window").GetBoolean());
+        var pick = reply.GetProperty("surface").GetProperty("pick").GetProperty("id").GetString()!;
+
+        // Late: the waiter is told.
+        var waiting = store.WaitPickAsync("p-agent", "tbl", pick, sawWindow: true, Bound, CancellationToken.None);
+        Assert.False(waiting.IsCompleted);
+        clock.Advance(SurfaceStore.WindowReturns);
+        Assert.False((await waiting.WaitAsync(Bound)).Window);
+
+        // Back: from then on its connection says.
+        store.ExpectWindow();
+        await ShowAsync(rig);
+        Assert.True(store.HasWindow);
+        rig.Handler.CleanupClient(rig.Gui.Client.Id);
+        Assert.False(store.HasWindow);
+    }
+
+    [Fact]
+    public async Task APost_CannotClaimToComeFromThePrompt()
+    {
+        var rig = NewRig();
+        Assert.Equal("bad-carrier", Reason(await CallAsync(rig, rig.Cli, "surface.post",
+            new { id = "q", kind = "table", title = "t", carrier = "prompt", data = new { rows = Array.Empty<object>() } })));
+    }
+
+    [Fact]
     public async Task EndedWaits_AreRemembered_UpToABound()
     {
         var now = DateTime.UtcNow;

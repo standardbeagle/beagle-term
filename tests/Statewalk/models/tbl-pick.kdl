@@ -80,9 +80,14 @@ machine "Wait" {
         clock by="PT46S"
         effect instance="b" from="Offered" to="Withdrawn"
     }
-    action "upgrade" environment=#true description="a live upgrade: the next daemon takes the table and its wait over, and the program asks it" {
+    action "upgrade" environment=#true description="a live upgrade: the next daemon takes over the table, its wait or how that ended, and the program asks it" {
         move from="Waiting" to="Waiting"
         move from="Returned" to="Returned"
+        move from="ReturnedThenClosed" to="ReturnedThenClosed"
+        move from="Cancelled" to="Cancelled"
+        move from="Abandoned" to="Abandoned"
+        move from="Dismissed" to="Dismissed"
+        move from="DesktopClosed" to="DesktopClosed"
         roles "daemon"
     }
     action "restart" environment=#true description="the daemon ends and another starts: it never held the wait, and says so" {
