@@ -152,7 +152,6 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
     [InlineData("backlog.add", true)]
     [InlineData("backlog.remove", false)]
     [InlineData("backlog.remove", true)]
-    [InlineData("backlog.hold", false)]
     public async Task AHostThatGivesNoWord_LosesNothing_AndStartsNothingTwice(string method, bool done)
     {
         var id = await _here.AddAsync("Fix the login");
@@ -190,6 +189,109 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         Assert.Empty(_there.Items);
     }
 
+    /// <summary>It would have an agent on both hosts.</summary>
+    [Fact]
+    public async Task ARemovalThatIsNotSaved_LeavesItHeldBack_WhenTheCopyHasBegun()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        (_here.Refuse, _here.RefuseReason) = ("backlog.remove", "not-saved");
+        _there.After = ("backlog.add", () => _there.Backlog.Service.Store.Put(Assert.Single(_there.Items) with { State = BacklogStates.Running, HeldAt = null }));
+        var (type, said) = await RehostAsync(id);
+        Assert.Equal(("plan:rehost:error", "The other host has begun with it, and it is still listed on its own host too: remove it there."),
+            (type, said.GetProperty("error").GetString()));
+        Assert.NotNull(Assert.Single(_here.Items).HeldAt);
+        Assert.Equal(BacklogStates.Running, Assert.Single(_there.Items).State);
+    }
+
+    /// <summary>The second one to hold it moves it; its hold is not taken for the user's.</summary>
+    [Fact]
+    public async Task TwoWindowsThatMoveIt_LeaveOneItem_ThatGoesOn()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        (string Type, JsonElement Payload) second = default;
+        _there.AfterAsync = ("backlog.add", async () => second = await RehostAsync(id));
+        var first = await RehostAsync(id);
+        Assert.Equal("plan:rehost:result", second.Type);
+        Assert.Equal("plan:rehost:error", first.Type);
+        Assert.Empty(_here.Items);
+        var item = Assert.Single(_there.Items);
+        Assert.Equal(second.Payload.GetProperty("id").GetString(), item.Id);
+        Assert.Null(item.HeldAt);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMoveAfterOneThatWasCutShort_KnowsHowItWasHeldBefore(bool usersHold)
+    {
+        var id = await _here.AddAsync("Fix the login");
+        if (usersHold) await _here.SendRequestAsync("backlog.hold", new { id, held = true });
+        _there.Silent = "backlog.add";
+        Assert.Equal("plan:rehost:error", (await RehostAsync(id)).Type);
+        Assert.NotNull(Assert.Single(_here.Items).HeldAt);
+        _there.Silent = null;
+        Assert.Equal("plan:rehost:result", (await RehostAsync(id)).Type);
+        Assert.Empty(_here.Items);
+        Assert.Equal(usersHold, Assert.Single(_there.Items).HeldAt is not null);
+    }
+
+    [Fact]
+    public async Task OneThatIsLetGoOnMeanwhile_GoesOnWhereItIs_AndLeavesNoCopy()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        _there.AfterAsync = ("backlog.add", () => _here.SendRequestAsync("backlog.hold", new { id, held = false }));
+        var (type, said) = await RehostAsync(id);
+        Assert.Equal(("plan:rehost:error", "It was not moved. Somebody changed it while it was being moved."), (type, said.GetProperty("error").GetString()));
+        Assert.Null(Assert.Single(_here.Items).HeldAt);
+        Assert.Empty(_there.Items);
+    }
+
+    [Fact]
+    public async Task OneThatWasToStartNow_StillIs_WhenItCannotMove()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        var service = _here.Backlog.Service;
+        var asked = new DateTime(2026, 12, 24, 8, 0, 0, DateTimeKind.Utc);
+        service.Store.Put(service.Store.Get(id)! with { StartAskedAt = asked });
+        _there.Refuse = "backlog.add";
+        Assert.Equal("plan:rehost:error", (await RehostAsync(id)).Type);
+        Assert.Equal(asked, Assert.Single(_here.Items).StartAskedAt);
+    }
+
+    [Fact]
+    public async Task OneAnAgentHeldBack_IsTheAgentsThereToo()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        _here.Backlog.Service.SetHeld(id, true, byUser: false);
+        Assert.Equal("plan:rehost:result", (await RehostAsync(id)).Type);
+        var item = Assert.Single(_there.Items);
+        Assert.NotNull(item.HeldAt);
+        Assert.False(item.HeldByUser);
+    }
+
+    [Fact]
+    public async Task AMove_IsNotAChoice_ForTheNextItemThere()
+    {
+        var id = await _here.AddAsync("Fix the login", "high");
+        Assert.Equal("plan:rehost:result", (await RehostAsync(id)).Type);
+        Assert.NotEmpty(_here.Backlog.Choices.Projects);
+        Assert.Empty(_there.Backlog.Choices.Projects);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OneThatIsMoved_ButNotLetGoOnThere_IsMoved_AndSaysSo(bool refuses)
+    {
+        var id = await _here.AddAsync("Fix the login");
+        if (refuses) _there.Refuse = "backlog.hold"; else _there.Silent = "backlog.hold";
+        var (type, said) = await RehostAsync(id);
+        Assert.Equal("plan:rehost:result", type);
+        Assert.True(said.GetProperty("heldThere").GetBoolean());
+        Assert.Empty(_here.Items);
+        Assert.NotNull(Assert.Single(_there.Items).HeldAt);
+    }
+
     [Fact]
     public async Task ACopyThatHasBegunBeforeItWasLetGoOn_IsMoved()
     {
@@ -215,7 +317,7 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
     private async Task<(string Type, JsonElement Payload)> SendAsync(string type, object payload)
     {
         await _routes[type](JsonSerializer.SerializeToElement(payload)).WaitAsync(TestTimeouts.Hang);
-        using var doc = JsonDocument.Parse(Assert.Single(_transport.Snapshot()));
+        using var doc = JsonDocument.Parse(_transport.Snapshot()[^1]);
         return (doc.RootElement.GetProperty("type").GetString()!, doc.RootElement.GetProperty("payload").Clone());
     }
 
@@ -229,6 +331,7 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         public readonly List<string> Asked = [];
         public bool DoneAnyway;
         public (string Method, Action Act)? After;
+        public (string Method, Func<Task> Act)? AfterAsync;
 
         public Host(string dir)
         {
@@ -256,6 +359,7 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
             if (method == Silent && !DoneAnyway) throw new IOException("gone");
             var answer = await ProjectPlanMoveTests.DaemonBridge.CallAsync(Backlog, method, JsonSerializer.Serialize(@params), ct);
             if (method == After?.Method) After.Value.Act();
+            if (AfterAsync is { } next && method == next.Method) { AfterAsync = null; await next.Act(); }
             return method == Silent ? throw new IOException("gone") : answer;
         }
 

@@ -7,6 +7,9 @@ namespace BeagleTerm.SessionServer.Backlog;
 internal sealed record BacklogWorktree(string Path, string Branch, string BaseSha, string Checkout);
 
 /// <summary>A worktree of an earlier start, with the state it was left in (<see cref="BacklogItem.WorktreeState"/>).</summary>
+/// <summary>One move of an item to another host (<c>plan:rehost</c>), and how the item was held before the first of them began.</summary>
+internal sealed record BacklogMove(string By, DateTime? HeldAt, bool HeldByUser, DateTime? StartAskedAt);
+
 internal sealed record BacklogKeptWorktree(BacklogWorktree Worktree, string State);
 
 /// <summary>Where the worktree would be could not be put on record, so it was not made.</summary>

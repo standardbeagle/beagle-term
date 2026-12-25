@@ -95,6 +95,8 @@ internal sealed record BacklogItem
     public DateTime? HeldAt { get; init; }
     /// <summary>They did so in a window: no agent lets it go on.</summary>
     public bool HeldByUser { get; init; }
+    /// <summary>Held back while it goes to another host, and by whose move. Letting it go on, holding it or planning it ends that move's say.</summary>
+    public BacklogMove? Move { get; init; }
     /// <summary>The user wants this one started next. Until it starts, or is not ready any more.</summary>
     public DateTime? StartAskedAt { get; init; }
     /// <summary>Why the last try to write its plan came to nothing, in the user's words.</summary>
