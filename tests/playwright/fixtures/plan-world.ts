@@ -18,6 +18,9 @@ const OUT = process.env.BEAGLE_E2E_UI_SWEEP_OUT;
 export const SCENE_FILE = process.env.BEAGLE_PLAN_SCENE_FILE;
 export const picture = async (page: Page, name: string) => { if (OUT) await page.screenshot({ path: `${OUT}/${name}.png` }); };
 
+/** The window is connected to this computer: whose backlog it lists, and through which id. */
+const HERE = { sessionManagerId: 'host:local', connectionKey: 'local', hostLabel: 'workbench', connectionKind: 'local', epoch: 1 };
+
 /** The scene's agents as terminals of the window, so the sidebar has the same projects. */
 const terminalsOf = (scene: PlanScene): FixedTerminal[] => scene.overview.filter((h) => h.kind === 'local').flatMap((h) => h.result?.projects ?? []).flatMap((p) =>
   p.pieces.flatMap((x) => x.terminals.map((t) => ({
@@ -29,7 +32,7 @@ export class World {
   host: FixedHost;
   constructor(public page: Page, public size: Size, public scene: PlanScene, prefs: Record<string, string> = {}) {
     this.host = { terminals: terminalsOf(scene), seen: [], prefs: { 'sidebar.introSeen': 'true', 'rail.lensIntroSeen': 'true', ...prefs },
-      replies: (type, payload) => (type.startsWith('plan:') || (type === 'backlog:list' && this.scene.listed) ? answerPlan(this.scene, type, payload) : type === 'project:summary' ? summaryFor(summaryOf(this.scene), payload) : undefined) };
+      replies: (type, payload) => (type === 'host:links' ? { links: [HERE] } : type.startsWith('plan:') || (type === 'backlog:list' && this.scene.listed) ? answerPlan(this.scene, type, payload) : type === 'project:summary' ? summaryFor(summaryOf(this.scene), payload) : undefined) };
   }
   frame = () => this.page.getByTestId('plan-frame');
   press = (l: Locator) => (this.size.touch ? l.tap() : l.click());

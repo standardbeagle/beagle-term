@@ -56,6 +56,8 @@
   $effect(() => projectPlanStore.startWork(key));
   $effect(() => projectPlanStore.start('machines', 'accounts', 'backlog'));
   $effect(() => projectSummaryStore.start());
+  /** The terminals and checks are of the summary: a "Read again" without it kept a project on screen that no host had any more. */
+  const readAgain = async () => { await Promise.all([projectPlanStore.refresh(), projectSummaryStore.refresh(), backlogStore.refreshAll()]); };
   onMount(planShell.watchTerminals);
   const { Actions } = planShell;
 
@@ -154,7 +156,6 @@
   const faults = $derived([...new Map([
     ...summaryFaults, ...projectPlanStore.silent('overview').map((h) => ({ key: h.hostKey, label: h.hostLabel, text: h.text }))
   ].map((f) => [f.key, f])).values()]);
-  const readAll = async () => { await Promise.all([projectPlanStore.refresh(), projectSummaryStore.refresh(), backlogStore.refreshAll()]); };
 
   // ---- the leader's project commands (rail/leader-entry.ts) ----
   let frame = $state<HTMLElement>();
@@ -259,7 +260,7 @@
 {/snippet}
 
 <PlanFrame bind:frame title={name} {sources} {actions} back={{ label: 'All projects', go: () => planView.open('overview') }}
-  onRefresh={readAll} detail={(picked && project) || pickedWork ? detail : undefined}>
+  onRefresh={readAgain} detail={(picked && project) || pickedWork ? detail : undefined}>
   {#if refused}<p class="refused" role="alert">{refused}</p>{/if}
   {#if !project && !view}
     {@const failed = projectPlanStore.error('overview')}
@@ -271,11 +272,11 @@
         <h3>The project could not be read</h3>
         {#if failed}<p>{failed}</p>{/if}
         {@render hostFaults()}
-        <button type="button" class="plan-btn" onclick={readAll}>Read again</button>
+        <button type="button" class="plan-btn" onclick={readAgain}>Read again</button>
       {:else if faults.length > 0 || projectSummaryStore.error}
         <h3>No computer that answered has this project now</h3>
         {@render hostFaults()}
-        <button type="button" class="plan-btn" onclick={readAll}>Read again</button>
+        <button type="button" class="plan-btn" onclick={readAgain}>Read again</button>
       {:else}
         <h3>No connected computer has this project now</h3>
         <p>It appears again when a terminal opens in it, or when its computer connects.</p>
