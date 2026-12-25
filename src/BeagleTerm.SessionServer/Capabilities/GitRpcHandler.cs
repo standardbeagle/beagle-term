@@ -783,6 +783,19 @@ internal sealed class GitRpcHandler : CapabilityHandler
             if (hash is not { Length: 40 or 64 } || !hash.All(char.IsAsciiHexDigitLower) || !seen.Add(hash) || seen.Count > maxCommits)
                 throw new GitRequestValidationException("a commit in 'steps' or 'dropped' is not a full hash, or is there twice");
         }
+        // Bounded because every version of a draft keeps its own copy.
+        const int maxMessage = 64 * 1024, maxMessages = 256 * 1024;
+        long length = 0;
+        foreach (var message in p.Messages ?? [])
+        {
+            // Each hash once: Remove fails for the second, and for one the plan does not name.
+            if (message?.Hash is null || !seen.Remove(message.Hash))
+                throw new GitRequestValidationException("a commit in 'messages' is not in 'steps' or 'dropped', or is there twice");
+            Required(message.Text, "text");
+            if (message.Text.Contains('\0')) throw new GitRequestValidationException("a commit message cannot contain a NUL character");
+            if (message.Text.Length > maxMessage || (length += message.Text.Length) > maxMessages)
+                throw new GitRequestValidationException("the commit messages are too long");
+        }
     }
 
     private static void Required(string? value, string name)
@@ -917,7 +930,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
     }
 
     private object HistoryEdit(GitHistoryEditRequest p) =>
-        DraftReply(_drafts.Edit(p.Cwd, p.Branch, p.Version, new HistoryVersion(p.Name, new HistoryPlan(p.Steps, p.Dropped))));
+        DraftReply(_drafts.Edit(p.Cwd, p.Branch, p.Version, new HistoryVersion(p.Name,
+            new HistoryPlan(p.Steps, p.Dropped, [.. (p.Messages ?? []).Select(m => new HistoryMessage(m.Hash, m.Text))]))));
 
     private object HistoryGoTo(GitHistoryGoToRequest p) => DraftReply(_drafts.GoTo(p.Cwd, p.Branch, p.Version, p.At));
 

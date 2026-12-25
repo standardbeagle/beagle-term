@@ -22,6 +22,8 @@ export class DraftEditor {
   /** The draft changed elsewhere first; `mine` is what this view had wanted. */
   refused = $state.raw<Refusal | null>(null);
   error = $state<string | null>(null);
+  /** The latest edit that `error` kept from being saved: a written message must not be lost with it. */
+  unsaved = $state.raw<Edit | null>(null);
 
   private readonly client: () => GitClient;
   private readonly preview: () => HistoryPreview | null;
@@ -36,7 +38,7 @@ export class DraftEditor {
     return a.version === null || p.draft.version < a.version ? a : null;
   });
 
-  readonly plan = $derived<Plan>(this.#shown?.plan ?? this.#now()?.plan ?? { steps: [], dropped: [] });
+  readonly plan = $derived<Plan>(this.#shown?.plan ?? this.#now()?.plan ?? { steps: [], dropped: [], messages: {} });
   readonly names = $derived<string[]>(this.#shown?.names ?? this.#now()?.draft?.names ?? []);
   readonly at = $derived<number>(this.#shown?.at ?? this.#now()?.draft?.at ?? 0);
   readonly updating = $derived(this.#shown !== null);
@@ -86,6 +88,7 @@ export class DraftEditor {
     const from: HistoryDraft = { version: this.#shown?.version ?? p.draft!.version, at: this.at, names: this.names, gone: 0 };
     this.refused = null;
     this.error = null;
+    this.unsaved = null;
     this.outdate();
     this.#ahead = { ...next, branch: p.branch, version: null };
     this.#queue.push(job);
@@ -98,12 +101,18 @@ export class DraftEditor {
       for (let job = this.#queue.shift(); job; job = this.#queue.shift()) {
         const at = 'edit' in job ? 0 : 'by' in job ? draft.at + job.by : job.to;
         const [method, params] = 'edit' in job
-          ? ['git:historyEdit', { name: job.edit.name, steps: job.edit.plan.steps, dropped: job.edit.plan.dropped }]
+          ? ['git:historyEdit', {
+            name: job.edit.name, steps: job.edit.plan.steps, dropped: job.edit.plan.dropped,
+            messages: Object.entries(job.edit.plan.messages).map(([hash, text]) => ({ hash, text })),
+          }]
           : ['git:historyGoTo', { at }];
         const outcome = await this.client().call<{ accepted?: boolean; draft?: unknown }>(
           method as string, { ...(params as object), version: draft.version, ...(branch === null ? {} : { branch }) });
         const reply = outcome.ok ? extractDraft(outcome.value.draft) : null;
+        // Every later edit was made on top of this one, so the latest is the whole of what was wanted.
+        const mine = [job, ...this.#queue].filter((j) => 'edit' in j).at(-1)?.edit ?? null;
         if (!reply) {
+          this.unsaved = mine;
           this.#queue = [];
           this.#ahead = null;
           this.error = outcome.ok ? 'The host did not keep this edit.' : outcome.error.message;
@@ -112,9 +121,7 @@ export class DraftEditor {
         draft = reply;
         this.#last = { branch, version: draft.version };
         if (outcome.ok && outcome.value.accepted !== true) {
-          // Everything after it was made on top of it, so the latest is the whole of what was wanted.
-          const edits = [job, ...this.#queue].filter((j) => 'edit' in j);
-          this.refused = { mine: edits.at(-1)?.edit ?? null };
+          this.refused = { mine };
           this.#queue = [];
           this.#ahead = null;
           return;

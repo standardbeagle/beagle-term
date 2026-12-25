@@ -10,7 +10,7 @@
    */
   import type { FleetAllocation } from '$lib/types/fleet';
   import {
-    ageText, allocationActions, allocationAgent, allocationChips, allocationOrigin, allocationOriginTitle, allocationTitle, coresText, distinct, overuseText, overuseTitle,
+    ageText, allocationActions, allocationAgent, allocationChips, allocationOrigin, allocationOriginTitle, allocationTitle, coresText, distinct, overuseText, overuseTitle, stuckText, stuckTitle,
     filterAllocations, memText, sortAllocations, type AllocationSortKey
   } from '$lib/utils/fleet-view';
 
@@ -152,6 +152,10 @@
               {#if a.overuse}
                 <span class="chip warn" class:severe={a.overuse.severe} data-testid="fleet-overuse" data-stage={a.overuse.stage}
                   data-incident={a.overuse.incident} title={overuseTitle(a)}>over booking: {overuseText(a)}</span>
+              {/if}
+              {#if a.stuck}
+                <span class="chip warn" data-testid="fleet-stuck" data-stage={a.stuck.stage} data-incident={a.stuck.incident}
+                  title={stuckTitle(a, now)}>{stuckText(a, now)}</span>
               {/if}
               {#each allocationChips(a) as [k, v] (k)}
                 <span class="chip" title="{k}={v}">{k}={v}</span>

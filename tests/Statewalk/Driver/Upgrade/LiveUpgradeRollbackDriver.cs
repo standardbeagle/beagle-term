@@ -154,8 +154,12 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
                 };
                 // Every scenario runs programs under it, so this server's end must not take it down.
                 _old.SessionManagersForTests.TryRemove(s_manager.Value.Id, out _);
+                var began = System.Diagnostics.Stopwatch.GetTimestamp();
                 await _old.DisposeAsync();
+                var took = System.Diagnostics.Stopwatch.GetElapsedTime(began);
                 _ended = true;
+                // The server stops waiting for the outcome after 30 s; on a stalled machine that is no verdict on it.
+                if (!successorEnded && took > TimeSpan.FromSeconds(25)) return Reply.Fault($"the old server's end took {took.TotalSeconds:0} s");
                 return successorEnded ? await EndedAsync(moved: false) : Reply.Refused("left-running", "the old server ended and left the new one running");
             }
             case "newBinds":

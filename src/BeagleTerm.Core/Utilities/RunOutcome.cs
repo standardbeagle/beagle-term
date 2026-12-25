@@ -91,6 +91,14 @@ public sealed record RunOutcome(string Outcome, string? Cause = null, string? Ca
         };
     }
 
+    /// <summary>
+    /// <see cref="FromExit(int?, string?)"/> for a program the session server was told to end: when the hang-up, or the
+    /// kill that follows where it is ignored, is what ended it, that is a cancel and alarms nobody. One that answered
+    /// with an exit of its own is judged by it.
+    /// </summary>
+    public static RunOutcome FromStoppedExit(int? exitCode, string? program = null) =>
+        exitCode is 129 or 137 or 143 ? new(Cancelled, "cancelled", ByOwner) : FromExit(exitCode, program);
+
     /// <summary>Whether a command line's program is testwalk (its first word's file name, without an extension).</summary>
     public static bool IsTestwalk(string? program)
     {
