@@ -32,7 +32,9 @@ describe('CSS custom properties', () => {
     const all = files(SRC);
     const defined = new Set<string>((THEME_SLOTS as readonly string[]).map((s) => `--${s}`));
     const texts = all.map((f) => [f, readFileSync(f, 'utf8')] as const);
-    for (const [, t] of texts) {
+    // The document a program's page is shown in sets names that src/ writes into that page.
+    const frame = readFileSync(join(SRC, '../public/frame.html'), 'utf8');
+    for (const t of [...texts.map(([, text]) => text), frame]) {
       for (const m of t.matchAll(/(?<![\w-])(--[a-zA-Z][\w-]*)\s*:/g)) defined.add(m[1]);
       for (const m of t.matchAll(/setProperty\(\s*['"`](--[\w-]+)/g)) defined.add(m[1]);
       for (const m of t.matchAll(/style:(--[\w-]+)/g)) defined.add(m[1]);

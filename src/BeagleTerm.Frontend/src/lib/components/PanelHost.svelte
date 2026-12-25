@@ -109,14 +109,14 @@
     padding: 0 6px 0 10px;
     border-bottom: 1px solid var(--border-color);
     background: var(--bg-secondary);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     color: var(--fg-muted);
     cursor: grab;
     touch-action: none;
   }
   .glyph {
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
   /* One line at every width: where it came from gives way first, then the title, then the words of the way back; never Move or ×. */
   .title {
@@ -143,7 +143,7 @@
     border-radius: 3px;
     padding: 1px 8px;
     font: inherit;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     cursor: pointer;
     white-space: nowrap;
   }
@@ -157,7 +157,7 @@
     flex: none;
     border: none;
     background: transparent;
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     padding: 0 6px;
   }
   .bar button:disabled {
@@ -174,11 +174,11 @@
     margin: 0;
     padding: 6px 12px;
     color: var(--accent-red);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
   }
   .missing {
     padding: 12px;
     color: var(--fg-muted);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
   }
 </style>

@@ -344,7 +344,7 @@ describe('NoticeColumn', () => {
       const body = 'It is **ignored until you trust it**.';
       await open();
       render(ProjectNotices, { windowKey: PROJECT, name: 'app' });
-      pressed('n1', { body, pressed: null, resolved: null });
+      pressed('n1', { body, readAt: null, pressed: null, resolved: null });
       await settle();
       const row = () => host!.querySelector<HTMLElement>('[data-testid="project-notice"][data-notice="n1"]')!;
       const verb = () => row().querySelector('[data-testid="notice-open-beside"]')!.textContent;
