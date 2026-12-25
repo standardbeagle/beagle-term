@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveFormats, useFormats } from './formats.svelte';
 import {
+  agentCounts, agentTimes, countLines, failingChecks,
   backlogOf, checksHere, checksWords, issueWords, mergedWords, mergeWork, missingLinks, missingSource, nextStep, placeWords, proofWords, pullRequestWords, readNote, runsOf, runWords, standsStill, taskWords,
   terminalsHere, trendWords
 } from './plan-project';
@@ -8,7 +9,7 @@ import { backlogLines, mergeMachines, mergeOverviews } from './project-plan';
 import { HOUR, LOCAL, MIN, NO_CHECKS, NOW, ORCHARD, PAPERKITE, SECOND, TIDEPOOL, host, planned, pullRequest, run, scenes, task, workAt, type PlanScene } from '$lib/components/plan/plan-fixtures';
 import { windowKeyOf } from './rail-projects';
 import type { WorkResult } from '$lib/types/project-plan';
-import type { ProjectView } from '$lib/types/project-summary';
+import type { ProjectCounts, ProjectView } from '$lib/types/project-summary';
 
 beforeEach(() => useFormats({ locale: 'en-GB', timeZone: 'UTC', hourCycle: 'h23', firstDay: 1 }));
 afterEach(() => useFormats(resolveFormats()));
@@ -162,5 +163,38 @@ describe('what belongs to a piece', () => {
     const at = (key: string) => projects.find((p) => p.key === windowKeyOf(key, LOCAL))!;
     expect(missingLinks(orchard.pieces[1], at(ORCHARD)).map((m) => [m.name, m.text])).toEqual([['Task', 'No task tracker is connected on this host'], ['Backlog', 'Not from the backlog']]);
     expect(missingLinks(at(PAPERKITE).pieces[0], at(PAPERKITE)).find((m) => m.name === 'Pull request')?.text).toBe('This project has no GitHub repository');
+  });
+});
+
+describe('what the summary counts', () => {
+  const none: ProjectCounts = {
+    terminals: 0, agents: 0, agentsWorking: 0, agentsNeedsInput: 0, agentsIdle: 0, agentsUnknown: 0, unreadNotices: 0,
+    operationsRunning: 0, operationsDone: 0, operationsFailed: 0, operationsCancelled: 0, checksRunning: 0, operationsWithFindings: 0
+  };
+
+  it('leaves out what is 0, and what waits or is over', () => {
+    expect(countLines({ ...none, agentsNeedsInput: 2, operationsDone: 4, operationsCancelled: 1 })).toEqual([]);
+    expect(agentCounts({ ...none, agents: 2, agentsNeedsInput: 2 })).toBeNull();
+  });
+
+  it('keeps checks and operations apart', () => {
+    expect(countLines({ ...none, checksRunning: 2, operationsRunning: 1, operationsFailed: 2 }).map((l) => [l.id, l.text]))
+      .toEqual([['checks', '2 checks running'], ['operations', '1 operation running'], ['failed', '2 operations failed']]);
+  });
+
+  it('says which agents work, which are idle, and which are not known', () => {
+    expect(agentCounts({ ...none, agentsWorking: 1, agentsIdle: 2, agentsUnknown: 1 })).toBe('Agents: 1 working, 2 idle, 1 in a state that is not known');
+  });
+
+  it('says the times of an agent, and that they are not measured rather than 0', () => {
+    const t = { workingMs: 65 * MIN, needsInputMs: 20_000, idleMs: 0, lastNeedsInputAtMs: NOW - 3 * MIN };
+    expect(agentTimes(t, NOW)).toBe('Worked 1 h 5 min, waited for you less than a minute, last asked 3 min ago');
+    expect(agentTimes({ ...t, needsInputMs: 0, lastNeedsInputAtMs: null }, NOW)).toBe('Worked 1 h 5 min, has not waited for you');
+    expect(agentTimes({ ...t, workingMs: 0, needsInputMs: 0, lastNeedsInputAtMs: null }, NOW)).toBe('Its times are not measured yet');
+  });
+
+  it('counts a check as failed by its last run only', () => {
+    const trend = (...outcomes: string[]) => ({ outcomes }) as unknown as ProjectView['checks']['trends'][number];
+    expect(failingChecks({ checks: { recent: [], flaky: [], trends: [trend('failed', 'passed'), trend('passed', 'failed'), trend()] } })).toBe(1);
   });
 });

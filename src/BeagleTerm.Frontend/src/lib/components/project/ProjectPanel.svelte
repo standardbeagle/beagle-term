@@ -10,6 +10,7 @@
    * detail lands. It decides nothing: every figure is the daemons'. Its unread notices are the daemons' post record
    * as this window follows it (`countsWithSharedRead`), never the detail's snapshot of it.
    */
+  import '$lib/stores/plan-shell-window';
   import When from '$lib/components/When.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { projectSummaryStore, PROJECT_DETAIL_POLL_MS } from '$lib/stores/project-summary.svelte';

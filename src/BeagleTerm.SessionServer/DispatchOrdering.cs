@@ -384,7 +384,7 @@ internal static class DispatchOrdering
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
         // backlog.*: the service locks for itself and a start runs on its own loop, never on the request. No stream.
         Add(Unordered, "backlog.add", "backlog.list", "backlog.plan", "backlog.remove", "backlog.reorder", "backlog.update",
-            "backlog.pause", "backlog.resume", "backlog.retry", "backlog.clear", "backlog.choseHost",
+            "backlog.pause", "backlog.resume", "backlog.retry", "backlog.clear", "backlog.choseHost", "backlog.fit",
             "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings",
             "backlog.sources", "backlog.addSource", "backlog.removeSource");
         // project.summary reads stores that lock for themselves; turn.report writes the turn ledger, which does too.
@@ -393,6 +393,9 @@ internal static class DispatchOrdering
         Add(Unordered, "project.work");
         Add(Unordered, "project.attention");
         Add(Unordered, "project.overview");
+        // The user's goals. What they click holds in the order they clicked it; a suggestion waits for git and is judged by the store.
+        Add(Unordered, "project.goals", "goal.records", "goal.history", "goal.suggest");
+        Add((_, _) => "goals", "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.take", "goal.refuse");
         // machines.outlook reads a snapshot, or measures this computer. No stream.
         Add(Unordered, "machines.outlook");
         // accounts.outlook waits for one shared read of the providers, under its own lock. No stream.

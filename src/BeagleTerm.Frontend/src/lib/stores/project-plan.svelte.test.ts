@@ -93,6 +93,17 @@ describe('asking', () => {
     expect(times('plan:backlog')).toBe(4);
   });
 
+  it('reads the pieces soon after a goal changed, which each of them names', async () => {
+    const stop = store.startWork(ORCHARD);
+    await settle();
+    const [overviews, works] = [times('plan:overview'), times('plan:work')];
+    emit('goal:changed');
+    await vi.advanceTimersByTimeAsync(PLAN_CHANGED_MS);
+    expect(times('plan:overview')).toBe(overviews + 1);
+    expect(times('plan:work')).toBeGreaterThan(works);
+    stop();
+  });
+
   it('asks nothing of a window nobody can see, and at once when it is seen again', async () => {
     pageVisibility.setMinimized(true);
     store.start();

@@ -25,6 +25,8 @@
  * Pure over an injected environment, so vitest drives it without a browser.
  */
 
+import { hasPlanPage, type PlanPage } from '$lib/stores/plan-view.svelte';
+
 /**
  * What the page posts a waiting worker to take over now. The worker's copy is `push-notify.ts`'s, and the two are
  * pinned equal by `app-update.test.ts`. It is not imported from there because anything the page shares with the
@@ -367,6 +369,8 @@ export interface ResumePoint {
   /** The terminal open in the terminal view, if one was. */
   opened: string | null;
   scrollTop: number;
+  /** The planning page over the lists, if one was open. */
+  plan?: { page: PlanPage; projectKey: string | null } | null;
 }
 
 export function saveResume(session: KV | null, point: ResumePoint): void {
@@ -381,7 +385,8 @@ export function takeResume(session: KV | null): ResumePoint | null {
   return {
     view: p.view,
     opened: typeof p.opened === 'string' && p.opened ? p.opened : null,
-    scrollTop: typeof p.scrollTop === 'number' && Number.isFinite(p.scrollTop) && p.scrollTop > 0 ? p.scrollTop : 0
+    scrollTop: typeof p.scrollTop === 'number' && Number.isFinite(p.scrollTop) && p.scrollTop > 0 ? p.scrollTop : 0,
+    plan: p.plan && hasPlanPage(p.plan.page) ? { page: p.plan.page, projectKey: typeof p.plan.projectKey === 'string' ? p.plan.projectKey : null } : null
   };
 }
 

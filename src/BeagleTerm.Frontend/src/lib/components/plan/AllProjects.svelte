@@ -12,11 +12,19 @@
   import type { PlanAxis } from '$lib/utils/plan-time';
   import { hasPlanPage, planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
-  import { unplacedStore } from '$lib/stores/unplaced.svelte';
+  import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
+  import { planGroup, type PlanGroupBy } from '$lib/stores/plan-group.svelte';
+  import { planAccess } from '$lib/stores/plan-access.svelte';
+  import { NEW_GOAL_PICK, pickedGoal, type PieceOf } from '$lib/utils/plan-goals';
+  import { planShell } from '$lib/stores/plan-shell';
   import AttentionList from './AttentionList.svelte';
+  import GoalPanel from './GoalPanel.svelte';
+  import GoalsView from './GoalsView.svelte';
+  import GoalUndo from './GoalUndo.svelte';
   import PieceDetail from './PieceDetail.svelte';
   import PieceRow from './PieceRow.svelte';
   import PlanFrame from './PlanFrame.svelte';
+  import PlanSwitch from './PlanSwitch.svelte';
   import ProjectTile from './ProjectTile.svelte';
   import RoomList from './RoomList.svelte';
   import TimeAxis from './TimeAxis.svelte';
@@ -30,14 +38,17 @@
   const axis = $derived<PlanAxis>({ now, spanMs: 12 * HOUR });
 
   $effect(() => projectPlanStore.start('overview', 'machines', 'accounts'));
-  // A terminal on no desktop is opened from here too (openTerminalOf).
-  onMount(() => unplacedStore.start());
+  $effect(() => projectGoalsStore.start());
+  planGroup.load();
+  const readAgain = async () => { await Promise.all([projectPlanStore.refresh(), projectGoalsStore.refresh()]); };
+  // A terminal on no desktop is opened from here too (planShell.openTerminal).
+  onMount(planShell.watchTerminals);
 
   const o = $derived(projectPlanStore.overview);
   const silent = $derived(projectPlanStore.silent('overview'));
   const sources = $derived(projectPlanStore.sources(now));
   const manyHosts = $derived(projectPlanStore.hosts.overview.length > 1);
-  const groups = $derived(projectGroups(o?.projects ?? []));
+  const groups = $derived(projectGroups(projectGoalsStore.projects));
   const idleHere = $derived(groups.idle.filter((p) => !isAway(p)));
   const idleAway = $derived(groups.idle.filter(isAway));
 
@@ -51,9 +62,16 @@
 
   const pickOf = (p: PlanProject, x: PlanPiece) => `${p.key} ${x.id}`;
   const picked = $derived.by(() => {
-    for (const p of o?.projects ?? []) for (const x of p.pieces) if (pickOf(p, x) === planView.pieceId) return { project: p, piece: x };
+    for (const p of projectGoalsStore.projects) for (const x of p.pieces) if (pickOf(p, x) === planView.pieceId) return { project: p, piece: x };
     return null;
   });
+  const BY: ReadonlyArray<{ id: PlanGroupBy; name: string }> = [{ id: 'project', name: 'By project' }, { id: 'goal', name: 'By goal' }];
+  const goals = $derived(projectGoalsStore.groupsOf());
+  const anyGoal = $derived(goals.open.length + goals.done.length > 0);
+  /** Named only where there are goals: before the first one it would stand on every row. */
+  const goalOf = (x: PlanPiece) => (anyGoal ? (x.goal?.title ?? 'No goal set') : null);
+  const goal = $derived(pickedGoal(planView.pieceId, goals));
+  const goalOpen = $derived(goal !== null || (planView.pieceId === NEW_GOAL_PICK && planAccess.mayManage));
   const pick = (id: string) => planView.pick(planView.pieceId === id ? null : id);
 </script>
 
@@ -70,7 +88,7 @@
     {@render head(p)}
     <div class="pieces">
       {#each list.shown as x (x.id)}
-        <PieceRow piece={x} {axis} {now} {manyHosts} open={planView.pieceId === pickOf(p, x)} onOpen={() => pick(pickOf(p, x))} />
+        <PieceRow piece={x} under={goalOf(x)} {axis} {now} {manyHosts} open={planView.pieceId === pickOf(p, x)} onOpen={() => pick(pickOf(p, x))} />
       {:else}
         <p class="none">Its pieces of work are not read yet.</p>
       {/each}
@@ -88,15 +106,24 @@
   <p class="rest">{label}: {#each list as p (p.key)}<button type="button" class="plan-link" onclick={() => planView.open('project', { projectKey: p.key })}>{p.name}</button>{' '}{/each}</p>
 {/snippet}
 
+{#snippet actions()}
+  {#if planGroup.by === 'goal' && anyGoal && planAccess.mayManage}<button type="button" class="plan-btn" data-testid="goals-set" onclick={() => planView.pick(NEW_GOAL_PICK)}>Set a goal</button>{/if}
+  <PlanSwitch label="How the pieces are listed" options={BY} value={planGroup.by} onPick={(by) => planGroup.set(by)} />
+{/snippet}
+
 {#snippet detail()}
-  {#if picked}
+  {#if goalOpen}
+    {#key planView.pieceId}
+      <GoalPanel group={goal} {now} onPiece={(p) => pick(pickOf(p.project, p.piece))} onClose={() => planView.pick(null)} />
+    {/key}
+  {:else if picked}
     {#key planView.pieceId}
       <PieceDetail piece={picked.piece} project={picked.project} overview={o!} accounts={projectPlanStore.accounts} {now} {manyHosts} onClose={() => planView.pick(null)} />
     {/key}
   {/if}
 {/snippet}
 
-<PlanFrame title="All projects" {sources} onRefresh={() => projectPlanStore.refresh()} detail={picked ? detail : undefined}>
+<PlanFrame title="All projects" {sources} {actions} onRefresh={readAgain} detail={picked || goalOpen ? detail : undefined}>
   {#if !o}
     {@const failed = projectPlanStore.error('overview')}
     <div class="lone" data-testid="plan-no-answer">
@@ -104,7 +131,7 @@
         <h3>Your projects could not be read</h3>
         {#if failed}<p>{failed}</p>{/if}
         {#each silent as h (h.hostKey)}<p><b>{h.hostLabel}</b>: {h.text}.</p>{/each}
-        <button type="button" class="plan-btn" onclick={() => projectPlanStore.refresh()}>Read again</button>
+        <button type="button" class="plan-btn" onclick={readAgain}>Read again</button>
       {:else}
         <p role="status">Reading your projects</p>
       {/if}
@@ -159,28 +186,33 @@
       {/if}
     </div>
 
-    {#if groups.busy.length > 0 || unfolded.size > 0}
-      <div class="legend"><TimeLegend /></div>
-      <div class="cols heads" aria-hidden="true">
-        <span>Project</span>
-        <div class="subcols"><span>Piece of work</span><span>Stage: {STAGES}</span><TimeAxis {axis} /><span>Done by</span></div>
-      </div>
-      <p class="squares-key">The five squares are the stages: {STAGES}.</p>
+    {#if planGroup.by === 'goal'}
+      <GoalsView {axis} {now} {manyHosts} pickOf={(p: PieceOf) => pickOf(p.project, p.piece)} />
+    {:else}
+      {#if groups.busy.length > 0 || unfolded.size > 0}
+        <div class="legend"><TimeLegend /></div>
+        <div class="cols heads" aria-hidden="true">
+          <span>Project</span>
+          <div class="subcols"><span>Piece of work{anyGoal ? ' and its goal' : ''}</span><span>Stage: {STAGES}</span><TimeAxis {axis} /><span>Done by</span></div>
+        </div>
+        <p class="squares-key">The five squares are the stages: {STAGES}.</p>
+      {/if}
+      {#each groups.busy as p (p.key)}{@render group(p)}{/each}
+  
+      {#if groups.resting.length > 0}
+        <p class="rest">Open, and nobody is on it now:
+          {#each groups.resting as p (p.key)}
+            <button type="button" class="plan-link" aria-expanded={unfolded.has(p.key)} data-testid="plan-resting" onclick={() => toggle(unfolded, p.key)}>{p.name} ({least(p.piecesTotal, morePieces(p))})</button>{' '}
+          {/each}
+        </p>
+        {#each groups.resting.filter((p) => unfolded.has(p.key)) as p (p.key)}{@render group(p)}{/each}
+      {/if}
+      {#if idleHere.length > 0}{@render names('Nothing open', idleHere)}{/if}
+      {#if idleAway.length > 0}{@render names('Out of reach', idleAway)}{/if}
     {/if}
-    {#each groups.busy as p (p.key)}{@render group(p)}{/each}
-
-    {#if groups.resting.length > 0}
-      <p class="rest">Open, and nobody is on it now:
-        {#each groups.resting as p (p.key)}
-          <button type="button" class="plan-link" aria-expanded={unfolded.has(p.key)} data-testid="plan-resting" onclick={() => toggle(unfolded, p.key)}>{p.name} ({least(p.piecesTotal, morePieces(p))})</button>{' '}
-        {/each}
-      </p>
-      {#each groups.resting.filter((p) => unfolded.has(p.key)) as p (p.key)}{@render group(p)}{/each}
-    {/if}
-    {#if idleHere.length > 0}{@render names('Nothing open', idleHere)}{/if}
-    {#if idleAway.length > 0}{@render names('Out of reach', idleAway)}{/if}
     {#if o.projectsTotal > o.projects.length}<p class="rest">{count(o.projectsTotal - o.projects.length)} more projects are not listed here.</p>{/if}
   {/if}
+  <GoalUndo />
 </PlanFrame>
 
 <style>

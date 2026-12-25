@@ -51,24 +51,29 @@ function projectInFront(): string | null {
     ?? projectWithTerminal((id) => desktopStore.locateDaemonProcessPane(id)?.processId === front.id);
 }
 
-/** Show the details of a project: `step` from the one shown, or the active terminal's. */
+/** Show the page of a project: `step` from the one shown, or the active terminal's. */
 async function inProject(step: -1 | 0 | 1, command: string | null, fromSearch: boolean): Promise<void> {
-  // While the panel is open its list is polled; otherwise ask when it does not know this terminal yet.
-  if (!projectPanel.isOpen && !projectInFront()) await projectSummaryStore.refresh();
-  if (projectSummaryStore.projects.length === 0) {
+  const shown = planView.page === 'project';
+  // While the page is open its list is polled; otherwise ask when it does not know this terminal yet.
+  if (!shown && !projectInFront()) await projectSummaryStore.refresh();
+  const { projects } = projectSummaryStore;
+  if (projects.length === 0 && (!shown || step !== 0)) {
     tell(projectSummaryStore.error ? 'The hosts could not say which projects they have' : 'No project has anything running now');
     return;
   }
-  if (!projectPanel.isOpen) {
+  projectPanel.close();
+  // The first press opens the project the user is on; the ones after it step.
+  let ask = command;
+  if (shown) ask ??= step === 0 ? null : step === 1 ? 'nextProject' : 'prevProject';
+  else {
     const front = projectInFront();
     if (!front) tell('No project is known for this terminal: showing another one');
-    projectPanel.open(front ?? projectPanel.last ?? projectSummaryStore.projects[0].key);
+    const last = planView.lastProjectKey;
+    planView.open('project', { projectKey: front ?? (last && projectSummaryStore.byKey(last) ? last : projects[0].key) });
   }
-  // The first press opens the project the user is on; the ones after it step.
-  else if (step !== 0 && !projectPanel.step(step)) tell(step === 1 ? 'This is the last project' : 'This is the first project');
-  if (!command) return;
+  if (!ask) return;
   await tick();
-  const said = await askNavView('project', command, { fromSearch });
+  const said = await askNavView('project', ask, { fromSearch });
   if (said) tell(said);
 }
 

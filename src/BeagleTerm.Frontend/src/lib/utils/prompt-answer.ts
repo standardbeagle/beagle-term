@@ -16,6 +16,8 @@ export const PROMPT_SETTLE_MS = 500;
 export interface PromptAnswerResult {
   sent: boolean;
   message: string;
+  /** This device may not answer at all: its computer's gate refused, and the question never reached a terminal. */
+  barred?: true;
 }
 
 type Send = (method: string, payload: Record<string, unknown>, options: { timeoutMs: number }) => Promise<RpcOutcome<unknown>>;
@@ -51,6 +53,7 @@ export async function answerPrompt(send: Send, at: { hostKey: string; processId:
       ? { sent: true, message: 'Sent.' }
       : { sent: true, message: 'Sent, but the question is still on its screen. Look at the terminal.' };
   }
+  if (outcome.error.code === 'backend' && obj(outcome.error.payload).code === 'forbidden') return { sent: false, message: 'Nothing was sent.', barred: true };
   // No answer is not a refusal: the press may have arrived.
   return outcome.error.code === 'backend'
     ? { sent: false, message: outcome.error.message }
