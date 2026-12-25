@@ -4,8 +4,8 @@
  *
  * A page can take the focus by itself, and the browser lets it: what the user types for their terminal would go to the page. Here the
  * focus is in a page only after the user went there, by a press in it, by Tab or F6, or by the button before the frame. A page that
- * took it is shut (`inert`: the browser lets nothing in it have the focus, frames of its own included) and the focus goes back to where
- * it was. A shut page takes no press either, so it opens as soon as the pointer moves over it, and the first press lands. A press that
+ * took it is shut (`inert`, frames of its own included) and the focus goes back to where it was. It can ask again, and is sent back at
+ * once. A shut page takes no press either, so it opens as soon as the pointer moves over it, and the first press lands. A press that
  * still finds it shut (a finger has no pointer to announce it) leads in and is handed to the page, at the place it was made. It also opens
  * to the button and when it is scrolled. Until the window has acted, the page's document lets no key through (the bridge in SurfaceFrame);
  * that alone is not enough, since a frame inside the page has a document of its own.
