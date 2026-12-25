@@ -18,10 +18,11 @@ describe('a tapped link to a page on the computer', () => {
 
   it('leaves every other link, and this page’s own, alone', () => {
     expect(tapped('<a href="https://example.com/"></a>')).toBeNull();
-    expect(tapped('<a href="#path"></a>')).toBeNull();
     expect(tapped('<p><b>x</b></p>')).toBeNull();
     document.body.innerHTML = '<a href="http://127.0.0.1:5000/m/"></a>';
     expect(computerLinkOf(document.querySelector('a'), 'http://127.0.0.1:5000')).toBeNull();
+    document.body.innerHTML = '<a href="#path"></a>';
+    expect(computerLinkOf(document.querySelector('a'), location.origin)).toBeNull();
   });
 
   it('is offered to a phone that may respond, for a link whose terminal is known', () => {
