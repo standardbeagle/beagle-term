@@ -86,6 +86,7 @@ Tools for posting status updates, answers, and single-decision questions to the 
 | `notice_post` | | Post an `update`, `answer`, or `action` notice (markdown `body`, `html`, or `html_file`, optional `actions` or `question` options) and optionally wait with `wait_seconds`. |
 | `notice_wait` | read-only | Wait up to 600s for the user to answer a posted notice question or press one of its action buttons. |
 | `notice_list` | read-only | List notices in the project's queue newest first (supports `project`, `all`, `unread`, and `limit`). |
+| `notice_takeover` | | Ask the user whether you get the open questions, unread answers and messages of an agent that ended, because you go on with its work. The user decides on a card that names both agents. |
 
 ## Interviews
 

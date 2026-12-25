@@ -304,7 +304,7 @@ Send messages between processes, to a mailbox or typed into a terminal, on this 
 
 ### `notice`
 
-`bctl notice post|list|withdraw|wait` posts status updates, direct answers, and action questions to a project's notice queue and the Inbox so they are not lost in scrollback. It also lists and withdraws notices and waits for the user's answer. Run `bctl notice --help` for flags.
+`bctl notice post|list|withdraw|wait|takeover` posts status updates, direct answers, and action questions to a project's notice queue and the Inbox so they are not lost in scrollback. It also lists and withdraws notices and waits for the user's answer. Run `bctl notice --help` for flags. `bctl notice takeover <question-id>` asks the user whether you get what waits for an agent that ended, because you go on with its work.
 
 ### `interview`
 

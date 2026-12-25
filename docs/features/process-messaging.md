@@ -471,7 +471,7 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
 - **Proof.** The daemon links two processes only by its own record of the conversation each one runs: the session id in the
   command it started the agent with (`--resume`, `--session-id`), the id the agent reported over its terminal's secret
   (OSC 7577, the init line of a `/claude` chat), or an ACP agent's own session id. A process that says it continues another one
-  (`continueOf`) proves nothing and gets nothing.
+  (`continueOf`) proves nothing and gets nothing, unless the user says so (below).
 - **Once, in order.** Rows are given the new process id; they are never copied. Mail moves in one transaction, questions and
   answers in another. A message that a reader is being handed stays until that reader acknowledges it or is gone.
 - **One holder.** Of the live processes that run one conversation, the first that took it up holds it. A second one gets
@@ -487,6 +487,16 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
   user can answer them; the answer stands on the card, and no other terminal is given it. Mail from others is not kept for it:
   they are told that it was not read. The process is the terminal: while its shell still runs, the next agent started there reads
   what the one before it asked and was answered, as it reads its mail.
+- **Another agent goes on with the work.** An agent in a new conversation says so with `bctl notice takeover <question-id>`
+  (MCP `notice_takeover`, `notice.takeOver` on the wire). Saying it gives it nothing. The user gets one card that names both
+  agents, where each runs or ran, and the questions. Only a press on it gives what waits to the other agent, all of it, as if it had
+  resumed the conversation; the agent that asked can never press it. It is told in its mailbox how it ended.
+  - Only what an **ended** agent left can be asked for (`still-runs`, `resumed`, `nothing-waits` otherwise). The user is asked once per
+    pair of agents (`asked-before`), and an agent has one card open at a time (`one-at-a-time`).
+  - The card goes by itself when the first agent is resumed, when nothing waits for it any more, or when the other one ends. When
+    that happens after "Give them" and before the hand-over, the card says that they were not given.
+  - The card is the record: a daemon that takes over in between finishes what was decided. That a pair was asked about and
+    the card cleared is only known until the session server restarts.
 - **Who asked decides, not how.** A question with a summary is a notice, and one with only a title and options is a round of the
   open question protocol. Either way it is the agent's when the agent asked it, also through a shell it ran `bctl` in, and it
   waits for the conversation (`Post.OfAgent`).
