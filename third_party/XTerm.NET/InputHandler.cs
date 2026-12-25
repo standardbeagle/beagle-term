@@ -1201,6 +1201,9 @@ public class InputHandler
                 EraseInLine(parameters); // Current line to cursor
                 // The front of this line is gone, and with it what it continued (xterm.js, eraseInDisplay).
                 if (_buffer.Lines[_buffer.YBase + _buffer.Y] is { } current) current.IsWrapped = false;
+                // Erased to its last column, it has nothing left that the next line could continue (the same place).
+                if (_buffer.X + 1 >= _terminal.Cols && _buffer.Y + 1 < _terminal.Rows
+                    && _buffer.Lines[_buffer.YBase + _buffer.Y + 1] is { } next) next.IsWrapped = false;
                 break;
             case 2: // Erase all
             case 3: // Erase scrollback (extension)

@@ -22,29 +22,34 @@ public class PtyScreenStaleWrapTests
         return Encoding.UTF8.GetString(Convert.FromBase64String(screen.TrySerialize()!));
     }
 
-    /// <summary>What Clear-Host prints, and each other way back to a row that was a continuation.</summary>
+    /// <summary>
+    /// What Clear-Host prints, and each other way back to a row that was a continuation. Where the first row keeps its 20
+    /// characters it becomes two rows of its own, and the cursor's row is the third.
+    /// </summary>
     [Theory]
-    [InlineData(Esc + "[H" + Esc + "[2J" + Esc + "[3J")]
-    [InlineData(Esc + "[H" + Esc + "[J")]
-    [InlineData(Esc + "[2K" + Esc + "[A" + Esc + "[2K\r")]
-    [InlineData(Esc + "[H")]
-    public void ALineFeed_AfterALongLine_LeavesTheCursorAtTheStartOfTheRow(string back)
+    [InlineData(Esc + "[H" + Esc + "[2J" + Esc + "[3J", 2)]
+    [InlineData(Esc + "[H" + Esc + "[J", 2)]
+    [InlineData(Esc + "[2K" + Esc + "[A" + Esc + "[2K\r", 2)]
+    [InlineData(Esc + "[H", 3)]
+    public void ALineFeed_AfterALongLine_LeavesTheCursorAtTheStartOfTheRow(string back, int row)
     {
         var snapshot = Narrowed($"{Long}{back}one\r\n");
-        Assert.Contains($"{Esc}[2;1H", snapshot);
+        Assert.Contains($"{Esc}[{row};1H", snapshot);
     }
 
     /// <summary>The cursor goes to the erased row by itself, without a line feed.</summary>
     [Theory]
-    [InlineData("[2J")]
-    [InlineData("[1;1H" + Esc + "[J")]
-    [InlineData("[6;1H" + Esc + "[1J")]
-    [InlineData("[2;1H" + Esc + "[K")]
-    [InlineData("[2;1H" + Esc + "[2K")]
-    public void AnErasedRow_IsNoContinuation(string erase)
+    [InlineData("[2J", 2)]
+    [InlineData("[1;1H" + Esc + "[J", 2)]
+    [InlineData("[6;1H" + Esc + "[1J", 2)]
+    [InlineData("[2;3H" + Esc + "[1J", 2)] // the erase ends in the row itself
+    [InlineData("[1;20H" + Esc + "[1J", 2)] // the erase takes all that the row continued
+    [InlineData("[2;1H" + Esc + "[K", 3)]
+    [InlineData("[2;1H" + Esc + "[2K", 3)]
+    public void AnErasedRow_IsNoContinuation(string erase, int row)
     {
         var snapshot = Narrowed($"{Long}{Esc}{erase}{Esc}[1;1Hone{Esc}[2;1Htwo{Esc}[2;1H");
-        Assert.Contains($"{Esc}[2;1H", snapshot);
+        Assert.Contains($"{Esc}[{row};1H", snapshot);
     }
 
     /// <summary>A long line is still one line: made narrower, it is split anew.</summary>
