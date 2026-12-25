@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BeagleTerm.SessionServer;
@@ -78,7 +79,7 @@ sealed class TblPickDriver : IScenarioDriver
         var result = frame.GetProperty("result");
         _pick = result.GetProperty("surface").GetProperty("pick").GetProperty("id").GetString()!;
         _knowsWindow = result.GetProperty("window").GetBoolean();
-        Ask();
+        await AskAsync();
         return null;
     }
 
@@ -101,12 +102,21 @@ sealed class TblPickDriver : IScenarioDriver
         [ProcessTokens.Param] = _token, ["name"] = Name, ["pickId"] = _pick, ["window"] = _knowsWindow, ["waitMs"] = waitMs,
     };
 
-    /// <summary>The program's next request, on a connection of its own.</summary>
-    private void Ask()
+    /// <summary>
+    /// The program's next request, on a connection of its own. Back once the daemon holds it or has answered: before that
+    /// nobody waits, and a clock moved by the next step would end the wait as abandoned.
+    /// </summary>
+    private async Task AskAsync()
     {
         _connection = new CancellationTokenSource();
         var (surfaces, args) = (Daemon.Surfaces, WaitArgs(60_000));
         _wait = Flight.Send("program", (peer, gone) => Rpc.CallAsync(surfaces, peer, "surface.waitPick", args, gone), Daemon.NewPeer(), _connection.Token);
+        var sent = Stopwatch.StartNew();
+        while (!Store.IsWaitedOn(_pick) && !_wait.Reply.IsCompleted)
+        {
+            if (sent.Elapsed > Bound) throw new TimeoutException("surface.waitPick did not reach the daemon");
+            await Task.Delay(1);
+        }
     }
 
     /// <summary>The program takes the answer that is due and, while the wait stands, asks again.</summary>
@@ -116,7 +126,7 @@ sealed class TblPickDriver : IScenarioDriver
         await Task.WhenAny(wait.Reply, Task.Delay(Bound));
         if (wait.Result is not { } said) return;
         _knowsWindow = said.GetProperty("window").GetBoolean();
-        if (said.GetProperty("state").GetString() == SurfacePick.Waiting) { Ask(); return; }
+        if (said.GetProperty("state").GetString() == SurfacePick.Waiting) { await AskAsync(); return; }
         (_heard, _wait) = (Said(said), null);
     }
 
@@ -179,7 +189,7 @@ sealed class TblPickDriver : IScenarioDriver
                     return Reply.Fault("after the upgrade the program is told of a window that came or went, and none did");
                 if (window) await OpenWindowAsync();
                 if (!waited) return Reply.Done();
-                Ask();
+                await AskAsync();
                 if (r.Action == "restart") await HearAsync();
                 return Reply.Done();
             case "windowCloses":
@@ -197,10 +207,10 @@ sealed class TblPickDriver : IScenarioDriver
             case "asksAgain":
                 // What it knows of a window may be old by now; it is told at once.
                 _knowsWindow = Store.HasWindow;
-                Ask();
+                await AskAsync();
                 return Reply.Done();
             case "hearsRows" or "hearsTheEnd":
-                Ask();
+                await AskAsync();
                 await HearAsync();
                 return Reply.Done();
         }

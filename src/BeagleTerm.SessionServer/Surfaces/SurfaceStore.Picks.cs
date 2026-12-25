@@ -236,6 +236,12 @@ internal sealed partial class SurfaceStore
         }
     }
 
+    /// <summary>Whether somebody waits on it at this moment: its grace does not run.</summary>
+    internal bool IsWaitedOn(string pickId)
+    {
+        lock (_lock) return _pickWaiters.TryGetValue(pickId, out var waiter) && waiter.Waiting > 0;
+    }
+
     private bool StandsLocked(string owner, string id, string pickId) => ReadPickLocked(owner, id, pickId).State == SurfacePick.Waiting;
 
     private PickEnd ReadPickLocked(string owner, string id, string pickId)
