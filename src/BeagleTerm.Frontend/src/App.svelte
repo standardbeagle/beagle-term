@@ -55,7 +55,6 @@
   import LeaderReoptimize from '$lib/components/leader/LeaderReoptimize.svelte';
   import { closeActFor } from '$lib/stores/process-close';
   import { activateSearchHit } from '$lib/utils/search-activate';
-  import { assistTourControl } from '$lib/components/assist/assist-tour.svelte';
   import { xrayEnabled } from '$lib/stores/object-preferences.svelte';
   import { processTitle } from '$lib/stores/process-title';
   import { daemonFolderOf } from '$lib/stores/process-identity';
@@ -121,7 +120,6 @@
   import '$lib/stores/terminal-preferences.svelte';
   import '$lib/stores/object-preferences.svelte';
   import '$lib/stores/assist-preferences.svelte';
-  import AssistTour from '$lib/components/assist/AssistTour.svelte';
   import { registerAssistSearch } from '$lib/components/assist/assist-search';
   import { registerAppSearch } from '$lib/utils/app-search';
   import { registerUiActionSearch } from '$lib/stores/ui-actions-palette';
@@ -641,7 +639,6 @@
       case 'code:checks': void openCodePanel('checks'); break;
       case 'code:summary': void openCodePanel('codeSummary'); break;
       case 'code:modules': void openCodePanel('codeModules'); break;
-      case 'assist:tour': assistTourControl.start(); break;
       case 'assist:xray': xrayEnabled.set(!xrayEnabled.value); break;
       case 'app:menu': appMenuRef?.openFromKeyboard(); break;
       case 'leader:cheatsheet': leaderStore.openCheatSheet(); break;
@@ -1581,8 +1578,6 @@
   {/if}
   <!-- A command as a form (Ctrl+Shift+F, a block's Form action, the help popup, an agent's command surface). -->
   <CommandFormOverlay />
-  <!-- The first-run tour (Settings → Help & assist). -->
-  <AssistTour />
   <!-- Loaded on first open (lazy-components.ts); cached after, so a reopen never shows a pending state. -->
   {#if settingsDialog.isOpen}
     {#await loadSettingsOverlay() then { default: SettingsOverlay }}
