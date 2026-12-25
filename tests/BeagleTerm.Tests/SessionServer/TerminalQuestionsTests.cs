@@ -82,6 +82,52 @@ public sealed class TerminalQuestionsTests
         Assert.False(pump.TakesReply(new AnswerName(asked.Seq, $"{Esc}[1;4R", 0)));
     }
 
+    /// <summary>The connection is dead and nobody has noticed: the question itself cannot be sent, or what is printed after it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AWindowLostWhileOutputIsSent_LeavesTheQuestionToTheDaemon(bool questionArrived)
+    {
+        var pump = Pump();
+        var (window, sink) = Window();
+        await using var _ = window;
+        pump.BindInitial(window);
+        if (!questionArrived) sink.Dispose();
+        Say(pump, "abc" + AskCursor);
+        await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
+        if (questionArrived)
+        {
+            Assert.Empty(_written);
+            sink.Dispose();
+            Say(pump, "more");
+            await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
+        }
+        Assert.Null(pump.AttachedClientId);
+        Assert.Equal([$"{Esc}[1;4R"], _written);
+    }
+
+    /// <summary>A program that asks and never reads: one thread waits for it, and the answers beyond the bound are left out.</summary>
+    [Fact]
+    public async Task AnswersToAProgramThatDoesNotRead_KeepOneThread_AndTheirOrder()
+    {
+        using var reads = new ManualResetEventSlim();
+        List<string> read = [];
+        int writing = 0, most = 0;
+        var answers = new TerminalAnswerWriter("t", bytes =>
+        {
+            most = Math.Max(most, Interlocked.Increment(ref writing));
+            reads.Wait(TestTimeouts.Hang);
+            read.Add(Encoding.ASCII.GetString(bytes));
+            Interlocked.Decrement(ref writing);
+        });
+        for (var i = 0; i < TerminalAnswerWriter.MaxWaiting + 5; i++) answers.Write($"{i}");
+        Assert.Equal(TerminalAnswerWriter.MaxWaiting, answers.UnderWay);
+        reads.Set();
+        await EventWaiters.WaitForConditionAsync(() => answers.UnderWay == 0, TestTimeouts.Hang);
+        Assert.Equal(1, most);
+        Assert.Equal(Enumerable.Range(0, TerminalAnswerWriter.MaxWaiting).Select(i => $"{i}"), read);
+    }
+
     [Fact]
     public async Task AQuestionTheWindowRepliedTo_IsNotAnsweredWhenItLeaves()
     {

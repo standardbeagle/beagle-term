@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text;
 
 namespace BeagleTerm.SessionServer;
@@ -111,31 +110,41 @@ internal sealed class TerminalAnswerWriter(string label, Action<byte[]> write)
 {
     internal const int MaxWaiting = 64;
 
-    private readonly ConcurrentQueue<string> _waiting = new();
-    private int _count;
+    private readonly Queue<string> _waiting = new(); // guards itself, _underWay and _writing
+    private int _underWay;
+    private bool _writing;
 
     /// <summary>Answers handed over and not written yet. For tests and the state driver.</summary>
-    internal int UnderWay => Volatile.Read(ref _count);
+    internal int UnderWay => Volatile.Read(ref _underWay);
 
     public void Write(string answer)
     {
-        if (Interlocked.Increment(ref _count) > MaxWaiting)
-        {
-            Interlocked.Decrement(ref _count);
-            return;
-        }
-        _waiting.Enqueue(answer);
-        ThreadPool.UnsafeQueueUserWorkItem(static me => me.WriteNext(), this, preferLocal: false);
-    }
-
-    private void WriteNext()
-    {
         lock (_waiting)
         {
-            if (!_waiting.TryDequeue(out var answer)) return;
+            if (_underWay == MaxWaiting) return;
+            _underWay++;
+            _waiting.Enqueue(answer);
+            if (_writing) return;
+            _writing = true;
+        }
+        ThreadPool.UnsafeQueueUserWorkItem(static me => me.WriteAll(), this, preferLocal: false);
+    }
+
+    /// <summary>One thread writes, however many answers wait: a program that does not read its input holds up no more than that.</summary>
+    private void WriteAll()
+    {
+        while (true)
+        {
+            string? answer;
+            lock (_waiting)
+                if (!_waiting.TryDequeue(out answer))
+                {
+                    _writing = false;
+                    return;
+                }
             try { write(Encoding.ASCII.GetBytes(answer)); }
             catch (Exception ex) { ServerLog.Log($"{label}: an answer to its program was not written: {ex.GetType().Name}"); }
-            finally { Interlocked.Decrement(ref _count); }
+            finally { lock (_waiting) _underWay--; }
         }
     }
 }
