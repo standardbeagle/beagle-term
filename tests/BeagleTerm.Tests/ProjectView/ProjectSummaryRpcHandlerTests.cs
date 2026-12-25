@@ -203,6 +203,8 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
             }
             while (placed[0].Project != Web);
 
+            // However late that look began in the last round, it has had its time from here on.
+            time.Advance(ProjectSummaryRpcHandler.PlaceBudget);
             // The one look that runs serves whoever asks meanwhile.
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handler.EveryTerminalAsync(new CancellationToken(canceled: true)));
             // It has had its time, so this answer does not wait for it: the clock stands still here.
@@ -232,23 +234,32 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
     {
         var time = new ReadClock();
         using var hang = TestTimeouts.HangToken();
+        using var over = new ManualResetEventSlim();
+        var looks = 0;
         var handler = new ProjectSummaryRpcHandler(time)
         {
             Snapshot = () => null,
             Live = () => [new LiveTerminal("a", "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow, null, "/mnt/slow")],
             ResolveProject = (_, _) =>
             {
-                time.Advance(ProjectSummaryRpcHandler.PlaceBudget);
+                // The first look is slow. The next one stands still, so that from then on only the asker reads the clock.
+                if (Interlocked.Increment(ref looks) == 1) time.Advance(ProjectSummaryRpcHandler.PlaceBudget);
+                else over.Wait(hang.Token);
                 return (Web, WebRepo);
             },
         };
-        // From the slow look on, what it said is there for the next answer at once: nothing is left to wait for.
-        while (!(await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound))[0].Terminal.PlacedEarlier) await Task.Delay(5, hang.Token);
+        try
+        {
+            // From the slow look on, what it said is there for the next answer at once: nothing is left to wait for.
+            while (!(await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound))[0].Terminal.PlacedEarlier) await Task.Delay(5, hang.Token);
 
-        // The clock is read when that is looked up, which is after the terminals' folders are known.
-        var asker = new CancellationTokenSource(); // not disposed: the look behind that answer reads the clock too, perhaps after this test
-        time.OnRead = asker.Cancel;
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handler.EveryTerminalAsync(asker.Token)).WaitAsync(Bound);
+            // The clock is read when that is looked up, which is after the terminals' folders are known.
+            using var asker = new CancellationTokenSource();
+            time.OnRead = asker.Cancel;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handler.EveryTerminalAsync(asker.Token)).WaitAsync(Bound);
+            time.OnRead = null;
+        }
+        finally { over.Set(); }
     }
 
     [Fact]
