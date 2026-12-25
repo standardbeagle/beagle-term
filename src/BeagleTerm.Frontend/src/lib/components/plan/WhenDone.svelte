@@ -1,5 +1,6 @@
 <script lang="ts">
   /** When something is likely to be done: a range, and what it rests on. */
+  import { capitalized } from '$lib/utils/plan-words';
   import type { WhenWords } from '$lib/utils/project-plan';
 
   interface Props {
@@ -12,7 +13,7 @@
 </script>
 
 <span class="when" class:kept={keepBasis} title={words.basis ?? undefined}>
-  <b data-tone={words.tone}>{words.main}</b>
+  <b data-tone={words.tone}>{capitalized(words.main)}</b>
   {#if words.basis}<small>{words.basis}</small>{/if}
 </span>
 

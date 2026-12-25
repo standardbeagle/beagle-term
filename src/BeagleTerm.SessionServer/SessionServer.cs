@@ -104,7 +104,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
+        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _projectGoalHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
     ];
 
@@ -232,6 +232,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Capabilities.ProjectWork.ProjectWorkRpcHandler _projectWorkHandler = null!;
     internal Capabilities.ProjectWork.HostWork ProjectWorkForTests => _projectWorkHandler.Host;
     private Capabilities.ProjectWork.ProjectOverviewRpcHandler _projectOverviewHandler = null!;
+    private Capabilities.ProjectWork.ProjectGoalRpcHandler _projectGoalHandler = null!;
     private readonly Capabilities.MachineOutlook.MachineOutlookRpcHandler _machineOutlookHandler = new();
     private readonly Capabilities.AccountOutlook.AccountOutlookRpcHandler _accountOutlookHandler = new();
     private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
@@ -1312,7 +1313,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// <c>project.work</c>, <c>project.attention</c> and <c>project.overview</c>, over one read of each repository. A folder this host has not seen yet is identified and
+    /// <c>project.work</c>, <c>project.attention</c>, <c>project.overview</c> and the goals, over one read of each repository. A folder this host has not seen yet is identified and
     /// recorded, as opening it would.
     /// </summary>
     private void WireProjectWork()
@@ -1323,6 +1324,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
             Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
+            Goals = new Capabilities.ProjectWork.GoalStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "goals.db")),
             Items = () => _backlogHandler.Service.List(), // wired after this one
             Projects = registry.ListOffered,
             Everywhere = _projectSummaryHandler.EveryTerminalAsync,
@@ -1331,6 +1333,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Resting = _processHandler.RestingThreads,
             Zone = () => ViewerFormatsBook.Here.ZoneOrUtc(),
         };
+        registry.Offer?.Reasons.Add(new("goals", Keys: host.Goals.LinkedProjects));
         _projectWorkHandler = new Capabilities.ProjectWork.ProjectWorkRpcHandler(host)
         {
             Find = reference =>
@@ -1345,6 +1348,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Catalog.Register(_projectWorkHandler);
         _projectOverviewHandler = new Capabilities.ProjectWork.ProjectOverviewRpcHandler(host);
         _capabilities.Catalog.Register(_projectOverviewHandler);
+        _projectGoalHandler = new Capabilities.ProjectWork.ProjectGoalRpcHandler(host) { Find = _projectWorkHandler.Find };
+        _capabilities.Catalog.Register(_projectGoalHandler);
         _machineOutlookHandler.Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct);
         _capabilities.Catalog.Register(_machineOutlookHandler);
         _capabilities.Catalog.Register(_accountOutlookHandler);
@@ -1510,8 +1515,16 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A chat started in a project (acp.create {project}) starts where the project's terminals do.
         _acpHandler.ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key));
         var dir = _isolatedStateRoot ?? BeagleTermPaths.DataDirectory;
-        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")))
+        // Off until the window can show it (docs/design/backlog/READY.md): an item that waits for a plan must not look stuck.
+        var plansFirst = Environment.GetEnvironmentVariable("BEAGLE_BACKLOG_PLANS") == "on";
+        var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), plansFirst: plansFirst)
         {
+            Main = plansFirst ? new Backlog.BacklogMain() : null,
+            BranchesOf = item => item.ProcessId is { } pid
+                ? [.. _projectWorkHandler.Host.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
+            PlanFolders = new Backlog.GitBacklogWorktrees("plan"),
+            PlanWriter = plansFirst ? Backlog.ClaudePlanWriter.Detect() : null,
+            AskAccountShort = async ct => Capabilities.AccountOutlook.AccountOutlookRules.WouldRunOut((await _accountOutlookHandler.OutlookAsync(ct)).Accounts, "claude"),
             Start = _processHandler.StartBacklogItemAsync,
             IsLive = _processHandler.RunsOrEndIsUntold,
             ActivityOf = _processHandler.ActivityStateOf,
@@ -1543,6 +1556,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             ResolveRepo = cwd => _smHandler.Repos.Get(cwd),
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
             Choices = new Backlog.BacklogChoices(Path.Combine(dir, "backlog-choices.json")),
+            Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct),
         };
         _processHandler.ExitObserved = (pid, code) => service.OnExited(pid, code);
         // The threads a /claude chat starts share the backlog's count of agents.
@@ -1563,7 +1577,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             return new Capabilities.ProjectWork.NeedsYou.Terminal(t.Terminal, t.Project, _activityPublisher?.OutcomeOf(id),
                 processes.GetValueOrDefault(id)?.CurrentSurface().Inferred,
                 _processHandler.AttentionOf?.Invoke(id) is { } a && (a.Cleared || a.Ignored));
-        })]);
+        })], _backlogHandler.Service.AskingUser());
     }
 
     /// <summary>Whether a question or a review a terminal posted still waits for the user.</summary>

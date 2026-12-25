@@ -2,7 +2,7 @@
  * Driving a view from the keyboard, from anywhere in the window (docs/features/leader-key.md, "Inbox, backlog and
  * projects").
  *
- * The Inbox, the Backlog, the Projects list and the project panel each keep their own selection and do their own
+ * The Inbox, the Backlog, the Projects list and a project's page each keep their own selection and do their own
  * acts. A mounted one registers what it can do here by name; a leader command opens the view and asks it by that
  * name. So no command holds a second selection, and none repeats a view's rule (what can move, what asks first).
  */
@@ -18,7 +18,7 @@ export interface NavContext {
 export type NavAnswer = string | null | undefined | void;
 export type NavCommands = Readonly<Record<string, (ctx: NavContext) => NavAnswer | Promise<NavAnswer>>>;
 
-/** A view that is still being loaded (the project panel is) is waited for this long. */
+/** A view that is still being loaded (the project page is) is waited for this long. */
 const MOUNT_WAIT_MS = 5_000;
 
 const views = new Map<NavView, NavCommands>();

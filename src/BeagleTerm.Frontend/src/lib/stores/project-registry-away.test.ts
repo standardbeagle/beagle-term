@@ -5,6 +5,7 @@ vi.mock('./rpc', async (orig) => ({ ...(await orig<typeof import('./rpc')>()), t
 
 import { projectRegistry } from './project-registry.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
+import './host-links.svelte';
 import { given } from './given.svelte';
 
 const HOST = 'me@box:22';

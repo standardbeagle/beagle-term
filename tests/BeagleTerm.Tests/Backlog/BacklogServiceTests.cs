@@ -69,7 +69,7 @@ public sealed class BacklogServiceTests : IDisposable
         public string CleanupState = "removed";
         public bool OutsideGit;
 
-        public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null)
+        public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null)
         {
             if (OutsideGit) return Task.FromResult<BacklogWorktree?>(null);
             var path = Path.Combine(root, "worktrees", itemId);
@@ -1674,10 +1674,10 @@ public sealed class BacklogServiceTests : IDisposable
         private readonly FakeWorktrees _inner = new(root);
         public BacklogWorktree? Last;
 
-        public async Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null)
+        public async Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null)
         {
             if (Directory.Exists(Path.Combine(root, "worktrees", itemId))) throw new InvalidOperationException("the worktree folder already exists");
-            Last = await _inner.CreateAsync(checkout, itemId, ct, record);
+            Last = await _inner.CreateAsync(checkout, itemId, ct, record, at);
             return Last;
         }
 
@@ -2131,7 +2131,7 @@ public sealed class BacklogServiceTests : IDisposable
         private readonly FakeWorktrees _inner = new(root);
         public readonly TaskCompletionSource<string> Cleaned = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Asked;
-        public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null) => _inner.CreateAsync(checkout, itemId, ct, record);
+        public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null) => _inner.CreateAsync(checkout, itemId, ct, record, at);
         public Task<string> CleanupAsync(BacklogWorktree worktree, CancellationToken ct)
         {
             Interlocked.Increment(ref Asked);

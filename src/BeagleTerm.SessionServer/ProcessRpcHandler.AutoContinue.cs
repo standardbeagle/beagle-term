@@ -82,7 +82,11 @@ internal sealed partial class ProcessRpcHandler
     internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf, bool autoContinueOff = false, string? heldBy = null, bool heldByShell = false)
     {
         if (continueOf is null) return null;
-        var decision = Ledger?.Take(continueOf, heldBy, autoContinueOff, heldByShell);
+        // After a restart of the computer the record says what a shell was running, and offers it: a line held here too
+        // would offer it twice.
+        var told = RestartRecord?.Peek(continueOf) is { EndedEverything: true };
+        var decision = Ledger?.Take(continueOf, told ? null : heldBy, autoContinueOff, heldByShell);
+        if (told && decision is not null) decision = decision with { ShellResume = null, Then = null };
         // Whichever of the two answered, the terminal is back: the other must not answer for it later.
         RestartRecord?.Forget(continueOf);
         return WithholdWhenOff(decision, autoContinueOff);

@@ -85,7 +85,7 @@ test('a mark out of view stands still, and is right in the first frame it is see
       await expect.poll(async () => (await cards(page)).find((c) => c.id === first.id)?.state, { timeout: 15_000 }).toBe('needs-input');
     } catch (e) {
       const said = readdirSync(tmp.path).filter((f) => f.startsWith('mark.')).map((f) => `${f}: ${readFileSync(tmp.file(f), 'utf8')}`);
-      const names = await page.locator('aside.dock-sidebar .dock-card').evaluateAll((all) => all.map((c) => `${(c as HTMLElement).dataset.processId} ${c.getAttribute('aria-label')}`));
+      const names = await page.locator('aside.dock-sidebar .dock-card').evaluateAll((all) => all.map((c) => `${(c as HTMLElement).dataset.processId} ${c.querySelector('.dock-open')?.getAttribute('aria-label')}`));
       throw new Error(`${(e as Error).message}\nfirst ${first.id}\nprograms ${JSON.stringify([...programs])}\n${said.join('\n')}\n${names.join('\n')}`);
     }
     expect((await cards(page)).find((c) => c.id === first.id)!.inView, 'its card stays out of view').toBe(false);

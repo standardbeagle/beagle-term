@@ -36,6 +36,7 @@
  * run's path resolves through `launchIdentity` exactly as a tile's does — and shown under their
  * project as info lines.
  */
+import { backlogStore } from './backlog.svelte';
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { taskStore } from './tasks.svelte';
@@ -52,7 +53,7 @@ import { runLineSources } from './run-line-sources.svelte';
 // Others register from their own code.
 import '$lib/utils/check-run-lines';
 import '$lib/utils/program-status-run-lines';
-import { buildProjects, folderKeyOf, projectKeyOf, projectNameOf, type ProjectMember, type ProjectPin, type ProjectsView } from '$lib/utils/rail-projects';
+import { buildProjects, folderKeyOf, projectKeyOf, windowKeyOf, projectNameOf, type ProjectMember, type ProjectPin, type ProjectsView } from '$lib/utils/rail-projects';
 import type { RunLine } from '$lib/utils/project-runs';
 import type { RailNode } from '$lib/utils/rail-nodes';
 import type { RepoIdentity } from '$lib/types';
@@ -332,7 +333,9 @@ function createProjectsStore() {
     return runLineSources.all.flatMap((source) => source.lines(runContext).map((line) => ({ ...line, source: source.id })));
   }
 
-  const view = $derived.by<ProjectsView>(() => buildProjects(membersOf(), pins, projectRegistry.all, runsOf(), Date.now()));
+  const waiting = $derived(new Set(backlogStore.hosts.flatMap((h) => Object.values(h.items)
+    .filter((i) => i.state === 'entered' || i.state === 'ready' || i.state === 'queued').map((i) => windowKeyOf(i.project, h.hostKey)))));
+  const view = $derived.by<ProjectsView>(() => buildProjects(membersOf(), pins, projectRegistry.all, runsOf(), Date.now(), waiting));
 
   /** "Other terminals" unfolded: false until the user opens it; remembered as a UI preference. */
   let otherOpen = $state(false);

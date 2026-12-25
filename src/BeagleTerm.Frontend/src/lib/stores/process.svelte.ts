@@ -698,6 +698,12 @@ function createProcessStore() {
       { processId, typist, ...(smId ? { sessionManagerId: smId } : {}) });
   }
 
+  /** Runs `line` in the terminal's shell: the daemon types it at an empty prompt, or answers why it did not. */
+  function runCommand(processId: string, line: string, sessionManagerId?: string): Promise<RpcOutcome<unknown>> {
+    const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
+    return tryRequest('process:run-command', { processId, line, ...(smId ? { sessionManagerId: smId } : {}) });
+  }
+
   /**
    * Resolves true once this page has consumed the process's output through `outputSeq` and laid
    * it out (a `tick()` and one animation frame after the frame's listeners returned). Resolves
@@ -1130,6 +1136,7 @@ function createProcessStore() {
     killProcess,
     sendInput,
     takeUnread,
+    runCommand,
     resizeProcess,
     ackOutput,
     onOutput,

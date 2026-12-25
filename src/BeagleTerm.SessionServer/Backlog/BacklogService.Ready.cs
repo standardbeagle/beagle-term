@@ -1,0 +1,540 @@
+namespace BeagleTerm.SessionServer.Backlog;
+
+/// <summary>
+/// Main as it is now, against a plan: its newest commit, and the paths that changed since <c>since</c>. <paramref name="Error"/>
+/// says why it could not be read.
+/// </summary>
+internal sealed record MainNow(string? Head, IReadOnlyList<string> Changed, string? Error = null);
+
+/// <summary>
+/// Entered and Ready to run (docs/design/backlog/READY.md; statewalk model <c>backlog-ready</c>). An item is made ready only here
+/// (<see cref="Settle"/>), under the lock and against every other item, and started only when the same rule still holds in
+/// the step that takes it (<see cref="StillReady"/>). Every one of an item's facts that can change the answer comes in
+/// through this file.
+/// </summary>
+internal sealed partial class BacklogService
+{
+    internal const int MaxPlanPaths = 500, MaxPlanItems = 50, MaxPlanText = 16_000, MaxPlanPathText = 64_000;
+    /// <summary>How long an item whose repository cannot be read waits before main is asked for again.</summary>
+    internal static readonly TimeSpan MainRetry = TimeSpan.FromMinutes(1);
+    /// <summary>The same for planning that did not get as far as the planner: the code could not be read or copied.</summary>
+    internal static readonly TimeSpan PlanRetry = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan MainTimeout = TimeSpan.FromSeconds(30);
+
+    public bool PlansFirst { get; }
+
+    /// <summary>Reads main for an item, and what changed there since a commit. Tests put their own here.</summary>
+    public Func<BacklogItem, string, CancellationToken, Task<MainNow>>? ReadMain { get; set; }
+
+    private Task<MainNow>? MainFor(BacklogItem item, string since, CancellationToken ct) =>
+        ReadMain is { } read ? read(item, since, ct)
+        : Main is not { } main ? null
+        : FolderOf(item) is { } folder ? main.ReadAsync(folder, since, ct)
+        : Task.FromResult(new MainNow(null, [], "The project's folder isn't known on this host"));
+
+    /// <summary>Which repository an item changes. Two folders of one repository must give the same text.</summary>
+    public Func<BacklogItem, string> RepositoryOf { get; set; } = i => i.Project;
+
+    /// <summary>The files a repository's changes share (<see cref="SharedFiles"/>).</summary>
+    public SharedFiles SharedIn(string repository) => SharedFiles.For(_store.Plans.Shared.GetValueOrDefault(repository) ?? []);
+
+    public PlanChecks PlanChecks { get; set; } = PlanChecks.Default;
+
+    private string NewState => PlansFirst ? BacklogStates.Entered : BacklogStates.Queued;
+    /// <summary>Where an item goes whose start came to nothing. It held its files all along, so it is ready as before.</summary>
+    private string BackInLine => PlansFirst ? BacklogStates.Ready : BacklogStates.Queued;
+
+    /// <summary>
+    /// Items an older build had in line: each needs a plan first, and none is dropped or started. And back, without plans, but
+    /// for those held back: one may be on its way to another host.
+    /// </summary>
+    private IEnumerable<BacklogItem> ToWeigh(IEnumerable<BacklogItem> items) => PlansFirst
+        ? items.Where(i => i.State == BacklogStates.Queued).Select(i => i with { State = BacklogStates.Entered })
+        : items.Where(i => i.State is BacklogStates.Entered or BacklogStates.Ready && i.HeldAt is null).Select(i => i with { State = BacklogStates.Queued });
+
+    private string? LandingAtEnd(BacklogItem item) => !PlansFirst || item.Plan is not { } plan ? item.Landing
+        : plan.CheckedCommit == BacklogMain.NoGit ? BacklogLanding.Landed : BacklogLanding.Waiting;
+
+    private PlannedItem AsPlanned(BacklogItem i) => new(i.Id, RepositoryOf(i), i.Plan, i.HoldsFiles, i.ChangedPaths ?? [],
+        i.Landing == BacklogLanding.Landed, PlanChecks.Spent(i.PlanLooks ?? [], Now), i.HeldAt is not null,
+        // Without anybody to write it, the plan it has is the one that counts.
+        i.PlanAskedAt is not null && PlanWriter is not null, i.Landing == BacklogLanding.GivenUp);
+
+    private ReadyVerdict Weigh(BacklogItem item, IEnumerable<PlannedItem> all) =>
+        BacklogReadiness.Weigh(AsPlanned(item), all, SharedIn(RepositoryOf(item)));
+
+    /// <summary>Why an entered item is not ready, for every client alike; null for an item that is not Entered.</summary>
+    public ReadyVerdict? NotReadyBecause(BacklogItem item, IReadOnlyList<BacklogItem>? all = null) =>
+        item.State != BacklogStates.Entered ? null : Weigh(item, (all ?? _store.List()).Select(AsPlanned));
+
+    /// <summary>
+    /// Nothing is asked of the user: the plan's questions are answered, and the plan that follows is still to be written. Where the
+    /// planner has gone, also after a last try of it that failed: an agent writes the next one.
+    /// </summary>
+    public bool WaitsForPlan(BacklogItem i) => i.PlanAnswered && (i.PlanAskedAt is not null || PlanWriter is null);
+
+    /// <summary>
+    /// The items that wait for the user to answer their plan's question. Not one the user put back, nor one that is planned
+    /// again: that plan may ask something else, or nothing. Where nobody is left to do that, the question stands.
+    /// </summary>
+    public IReadOnlyList<BacklogItem> AskingUser()
+    {
+        if (!PlansFirst) return [];
+        var all = _store.List();
+        return [.. all.Where(i => i.Plan is { Questions.Count: > 0 } && !WaitsForPlan(i) && (i.PlanAskedAt is null || PlanWriter is null)
+            && NotReadyBecause(i, all)?.Why == NotReady.Question)];
+    }
+
+    /// <summary>
+    /// Brings every item's status in line with the rule: a ready one that no longer fits is Entered again, and entered ones
+    /// become ready in the order they would start, each against those made ready before it. One that is ready keeps its
+    /// place over one that would like to be, except over an urgent one.
+    /// </summary>
+    internal void Settle()
+    {
+        if (!PlansFirst) return;
+        List<BacklogItem> changed;
+        lock (_gate) changed = SettleLocked();
+        foreach (var i in changed) Changed?.Invoke(i);
+        if (changed.Any(i => i.State == BacklogStates.Ready)) Nudge();
+    }
+
+    private List<BacklogItem> SettleLocked()
+    {
+        var changed = new List<BacklogItem>();
+        var now = _store.List().ToDictionary(i => i.Id, StringComparer.Ordinal);
+        var facts = now.Values.ToDictionary(i => i.Id, AsPlanned, StringComparer.Ordinal);
+
+        // The one that starts last gives way: the others stay as they were seen.
+        foreach (var i in InStartOrder(now.Values.Where(i => i.State == BacklogStates.Ready)).Reverse().ToList())
+        {
+            if (Weigh(i, facts.Values).IsReady) continue;
+            var back = i with { State = BacklogStates.Entered, StartAskedAt = null };
+            // True whether or not it can be saved: it must not start.
+            _store.Put(back);
+            facts[i.Id] = AsPlanned(now[i.Id] = back);
+            changed.Add(back);
+        }
+        foreach (var i in InStartOrder(now.Values.Where(i => i.State == BacklogStates.Entered)).ToList())
+        {
+            if (GivingWayTo(i, facts, now) is not { } others) continue;
+            BacklogItem[] both = [i with { State = BacklogStates.Ready, Reason = null }, .. others];
+            if (!_store.Commit(put: both)) break;
+            foreach (var one in both) facts[one.Id] = AsPlanned(now[one.Id] = one);
+            changed.AddRange(both);
+        }
+        return changed;
+    }
+
+    /// <summary>
+    /// The ready items that must be Entered again for this one to be ready: none for one that fits as it is, and null when it can't be
+    /// ready. Only an urgent item gets this, only from items that are not urgent and that nobody asked to start, and never from work that has begun.
+    /// </summary>
+    private List<BacklogItem>? GivingWayTo(BacklogItem item, IReadOnlyDictionary<string, PlannedItem> facts, IReadOnlyDictionary<string, BacklogItem> now)
+    {
+        var trial = new Dictionary<string, PlannedItem>(facts, StringComparer.Ordinal);
+        var giving = new List<BacklogItem>();
+        while (true)
+        {
+            var verdict = Weigh(item, trial.Values);
+            if (verdict.IsReady) return giving;
+            if (item.Priority != BacklogPriority.Urgent || verdict.Why != NotReady.Overlaps || !now.TryGetValue(verdict.ItemId!, out var other)
+                || other.State != BacklogStates.Ready || other.Priority == BacklogPriority.Urgent || other.StartAskedAt is not null) return null;
+            var back = other with { State = BacklogStates.Entered };
+            giving.Add(back);
+            trial[other.Id] = AsPlanned(back);
+        }
+    }
+
+    private static IEnumerable<BacklogItem> InStartOrder(IEnumerable<BacklogItem> items) => items
+        .OrderByDescending(i => BacklogPriority.Weight(i.Priority)).ThenBy(i => i.Rank).ThenBy(i => i.CreatedAt).ThenBy(i => i.Id, StringComparer.Ordinal);
+
+    // ---- the start ------------------------------------------------------------------------------------------------
+
+    /// <summary>What main was when a start looked: for which item, at which revision of its plan, and whether that fits.</summary>
+    private sealed record MainLook(string Item, int Revision, string? Commit, bool Fits);
+
+    /// <summary>The item main is to be read for before it can start. Only the tick uses it, one at a time.</summary>
+    private BacklogItem? _toLookAt;
+
+    /// <summary>
+    /// Reads main for an item that could start now. What it finds is written to the item, so one that no longer fits is
+    /// Entered when this returns, and one whose repository cannot be read waits and says so.
+    /// </summary>
+    private async Task<MainLook> LookAtMainAsync(BacklogItem next, CancellationToken ct)
+    {
+        if (next.Plan is not { } plan)
+        {
+            Settle();
+            return new MainLook(next.Id, 0, null, false);
+        }
+        var main = new MainNow(plan.CheckedCommit, []);
+        if (ReadMain is not null || Main is not null)
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, FreezeToken);
+            cts.CancelAfter(MainTimeout);
+            try { main = await MainFor(next, plan.CheckedCommit, cts.Token)!.ConfigureAwait(false); }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                ServerLog.Log($"backlog: reading main for {next.Id} failed ({ex.GetType().Name}: {ex.Message})");
+                main = new MainNow(null, []);
+            }
+        }
+        var fits = false;
+        string? commit = null;
+        Touch(next.Id, i =>
+        {
+            // Another plan came while main was read: that one is looked at next.
+            if (i.State != BacklogStates.Ready || i.Plan is not { } now || now.Revision != plan.Revision || now.CheckedCommit != plan.CheckedCommit) return i;
+            if (main.Head is not { } head) return i with { NotBefore = Now + MainRetry, Reason = main.Error ?? "The project's main branch can't be read" };
+            var compared = BacklogReadiness.Against(now, head, main.Changed, SharedIn(RepositoryOf(i)), Now);
+            (fits, commit) = (compared.ChangedSince.Count == 0, compared.CheckedCommit);
+            return ReferenceEquals(compared, now) ? i : i with { Plan = compared };
+        });
+        Settle();
+        return new MainLook(next.Id, plan.Revision, commit, fits);
+    }
+
+    /// <summary>
+    /// Asked under the lock, in the step that takes the item: it is the one main was read for, with the plan that was
+    /// compared, and the rule still holds beside everything else.
+    /// </summary>
+    private bool StillReady(BacklogItem item, MainLook? look, IReadOnlyList<BacklogItem> items) =>
+        item.State == BacklogStates.Ready && item.Plan is { } plan && look is { Fits: true } && look.Item == item.Id
+        && look.Revision == plan.Revision && look.Commit == plan.CheckedCommit && Weigh(item, items.Select(AsPlanned)).IsReady;
+
+    /// <summary>
+    /// "Start now": a ready item goes first. It still waits for room and for a pause to end. <paramref name="revision"/> is the plan the
+    /// user saw: one written since is not started unseen.
+    /// </summary>
+    public (Outcome Outcome, BacklogItem? Item) StartNext(string id, int revision)
+    {
+        BacklogItem updated;
+        lock (_gate)
+        {
+            if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
+            if (item.State == BacklogStates.Entered) return (Outcome.NotReady, item);
+            if (item.State != BacklogStates.Ready) return (Outcome.NotQueued, item);
+            if (item.PlanRevision != revision) return (Outcome.Changed, item);
+            updated = item with { StartAskedAt = item.StartAskedAt ?? Now, NotBefore = null };
+            if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
+        }
+        Changed?.Invoke(updated);
+        Nudge();
+        return (Outcome.Done, updated);
+    }
+
+    /// <summary>"Back to entered", and with <paramref name="held"/> false "Let it go on". One that has begun is not stopped by it.</summary>
+    /// <param name="byUser">Asked in a window. What the user held back, nobody else lets go on.</param>
+    public (Outcome Outcome, BacklogItem? Item) SetHeld(string id, bool held, bool byUser = true)
+    {
+        BacklogItem updated;
+        lock (_gate)
+        {
+            if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
+            if (item.State is not (BacklogStates.Entered or BacklogStates.Ready)) return (Outcome.NotQueued, item);
+            if (!held && item.HeldByUser && !byUser) return (Outcome.UsersHold, item);
+            if (item.Move is null && held == (item.HeldAt is not null) && (!held || !byUser || item.HeldByUser)) return (Outcome.Done, item);
+            updated = held ? item with { State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = byUser || (item.Move?.HeldByUser ?? item.HeldByUser), StartAskedAt = null, Move = null }
+                : item with { HeldAt = null, HeldByUser = false, Move = null, State = PlansFirst ? item.State : NewState };
+            if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
+        }
+        Changed?.Invoke(updated);
+        Settle();
+        LookSoon();
+        return (Outcome.Done, _store.Get(id) ?? updated);
+    }
+
+    /// <summary>
+    /// Holds it back for the move <paramref name="by"/>. Another move of the same item is over with that, also one that was cut
+    /// short: how the item was held before the first of them is kept, so the last one can put it back. <c>Linked</c>: it can't go alone.
+    /// <c>Moving</c>: it has only just come here, and until that is over no other move could take it out.
+    /// </summary>
+    public (Outcome Outcome, BacklogItem? Item) HoldForMove(string id, string by) => ChangeWaiting(id, item => item with
+    {
+        State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = true, StartAskedAt = null,
+        Move = item.Move is { } before ? before with { By = by, Edited = false, At = Now }
+            : new BacklogMove(by, item.HeldAt, item.HeldByUser, item.StartAskedAt, item.PlanRevision, At: Now),
+    }, item => item.Arrival is { } came && IsWithin(came.At, BacklogArrival.Stays) ? Outcome.Moving : IsLinked(item) ? Outcome.Linked : null);
+
+    /// <summary>
+    /// It waits for another item here, or one here waits for it. Another host knows neither: the one would start too early, the other never.
+    /// </summary>
+    private bool IsLinked(BacklogItem item) =>
+        item.Plan?.DependsOn.Any(d => _store.Get(d) is { } other && other.Landing != BacklogLanding.Landed) == true
+        || _store.List().Any(i => i.IsWaiting && i.Id != item.Id && i.Plan?.DependsOn.Contains(item.Id) == true);
+
+    /// <summary>A clock set back since counts as over: nothing may be kept from the user for longer than the time itself.</summary>
+    private bool IsWithin(DateTime since, TimeSpan time) => Now - since is var past && past >= TimeSpan.Zero && past < time;
+
+    /// <summary>The move came to nothing: the item is as it was before. <c>NotMoving</c>: it is not this move's any more.</summary>
+    public (Outcome Outcome, BacklogItem? Item) EndMove(string id, string by) => ChangeWaiting(id, item => item.Move is { } m && m.By == by
+        ? item with { HeldAt = m.HeldAt, HeldByUser = m.HeldByUser, Move = null, State = PlansFirst ? item.State : NewState,
+            // "Start now" was for the plan the user saw then.
+            StartAskedAt = m.PlanRevision == item.PlanRevision ? m.StartAskedAt : null }
+        : null);
+
+    private (Outcome, BacklogItem?) ChangeWaiting(string id, Func<BacklogItem, BacklogItem?> change, Func<BacklogItem, Outcome?>? refuse = null)
+    {
+        BacklogItem updated;
+        lock (_gate)
+        {
+            if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
+            if (item.State is not (BacklogStates.Entered or BacklogStates.Ready)) return (Outcome.NotQueued, item);
+            if (refuse?.Invoke(item) is { } why) return (why, item);
+            if (change(item) is not { } changed) return (Outcome.NotMoving, item);
+            updated = changed;
+            if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
+        }
+        Changed?.Invoke(updated);
+        Settle();
+        LookSoon();
+        return (Outcome.Done, _store.Get(id) ?? updated);
+    }
+
+    // ---- facts that change the answer -----------------------------------------------------------------------------
+
+    /// <summary>
+    /// Stores a plan for an entered or ready item; the rule then decides. <paramref name="revision"/> is the plan it replaces (0: none):
+    /// another one written meanwhile is not lost under it. <c>Problem</c> says what is wrong with a plan that is refused.
+    /// </summary>
+    public (Outcome Outcome, BacklogItem? Item, string? Problem) SetPlan(string id, WorkPlan plan, int revision)
+    {
+        var (clean, problem) = Checked(plan);
+        if (clean is null) return (Outcome.Refused, null, problem);
+        BacklogItem updated;
+        lock (_gate)
+        {
+            if (_store.Get(id) is not { } item) return (Outcome.NotFound, null, null);
+            if (!item.IsWaiting) return (Outcome.NotQueued, item, null);
+            if (item.PlanRevision != revision) return (Outcome.Changed, item, "another plan was written meanwhile");
+            clean = clean with { DependsOn = [.. clean.DependsOn.Where(d => !_landedAndGone.Contains(d))] };
+            if (WrongNeed(item.Id, clean, _store.List()) is { } wrong) return (Outcome.Refused, item, wrong);
+            updated = item with { Plan = clean with { Revision = revision + 1 }, PlanRevision = revision + 1, PlanProblem = null, PlanAskedAt = null, StartAskedAt = null };
+            // Whatever the last plan allowed, this one is weighed first.
+            if (updated.State == BacklogStates.Ready) updated = updated with { State = BacklogStates.Entered };
+            if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null, null);
+        }
+        Changed?.Invoke(updated);
+        Settle();
+        return (Outcome.Done, _store.Get(id) ?? updated, null);
+    }
+
+    /// <summary>What is wrong with the items a plan waits for: such a one would wait for ever, and say something else.</summary>
+    private static string? WrongNeed(string id, WorkPlan plan, IReadOnlyList<BacklogItem> items)
+    {
+        var byId = items.ToDictionary(i => i.Id, StringComparer.Ordinal);
+        if (plan.DependsOn.Any(d => !byId.ContainsKey(d))) return "it waits for an item that is not in the backlog";
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var open = new Stack<string>(plan.DependsOn);
+        while (open.TryPop(out var next))
+        {
+            if (next == id) return "it waits for itself, or for an item that waits for it";
+            if (!seen.Add(next) || !byId.TryGetValue(next, out var item) || item.Landing == BacklogLanding.Landed) continue;
+            foreach (var d in item.Plan?.DependsOn ?? []) open.Push(d);
+        }
+        return null;
+    }
+
+    /// <summary>Landed items no longer listed: a plan being written meanwhile may still name one. Under the lock.</summary>
+    private readonly HashSet<string> _landedAndGone = new(StringComparer.Ordinal);
+
+    /// <summary>The items whose plans waited for one of <paramref name="leaving"/> whose work is on main: once it is no longer listed, nobody could tell.</summary>
+    private List<BacklogItem> NoLongerWaitingFor(IEnumerable<BacklogItem> leaving)
+    {
+        var landed = leaving.Where(i => i.Landing == BacklogLanding.Landed).Select(i => i.Id).ToHashSet(StringComparer.Ordinal);
+        if (_landedAndGone.Count + landed.Count > MaxEnded) _landedAndGone.Clear();
+        _landedAndGone.UnionWith(landed);
+        return landed.Count == 0 ? [] : [.. _store.List().Where(i => i.Plan is { } p && p.DependsOn.Any(landed.Contains))
+            .Select(i => i with { Plan = i.Plan! with { DependsOn = [.. i.Plan.DependsOn.Where(d => !landed.Contains(d))] } })];
+    }
+
+    /// <summary>A commit's full hash, or what the files of a folder without git had in them.</summary>
+    [System.Text.RegularExpressions.GeneratedRegex(@"\A(files:)?[0-9a-f]{40,64}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
+    private static partial System.Text.RegularExpressions.Regex CommitName();
+
+    /// <summary>The plan with its paths as they are compared, or what is wrong with it. Too much is refused, never cut off.</summary>
+    private static (WorkPlan? Plan, string? Problem) Checked(WorkPlan plan)
+    {
+        if (string.IsNullOrWhiteSpace(plan.Summary)) return (null, "the plan says nothing");
+        // It becomes an argument of git.
+        if (!CommitName().IsMatch(plan.CheckedCommit ?? "")) return (null, "the plan names no commit it was checked against");
+        if (plan.Touches.Count == 0) return (null, "the plan names no file it changes");
+        if (plan.Touches.Count + plan.ReliesOn.Count > MaxPlanPaths) return (null, $"the plan names more than {MaxPlanPaths} paths; name folders");
+        if (plan.DependsOn.Count > MaxPlanItems) return (null, $"the plan names more than {MaxPlanItems} items");
+        plan = plan with { Questions = [.. plan.Questions.Distinct(StringComparer.Ordinal)] };
+        // With more, it could never be answered in full.
+        if (plan.Questions.Count > MaxAnswers) return (null, $"the plan asks more than {MaxAnswers} questions");
+        if (plan.Questions.Any(q => q.Length > MaxAnswerText)) return (null, $"a question of the plan is longer than {MaxAnswerText} characters");
+        if (plan.Summary.Length + (plan.TestedBy?.Length ?? 0) + plan.Questions.Sum(q => q.Length) > MaxPlanText) return (null, $"the plan is longer than {MaxPlanText} characters");
+        if (plan.Touches.Concat(plan.ReliesOn).Concat(plan.DependsOn).Sum(p => (long)p.Length) > MaxPlanPathText) return (null, $"the plan's paths are longer than {MaxPlanPathText} characters; name folders");
+        foreach (var p in plan.Touches.Concat(plan.ReliesOn))
+            if (WorkArea.Normalize(p) is null) return (null, $"not a path in the repository: {(p.Length > 200 ? p[..200] : p)}");
+        static IReadOnlyList<string> Clean(IReadOnlyList<string> paths) => [.. paths.Select(p => WorkArea.Normalize(p)!).Distinct(StringComparer.OrdinalIgnoreCase)];
+        // Without git nothing tells one agent's changes from another's.
+        if (plan.CheckedCommit == BacklogMain.NoGit) return (plan with { Touches = BacklogMain.Everything, ReliesOn = [], ChangedSince = [] }, null);
+        return (plan with { Touches = Clean(plan.Touches), ReliesOn = Clean(plan.ReliesOn), ChangedSince = [] }, null);
+    }
+
+    /// <summary>Main moved in a repository: every plan there is compared with it, and those it reaches are Entered again.</summary>
+    /// <param name="changedSince">What changed between a commit and <paramref name="head"/>; null when that cannot be told.</param>
+    public void MainMoved(string repository, string head, Func<string, IReadOnlyList<string>?> changedSince)
+    {
+        foreach (var item in _store.List().Where(i => i.IsWaiting && i.Plan is not null && RepositoryOf(i) == repository))
+        {
+            var since = item.Plan!.CheckedCommit;
+            if (since == head || changedSince(since) is not { } changed) continue;
+            Touch(item.Id, i => i.Plan is { } plan && plan.CheckedCommit == since
+                ? i with { Plan = BacklogReadiness.Against(plan, head, changed, SharedIn(repository), Now) } : i);
+        }
+        Settle();
+    }
+
+    /// <summary>An ended item's work is on main, or was given up: its files are free.</summary>
+    public Outcome SetLanding(string id, string landing)
+    {
+        var updated = Touch(id, i => i.Landing == BacklogLanding.Waiting ? i with { Landing = landing } : i);
+        if (updated is null) return Outcome.NotFound;
+        Settle();
+        return updated.Landing == landing ? Outcome.Done : Outcome.NotQueued;
+    }
+
+    // ---- main and the agents' work, looked at while something depends on it ------------------------------------------
+
+    /// <summary>The repositories; null: nothing is looked at (tests, and a backlog that starts work without plans).</summary>
+    public BacklogMain? Main { get; init; }
+
+    /// <summary>
+    /// The branches of its project an item's agent was seen on. An agent may work on one it made itself, in a folder of its
+    /// own; the copy it was given then shows nothing.
+    /// </summary>
+    public Func<BacklogItem, IReadOnlyList<string>> BranchesOf { get; init; } = _ => [];
+
+    private int _watching;
+
+    /// <summary>
+    /// One look at everything a status depends on: what agents changed, what of it is on main, and what else came to
+    /// main. A repository is read only while one of its items has a plan and waits, works or has not landed.
+    /// </summary>
+    public async Task WatchAsync(CancellationToken ct)
+    {
+        if (!PlansFirst || Main is not { } main || IsFrozen || Interlocked.Exchange(ref _watching, 1) == 1) return;
+        try
+        {
+            var concerned = _store.List().Where(i => i.Plan is not null && (i.IsWaiting || i.HoldsFiles)).ToList();
+            foreach (var item in concerned.Where(i => i.IsActive || i.Landing == BacklogLanding.Waiting))
+                await LookAtWorkAsync(item.Id, ct).ConfigureAwait(false);
+            foreach (var repository in concerned.GroupBy(RepositoryOf, StringComparer.Ordinal))
+            {
+                if (repository.Select(FolderOf).FirstOrDefault(f => f is not null) is not { } folder) continue;
+                var now = await main.ReadAsync(folder, null, ct).ConfigureAwait(false);
+                if (now.Head is not { } head || IsFrozen) continue;
+                foreach (var item in repository.Where(i => i.Landing == BacklogLanding.Waiting))
+                    await LookAtLandingAsync(folder, item.Id, ct).ConfigureAwait(false);
+                var changed = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+                foreach (var since in repository.Where(i => i.IsWaiting).Select(i => i.Plan!.CheckedCommit).Distinct(StringComparer.Ordinal).Where(c => c != head))
+                    changed[since] = await main.ChangedAsync(folder, since, head, ct).ConfigureAwait(false);
+                if (!IsFrozen) MainMoved(repository.Key, head, changed.GetValueOrDefault);
+            }
+        }
+        finally { Volatile.Write(ref _watching, 0); }
+    }
+
+    private string? FolderOf(BacklogItem item) => item.Cwd ?? CheckoutOf(ProjectRoot(item.Project), _store.List());
+
+    /// <summary>Marks an ended item's work as landed when all of it is on main: what its record names, and nothing newer is there.</summary>
+    private async Task LookAtLandingAsync(string folder, string id, CancellationToken ct)
+    {
+        if (Main is not { } main || _store.Get(id) is not { Landing: BacklogLanding.Waiting, Tip: { } tip } item) return;
+        // Its branches go on being changed (a review) after its own folder is gone. Kept before anything else is asked: once
+        // merged and removed, only the last commit seen on one says what must be on main.
+        var tips = new Dictionary<string, string>(item.BranchTips ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+        var paths = new SortedSet<string>(item.ChangedPaths ?? [], StringComparer.Ordinal);
+        var (moved, unknown) = (false, false);
+        foreach (var branch in BranchesToRead(item))
+        {
+            if (await main.BranchAsync(folder, branch, ct).ConfigureAwait(false) is not { } work) continue;
+            if (work.Tip is not { } live) { unknown = true; continue; }
+            if (tips.GetValueOrDefault(branch) == live) continue;
+            tips[branch] = live;
+            paths.UnionWith(work.Paths);
+            moved = true;
+        }
+        if (moved)
+        {
+            if (IsFrozen) return;
+            var kept = Touch(id, i => i.Landing == BacklogLanding.Waiting && i.Tip == tip && ReferenceEquals(i.BranchTips, item.BranchTips)
+                ? i with { BranchTips = tips, ChangedPaths = [.. paths] } : i);
+            if (kept is null || !ReferenceEquals(kept.BranchTips, tips)) return;
+            item = kept;
+            Settle();
+        }
+        if (unknown || !await main.HasLandedAsync(folder, tip, ct).ConfigureAwait(false) || await HasOpenWorkAsync(item, ct).ConfigureAwait(false)) return;
+        foreach (var last in tips.Values)
+            if (!await main.HasLandedAsync(folder, last, ct).ConfigureAwait(false)) return;
+        if (IsFrozen) return;
+        // Its agent, or somebody after it, may have gone on while this was read.
+        Touch(id, i => i.Landing == BacklogLanding.Waiting && i.Tip == tip && ReferenceEquals(i.BranchTips, item.BranchTips) ? i with { Landing = BacklogLanding.Landed } : i);
+        Settle();
+    }
+
+    private IEnumerable<string> BranchesToRead(BacklogItem item) => BranchesOf(item).Union(item.BranchTips?.Keys ?? [], StringComparer.Ordinal);
+
+    /// <summary>Uncommitted files in the folder it left behind, and commits newer than those looked at, are on nobody's main.</summary>
+    private async Task<bool> HasOpenWorkAsync(BacklogItem item, CancellationToken ct) =>
+        item.Worktree is { } wt && Directory.Exists(wt.Path) && (await Main!.WorkAsync(wt.Path, ct).ConfigureAwait(false) is not { Uncommitted: false } now || now.Tip != item.Tip);
+
+    /// <summary>What an item changed so far, read from the worktree it was given and from the branches its agent was seen on. Never throws: what cannot be read stays as it was known.</summary>
+    private async Task LookAtWorkAsync(string id, CancellationToken ct)
+    {
+        if (!PlansFirst || Main is not { } main || _store.Get(id) is not { Plan: not null, Worktree: { } wt }) return;
+        WorkDone? work;
+        Dictionary<string, string>? tips = null;
+        try
+        {
+            work = await main.WorkAsync(wt.Path, ct).ConfigureAwait(false);
+            if (work is not null && _store.Get(id) is { } item)
+                foreach (var branch in BranchesToRead(item))
+                {
+                    var other = await main.BranchAsync(wt.Path, branch, ct).ConfigureAwait(false);
+                    if (other is null && item.BranchTips?.GetValueOrDefault(branch) is { } last)
+                    {
+                        // The branch is gone, not the work. When git has thrown that away too, what it changed is still on record.
+                        other = await main.ChangedByAsync(wt.Path, last, ct).ConfigureAwait(false);
+                        if (ReferenceEquals(other.Paths, BacklogMain.Everything)) other = other with { Paths = item.ChangedPaths ?? [] };
+                    }
+                    if (other is null) continue;
+                    if (other.Tip is not { } tip) return;
+                    (tips ??= new(StringComparer.Ordinal))[branch] = tip;
+                    if (tip == work.Tip) continue;
+                    work = work with { Paths = [.. work.Paths.Concat(other.Paths).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
+                }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            ServerLog.Log($"backlog: what {id} changed could not be read ({ex.GetType().Name}: {ex.Message})");
+            return;
+        }
+        if (work is null || IsFrozen) return;
+        bool SameTips(IReadOnlyDictionary<string, string>? was) =>
+            (was?.Count ?? 0) == (tips?.Count ?? 0) && (tips ?? []).All(t => was!.GetValueOrDefault(t.Key) == t.Value);
+        Touch(id, i => i.Worktree?.Path != wt.Path || !i.HoldsFiles || (i.Tip == work.Tip && work.Paths.SequenceEqual(i.ChangedPaths ?? []) && SameTips(i.BranchTips))
+            ? i : i with { Tip = work.Tip, ChangedPaths = work.Paths, BranchTips = tips });
+        Settle();
+    }
+
+    /// <summary>Records something that is so already, whether or not it can be saved now. The item as it is after it; null when it is gone.</summary>
+    private BacklogItem? Touch(string id, Func<BacklogItem, BacklogItem> change)
+    {
+        BacklogItem updated;
+        lock (_gate)
+        {
+            if (_store.Get(id) is not { } item) return null;
+            updated = change(item);
+            if (ReferenceEquals(updated, item)) return item;
+            _store.Put(updated);
+        }
+        Changed?.Invoke(updated);
+        return updated;
+    }
+}
