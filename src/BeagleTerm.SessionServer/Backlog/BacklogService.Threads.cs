@@ -13,6 +13,12 @@ internal interface IThreadSlots
     /// </summary>
     string? TryTake(string key);
 
+    /// <summary>
+    /// Why no agent may be started any more, or null: this server is ending, and would take it down at its start. Asked again
+    /// just before a start, which can have waited since it took its slot.
+    /// </summary>
+    string? NothingStarts => null;
+
     /// <summary>The thread's agent runs as <paramref name="processId"/>: it counts, whatever the limit says.</summary>
     void Hold(string processId);
 
@@ -66,11 +72,14 @@ internal sealed partial class BacklogService : IThreadSlots
         return _threadWaits.Count;
     }
 
+    public string? NothingStarts => ServerEnds() ? ServerEndsText : null;
+
     public string? TryTake(string key)
     {
         lock (_gate)
         {
             if (_threads.ContainsKey(key)) return null;
+            if (NothingStarts is { } ends) return ends;
             var now = Now;
             ThreadsWaiting(now);
             var turn = _threadWaits.FindIndex(w => w.Key == key);

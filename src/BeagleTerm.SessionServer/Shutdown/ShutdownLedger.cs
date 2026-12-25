@@ -309,6 +309,8 @@ internal sealed class ShutdownLedger
                     Chat = t.Chat ? true : null,
                     Resumable = t.Resumable ? true : null,
                 };
+                // Given up since the terminal was looked at: PutBack has it, or is about to.
+                if (t.Held is { IsOver: true, GivenUpWhy: not null } given) LoseLine(entries[t.ProcessId], given.Argv);
                 added++;
                 ServerLog.Log($"shutdownLedger: recorded {t.ProcessId} kind={t.Kind} state={t.State} agent={t.Agent ?? "-"}" +
                     (noRerun is null ? "" : $" not re-runnable ({NoRerunWords(noRerun)})") +
@@ -362,6 +364,10 @@ internal sealed class ShutdownLedger
             var entries = Load();
             var live = liveIds as IReadOnlySet<string> ?? liveIds.ToHashSet(StringComparer.Ordinal);
             _leaving = true;
+            var changed = false;
+            // The record of a terminal that ended was to carry a line it gave up: that line goes back where it came from.
+            foreach (var id in _givenUp.Keys.Where(id => !live.Contains(id)).ToList())
+                if (_givenUp.Remove(id, out var line)) changed |= entries.TryAdd(line.Id, line.Entry);
             if (_handover is { } open)
             {
                 // Also those the next daemon has taken out of the file.
@@ -373,7 +379,7 @@ internal sealed class ShutdownLedger
                 }
             }
             var gone = entries.Where(e => IsOwnCut(e.Value) && !live.Contains(e.Key)).Select(e => e.Key).ToList();
-            if (gone.Count == 0) return;
+            if (gone.Count == 0 && !changed) return;
             foreach (var id in gone)
             {
                 entries.Remove(id);
@@ -422,15 +428,17 @@ internal sealed class ShutdownLedger
             foreach (var id in open.CutOff)
             {
                 if (open.Stopped.Contains(id) || !entries.TryGetValue(id, out var now) || !IsOwnCut(now)) continue;
-                // A line still held for it was replaced by the hand-over's record; one a stop recorded before is that record.
-                if (open.Before.TryGetValue(id, out var before)) entries[id] = before;
-                else entries.Remove(id);
+                if (!open.Before.TryGetValue(id, out var before)) entries.Remove(id);
+                // A line still held for it was replaced by the hand-over's record. One a stop recorded before is this very record,
+                // with what happened to its line since.
+                else if (!IsOwnCut(before)) entries[id] = before;
             }
             // A stop recorded it, and the next daemon took it before it was ended.
             foreach (var id in open.Stopped)
                 if (!entries.ContainsKey(id) && open.Written.TryGetValue(id, out var written)) entries[id] = written;
             foreach (var (id, before) in open.Before)
-                if (IsOwnCut(before) && !(entries.TryGetValue(id, out var now) && IsOwnCut(now))) entries[id] = before;
+                if (IsOwnCut(before) && !(entries.TryGetValue(id, out var now) && IsOwnCut(now)))
+                    entries[id] = open.Written.GetValueOrDefault(id) ?? before;
             ServerLog.Log($"shutdownLedger: the hand-over failed; {entries.Count(e => IsOwnCut(e.Value))} record(s) of a stop kept");
             Trim(entries);
             Save(entries);
@@ -500,7 +508,8 @@ internal sealed class ShutdownLedger
                     open.Before.Remove(id);
                 }
                 open.Stopped.Clear();
-                open.Written.Clear();
+                // What the hand-over cut off stays known: another stop needs it when the next daemon has taken its record.
+                foreach (var id in open.Written.Keys.Where(id => !open.CutOff.Contains(id)).ToList()) open.Written.Remove(id);
             }
             if (own.Count == 0) return [];
             foreach (var id in own.Keys.Where(id => _handover?.CutOff.Contains(id) != true)) entries.Remove(id);
@@ -526,18 +535,41 @@ internal sealed class ShutdownLedger
     }
 
     private bool IsOwnCut(Entry e) => e.Cut == _instanceId && e.Held != true;
-    /// <summary>This daemon's record of it: in the file, or put by while it moves (<see cref="HandOver"/>).</summary>
+    /// <summary>This daemon's record of it: in the file, or the one a hand-over that fails puts back (<see cref="HandoverFailed"/>).</summary>
     private Entry? OwnRecord(Dictionary<string, Entry> entries, string processId) =>
         entries.TryGetValue(processId, out var e) && e.Cut == _instanceId ? e
-        : _handover is { } open && open.Moved.Contains(processId)
-            ? open.Written.GetValueOrDefault(processId) ?? open.Before.GetValueOrDefault(processId)
+        : _handover is { } open ? open.Written.GetValueOrDefault(processId) ?? open.Before.GetValueOrDefault(processId)
         : null;
+
+    /// <summary>Every copy of the record that says it is cut off: the file's, and those a failed hand-over can put back.</summary>
+    private IEnumerable<Entry> CutCopies(Dictionary<string, Entry> entries, string processId) =>
+        new[] { entries.GetValueOrDefault(processId), _handover?.Written.GetValueOrDefault(processId), _handover?.Before.GetValueOrDefault(processId) }
+            .OfType<Entry>().Where(IsOwnCut);
+
+    private void LoseLine(Dictionary<string, Entry> entries, string processId, Entry givenUp)
+    {
+        foreach (var e in CutCopies(entries, processId)) LoseLine(e, givenUp.ShellResume);
+    }
+
+    /// <summary>An agent started by hand in that shell keeps its own line: only what waited behind it goes.</summary>
+    private static void LoseLine(Entry e, IReadOnlyList<string>? givenUp)
+    {
+        e.Then = null;
+        if (givenUp is { } line && e.ShellResume?.SequenceEqual(line) == true) (e.Agent, e.ShellResume) = (null, null);
+    }
+
+    /// <summary>Its line is not held any more, so a hand-over that fails does not put the record of it back.</summary>
+    private void NoLongerHeld(string runningAs)
+    {
+        if (_handover is { } open && open.Before.TryGetValue(runningAs, out var before) && IsHeldHere(before)) open.Before.Remove(runningAs);
+    }
 
     /// <summary>The record of <paramref name="runningAs"/> goes, and it was to carry a line given up meanwhile: the line goes back where it came from.</summary>
     private void PutBackGivenUp(Dictionary<string, Entry> entries, string runningAs, Entry own)
     {
         if (!_givenUp.Remove(runningAs, out var line)) return;
-        (own.Agent, own.ShellResume, own.Then) = (null, null, null);
+        LoseLine(own, line.Entry.ShellResume);
+        LoseLine(entries, runningAs, line.Entry); // also the hand-over's record of it, which stays when a stop is cancelled
         entries.TryAdd(line.Id, line.Entry);
     }
     private bool IsHeldHere(Entry e) => e.Cut == _instanceId && e.Held == true;
@@ -600,7 +632,7 @@ internal sealed class ShutdownLedger
     /// <summary>
     /// A taken record whose resume line was never typed goes back under its own id: a restart of the lost terminal can
     /// still take it. False when this daemon is going and has recorded <paramref name="runningAs"/>, the terminal that held
-    /// the line, for its successor: that record carries it. A record of a stop that may still be cancelled carries nothing.
+    /// the line, for its successor: that record carries it. The record of a stop that may still be cancelled loses the line.
     /// A line only the user may type now (<paramref name="byHand"/>: part of it may be in a terminal) is that in both records.
     /// </summary>
     public bool PutBack(LedgerDecision decision, IReadOnlyList<string> shellResume, string runningAs, bool byHand)
@@ -621,9 +653,10 @@ internal sealed class ShutdownLedger
                 _givenUp[runningAs] = (decision.ProcessId, lost);
                 return false;
             }
-            // The hand-over's outcome decides whether that record stays, so the line is in this one alone.
-            if (own is not null && _handover is not null && IsOwnCut(own)) (own.Agent, own.ShellResume, own.Then) = (null, null, null);
+            // Whether that record stays is not decided yet, by the stop or by the hand-over: the line is in this one alone.
+            LoseLine(entries, runningAs, lost);
             if (own is not null && IsHeldHere(own)) entries.Remove(runningAs);
+            NoLongerHeld(runningAs);
             entries.TryAdd(decision.ProcessId, lost);
             Trim(entries);
             Save(entries);
@@ -648,10 +681,14 @@ internal sealed class ShutdownLedger
     /// <summary>True when this daemon's record of a stop has that very line and said otherwise.</summary>
     private bool MarkByHand(Dictionary<string, Entry> entries, string runningAs, IReadOnlyList<string> shellResume, bool byHand)
     {
-        if (OwnRecord(entries, runningAs) is not { } own || !IsOwnCut(own) || own.ShellResume?.SequenceEqual(shellResume) != true
-            || own.ResumeByHand == true == byHand) return false;
-        own.ResumeByHand = byHand ? true : null;
-        return true;
+        var changed = false;
+        foreach (var own in CutCopies(entries, runningAs))
+        {
+            if (own.ShellResume?.SequenceEqual(shellResume) != true || own.ResumeByHand == true == byHand) continue;
+            own.ResumeByHand = byHand ? true : null;
+            changed = true;
+        }
+        return changed;
     }
 
     /// <summary>
@@ -665,6 +702,7 @@ internal sealed class ShutdownLedger
         {
             if (held.IsOver) return;
             var entries = Load();
+            if (replace) NoLongerHeld(runningAs); // the one before it was typed
             var now = _time.GetUtcNow();
             if (entries.TryGetValue(runningAs, out var had) && had.Cut == _instanceId
                 && (had.Held != true || !replace && now - had.RecordedAt < HeldRefresh)) return;
@@ -687,6 +725,7 @@ internal sealed class ShutdownLedger
         lock (_gate)
         {
             var entries = Load();
+            NoLongerHeld(runningAs);
             if (!entries.TryGetValue(runningAs, out var had) || !IsHeldHere(had)) return;
             entries.Remove(runningAs);
             Save(entries);

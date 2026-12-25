@@ -62,6 +62,13 @@ internal sealed class PsRpcHandler : RpcHandlerBase
     /// — and nothing told the GUI to reconnect. Only the unnamed default (the client's own id,
     /// which has no prior meaning to contradict) is created on first use.
     /// </para>
+    ///
+    /// <para>
+    /// The <c>ps.resolve*</c> questions follow it too. What a line means depends on the session's own
+    /// aliases, functions and variables, so an answer from another session, or from a fresh one, is
+    /// wrong rather than approximate, and the caller would start what it says. The caller reconnects
+    /// and asks again, or says that it could not ask.
+    /// </para>
     /// </summary>
     private async Task<SessionManagerInstance?> ResolveSessionManagerAsync(ServerClient client,
         JsonRpcRequest request, CancellationToken cancellationToken)
@@ -86,42 +93,6 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         SessionManagerInstance sm, CancellationToken cancellationToken)
         => OwnershipGuard.RefuseIfForeignAsync(client, request,
             sm.GuardedBy, cancellationToken);
-
-    /// <summary>
-    /// Session manager to answer a ROUTING question in. Routing is a Get-Command lookup, so it
-    /// is only correct in the runspace the command will execute in.
-    /// </summary>
-    /// <remarks>
-    /// Never creates a fresh session manager the way <see cref="GetOrCreateDefaultSessionManager"/>
-    /// does. A brand-new runspace has none of the user's profile aliases or functions loaded,
-    /// so it answers "unknown command" for precisely the things this lookup exists to
-    /// classify — and "unknown" routes to a PTY that then cannot exec an alias name. When the
-    /// requested id is not registered, prefer an existing session manager belonging to this
-    /// client (there is normally exactly one) over inventing an empty one.
-    /// </remarks>
-    private SessionManagerInstance GetSessionManagerForResolve(string sessionId, ServerClient client)
-    {
-        if (_registry.TryGet(sessionId, out var exact))
-            return exact;
-
-        foreach (var candidate in _registry.ClientSessionIds(client.Id))
-        {
-            if (_registry.TryGet(candidate, out var sm))
-            {
-                ServerLog.Log($"ps.resolveCommand: session '{sessionId}' not registered; " +
-                    $"resolving in this client's session '{candidate}' instead");
-                return sm;
-            }
-        }
-
-        // Nothing exists yet (resolution before the first connect, or a name from a previous
-        // daemon). A fresh runspace is the only thing left to ask, and it is correct for that
-        // case: there are no user aliases to miss. It is the client's DEFAULT one, never one
-        // registered under the requested name — a manager under a stale name makes the next
-        // sm.exec / ps.* that names it find "existing" and run in an empty session, which is the
-        // silent success ResolveSessionManagerAsync refuses.
-        return GetOrCreateDefaultSessionManager(client);
-    }
 
     private async Task HandlePsExecute(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
@@ -514,8 +485,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
             }
             else
             {
-                var sessionId = request.GetStringParam("sessionId") ?? client.Id;
-                var sm = GetSessionManagerForResolve(sessionId, client);
+                var sm = await ResolveSessionManagerAsync(client, request, cancellationToken);
+                if (sm is null) return;
                 // Under the runspace gate: a Get-Command against a runspace mid-command is the
                 // concurrency error, surfaced as the NEXT command failing to start.
                 CommandAliasResolver.PtyRoutingDecision decision;
@@ -564,7 +535,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         IReadOnlyList<string>? argv = null;
         if (command.Trim().Length > 0)
         {
-            var sm = GetSessionManagerForResolve(request.GetStringParam("sessionId") ?? client.Id, client);
+            var sm = await ResolveSessionManagerAsync(client, request, cancellationToken);
+            if (sm is null) return;
             argv = await Task.Run(() => sm.ResolveLaunch(command, cwd, cancellationToken), cancellationToken);
         }
         await client.ReplyAsync(request, new { argv }, cancellationToken);
@@ -577,8 +549,9 @@ internal sealed class PsRpcHandler : RpcHandlerBase
 
         // The session's environment when the request names one: `$env:EDITOR = 'code -w'` typed in
         // that session is what it means by "my editor". Without one, the daemon's.
-        var sm = request.GetStringParam("sessionId") is { Length: > 0 } named
-            && _registry.TryGet(named, out var found) ? found : null;
+        SessionManagerInstance? sm = null;
+        if (request.GetStringParam("sessionId") is { Length: > 0 }
+            && (sm = await ResolveSessionManagerAsync(client, request, cancellationToken)) is null) return;
         Func<string, string?> getEnv = sm is null ? Environment.GetEnvironmentVariable : sm.GetEnvironmentValue;
 
         // Check $EDITOR environment variable first
