@@ -4,10 +4,16 @@
  */
 import type { NeedsYouList } from '$lib/utils/needs-you-list';
 
-let source = $state.raw<(() => NeedsYouList) | null>(null);
+interface Source {
+  list: () => NeedsYouList;
+  /** Asks the daemons again. */
+  refresh: () => Promise<void>;
+}
+let source = $state.raw<Source | null>(null);
 
 export const needsYou = {
   /** Null where nobody keeps one: the page goes by its own read. */
-  get list(): NeedsYouList | null { return source?.() ?? null; },
-  provide(read: (() => NeedsYouList) | null): void { source = read; }
+  get list(): NeedsYouList | null { return source?.list() ?? null; },
+  async refresh(): Promise<void> { await source?.refresh(); },
+  provide(from: Source | null): void { source = from; }
 };
