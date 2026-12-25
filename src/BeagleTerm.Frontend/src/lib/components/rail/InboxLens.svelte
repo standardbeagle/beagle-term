@@ -931,6 +931,12 @@
     background: var(--rail-hover);
   }
 
+  /* The card's context line on that background: --text-subtle there measured 4.1:1 on the light theme. */
+  .body:hover :global(.m),
+  .row:hover :global(.m) {
+    color: var(--rail-meta-front);
+  }
+
   /* The buttons take a second line when the text is large or the list narrow: one that is cut off can't be pressed. */
   .foot {
     display: flex;
@@ -1081,13 +1087,12 @@
     text-overflow: ellipsis;
   }
 
-  /* A terminal card's context line (project · agent · host): under the name, quieter than the activity line. */
+  /* A terminal card's context line (project · agent · host): under the name, in the muted colour. No opacity: on a light card it left the text at 3.5:1. */
   .ctx {
     display: flex;
     align-items: baseline;
     gap: 6px;
     min-width: 0;
-    opacity: 0.85;
   }
 
   /* The host, said only when it tells the user something: once, compact, by its alias. */

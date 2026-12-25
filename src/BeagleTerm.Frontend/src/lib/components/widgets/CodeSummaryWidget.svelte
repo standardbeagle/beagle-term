@@ -107,7 +107,7 @@
     {/if}
 
     {#if summary.entryPoints.length}
-      <h4>Entry points{#if summary.entryPointConfidence === 'heuristic'}<span class="muted confidence" title="Found by heuristics, not declared by the project"> · guessed</span>{/if}</h4>
+      <h4>Entry points{#if summary.entryPointConfidence === 'heuristic'}<span class="muted confidence" title="Found by heuristics, not declared by the project">{' '}· guessed</span>{/if}</h4>
       <ul class="rows">
         {#each summary.entryPoints as ep (ep.path + ':' + ep.line + ':' + ep.name)}
           <li>

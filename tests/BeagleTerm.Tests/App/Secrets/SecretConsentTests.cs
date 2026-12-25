@@ -163,6 +163,95 @@ public sealed class SecretConsentTests
         Assert.Empty(host.LastLentNames());
     }
 
+    /// <summary><c>bctl secret delivery on-request</c> on this computer: the hosts follow at once, not at the 4-hour renewal.</summary>
+    [Fact]
+    public async Task AVaultChangedElsewhere_IsLentToEveryHostAgain()
+    {
+        var vault = new FakeVault().With("NAMED", byWildcard: false);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), new ScriptedAsker());
+        var host = new RecordingHost();
+        broker.OnBridgeConnected(host, Config());
+        await broker.LastLend.WaitAsync(Bound);
+
+        vault.Without("NAMED");
+        vault.Raise("secret.vaultChanged");
+        await broker.LastLend.WaitAsync(Bound);
+
+        Assert.Equal(2, host.LendCount);
+        Assert.Empty(host.LastLentNames());
+    }
+
+    /// <summary>The computer's own daemon restarts while a host is lent to: the host is not the one that went away.</summary>
+    [Fact]
+    public async Task AVaultThatDoesNotAnswer_KeepsItsHosts_AndTheyFollowWhenItIsBack()
+    {
+        var vault = new FakeVault().With("NAMED", byWildcard: false);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), new ScriptedAsker());
+        var host = new RecordingHost();
+        broker.OnBridgeConnected(host, Config());
+        await broker.LastLend.WaitAsync(Bound);
+
+        vault.Travelling = _ => throw new IOException("the vault's daemon is away");
+        await broker.RefreshAllAsync().WaitAsync(Bound);
+        Assert.Equal(1, broker.HostCount);
+
+        vault.Travelling = null;
+        vault.Without("NAMED");
+        await broker.RefreshAllAsync().WaitAsync(Bound);
+        Assert.Empty(host.LastLentNames());
+    }
+
+    /// <summary>The new vault's first caller may be one host's own lend; what changed meanwhile was announced to nobody.</summary>
+    [Fact]
+    public async Task AReplacedVault_FirstSeenByOneHostsLend_ReachesTheOtherHostsToo()
+    {
+        ISessionBridge vault = new FakeVault().With("NAMED", byWildcard: false);
+        using var broker = new SecretBroker(_ => Task.FromResult(vault), new ScriptedAsker());
+        var first = new RecordingHost();
+        broker.OnBridgeConnected(first, Config());
+        await broker.LastLend.WaitAsync(Bound);
+
+        vault = new FakeVault();
+        broker.OnBridgeConnected(new RecordingHost(), Config("other"));
+        await broker.LastLend.WaitAsync(Bound);
+
+        Assert.True(SpinWait.SpinUntil(() => first.LendCount == 2, Bound), "the first host was not told");
+        Assert.Empty(first.LastLentNames());
+    }
+
+    [Fact]
+    public async Task AHostThatDoesNotAnswer_IsForgotten()
+    {
+        var vault = new FakeVault().With("NAMED", byWildcard: false);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), new ScriptedAsker());
+        var host = new RecordingHost { Travelling = _ => throw new IOException("the connection ended") };
+        broker.OnBridgeConnected(host, Config());
+        await broker.LastLend.WaitAsync(Bound);
+
+        Assert.Equal(0, broker.HostCount);
+    }
+
+    /// <summary>Two lends at once: the host ends with the one read last, not the one that travelled longest.</summary>
+    [Fact]
+    public async Task ALendReadBeforeAChange_NeverArrivesAfterTheOneReadBehindIt()
+    {
+        var vault = new FakeVault().With("NAMED", byWildcard: false);
+        var slow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = 0;
+        vault.Travelling = m => m == "secret.leasesFor" && Interlocked.Increment(ref read) == 1 ? slow.Task : Task.CompletedTask;
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), new ScriptedAsker());
+        var host = new RecordingHost();
+        broker.OnBridgeConnected(host, Config());
+        var first = broker.LastLend;
+
+        vault.Without("NAMED");
+        var second = broker.RefreshAllAsync();
+        slow.SetResult();
+        await Task.WhenAll(first, second).WaitAsync(Bound);
+
+        Assert.Empty(host.LastLentNames());
+    }
+
     // --- The dialog's service ---
 
     [Fact]
@@ -211,6 +300,24 @@ public sealed class SecretConsentTests
         var id3 = sent.Last(m => m.Type == "secret:consentRequested").Payload.GetProperty("correlationId").GetString();
         service.HandleAnswer(JsonSerializer.SerializeToElement(new { correlationId = id3, answer = "store" }));
         Assert.Equal(SecretConsentAnswer.NotNow, await lend.WaitAsync(Bound));
+    }
+
+    [Theory]
+    [InlineData("change", SecretConsentAnswer.Change)]
+    [InlineData("deny", SecretConsentAnswer.Deny)]
+    [InlineData("store", SecretConsentAnswer.NotNow)]
+    [InlineData("allow-host", SecretConsentAnswer.NotNow)]
+    public async Task Service_ADeliveryQuestion_SaysWhatItWouldBecome_AndTakesOnlyItsOwnAnswers(string said, object means)
+    {
+        var sent = new ConcurrentQueue<(string Type, JsonElement Payload)>();
+        var service = new SecretConsentService((t, p) => sent.Enqueue((t, JsonSerializer.SerializeToElement(p))));
+
+        var ask = service.AskDeliveryAsync(Host, ["A_KEY", "B_KEY"], "on-request", CancellationToken.None);
+        var request = Assert.Single(sent, m => m.Type == "secret:consentRequested").Payload;
+        Assert.Equal("delivery", request.GetProperty("kind").GetString());
+        Assert.Equal("on-request", request.GetProperty("delivery").GetString());
+        service.HandleAnswer(JsonSerializer.SerializeToElement(new { correlationId = request.GetProperty("correlationId").GetString(), answer = said }));
+        Assert.Equal((SecretConsentAnswer)means, await ask.WaitAsync(Bound));
     }
 
     [Fact]
@@ -267,6 +374,8 @@ public sealed class SecretConsentTests
             return this;
         }
 
+        public void Without(string name) => _secrets.RemoveAll(s => s.Name == name);
+
         protected override object? Answer(string method, JsonElement p)
         {
             switch (method)
@@ -302,6 +411,7 @@ public sealed class SecretConsentTests
     private sealed class RecordingHost : StubBridge
     {
         private readonly ConcurrentQueue<JsonElement> _lent = new();
+        public int LendCount => _lent.Count;
         public IReadOnlyList<string> LastLentNames() =>
             _lent.LastOrDefault() is { ValueKind: JsonValueKind.Object } last
                 ? last.GetProperty("leases").EnumerateArray().Select(l => l.GetProperty("name").GetString()!).ToList()
@@ -318,15 +428,19 @@ public sealed class SecretConsentTests
     private abstract class StubBridge : ISessionBridge
     {
         public string Host => "stub";
-        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
+        public void Raise(string method) => NotificationReceived?.Invoke(this, new WorkspaceNotificationEventArgs(method, null));
+        /// <summary>How long an answer, already given, takes to arrive.</summary>
+        public Func<string, Task>? Travelling;
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
         protected abstract object? Answer(string method, JsonElement p);
-        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
+        public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
             var answer = Answer(method, JsonSerializer.SerializeToElement(@params ?? new { }));
-            return Task.FromResult(answer is null
+            if (Travelling is { } travelling) await travelling(method);
+            return answer is null
                 ? new JsonRpcResponse(1L, null, new JsonRpcError(-32601, "Method not found"))
-                : new JsonRpcResponse(1L, JsonSerializer.SerializeToElement(answer), null));
+                : new JsonRpcResponse(1L, JsonSerializer.SerializeToElement(answer), null);
         }
         public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default) => Task.CompletedTask;
         public void Dispose() { }

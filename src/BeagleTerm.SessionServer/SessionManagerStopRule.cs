@@ -145,6 +145,17 @@ internal sealed record SmStopResult(
 internal static class SessionManagerStopRule
 {
     /// <summary>
+    /// The window that holds a live terminal this stop names, when <paramref name="caller"/> may not end that unasked
+    /// (<see cref="OwnershipGuard.IsUserHeld"/>); else null. Asked whoever holds the manager: a program can hold a manager, or find
+    /// it detached, while the user has one of its terminals on screen. A window ends what it names in a manager it holds.
+    /// </summary>
+    public static string? UserHolding(SessionManagerInstance sm, StopRequest stop, ServerClient caller) =>
+        sm.GetAllProcesses()
+            .Where(p => p.Model.State != ProcessModelState.Exited && stop.NamesProcess(p.Id))
+            .Select(p => p.LiveGuardedBy)
+            .FirstOrDefault(holder => OwnershipGuard.IsUserHeld(holder, caller));
+
+    /// <summary>
     /// Applies the rule to <paramref name="sm"/>. When the outcome is <see cref="StopOutcome.Whole"/>
     /// the manager's admission is already closed and the caller stops it whole; otherwise the named
     /// processes have been stopped (and their transcripts deleted) here.

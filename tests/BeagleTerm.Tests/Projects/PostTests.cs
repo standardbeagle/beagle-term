@@ -756,6 +756,32 @@ public sealed class PostTests : IDisposable
     // ---- surfaces that ask -----------------------------------------------------------------------
 
     [Fact]
+    public async Task A_surface_answered_as_another_window_dismisses_it_is_answered_and_not_dismissed_too()
+    {
+        var rig = NewRig();
+        var surfaces = new SurfaceRpcHandler(_ => null, rig.Surfaces, rig.Handler.Store);
+        rig.Handler.UseDelivery(surfaces.Delivery);
+        rig.Handler.Delivery.IsLive = _ => true;
+        var record = new SurfaceRecord("plan", Agent, new SurfaceEmitter(Agent, "claude", "%1"), "cli", "markdown", "Ship it?", "panel",
+            JsonSerializer.SerializeToElement(new { markdown = "# Plan" }),
+            [new SurfaceAction("approve", "Approve", null, new SurfaceEffect("event", null, null), null)], "fresh", rig.Surfaces.NextSeq(),
+            DateTime.UtcNow, 512);
+        Assert.Equal(SurfaceStore.PutResult.Ok, rig.Surfaces.Put(record));
+        var post = rig.Handler.Delivery.Opened(record, Repo("app"), null, null)!;
+        var removed = rig.Surfaces.Removed;
+        rig.Surfaces.Removed = (owner, id, reason) =>
+        {
+            Assert.Equal(AnswerDelivery.Result.Delivered, rig.Handler.Delivery.Deliver(owner, id, "approve", null, postId: post.Id).Result);
+            removed?.Invoke(owner, id, reason);
+        };
+
+        Assert.True(rig.Handler.Delivery.Dismiss(Agent, "plan"));
+
+        Assert.Equal("approve", Assert.Single(await rig.Surfaces.TakeEventsAsync(Agent, "plan", Bound, CancellationToken.None)).ActionId);
+        Assert.Equal(Post.Answered, rig.Handler.Store.Get(post.Id)!.State);
+    }
+
+    [Fact]
     public async Task A_surface_its_emitter_waits_on_is_a_post_answered_from_the_post_list()
     {
         var rig = NewRig();
@@ -796,7 +822,53 @@ public sealed class PostTests : IDisposable
         Assert.Equal(SurfaceStore.PutResult.Ok, rig.Surfaces.Put(again));
         var second = rig.Handler.Delivery.Opened(again, Repo("app"), null, null)!;
         Assert.NotEqual(post.Id, second.Id);
-        Assert.Equal(second.Id, rig.Handler.Delivery.PostOf(Agent, "plan")!.Id);
+        Assert.Equal(second.Id, rig.Handler.Delivery.PostOf(Agent, new SurfaceEvent("e-1", "plan", "action", "approve", null, DateTime.UtcNow))!.Id);
+    }
+
+    private SurfaceRecord Plan(Rig rig)
+    {
+        rig.Handler.UseDelivery(new SurfaceRpcHandler(_ => null, rig.Surfaces, rig.Handler.Store).Delivery);
+        rig.Handler.Delivery.IsLive = _ => true;
+        var record = new SurfaceRecord("plan", Agent, new SurfaceEmitter(Agent, "claude", "%1"), "cli", "markdown", "Ship it?", "panel",
+            JsonSerializer.SerializeToElement(new { markdown = "# Plan" }),
+            [new SurfaceAction("approve", "Approve", null, new SurfaceEffect("event", null, null), null)], "fresh", rig.Surfaces.NextSeq(),
+            DateTime.UtcNow, 512, new SurfaceReview(SurfaceReview.Pending, DateTime.UtcNow, null, null));
+        Assert.Equal(SurfaceStore.PutResult.Ok, rig.Surfaces.Put(record));
+        return rig.Surfaces.Get(Agent, "plan")!;
+    }
+
+    /// <summary>tests/Statewalk/models/checked/answer-on-a-surface.kdl: another window dismisses it once this one's press was checked.</summary>
+    [Fact]
+    public async Task An_answer_to_a_surface_dismissed_meanwhile_is_refused_and_its_terminal_hears_only_the_dismissal()
+    {
+        var rig = NewRig();
+        var shown = Plan(rig);
+        Assert.True(rig.Handler.Delivery.Dismiss(Agent, "plan"));
+
+        Assert.Equal(AnswerDelivery.Result.Changed, rig.Handler.Delivery.Deliver(Agent, "plan", "approve", null, shown: shown).Result);
+
+        var heard = Assert.Single(await rig.Surfaces.TakeEventsAsync(Agent, "plan", Bound, CancellationToken.None));
+        Assert.Equal("dismissed", heard.Type);
+    }
+
+    /// <summary>The user answers the surface while its wait is still making the post that asks it.</summary>
+    [Fact]
+    public async Task A_surface_answered_before_its_post_is_made_is_not_asked_again()
+    {
+        var rig = NewRig();
+        var shown = Plan(rig);
+        var delivery = rig.Handler.Delivery;
+        var projectOf = delivery.ProjectOf;
+        delivery.ProjectOf = (cwd, launch) =>
+        {
+            Assert.Equal(AnswerDelivery.Result.Delivered, delivery.Deliver(Agent, "plan", "approve", null, shown: shown).Result);
+            return projectOf(cwd, launch);
+        };
+
+        Assert.Null(delivery.Opened(shown, Repo("app"), null, null));
+
+        Assert.Null(rig.Handler.Store.OpenIn(Agent, "plan"));
+        Assert.Equal("approve", Assert.Single(await rig.Surfaces.TakeEventsAsync(Agent, "plan", Bound, CancellationToken.None)).ActionId);
     }
 
     // ---- migration -------------------------------------------------------------------------------

@@ -109,7 +109,7 @@
   .cancel {
     margin-left: auto;
     padding: 0 8px;
-    min-height: calc(18 * var(--px));
+    min-height: max(calc(18 * var(--px)), var(--tap));
     font-size: calc(11 * var(--px));
     color: var(--fg-primary);
     background: transparent;

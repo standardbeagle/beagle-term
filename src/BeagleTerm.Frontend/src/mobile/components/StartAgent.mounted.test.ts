@@ -19,7 +19,8 @@ import StartAgent from './StartAgent.svelte';
 function fakeTransport() {
   const subs = new Map<string, Set<(p: unknown) => void>>();
   const sent: Array<{ method: string; payload: Record<string, unknown> }> = [];
-  const transport: Pick<MobileTransport, 'request' | 'on'> = {
+  const transport: Pick<MobileTransport, 'request' | 'on' | 'onLink'> = {
+    onLink: () => () => {},
     request: async <T,>(method: string, payload: Record<string, unknown> = {}): Promise<RpcOutcome<T>> => {
       sent.push({ method, payload });
       if (method === 'backlog:add')

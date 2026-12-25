@@ -46,8 +46,9 @@ internal sealed class WindowRequests(DesktopChangeFeed feed, int maxPending)
     /// window that takes it, else the newest — and waits for its answer. Null when no window took it.
     /// </summary>
     /// <param name="payloadFor">The notification's params for the request id it is given.</param>
+    /// <param name="onlyWindow">The one window that may take it, when any other would not do.</param>
     public async Task<Answer?> SendAsync(string method, Func<string, object> payloadFor, TimeSpan timeout,
-        string? preferWindow, CancellationToken ct)
+        string? preferWindow, CancellationToken ct, string? onlyWindow = null)
     {
         if (_pending.Count >= maxPending) return new Answer(false, null, "busy");
         var id = Guid.NewGuid().ToString("N");
@@ -56,7 +57,7 @@ internal sealed class WindowRequests(DesktopChangeFeed feed, int maxPending)
         try
         {
             string? window = null;
-            foreach (var candidate in feed.WindowsByPreference(preferWindow))
+            foreach (var candidate in onlyWindow is null ? feed.WindowsByPreference(preferWindow) : [onlyWindow])
             {
                 // Recorded before it is sent: a fast window must find its entry, naming it.
                 _pending[id] = new Pending(candidate, done);
@@ -66,6 +67,11 @@ internal sealed class WindowRequests(DesktopChangeFeed feed, int maxPending)
             try
             {
                 return (await done.Task.WaitAsync(timeout, ct).ConfigureAwait(false)) with { Window = window };
+            }
+            // An answer that came in the same moment was told it settled this, so it does.
+            catch (Exception ex) when (ex is TimeoutException or OperationCanceledException && !done.TrySetCanceled(CancellationToken.None))
+            {
+                return (await done.Task.ConfigureAwait(false)) with { Window = window };
             }
             catch (TimeoutException)
             {

@@ -8,9 +8,9 @@ namespace BeagleTerm.Statewalk;
 /// now, in the real <see cref="RemoteConnectionManagerBase{TConn,TConfig}"/>. It needs no pause point in the product:
 /// each thread parks where the manager calls out. The probe: in the fake host's answer (<c>probe.answering</c>), in the
 /// manager's question whether the connection it has just registered is usable (<c>probe.published</c>), and in the
-/// tab's handler of Connected (<c>probe.announcing</c>), where a press waits, and in the manager's word that the bridge is
-/// back (<c>probe.told</c>). Disconnect: in the cancel of the loop it ends
-/// (<c>user.cancelled</c>) and in the tab's handler of Disconnected (<c>user.telling</c>). The loop Reconnect now starts
+/// tab's handler of Connected (<c>probe.announcing</c>), where a press waits, and in the manager's word that the bridge is back
+/// (<c>probe.told</c>). Disconnect: in the cancel of the loop it ends
+/// (<c>user.cancelled</c>) and before its last step, telling the tab (<c>user.telling</c>). The loop Reconnect now starts
 /// runs under the user's name and parks at the probe's points until <c>finish</c>.
 /// </summary>
 sealed class HostStopDriver : IScenarioDriver
@@ -48,12 +48,12 @@ sealed class HostStopDriver : IScenarioDriver
             _checked = c;
             _seams.Reach("probe.published");
         };
+        _manager.Leaving = () => _seams.Reach("user.telling");
         // Not captured: the callback belongs to whoever cancels.
         _manager.LoopCreated = cts => cts.Token.UnsafeRegister(_ => _seams.Reach("user.cancelled"), null);
         _manager.ConnectionStateChanged += (_, e) =>
         {
             if (e.State == ConnectionStateKind.Connected) _seams.Reach("probe.announcing");
-            if (e.State == ConnectionStateKind.Disconnected) _seams.Reach("user.telling");
             lock (_gate)
             {
                 _tab = e.State;

@@ -1,0 +1,74 @@
+// What the user types on a connection to the old daemon of a live upgrade, around the moment that daemon lets go of its terminals
+// (HandoverGate.LetGoAsync, SessionServer.LiveUpgrade). Typing never waits for an upgrade: the old daemon writes it for as long as it
+// has the terminals. Once the successor serves, the old one forgets them; its connections last until it has stopped, a moment later.
+//
+// The protection: before it forgets them, the keys being written are finished and the ones that arrive wait; then those are sent to
+// the successor. Requests that cannot be sent on (attach, sm.*) are left unanswered instead, and are asked again.
+//
+// Safety: `no-key-is-refused`: what is typed into a terminal that runs reaches it. `nobody-waits-for-ever`. Without the protection
+// (unprotected/terminal-let-go.kdl) statewalk check finds: serve, forget, typeAfter.
+// Checked only: HandoverGateTests forces both orders, LiveUpgradeRequestTests types after a real hand-over, and holds a
+// request to type at the gate during one. Not in the model: the 1 s bound on a key that cannot be written (an agent's Enter behind the
+// user's unfinished line), and a successor that cannot be reached, for which the client is told `upgrading`, or nothing.
+model "terminal-let-go"
+fixture "old-daemon-with-a-window"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+
+machine "Terminals" {
+    state "Ours" initial=#true terminal=#true observe="the old daemon has them, and process.list there names them"
+    state "Theirs" observe="the successor serves them; the old daemon still knows them"
+    state "LettingGo" observe="new requests for them wait at the old daemon"
+    state "Forgotten" terminal=#true observe="the old daemon does not know them; its connections still last"
+    instance "t"
+
+    action "serve" description="the successor says that it serves" {
+        move from="Ours" to="Theirs"
+        roles "daemon"
+    }
+    action "letGo" description="HandoverGate.LetGoAsync" {
+        move from="Theirs" to="LettingGo"
+        roles "daemon"
+    }
+    action "forget" description="nothing is being typed: the terminals are forgotten, and what waited is sent to the successor" {
+        move from="LettingGo" to="Forgotten"
+        roles "daemon"
+        requires "count(Key, Writing) == 0" bound=#true
+        effect machine="Key" from="Waiting" to="Typed"
+    }
+}
+
+machine "Key" {
+    state "Unsent" initial=#true terminal=#true observe="not typed"
+    state "Writing" observe="process.input is let in, and has not looked for its terminal"
+    state "Waiting" observe="process.input waits at the gate"
+    state "Typed" terminal=#true observe="the program has it"
+    state "Refused" terminal=#true observe="process.input: not found"
+    instance "one"
+    instance "two"
+
+    action "type" description="process.input on the old connection" {
+        move from="Unsent" to="Writing"
+        roles "user"
+        requires "t in (Ours, Theirs)" bound=#true
+    }
+    action "write" description="the terminal is found and the key written: both daemons hold its master" {
+        move from="Writing" to="Typed"
+        roles "daemon"
+        requires "not (t is Forgotten)" bound=#true
+    }
+    action "typeMeanwhile" description="the same while the old daemon lets go" {
+        move from="Unsent" to="Waiting"
+        roles "user"
+        requires "t is LettingGo" bound=#true
+    }
+    action "typeAfter" description="the same once it has: sent to the successor" {
+        move from="Unsent" to="Typed"
+        roles "user"
+        requires "t is Forgotten" bound=#true
+    }
+}
+
+invariant "no-key-is-refused" "count(Key, Refused) == 0"
+invariant "nobody-waits-for-ever" "not (t is Forgotten and count(Key, Waiting) > 0)"

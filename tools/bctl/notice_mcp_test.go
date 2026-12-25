@@ -275,3 +275,27 @@ func TestNoticePostTool_RefusesAnOversizedPreviewUnsent(t *testing.T) {
 		}
 	}
 }
+
+func TestNoticeQuestion_AFieldItDoesNotHaveIsRefused_NamingTheRightOne(t *testing.T) {
+	for bad, want := range map[string]string{
+		`{"optional":true}`:    "interview_ask (required: false)",
+		`{"required":false}`:   "interview_ask (required: false)",
+		`{"choices":[]}`:       `use "options"`,
+		`{"Free_Text":false}`:  `use "free_text"`,
+		`{"recomended":"a"}`:   `use "recommended"`,
+		`{"title":"Ship it?"}`: "the notice's own title",
+		`{"colour":"red"}`:     "it takes options, recommended, multiple, free_text",
+	} {
+		var q map[string]any
+		if err := json.Unmarshal([]byte(bad), &q); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := questionArg(q); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: want an error saying %s, got %v", bad, want, err)
+		}
+	}
+	q := map[string]any{"options": []any{map[string]any{"id": "a", "label": "A"}}, "recommended": "a", "multiple": false, "free_text": true}
+	if _, err := questionArg(q); err != nil {
+		t.Errorf("its own fields: %v", err)
+	}
+}

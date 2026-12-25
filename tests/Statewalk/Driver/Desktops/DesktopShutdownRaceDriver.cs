@@ -138,7 +138,9 @@ sealed class DesktopShutdownRaceDriver : IScenarioDriver
         var start = new Start { Flight = Flight.Send(actor, _processes, _window, "process.spawn", args) };
         _all.Add(start);
         _starts[who] = start;
-        return await _seams.UntilParkedAsync(actor, Claimed) ? Reply.Done() : Reply.Fault($"{who}: its start never had the tile: {start.Flight.Outcome}");
+        await Waits.UntilAsync(() => start.Flight.Reply.IsCompleted || _seams.ParkedAt(actor) == Claimed);
+        return _seams.ParkedAt(actor) == Claimed ? Reply.Done()
+            : Reply.Fault($"{who}: its start never had the tile: {start.Flight.Outcome switch { null => "not answered", "" => "answered as already started", var refused => refused }}");
     }
 
     private async Task<Reply> BeginAsync(string who)
@@ -173,7 +175,10 @@ sealed class DesktopShutdownRaceDriver : IScenarioDriver
                 if (flight.Outcome is { } answered)
                     return answered.Length > 0 ? Reply.Refused(answered, null) : Reply.Fault("the shutdown never looked at the session");
                 _shutdown = flight;
-                return Reply.Done();
+                // The daemon counts a program it has ended as over once it has read the end of its output, a moment later. Asked
+                // to start the tile again before that, it answers with the one that is ending.
+                return await Waits.UntilAsync(() => !_starts.Values.Any(IsEnding)) ? Reply.Done()
+                    : Reply.Fault("the end of a program the shutdown ended was never noticed");
             }
             case "forgets" or "keeps":
                 if (_shutdown is null || !_seams.Go(_shutdown.Actor)) return Reply.Fault("no shutdown was under way");
@@ -234,6 +239,9 @@ sealed class DesktopShutdownRaceDriver : IScenarioDriver
             true => $"Open(its shutdown answered '{_shutdown!.Outcome}')",
         });
     }
+
+    private bool IsEnding(Start start) =>
+        start is { Program.Ended: true, ProcessId: { } id } && _processes.TryGetLiveProcess(id, out _);
 
     /// <summary>The desktop as desktop.list has it, or null when it is gone. A refused list throws.</summary>
     private async Task<JsonElement?> RowAsync()
