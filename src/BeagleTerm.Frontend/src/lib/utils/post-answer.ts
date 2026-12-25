@@ -81,7 +81,7 @@ export function acceptedWord(p: Pick<Post, 'pressed' | 'actions' | 'from'>): str
 
 /** Said beside an open question whose agent has ended: an answer is worth giving, and who will hear it. */
 export function awaitsWord(p: Post): string | null {
-  return p.answerable && p.awaitsResume ? 'Its agent has ended. Your answer is kept, and given to it when you resume its conversation.' : null;
+  return p.answerable && p.awaitsResume ? 'Its agent has ended. Your answer is kept here, and an agent that resumes its conversation gets it.' : null;
 }
 
 /** Why a post that asked can no longer be answered, when it was not answered; null otherwise. */

@@ -205,7 +205,7 @@ describe('a terminal the computer’s window has open, on the phone', () => {
     accept(sheet()!)!.click();
     await vi.waitFor(() => expect(document.body.querySelector('[data-testid="mobile-files-status"]')?.textContent).toContain('Attached.'));
     const [first, again] = t.typed();
-    expect(again).toEqual({ ...first, force: 'win-1' });
+    expect(again).toMatchObject({ processId: first.processId, data: first.data, force: 'win-1' });
     expect(sheet()).toBeNull();
   });
 

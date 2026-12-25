@@ -57,7 +57,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     /// <summary>Windows (and phones, through the web host) listening on <c>post.list</c>: every post, revisioned.</summary>
     internal PostFeed Feed { get; } = new();
     private readonly ConcurrentDictionary<string, ServerClient> _noticeSubscribers = new();
-    private readonly ConcurrentDictionary<string, List<TaskCompletionSource<Post>>> _waiters = new();
+    private readonly ConcurrentDictionary<string, List<TaskCompletionSource<WaitEnd>>> _waiters = new();
     private readonly ProjectRpcHandler _projects;
 
     internal PostStore Store { get; }
@@ -127,6 +127,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         };
         Store.Removed = (posts, reason) =>
         {
+            foreach (var p in posts) CancelWaiters(p.Id, reason is Post.Withdrawn or OverCap ? reason : Post.Dismissed);
             Feed.Publish("post.removed", new Dictionary<string, object?> { ["ids"] = posts.Select(p => p.Id).ToArray(), ["reason"] = reason });
             var notices = posts.Where(p => p.Surface is null && p.InQueue).Select(p => p.Id).ToArray();
             if (notices.Length > 0) Broadcast(_noticeSubscribers, "notice.removed", new { ids = notices, reason });
@@ -357,11 +358,21 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             return;
         }
 
-        var stored = Store.Add(new Post("", project.Key, project.Name ?? project.Key, kind, severity, category, key,
+        Post stored;
+        Post? before;
+        try
+        {
+            stored = Store.Add(new Post("", project.Key, project.Name ?? project.Key, kind, severity, category, key,
             string.IsNullOrWhiteSpace(title) ? null : title, body, html, actions, new PostFrom(pid, who.Name, who.Agent, Owner: owner),
             default, default, null, null, Summary: string.IsNullOrWhiteSpace(summary) ? null : summary.Trim(), Ask: question,
             Cwd: request.GetStringParam("cwd") is { } postCwd && IsClean(postCwd, ProjectRpcHandler.MaxPathChars) ? postCwd : who.LaunchCwd,
-            Scope: host ? Post.HostScope : null, Demand: demand), out var before);
+            Scope: host ? Post.HostScope : null, Demand: demand), out before);
+        }
+        catch (PostStore.PostStoreFull ex)
+        {
+            await RefuseAsync(client, request, ex.Message, new { reason = PostStore.PostStoreFull.Reason }, ct);
+            return;
+        }
         var replaced = before is not null;
         // Still replaced, for the programs that post under one key from a new process each time and name no owner yet. Said
         // to the poster and in the log, so they can be found before a key that is another's is refused.
@@ -374,7 +385,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (before is { From.ProcessId: var earlier } && earlier != pid)
         {
             if (earlier is not null) Delivery.Settle(earlier, before.AnswerThread);
-            CancelWaiters(before.Id);
+            CancelWaiters(before.Id, Replaced);
             Drain(before, keepMail: true);
         }
         var wire = Store.Wire(stored, withHtml: false);
@@ -517,8 +528,10 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         // The revision this list is current to, read BEFORE the list: a change that lands between the two is in the
         // list and arrives again as rev+1, which is harmless (a change carries the whole post), never missed.
         var rev = Feed.Rev;
-        var listed = Store.List(projectKey, unread, limit, legacy ? IsLegacyNotice : null);
-        var wires = listed.Select(x => Store.Wire(x, withHtml: false, withData: x.InQueue)).ToArray();
+        // {closed: true}: the questions that have ended, and how. What the user answered is the asker's: it is not in this list.
+        var ended = legacy && request.GetParam("closed") is { ValueKind: JsonValueKind.True };
+        var listed = Store.List(projectKey, unread, limit, ended ? p => InboxRule.WasQuestion(p) && !PostStore.StillWaits(p) : legacy ? IsLegacyNotice : null);
+        var wires = listed.Select(x => ended ? EndedWire(x) : Store.Wire(x, withHtml: false, withData: x.InQueue)).ToArray();
         await client.ReplyAsync(request, new
         {
             notices = legacy ? wires : null,
@@ -529,6 +542,16 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             rev,
         }, ct);
     }
+
+    private static object EndedWire(Post p) => new
+    {
+        id = p.Id, projectKey = p.ProjectKey, projectName = p.ProjectName, kind = p.Kind, severity = p.Severity, key = p.Key, title = p.Title,
+        from = new { processId = p.From.ProcessId, name = p.From.Name, agent = p.From.Agent },
+        createdAt = p.CreatedAt, updatedAt = p.UpdatedAt, readAt = p.ReadAt, state = p.State,
+        ended = p.Answer is not null ? Post.Answered : EndOf(p) ?? p.Resolved?.Reason ?? p.State,
+        resolved = p.Resolved is { } r ? new { reason = r.Reason, at = r.At, on = r.On } : null,
+        dismissedAt = p.DismissedAt, dismissedOn = p.DismissedOn,
+    };
 
     private async Task HandleGet(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
@@ -603,6 +626,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (ids is not { Count: > 0 } && project is null) { await BadAsync(client, request, "ids or project is required", ct); return; }
         var targets = (ids is { Count: > 0 } ? ids.Select(Store.Get).OfType<Post>() : Store.List(project))
             .Where(p => p.InQueue && (!IsLegacy(request) || IsLegacyNotice(p))).ToList();
+        // {closed: true}: cleared as something done with. One that has asked again since it was listed as done still waits.
+        if (request.GetParam("closed") is { ValueKind: JsonValueKind.True }) targets.RemoveAll(PostStore.StillWaits);
         var left = new List<string>();
         foreach (var p in targets)
         {
@@ -613,9 +638,15 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
                 left.Add(p.Id);
                 continue;
             }
+            // One written into the text asks as much, and its asker hears it too.
+            if (!p.Asks && Delivery.DismissText(p))
+            {
+                left.Add(p.Id);
+                continue;
+            }
             if (Store.Dismiss([p.Id], null).Count > 0) left.Add(p.Id);
         }
-        foreach (var id in left) CancelWaiters(id);
+        foreach (var id in left) CancelWaiters(id, Post.Dismissed);
         await client.ReplyAsync(request, new { dismissed = left.Count, ids = left }, ct);
     }
 
@@ -630,6 +661,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             await AnswerAsync(client, request, new(fromSurface.Id, actionId, request.GetParam("values"), [], null, SeenOf(request), Round: p => AnswerRound?.Invoke(p, request)), ct);
             return;
         }
+        // An end that was missed: what its agent asked is kept from now on, and the press with it.
+        if (id is not null && Store.Get(id) is { } pressed) KeepIfEnded(pressed);
         // A button that only tells the poster is refused as a reply is, when nobody would hear it.
         if (id is not null && Store.Get(id) is { } post && Unheard(post))
         {
@@ -743,7 +776,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         {
             // The answer waits for the process that asked, which need not be the one that takes the question back.
             if (r.From.ProcessId is { } asker) Delivery.Settle(asker, r.AnswerThread);
-            CancelWaiters(r.Id);
+            CancelWaiters(r.Id, Post.Withdrawn);
             // An answer the poster never collected goes with the question it took back: no wait takes it now. Its message
             // stays, saying the card was taken back (AnswerMail).
             Drain(r, keepMail: true);
@@ -778,9 +811,18 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, CallerIdentity.NoIdentity.Message, new { reason = CallerIdentity.NoIdentity.Reason }, ct);
             return;
         }
-        if (id is null || Store.Get(id) is not { } post || post.From.ProcessId != pid)
+        // A round's own id (q_…) is waited on through its protocol, which says nothing of another terminal's; that it ended is said here.
+        if (id is null || (Store.Get(id) ?? Store.List(filter: p => p.Round?.RoundId == id && p.From.ProcessId != pid).FirstOrDefault()) is not { } post)
         {
-            await RefuseAsync(client, request, "No such notice of yours", new { reason = "not-found" }, ct);
+            await RefuseAsync(client, request, "No such notice", new { reason = "not-found" }, ct);
+            return;
+        }
+        if (post.From.ProcessId != pid)
+        {
+            // How it ended, so that whoever waits for it stops; never what was answered.
+            var ended = WasReplaced(post) ? Replaced : post.Answer is not null ? Post.Answered : post.Pressed is not null ? "pressed" : EndOf(post);
+            await RefuseAsync(client, request, ended is null ? "That notice is another terminal's, and still open"
+                : $"That notice is another terminal's. {Ended(ended)}", new { reason = ended ?? "not-yours", yours = false }, ct);
             return;
         }
         var timeout = request.GetParam("timeoutMs") is { ValueKind: JsonValueKind.Number } t && t.TryGetDouble(out var ms) && ms >= 0
@@ -790,12 +832,12 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             await GiveAsync(client, request, post, already, null, ct);
             return;
         }
-        if (!post.InQueue || post.State is Post.Dismissed or Post.Withdrawn)
+        if (EndOf(post) is not null)
         {
             await GiveAsync(client, request, post, null, null, ct);
             return;
         }
-        var tcs = new TaskCompletionSource<Post>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = new TaskCompletionSource<WaitEnd>(TaskCreationOptions.RunContinuationsAsynchronously);
         var list = _waiters.GetOrAdd(id, _ => []);
         lock (list) list.Add(tcs);
         // Waiting on the user's answer is waiting on the user: the terminal says so (needs-input), as it does while
@@ -804,28 +846,29 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var answered = false;
         try
         {
-            // An answer that landed between the read above and the waiter's registration.
-            if (Store.Get(id) is { } now && (Outcome(now) is not null || !now.InQueue)) tcs.TrySetResult(now);
-            var settled = await tcs.Task.WaitAsync(timeout, ct);
+            // What landed between the read above and the waiter's registration.
+            if (EndedMeanwhile() is { } over) tcs.TrySetResult(over);
+            WaitEnd end;
+            try { end = await tcs.Task.WaitAsync(timeout, ct); }
+            catch (TimeoutException)
+            {
+                // No answer is left to this wait from here on; one that was, until now, is on the post already.
+                Leave();
+                if (EndedMeanwhile() is not { } late)
+                {
+                    await client.ReplyAsync(request, new { timedOut = true }, ct);
+                    return;
+                }
+                end = late;
+            }
+            if (end.Settled is not { } settled)
+            {
+                await RefuseAsync(client, request, Ended(end.Reason!), new { reason = end.Reason }, ct);
+                return;
+            }
             var reply = Outcome(settled);
             answered = reply is not null;
             await GiveAsync(client, request, settled, reply, Leave, ct);
-        }
-        catch (TimeoutException)
-        {
-            // No answer is left to this wait from here on; one that was, until now, is on the post already.
-            Leave();
-            if (Store.Get(id) is { } late && (Outcome(late) is not null || !late.InQueue))
-            {
-                var reply = Outcome(late);
-                answered = reply is not null;
-                await GiveAsync(client, request, late, reply, null, ct);
-            }
-            else await client.ReplyAsync(request, new { timedOut = true }, ct);
-        }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
-        {
-            await RefuseAsync(client, request, "The notice was dismissed", new { reason = "dismissed" }, ct);
         }
         finally
         {
@@ -834,10 +877,53 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         }
 
         void Leave() { lock (list) list.Remove(tcs); }
+
+        bool WasReplaced(Post n) => n.From.ProcessId != pid && n.AskedBefore?.Contains(pid) == true;
+
+        WaitEnd? EndedMeanwhile() => Store.Get(id) switch
+        {
+            null => new(null, Post.Dismissed),
+            { } n when WasReplaced(n) => new(null, Replaced),
+            { } n when Outcome(n) is not null || EndOf(n) is not null => new(n),
+            _ => null,
+        };
     }
 
+    /// <summary>What ends a wait: the post as it was settled, or why there is nothing more to wait for on it.</summary>
+    private readonly record struct WaitEnd(Post? Settled, string? Reason = null);
+
+    /// <summary>Another run asked again under the same key: what the one before asked is no longer asked.</summary>
+    private const string Replaced = "replaced";
+
+    /// <summary>A notice (never a question that waits) that left to make room.</summary>
+    private const string OverCap = "over-cap";
+
     /// <summary>
-    /// Writes a wait's outcome, or that the notice was dismissed (<paramref name="outcome"/> null). What is queued under the post is
+    /// How a post ended without the user acting on it: <c>dismissed</c>, <c>withdrawn</c> or <c>poster-gone</c>
+    /// (a round also <c>expired</c>); null while it can still be acted on. A question only: what informs is waited on for nothing.
+    /// </summary>
+    private static string? EndOf(Post n) =>
+        n.Round is not null && RoundState.Of(n) is var round && round is RoundState.OwnerGone or RoundState.Expired
+            ? round == RoundState.Expired ? round : InboxRule.PosterGoneReason
+        : n.State == Post.Withdrawn ? Post.Withdrawn
+        : n.State == Post.Dismissed || !n.InQueue ? Post.Dismissed
+        : InboxRule.WasQuestion(n) && n.Resolved?.Reason == InboxRule.PosterGoneReason ? InboxRule.PosterGoneReason
+        : null;
+
+    private static string Ended(string reason) => reason switch
+    {
+        Post.Withdrawn => "The notice was withdrawn",
+        Replaced => "The notice was replaced by a newer one with the same key",
+        InboxRule.PosterGoneReason => "The notice was closed unanswered: the terminal that posted it has ended",
+        OverCap => "The notice was removed to make room for newer ones",
+        RoundState.Expired => "The question's time ran out before it was answered",
+        Post.Answered => "The notice was answered",
+        "pressed" => "One of the notice's buttons was pressed",
+        _ => "The notice was dismissed",
+    };
+
+    /// <summary>
+    /// Writes a wait's outcome, or how the notice ended without one (<paramref name="outcome"/> null). What is queued under the post is
     /// taken only when somebody read the reply: a wait outlives the connection that asked (a command line that was stopped, an agent
     /// that gave up), and the answer was then counted as heard and its message withdrawn, though it reached nobody. It is mailed instead, as with no wait, once this
     /// one no longer counts as open (<paramref name="leave"/>). Model: tests/Statewalk/models/checked/answer-after-the-wait.kdl.
@@ -851,7 +937,11 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var given = heard && post.Surface is null && post.From.ProcessId is { } asker ? Delivery.Surfaces.Giving(asker, post.AnswerThread) : null;
         try
         {
-            if (heard && outcome is null) await RefuseAsync(client, request, "The notice was dismissed", new { reason = "dismissed" }, ct);
+            if (heard && outcome is null)
+            {
+                var reason = EndOf(post) ?? Post.Dismissed;
+                await RefuseAsync(client, request, Ended(reason), new { reason }, ct);
+            }
             else if (heard) await client.ReplyAsync(request, outcome!, ct);
         }
         catch { heard = false; throw; }
@@ -901,12 +991,12 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     private void Wake(Post n)
     {
         if (!_waiters.TryRemove(n.Id, out var waiting)) return;
-        lock (waiting) foreach (var w in waiting) w.TrySetResult(n);
+        lock (waiting) foreach (var w in waiting) w.TrySetResult(new(n));
     }
 
-    private void CancelWaiters(string id)
+    private void CancelWaiters(string id, string reason)
     {
         if (!_waiters.TryRemove(id, out var waiting)) return;
-        lock (waiting) foreach (var w in waiting) w.TrySetCanceled();
+        lock (waiting) foreach (var w in waiting) w.TrySetResult(new(null, reason));
     }
 }

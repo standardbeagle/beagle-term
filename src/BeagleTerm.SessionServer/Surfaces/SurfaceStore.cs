@@ -939,6 +939,7 @@ internal sealed class SurfaceStore
             SyncLocked(to);
             if (posts.Follow(from, to, paneId) is not { } moved) return false;
             changed = moved;
+            moved = [.. moved.Where(p => p.From.ProcessId == to)]; // the rest are others', which only name their earlier asker
             lock (_lock)
             {
                 if (_owners.TryGetValue(from, out var source))

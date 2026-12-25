@@ -230,6 +230,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Checks.CheckStore? _checkStore;
     private Capabilities.ProjectView.ProjectSummaryRpcHandler _projectSummaryHandler = null!;
     private Capabilities.ProjectWork.ProjectWorkRpcHandler _projectWorkHandler = null!;
+    internal Capabilities.ProjectWork.HostWork ProjectWorkForTests => _projectWorkHandler.Host;
     private Capabilities.ProjectWork.ProjectOverviewRpcHandler _projectOverviewHandler = null!;
     private readonly Capabilities.MachineOutlook.MachineOutlookRpcHandler _machineOutlookHandler = new();
     private readonly Capabilities.AccountOutlook.AccountOutlookRpcHandler _accountOutlookHandler = new();
@@ -520,7 +521,6 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             AgentAsking = (processId, asker) => _processHandler.TryGetLiveProcess(processId, out var p)
                 ? AgentProcessDetector.AgentAsking(p.Model.Pid ?? 0, asker, AgentProcessDetector.Snapshot()) : null,
-            KnowsConversation = processId => _follow?.Knows(processId) == true,
         };
     }
 
@@ -549,7 +549,11 @@ public sealed partial class SessionServer : IAsyncDisposable
             _noticeHandler.Delivery.OwnerGone(pid);
             _inboxFollow?.ProcessGone(pid);
         }
-        follow.LetGo = PosterGone;
+        follow.LetGo = pid =>
+        {
+            _noticeHandler.Delivery.LetGo(pid);
+            _inboxFollow?.ProcessGone(pid);
+        };
         if (_transcripts is { } records) records.ResumeRecorded = follow.Seen;
         return follow;
     }
@@ -1322,7 +1326,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Operations = () => _operations.List(),
             HasOpenQuestion = id => posts.OpenFrom(id).Any(InboxRule.IsQuestion),
             UnreadNotices = key => posts.List(key, unreadOnly: true).Count,
-            Stood = (terminal, project, repo) => _projectWorkHandler.Host.Sightings.Record(terminal, project.Key, repo.Branch),
+            Stood = (terminal, project, repo) => _projectWorkHandler.Host.Stood(terminal, project, repo),
         };
         _capabilities.Catalog.Register(_projectSummaryHandler);
         WireProjectWork();
@@ -1344,6 +1348,9 @@ public sealed partial class SessionServer : IAsyncDisposable
             Projects = registry.ListOffered,
             Everywhere = _projectSummaryHandler.EveryTerminalAsync,
             Asking = WhatAsks,
+            Waited = id => _projectSummaryHandler.Activity.Get(id) is { } time ? (time.Start, time.NeedsInputMs) : null,
+            Resting = _processHandler.RestingThreads,
+            Zone = () => ViewerFormatsBook.Here.ZoneOrUtc(),
         };
         _projectWorkHandler = new Capabilities.ProjectWork.ProjectWorkRpcHandler(host)
         {
@@ -2696,6 +2703,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         // the window's backend holds it for the replacement. Checked after auth — an unauthenticated caller learns nothing.
         if (await RefuseIfDrainingAsync(client, request, cancellationToken)) return;
 
+        // Taking terminals over by live upgrade: no answer before it has them all.
+        if (!await WaitForAdoptionAsync(client, request, cancellationToken)) return;
+
         // Just adopted by live upgrade: the session managers the terminals belong to are still being rebuilt.
         await WaitForHandoverRebuildAsync(request);
 
@@ -2716,7 +2726,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             var rule = HandoverRuleOf(request);
             await _handoverGate.RunAsync(rule, request.Method,
                 () => ServeAsync(client, request, cancellationToken),
-                () => PassOnAsync(client, request, rule, cancellationToken));
+                () => PassOnAsync(client, request, rule, cancellationToken),
+                () => RefuseUpgradingAsync(client, request, cancellationToken));
             // A remote window (the phone client) is counted once per connection, after it declared itself.
             _telemetryHandler.NoteClient(client);
         }
@@ -3297,6 +3308,9 @@ internal sealed class ServerClient : IAsyncDisposable
     }
 
     private readonly TaskCompletionSource _readLoopOver = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Done once the read loop has ended.</summary>
+    internal Task ReadLoopOver => _readLoopOver.Task;
 
     /// <summary>How long a request waits for a holder's read loop to catch up; then the holder is judged as it stands.</summary>
     internal TimeSpan ClosedNoticeBound { get; set; } = TimeSpan.FromSeconds(10);
