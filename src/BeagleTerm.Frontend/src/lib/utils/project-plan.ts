@@ -12,6 +12,7 @@ import type {
   Account, AccountsResult, AttentionItem, BacklogPlan, LikelyRange, Machine, MachinesResult, OverviewCounts, OverviewResult, PlanHost, PlannedItem,
   PieceTerminal, ProjectOverview, SourceRead, StepId, WorkFinish, WorkLate, WorkPiece, WorkStage
 } from '$lib/types/project-plan';
+import type { GoalSuggestion } from '$lib/types/project-goals';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -27,10 +28,14 @@ export interface FromHost {
 }
 
 /** A piece, and every host that knows it. `hostKey` is the one whose word about it is shown, and the one to act on. */
-export interface PlanPiece extends Omit<WorkPiece, 'terminals'>, FromHost {
+export interface PlanPiece extends Omit<WorkPiece, 'terminals' | 'suggestions'>, FromHost {
   onHosts: FromHost[];
   /** Each with the host it runs on: a piece may have terminals on several. */
   terminals: Array<PieceTerminal & Pick<FromHost, 'hostKey' | 'hostLabel'>>;
+  /** Each with the host it was made on, the only one that can take it. */
+  suggestions: Array<GoalSuggestion & Pick<FromHost, 'hostKey' | 'hostLabel'>>;
+  /** The host whose `goal` and `goalChoice` are shown: the user's next choice is made there. */
+  goalHost: string;
 }
 
 export interface PlanProject {
@@ -112,7 +117,7 @@ function mergePiece(same: PlanPiece[]): PlanPiece {
     issues: byId(rest.map((p) => p.issues), (x) => x.number),
     issuesMore: rest.some((p) => p.issuesMore),
     tasks: byId(rest.map((p) => p.tasks), (x) => x.id),
-    goal: chosen.goal, goalChoice: chosen.goalChoice,
+    goal: chosen.goal, goalChoice: chosen.goalChoice, goalHost: chosen.goalHost,
     suggestions: byId(rest.map((p) => p.suggestions), (x) => x.id),
     onHosts: rest.flatMap((p) => p.onHosts)
   };
@@ -128,7 +133,8 @@ export function mergePieces(lists: PlanPiece[][]): PlanPiece[] {
 
 export const piecesFrom = (pieces: WorkPiece[], h: FromHost): PlanPiece[] => {
   const tag: FromHost = { hostKey: h.hostKey, hostLabel: h.hostLabel, ...(h.old ? { old: true } : {}) };
-  return pieces.map((p) => ({ ...p, ...tag, onHosts: [tag], terminals: p.terminals.map((t) => ({ ...t, hostKey: h.hostKey, hostLabel: h.hostLabel })) }));
+  const at = { hostKey: h.hostKey, hostLabel: h.hostLabel };
+  return pieces.map((p) => ({ ...p, ...tag, onHosts: [tag], goalHost: h.hostKey, terminals: p.terminals.map((t) => ({ ...t, ...at })), suggestions: p.suggestions.map((s) => ({ ...s, ...at })) }));
 };
 
 /**

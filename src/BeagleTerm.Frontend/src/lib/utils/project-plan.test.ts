@@ -5,7 +5,7 @@ import {
   stageWords, stepMarks, whenText
 } from './project-plan';
 import {
-  DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PASSKEYS, SECOND, account, finish, host, late, machine, piece, planned, previewOf, range, scenes, stage
+  DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PASSKEYS, SECOND, SUGGESTS, account, finish, host, late, machine, piece, planned, previewOf, range, scenes, stage
 } from '$lib/components/plan/plan-fixtures';
 import type { OverviewResult, WorkPiece } from '$lib/types/project-plan';
 
@@ -331,8 +331,13 @@ describe('the goal of a piece two hosts have', () => {
   it('comes with its own choice, from a host where the user chose', () => {
     const at = (hostKey: string, o: Partial<WorkPiece>) => piecesFrom([{ ...PASSKEYS, goal: null, goalChoice: null, ...o }], { hostKey, hostLabel: hostKey });
     const goal = PASSKEYS.goal!;
-    expect(mergePieces([at('a', {}), at('b', { goal, goalChoice: 'v-2' })])).toMatchObject([{ goal, goalChoice: 'v-2' }]);
+    expect(mergePieces([at('a', {}), at('b', { goal, goalChoice: 'v-2' })])).toMatchObject([{ goal, goalChoice: 'v-2', goalHost: 'b' }]);
     // Taken off on the first host: its choice, without the goal the other still shows.
-    expect(mergePieces([at('a', { goalChoice: 'v-3' }), at('b', { goal, goalChoice: 'v-2' })])).toMatchObject([{ goal: null, goalChoice: 'v-3' }]);
+    expect(mergePieces([at('a', { goalChoice: 'v-3' }), at('b', { goal, goalChoice: 'v-2' })])).toMatchObject([{ goal: null, goalChoice: 'v-3', goalHost: 'a' }]);
+  });
+
+  it('keeps with each suggestion the host that can take it', () => {
+    const at = (hostKey: string, id: string) => piecesFrom([{ ...PASSKEYS, suggestions: [{ ...SUGGESTS, id }] }], { hostKey, hostLabel: hostKey });
+    expect(mergePieces([at('a', 'sg-1'), at('b', 'sg-2')])[0].suggestions).toMatchObject([{ id: 'sg-1', hostKey: 'a' }, { id: 'sg-2', hostKey: 'b' }]);
   });
 });
