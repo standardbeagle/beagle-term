@@ -1447,6 +1447,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             Bus = _events,
             HolderOf = _processHandler.HolderClientIdOf,
+            StartersOf = _processHandler.StartersOf,
             ProjectOf = pid => _processHandler.TryGetLiveProcess(pid, out var p) ? _processHandler.ProjectOf(p)?.Name : null,
             ProgramOf = pid => _processHandler.TryGetLiveProcess(pid, out var p) ? CommandLog.Program(p.Model.Command) : null,
         };

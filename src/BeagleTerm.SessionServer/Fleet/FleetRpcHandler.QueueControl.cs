@@ -254,17 +254,27 @@ internal sealed partial class FleetRpcHandler
     }
 
     /// <summary>
-    /// Whether a tman run is the asker's own, for <c>fleet.cancel</c>, <c>fleet.startNow</c> and <c>fleet.prio</c>. A terminal of this
-    /// daemon: the one that started it (its wrap, or fleet-run's <c>btproc</c> label, which only that terminal's token can claim), or
-    /// one with its agent session. A terminal on another host, which is asked for by the window that relayed it: the one the run's
-    /// origin names (<see cref="FleetHolder.Started"/>) — a label alone names a process and no host.
+    /// Whether a tman run is the asker's own, for <c>fleet.cancel</c>, <c>fleet.startNow</c>, <c>fleet.prio</c> and
+    /// <c>fleet.overuseReply</c>. The asker is proven (by its token, or by the window that relayed it); names and
+    /// agent sessions play no part in it.
+    /// A terminal of this daemon: the one that started it (its wrap, fleet-run's <c>btproc</c> label, or the origin a nested run or a
+    /// hold carries), one that provably started that one (<see cref="StartersOf"/>: an agent's <c>op start</c> is a process of its own,
+    /// and its run is the agent's). A terminal on another host: the one the run's origin names, or one its
+    /// daemon says started that (<see cref="FleetHolder.Started"/>) — a label alone names a process and no host.
     /// </summary>
-    private static bool IsCallersRun(FleetAllocations alloc, FleetAllocationWire target, FleetHolder? holder) =>
-        holder is not null && (holder.Host == FleetHolder.LocalHost
-            ? target.Owner?.ProcessId is { } op && target.Owner.Host == alloc.LocalMachine && op == holder.ProcessId
-              || target.AgentSession is { } s && alloc.SessionOf(holder.ProcessId) == s
-              || target.Labels.TryGetValue("btproc", out var bp) && bp == holder.ProcessId
+    private bool IsCallersRun(FleetAllocations alloc, FleetAllocationWire target, FleetHolder? holder)
+    {
+        return holder is not null && (holder.Host == FleetHolder.LocalHost
+            ? target.Owner is { ProcessId: { } op } o && o.Host == alloc.LocalMachine && IsOrStarted(op)
+              || target.Labels.TryGetValue("btproc", out var bp) && IsOrStarted(bp)
+              || target.Origin is { HostKey: null, ProcessId: { } from } && IsOrStarted(from)
             : holder.Started(target.Origin));
+
+        bool IsOrStarted(string processId) => processId == holder!.ProcessId || StartersOf?.Invoke(processId).Contains(holder.ProcessId) == true;
+    }
+
+    /// <summary>The terminals that provably started a process of this daemon, nearest first (<see cref="ProcessRpcHandler.StartersOf"/>). Set by the server.</summary>
+    internal Func<string, IReadOnlyList<string>>? StartersOf { get; set; }
 
     /// <summary>How long a relayed caller's request waits for the run's origin to be looked up.</summary>
     internal static readonly TimeSpan OriginWait = TimeSpan.FromSeconds(15);
@@ -272,13 +282,13 @@ internal sealed partial class FleetRpcHandler
     /// <summary>
     /// <see cref="IsCallersRun"/>, with the run's origin looked up now when a terminal on another host asks and the snapshot has
     /// none with a host: a run is traced once, and the first trace after this daemon started can be before any window was there to
-    /// ask the other hosts. An origin that names another terminal is not looked up again.
+    /// ask the other hosts. An origin that names a terminal of this daemon is not looked up again.
     /// </summary>
-    private static async Task<bool> IsCallersRunAsync(FleetAllocations alloc, FleetAllocationWire target, FleetHolder? holder, CancellationToken ct)
+    private async Task<bool> IsCallersRunAsync(FleetAllocations alloc, FleetAllocationWire target, FleetHolder? holder, CancellationToken ct)
     {
         if (IsCallersRun(alloc, target, holder)) return true;
         if (holder is null || holder.Host == FleetHolder.LocalHost || alloc.Origins is not { } origins) return false;
-        if (target.Origin is { HostKey: not null } || (target.Origin?.ProcessId is { } named && named != holder.ProcessId)) return false;
+        if (target.Origin is { HostKey: not null } || (target.Origin?.ProcessId is { } named && (_isLive(named) || StartersOf?.Invoke(named).Count > 0))) return false;
         try { return holder.Started(await origins.TraceNowAsync(target.Machine, target.Id).WaitAsync(OriginWait, ct).ConfigureAwait(false)); }
         catch (TimeoutException) { return false; }
     }
