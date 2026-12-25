@@ -39,7 +39,7 @@
   {/if}
   {#each groups as g (g.key)}
     <div class="group" data-testid="mobile-chat-group">
-      <h2>{g.name}{#if g.chats[0] && hostName(g.chats[0].via)}<span class="muted"> · {hostName(g.chats[0].via)}</span>{/if}</h2>
+      <h2>{g.name}{#if g.chats[0] && hostName(g.chats[0].via)}<span class="muted">{' '}· {hostName(g.chats[0].via)}</span>{/if}</h2>
       {#each g.chats as c (c.chatId)}
         <ChatRow chat={c} onopen={() => chats.open({ chatId: c.chatId, via: c.via, agent: c.agent })} />
       {/each}

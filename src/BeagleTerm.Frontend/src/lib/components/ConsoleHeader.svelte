@@ -145,7 +145,7 @@
   {/if}
   {#if liveOnly}
     {#if !room.tiny}<span class="sep">·</span>{/if}
-    <span class="filtered">{#if !room.short}Live · {finishedHidden} finished hidden · {/if}<button type="button" aria-label="Show all"
+    <span class="filtered">{#if !room.short}Live · {finishedHidden} finished hidden ·{' '}{/if}<button type="button" aria-label="Show all"
       title={`Only live rows are shown: ${finishedHidden} finished hidden`} onclick={onToggleFilter}>{room.tiny ? 'All' : 'Show all'}</button></span>
   {/if}
   <span class="spacer"></span>
