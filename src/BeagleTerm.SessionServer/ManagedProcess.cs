@@ -1819,28 +1819,39 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal ClaudeStreamWatcher? StreamWatcher { get; set; }
 
     /// <summary>
-    /// Sends <paramref name="line"/> to <paramref name="clients"/> on this process's ordered notification chain — the
-    /// one <c>process.turn</c> rides — so it keeps its place among this process's turn announcements. Dropped once
-    /// the process is disposed.
+    /// Sends <paramref name="line"/> to <paramref name="holder"/> on this process's ordered notification chain — the
+    /// one <c>process.turn</c> rides — so it keeps its place among this process's turn announcements. With
+    /// <paramref name="aheadOfOutput"/> it also goes ahead of all output delivered from here on. The
+    /// <paramref name="onlookers"/> (the other windows) are told in the same order, and nobody waits for them: one that does
+    /// not read keeps neither the holder's notices nor its output back. Dropped once the process is disposed.
     /// </summary>
-    internal void SendOrdered(string line, IReadOnlyList<ServerClient> clients)
+    internal void SendOrdered(string line, ServerClient? holder, IReadOnlyList<ServerClient> onlookers, bool aheadOfOutput = false)
     {
-        if (clients.Count == 0) return;
         lock (_turnChainLock)
         {
             if (_turnChainClosed) return;
+            var holds = aheadOfOutput && holder is not null;
+            if (holds) _pump.HoldForNotice();
             _turnChain = _turnChain.ContinueWith(
                     async _ =>
                     {
-                        foreach (var client in clients)
+                        try
                         {
-                            try { await client.WriteLineAsync(line, CancellationToken.None).ConfigureAwait(false); }
-                            catch (Exception ex) { ServerLog.Log($"Process {Id} notification not delivered: {ex.Message}"); }
+                            // Started here, so each client gets its lines in the chain's order, and bounded by its own write budget.
+                            foreach (var client in onlookers) _ = SendNoticeAsync(client, line);
+                            if (holder is not null) await SendNoticeAsync(holder, line).ConfigureAwait(false);
                         }
+                        finally { if (holds) _pump.NoticeSent(); }
                     },
                     CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default)
                 .Unwrap();
         }
+    }
+
+    private async Task SendNoticeAsync(ServerClient client, string line)
+    {
+        try { await client.WriteLineAsync(line, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) { ServerLog.Log($"Process {Id} notification not delivered: {ex.Message}"); }
     }
 
     // ── What the program says about itself, in-band (see OscSignals) ───────────────────────

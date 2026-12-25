@@ -59,6 +59,9 @@ import { notices } from '$lib/stores/posts.svelte';
 import { checksStore } from '$lib/stores/checks.svelte';
 import { PREF_KEY_OTHER_TERMINALS_OPEN } from '$lib/stores/projects.svelte';
 import { projectPanel } from '$lib/stores/project-summary.svelte';
+import { planView } from '$lib/stores/plan-view.svelte';
+import { projectPlanStore } from '$lib/stores/project-plan.svelte';
+import { answerPlan, scenes, ORCHARD } from '$lib/components/plan/plan-fixtures';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -225,7 +228,7 @@ describe('the Projects lens (spec v11 §6)', () => {
     stop();
   });
 
-  it("a project's name opens its detail panel (the dock's mini view's), keyed as the project view keys it", async () => {
+  it("a project's name opens its page, keyed as the window keys it, and its menu has the earlier panel too", async () => {
     restore([{ id: 'p1', name: 'build', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'local' }]);
     sessionManagerStore.adoptSessionManager({
       id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w/app/src', env: {}, shellPath: 'pwsh', state: 'connected',
@@ -238,14 +241,17 @@ describe('the Projects lens (spec v11 §6)', () => {
     const tree = host!.querySelector<HTMLElement>('[role="tree"][aria-label="Projects"]')!;
     tree.querySelector<HTMLElement>('[data-testid="project-open-summary"]')!.click();
     await settle();
-    expect(projectPanel.key).toBe('origin:github.com/acme/app');
-    // The name opened the panel and did not fold the project.
+    expect([planView.page, planView.projectKey]).toEqual(['project', 'origin:github.com/acme/app']);
+    planView.close();
+    // The name opened the project and did not fold the project.
     expect(tree.querySelector('[data-row-key="process:p1"]')).not.toBeNull();
     const project = tree.querySelector<HTMLElement>('[data-kind="project"]')!;
     project.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
     await settle();
     const items = onMenu.mock.calls.at(-1)?.[2] as Array<{ label: string; action: () => void }> | undefined;
-    expect(items?.map((i) => i.label)).toContain('Project summary');
+    expect(items?.map((i) => i.label)).toEqual(expect.arrayContaining(['Open the project', 'Project summary']));
+    items!.find((i) => i.label === 'Project summary')!.action();
+    expect(projectPanel.key).toBe('origin:github.com/acme/app');
     projectPanel.close();
     sessionManagerStore.cleanup();
   });
@@ -634,6 +640,39 @@ describe("a terminal is filed under the project its daemon says it is in", () =>
       .toEqual(['tool, project, fix/deploy, 1 item']);
     expect(tree!.querySelector('[data-row-key="process:t1"]')).not.toBeNull();
     expect(host!.querySelector('[role="tree"][aria-label="Unknown repository"]')).toBeNull();
+    terminalPlaces.clear();
+  });
+});
+
+describe('the planning pages', () => {
+  afterEach(() => { planView.close(); projectPlanStore.reset(); });
+
+  it('has the pages there are at the top, also before the first project, and opens one', async () => {
+    await render();
+    const nav = host!.querySelector<HTMLElement>('[data-testid="plan-nav"]')!;
+    const first = host!.querySelector('[data-testid="projects-lens"]')!.firstElementChild;
+    expect(first).toBe(nav);
+    expect([...nav.querySelectorAll<HTMLElement>('button')].map((b) => b.dataset.page)).toEqual(['overview']);
+    nav.querySelector('button')!.click();
+    await settle();
+    expect([planView.page, nav.querySelector('button')!.getAttribute('aria-current')]).toEqual(['overview', 'page']);
+    // Opening a page is not opening work: that would close the page again.
+    expect(onFocusWork).not.toHaveBeenCalled();
+  });
+
+  it("says on a project's row, and in its name, what it comes to", async () => {
+    mockSend.mockImplementation((type: string, payload: Record<string, unknown>) => {
+      if (type === 'plan:overview') queueMicrotask(() => emit('plan:overview:result', { ...(answerPlan(scenes.normal(), type, payload) as object), correlationId: payload.correlationId }));
+    });
+    const { terminalPlaces } = await import('$lib/stores/terminal-places.svelte');
+    restore([{ id: 't1', name: 'claude', type: 'pty', state: 'running', isForeground: true, sourceKind: 'local', cwd: '/w/orchard-api', daemonProcessId: 't-auth', args: [] }]);
+    terminalPlaces.note('t-auth', { project: { key: ORCHARD, name: 'orchard-api', branch: 'feat/passkeys' }, folder: null }, true);
+    await render();
+    await settle();
+    const line = host!.querySelector<HTMLElement>('[data-testid="project-plan-line"]')!;
+    expect(line.dataset.tone).toBe('need');
+    expect(line.textContent).toMatch(/Needs you.*1 running, 1 in line, 1 open/);
+    expect(line.closest('[data-kind="project"]')!.getAttribute('aria-label')).toMatch(/needs you/);
     terminalPlaces.clear();
   });
 });

@@ -5,6 +5,7 @@
 import type { Post } from '$lib/stores/posts.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { processActivity } from '$lib/stores/process-activity.svelte';
+import { planView } from '$lib/stores/plan-view.svelte';
 import { canShowTerminal, pressShowTerminal, showTerminal } from '$lib/stores/show-terminal';
 import { flashTerminal } from './flash-terminal';
 import { openNode } from './rail-open';
@@ -32,6 +33,8 @@ export const goLabel = (t: LedTo): string =>
 export async function goToTerminal(t: LedTo): Promise<string | null> {
   const why = await pressShowTerminal(t.processId, () => showTerminal(t.processId), t.name === null ? undefined : `“${t.name}”`);
   if (why) return why;
+  // Also while its desktop is still coming back as a tab: a planning page would hide it.
+  planView.close();
   const pane = desktopStore.locateDaemonProcessPane(t.processId);
   if (pane) {
     // On a post's own way to its terminal: another question of that terminal does not come up over it.

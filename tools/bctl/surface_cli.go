@@ -16,7 +16,8 @@ const surfaceUsage = `bctl surface — show things beside this terminal and coll
 
   bctl surface pin <markdown|->  [--id note] [--title t]      Pin a note above this terminal's output
   bctl surface post <id> --kind <kind> --data <json|-> [--title t] [--placement panel|pinned|overlay|inline]
-                                    [--actions <json>] [--terminal <%N|id|name>]   Show or replace a surface;
+                                    [--actions <json>] [--terminal <%N|id|name>] [--keep <why>]
+                                    Show or replace a surface. Answered, it closes itself unless --keep says why not.
                                     --terminal: the terminal it is about, when that is not this one
   bctl surface ask <id> <markdown|-> [--title t] [--choice id=Label]... [--no-comment] [--wait 600]
                                     [--terminal <%N|id|name>]
@@ -165,6 +166,7 @@ func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (
 		placement, rest := takeStringFlag(rest, "--placement")
 		actionsArg, rest := takeStringFlag(rest, "--actions")
 		terminal, rest := takeStringFlag(rest, "--terminal")
+		keep, rest := takeStringFlag(rest, "--keep")
 		if len(rest) != 1 || kind == "" || dataArg == "" {
 			return fail("usage: bctl surface post <id> --kind <kind> --data <json|->")
 		}
@@ -185,6 +187,9 @@ func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (
 		}
 		if terminal != "" {
 			params["terminal"] = terminal
+		}
+		if keep != "" {
+			params["keep"] = keep
 		}
 		if actionsArg != "" {
 			var actions any

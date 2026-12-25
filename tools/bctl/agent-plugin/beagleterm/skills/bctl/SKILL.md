@@ -113,6 +113,11 @@ This host may be in another zone than the person reading. Write local times with
 instead (`[19:55 UTC](time:2026-12-23T19:55:00Z)`): each window shows it as its reader's own time. `BEAGLE_TIME_ZONE`, `BEAGLE_LOCALE` and `BEAGLE_HOUR_CYCLE`
 hold the same values as they were when the terminal opened.
 
+## Pages close by themselves
+
+A page or panel you post closes itself once the user has answered it, and its answer stays in the history. One nobody
+answered stays. Keep an answered one only for a reason you state: `bctl surface post ... --keep "<why>"`.
+
 ## Wait for what happens next
 
     bctl events watch --select pane:%2 --type process.exited --count 1 --timeout 600

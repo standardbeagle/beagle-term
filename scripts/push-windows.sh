@@ -74,6 +74,8 @@ fi
 
 pkg="$REPO_ROOT/publish/win-x64"
 if [ "$build" = 1 ]; then
+    # Shown in the window, and a development build is never offered a public release as an update (BuildInfo.Channel).
+    export BEAGLE_BUILD_CHANNEL=development
     # The Windows app plus the Linux payloads it deploys to WSL/SSH hosts; nothing else.
     BEAGLE_RIDS=win-x64 BEAGLE_SERVER_RIDS=linux-x64 bash "$REPO_ROOT/scripts/build.sh"
 fi

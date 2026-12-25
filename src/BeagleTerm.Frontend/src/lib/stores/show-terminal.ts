@@ -86,35 +86,38 @@ function unplaced(processId: string): { process: UnplacedProcess; host: Unplaced
   return undefined;
 }
 
+/** `stay`: the terminal comes to the front, and the keyboard stays where it is (Ctrl+Enter in the sidebar). */
+interface ShowOptions { stay?: boolean }
+
 /** Brings the pane that shows it to the front with the keyboard in it. */
-function goTo(processId: string): boolean {
+function goTo(processId: string, { stay = false }: ShowOptions = {}): boolean {
   const pane = desktopStore.locateDaemonProcessPane(processId);
   if (!pane) return false;
   desktopStore.goToTerminal(pane.desktopId, pane.processId);
   // A console can show several terminals: this one gets the keyboard, and its latest output is scrolled into view.
   if (pane.executionId) requestRevealLatest(pane.desktopId, pane.processId, pane.executionId);
-  centerFocus.request(pane.desktopId, { executionId: pane.executionId });
+  if (!stay) centerFocus.request(pane.desktopId, { executionId: pane.executionId });
   return true;
 }
 
 /** Puts a terminal no desktop shows on `desktopId`, in front with the keyboard in it. False when it could not be drawn. */
-export function placeAndGo(desktopId: string, p: PlaceableTerminal, host: TerminalHost): boolean {
+export function placeAndGo(desktopId: string, p: PlaceableTerminal, host: TerminalHost, opts: ShowOptions = {}): boolean {
   if (!placeTerminal(desktopId, p, host)) return false;
-  goTo(p.processId);
+  goTo(p.processId, opts);
   return true;
 }
 
 /** Brings a terminal in front of the user, wherever it is. False when this window cannot, and nothing changed. */
-export function showTerminal(processId: string): boolean {
-  if (goTo(processId)) return true;
+export function showTerminal(processId: string, opts: ShowOptions = {}): boolean {
+  if (goTo(processId, opts)) return true;
   const away = desktopStore.detachedDesktopShowing(processId);
   if (away) {
-    desktopStore.reattachDesktop(away.desktopId, () => { goTo(processId); });
+    desktopStore.reattachDesktop(away.desktopId, () => { goTo(processId, opts); });
     return true;
   }
   const found = unplaced(processId);
   const desktopId = desktopStore.activeDesktopId;
-  return !!found && !!desktopId && placeAndGo(desktopId, found.process, found.host);
+  return !!found && !!desktopId && placeAndGo(desktopId, found.process, found.host, opts);
 }
 
 /** Why {@link showTerminal} could not, in the user's words. */

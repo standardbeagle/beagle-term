@@ -12,12 +12,13 @@ vi.mock('svelte', async () => {
 });
 
 const { fake } = vi.hoisted(() => ({
-  fake: { items: [] as Record<string, unknown>[], show: vi.fn() }
+  fake: { items: [] as Record<string, unknown>[], notListed: 0, show: vi.fn() }
 }));
 vi.mock('$lib/stores/questions.svelte', () => ({
   questionsStore: () => ({
     get items() { return fake.items; },
     get count() { return fake.items.length; },
+    get total() { return fake.items.length + fake.notListed; },
     show: fake.show
   })
 }));
@@ -48,6 +49,7 @@ afterEach(() => {
   host?.remove();
   host = null;
   fake.items = [];
+  fake.notListed = 0;
   fake.show.mockReset();
   opened.length = 0;
   panes.clear();
@@ -117,5 +119,12 @@ describe('QuestionsPill', () => {
     host!.querySelector<HTMLButtonElement>('[data-testid="questions-pill"]')!.click();
     expect(fake.show).toHaveBeenCalledWith('q');
     expect(opened).toEqual([]);
+  });
+
+  it('counts those too that a host does not list', () => {
+    fake.items = [{ kind: 'request', key: 'a', title: 'Which?', where: null, asker: null, since: Date.now() }];
+    fake.notListed = 4;
+    render();
+    expect(host!.querySelector('[data-testid="questions-pill"]')!.textContent).toContain('5 need you');
   });
 });

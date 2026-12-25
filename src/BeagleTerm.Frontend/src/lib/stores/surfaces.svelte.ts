@@ -66,6 +66,8 @@ export interface Surface {
   chosen?: { actionId: string; at?: string };
   /** The terminal it is about, when its emitter named one. */
   terminal?: AboutTerminal | null;
+  /** Why its emitter keeps it after the answer; without a reason the daemon closes an answered page by itself. */
+  keep?: string;
   /** Which host's daemon holds it. Stamped here, never by the daemon. */
   sessionManagerId: string;
 }
@@ -149,6 +151,7 @@ export function parseSurface(raw: unknown, sessionManagerId: string): Surface | 
     updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : undefined,
     review: parseReview(r.review),
     chosen: parseChosen(r.chosen),
+    ...(typeof r.keep === 'string' && r.keep ? { keep: r.keep } : {}),
     published: r.published === true,
     terminal: parseAboutTerminal(r.terminal),
     sessionManagerId

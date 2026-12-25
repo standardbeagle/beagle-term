@@ -16,8 +16,17 @@ namespace BeagleTerm.Utilities;
 /// file's modification time (a push rewrites those, so it would read as the deploy time).
 /// </para>
 /// </summary>
-public sealed record BuildInfo(string Version, string? Commit, DateTimeOffset? CommitDate)
+public sealed record BuildInfo(string Version, string? Commit, DateTimeOffset? CommitDate, string? Channel = null)
 {
+    /// <summary>The assembly metadata key the channel is stamped under (BeagleTerm.csproj); only the window's assembly has one.</summary>
+    public const string ChannelMetadataKey = "BeagleBuildChannel";
+
+    /// <summary>
+    /// A build that follows main (<c>scripts/push-windows.sh</c>). Its version is that of the last release, so a public
+    /// release can look newer than it is: it is never offered one.
+    /// </summary>
+    public bool IsDevelopment => Channel == "development";
+
     /// <summary>The assembly metadata key the commit date is stamped under.</summary>
     public const string CommitDateMetadataKey = "BeagleCommitDate";
 
@@ -28,9 +37,10 @@ public sealed record BuildInfo(string Version, string? Commit, DateTimeOffset? C
     public static BuildInfo Of(Assembly assembly)
     {
         var informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        var commitDate = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-            .FirstOrDefault(a => a.Key == CommitDateMetadataKey)?.Value;
-        return Parse(informational ?? assembly.GetName().Version?.ToString(), commitDate);
+        var metadata = assembly.GetCustomAttributes<AssemblyMetadataAttribute>().ToList();
+        string? Stamped(string key) => metadata.FirstOrDefault(a => a.Key == key)?.Value;
+        return Parse(informational ?? assembly.GetName().Version?.ToString(), Stamped(CommitDateMetadataKey))
+            with { Channel = Stamped(ChannelMetadataKey) };
     }
 
     /// <summary>
@@ -73,12 +83,13 @@ public sealed record BuildInfo(string Version, string? Commit, DateTimeOffset? C
         return x.Length <= y.Length ? y.StartsWith(x, StringComparison.Ordinal) : x.StartsWith(y, StringComparison.Ordinal);
     }
 
-    /// <summary>The wire shape: <c>{version, commit, shortCommit, commitDate}</c>.</summary>
+    /// <summary>The wire shape: <c>{version, commit, shortCommit, commitDate, channel}</c>.</summary>
     public object ToWire() => new
     {
         version = Version,
         commit = Commit,
         shortCommit = ShortCommit,
         commitDate = CommitDate?.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+        channel = Channel,
     };
 }
