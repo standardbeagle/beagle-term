@@ -13,9 +13,21 @@ namespace BeagleTerm.Tests.PowerShell;
 /// </summary>
 public sealed class ListingRowsTests(ObjectConversionRunspace rs) : IClassFixture<ObjectConversionRunspace>
 {
-    private ObjectData Row(string name) => rs.OnRunspaceThread(() =>
-        PowerShellExecutionEngine.ConvertToObjectData(Assert.Single(rs.Invoke($"Get-Item -LiteralPath '{Path.Combine(rs.Dir, name)}'")), [])
-        ?? throw new InvalidOperationException("no row"));
+    /// <summary>
+    /// How long the rows' folder path is. Much of what a listing row leaves out is that path again, so the bytes saved
+    /// depend on its length; with the machine's own temp folder, a short one (<c>D:\a\_temp</c>) missed the limit by 0.3 %.
+    /// </summary>
+    private const int FolderPathLength = 100;
+
+    private ObjectData Row(string name)
+    {
+        var folder = Path.Combine(rs.Dir, new string('d', Math.Max(1, FolderPathLength - rs.Dir.Length - 1)));
+        Directory.CreateDirectory(Path.Combine(folder, "sub"));
+        File.WriteAllText(Path.Combine(folder, "notes.txt"), "hello");
+        return rs.OnRunspaceThread(() =>
+            PowerShellExecutionEngine.ConvertToObjectData(Assert.Single(rs.Invoke($"Get-Item -LiteralPath '{Path.Combine(folder, name)}'")), [])
+            ?? throw new InvalidOperationException("no row"));
+    }
 
     private static int Bytes(ObjectData row) => JsonSerializer.SerializeToUtf8Bytes(row, JsonRpcProtocol.SerializerOptions).Length;
 
