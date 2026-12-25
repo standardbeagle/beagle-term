@@ -61,9 +61,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private int _disposed;
     private int _exitConfirmed;
     private int _closes;
+    private volatile bool _toldToEnd;
 
     /// <summary>Someone closed or killed this process, so nobody comes back for its last screen (<see cref="EndedScreens"/>).</summary>
     internal bool Closed => Volatile.Read(ref _closes) != 0;
+
+    /// <summary>This server ended it, whoever asked: how it ended says nothing about its run (<see cref="RunOutcome.FromStoppedExit"/>).</summary>
+    internal bool Stopped => _toldToEnd || Closed;
 
     /// <summary>A stop names this process and may take a while to come to it (<see cref="ClosingMarks"/>).</summary>
     internal void MarkClosing() => Interlocked.Increment(ref _closes);
@@ -2787,6 +2791,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (Model.State == ProcessModelState.Exited)
             return Task.FromResult(PtyTermination.Outcome.Exited);
         if (closed) Interlocked.Increment(ref _closes);
+        _toldToEnd = true;
         // A stopped parent holds the polite SIGHUP until it is continued, which would turn closing a
         // suspended terminal into the full grace and a hard kill. Continued, it hands the job the
         // terminal and then dies of the hangup, which reaches the job as well.
@@ -3612,7 +3617,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The cell size the donor's window last reported, without a resize (the PTY already has it).</summary>
     internal void RestoreCellSize(CellPixelSize cell) => _cell = cell;
 
-    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => OnExited(e.ExitCode);
+    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => OnExited(UnheardExit.Of(e));
 
     /// <summary>Its program has ended. Runs twice when the event comes as the missed exit is found; the second changes nothing.</summary>
     private void OnExited(int exitCode)

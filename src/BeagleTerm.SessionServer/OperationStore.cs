@@ -39,12 +39,14 @@ internal sealed class OperationStore
     /// The outcome (<see cref="RunOutcome"/>) of an operation in <paramref name="state"/>: null while it runs; a cancel
     /// is its owner's; a record evicted while the process may still run is not known; otherwise its exit decides.
     /// </summary>
-    internal static RunOutcome? OutcomeOf(string state, int? exitCode, string? command, bool neverRan = false) => state switch
+    internal static RunOutcome? OutcomeOf(string state, int? exitCode, string? command, bool neverRan = false,
+        bool stopped = false) => state switch
     {
         States.Running => null,
         States.Cancelled => new(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner),
         States.Lost => new(RunOutcome.Unknown, "record-evicted"),
         _ when neverRan => new(RunOutcome.InfraFailed, ProgramNeverRan.Cause),
+        _ when stopped => RunOutcome.FromStoppedExit(exitCode, command),
         _ => RunOutcome.FromExit(exitCode, command),
     };
 
@@ -86,6 +88,9 @@ internal sealed class OperationStore
         /// <summary>Its program never started (<see cref="ProgramNeverRan"/>): the exit code is not a program's.</summary>
         public bool NeverRan { get; internal set; }
 
+        /// <summary>The session server ended it, though not through a cancel (its terminal was closed, or its parent left).</summary>
+        public bool Stopped { get; internal set; }
+
         public bool IsDone => State != States.Running;
 
         /// <summary>
@@ -93,7 +98,7 @@ internal sealed class OperationStore
         /// exited non-zero delivered its result (failing tests are a finding, not a failed operation); a cancel is its
         /// owner's; a record evicted while the process may still run is not known.
         /// </summary>
-        public RunOutcome? Outcome => OutcomeOf(State, ExitCode, Command, NeverRan);
+        public RunOutcome? Outcome => OutcomeOf(State, ExitCode, Command, NeverRan, Stopped);
 
         /// <summary>Which run this is: 1, or one more than the run a server replace cut off (<see cref="Shutdown.OperationRelaunch"/>).</summary>
         public int Attempt { get; internal set; } = 1;
@@ -154,7 +159,8 @@ internal sealed class OperationStore
     }
 
     /// <summary>Records that the operation ended. A second call for the same id changes nothing.</summary>
-    public void Complete(string resourceId, int exitCode, string? tail, string? endedWithParent = null, bool neverRan = false)
+    public void Complete(string resourceId, int exitCode, string? tail, string? endedWithParent = null, bool neverRan = false,
+        bool stopped = false)
     {
         if (!_operations.TryGetValue(IdForProcess(resourceId), out var op)) return;
 
@@ -165,6 +171,7 @@ internal sealed class OperationStore
             op.Tail = tail;
             op.EndedWithParent = endedWithParent;
             op.NeverRan = neverRan;
+            op.Stopped = stopped;
             op.FinishedAt = _time.GetUtcNow().UtcDateTime;
             op.State = op.CancelRequested ? States.Cancelled : States.Exited;
         }
