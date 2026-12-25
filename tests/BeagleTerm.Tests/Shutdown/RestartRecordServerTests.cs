@@ -235,8 +235,10 @@ public sealed class RestartRecordServerTests
         await using var here = await DaemonWireClient.ConnectAsync(mine);
         await using var there = await DaemonWireClient.ConnectAsync(host);
         var choice = (await here.RequestAsync("savedScreens.get", new { })).GetProperty("result").GetProperty("choice");
+        // Nobody knows its age, and the wire leaves out what is null.
+        Assert.False(choice.TryGetProperty("age", out _));
         var told = await there.RequestAsync("savedScreens.set",
-            new { on = choice.GetProperty("on").GetBoolean(), by = choice.GetProperty("by").GetString(), at = choice.GetProperty("at").GetInt64(), age = choice.GetProperty("age") });
+            new { on = choice.GetProperty("on").GetBoolean(), by = choice.GetProperty("by").GetString(), at = choice.GetProperty("at").GetInt64() });
         Assert.False(told.GetProperty("result").GetProperty("on").GetBoolean());
         Assert.True(told.GetProperty("result").GetProperty("kept").GetBoolean());
     }

@@ -44,6 +44,22 @@ public sealed class SavedScreensOnHostsTests : IDisposable
         Assert.Equal(["late", "near"], here.Hosts.Select(h => h.Host));
     }
 
+    /// <summary>Nobody knows its age, so the server's answer has none.</summary>
+    [Fact]
+    public async Task AnOffWrittenByHand_IsToldToo()
+    {
+        using var here = new SavedScreensOnHosts(_time);
+        var (mine, host) = (Computer("mine"), Computer("host"));
+        Directory.CreateDirectory(Path.GetDirectoryName(mine.SettingsPath)!);
+        File.WriteAllText(mine.SettingsPath, """{"On":false}""");
+        host.SaveALine();
+        here.Linked(Link(null, mine));
+        here.Linked(Link("host", host));
+        await UntilAsync(() => here.Hosts is [{ State: SavedScreensHost.Same }]);
+        Assert.Equal(0, host.Files);
+        Assert.False(host.Screens.Asked.Choice!.On);
+    }
+
     [Fact]
     public async Task WhereNobodyChose_NothingIsTold()
     {
@@ -205,6 +221,9 @@ public sealed class SavedScreensOnHostsTests : IDisposable
         while (!done()) await Task.Delay(10, hang.Token);
     }
 
+    /// <summary>As the real wire: a null is left out.</summary>
+    private static readonly JsonSerializerOptions Wire = new() { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
+
     /// <summary>A computer with a clock of its own.</summary>
     private sealed class FakeComputer(FakeTimeProvider time, string root) : ISessionBridge
     {
@@ -245,9 +264,9 @@ public sealed class SavedScreensOnHostsTests : IDisposable
             var kept = true;
             if (method == "savedScreens.set")
             {
-                var p = JsonSerializer.SerializeToElement(@params);
+                var p = JsonSerializer.SerializeToElement(@params, Wire);
                 kept = screens.Take(new(p.GetProperty("on").GetBoolean(), p.GetProperty("by").GetString()!, p.GetProperty("at").GetInt64()),
-                    p.GetProperty("age") is { ValueKind: JsonValueKind.Number } age ? age.GetInt64() : null);
+                    p.TryGetProperty("age", out var age) ? age.GetInt64() : null);
             }
             else Assert.Equal("savedScreens.get", method);
             var asked = screens.Asked;
@@ -256,7 +275,7 @@ public sealed class SavedScreensOnHostsTests : IDisposable
             {
                 kept, unreadable = asked.Unreadable,
                 choice = asked.Choice is { } c ? new { on = c.On, by = c.By, at = c.At, age = asked.Age } : null,
-            }), null);
+            }, Wire), null);
         }
 
         public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default) => Task.CompletedTask;

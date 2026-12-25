@@ -158,7 +158,7 @@ internal sealed class SavedScreensOnHosts(TimeProvider? time = null) : IDisposab
         var on = choice is not { } c || c.GetProperty("on").GetBoolean();
 
         var theirs = choice is { } told
-            ? await CallAsync(host.Link.Bridge, Set, new { on, by = told.GetProperty("by").GetString(), at = told.GetProperty("at").GetInt64(), age = told.GetProperty("age") }, ct).ConfigureAwait(false)
+            ? await CallAsync(host.Link.Bridge, Set, new { on, by = told.GetProperty("by").GetString(), at = told.GetProperty("at").GetInt64(), age = Age(told) }, ct).ConfigureAwait(false)
             : await CallAsync(host.Link.Bridge, Get, new { }, ct).ConfigureAwait(false);
         if (theirs.IsError) return IsTooOld(theirs) && Settle(SavedScreensHost.Same);
         // It could not keep the choice: it would forget it when its session server ends, or cannot read the one it has.
@@ -176,6 +176,10 @@ internal sealed class SavedScreensOnHosts(TimeProvider? time = null) : IDisposab
             return true;
         }
     }
+
+    /// <summary>Null when nobody knows it, as for an off written by hand: the server leaves the name out then.</summary>
+    private static long? Age(JsonElement choice) =>
+        choice.TryGetProperty("age", out var age) && age.ValueKind == JsonValueKind.Number ? age.GetInt64() : null;
 
     private static bool IsTooOld(JsonRpcResponse reply) => reply.Error?.Code == JsonRpcProtocol.MethodNotFound;
 
