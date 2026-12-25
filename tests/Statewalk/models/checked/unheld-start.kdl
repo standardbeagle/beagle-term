@@ -1,0 +1,52 @@
+// Who has a terminal that was started for nobody in particular (ManagedProcess.AttachAndStartReading(null): the phone's "New
+// terminal here", a pane, a handover, a terminal taken over from the previous server). It is in the list, and may have been
+// answered for, before its output is read, so a window can attach to it in between.
+//
+// Safety: a window that has attached has the terminal (`who-attached-has-it`): starting to read leaves the holder as it is.
+// The unprotected variant (unprotected/unheld-start.kdl) starts for nobody whoever is there, as before: statewalk check finds
+// attach, startUnderIt. The window showed a terminal that sent it nothing.
+//
+// Not covered: a window that starts a terminal for itself (spawn-holder.kdl).
+// Checked only: ProjectTerminalRpcTests attaches at the moment the answer goes out.
+model "unheld-start"
+fixture "one-terminal-one-window"
+
+actor "daemon" role="daemon"
+actor "window" role="window"
+
+machine "Hold" {
+    state "Nobody" initial=#true terminal=#true observe="the output is kept for whoever attaches"
+    state "Window" terminal=#true observe="the window gets the output"
+    instance "hold"
+
+    action "attach" description="the window attaches to the terminal it was told of" {
+        move from="Nobody" to="Window"
+        roles "window"
+        effect instance="w" from="Away" to="Attached"
+    }
+}
+
+machine "Attach" {
+    state "Away" initial=#true terminal=#true observe="the window does not show the terminal"
+    state "Attached" terminal=#true observe="its attach succeeded"
+    instance "w"
+}
+
+machine "Read" {
+    state "Waiting" initial=#true observe="the program runs and is not read yet"
+    state "Reading" terminal=#true observe="its output is read"
+    instance "read"
+
+    action "startAlone" description="the server starts to read, and nobody has attached" {
+        move from="Waiting" to="Reading"
+        roles "daemon"
+        requires "hold is Nobody"
+    }
+    action "startUnderIt" description="the server starts to read, and the window has attached" {
+        move from="Waiting" to="Reading"
+        roles "daemon"
+        requires "hold is Window"
+    }
+}
+
+invariant "who-attached-has-it" "not (w is Attached and hold is Nobody)"

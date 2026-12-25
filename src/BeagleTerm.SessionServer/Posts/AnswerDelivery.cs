@@ -67,12 +67,12 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     internal Post? PostOf(string ownerId, string thread) => Posts.LastIn(ownerId, thread);
 
     /// <summary>
-    /// The act goes to the owner's mailbox too, unless a wait open now will take it (no message to take back in the normal case);
+    /// The act goes to the owner's mailbox too, unless a wait open now will take it, or is giving it (no message to take back in the normal case);
     /// one whose reply is then lost is mailed then (<see cref="SurfaceStore.ReleasedActs"/>).
     /// </summary>
     internal void Mailed(string ownerId, SurfaceEvent? e, string? postId)
     {
-        if (e is null || Mail is null || Surfaces.IsWaitedOn(ownerId, e.SurfaceId)) return;
+        if (e is null || Mail is null || Surfaces.IsWaitedOn(ownerId, e.SurfaceId) || Surfaces.IsBeingGiven(ownerId, e.EventId)) return;
         var post = postId is null ? PostOf(ownerId, e.SurfaceId) : Posts.Get(postId);
         if (!AnswerMail.Mails(post) || (post is not null && PostWaited?.Invoke(post.Id) == true)) return;
         try { Mail(ownerId, e, post); }
@@ -140,7 +140,8 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
             // surface is compared: its post follows a redraw, so one that is redrawn from here on is no longer this post when it is saved.
             var open = postId is null ? Posts.OpenIn(ownerId, thread) : Posts.Get(postId);
             var up = Surfaces.Get(ownerId, thread);
-            if (shown is not null && up?.StillAsks(shown) == false) return UnheardAnswers.AddResult.Changed;
+            // Dismissed, or taken back, since it was checked: its terminal has heard that, and is not told an answer after it.
+            if (shown is not null && up?.StillAsks(shown) != true) return UnheardAnswers.AddResult.Changed;
             var answersIt = up is not null && Answers(up);
             // What was asked says which values are masked, not what the terminal may have drawn in its place.
             var (kept, withheld) = MaskedValues.Withhold(shown?.Data ?? asked?.Surface?.Data ?? up?.Data ?? open?.Surface?.Data, values);
@@ -214,17 +215,20 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// <summary>
     /// The user dismissed what <paramref name="ownerId"/> asks in <paramref name="thread"/>: the surface (if it is up)
     /// leaves, the terminal hears <c>dismissed</c>, and the open post closes as dismissed. False when there was
-    /// neither a surface nor an open post to dismiss.
+    /// neither a surface nor an open post to dismiss. The post closes before the terminal is told: an answer from then on is refused,
+    /// and one that came first is not followed by a dismissal, and a wait that runs out just now finds it closed.
     /// </summary>
     internal bool Dismiss(string ownerId, string thread)
     {
-        var removed = Surfaces.Remove(ownerId, thread, "dismissed");
         var open = Posts.OpenIn(ownerId, thread);
-        if (!removed && open is null) return false;
+        var removed = Surfaces.Remove(ownerId, thread, "dismissed");
+        var closed = open is not null && Posts.Dismiss([open.Id], null, allow: p => p.State == Post.Open, reason: "dismissed").Count > 0
+            ? Posts.Get(open.Id) : null;
+        // Answered since it was read: the answer stands, and the terminal has it. The surface still leaves, as asked.
+        if (closed is null && (open is not null || !removed)) return removed;
         Settle(ownerId, thread);
         Tell(ownerId, thread, "dismissed", null, open?.Id);
-        if (open is not null && Posts.Dismiss([open.Id], null, reason: "dismissed").Count > 0 && Posts.Get(open.Id) is { } closed)
-            Closed(closed);
+        if (closed is not null) Closed(closed);
         return true;
     }
 
@@ -317,7 +321,11 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         var draft = new Post("", key, name, "action", "info", null, null, r.Title, body, null, [],
             new PostFrom(r.OwnerProcessId, r.Emitter.Name, AgentOf(r.OwnerProcessId), r.Emitter.PaneId), default, default, null, null,
             Surface: surface, Thread: r.Id, Cwd: cwd, Repo: repo);
-        return Posts.Add(draft).Post;
+        var post = Posts.Add(draft).Post;
+        // Answered or gone while the post was made: the answer found no post to close, and this one would ask it again.
+        if (Surfaces.WithAnswersSaved(() => Surfaces.Get(r.OwnerProcessId, r.Id)) is { Review: not { State: SurfaceReview.Submitted } }) return post;
+        Withdrawn(r.OwnerProcessId, r.Id);
+        return null;
     }
 
     /// <summary>
