@@ -641,8 +641,21 @@ large is `max(4, 25% of the machine)`. Sustained, it is a `fleet.overuse:` log l
 large. What it is on runner-a is mostly outside any run's tree by construction: the shared Postgres container
 five's tests use (a child of `containerd-shim`), CI, and services.
 
+**A run far over its predicted time** (`Fleet/FleetLongRuns.cs`) is the time half of the check. A run inside its
+booking can still hold the line up: booked for the eight minutes its history shows, it runs for an hour. Once a run has
+taken three times its predicted time (`predictedWallSeconds`, from at least 3 earlier runs) and at least 10 minutes, while
+another run has waited 5 minutes or more for room that this run holds (`OveruseRule.KeptOut`; its booking, or where admission
+is by measure what it uses and may still take), the agent that
+started it gets one note, typed when it is idle and in its mailbox otherwise. The note says how long the run has taken,
+what was predicted, how many runs wait and for how long, and how to end it. It needs no answer, the user is never asked and
+nothing is ended. A note that reaches nobody is tried 5 times, a minute apart, and then only recorded. Services, holds and
+nested runs are not held to a time. A machine that stops answering does not make its runs new: the agent is not told twice
+([long-run-note](../states/long-run-note.md)). What was told is not kept over a restart of the daemon, so a run that
+goes on past one can be named once more.
+
 **Observable**: a `fleet.overuse` bus event per step (`started`, `told`, `nudged`, `replied`, `asked`,
-`left`, `watching`, `raised`, `cancelled`, `ended`; [events.md](events.md)), a `fleet.overuse:` daemon log line per
+`left`, `watching`, `raised`, `cancelled`, `ended`, and `long-run-told` / `long-run-untold` for a run far over its
+predicted time; [events.md](events.md)), a `fleet.overuse:` daemon log line per
 step, and `overuse {since, booked, measured, stage, owner, incident, reasons, bookedMemMb, memMb, need, severe,
 reply, replyNote, escalated, ownerAddress, auto}` on the run in the snapshot, drawn as a marker on its row that
 follows the incident: `over booking: 11/1c · agent notified` → `· agent replied: finishing` → `· asked you`.

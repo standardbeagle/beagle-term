@@ -456,9 +456,9 @@ internal sealed class FleetStuckLeasesHost(FleetAllocations allocations, Process
             && FleetUsageSample.From(at, queue) is { Measured: true } sample ? FleetPairs.Unbooked(sample, queue).Cores : null;
     }
 
-    public Task<bool> TellAsync(FleetHolder holder, string text, CancellationToken ct) =>
-        IsHere(holder.ProcessId) ? overuse.SendAsync(holder.ProcessId, text, typed: false, ct)
-        : holder.Host == FleetHolder.LocalHost ? Task.FromResult(false)
+    public async Task<bool> TellAsync(FleetHolder holder, string text, CancellationToken ct) =>
+        IsHere(holder.ProcessId) ? await overuse.SendAsync(holder.ProcessId, text, typed: false, ct).ConfigureAwait(false)
+        : holder.Host == FleetHolder.LocalHost ? false
         // One that may have arrived is not sent again: the holder would read the same note twice.
-        : messages.SendFromDaemonToHostAsync(holder.Address, holder.ProcessId, FleetOveruse.SenderName, text, ct, orMaybe: true);
+        : await messages.SendFromDaemonToHostAsync(holder.Address, holder.ProcessId, FleetOveruse.SenderName, text, ct).ConfigureAwait(false) != false;
 }
