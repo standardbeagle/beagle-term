@@ -264,6 +264,35 @@ public sealed class GoalStoreTests : IDisposable
             Assert.Equal([c], GoalRules.PiecesByGoal(store.Read()).Select(g => g.Key));
     }
 
+    [Fact]
+    public void AChoiceForAnItemThatLeftItsBranch_IsListed_AndOtherWorkKeepsWhatItShows()
+    {
+        var store = Store();
+        var goals = new[] { "A", "B", "C", "D", "E" }.ToDictionary(t => t, t => store.Create(t, null).Goals[0].Id);
+        store.Link(goals["D"], "p", "item:9");
+        store.Moved([new("p", "item:9", "branch:x")]);
+        // Two months fast: another goal for the branch that item went to, and two items that were on that branch then.
+        var clock = new FakeTimeProvider(_time.GetUtcNow().AddDays(60));
+        var fast = new GoalStore(Db(), clock);
+        fast.Link(goals["C"], "p", "branch:x");
+        fast.Link(goals["D"], "p", "branch:z");
+        foreach (var (goal, item) in new[] { ("E", "item:2"), ("A", "item:1") })
+        {
+            clock.Advance(TimeSpan.FromMinutes(1));
+            fast.Link(goals[goal], "p", item);
+            fast.Moved([new("p", item, "branch:x")]);
+        }
+        // Now the one is in line again, and the other works on another branch.
+        WorkPiece Work(string id, params string[] items) => new(id, id, "branch") { Backlog = [.. items.Select(i => new WorkBacklogItem(i, i, "queued", "normal", "host"))] };
+        WorkPiece[] work = [Work("branch:x"), Work("branch:z", "2"), Work("item:1", "1")];
+        IEnumerable<string?> OfTheWork() => GoalRules.With(work, "p", store.Read()).Select(p => p.Goal?.Title);
+        Assert.Equal(["C", "E", "A"], OfTheWork());
+
+        store.Link(goals["B"], "p", "item:1", at: new GoalRules.Places(work));
+        Assert.Equal(["C", "E", "B"], OfTheWork());
+        Assert.Equal(["branch:x"], GoalRules.PiecesByGoal(store.Read())[goals["B"]].Select(p => p.Piece));
+    }
+
     /// <summary>One goal on two hosts, that go on without each other.</summary>
     private (GoalStore Here, GoalStore There, Goal Goal) Apart()
     {
