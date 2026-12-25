@@ -1,15 +1,19 @@
-// "Restart to update" (UpdateService, InstallHolders). The update replaces the install directory. The local session server runs
-// from its own copy of the build, so it keeps running with its programs; one that runs from the install directory holds it open
-// and is stopped first, which ends them. Another start of the server may change which of the two it is at any time before the
-// user presses the button.
+// "Restart to update" (UpdateService, InstallHolders, update.svelte.ts). The update replaces the install directory. The local
+// session server runs from its own copy of the build, so it keeps running with its programs; one that runs from the install
+// directory holds it open and is stopped first, which ends them. Another start of the server may change which of the two it is
+// at any time, and a double click sends two presses before the page has heard the answer to the first.
 //
-// Safety: the programs end only after the user was told that they will (`no-program-ends-unsaid`), and the directory is never
-// replaced under a server that runs from it (`the-swap-finds-the-folder-free`).
-// The unprotected variant (unprotected/update-keeps-programs.kdl) does not look again when the button is pressed: statewalk check finds
-// movedIn, stopAndSwap.
+// The protection: a press carries what the page asked the user. A press that did not ask about ending sessions stops nothing;
+// the answer to it is the question.
+//
+// Safety: programs end only by a press that was made knowing it (`no-program-ends-unasked`), and the directory is never replaced
+// under a server that runs from it (`the-swap-finds-the-folder-free`): when one has moved in after the check, Windows refuses
+// the swap, and the old version says so when it starts again (UpdateAttempt).
+// The unprotected variant (unprotected/update-keeps-programs.kdl) stops the server once the button has said that sessions end,
+// whichever press comes next. statewalk check finds: movedIn, two presses, the first is asked, the second ends the programs.
 //
 // Not modelled: the check and the download, and the live upgrade by the new app, which has models of its own.
-// Checked only: UpdateServiceTests and InstallHoldersTests drive it.
+// Checked only: UpdateServiceTests, update.test.ts and InstallHoldersTests drive it.
 model "update-keeps-programs"
 fixture "a-downloaded-update"
 
@@ -25,44 +29,100 @@ machine "Server" {
     action "movedIn" environment=#true description="another server was started, from the install directory" {
         move from="OwnCopy" to="InInstall"
         roles "app"
-        requires "f is Old"
+        requires "f is Old or f is Swapping"
     }
     action "movedOut" environment=#true description="another server was started, from its own copy" {
         move from="InInstall" to="OwnCopy"
         roles "app"
-        requires "f is Old"
+        requires "f is Old or f is Swapping"
     }
 }
 
-machine "Told" {
-    state "NothingEnds" initial=#true terminal=#true observe="the button says that programs keep running"
-    state "SessionsEnd" terminal=#true observe="the button says that local sessions end, and asks a second time"
-    instance "t"
+machine "Page" {
+    state "Keeps" initial=#true terminal=#true observe="the button says that terminals keep running"
+    state "Ends" terminal=#true observe="it says that local sessions end, and asks before it restarts"
+    instance "page"
+}
 
-    action "sayIt" description="the button is pressed, and the server has come to hold the folder since" {
-        move from="NothingEnds" to="SessionsEnd"
+machine "Press" {
+    state "None" initial=#true terminal=#true observe="not made"
+    state "Plain" observe="on its way: the user was not asked about ending sessions"
+    state "Knowing" observe="on its way: the user said yes to ending local sessions"
+    state "Answered" terminal=#true observe="answered: with the restart, with the question, or not at all because a restart is under way"
+    state "EndedUnasked" terminal=#true observe="it ended the local sessions, and nobody had asked the user"
+    instance "one"
+    instance "two"
+
+    action "press" description="Restart to update" {
+        move from="None" to="Plain"
         roles "user"
+        requires "page is Keeps and f is Old"
+    }
+    action "pressKnowing" description="Restart to update, and yes to ending local sessions" {
+        move from="None" to="Knowing"
+        roles "user"
+        requires "page is Ends and f is Old"
+    }
+    action "ask" description="the server has come to hold the folder: the page asks" {
+        move from="Plain" to="Answered"
+        roles "app"
+        requires "s is InInstall and page is Keeps and f is Old"
+        effect instance="page" from="Keeps" to="Ends"
+    }
+    action "askAgain" description="it was pressed before the page had the question" {
+        move from="Plain" to="Answered"
+        roles "app"
+        requires "s is InInstall and page is Ends and f is Old"
+    }
+    action "go" description="nothing is stopped; the updater takes over" {
+        move from="Plain" to="Answered"
+        roles "app"
+        requires "s is OwnCopy and f is Old"
+        effect instance="f" from="Old" to="Swapping"
+    }
+    action "goKnowing" description="nothing had to be stopped after all" {
+        move from="Knowing" to="Answered"
+        roles "app"
+        requires "s is OwnCopy and f is Old"
+        effect instance="f" from="Old" to="Swapping"
+    }
+    action "stopAndGo" description="the server is stopped, and the updater takes over" {
+        move from="Knowing" to="Answered"
+        roles "app"
         requires "s is InInstall and f is Old"
+        effect instance="s" from="InInstall" to="Stopped"
+        effect instance="f" from="Old" to="Swapping"
+    }
+    action "lateOne" description="a restart is under way" {
+        move from="Plain" to="Answered"
+        roles "app"
+        requires "f is Swapping or f is New or f is Kept"
+    }
+    action "lateKnowing" description="a restart is under way" {
+        move from="Knowing" to="Answered"
+        roles "app"
+        requires "f is Swapping or f is New or f is Kept"
     }
 }
 
 machine "Folder" {
     state "Old" initial=#true terminal=#true observe="the install directory has the old version"
-    state "New" terminal=#true observe="it has the new one"
+    state "Swapping" observe="the app has ended and the updater is replacing it"
+    state "New" terminal=#true observe="it has the new version, which has started"
+    state "Kept" terminal=#true observe="Windows refused: the old version has started again and says that the update did not go in"
     instance "f"
 
-    action "swap" description="the button is pressed: nothing is stopped" {
-        move from="Old" to="New"
-        roles "user"
-        requires "s is OwnCopy"
+    action "swap" environment=#true description="the updater replaces the directory" {
+        move from="Swapping" to="New"
+        roles "app"
+        requires "s is OwnCopy or s is Stopped"
     }
-    action "stopAndSwap" description="the button is pressed: the server is stopped first" {
-        move from="Old" to="New"
-        roles "user"
-        requires "s is InInstall and t is SessionsEnd"
-        effect instance="s" from="InInstall" to="Stopped"
+    action "refused" environment=#true description="a server runs from the directory: it stays" {
+        move from="Swapping" to="Kept"
+        roles "app"
+        requires "s is InInstall"
     }
 }
 
-invariant "no-program-ends-unsaid" "s is Stopped => t is SessionsEnd"
+invariant "no-program-ends-unasked" "not (one is EndedUnasked or two is EndedUnasked)"
 invariant "the-swap-finds-the-folder-free" "f is New => not (s is InInstall)"

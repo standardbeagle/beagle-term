@@ -27,6 +27,10 @@ The Windows app updates itself from signed releases. Nothing is applied without 
   `BEAGLE_SERVER_IMAGE=off`, or a build from before the copies started it) holds it open and is stopped first, which ends the
   local sessions. The button then says so and asks a second time (`InstallHolders`, `UpdateState.EndsSessions`).
   `installer-smoke.yml` replaces the directory with a run's own package while a program runs.
+  The updater does end every program that was started from the install directory. That includes BeagleTerm's own tools in a
+  terminal, such as an agent's `bctl mcp` or a waiting `bctl events watch`, and a command wrapped in `bctl` may end with it.
+- **When it does not go in:** Windows refuses to replace the directory while a program has a file in it open or a terminal's
+  current folder is in it. The updater then starts the old version again, and that one says so (`UpdateAttempt`).
 
 ## Remote hosts (WSL / SSH)
 

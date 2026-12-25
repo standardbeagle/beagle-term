@@ -37,10 +37,10 @@ public sealed record MessageRouterOptions
 
     /// <summary>
     /// Whether this router owns the app's update service (<see cref="Updates.AppUpdates"/>: the schedule that
-    /// checks the feed, downloads, and applies an update by stopping the local daemon). Only the window does.
+    /// checks the feed, downloads, and applies an update). Only the window does.
     /// The web host is not a Velopack-installed app (<c>VelopackApp.Build().Run()</c> runs in the GUI's
-    /// <c>Main</c> only), so building the service there threw at startup, and it must never stop the daemon
-    /// for an update anyway. With this false no <c>UpdateHandler</c> exists and <c>AppUpdates.Service</c> is
+    /// <c>Main</c> only), so building the service there threw at startup, and it must never replace
+    /// the install anyway. With this false no <c>UpdateHandler</c> exists and <c>AppUpdates.Service</c> is
     /// never touched.
     /// </summary>
     public bool AppUpdates { get; init; } = true;

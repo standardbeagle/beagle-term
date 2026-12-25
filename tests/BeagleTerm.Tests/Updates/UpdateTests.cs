@@ -250,7 +250,7 @@ public class UpdateServiceTests
     private static (UpdateService s, FakeEngine e) Make(FakeEngine? e = null, FakeTimeProvider? t = null)
     {
         e ??= new FakeEngine();
-        var s = new UpdateService(e, () => e.ServerHoldsInstall, ends => e.Calls.Add(ends ? "stop-daemon" : "keep-daemon"), t ?? new FakeTimeProvider());
+        var s = new UpdateService(e, () => e.ServerHoldsInstall, (v, ends) => { Assert.Equal("2.0.0", v); e.Calls.Add(ends ? "stop-daemon" : "keep-daemon"); }, t ?? new FakeTimeProvider());
         return (s, e);
     }
 
@@ -303,7 +303,7 @@ public class UpdateServiceTests
         await s.CheckAsync();
         await s.DownloadAsync();
         Assert.False(s.State.EndsSessions);
-        Assert.True(s.Apply());
+        Assert.True(s.Apply(sessionsMayEnd: false));
         Assert.Equal(["check", "download", "keep-daemon", "apply"], e.Calls);
     }
 
@@ -316,12 +316,42 @@ public class UpdateServiceTests
         await s.DownloadAsync();
         e.ServerHoldsInstall = true;
 
-        Assert.False(s.Apply());
+        Assert.False(s.Apply(sessionsMayEnd: false));
         Assert.True(s.State is { Phase: UpdatePhase.Ready, EndsSessions: true });
+        Assert.False(s.Apply(sessionsMayEnd: false)); // the second click of a double click
         Assert.Equal(["check", "download"], e.Calls);
 
-        Assert.True(s.Apply());
+        Assert.True(s.Apply(sessionsMayEnd: true));
         Assert.Equal(["check", "download", "stop-daemon", "apply"], e.Calls);
+    }
+
+    [Fact]
+    public async Task APressWhileTheUpdateGoesInDoesNothing()
+    {
+        var e = new FakeEngine { Offer = Offer2 };
+        UpdateService s = null!;
+        s = new UpdateService(e, () => false, (_, _) => { e.Calls.Add("before"); Assert.False(s.Apply(sessionsMayEnd: true)); }, new FakeTimeProvider());
+        await s.CheckAsync();
+        await s.DownloadAsync();
+        Assert.True(s.Apply(sessionsMayEnd: false));
+        Assert.Equal(["check", "download", "before", "apply"], e.Calls);
+    }
+
+    [Fact]
+    public void AnUpdateThatDidNotGoInIsSaidOnce_AndOneThatDidIsNot()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"bt-{Guid.NewGuid():N}", UpdateAttempt.FileName);
+        try
+        {
+            Assert.Null(UpdateAttempt.Take(path, "1.0.0", _ => { }));
+            UpdateAttempt.Record(path, "2.0.0", _ => { });
+            Assert.Equal("2.0.0", UpdateAttempt.Take(path, "1.0.0", _ => { }));
+            Assert.Null(UpdateAttempt.Take(path, "1.0.0", _ => { }));
+            UpdateAttempt.Record(path, "2.0.0", _ => { });
+            Assert.Null(UpdateAttempt.Take(path, "2.0.0", _ => { }));
+        }
+        finally { Directory.Delete(Path.GetDirectoryName(path)!, recursive: true); }
+        Assert.Equal("2.0.0", new UpdateService(new FakeEngine(), () => false, (_, _) => { }, notInstalled: "2.0.0").State.NotInstalled);
     }
 
     [Fact]
@@ -329,12 +359,12 @@ public class UpdateServiceTests
     {
         var (s, e) = Make(new FakeEngine { Offer = Offer2, ServerHoldsInstall = true });
         await s.CheckAsync();
-        Assert.False(s.Apply());                       // not downloaded yet
+        Assert.False(s.Apply(sessionsMayEnd: true));   // not downloaded yet
         Assert.DoesNotContain("apply", e.Calls);
 
         await s.DownloadAsync();
         Assert.True(s.State is { Phase: UpdatePhase.Ready, EndsSessions: true });
-        Assert.True(s.Apply());
+        Assert.True(s.Apply(sessionsMayEnd: true));
         Assert.Equal(["check", "download", "stop-daemon", "apply"], e.Calls);
     }
 

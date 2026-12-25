@@ -12,7 +12,8 @@ public sealed record UpdateState(
     string? Error = null,
     DateTimeOffset? LastCheckedAt = null,
     string? ManualUpgradeCommand = null,
-    bool EndsSessions = false);
+    bool EndsSessions = false,
+    string? NotInstalled = null);
 
 /// <summary>
 /// Owns the update lifecycle: check on a schedule, download on request, apply on request. The
@@ -32,26 +33,29 @@ internal sealed class UpdateService : IDisposable
 
     private readonly IUpdateEngine _engine;
     private readonly Func<bool> _serverHoldsInstall;
-    private readonly Action<bool> _beforeSwap;
+    private readonly Action<string, bool> _beforeSwap;
     private readonly TimeProvider _time;
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
     private UpdateOffer? _offer;
     private UpdateState _state;
     private ITimer? _timer;
+    private int _applying;
 
     public event Action<UpdateState>? StateChanged;
 
     /// <param name="serverHoldsInstall">Whether the local session server has to be stopped before the install directory can be replaced.</param>
-    /// <param name="beforeSwap">Runs before the swap; true: stop the local session server too.</param>
-    public UpdateService(IUpdateEngine engine, Func<bool> serverHoldsInstall, Action<bool> beforeSwap, TimeProvider? time = null, bool enabled = true)
+    /// <param name="beforeSwap">Runs before the swap, with the new version; true: stop the local session server too.</param>
+    /// <param name="notInstalled">The version the last run of the app was to be replaced with and was not (<see cref="UpdateAttempt"/>).</param>
+    public UpdateService(IUpdateEngine engine, Func<bool> serverHoldsInstall, Action<string, bool> beforeSwap, TimeProvider? time = null, bool enabled = true,
+        string? notInstalled = null)
     {
         _engine = engine;
         _serverHoldsInstall = serverHoldsInstall;
         _beforeSwap = beforeSwap;
         _time = time ?? TimeProvider.System;
         _state = new UpdateState(enabled && engine.IsInstalled ? UpdatePhase.Idle : UpdatePhase.Disabled, engine.CurrentVersion,
-            ManualUpgradeCommand: engine.ManualUpgradeCommand);
+            ManualUpgradeCommand: engine.ManualUpgradeCommand, NotInstalled: notInstalled);
     }
 
     public UpdateState State => _state;
@@ -118,23 +122,29 @@ internal sealed class UpdateService : IDisposable
 
     /// <summary>
     /// Swaps the new version in and relaunches. Only valid once the package is downloaded and verified. A server that holds
-    /// the install directory is stopped first, and only after <see cref="UpdateState.EndsSessions"/> has said so: one that
-    /// came to hold it since then is said now, and the user asked again (false).
+    /// the install directory is stopped first, and only when <paramref name="sessionsMayEnd"/>: the user pressed the button
+    /// knowing it. Otherwise nothing happens but that <see cref="UpdateState.EndsSessions"/> says so (false). What was said
+    /// before is no answer: a second press may have been on its way already.
     /// </summary>
-    public bool Apply()
+    public bool Apply(bool sessionsMayEnd)
     {
         var offer = _offer;
         if (offer is null || _state.Phase != UpdatePhase.Ready) return false;
-        var ends = _serverHoldsInstall();
-        if (ends && !_state.EndsSessions)
+        if (Interlocked.Exchange(ref _applying, 1) == 1) return false;
+        try
         {
-            Set(_state with { EndsSessions = true });
-            return false;
+            var ends = _serverHoldsInstall();
+            if (ends && !sessionsMayEnd)
+            {
+                Set(_state with { EndsSessions = true });
+                return false;
+            }
+            DiagnosticLog.Log($"[Update] applying {offer.Version}; the local session server {(ends ? "runs from the install and is stopped" : "keeps running")}");
+            _beforeSwap(offer.Version, ends);
+            _engine.ApplyAndRestart(offer);
+            return true;
         }
-        DiagnosticLog.Log($"[Update] applying {offer.Version}; the local session server {(ends ? "runs from the install and is stopped" : "keeps running")}");
-        _beforeSwap(ends);
-        _engine.ApplyAndRestart(offer);
-        return true;
+        finally { Volatile.Write(ref _applying, 0); }
     }
 
     private void Set(UpdateState next)

@@ -27,7 +27,12 @@ internal sealed class UpdateHandler : IMessageHandler, IDisposable
         register("update:get", _ => { Push(_service.State); return Task.CompletedTask; });
         register("update:check", _ => _service.CheckAsync());
         register("update:download", _ => _service.DownloadAsync());
-        register("update:apply", _ => { _service.Apply(); return Task.CompletedTask; });
+        // Off the message path: it asks the session server, and may wait for it and the web host to stop.
+        register("update:apply", p =>
+        {
+            var sessionsMayEnd = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("endsSessions", out var e) && e.ValueKind == JsonValueKind.True;
+            return Task.Run(() => _service.Apply(sessionsMayEnd));
+        });
     }
 
     private void Push(UpdateState s) => _sender.Send("update:state", new
@@ -42,6 +47,7 @@ internal sealed class UpdateHandler : IMessageHandler, IDisposable
         lastCheckedAt = s.LastCheckedAt,
         manualUpgradeCommand = s.ManualUpgradeCommand,
         endsSessions = s.EndsSessions,
+        notInstalled = s.NotInstalled,
     });
 
     public void Dispose() => _subs.Dispose();

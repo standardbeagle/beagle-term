@@ -334,16 +334,25 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $op -notmatch 'op-[0-9a-f]{32}') { throw "could not start a program: $op" }
           $id = $Matches[0]
           $before = (& $bctl capabilities --json | Out-String | ConvertFrom-Json).daemon
+          # The app asks the server's loaded files where it runs from (InstallHolders): they must say so for a real one.
+          $server = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'BeagleTerm\.SessionServer' -and $_.CommandLine -match '--local' }
+          if (@($server).Count -ne 1) { throw "expected one session server: $($server | Select-Object ProcessId, CommandLine | Out-String)" }
+          $dir = if ($server.CommandLine -match '([A-Za-z]:[^"]*)\\BeagleTerm\.SessionServer\.dll') { $Matches[1] -replace '^.* (?=[A-Za-z]:\\)' } else { throw "no folder in: $($server.CommandLine)" }
+          $files = (Get-Process -Id $server.ProcessId).Modules.FileName
+          if ($dir -like "$root*") { throw "the session server runs from the install directory: $dir" }
+          if (-not ($files -like "$dir\*")) { throw "none of the session server's loaded files is in $dir, where it runs from" }
+          if ($files -like "$root\*") { throw "the session server has a file of the install loaded: $($files -like "$root\*")" }
           Set-Content (Join-Path $current 'before-the-swap.txt') 'gone once the directory was replaced'
           & (Join-Path $current 'BeagleTerm.exe') --exit | Out-Null
           $deadline = (Get-Date).AddSeconds(60)
           while ((Get-Process BeagleTerm -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
           if (Get-Process BeagleTerm -ErrorAction SilentlyContinue) { throw 'the app did not close' }
           $update = Start-Process (Join-Path $root 'Update.exe') -ArgumentList 'apply', '--norestart', '--package', "`"$($package.FullName)`"" -PassThru -Wait
-          if ($update.ExitCode -ne 0) { Get-ChildItem $root -Filter '*.log' | Get-Content -Tail 60; throw "Update.exe exited with $($update.ExitCode)" }
+          if ($update.ExitCode -ne 0) { Get-ChildItem (Join-Path $env:LOCALAPPDATA 'velopack') -Filter '*.log' -ErrorAction SilentlyContinue | Get-Content -Tail 60; throw "Update.exe exited with $($update.ExitCode)" }
           if (Test-Path (Join-Path $current 'before-the-swap.txt')) { throw 'Update.exe did not replace the install directory' }
           $after = (& $bctl capabilities --json | Out-String | ConvertFrom-Json).daemon
           if (-not $after.reachable) { throw 'the session server is gone after the swap' }
+          if (-not (Get-Process -Id $server.ProcessId -ErrorAction SilentlyContinue)) { throw 'the session server of before the swap has ended' }
           $state = (& $bctl op get $id 2>&1 | Out-String)
           if ($state -notmatch '"state": *"running"') { throw "the program ended with the swap: $state" }
           "the install directory was replaced, and $id still runs, on session server $($after.version) (before: $($before.version))"
