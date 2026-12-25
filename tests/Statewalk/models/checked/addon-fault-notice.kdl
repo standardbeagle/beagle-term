@@ -1,13 +1,14 @@
 // The one notice that says an add-on does not work (Addons/AddonSupervisor.cs, docs/features/addons.md).
 //
 // It stands under Needs you until the user puts it away, and reading it does not end it: the count goes by it. So it has to be
-// taken back whenever the add-on need not work any more, not only when it is started again: turned off, removed, or declared for
-// another machine, also by an edit of the file while no server ran. Then the next server finds in its state file that a notice
+// taken back whenever that no longer holds, not only when it is started again: turned off, removed, declared for another machine,
+// or its entry changed, also by an edit of the file while no server ran. Then the next server finds in its state file that a notice
 // was raised. How the add-on itself starts, crashes and ends is in addon-lifecycle.kdl.
 //
-// Safety: an add-on that is off has no notice (`off-is-not-reported`); one that is broken has one, or had one that the user put
-// away (`broken-is-reported`).
-// Unprotected (unprotected/addon-fault-notice.kdl): only a start takes it back, so one turned off stays under Needs you.
+// Safety: an add-on that is off has no notice (`off-is-not-reported`), nor has one that runs (`running-is-not-reported`); one that is
+// broken has one, or had one that the user put away (`broken-is-reported`).
+// Unprotected (unprotected/addon-fault-notice*.kdl): only a start takes it back, so one turned off stays under Needs you; one that
+// was mended in the file while no server ran is started, and still reported (`-changed`).
 // Checked only: AddonSupervisorTests drives the same cases through the supervisor on a fake host and clock.
 model "addon-fault-notice"
 
@@ -18,6 +19,7 @@ machine "Addon" {
     state "Fine" initial=#true terminal=#true observe="addon.list says running, or that it is about to be started"
     state "Broken" terminal=#true observe="addon.list says crash-loop, missing or unsure"
     state "Unwanted" observe="turned off or taken out of addons.kdl while no server ran; the notice of the last one may still stand"
+    state "Changed" observe="its entry in addons.kdl changed while no server ran; the notice of the last one may still stand"
     state "Off" terminal=#true observe="addon.list says disabled or other-host, or does not name it"
     instance "addon"
 
@@ -50,6 +52,18 @@ machine "Addon" {
         move from="Broken" to="Unwanted"
         roles "user"
         requires "daemon is Gone" bound=#true
+    }
+    action "changedWhileDown" environment=#true description="its command, arguments or the like changed in the file while no server runs" {
+        move from="Broken" to="Changed"
+        roles "user"
+        requires "daemon is Gone" bound=#true
+    }
+    action "changedStarts" description="the next server finds another entry than the one that did not work, and tries it afresh" {
+        move from="Changed" to="Fine"
+        roles "daemon"
+        requires "daemon is Serving" bound=#true
+        effect instance="notice" from="Shown" to="None"
+        effect instance="notice" from="PutAway" to="None"
     }
     action "firstPass" description="the next server reads the file and what the last one had said" {
         move from="Unwanted" to="Off"
@@ -93,4 +107,5 @@ machine "Daemon" {
 }
 
 invariant "off-is-not-reported" "not (addon is Off and (notice is Shown or notice is PutAway))"
+invariant "running-is-not-reported" "not (addon is Fine and (notice is Shown or notice is PutAway))"
 invariant "broken-is-reported" "not (addon is Broken and notice is None)"

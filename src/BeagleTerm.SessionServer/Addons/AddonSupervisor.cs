@@ -288,6 +288,8 @@ internal sealed class AddonSupervisor : IDisposable
             {
                 var record = _records.TryGetValue(entry.Name, out var r) ? r : new AddonRecord();
                 _records[entry.Name] = record;
+                // Its entry was changed while no server ran: it is tried afresh, as when that happens under one (StartOver).
+                if (record.NotifiedFingerprint != entry.Fingerprint) TakeBackNotice(entry.Name, record);
                 rt = new Runtime(entry, record);
                 // A stop the last server made for this very configuration stands: it waits for a change, as before.
                 if (record.StoppedFingerprint == entry.Fingerprint && record.State is AddonStates.Missing or AddonStates.CrashLoop or AddonStates.Unsure)
@@ -322,7 +324,7 @@ internal sealed class AddonSupervisor : IDisposable
             if (!seen.Contains(name) && !config.Declares(name)) TakeBackNotice(name, record);
     }
 
-    /// <summary>The user was told that this add-on does not work, and it need not work any more: it is off, removed or another machine's.</summary>
+    /// <summary>The user was told that this add-on does not work, and that no longer holds: it is off, removed, another machine's, or its entry is another now.</summary>
     private void TakeBackNotice(string name, AddonRecord record)
     {
         if (record.NotifiedState is null) return;

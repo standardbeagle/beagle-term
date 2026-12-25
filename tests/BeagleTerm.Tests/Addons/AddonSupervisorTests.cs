@@ -250,6 +250,7 @@ public sealed class AddonSupervisorTests : IDisposable
     [InlineData("switch")]          // turned off here
     [InlineData("off-while-down")]  // turned off in the file while no server ran
     [InlineData("gone-while-down")] // its entry taken out meanwhile
+    [InlineData("moved-while-down")] // given to another machine meanwhile
     public async Task What_need_not_work_any_more_is_not_reported_as_broken(string how)
     {
         _host.Installed.Remove("ai-usage");
@@ -262,6 +263,7 @@ public sealed class AddonSupervisorTests : IDisposable
         }
         if (how == "off-while-down") await WriteAsync(Usage() with { Enabled = false });
         if (how == "gone-while-down") await WriteAsync();
+        if (how == "moved-while-down") await WriteAsync(Usage() with { Host = "some-other-box" });
         using var next = NewSupervisor();
         await next.ReconcileAsync();
         Assert.Null(_host.Notices.Last(n => n.Name == "ai-usage").Title);
@@ -271,6 +273,31 @@ public sealed class AddonSupervisorTests : IDisposable
         await next.ReconcileAsync();
         await next.ReconcileAsync();
         Assert.Equal(2, _host.Notices.Count(n => n.Name == "ai-usage" && n.Title is not null));
+    }
+
+    [Theory]
+    [InlineData(true)]  // mended in the file while no server ran
+    [InlineData(false)] // left as it was
+    public async Task A_crash_loop_is_reported_until_its_entry_changes_also_while_no_server_runs(bool mended)
+    {
+        await WriteAsync(Usage());
+        using (var s = NewSupervisor())
+        {
+            await s.ReconcileAsync();
+            for (var i = 0; i < 3; i++)
+            {
+                _host.Exit(_host.Spawns[^1].ProcessId, 1, "TypeError: cannot read usage");
+                await SettleAsync(s);
+                _time.Advance(TimeSpan.FromSeconds(30));
+                await s.ReconcileAsync();
+            }
+            Assert.Equal(AddonStates.CrashLoop, (await ViewAsync(s)).State);
+        }
+        if (mended) await WriteAsync(Usage(true, "--status", "--compact"));
+        using var next = NewSupervisor();
+        await next.ReconcileAsync();
+        Assert.Equal(mended ? AddonStates.Running : AddonStates.CrashLoop, (await ViewAsync(next)).State);
+        Assert.Equal(mended, _host.Notices.Last(n => n.Name == "ai-usage").Title is null);
     }
 
     [Fact]
