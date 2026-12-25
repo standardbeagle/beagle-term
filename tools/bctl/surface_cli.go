@@ -16,9 +16,11 @@ const surfaceUsage = `bctl surface — show things beside this terminal and coll
 
   bctl surface pin <markdown|->  [--id note] [--title t]      Pin a note above this terminal's output
   bctl surface post <id> --kind <kind> --data <json|-> [--title t] [--placement panel|pinned|overlay|inline]
-                                    [--actions <json>] [--keep <why>]
-                                    Show or replace a surface. Answered, it closes itself unless --keep says why not
+                                    [--actions <json>] [--terminal <%N|id|name>] [--keep <why>]
+                                    Show or replace a surface. Answered, it closes itself unless --keep says why not.
+                                    --terminal: the terminal it is about, when that is not this one
   bctl surface ask <id> <markdown|-> [--title t] [--choice id=Label]... [--no-comment] [--wait 600]
+                                    [--terminal <%N|id|name>]
                                     Ask and wait: prints the answer; exit 0 answered, 2 dismissed, 124 timeout
   bctl surface wait [<id>] [--wait 600]                        Wait for presses on your surfaces (JSON)
   bctl surface close <id> [--owner <processId>]               Remove one; --owner: a surface left by a
@@ -163,6 +165,7 @@ func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (
 		title, rest := takeStringFlag(rest, "--title")
 		placement, rest := takeStringFlag(rest, "--placement")
 		actionsArg, rest := takeStringFlag(rest, "--actions")
+		terminal, rest := takeStringFlag(rest, "--terminal")
 		keep, rest := takeStringFlag(rest, "--keep")
 		if len(rest) != 1 || kind == "" || dataArg == "" {
 			return fail("usage: bctl surface post <id> --kind <kind> --data <json|->")
@@ -182,6 +185,9 @@ func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (
 		if placement != "" {
 			params["placement"] = placement
 		}
+		if terminal != "" {
+			params["terminal"] = terminal
+		}
 		if keep != "" {
 			params["keep"] = keep
 		}
@@ -193,6 +199,9 @@ func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (
 			params["actions"] = actions
 		}
 		raw, code := call("surface.post", params)
+		if code == 0 && terminalNotTaken(params, raw) {
+			fmt.Fprintln(errOut, "bctl: "+terminalTooOld)
+		}
 		if code == 0 && asJSON {
 			fmt.Fprintln(out, string(raw))
 		}
@@ -200,6 +209,7 @@ func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (
 
 	case "ask":
 		title, rest := takeStringFlag(args, "--title")
+		terminal, rest := takeStringFlag(rest, "--terminal")
 		choices, rest := takeAllFlag(rest, "--choice")
 		comment := hasFlag(rest, "--comment")
 		rest = dropFlag(rest, "--comment")
@@ -237,6 +247,9 @@ func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (
 		params := map[string]any{"as": self, "id": rest[0], "carrier": "rpc", "actions": actions}
 		if title != "" {
 			params["title"] = title
+		}
+		if terminal != "" {
+			params["terminal"] = terminal
 		}
 		params["kind"] = "markdown"
 		params["data"] = map[string]any{"markdown": md}

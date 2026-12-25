@@ -1,6 +1,7 @@
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Threading.Channels;
+using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
@@ -477,6 +478,63 @@ public class DesktopChangedRpcTests : IAsyncLifetime
         Assert.Equal("none", Result(await _cli.SendAsync("desktop.resolve", new { desktop = "nothing-like-it" }))
             .GetProperty("desktop").GetProperty("match").GetString());
         Assert.True((await _cli.SendAsync("desktop.resolve", new { })).TryGetProperty("error", out _));
+    }
+
+    /// <summary>A post may name a terminal of another host, as a window reported it; one with no terminal behind it is none.</summary>
+    [Fact]
+    public async Task ATerminalOfAnotherHost_IsFoundByIdOrName_AndATileWithoutOneIsNot()
+    {
+        Result(await SubscribeWindow());
+        Result(await _window.SendAsync("desktop.directory", new
+        {
+            entries = new[]
+            {
+                new { id = "far-1", name = "fleet", owner = "WINBOX", detached = true, processes = new object[]
+                {
+                    new { id = "tile-9", daemonProcessId = "proc-9", name = "psbash-neon" },
+                    new { id = "tile-8", daemonProcessId = (string?)null, name = "shell" },
+                } },
+            },
+        }));
+        var handler = _server.DesktopsForTests;
+        var here = new BeagleTerm.SessionServer.Posts.PostTerminal("here-1", "build", "%1");
+        TerminalReference.Answer Locate(string who, params BeagleTerm.SessionServer.Posts.PostTerminal[] called) => handler.LocateTerminal(who, _ => null, _ => called);
+
+        foreach (var who in new[] { "proc-9", "tile-9", "psbash-neon" })
+            Assert.Equal(new BeagleTerm.SessionServer.Posts.PostTerminal("proc-9", "psbash-neon", Host: "WINBOX"), Locate(who).Terminal);
+        Assert.Equal("no-terminal", Locate("shell").Reason);
+        Assert.Equal("no-terminal", Locate("%9").Reason);
+        Assert.Equal("no-terminal", Locate("nobody").Reason);
+        // By the name the lists show; with two of that name, here or on another host, it does not guess.
+        Assert.Equal(here, Locate("build", here).Terminal);
+        Assert.Equal("ambiguous-terminal", Locate("build", here, here with { ProcessId = "here-2" }).Reason);
+        Assert.Equal("ambiguous-terminal", Locate("psbash-neon", here with { Name = "psbash-neon" }).Reason);
+        // One this host runs, shown on another host's desktop: still one.
+        Assert.Equal("proc-9", Locate("psbash-neon", here with { ProcessId = "proc-9", Name = "psbash-neon" }).Terminal!.ProcessId);
+    }
+
+    /// <summary>A desktop of this host can show a terminal of another: this daemon does not run it, and it is no ended one.</summary>
+    [Fact]
+    public async Task ATerminalOfAnotherHost_OnADesktopOfThisOne_IsFound_AndAnEndedOneHereIsNot()
+    {
+        await _cli.SendAsync("desktop.create", new { id = "mixed", name = "mixed" });
+        Result(await _cli.SendAsync("desktop.addProcess", new { desktopId = "mixed", process = new
+            { id = "far-tile", name = "neon", type = "pty", daemonProcessId = "proc-far", sourceKind = "ssh", sourceUri = "ssh://me@box" } }));
+        Result(await _cli.SendAsync("desktop.addProcess", new { desktopId = "mixed", process = new
+            { id = "own-tile", name = "gone", type = "pty", daemonProcessId = "proc-gone" } }));
+        // Its own, under the address a window reached it by: ended, it is none, and beside a running one of its name no rival.
+        Result(await _cli.SendAsync("desktop.addProcess", new { desktopId = "mixed", process = new
+            { id = "over-ssh", name = "again", type = "pty", daemonProcessId = "proc-old", daemonInstanceId = BeagleTerm.SessionServer.SessionServer.InstanceId, sourceKind = "workspace", sourceUri = "workspace://me@box" } }));
+        var handler = _server.DesktopsForTests;
+        Assert.Equal("no-terminal", handler.LocateTerminal("again", _ => null, _ => []).Reason);
+        var running = new BeagleTerm.SessionServer.Posts.PostTerminal("proc-new", "again");
+        Assert.Equal(running, handler.LocateTerminal("again", _ => null, _ => [running]).Terminal);
+        foreach (var who in new[] { "neon", "proc-far" })
+        {
+            var found = handler.LocateTerminal(who, _ => null, _ => []).Terminal;
+            Assert.Equal(("proc-far", "ssh://me@box"), (found!.ProcessId, found.Host));
+        }
+        Assert.Equal("no-terminal", handler.LocateTerminal("gone", _ => null, _ => []).Reason);
     }
 
     /// <summary>

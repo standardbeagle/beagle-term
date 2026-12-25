@@ -288,6 +288,41 @@ func TestInterview_TheNextRoundUpdatesThePageInPlace_AndKeepsTheLog(t *testing.T
 	}
 }
 
+func TestInterview_EachRoundSaysItsTerminal_AndARepaintDoesNot(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p1")
+	existing := `{"surfaces":[{"id":"interview","ownerProcessId":"p1","kind":"frame","state":"fresh","data":{"app":"` + interviewApp + `","round":1,"status":"thinking"}}]}`
+	for _, named := range []string{"neon", ""} {
+		c := &fakeCaller{answers: map[string][]string{
+			"surface.list":      {existing},
+			"surface.waitEvent": {`{"events":[]}`, answerEvent(2, `{"retention":{"choice":"o2"}}`)},
+		}}
+		if _, err := runInterview(c, interviewRequest{Terminal: named, Questions: mustJSON(t, `[{"id":"retention","title":"Keep how long?","options":["A day","A week"]}]`)}); err != nil {
+			t.Fatal(err)
+		}
+		var updates []map[string]any
+		for _, call := range c.calls {
+			if call.method == "surface.update" {
+				updates = append(updates, call.params)
+			}
+		}
+		if len(updates) < 2 {
+			t.Fatalf("a round and its repaint: %d updates", len(updates))
+		}
+		// null, not nothing: the daemon keeps what is not named, and these questions are not about the last round's terminal.
+		var want any
+		if named != "" {
+			want = named
+		}
+		if got, sent := updates[0]["terminal"]; !sent || got != want {
+			t.Fatalf("the round's terminal: %v (sent %v), want %v", got, sent, want)
+		}
+		// Its terminal may have ended by now, and naming it would refuse the whole repaint.
+		if got, sent := updates[len(updates)-1]["terminal"]; sent {
+			t.Fatalf("the repaint named a terminal: %v", got)
+		}
+	}
+}
+
 func TestInterview_DismissedTimeoutAndAWaitWithNothingUp(t *testing.T) {
 	t.Setenv("BEAGLE_PROCESS_ID", "p1")
 	c := &fakeCaller{answers: map[string][]string{

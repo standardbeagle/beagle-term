@@ -346,6 +346,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                 : transportResolver.TryParse(host, out var parsed) ? parsed : null),
             Window = _window,
             Links = hostLinks,
+            OfferKey = _windowGrants is { } grants
+                ? new WindowKeyHandOver(grants.PublicKey, (type, payload) => _dispatcher.Sender.Send(type, payload)).OfferAsync : null,
             // A remote window never reaches for a host, so nothing it opens lifts a disconnect either.
             HostOpenedByUser = _options.RemoteWindow ? null : (host, seen) =>
             {
