@@ -1,7 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { RpcError, type RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { createTerminalView, type TerminalTarget } from './terminal-view.svelte';
+import { updateHolds } from './update-holds';
 
 type Handler = (payload: Record<string, unknown>) => RpcOutcome<unknown> | Promise<RpcOutcome<unknown>>;
 
@@ -306,6 +307,69 @@ describe('terminal view', () => {
     expect(inBox).toBe(true);
     expect(view.status).toMatchObject({ kind: 'refused', text: 'This terminal has ended.' });
     view.stop();
+  });
+
+  describe('an update waits for what is kept here, but not for ever', () => {
+    /** 'abc', kept in an open view because the link is away. */
+    async function kept() {
+      const others = updateHolds();
+      const t = fakeTransport({ 'screen:watch': () => ({ ok: true, value: { watchId: 'w1' } }) });
+      const open = () => createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
+      const view = open();
+      view.start();
+      await vi.advanceTimersByTimeAsync(0);
+      t.push('screen:event', { watchId: 'w1', event: snapshot });
+      t.link('disconnected', false);
+      await view.keys('abc');
+      const held = () => updateHolds() - others;
+      expect(held()).toBe(1);
+      return { t, view, open, held };
+    }
+    const faked = (test: () => Promise<void>) => async () => {
+      vi.useFakeTimers();
+      try {
+        await test();
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+
+    it('ten minutes after its terminal was left, for a terminal that may be gone', faked(async () => {
+      const { view, held } = await kept();
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(held(), 'the note is on the screen').toBe(1);
+      view.stop();
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      expect(held()).toBe(1);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(held()).toBe(0);
+    }));
+
+    it('text thrown away, only while its "Undo" is on the screen', faked(async () => {
+      const { view, open, held } = await kept();
+      view.typing.queue.discard();
+      view.typing.changed();
+      expect(held()).toBe(1);
+      view.stop();
+      expect(held()).toBe(0);
+      const again = open();
+      again.start();
+      expect(again.typing.view).toMatchObject({ thrown: 3 });
+      expect(held()).toBe(1);
+      again.typing.queue.forgetThrown();
+      again.typing.changed();
+      expect(held()).toBe(0);
+      again.stop();
+    }));
+
+    it('text whose program has ended, only until its view is closed', faked(async () => {
+      const { t, view, held } = await kept();
+      t.push('screen:event', { watchId: 'w1', event: { type: 'exit', seq: 2, exitCode: 0 } });
+      expect(view.typing.view).toMatchObject({ why: 'ended' });
+      expect(held()).toBe(1);
+      view.stop();
+      expect(held()).toBe(0);
+    }));
   });
 
   it('a line that Ctrl+C threw away before it left is not called sent', async () => {

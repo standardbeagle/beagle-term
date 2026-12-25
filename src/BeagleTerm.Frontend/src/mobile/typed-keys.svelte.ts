@@ -20,6 +20,9 @@ const RETRY_MS = 2_000;
 /** No word for this long: the answer counts as lost, and the key goes again under its number. */
 const SILENCE_MS = 10_000;
 
+/** An update waits this long for text whose terminal the user has left: that terminal may be gone, and no screen shows the text then. */
+const LEFT_MS = 10 * 60_000;
+
 /** Characters in one request: the backend takes 4,096 of base64, whatever the script. */
 const MAX_INPUT = 512;
 
@@ -59,6 +62,8 @@ export interface PhoneTyping {
   /** The refused keys are dropped. */
   drop(): void;
   ended(): void;
+  /** A view shows this terminal, until the returned function is called. */
+  opened(): () => void;
   /** After a change made through `queue`. */
   changed(): void;
 }
@@ -67,8 +72,10 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
   let view = $state.raw<TypingQueueView | null>(null);
   let now = $state(Date.now());
   let timer: ReturnType<typeof setInterval> | null = null;
-  /** What waits here is nowhere else: no update may reload the page meanwhile. */
+  /** What waits here is nowhere else: no update may reload the page while the user can still get at it. */
   let releaseHold: (() => void) | null = null;
+  let views = 0;
+  let leftAt = 0;
   let away = false;
   let triedAt = 0;
   let holder: string | null = null;
@@ -167,6 +174,11 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
     for (const tell of told) tell(outcome);
   }
 
+  function wouldBeLost(next: TypingQueueView): boolean {
+    if (views > 0) return next.state !== 'idle' || next.thrown > 0;
+    return next.state !== 'idle' && next.why !== 'ended' && Date.now() - leftAt < LEFT_MS;
+  }
+
   function changed(): void {
     const next = queue.view();
     if (next.why !== 'refused' && next.why !== 'editing') {
@@ -188,7 +200,7 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
       now = Date.now();
       flushSync();
     }
-    if (next.state !== 'idle' || next.thrown > 0) releaseHold ??= holdUpdates();
+    if (wouldBeLost(next)) releaseHold ??= holdUpdates();
     else {
       releaseHold?.();
       releaseHold = null;
@@ -293,6 +305,18 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
       changed();
       over = true;
       leaveIfDone();
+    },
+    opened() {
+      views++;
+      changed();
+      let left = false;
+      return () => {
+        if (left) return;
+        left = true;
+        views--;
+        leftAt = Date.now();
+        changed();
+      };
     },
     changed
   };

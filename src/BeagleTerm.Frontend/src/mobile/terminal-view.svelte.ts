@@ -117,6 +117,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   let scrollOffered = false;
 
   const typing = phoneTyping(transport, initial.processId);
+  let leave: (() => void) | null = null;
   typing.route = () => ({ type: anyShell() ? 'screen:inputAny' : 'screen:input', payload: routing() });
 
   const isStopped = (): boolean => screen?.state === 'suspended';
@@ -346,6 +347,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     },
 
     start(): void {
+      leave ??= typing.opened();
       typing.saw(null);
       unsubs.push(
         transport.on<WatchEventPush>('screen:event', (p) => {
@@ -381,6 +383,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
       if (watchId) void unwatchId(watchId);
       watchId = null;
       typing.saw(null);
+      leave?.();
+      leave = null;
     },
 
     /** The device's scopes changed (re-read on open). */
