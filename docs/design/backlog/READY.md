@@ -85,7 +85,7 @@ A client or an agent may also send a plan, and it goes through the same rule. Wh
   ahead. Planning nobody asked for stops while the AI account would run out before it refills, even at the slower pace measured
   (`accounts.outlook`). A host that can't tell goes on.
 - A second and third plan at the same time are written only where a capacity provider measures free room.
-- Only a plan with an open question comes to the user. The answer goes to the planner, which plans the item again at once.
+- Only a plan with an open question comes to the user, under "Needs you" (`project.attention`). The answer goes to the planner, which plans the item again at once.
 - An urgent item is planned at once, ahead of everything and without waiting for room. It never starts without a plan.
 - "Plan now" is outside every limit.
 - "Plan again" does the same for a ready item. It is Entered until the new plan is stored; when none comes, the old one counts again.
