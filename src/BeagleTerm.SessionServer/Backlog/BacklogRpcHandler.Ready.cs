@@ -100,8 +100,9 @@ internal sealed partial class BacklogRpcHandler
         var (plan, _) = ClaudePlanWriter.Read(told.GetRawText(), commit, DateTime.UtcNow, "client");
         client.TryDeclareWindow(request);
         if (plan is null) await RefuseAsync(client, request, "That is not a plan", "bad-request", ct);
-        // Another plan would take the question away before the user has seen it.
-        else if (Service.Store.Get(id)?.Plan is { Questions.Count: > 0 } && !client.IsWindow)
+        // Another plan would take the question away before the user has seen it. Once answered, whoever writes plans here may
+        // go on: a host without a planner of its own has nobody else.
+        else if (Service.Store.Get(id) is { Plan.Questions.Count: > 0, QuestionsAnswered: false } && !client.IsWindow)
             await RefuseAsync(client, request, "Its plan has a question for the user, who answers it in the window", "question", ct);
         else await AnswerAsync(client, request, () => Service.SetPlan(id, plan, revision), ct);
     }

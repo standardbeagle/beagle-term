@@ -102,6 +102,12 @@ public sealed class BacklogReadyRpcTests : IDisposable
         Assert.Equal("question", Reason(await CallAsync("backlog.answerPlan", answer)));
         Assert.Equal("question", Reason(await CallAsync("backlog.update", new { id, prompt = "Something else" })));
         Assert.True(Item(await CallAsync("backlog.answerPlan", answer, window: true)).GetProperty("planning").GetProperty("asked").GetBoolean());
+
+        // Answered, and this host has no planner: an agent may send the plan that follows from it, but not over the next question.
+        Assert.Equal("question", Item(await CallAsync("backlog.setPlan", new { id, revision = 2, plan = asks })).GetProperty("planning").GetProperty("why").GetProperty("code").GetString());
+        Assert.Equal("question", Reason(await CallAsync("backlog.setPlan", new { id, revision = 3, plan = Plan("src") })));
+        await CallAsync("backlog.answerPlan", new { id, revision = 3, answers = answer.answers }, window: true);
+        Assert.Equal("ready", Item(await CallAsync("backlog.setPlan", new { id, revision = 4, plan = Plan("src") })).GetProperty("state").GetString());
     }
 
     private sealed class SlowWriter(TaskCompletionSource<PlanAnswer> answer) : IPlanWriter
