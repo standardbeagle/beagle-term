@@ -70,6 +70,10 @@ machine "Upgrade" {
         requires "save is Failing" bound=#true
         effect instance="tag" from="SaysWhy" to="Plain"
     }
+    action "connection-lost-during-the-wait" environment=#true description="the same while the chats are waited for: the server keeps the announced upgrade" {
+        move from="Wanted" to="Unconnected"
+        requires "queues is Held" bound=#true
+    }
     action "connect" environment=#true description="a window connects and finds the older server" {
         move from="Unconnected" to="Wanted"
     }

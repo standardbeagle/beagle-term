@@ -9,6 +9,7 @@
 //
 // An upgrade may first wait for chats in the middle of a turn. The server then holds every chat's queue for it, so the window that
 // announced it says that it does not come (`notComing` in server.cancelShutdown) before it waits for the save.
+// A window that restarted meanwhile finds that plan on the server and does the same.
 //
 // Left out: whatever else can stand in the way of an upgrade (AutoLiveUpgradeTests), the chats' queues, which go on meanwhile
 // (chat-queue-save.kdl), and time: a file the server only knows to be bad by trying is tried after a minute, then after twice as long
@@ -83,6 +84,10 @@ machine "Upgrade" {
         move from="Waits" to="Unconnected"
         requires "save is Failing" bound=#true
         effect instance="tag" from="SaysWhy" to="Plain"
+    }
+    action "connection-lost-during-the-wait" environment=#true description="the same while the chats are waited for: the server keeps the announced upgrade" {
+        move from="Wanted" to="Unconnected"
+        requires "queues is Held" bound=#true
     }
     action "connect" environment=#true description="a window connects and finds the older server" {
         move from="Unconnected" to="Wanted"

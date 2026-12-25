@@ -104,6 +104,23 @@ public sealed class ShutdownNegotiationTests
         Assert.Equal(joined ? "" : "sd-1,sd-1", string.Join(",", plans));
     }
 
+    /// <summary>
+    /// A window that restarted, or lost its connection, knows no id: the automatic upgrade's own plan is found on the server, or it would
+    /// hold every chat's queue with nobody left to end it. Any other plan is left alone.
+    /// </summary>
+    [Theory]
+    [InlineData("window", ShutdownNegotiation.AutomaticReason, true, true)]
+    [InlineData("operator", ShutdownNegotiation.AutomaticReason, true, false)]
+    [InlineData("window", "replaced by a newer build", true, false)]
+    [InlineData("window", ShutdownNegotiation.AutomaticReason, false, false)]
+    public async Task AnAutomaticUpgradesPlan_IsEndedByTheNextWindowToo(string by, string reason, bool live, bool ended)
+    {
+        var d = new Daemon(Ok($$"""{"pending":false,"proceeding":true,"plan":{"id":"sd-1","action":"replace","requestedBy":"{{by}}","reason":"{{reason}}","liveUpgrade":{{(live ? "true" : "false")}}}}"""),
+            Ok("""{"cancelled":true}"""));
+        await ShutdownNegotiation.GiveUpAsync(d.Send, null, "not now", CancellationToken.None);
+        Assert.Equal(ended ? "server.shutdownStatus,server.cancelShutdown" : "server.shutdownStatus", string.Join(",", d.Methods));
+    }
+
     // ---- replace when idle -------------------------------------------------------------------------------
 
     /// <summary>A daemon that answers by method, each method's answers in turn (the last repeats).</summary>

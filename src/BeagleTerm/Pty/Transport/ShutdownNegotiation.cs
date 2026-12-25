@@ -168,8 +168,28 @@ internal static class ShutdownNegotiation
     /// The replacement this side announced does not come after all: its plan ends, also one that proceeds, or the daemon would hold
     /// the chats' queues for it. Only that plan, by its id: another one is somebody else's.
     /// </summary>
-    internal static Task GiveUpAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send, string planId, string reason, CancellationToken ct)
-        => send("server.cancelShutdown", new { id = planId, reason, notComing = true }, ct);
+    /// <param name="planId">
+    /// Null when this window started none: an automatic upgrade's plan of the window before a restart, or of a lost connection, is
+    /// found by its <see cref="AutomaticReason"/>. Nobody else would end it.
+    /// </param>
+    internal static async Task GiveUpAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send, string? planId, string reason, CancellationToken ct)
+    {
+        if (planId is null)
+        {
+            var status = await send("server.shutdownStatus", null, ct).ConfigureAwait(false);
+            if (status.IsError || status.Result is not { ValueKind: JsonValueKind.Object } s
+                || !s.TryGetProperty("plan", out var plan) || plan.ValueKind != JsonValueKind.Object
+                || !Flag(plan, "liveUpgrade") || Text(plan, "requestedBy") != "window" || Text(plan, "reason") != AutomaticReason) return;
+            planId = Text(plan, "id");
+        }
+        if (planId is not null) await send("server.cancelShutdown", new { id = planId, reason, notComing = true }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>What an automatic upgrade says it waits for, on every host. A plan keeps the reason it was started with.</summary>
+    internal const string AutomaticReason = "upgrading to a newer build when its agent chats finish their turns";
+
+    private static string? Text(JsonElement e, string name)
+        => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     private static void ReportPlan(JsonElement announced, Action<string>? onPlan)
     {
