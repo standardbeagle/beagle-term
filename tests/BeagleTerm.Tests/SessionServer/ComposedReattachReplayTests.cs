@@ -126,18 +126,15 @@ public class ComposedReattachReplayTests
             // --- Client 2: a BRAND-NEW bridge reconnects and reattaches the SAME SM ---
             var c2 = await ConnectAsync(server);
 
-            var replayed = new StringBuilder();
+            var replayed = new TextCollector();
             var gotMarker = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             void OnOutput(object? _, WorkspaceNotificationEventArgs e)
             {
                 if (e.Method != "process.output" || e.Params is not { } p) return;
                 if (!p.TryGetProperty("processId", out var pid) || pid.GetString() != processId) return;
                 if (!p.TryGetProperty("data", out var d)) return;
-                lock (replayed)
-                {
-                    replayed.Append(Encoding.UTF8.GetString(Convert.FromBase64String(d.GetString()!)));
-                    if (replayed.ToString().Contains(marker)) gotMarker.TrySetResult();
-                }
+                replayed.Append(Encoding.UTF8.GetString(Convert.FromBase64String(d.GetString()!)));
+                if (replayed.ToString().Contains(marker)) gotMarker.TrySetResult();
             }
             c2.bridge.NotificationReceived += OnOutput;
             try

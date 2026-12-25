@@ -35,7 +35,7 @@
   import DockCard from './DockCard.svelte';
   import DockIcon from './DockIcon.svelte';
   import { processTitle } from '$lib/stores/process-title';
-  import { messagesMenuItem, terminalIdsOf } from '$lib/stores/terminal-marks';
+  import { messagesMenuItem, revealAskOf, terminalIdsOf } from '$lib/stores/terminal-marks';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import {
     DOCK_COLUMN_COLLAPSED_WIDTH,
@@ -109,6 +109,7 @@
   function undockToFront(proc: DesktopProcess) {
     // The keyboard follows the process to the front; Esc has nothing to go back to any more.
     dockStore.rememberReturn(null);
+    revealAskOf(terminalIdsOf(proc));
     if (proc.type === 'pty' && desktopStore.canMergeTerminal(desktop.id, proc.id)) {
       // The card goes with the tile (the reconcile below drops ids no process has). It comes back
       // as an ordinary block in the transcript, not filling the view, and takes the keyboard: the
@@ -1091,8 +1092,8 @@
     opacity: 0.75;
     font-size: 12px;
     padding: 1px 4px;
-    min-width: 22px;
-    min-height: 22px;
+    min-width: max(22px, var(--tap));
+    min-height: max(22px, var(--tap));
     line-height: 1;
   }
 

@@ -1,0 +1,42 @@
+// UNPROTECTED VARIANT of ../waiting-line-console.kdl, for evidence only: the line takes the console of the desktop in
+// front when its host answers. `statewalk check` on it must report the invariant violation; testwalk does not run it.
+//
+// Check and TLC only: the window's own state.
+model "unprotected-waiting-line-console"
+
+actor "user" role="user"
+
+machine "Front" {
+    state "Own" initial=#true terminal=#true observe="the desktop the line was typed on is in front"
+    state "Other" terminal=#true observe="another desktop is in front"
+    instance "d"
+
+    action "goElsewhere" environment=#true description="the user opens another desktop" {
+        move from="Own" to="Other"
+        roles "user"
+    }
+    action "comeBack" environment=#true description="the user returns" {
+        move from="Other" to="Own"
+        roles "user"
+    }
+}
+
+machine "Line" {
+    state "Waiting" initial=#true observe="submitted; its host has not answered yet"
+    state "RanOnOwn" terminal=#true observe="it ran on the console it was typed in"
+    state "RanElsewhere" terminal=#true observe="it ran on another console's machine"
+    instance "l"
+
+    action "sendInFront" description="its own desktop is in front" {
+        move from="Waiting" to="RanOnOwn"
+        roles "user"
+        requires "d is Own" bound=#true
+    }
+    action "sendElsewhere" description="another desktop is in front: its console takes the line" {
+        move from="Waiting" to="RanElsewhere"
+        roles "user"
+        requires "d is Other" bound=#true
+    }
+}
+
+invariant "a-line-runs-where-it-was-typed" "not (l is RanElsewhere)"

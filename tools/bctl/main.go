@@ -137,6 +137,7 @@ func init() {
 		{name: "edit", run: cmdEdit},
 		{name: "project", run: cmdProject},
 		{name: "machines", run: cmdMachines},
+		{name: "accounts", run: cmdAccounts},
 		{name: "docs", run: cmdDocs},
 		{name: "top", run: cmdTop},
 		{name: "interview", run: cmdInterview},
@@ -334,6 +335,8 @@ Usage:
   bctl project suggest-goal TITLE | --goal ID   Suggest which goal this terminal's work serves; the user decides
   bctl machines [--json]        The machines work can run on: what is free, what runs and waits there and
                                 when it is likely to end or start, and maintenance
+  bctl accounts [--json]        What each AI account has left of its limits, when that fills up again and
+                                whether it runs out before
   bctl docs [list|view|review] [<file|dir>]   Browse plans and dev docs beside this terminal and review them:
                                 Approve / Request changes is written back to the doc (bctl docs --help)
   bctl interview ask|wait|summary|done|close   Ask the user rounds of questions in a page beside this

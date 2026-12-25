@@ -6,7 +6,7 @@
  * background desktop. Parsing is main-thread work, and on a 4-core tablet showing two Claude
  * sessions and six `htop`s it was work done for terminals nobody could see, in the same thread
  * that has to run the keystroke handler and parse the echo coming back for it. The user reported
- * it as "typing is lagging like hell". Three modes now:
+ * it as "typing is lagging like hell". Four modes now:
  *
  * - `live` — the terminal has the keyboard (or was typed into a moment ago). Written at once,
  *   exactly as before: its echo is the latency the user feels.
@@ -22,6 +22,8 @@
  *   discarded too, and when it is next seen it asks the daemon for its screen (`resync`) — the
  *   remedy every other lost-bytes path already uses (AGENTS.md: "A terminal that missed bytes is
  *   repainted from the daemon's screen").
+ * - `resting` — on screen, behind the lock screen. Written once a second like a hidden one, but never discarded: the
+ *   user left it on show, and expects all of its scrollback back. More than the cap is written at once instead.
  *
  * Flow control is unchanged in meaning: a written chunk is acknowledged when xterm has parsed it
  * (the caller's `write`), and a discarded one is acknowledged at once (`discard`), so a hidden
@@ -31,7 +33,7 @@
  * Pure: timers and the typing signal are injected, so the scheduling is unit-tested without a DOM.
  */
 
-export type OutputGateMode = 'live' | 'visible' | 'hidden';
+export type OutputGateMode = 'live' | 'visible' | 'hidden' | 'resting';
 
 export const VISIBLE_FLUSH_MS = 16;
 export const TYPING_FLUSH_MS = 100;
@@ -159,7 +161,7 @@ export function createOutputGate(deps: OutputGateDeps, options: OutputGateOption
 
   function schedule() {
     if (mode === 'visible') arm(deps.isTyping() ? typingFlushMs : visibleFlushMs);
-    else if (mode === 'hidden') arm(hiddenFlushMs);
+    else if (mode === 'hidden' || mode === 'resting') arm(hiddenFlushMs);
   }
 
   return {
@@ -182,6 +184,10 @@ export function createOutputGate(deps: OutputGateDeps, options: OutputGateOption
         cancel();
         dropHeld(true);
         lost = true;
+        return;
+      }
+      if (mode === 'resting' && held > holdCap) {
+        flush();
         return;
       }
       schedule();

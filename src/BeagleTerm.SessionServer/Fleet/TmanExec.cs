@@ -38,6 +38,9 @@ internal interface ITmanTransport
     /// this transport cannot: same rules as tman's own command line (plain words or safely quotable text only).
     /// </summary>
     (string File, IReadOnlyList<string> Args)? ProgramFor(string program, IReadOnlyList<string> args) => null;
+
+    /// <summary>The connection kept open for reads, on a machine where each start would be a login; null elsewhere.</summary>
+    HeldSshShell? Shell => null;
 }
 
 /// <summary>
@@ -178,6 +181,8 @@ internal static class TmanExec
         (string File, IReadOnlyList<string> Args) cmd;
         try { cmd = transport.CommandFor(tmanArgs); }
         catch (ArgumentException) { return new TmanResult(-1, "", "argument refused", false, true); }
+        if (stdin is null && transport.Shell is { } shell && IsRead(tmanArgs)
+            && await shell.RunAsync(RemoteCommandLine(tmanArgs)!, null, timeout, ct).ConfigureAwait(false) is { } read) return read;
         return await RunProcessAsync(cmd.File, cmd.Args, timeout, ct, stdin).ConfigureAwait(false);
     }
 
@@ -192,7 +197,29 @@ internal static class TmanExec
         try { cmd = transport.ProgramFor(program, args); }
         catch (ArgumentException) { cmd = null; }
         if (cmd is not { } c) return new TmanResult(127, "", program + ": not found", false, false);
+        // The mode file of a two-mode host, read on every poll of a machine that is away.
+        if (program == "cat" && transport.Shell is { } shell
+            && await shell.RunAsync(RemoteCommandLine(program, args)!, null, timeout, ct).ConfigureAwait(false) is { } read) return read;
         return await RunProcessAsync(c.File, c.Args, timeout, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Whether a tman command only reads, so it may go over the kept connection and be asked twice. Everything that starts, stops or books
+    /// something has a connection of its own: it runs once, and may take its time.
+    /// </summary>
+    private static bool IsRead(IReadOnlyList<string> tmanArgs) => FleetHostRead.WhatOf(tmanArgs) is not null || tmanArgs is ["status", _, "--json"];
+
+    /// <summary>
+    /// Runs <c>sh &lt;shArgs&gt;</c> on the machine with <paramref name="script"/> as its input, a script that only reads: its stdout, or null
+    /// when it failed or there is no shell there.
+    /// </summary>
+    public static async Task<string?> RunScriptAsync(ITmanTransport transport, IReadOnlyList<string> shArgs, string script, TimeSpan timeout, CancellationToken ct)
+    {
+        if (transport.ShellFor(shArgs) is not { } cmd) return null;
+        if (transport.Shell is { } shell
+            && await shell.RunAsync("sh " + string.Join(' ', shArgs), script, timeout, ct).ConfigureAwait(false) is { } read)
+            return read.TimedOut || read.StartFailed || read.TooLarge || read.ExitCode == 255 ? null : read.Stdout;
+        return await Provenance.ProcChain.RunShAsync(cmd.File, cmd.Args, script, timeout, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -208,6 +235,13 @@ internal static class TmanExec
         catch (ArgumentException) { return new TmanResult(-1, "", "argument refused", false, true); }
         if (!FleetToolGate.Allows(cmd.File, cmd.Args)) return new TmanResult(-1, "", FleetToolGate.Refused, false, true);
         if (Start(cmd.File, cmd.Args) is not { } process) return new TmanResult(-1, "", "", false, true);
+        return await ReadWithinAsync(process, read, silence, atMost, ct).ConfigureAwait(false);
+    }
+
+    /// <summary><see cref="StreamAsync"/> of a program already started: read, ended when a deadline passes, and disposed.</summary>
+    internal static async Task<TmanResult> ReadWithinAsync(Process process, Func<Stream, CancellationToken, Task> read,
+        TimeSpan silence, TimeSpan atMost, CancellationToken ct)
+    {
         using (process)
         {
             try { process.StandardInput.Close(); } catch (IOException) { }
@@ -220,15 +254,18 @@ internal static class TmanExec
             try
             {
                 using var stdout = new HeardStream(process.StandardOutput.BaseStream, () => quiet.CancelAfter(silence));
-                await read(stdout, quiet.Token).ConfigureAwait(false);
-                // Whatever the reader left: a program whose output nobody takes never exits.
-                await stdout.CopyToAsync(Stream.Null, quiet.Token).ConfigureAwait(false);
+                var reading = ReadAllAsync(stdout, quiet.Token);
+                // On Windows a read of a pipe that has begun does not hear its token: waiting for the read itself would wait
+                // for ever on a program that says nothing, and never reach the kill that ends it.
+                _ = reading.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                await reading.WaitAsync(quiet.Token).ConfigureAwait(false);
                 await process.WaitForExitAsync(quiet.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
                 timedOut = true;
-                try { process.Kill(entireProcessTree: true); } catch (Exception kx) when (kx is InvalidOperationException or Win32Exception) { }
+                try { process.Kill(entireProcessTree: true); } catch (Exception kx) when (kx is InvalidOperationException or Win32Exception or AggregateException) { }
             }
             var e = "";
             try
@@ -239,6 +276,13 @@ internal static class TmanExec
             catch (IOException) { }
             ct.ThrowIfCancellationRequested();
             return new TmanResult(timedOut ? -1 : process.ExitCode, "", e, timedOut, false);
+        }
+
+        async Task ReadAllAsync(Stream stdout, CancellationToken token)
+        {
+            await read(stdout, token).ConfigureAwait(false);
+            // Whatever the reader left: a program whose output nobody takes never exits.
+            await stdout.CopyToAsync(Stream.Null, token).ConfigureAwait(false);
         }
     }
 
@@ -295,7 +339,7 @@ internal static class TmanExec
             catch (OperationCanceledException)
             {
                 timedOut = true;
-                try { process.Kill(entireProcessTree: true); } catch (Exception kx) when (kx is InvalidOperationException or Win32Exception) { }
+                try { process.Kill(entireProcessTree: true); } catch (Exception kx) when (kx is InvalidOperationException or Win32Exception or AggregateException) { }
             }
             string o = "", e = "";
             try
@@ -314,7 +358,7 @@ internal static class TmanExec
     }
 
     /// <summary>The program started with its streams redirected, or null when it could not be.</summary>
-    private static Process? Start(string file, IReadOnlyList<string> args)
+    internal static Process? Start(string file, IReadOnlyList<string> args)
     {
         var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(file))
         {
@@ -363,12 +407,23 @@ internal sealed class SshTmanTransport : ITmanTransport
 {
     private readonly string _target;
 
-    public SshTmanTransport(string machine, string target)
+    public SshTmanTransport(string machine, string target, bool windows = false)
     {
         if (!FleetInventory.IsSshTarget(target)) throw new ArgumentException("not an ssh destination", nameof(target));
         Machine = machine;
         _target = target;
+        Shell = new HeldSshShell(() =>
+        {
+            var args = TmanExec.SshOptions();
+            // A connection nobody uses for a minute must still notice that its machine is gone.
+            args.AddRange(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]);
+            // Held for days, it must not hold what the user's config forwards for this host: a port of theirs, or their agent.
+            args.AddRange(["-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "--", _target, HeldSshShell.ShellCommand(windows)]);
+            return FleetToolGate.Allows(TmanExec.SshClient, args) ? TmanExec.Start(TmanExec.SshClient, args) : null;
+        }, windows);
     }
+
+    public HeldSshShell? Shell { get; }
 
     public string Machine { get; }
     public bool ViaSsh => true;

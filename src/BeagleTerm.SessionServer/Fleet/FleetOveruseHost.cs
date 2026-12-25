@@ -98,7 +98,7 @@ internal sealed class FleetOveruseHost(
         catch (JsonException) { return null; }
     }
 
-    public Task<bool> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct) =>
+    public Task<bool?> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct) =>
         messages.SendFromDaemonToHostAsync(hostKey, processId, FleetOveruse.SenderName, text, ct);
 
     public async Task<IReadOnlyDictionary<int, IReadOnlyList<int>>?> AncestorsAsync(string machine, IReadOnlyList<int> pids, CancellationToken ct)

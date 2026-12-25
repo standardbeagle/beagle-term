@@ -41,6 +41,52 @@ public sealed class FleetEstimatesTests
     }
 
     [Fact]
+    public void TmansOwnEnd_IsTakenOnlyWhileTheRunsHistorySpeaks()
+    {
+        // tman gives a run with no history, or past its usual length, its own age again as the rest: an end that never comes nearer.
+        var out_ = FleetEstimates.Apply([
+            Run("known", "running", wall: 600, runs: 10, admittedMinutesAgo: 1) with { EstimatedEndAt = At(3) },
+            Run("none", "running", admittedMinutesAgo: 5) with { EstimatedEndAt = At(5) },
+            Run("few", "running", wall: 600, runs: FleetEstimates.MinRuns - 1, admittedMinutesAgo: 5) with { EstimatedEndAt = At(5) },
+            Run("over", "running", wall: 60, runs: 10, admittedMinutesAgo: 5) with { EstimatedEndAt = At(5) },
+        ], Now);
+        Assert.Equal(At(3), out_.Single(a => a.Id == "known").EstimatedEndAt);
+        Assert.All(out_.Where(a => a.Id != "known"), a => Assert.Null(a.EstimatedEndAt));
+        Assert.Null(out_.Single(a => a.Id == "few").PredictedWallSeconds);
+        Assert.Equal(60, out_.Single(a => a.Id == "over").PredictedWallSeconds);
+        Assert.Equal(["over"], out_.Where(a => a.PastUsual == true).Select(a => a.Id));
+    }
+
+    [Fact]
+    public void AHeldRoomsEnd_FollowsTheSameRule_AndALengthOfUnknownOriginIsNotShown()
+    {
+        // tman predicts an end for a CI job's hold too, and past its usual length gives its age again there as well.
+        var out_ = FleetEstimates.Apply([
+            Run("job", "held", wall: 600, runs: 10, admittedMinutesAgo: 1) with { Hold = true, EstimatedEndAt = At(3) },
+            Run("late", "held", wall: 60, runs: 10, admittedMinutesAgo: 5) with { Hold = true, EstimatedEndAt = At(5) },
+            Run("unsaid", "waiting", wall: 420),
+        ], Now);
+        Assert.Equal((At(3), (long?)null), (out_[0].EstimatedEndAt, out_[1].EstimatedEndAt));
+        Assert.Null(out_[2].PredictedWallSeconds);
+    }
+
+    [Theory]
+    [InlineData(1200, false, false, true)]
+    [InlineData(300, false, false, false)] // past it
+    [InlineData(null, false, false, false)]
+    [InlineData(1200, true, false, false)] // held until somebody releases it
+    [InlineData(1200, false, true, false)]
+    public void AnOlderTmansStart_StandsOnlyBehindRunsThatHaveAnEnd(int? wall, bool hold, bool service, bool stands)
+    {
+        var out_ = FleetEstimates.Apply([
+            Run("ahead", "running", wall: wall, runs: 9, admittedMinutesAgo: 10) with { Hold = hold, Service = service },
+            Run("w", "waiting", position: 1) with { EstimatedStartAt = At(11) },
+            Run("said", "waiting", position: 2) with { EstimatedStartAt = At(12), SaysStart = true },
+        ], Now);
+        Assert.Equal((stands ? At(11) : (long?)null, (long?)At(12)), (out_[1].EstimatedStartAt, out_[2].EstimatedStartAt));
+    }
+
+    [Fact]
     public void AWaitingRun_StartsWhenThePthAdmittedRunEnds()
     {
         var out_ = FleetEstimates.Apply([

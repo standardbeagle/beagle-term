@@ -80,7 +80,8 @@ internal sealed partial class ProcessRpcHandler
                 else _threadSlots[chatId] = slot;
                 // As with the backlog's items, a finished one that has to stay up does not hold the next one back. Any
                 // other counts, also one the user started again by hand.
-                if (slot is not { Finished: true }) ThreadSlots?.Hold(chatId);
+                if (slot is not { Free: true }) ThreadSlots?.Hold(chatId);
+                else if (!slot.Finished) ThreadSlots?.Free(chatId); // it only waits: its CLI stays, and it counts again when it goes on
                 else if (!await RestThreadAsync(managed).ConfigureAwait(false)) ThreadSlots?.Free(chatId);
             }
             ThreadSlots?.KeepLive(id => TryGetLiveProcess(id, out _));
@@ -88,6 +89,23 @@ internal sealed partial class ProcessRpcHandler
         }
         catch (Exception ex) { RpcErrorScrub.LogFault("thread rest", ex); }
         finally { Volatile.Write(ref _restTicking, 0); }
+    }
+
+    /// <summary>
+    /// Counts the threads that have gone on since the last look: before a start opens its terminal, their free slots must not be
+    /// taken for free any more.
+    /// </summary>
+    internal void HoldThreadsAtWork()
+    {
+        foreach (var (chatId, slot) in _threadSlots)
+        {
+            if (!slot.Free) continue;
+            try
+            {
+                if (BacklogFactsOf(chatId) is { } facts && BacklogSlotRule.Decide(facts).Kind == BacklogSlotKind.Working) ThreadSlots?.Hold(chatId);
+            }
+            catch (Exception ex) { RpcErrorScrub.LogFault("thread recount", ex); }
+        }
     }
 
     /// <summary>Stops one finished thread's CLI. False when it could not be: then the thread simply runs on.</summary>

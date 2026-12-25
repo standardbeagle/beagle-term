@@ -663,7 +663,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             : payload.TryGetProperty("answers", out var answers) && answers.ValueKind == JsonValueKind.Object ? new { processId, data, typist, answers }
             : typist is not null ? new { processId, data, typist }
             : new { processId, data };
-        var reply = await _pipeline.CallAsync(bridge, "process.input", rpcParams, scope);
+        // No answer to a write that went out: the program may have it. Without a code the chat took it for not sent, and
+        // asked the user a question the program had the answer to.
+        var reply = await _pipeline.CallAsync(bridge, "process.input", rpcParams, scope, unansweredCode: BridgeRefusals.DeliveryUncertainCode);
         // The daemon's own refusal names the process: the daemon reached it and said no. Its code
         // and holder ride along as the attach path's do, so the chat can say WHY it was not sent.
         if (reply.IsRefused)
@@ -1137,11 +1139,12 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (Str("processId") is { Length: > 0 and <= 128 } processId) args["processId"] = processId;
         if (Str("fallbackCwd") is { Length: > 0 and <= 4096 } fallback) args["fallbackCwd"] = fallback;
 
-        var reply = await _pipeline.SendAsync(sessionManagerId, "process.resolvePath", args, scope);
+        var reply = await _pipeline.SendHostWorkAsync(sessionManagerId, "process.resolvePath", args, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
-            scope.Error(reply.Refusal!.Message ?? "process.resolvePath failed");
+            // With its code: a caller goes on with the path as typed unless it is told the folder is on another host.
+            scope.Error(reply.Refusal!.Message ?? "process.resolvePath failed", BridgeRefusals.DataString(reply.Refusal, "code"));
             return;
         }
         if (!reply.TryGetResult(out var result))
@@ -1504,7 +1507,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// <c>nameSource</c> reads as an old daemon's spawn name, and the phone fell back to naming the terminal itself.
     /// </summary>
     internal static readonly string[] ActivityRowFields =
-        ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "phase",
+        ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "stateSince", "phase",
          "startedAt", "lastOutputAt", "evidence", "background", "tags", "readonly", "ended", "badges", "programStatus", "agent",
          "title", "mail", "status", "progress", "progressState", "userVars", "outcome", "project", "folder", "pane",
          // Who holds it, as THIS window sees it (the daemon's ProcessHolding): a "held in another window" card re-checks it.

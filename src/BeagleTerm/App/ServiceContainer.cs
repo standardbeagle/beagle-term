@@ -48,7 +48,7 @@ internal sealed class ServiceContainer : IDisposable
         TerminalSocketClient.Log ??= msg => DiagnosticLog.Log(msg);
         // The control socket and its discovery file follow `paths` (the process's settings when null; a test's own).
         ControlSocket = controlSocket ? new ControlSocket(paths) : null;
-        SessionStore = sessionStore ?? new SessionStore();
+        SessionStore = sessionStore ?? OpenOwnStore();
         // Only a store this container created is a store it may dispose.
         _ownsSessionStore = sessionStore is null;
         // The engine registers built-in rules with their shipped defaults; the user's persisted
@@ -64,6 +64,17 @@ internal sealed class ServiceContainer : IDisposable
         ViewFileServer = new();
         MediaServer = new MediaServer(ViewFileServer, SessionContextManager);
         LayoutService = new LayoutService(SessionStore, msg => DiagnosticLog.Log(msg));
+    }
+
+    private StoreCopyTimer? _storeCopies;
+
+    private SessionStore OpenOwnStore()
+    {
+        var path = Utilities.BeagleTermPaths.SessionDatabasePath;
+        var (store, recovered) = WindowStore.Open(path);
+        if (recovered is not null) NotificationService.TellFirstPage(WindowStore.Replaced(recovered, DateTimeOffset.Now), recovered.Told);
+        _storeCopies = new StoreCopyTimer(path, WindowStore.Log, () => NotificationService.Announce(WindowStore.Damaged(path)));
+        return store;
     }
 
     public BackgroundProcessManager BackgroundManager { get; }
@@ -136,6 +147,7 @@ internal sealed class ServiceContainer : IDisposable
         _localBridgeManager.Dispose();
         // An injected store belongs to the caller — disposing it would close a connection the
         // test still needs, and in production there is only ever one owner anyway.
+        _storeCopies?.Dispose();
         if (_ownsSessionStore) SessionStore.Dispose();
     }
 }

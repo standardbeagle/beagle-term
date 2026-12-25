@@ -104,12 +104,16 @@ internal sealed class ClaudeThreadRests
         lock (_lock) return _byChat.TryGetValue(chatId, out var r) ? r.ToWire() : null;
     }
 
-    /// <summary>What the chat's queue says while it is held here, or null when it is not.</summary>
+    /// <summary>
+    /// What the chat's queue says while it is held here, or null when it is not. A chat that waits for room says so while it asks for
+    /// some again, too: that it still has none is no news (<see cref="TryWaitForRoom"/>), so nobody would say it afterwards.
+    /// tests/Statewalk/models/checked/thread-says-why.kdl.
+    /// </summary>
     public string? HoldText(string chatId)
     {
         lock (_lock)
             return !_byChat.TryGetValue(chatId, out var r) ? null
-                : r.Phase != ClaudeRestPhase.Resting ? ChatQueuePauses.Resting
+                : r.Phase != ClaudeRestPhase.Resting ? r.Waiting ?? ChatQueuePauses.Resting
                 : r.Error ?? r.Waiting ?? ChatQueuePauses.Resting;
     }
 
