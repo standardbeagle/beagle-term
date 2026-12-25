@@ -1,0 +1,65 @@
+// A window that is started again, and what the last one held (ServerClient.IsLiveHolder, SettleIfClosedAsync). The daemon knows
+// that a connection has ended once its read loop has run again, a moment after the other end was closed. The next window asks for
+// its shell, terminal or chat within that moment, and what a window holds is refused to every other.
+//
+// The protection: before a request is refused for a holder, the daemon looks at the holder's socket. When the other end is closed,
+// the request waits until the read loop has said so. The socket only decides whether to wait: bytes being read at that instant
+// look the same, and a holder is never taken for gone by it.
+//
+// Safety: nothing is refused for a window that has gone (`not-refused-for-one-that-went`), a window that is there keeps what
+// it holds (`a-window-keeps-its-own`), and `nobody-waits-for-ever`. Without the protection (unprotected/closed-holder.kdl) statewalk check finds: close, ask.
+// Checked only: ClosedHolderTests stops the daemon in that moment and asks, for each of the requests.
+// Not in the model: the 10 s after which a request is judged as things stand, and a holder that sent something just before it
+// closed: until that is read its socket does not look closed.
+model "closed-holder"
+fixture "a-window-holding-its-shell"
+
+actor "daemon" role="daemon"
+actor "first" role="window"
+actor "next" role="next"
+
+machine "Connection" {
+    state "Open" initial=#true terminal=#true observe="the first window is there"
+    state "Closed" observe="its end of the socket is closed; the daemon's read loop has not run since"
+    state "Noticed" terminal=#true observe="the read loop has ended: it is no live holder"
+    instance "first"
+
+    action "close" environment=#true description="the first window ends" {
+        move from="Open" to="Closed"
+        roles "window"
+    }
+    action "notice" environment=#true description="the read loop reads the end; what waited for that is judged again" {
+        move from="Closed" to="Noticed"
+        roles "daemon"
+        effect machine="Request" from="Waiting" to="Given"
+    }
+}
+
+machine "Request" {
+    state "Unsent" initial=#true terminal=#true observe="the next window has not asked"
+    state "Waiting" observe="it waits for the first connection's end"
+    state "Given" terminal=#true observe="answered: the next window holds it"
+    state "Refused" terminal=#true observe="answered: another client holds this session, and one did"
+    state "Wronged" terminal=#true observe="the same answer for a window that had gone"
+    instance "ask"
+
+    action "askWhileOpen" description="refused at once: the first window is there" {
+        move from="Unsent" to="Refused"
+        roles "next"
+        requires "first is Open" bound=#true
+    }
+    action "askWhileClosed" description="the socket looks closed: the request waits" {
+        move from="Unsent" to="Waiting"
+        roles "next"
+        requires "first is Closed" bound=#true
+    }
+    action "askAfter" description="nobody holds it" {
+        move from="Unsent" to="Given"
+        roles "next"
+        requires "first is Noticed" bound=#true
+    }
+}
+
+invariant "not-refused-for-one-that-went" "not (ask is Wronged)"
+invariant "a-window-keeps-its-own" "not (first is Open and ask is Given)"
+invariant "nobody-waits-for-ever" "not (first is Noticed and ask is Waiting)"
