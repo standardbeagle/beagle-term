@@ -73,9 +73,10 @@ if (SCENE_FILE) {
     ['noSources', (f) => f.getByTestId('days-assumes')],
     ['hostAway', (f) => f.getByText('did not answer in time').first()],
     ['olderHost', (f) => f.getByText('needs a newer BeagleTerm').first()],
-    ['readyWork', (f) => f.getByTestId('work-entered')],
     ['oldData', (f) => f.getByTestId('days-assumes')],
-    ['longTitles', (f) => f.getByTestId('days-assumes')]
+    ['longTitles', (f) => f.getByTestId('days-assumes')],
+    // Last: a host that gives no list later keeps the one it gave.
+    ['readyWork', (f) => f.getByTestId('work-entered')]
   ];
 
   for (const size of SIZES) {

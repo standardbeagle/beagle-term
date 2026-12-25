@@ -43,6 +43,7 @@ if (!SCENE_FILE) {
   test('work is read, started, moved and added; X goes back to the lists', async ({ browser, baseURL }) => {
     await open(browser, baseURL, PHONE, scenes.readyWork(), async (w) => {
       w.host.sent = [];
+      w.host.refuse = { 'backlog:hold': 'It has begun' };
       await openPages(w);
       await tab(w, 'Next days').tap();
       await expect(w.frame().getByTestId('work-ready').getByTestId('work-row')).toHaveCount(6);
@@ -67,8 +68,6 @@ if (!SCENE_FILE) {
       await row.locator('[data-work-key]').tap();
       await w.frame().getByRole('button', { name: 'Back to entered' }).tap();
       await expect.poll(() => w.host.sent!.some((m) => m.type === 'backlog:hold')).toBe(true);
-      const hold = w.host.sent!.find((m) => m.type === 'backlog:hold')!.payload;
-      await w.host.push!('backlog:hold:error', { correlationId: hold.correlationId, requestId: hold.requestId ?? hold.correlationId, error: 'It has begun' });
       await expect(w.frame().getByTestId('work-refused')).toHaveCount(1);
       await expect(w.frame().getByTestId('work-detail').getByTestId('work-refused')).toBeInViewport();
       await expect(w.frame().getByTestId('work-refused')).toContainText('It has begun');
