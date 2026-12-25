@@ -247,6 +247,22 @@ public sealed partial class AnswerMailTests
         Assert.Equal(0, box.Ack("p1", ["a-e1"]));
     }
 
+    /// <summary>"Go to terminal" on a card leads to the terminal it names. An update that names none keeps it; an unknown one posts nothing.</summary>
+    [SkippableFact]
+    public async Task ASurface_NamesTheTerminalItIsAbout_AndAnUpdateKeepsIt()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "the terminal is bash");
+        await using var rig = await Rig.StartAsync();
+        object Note(string id, string terminal) => new { callerToken = rig.Token, id, kind = "markdown", data = new { markdown = "Press a key there" }, terminal };
+        var posted = Result(await rig.Terminal.RequestAsync("surface.post", Note("about", rig.ProcessId)), "surface.post");
+        Assert.Equal(rig.ProcessId, posted.GetProperty("surface").GetProperty("terminal").GetProperty("processId").GetString());
+        var updated = Result(await rig.Terminal.RequestAsync("surface.update", new { callerToken = rig.Token, id = "about", data = new { markdown = "Now" } }), "surface.update");
+        Assert.Equal(rig.ProcessId, updated.GetProperty("surface").GetProperty("terminal").GetProperty("processId").GetString());
+
+        var refused = await rig.Terminal.RequestAsync("surface.post", Note("nowhere", "nobody-is-called-this"));
+        Assert.Equal("no-terminal", refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+    }
+
     /// <summary>The mail only names a masked field. Reading it used to drop the act, and with it the one copy of the value.</summary>
     [SkippableTheory]
     [InlineData("ack")]

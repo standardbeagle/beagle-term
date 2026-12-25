@@ -362,7 +362,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
             ? md.GetString() : null;
         var draft = new Post("", key, name, "action", "info", null, null, r.Title, body, null, [],
             new PostFrom(r.OwnerProcessId, r.Emitter.Name, AgentOf(r.OwnerProcessId), r.Emitter.PaneId), default, default, null, null,
-            Surface: surface, Thread: r.Id, Cwd: cwd, Repo: repo);
+            Surface: surface, Thread: r.Id, Cwd: cwd, Repo: repo) { Terminal = r.Terminal };
         Post post;
         // The surface itself stands, and its answer still reaches the terminal: only the record beside it finds no room.
         try { post = Posts.Add(draft).Post; }
@@ -388,7 +388,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     internal Post? Refreshed(SurfaceRecord r)
     {
         if (UserConsent.IsConsent(r) || Posts.OpenIn(r.OwnerProcessId, r.Id) is not { } open) return null;
-        return Posts.Refresh(open.Id, r.Title, Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions)));
+        return Posts.Refresh(open.Id, r.Title, Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions)), r.Terminal);
     }
 
     internal static JsonElement ActionsJson(IReadOnlyList<SurfaceAction> actions) =>
