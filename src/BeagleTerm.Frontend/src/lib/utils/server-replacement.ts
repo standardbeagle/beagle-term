@@ -261,7 +261,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 /** What a live upgrade cuts off besides terminals, as the daemon counted it: "1 running PowerShell command stops". */
 function liveCuts(p: ReplacePreview): string[] {
   const cuts: string[] = [];
-  if (p.total > 0) cuts.push(`${plural(p.total, 'terminal')} that cannot move ${p.total === 1 ? 'restarts' : 'restart'}`);
+  if (p.total > 0) cuts.push(`${plural(p.total, 'terminal')} that cannot move ${p.total === 1 ? 'stops' : 'stop'}`);
   if (p.commands > 0) cuts.push(`${plural(p.commands, 'running PowerShell command')} ${p.commands === 1 ? 'stops' : 'stop'}`);
   if (p.chats > 0) cuts.push(`${plural(p.chats, 'agent chat')} ${p.chats === 1 ? 'restarts' : 'restart'}`);
   if (p.shells > 0) cuts.push(`${plural(p.shells, 'PowerShell tab')} ${p.shells === 1 ? 'restarts its' : 'restart their'} session`);
@@ -344,10 +344,10 @@ export function replaceChoiceWords(hosts: readonly ReplaceChoiceHost[]): Replace
     return {
       title: `Upgrade the session server${many ? 's' : ''} ${where}?`,
       lead: 'This app has a newer build. The session server is upgraded live: its terminals keep running on the new ' +
-        'server, agents included. Only what cannot move is restarted — listed below.',
+        'server, agents included. Only what cannot move is stopped — listed below. A command that is stopped is not run again by itself.',
       waitLabel: 'Upgrade when idle',
-      note: 'Upgrade when idle waits — with no deadline — until nothing that would restart is working or waiting for ' +
-        'you; terminals that keep running are not waited for. Upgrade now restarts what is listed at once.'
+      note: 'Upgrade when idle waits — with no deadline — until nothing that would stop is working or waiting for ' +
+        'you; terminals that keep running are not waited for. Upgrade now stops what is listed at once.'
     };
   }
   const unavailable = hosts.map((h) => h.preview?.liveUnavailable).find((w) => !!w);

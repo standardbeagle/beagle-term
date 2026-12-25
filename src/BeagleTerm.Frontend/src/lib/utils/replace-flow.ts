@@ -166,7 +166,7 @@ export function inboxFlowWords(
     case 'replace':
       return { title: `Replace: ${hostLabel} is switching to the new server`, phrases: f.held ? [`${plural(f.held, 'terminal')} held`] : [] };
     case 'continue':
-      return { title: `Continue: ${hostLabel} is on the new server`, phrases: ['held and stopped terminals start there'] };
+      return { title: `Continue: ${hostLabel} is on the new server`, phrases: ['terminals that waited start there'] };
     default:
       return null;
   }

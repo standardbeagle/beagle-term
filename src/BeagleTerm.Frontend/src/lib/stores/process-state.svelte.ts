@@ -42,7 +42,7 @@ export interface ProcessStateDeps {
   createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string; submittedAt?: number; untyped?: true }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string; submittedAt?: number; untyped?: true; rerun?: true }
   ): string | null;
   /** Show `processId` beside the desktop's foreground process (desktop.svelte `splitWith`). */
   splitWith?(desktopId: string, processId: string): void;
@@ -356,6 +356,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       docked?: boolean;
       /** The user asked for this terminal on this host (user-open.ts). */
       byUser?: boolean;
+      /** It may be run again by itself after the session server went (see `TileStart.rerun`): a server started from Serve. */
+      rerun?: true;
       /** When the line that opens it was submitted (ExecutionTarget.submittedAt). Left out: no typed line does. */
       submittedAt?: number;
       /** Set here for the connect's second pass, where `submittedAt` is filled in: no typed line opens it. */
@@ -452,7 +454,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       ...(options?.cwd ? { cwd: options.cwd } : {}),
       ...(options?.cwdOf ? { cwdOf: options.cwdOf } : {}),
       ...(options?.submittedAt !== undefined ? { submittedAt: options.submittedAt } : {}),
-      ...(options?.untyped ? { untyped: true } : {})
+      ...(options?.untyped ? { untyped: true } : {}),
+      ...(options?.rerun ? { rerun: true } : {})
     });
 
     return resolvedProcessId;

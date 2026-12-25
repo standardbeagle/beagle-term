@@ -48,4 +48,12 @@ describe('exitWords', () => {
     expect(exitWords(127, { outcome: 'infra-failed', cause: 'tool-missing', alerts: true })).toBe('failed · exit 127');
     expect(exitWords(null, { outcome: 'infra-failed', cause: 'lost', alerts: true })).toBe('failed · lost');
   });
+
+  it('says of a run the session server took with it that it was cut off, muted, whatever code it left', () => {
+    const cut = { outcome: 'unknown', cause: 'cut-off-not-run-again', alerts: false } as const;
+    for (const code of [null, undefined, -1, 1]) expect(exitWords(code, cut)).toBe('cut off, not run again');
+    expect(causeWords(cut)).toBe('cut off, not run again');
+    expect(outcomeTone(cut)).toBe('muted');
+    expect(outcomeAlerts(cut)).toBe(false);
+  });
 });

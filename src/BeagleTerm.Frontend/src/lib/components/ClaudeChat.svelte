@@ -3,8 +3,6 @@
   import { flushSync, untrack } from 'svelte';
   import { on, send, onConnectionChange } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
-  import { interruptions } from '$lib/stores/interruptions.svelte';
-  import { hostKeyOfSessionManager } from '$lib/stores/host-recovery.svelte';
   import { createAgentChatLifecycle, watchCreateOn } from '$lib/stores/agent-chat-lifecycle';
   import { processStore } from '$lib/stores/process.svelte';
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
@@ -1746,19 +1744,11 @@
             }
           })
           : Promise.resolve();
-        // The user replaced this host's server: they know the CLI ended, so it resumes on its own
-        // from its record, as Resume would. Only with a record: a fresh CLI would be a different
-        // conversation, and that is the user's choice to make.
-        const host = payload.sessionManagerId ?? sessionManagerId;
-        // Or the daemon after a replace says so (its shutdown ledger): the chat was working or waiting when it went.
+        // It resumes by itself only when the daemon says its conversation comes back (its shutdown ledger), also after
+        // a replace this window asked for. A record alone starts nothing: the chat offers Resume.
         const verdict = ((payload as { continuable?: Record<string, unknown> }).continuable ?? {})[interruptedId ?? ''];
         if (shouldAutoResume(verdict, true) && !autoResumed) {
           void detailsKnown.then(() => autoResumeIfCutOff(verdict));
-        } else if (host && interruptions.isReplacing(hostKeyOfSessionManager(host) ?? '')) {
-          void detailsKnown.then(() => {
-            if (!recordFits('claude', resumeRecord) || !recoveredNotice?.onRestart) return;
-            recoveredNotice.onRestart();
-          });
         }
       });
 
