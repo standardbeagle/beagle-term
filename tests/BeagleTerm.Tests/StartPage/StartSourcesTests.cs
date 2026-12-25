@@ -115,8 +115,8 @@ public sealed class StartSourcesTests : IDisposable
     public void Ssh_ReadsWhatTheConfigIncludes_UpToTheSameLimit()
     {
         var config = Path.Combine(_dir, "ssh_config");
-        File.WriteAllText(config, "Include more\nHost last\n");
-        File.WriteAllText(Path.Combine(_dir, "more"), "Host included\n");
+        File.WriteAllText(config, "Include more\nHost last\n  User me\n");
+        File.WriteAllText(Path.Combine(_dir, "more"), "Host included\n  User me\n");
         Assert.Equal(["included", "last"], new SshSource(config).Read().Entries.Select(e => e.Name));
 
         // One that includes itself twice doubles at each of sixteen levels; the limit ends it.
@@ -177,8 +177,8 @@ public sealed class StartSourcesTests : IDisposable
     {
         var config = Path.Combine(_dir, "ssh_config");
         var away = Path.Combine(_dir, "away");
-        File.WriteAllText(away, "Host away\n");
-        File.WriteAllText(config, $"Include \"{away}\"\nHost here\n");
+        File.WriteAllText(away, "Host away\n  User me\n");
+        File.WriteAllText(config, $"Include \"{away}\"\nHost here\n  User me\n");
         Assert.Equal(["here"], new SshSource(config, p => p == away).Read().Entries.Select(e => e.Name));
         Assert.Throws<IOException>(() => new SshSource(config, _ => true).Read());
     }
