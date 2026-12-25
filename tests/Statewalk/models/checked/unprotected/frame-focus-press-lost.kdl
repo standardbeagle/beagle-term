@@ -53,6 +53,7 @@ machine "Focus" {
     action "goIn" environment=#true description="the user presses in the page, reaches it by Tab or F6 while it is open, or presses its button" {
         move from="Elsewhere" to="Entered"
         move from="Taken" to="Entered"
+        move from="Believed" to="Entered"
         move from="Shut" to="Entered"
         move from="Asking" to="Entered"
         roles "user"
