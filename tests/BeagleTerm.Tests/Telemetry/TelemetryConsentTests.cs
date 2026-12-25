@@ -226,10 +226,11 @@ public sealed class TelemetryServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData(true, TelemetryMode.On)]
-    [InlineData(false, TelemetryMode.Off)]
-    public async Task AfterAnX_SettingsStillTakesEitherAnswer(bool allow, TelemetryMode mode)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AfterAnX_SettingsStillTakesEitherAnswer(bool allow)
     {
+        var mode = allow ? TelemetryMode.On : TelemetryMode.Off;
         Make().Close();
         var s = Make();
         s.Decide(allow);
