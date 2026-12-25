@@ -24,6 +24,10 @@ internal sealed partial class ProcessRpcHandler
 
     internal static readonly IReadOnlySet<string> Launchers = new HashSet<string>(StringComparer.Ordinal) { "operation", "template", "rerun", "addon" };
 
+    /// <summary>The person asked for this at a window: no agent, launcher or relay did (<see cref="SpawnAdmission"/>).</summary>
+    internal static bool StartedByThePerson(ServerClient client, JsonRpcRequest request) =>
+        SpawnAdmission.Decide(CallerIdentity.Of(client, request), request) == SpawnAdmission.Rule.StartsAtOnce;
+
     private const string SlotCancelled = "Cancelled while waiting for an agent slot";
 
     /// <summary>What the fleet decided for one spawn.</summary>

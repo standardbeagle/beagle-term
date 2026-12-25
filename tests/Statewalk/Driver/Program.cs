@@ -154,6 +154,7 @@ static class Program
                                 SaveDownloadDriver.Fixture => new SaveDownloadDriver(Path.Combine(scratch, "sd" + Guid.NewGuid().ToString("N")[..8])),
                                 StartFoundDriver.Fixture => new StartFoundDriver(),
                                 StartLooksDriver.Fixture => new StartLooksDriver(),
+                                FirstTaskDriver.Fixture => new FirstTaskDriver(Path.Combine(scratch, "q" + Guid.NewGuid().ToString("N")[..8])),
                                 DbLimitDriver.Fixture => new DbLimitDriver(Path.Combine(scratch, "db" + Guid.NewGuid().ToString("N")[..8])),
                                 DbLimitThreadDriver.Fixture => new DbLimitThreadDriver(),
                                 _ => null,
