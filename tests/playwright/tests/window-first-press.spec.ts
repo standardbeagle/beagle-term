@@ -6,12 +6,12 @@
  */
 import { chromium, expect, test, type Browser } from '@playwright/test';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { textarea } from '../fixtures';
 import { firstPressLands, pressPoster } from '../fixtures/press-page';
-import { testTempDir } from '../fixtures/temp';
+import { shortTempDir, testTempDir } from '../fixtures/temp';
 
 const bin = resolve(__dirname, '../../../src/BeagleTerm/bin/Debug/net10.0');
 
@@ -39,18 +39,20 @@ test('the first press on a shut page does what is under it, in the app window', 
   expect(existsSync(join(bin, 'wwwroot', 'index.html')), 'the app was built without its frontend (scripts/build-e2e.ps1)').toBe(true);
 
   const temp = testTempDir('app-window');
+  const sockets = shortTempDir();
   const sub = (name: string) => { const dir = temp.file(name); mkdirSync(dir, { recursive: true }); return dir; };
   const port = await freePort();
   // Its own instance and directories: nothing of the machine's app or of the suite's backend is read or written.
   const env: NodeJS.ProcessEnv = {
     ...process.env, BEAGLE_SERVER_LOG: undefined, BEAGLETERM_INSTANCE: 'press', BEAGLE_PATHS_FILE: temp.file('none'),
-    BEAGLE_RUNTIME_DIR: sub('r'), BEAGLE_DATA_DIR: sub('data'), BEAGLE_STATE_DIR: sub('state'), BEAGLE_LOG_DIR: sub('log'),
+    BEAGLE_RUNTIME_DIR: sockets.path, BEAGLE_DATA_DIR: sub('data'), BEAGLE_STATE_DIR: sub('state'), BEAGLE_LOG_DIR: sub('log'),
     BEAGLE_CRASH_DIR: sub('crash'), BEAGLE_PLUGINS_DIR: sub('plugins'), BEAGLE_DEBUG_LOG_DIR: sub('debug'),
     BEAGLE_TRANSCRIPT_DIR: 'off', BEAGLE_HISTORY_FILE: temp.file('history'), BEAGLE_UPDATE: 'off', BEAGLE_AGENT_PLUGIN: 'off',
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`
   };
   const out = openSync(temp.file('app.txt'), 'w');
   let child: ChildProcess | undefined;
+  let ended: string | undefined;
   let browser: Browser | undefined;
   cleanUp = async () => {
     child?.kill();
@@ -58,12 +60,15 @@ test('the first press on a shut page does what is under it, in the app window', 
     if (existsSync(daemon)) spawnSync(daemon, ['--stop-local'], { env, timeout: 30_000, stdio: 'ignore', windowsHide: true });
     await Promise.race([browser?.close().catch(() => {}), new Promise((r) => setTimeout(r, 10_000))]);
     closeSync(out);
-    temp.dispose();
+    try { temp.dispose(); } finally { sockets.dispose(); }
   };
   try {
     child = spawn(app, [], { cwd: temp.path, env, stdio: ['ignore', out, out], windowsHide: true });
-    await expect.poll(async () => fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.ok, () => false),
-      { message: 'the app window did not start', timeout: 60_000 }).toBe(true);
+    child.on('error', (err) => { ended = err.message; });
+    child.on('exit', (code, signal) => { ended ??= `exit ${code ?? signal}`; });
+    await expect.poll(async () => ended ?? fetch(`http://127.0.0.1:${port}/json/version`).then((r) => (r.ok ? 'up' : `status ${r.status}`), () => 'no answer'),
+      { message: 'the app window did not start', timeout: 90_000 }).toMatch(/^up$|^exit|^spawn/);
+    expect(ended, 'the app ended instead of opening its window').toBeUndefined();
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
     console.log(`app window: ${browser.version()}`);
     await expect.poll(() => browser!.contexts()[0]?.pages().length ?? 0).toBeGreaterThan(0);
@@ -79,6 +84,8 @@ test('the first press on a shut page does what is under it, in the app window', 
     await firstPressLands(page, pressPoster(temp), 'app-window');
   } catch (err) {
     console.log(readFileSync(temp.file('app.txt'), 'utf8').slice(-2000));
+    for (const log of readdirSync(temp.file('debug'), { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.log')))
+      console.log(`${log}:\n${readFileSync(temp.file('debug', log), 'utf8').split('\n').slice(-40).map((line) => line.slice(0, 240)).join('\n')}`);
     throw err;
   }
 });
