@@ -20,6 +20,12 @@ public interface ISessionContext : IDisposable
     string? Host { get; }
 
     /// <summary>
+    /// The other computer this session's paths are on; null when they are this one's. A path of another host names
+    /// nothing here, or worse, a different file.
+    /// </summary>
+    string? OtherComputer => null;
+
+    /// <summary>
     /// Execute a command, streaming output/object/error callbacks. Returns the command's
     /// exit code: the real $LASTEXITCODE for a failed native command, 0 on success, -1 when
     /// cancelled (which is also reported through <paramref name="onError"/>). Callers that don't need the code can simply await and ignore the result.
