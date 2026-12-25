@@ -28,7 +28,7 @@ machine "Item" {
         move from="HeldForM" to="Gone"
         move from="HeldForN" to="Gone"
         roles "daemon"
-        requires "m in (Idle, Done, TakenBack, Cut) and n in (Idle, Done, TakenBack, Cut)" bound=#true
+        requires "m in (Idle, Done, TakenBack, NoWord, Cut) and n in (Idle, Done, TakenBack, NoWord, Cut)" bound=#true
         requires "c is Started or d is Started" bound=#true
         effect instance="e" from="Edited" to="Same"
     }
@@ -58,10 +58,10 @@ machine "Copy" {
         roles "daemon"
         requires "h in (HeldForM, Gone) and d in (Absent, Held) and not (n is Removed)" bound=#true
     }
-    action "remove-c" environment=#true description="cut short: the user removes the copy, the item is still on its host or goes on as the other copy" {
+    action "remove-c" environment=#true description="the user removes the copy, also while the move is under way: the item is still on its host or goes on as the other copy" {
         move from="Held" to="Absent"
         roles "daemon"
-        requires "m is Cut" bound=#true
+        requires "lm is Over" bound=#true
         requires "not (h is Gone) or d in (Waiting, Started)" bound=#true
     }
     action "start-c" environment=#true description="its turn comes on the other host" {
@@ -82,10 +82,10 @@ machine "SecondCopy" {
         roles "daemon"
         requires "h in (HeldForN, Gone) and c in (Absent, Held) and not (m is Removed)" bound=#true
     }
-    action "remove-d" environment=#true description="cut short: the user removes the copy, the item is still on its host or goes on as the other copy" {
+    action "remove-d" environment=#true description="the user removes the copy, also while the move is under way: the item is still on its host or goes on as the other copy" {
         move from="Held" to="Absent"
         roles "daemon"
-        requires "n is Cut" bound=#true
+        requires "ln is Over" bound=#true
         requires "not (h is Gone) or c in (Waiting, Started)" bound=#true
     }
     action "start-d" environment=#true description="its turn comes on the other host" {
@@ -99,9 +99,10 @@ machine "HandOver" {
     state "HeldHere" observe="its host has said that it is held back for this move"
     state "Added" observe="the other host has said that it has it"
     state "Refused" observe="its host has said that it is not this move's any more"
-    state "NotSaved" observe="its host has said that it could not save the removal, or that the task was changed"
+    state "NotSaved" observe="its host has said that it could not save the removal, that the task was changed, or that the move took too long"
     state "CopyGone" observe="the other host has said that the copy is gone"
     state "Removed" observe="its host has said that it is gone there"
+    state "NoWord" terminal=#true observe="its host has not said whether it is gone there: the user is told"
     state "Done" terminal=#true observe="plan:rehost:result"
     state "TakenBack" terminal=#true observe="plan:rehost:error; the item stays on its host"
     state "Cut" terminal=#true observe="the window is gone, a host gave no word, or the copy goes on: the user is told"
@@ -128,6 +129,19 @@ machine "HandOver" {
     action "remove-here-m" description="backlog.remove {move} on its host" {
         move from="Added" to="Removed"
         roles "window"
+        requires "lm is Open" bound=#true
+        requires "h is HeldForM" bound=#true
+        requires "e is Same" bound=#true
+        effect instance="h" from="HeldForM" to="Gone"
+    }
+    action "no-word-m" environment=#true description="backlog.remove {move} was sent, and no word comes: the user is told" {
+        move from="Added" to="NoWord"
+        roles "daemon"
+    }
+    action "late-remove-m" environment=#true description="that removal is done after all" {
+        move from="NoWord" to="Cut"
+        roles "daemon"
+        requires "lm is Open" bound=#true
         requires "h is HeldForM" bound=#true
         requires "e is Same" bound=#true
         effect instance="h" from="HeldForM" to="Gone"
@@ -137,13 +151,19 @@ machine "HandOver" {
         roles "window"
         requires "not (h is HeldForM)" bound=#true
     }
+    action "copy-gone-m" description="backlog.remove of the copy, which the user has removed already" {
+        move from="Refused" to="TakenBack"
+        move from="NotSaved" to="CopyGone"
+        roles "window"
+        requires "c is Absent" bound=#true
+    }
     action "drop-copy-m" description="backlog.remove {ifHeld} of the copy" {
         move from="Refused" to="TakenBack"
         roles "window"
         requires "c is Held" bound=#true
         effect instance="c" from="Held" to="Absent"
     }
-    action "not-saved-m" description="its host can't write the removal down, or says that the task was changed" {
+    action "not-saved-m" description="its host can't write the removal down, or says that the task was changed or the move took too long" {
         move from="Added" to="NotSaved"
         roles "window"
         requires "h is HeldForM" bound=#true
@@ -187,9 +207,10 @@ machine "SecondHandOver" {
     state "HeldHere" observe="its host has said that it is held back for this move"
     state "Added" observe="the other host has said that it has it"
     state "Refused" observe="its host has said that it is not this move's any more"
-    state "NotSaved" observe="its host has said that it could not save the removal, or that the task was changed"
+    state "NotSaved" observe="its host has said that it could not save the removal, that the task was changed, or that the move took too long"
     state "CopyGone" observe="the other host has said that the copy is gone"
     state "Removed" observe="its host has said that it is gone there"
+    state "NoWord" terminal=#true observe="its host has not said whether it is gone there: the user is told"
     state "Done" terminal=#true observe="plan:rehost:result"
     state "TakenBack" terminal=#true observe="plan:rehost:error; the item stays on its host"
     state "Cut" terminal=#true observe="the window is gone, a host gave no word, or the copy goes on: the user is told"
@@ -216,6 +237,19 @@ machine "SecondHandOver" {
     action "remove-here-n" description="backlog.remove {move} on its host" {
         move from="Added" to="Removed"
         roles "window"
+        requires "ln is Open" bound=#true
+        requires "h is HeldForN" bound=#true
+        requires "e is Same" bound=#true
+        effect instance="h" from="HeldForN" to="Gone"
+    }
+    action "no-word-n" environment=#true description="backlog.remove {move} was sent, and no word comes: the user is told" {
+        move from="Added" to="NoWord"
+        roles "daemon"
+    }
+    action "late-remove-n" environment=#true description="that removal is done after all" {
+        move from="NoWord" to="Cut"
+        roles "daemon"
+        requires "ln is Open" bound=#true
         requires "h is HeldForN" bound=#true
         requires "e is Same" bound=#true
         effect instance="h" from="HeldForN" to="Gone"
@@ -225,13 +259,19 @@ machine "SecondHandOver" {
         roles "window"
         requires "not (h is HeldForN)" bound=#true
     }
+    action "copy-gone-n" description="backlog.remove of the copy, which the user has removed already" {
+        move from="Refused" to="TakenBack"
+        move from="NotSaved" to="CopyGone"
+        roles "window"
+        requires "d is Absent" bound=#true
+    }
     action "drop-copy-n" description="backlog.remove {ifHeld} of the copy" {
         move from="Refused" to="TakenBack"
         roles "window"
         requires "d is Held" bound=#true
         effect instance="d" from="Held" to="Absent"
     }
-    action "not-saved-n" description="its host can't write the removal down, or says that the task was changed" {
+    action "not-saved-n" description="its host can't write the removal down, or says that the task was changed or the move took too long" {
         move from="Added" to="NotSaved"
         roles "window"
         requires "h is HeldForN" bound=#true
@@ -265,6 +305,28 @@ machine "SecondHandOver" {
         move from="NotSaved" to="Cut"
         move from="CopyGone" to="Cut"
         move from="Removed" to="Cut"
+        roles "daemon"
+    }
+}
+
+machine "MoveTime" {
+    state "Open" initial=#true terminal=#true observe="its host still takes the item out for this move; the other host refuses to remove the copy for the user"
+    state "Over" terminal=#true observe="its host does not any more, and since then the copy can be removed"
+    instance "lm"
+
+    action "over-m" environment=#true description="a minute has passed since the hold on the one host, and more on the other since the copy came" {
+        move from="Open" to="Over"
+        roles "daemon"
+    }
+}
+
+machine "SecondMoveTime" {
+    state "Open" initial=#true terminal=#true observe="its host still takes the item out for this move; the other host refuses to remove the copy for the user"
+    state "Over" terminal=#true observe="its host does not any more, and since then the copy can be removed"
+    instance "ln"
+
+    action "over-n" environment=#true description="a minute has passed since the hold on the one host, and more on the other since the copy came" {
+        move from="Open" to="Over"
         roles "daemon"
     }
 }

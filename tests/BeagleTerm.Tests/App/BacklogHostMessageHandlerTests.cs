@@ -414,6 +414,101 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         Assert.Null(Assert.Single(_here.Items).HeldAt);
     }
 
+    /// <summary>Its host was slow. By then the user may have acted on what they saw, so the move ends and the item goes on where it was.</summary>
+    [Fact]
+    public async Task AMoveThatTookTooLong_LeavesItGoingOnWhereItWas()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        _there.After = ("backlog.add", () => _here.Time.Advance(BacklogMove.Lasts));
+        var (type, said) = await RehostAsync(id);
+        Assert.Equal(("plan:rehost:error", "It stays on its host. The move took too long."), (type, said.GetProperty("error").GetString()));
+        Assert.Null(Assert.Single(_here.Items).HeldAt);
+        Assert.Empty(_there.Items);
+    }
+
+    /// <summary>Removed while the item can still be taken out on its host, the copy could be the last there was.</summary>
+    [Fact]
+    public async Task TheCopy_CanBeRemoved_OnlyOnceTheItemCannotGoAnyMore()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        var early = BacklogService.Outcome.Done;
+        _there.After = ("backlog.add", () => early = _there.Backlog.Service.Remove(Assert.Single(_there.Items).Id));
+        Assert.Equal("plan:rehost:result", (await RehostAsync(id)).Type);
+        Assert.Equal(BacklogService.Outcome.Moving, early);
+        var copy = Assert.Single(_there.Items).Id;
+        _there.Time.Advance(BacklogArrival.Stays);
+        Assert.Equal(BacklogService.Outcome.Done, _there.Backlog.Service.Remove(copy));
+    }
+
+    /// <summary>The window is gone, or a host is stuck: both say why they wait, and what was asked then changes nothing later.</summary>
+    [Fact]
+    public async Task OneCutShort_SaysOnBothHosts_ThatItMayBeOnTheOther_AndIsNotTakenOutLater()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        _here.Silent = "backlog.remove";
+        Assert.Equal("no-word", (await RehostAsync(id)).Payload.GetProperty("code").GetString());
+        _here.Silent = null;
+        Assert.Contains("being moved to another host", await WhyAsync(_here));
+        Assert.Contains("came from another host", await WhyAsync(_there));
+        var (move, copy) = (Assert.Single(_here.Items).Move!.By, Assert.Single(_there.Items).Id);
+        _here.Time.Advance(BacklogMove.Lasts);
+        _there.Time.Advance(BacklogArrival.Stays);
+        Assert.Equal(BacklogService.Outcome.Late, _here.Backlog.Service.Remove(id, move: move));
+        Assert.Equal(BacklogService.Outcome.Late, _there.Backlog.Service.Remove(copy, ifHeld: true, move: move));
+        // The user holds it now, and no move does.
+        Assert.Equal(BacklogService.Outcome.Done, _there.Backlog.Service.SetHeld(copy, false).Outcome);
+        _there.Time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(BacklogService.Outcome.Done, _there.Backlog.Service.SetHeld(copy, true).Outcome);
+        Assert.StartsWith("You put it back", await WhyAsync(_there));
+    }
+
+    /// <summary>The other host does not know the item it waits for, and nothing would ever free the one that waits for it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OneThatWaitsForAnother_OrIsWaitedFor_StaysWithIt(bool theOneThatWaits)
+    {
+        var (needed, waits) = (await _here.AddAsync("First"), await _here.AddAsync("Then"));
+        LetWait(waits, needed);
+        var (type, said) = await RehostAsync(theOneThatWaits ? waits : needed);
+        Assert.Equal(("plan:rehost:error", "linked"), (type, said.GetProperty("code").GetString()));
+        Assert.All(_here.Items, i => Assert.Null(i.HeldAt));
+        Assert.Empty(_there.Items);
+    }
+
+    [Fact]
+    public async Task OneThatIsWaitedForMeanwhile_Stays()
+    {
+        var (id, other) = (await _here.AddAsync("First"), await _here.AddAsync("Then"));
+        _there.After = ("backlog.add", () => LetWait(other, id));
+        Assert.Equal("linked", (await RehostAsync(id)).Payload.GetProperty("code").GetString());
+        Assert.All(_here.Items, i => Assert.Null(i.HeldAt));
+        Assert.Empty(_there.Items);
+    }
+
+    /// <summary>A daemon says why it refuses. Anything else may have come after the step was done.</summary>
+    [Fact]
+    public async Task AnErrorThatNamesNoReason_IsNoRefusal()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        (_there.Refuse, _there.RefuseReason) = ("backlog.add", null);
+        Assert.Equal("no-word", (await RehostAsync(id)).Payload.GetProperty("code").GetString());
+        Assert.NotNull(Assert.Single(_here.Items).HeldAt);
+    }
+
+    private void LetWait(string id, string needed)
+    {
+        var at = _here.Time.GetUtcNow().UtcDateTime;
+        var (_, _, problem) = _here.Backlog.Service.SetPlan(id, new WorkPlan
+        {
+            Summary = "x", Touches = ["src/one"], CheckedCommit = new string('a', 40), CheckedAt = at, Revision = 0, WrittenBy = "agent", WrittenAt = at, DependsOn = [needed],
+        }, 0);
+        Assert.Null(problem);
+    }
+
+    private static async Task<string> WhyAsync(Host host) => (await host.SendRequestAsync("backlog.list", new { })).Result!.Value
+        .GetProperty("items")[0].GetProperty("planning").GetProperty("why").GetProperty("text").GetString()!;
+
     private Task<(string Type, JsonElement Payload)> RehostAsync(string id) => SendAsync("plan:rehost", new { hostKey = "local", id, to = _to });
 
     private async Task<(string Type, JsonElement Payload)> SendAsync(string type, object payload)
@@ -429,7 +524,8 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         public readonly BacklogRpcHandler Backlog;
         public double Cpu = 1;
         public string? Refuse, Silent, Unknown;
-        public string RefuseReason = "too-many";
+        public string? RefuseReason = "too-many";
+        public readonly FakeTimeProvider Time = new(new DateTimeOffset(2026, 12, 24, 9, 0, 0, TimeSpan.Zero));
         public readonly List<string> Asked = [];
         public bool DoneAnyway;
         public (string Method, Action Act)? After;
@@ -437,10 +533,9 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
 
         public Host(string dir)
         {
-            var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 24, 9, 0, 0, TimeSpan.Zero));
-            var projects = new ProjectRegistry(null, time, home: Path.Combine(dir, "home"));
+            var projects = new ProjectRegistry(null, Time, home: Path.Combine(dir, "home"));
             projects.Record("/w/app", new RepoIdentity(RepoIdentityStates.Repo, "/w/app", "/w/app", "main", false, "github.com/acme/app"), opened: false);
-            var service = new BacklogService(new BacklogStore(null), time, maxRunning: 2, plansFirst: true) { NudgeOnChange = false, ProjectRoot = _ => dir };
+            var service = new BacklogService(new BacklogStore(null), Time, maxRunning: 2, plansFirst: true) { NudgeOnChange = false, ProjectRoot = _ => dir };
             Backlog = new BacklogRpcHandler(service, projects)
             {
                 HasAgent = _ => true,
