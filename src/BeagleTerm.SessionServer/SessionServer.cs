@@ -455,17 +455,43 @@ public sealed partial class SessionServer : IAsyncDisposable
     private void WireBackupAlerts(Secrets.SecretBackupService backup)
     {
         const string category = "secrets-backup";
-        var store = _noticeHandler.Store;
-        backup.Alert = (key, title, body) => store.Add(new Posts.Post("", Posts.AnswerDelivery.UnfiledKey, Posts.AnswerDelivery.UnfiledName,
+        backup.Alert = (key, title, body) => RaiseAlert(category, key, title, body);
+        backup.ClearAlert = key => ClearAlert(category, key);
+    }
+
+    /// <summary>
+    /// A chat taken over after a crash is not read until this daemon can replace the secrets it was given: said while it
+    /// lasts, or the chat would stand still for no reason anybody can see.
+    /// </summary>
+    private void SayWhenChatsWaitForSecrets()
+    {
+        const string category = "chat-waits-for-secrets";
+        // A server that went down while it said so left it standing, and a chat that ended since is not asked about again.
+        ClearAlert(category);
+        _processHandler.ChatWaitsForSecrets = (chat, names) =>
+        {
+            if (names is null) ClearAlert(category, chat.Id);
+            else RaiseAlert(category, chat.Id, "A chat is waiting for its secrets",
+                $"BeagleTerm's background service was restarted while {chat.GivenName ?? chat.Model.Name} was running. What the chat "
+                + $"writes is not read until the service has {string.Join(", ", names)} again, so that no value ends up in the saved conversation. "
+                + "If a window asks whether to share them with this computer, allow it, or open Settings > Secrets and make them available. "
+                + "Without them the chat stays as it is; of what it writes meanwhile, the oldest may be lost.");
+        };
+    }
+
+    /// <summary>A standing problem of this daemon's own, one per key, shown in the Inbox until <see cref="ClearAlert"/> (with no key, all of its category).</summary>
+    private void RaiseAlert(string category, string key, string title, string body) =>
+        _noticeHandler.Store.Add(new Posts.Post("", Posts.AnswerDelivery.UnfiledKey, Posts.AnswerDelivery.UnfiledName,
             "action", "warning", category, key, title, body, null, [], new Posts.PostFrom(null, "BeagleTerm", null),
             default, default, null, null));
-        backup.ClearAlert = key =>
-        {
-            var open = store.List(Posts.AnswerDelivery.UnfiledKey)
-                .Where(p => p.Category == category && p.Key == key && p.From.ProcessId is null && p.Resolved is null)
-                .Select(p => p.Id).ToList();
-            if (open.Count > 0) store.Resolve(open, "fixed");
-        };
+
+    private void ClearAlert(string category, string? key = null)
+    {
+        var store = _noticeHandler.Store;
+        var open = store.List(Posts.AnswerDelivery.UnfiledKey)
+            .Where(p => p.Category == category && (key is null || p.Key == key) && p.From.ProcessId is null && p.Resolved is null)
+            .Select(p => p.Id).ToList();
+        if (open.Count > 0) store.Resolve(open, "fixed");
     }
 
     /// <summary>
@@ -1042,6 +1068,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private void WireEvents()
     {
+        SayWhenChatsWaitForSecrets();
         _eventLog = _isolatedStateRoot is null
             ? Events.EventLog.Open(BeagleTermPaths.DataDirectory)
             : new Events.EventLog(Path.Combine(_isolatedStateRoot, "events"));

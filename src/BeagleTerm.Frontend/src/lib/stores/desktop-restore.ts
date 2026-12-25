@@ -1891,12 +1891,18 @@ export function createDesktopRestore(deps: RestoreDeps) {
           // Reopened read-only over the daemon's persisted stream when the restart took it, or when
           // the CLI exited and the daemon says it kept the transcript (an exit keeps it; only Close
           // forgets) — the daemon's verdict, the same one the journals give as `transcriptKept`.
+          const verdict = verdictFor(outcome.value.verdicts, r.sessionId).verdict;
+          // It may still run (a server that crashed left it, and the new one has not reached it yet): opened read-only it
+          // would offer to resume, beside the CLI that writes the conversation. Reported, and verified again.
+          if (verdict === 'unverified' || verdict === 'alive') return false;
           const kept = Array.isArray(outcome.value.keptTranscripts) && outcome.value.keptTranscripts.includes(r.sessionId);
-          if (!kept && verdictFor(outcome.value.verdicts, r.sessionId).verdict !== 'daemon-restarted') return false;
+          if (!kept && verdict !== 'daemon-restarted') return false;
           recovered.push(r);
           return true;
         },
         (again) => queueClaudeRestores(desktopId, ownerProcessId, again, sessionManagerId));
+      // Verified again and running after all: the report goes, its record stays.
+      for (const r of live) if (interruptions.reasonFor(r.sessionId) === 'unverified') interruptions.recovered(r.sessionId);
       publishAgentRestores(desktopId, ownerProcessId, 'claude', sessionManagerId, live, recovered);
       flushSync();
     });

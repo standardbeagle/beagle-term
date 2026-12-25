@@ -1040,6 +1040,8 @@ public sealed partial class SessionServer
         }
         var byManager = new Dictionary<string, List<ManagedProcess>>(StringComparer.Ordinal);
         using var ticks = EnsureActivityPublisher().HoldTicks();
+        // Every token before any output is read: one terminal may print another's.
+        foreach (var handed in manifest.Processes.Concat(manifest.Pipes ?? [])) ProcessTokens.Restore(handed.Id, handed.Token, handed.QuestionToken);
         for (var index = 0; index < manifest.Processes.Count; index++)
         {
             var handed = manifest.Processes[index];
@@ -1069,12 +1071,7 @@ public sealed partial class SessionServer
                 PriorOperationIds = handed.PriorOperationIds ?? [],
             };
             managed.SeedScreen(handed.Screen);
-            if (package.Replays is { } replays)
-            {
-                // Its token first: a replay is raw output, and a token it holds is replaced on the screen as it always was.
-                ProcessTokens.Restore(handed.Id, handed.Token, handed.QuestionToken);
-                managed.SeedReplay(replays[index]);
-            }
+            if (package.Replays is { } replays) managed.SeedReplay(replays[index]);
             // The seeded screen is the stream up to here: a crash note written before the next output must say so.
             if (connection is HostPtyConnection hosted)
             {
@@ -1107,6 +1104,8 @@ public sealed partial class SessionServer
                 PriorOperationIds = handed.PriorOperationIds ?? [],
             };
             if (handed.PipeState is { } state) managed.RestorePipeState(state, _transcripts, ClaudeResumeFor(handed.Id, state));
+            // The restored state is the stream up to here: a crash note written before the next output must say so.
+            if (package.PipeConnection(index) is HostPtyConnection hosted) managed.Pump.StreamResumesAt(hosted.Consumed);
             managed.RestoreProgramState(handed.Program);
             managed.RestoreActivity(handed.Activity, DateTime.UtcNow);
             managed.TypedKeys.Restore(handed.TypedKeys);
