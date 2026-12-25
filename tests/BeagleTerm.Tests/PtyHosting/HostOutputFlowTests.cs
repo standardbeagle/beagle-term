@@ -229,7 +229,7 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
     {
         var server = new PtyScreen("server", 120, 30);
         server.Feed("line-000001\r\nline-0000"u8);
-        var snapshot = Encoding.UTF8.GetBytes(server.TrySerialize()!);
+        var snapshot = Convert.FromBase64String(server.TrySerialize()!);
         var rest = "02\r\nline-000003"u8.ToArray();
 
         Assert.DoesNotContain("line-000002", Encoding.UTF8.GetString([.. snapshot, .. rest]));
