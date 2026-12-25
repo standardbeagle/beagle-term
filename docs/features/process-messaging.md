@@ -373,6 +373,12 @@ A note is sent once per wait: on the transition into `needs-input` as the activi
 `MinAttentionNoteSpacing` (15s) apart. A wait that starts inside that window is held, not dropped:
 it is noted once the spacing has passed, if the child is still waiting.
 
+### Started by an agent (`BEAGLE_STARTED_BY`)
+
+An operation does not get its caller's environment. When an agent runs `bctl op start` (a variable of its
+tool, such as `CLAUDECODE`, says so) or calls MCP `run_command`, the child gets `BEAGLE_STARTED_BY=agent`,
+so that a tool in it can tell an agent's work from the user's. Without it the child counts as the user's.
+
 ### End with parent (`process.spawn {endWithParent: true}`)
 
 By default a child outlives its parent: `op start` exists to run work that outlives you. When it

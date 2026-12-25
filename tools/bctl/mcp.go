@@ -635,7 +635,7 @@ func terminalMCPTools() []mcpTool {
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
 					opID, procID, err := startSpawn(c, spawnSpec{cwd: cwd, command: command, template: template,
-						task: strArg(a, "task"), title: strArg(a, "name"), env: reportEnv(strArg(a, "report_to")),
+						task: strArg(a, "task"), title: strArg(a, "name"), env: byAgent(reportEnv(strArg(a, "report_to")), true),
 						endWithParent: boolArg(a, "end_with_parent"), longLived: boolArg(a, "long_lived"),
 						rerun: boolArg(a, "rerun"), tags: strListArg(a, "tags"), secrets: strListArg(a, "secrets")})
 					if err != nil {
