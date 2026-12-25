@@ -204,7 +204,7 @@ public sealed class ProjectGoalsTests : IDisposable
         await using var terminal = new Connection(Handler(host), new() { ["callerToken"] = ProcessTokens.Issue(_terminal) });
         var from = new GoalSuggester("another");
         foreach (var branch in new[] { "branch:old", "branch:older" }) host.Goals.Suggest(Key, branch, new HashSet<string> { branch }, null, "Old", null, from);
-        _time.Advance(TimeSpan.FromMinutes(1));
+        _time.Advance(TimeSpan.FromDays(31));
 
         // No pull request was read yet, then not all of them.
         Assert.Equal("full", await terminal.Reason("goal.suggest", new { title = "Ship it" }));
@@ -220,6 +220,43 @@ public sealed class ProjectGoalsTests : IDisposable
         _unplaced = false;
         await terminal.Call<GoalSuggestion>("goal.suggest", new { title = "Ship it" });
         Assert.Equal(["Old", "Ship it"], host.Goals.Read().Suggestions.Select(s => s.Suggestion.Title).Order());
+    }
+
+    [Fact]
+    public async Task ASuggestionForWorkThatIsGone_StaysThirtyDays_AndWhileTheGoalsCannotBeRead()
+    {
+        var gh = new GitHubReposTests.Gh();
+        gh.Body = gh.Body.Replace("\"totalCount\":70", "\"totalCount\":1");
+        var unread = false;
+        var goals = new GoalStore(Path.Combine(_temp.Path, "small.db"), _time, new GoalStore.Limits(Suggestions: 2))
+        {
+            BeforeBegin = () =>
+            {
+                if (!unread) return;
+                unread = false;
+                throw new IOException("not now");
+            },
+        };
+        var host = Host(gh, goals);
+        await using var terminal = new Connection(Handler(host), new() { ["callerToken"] = ProcessTokens.Issue(_terminal) });
+        void Old(string title) => goals.Suggest(Key, "branch:old", new HashSet<string> { "branch:old" }, null, title, null, new GoalSuggester("another"));
+        string[] Kept() => [.. goals.Read().Suggestions.Select(s => s.Suggestion.Title).Order(StringComparer.Ordinal)];
+        Old("Of day 0");
+        _time.Advance(TimeSpan.FromDays(2));
+        Old("Of day 2");
+        _time.Advance(TimeSpan.FromDays(29));
+        await host.GitHub.GetAsync(_web.OriginUrl, false, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+
+        // What the user is shown is read first; the change itself finds the file again.
+        unread = true;
+        Assert.Equal("full", await terminal.Reason("goal.suggest", new { title = "Ship it" }));
+        Assert.False(unread);
+        Assert.Equal(["Of day 0", "Of day 2"], Kept());
+
+        await terminal.Call<GoalSuggestion>("goal.suggest", new { title = "Ship it" });
+        Assert.Equal(["Of day 2", "Ship it"], Kept());
+        Assert.Equal("full", await terminal.Reason("goal.suggest", new { title = "Another" }));
+        Assert.Equal(["Of day 2", "Ship it"], Kept());
     }
 
     [Fact]
