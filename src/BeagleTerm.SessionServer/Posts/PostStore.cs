@@ -15,7 +15,7 @@ namespace BeagleTerm.SessionServer.Posts;
 /// posted it, keyed by that host's project key; the window merges hosts.
 ///
 /// <para>
-/// A post that only informs is deleted when dismissed or withdrawn. A post that asked (<see cref="Post.Asks"/>)
+/// A post that only informs is deleted when dismissed or withdrawn. A post that asked (<see cref="InboxRule.WasQuestion"/>)
 /// is closed instead — <c>dismissed</c> / <c>withdrawn</c>, or <c>answered</c> with the answer — and kept as the
 /// record of what was asked and answered (what the review archive used to be).
 /// </para>
@@ -23,7 +23,9 @@ namespace BeagleTerm.SessionServer.Posts;
 /// Bounds: <see cref="MaxPerProject"/> per project, <see cref="MaxPosts"/> and <see cref="MaxBytes"/> in all (a
 /// frame's page counted once per distinct page). Over a bound the oldest CLOSED-and-read post goes first, then the
 /// oldest read, then the oldest unread — never the one being added — each logged and announced (<see cref="Removed"/>
-/// with <c>over-cap</c>). Nothing leaves by age.
+/// with <c>over-cap</c>). A question that still waits for the user is never one of them (<see cref="StillWaits"/>): a project may
+/// go over its bound with those, and over the store's own bounds a terminal's new post is refused (<see cref="PostStoreFull"/>).
+/// Nothing leaves by age.
 /// </para>
 /// <para>
 /// Persisted in <c>posts.db</c> (SQLite, WAL, unpooled). On first open it imports <c>notices.db</c> and
@@ -35,6 +37,12 @@ namespace BeagleTerm.SessionServer.Posts;
 /// </summary>
 internal sealed class PostStore
 {
+    /// <summary>What <see cref="Add(Post)"/> throws when only questions that still wait are left and there is no room for more.</summary>
+    internal sealed class PostStoreFull() : InvalidOperationException("Too many questions wait for the user on this host")
+    {
+        internal const string Reason = "full";
+    }
+
     internal const int MaxPerProject = 200;
     internal const int MaxPosts = 3000;
     internal const long MaxBytes = 192L * 1024 * 1024;
@@ -388,6 +396,12 @@ internal sealed class PostStore
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
+    /// <summary>
+    /// Posted again in its own place within the last second: a press that does not say which version it was made on
+    /// (a client from before <c>seen</c>) may have been meant for the one before.
+    /// </summary>
+    internal bool JustReplaced(Post p) => p.PostedAt is { } at && at > p.CreatedAt && Now - at < TimeSpan.FromSeconds(1);
+
     private static readonly AsyncLocal<string?> Acting = new();
 
     /// <summary>
@@ -477,6 +491,7 @@ internal sealed class PostStore
         before = null;
         Post stored;
         List<Post> evicted;
+        bool full;
         lock (_lock)
         {
             var now = Now;
@@ -484,7 +499,7 @@ internal sealed class PostStore
             if (at >= 0)
             {
                 var old = _posts[at];
-                stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, PostedAt = now, ReadAt = null, ClearedAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
+                stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, PostedAt = now, ReadAt = null, ClearedAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null, AskedBefore = AskersBefore(old, draft) };
                 _posts.RemoveAt(at);
                 before = old;
             }
@@ -494,12 +509,33 @@ internal sealed class PostStore
             }
             _posts.Add(stored);
             evicted = EvictLocked(stored);
+            // BeagleTerm's own posts are few and keyed; what terminals post is what the bounds are for.
+            full = stored.From.ProcessId is not null && OverBoundsLocked();
+            if (full)
+            {
+                _posts.Remove(stored);
+                if (before is not null) _posts.Insert(Math.Min(at, _posts.Count), before);
+            }
+        }
+        if (full)
+        {
+            if (evicted.Count > 0) Removed?.Invoke(evicted, "over-cap");
+            ServerLog.Log($"post store: full of questions that wait for the user; refused one from {stored.From.ProcessId}");
+            throw new PostStoreFull();
         }
         Persist(stored);
         WritePage(stored);
         if (evicted.Count > 0) Removed?.Invoke(evicted, "over-cap");
         Changed?.Invoke(stored);
         return stored;
+    }
+
+    /// <summary>Who asked under this key before <paramref name="next"/> does, latest last.</summary>
+    private static IReadOnlyList<string>? AskersBefore(Post old, Post next)
+    {
+        const int kept = 8;
+        List<string> before = [.. (old.AskedBefore ?? []).Append(old.From.ProcessId ?? "").Where(p => p.Length > 0 && p != next.From.ProcessId).Distinct().TakeLast(kept)];
+        return before.Count > 0 ? before : null;
     }
 
     /// <summary>
@@ -523,6 +559,13 @@ internal sealed class PostStore
 
     internal static string NewId() => "n-" + Guid.NewGuid().ToString("N")[..16];
 
+    /// <summary>A question nobody has dealt with, whose asker may still hear: only its own end takes it away, never a bound.</summary>
+    internal static bool StillWaits(Post n) =>
+        InboxRule.IsQuestion(n) && n.InQueue && n.State == Post.Open && n.Answer is null && n.Pressed is null && n.Resolved is null
+        && (n.Round is null || !ProgramQuestion.RoundState.IsClosed(n));
+
+    private bool OverBoundsLocked() => _posts.Count > _maxPosts || TotalBytesLocked() > _maxBytes;
+
     private List<Post> EvictLocked(Post adding)
     {
         List<Post> evicted = [];
@@ -537,12 +580,12 @@ internal sealed class PostStore
         // Closed and read first, then read, then the rest; the oldest of each first.
         static int Rank(Post n) => n.ReadAt is null ? 2 : n.State != Post.Open || n.Resolved is not null || !n.InQueue ? 0 : 1;
         Post? Oldest(Func<Post, bool> scope) =>
-            _posts.Where(n => n.Id != adding.Id && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
+            _posts.Where(n => n.Id != adding.Id && !StillWaits(n) && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
 
         while (_posts.Count(n => n.ProjectKey == adding.ProjectKey) > _maxPerProject
                && Oldest(n => n.ProjectKey == adding.ProjectKey) is { } v)
             Drop(v, $"over {_maxPerProject} posts in {adding.ProjectKey}");
-        while ((_posts.Count > _maxPosts || TotalBytesLocked() > _maxBytes) && Oldest(_ => true) is { } v)
+        while (OverBoundsLocked() && Oldest(_ => true) is { } v)
             Drop(v, "over the store's bounds");
         if (evicted.Count > 0) DropUnusedPagesLocked();
         return evicted;
@@ -610,7 +653,7 @@ internal sealed class PostStore
             var now = Now;
             foreach (var n in _posts.Where(n => Matches(n, ids, projectKey) && (allow?.Invoke(n) ?? true)).ToList())
             {
-                if (n.Asks)
+                if (InboxRule.WasQuestion(n))
                 {
                     if (!n.InQueue) continue;
                     // An answered (or otherwise closed) one keeps its state and only leaves the queue.
@@ -620,9 +663,11 @@ internal sealed class PostStore
                         ReadAt = n.ReadAt ?? now,
                         Resolved = n.Resolved ?? new PostResolved(reason, now, ActingOn),
                         DismissedAt = now,
+                        DismissedOn = ActingOn,
                     };
                     _posts[_posts.IndexOf(n)] = c;
                     closed.Add(c);
+                    ServerLog.Log($"post store: question {n.Id} {reason}{(ActingOn is { } on ? $" on {on}" : "")} (was {n.State}{(n.Resolved is { } r ? $", {r.Reason}" : "")})");
                     left.Add(n);
                     continue;
                 }
@@ -651,6 +696,7 @@ internal sealed class PostStore
                 DeleteRow(n.Id);
                 DeletePage(n.Id);
                 removed.Add(n);
+                if (StillWaits(n)) ServerLog.Log($"post store: question {n.Id} forgotten unanswered with its project ({n.ProjectKey})");
             }
             if (removed.Count > 0) DropUnusedPagesLocked();
         }
@@ -659,17 +705,19 @@ internal sealed class PostStore
     }
 
     /// <summary>Records the user's press of an action. Null when there is no such post or action.</summary>
-    public Post? Press(string id, string actionId)
+    /// <param name="said">What came of it, where the daemon did it itself (<see cref="PostPressed.Said"/>).</param>
+    /// <param name="asked">As in <see cref="SaveAnswer"/>: null too when the post asks something else by now.</param>
+    public Post? Press(string id, string actionId, string? said = null, Post? asked = null)
     {
         Post updated;
         lock (_lock)
         {
             var at = _posts.FindIndex(n => n.Id == id);
-            if (at < 0 || _posts[at].Actions.All(a => a.Id != actionId)) return null;
+            if (at < 0 || _posts[at].Actions.All(a => a.Id != actionId) || ChangedLocked(id, asked)) return null;
             var now = Now;
             updated = _posts[at] with
             {
-                Pressed = new PostPressed(actionId, now),
+                Pressed = new PostPressed(actionId, now, said),
                 ReadAt = _posts[at].ReadAt ?? now,
                 Resolved = _posts[at].Resolved ?? new PostResolved("pressed", now, ActingOn),
             };
@@ -798,6 +846,9 @@ internal sealed class PostStore
                     };
                 changed.Add(moved);
             }
+            // What another process asked again under its key: the agent that comes back to it is told so.
+            changed.AddRange(_posts.Where(p => p.From.ProcessId != from && p.From.ProcessId != to && p.AskedBefore?.Contains(from) == true)
+                .Select(p => p with { AskedBefore = [.. p.AskedBefore!.Select(b => b == from ? to : b).Distinct()] }));
             string[] except = [.. threads.Where(asked.Contains)];
             foreach (var thread in except)
                 ServerLog.Log($"post store: an answer in {from}/{thread} is not given to {to}, which asks something else there now (its post keeps the answer)");
@@ -1087,13 +1138,14 @@ internal sealed class PostStore
         // Changes only when it is posted (again): a client drops what was written for the one before.
         postedAt = n.PostedAt ?? n.CreatedAt,
         readAt = n.ReadAt,
-        pressed = n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At } : null,
+        pressed = n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At, said = p.Said } : null,
         resolved = n.Resolved is { } r ? new { reason = r.Reason, at = r.At, on = r.On } : null,
         routing = n.Routing,
         scope = n.Scope ?? "project",
         demand = n.Demand,
         state = n.State,
         dismissedAt = n.DismissedAt,
+        dismissedOn = n.DismissedOn,
         thread = n.AnswerThread,
         question = n.Ask is { } q ? PostAsks.QuestionWire(q) : null,
         // A Program Question / Edit round (docs/protocols): its questions or file, claimed app, expiry, state.

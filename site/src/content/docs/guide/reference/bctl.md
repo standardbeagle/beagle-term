@@ -48,7 +48,7 @@ Terminals that BeagleTerm starts add the directory holding `bctl` to `PATH`.
 | Windows portable zip | Beside `BeagleTerm.exe` in the extracted folder |
 | Linux release archive | `~/.local/opt/BeagleTerm` if you follow the install steps |
 | WSL or SSH host | Inside the deployed session-server payload |
-| Source build | Not placed beside the session server; run `go build` in `tools/bctl` |
+| Source build | `tman publish-win` and `scripts/build.sh` build `bctl` and place it beside the app and the session server; for plain `dotnet run` or `dotnet build`, run `go build` in `tools/bctl` |
 
 You can also [install bctl on its own](../../install/#bctl-on-its-own).
 
@@ -226,7 +226,7 @@ Verbs: `open`, `list`, `navigate`, `close`, `present` (`modal|tile|dock|front`),
 
 ### `chat`
 
-`bctl chat open|list|close [<acp|copilot|claude|id>]` opens, lists, or closes coding-agent chat overlays.
+`bctl chat open|list|close [<acp|claude|id>] [--agent <name|cmd>]` opens, lists, or closes coding-agent chat overlays. For GitHub Copilot, run `bctl chat open acp --agent copilot`.
 
 ### `overlay`
 
@@ -487,7 +487,7 @@ The table lists `bctl`'s own exit codes. `ask` and `edit` use different codes, a
 | `0` | Success, target condition reached, or secret held. | All commands (`secret has` exits `0` when held). |
 | `1` | General error, invalid usage (`activity status` exits `2` instead), refusal, secret not held (`secret has`), conflicting secret aliases (`secret run`), or failed delivery (`msg deliver`). | Most commands; `ask` and `edit` use their own codes (below). |
 | `2` | Dismissed by the user (`surface ask`, `interview`, `docs review`), missing named secret (`secret run`), unset variable (`secret set`/`import`/`restore`), failing backups (`secret backup-status`), or invalid arguments (`activity status`). | `surface`, `interview`, `docs`, `secret`, `activity status`. |
-| `3` | Secret already stored (without `--replace`), undecided restore conflicts, or changes requested (`docs review`). | `secret set`, `secret import`, `secret restore`, `docs review`. |
+| `3` | Secret already stored (without `--replace`), undecided restore conflicts, changes requested (`docs review`), nothing withdrawn (`notice withdraw`), or the notice ended without an answer to you (`notice wait`: dismissed, withdrawn, replaced, expired, `poster-gone` because its terminal ended, or answered to another terminal). | `secret set`, `secret import`, `secret restore`, `docs review`, `notice withdraw`, `notice wait`. |
 | `4` | User declined or did not answer the window approval prompt. | `secret set`, `secret import`, `secret restore`. |
 | `122` | The session server stopped while the operation ran, and it was not run again. | `op wait`, `op start --wait`. |
 | `124` | Timed out before the condition was reached. | `op wait`, `op start --wait`, `term wait`, `term watch`, `msg recv --wait`, `msg wait`, `msg channel wait`, `notice wait`, `surface ask`, `surface wait`, `interview`, `events watch`, `browser watch`, `docs review`, `fleet lease`, `fleet reserve --wait`. |
