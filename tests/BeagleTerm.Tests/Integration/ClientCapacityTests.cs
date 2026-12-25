@@ -83,25 +83,17 @@ public class ClientCapacityTests : IAsyncLifetime
     [Fact]
     public async Task AWaitEndsWithItsConnection()
     {
-        await using var starter = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
-        var managers = await AskAsync(starter, "sm.connect", new { });
-        var manager = managers.GetProperty("result").GetProperty("sessionManagerId").GetString();
-        var spawned = await AskAsync(starter, "process.spawn", new
-        {
-            sessionManagerId = manager, usePty = false,
-            command = OperatingSystem.IsWindows() ? "ping" : "sleep",
-            args = OperatingSystem.IsWindows() ? new[] { "-n", "600", "127.0.0.1" } : ["600"],
-        });
-        var process = spawned.GetProperty("result").GetProperty("processId").GetString();
+        var run = _server.OperationsForTest.Begin("process", "p-long", "sm-1", "make");
 
         await using (var waiter = await UdsTestClient.ConnectAsync(_server.LocalSocketPath))
         {
             await using var writer = new StreamWriter(waiter, leaveOpen: true) { AutoFlush = true };
-            await writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(2, "process.waitActivity", new { processId = process, until = "exited" }));
+            await writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(2, "operation.wait", new { operationId = run.Id, timeoutMs = 600_000 }));
             await UntilWaitSlotsHeldAsync(1);
         }
 
         await UntilWaitSlotsHeldAsync(0);
+        Assert.False(run.IsDone);
     }
 
     private async Task UntilWaitSlotsHeldAsync(int held)

@@ -206,6 +206,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
     private readonly ProcessRpcHandler _processHandler;
     private readonly OperationStore _operations = new();
+
+    /// <summary>Test seam: the runs it knows.</summary>
+    internal OperationStore OperationsForTest => _operations;
     private readonly OperationRpcHandler _operationHandler;
     // The event bus (docs/design/process-model §4): producers below emit into it; events.* serves it.
     private readonly Events.EventBus _events = new();
