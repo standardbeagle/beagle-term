@@ -415,6 +415,16 @@ public sealed class PostTests : IDisposable
         Assert.Equal(["a"], store.RecordAnswer(first.Id, answer, second)!.Answer!.Choices);
     }
 
+    // 0 was read as "not given", which waits ten minutes.
+    [Fact]
+    public async Task A_wait_of_zero_for_an_answer_only_looks()
+    {
+        var rig = NewRig();
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), kind = "action", title = "Merge the fix?" }))
+            .GetProperty("notice").GetProperty("id").GetString()!;
+        await CallAsync(rig, rig.Agent, "notice.waitAction", new { id, timeoutMs = 0 }).WaitAsync(Bound);
+    }
+
     [Fact]
     public async Task A_reply_to_an_action_without_options_reaches_the_posters_wait_and_its_mailbox_once()
     {

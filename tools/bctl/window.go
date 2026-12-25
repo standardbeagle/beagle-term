@@ -305,7 +305,7 @@ func describeWindowError(err error) (string, int) {
 	if reason == "not-found" {
 		return msg, exitNotFound
 	}
-	return msg, 1
+	return msg, exitStatusFor(msg)
 }
 
 // maxWindowText bounds `editor write` from stdin; it matches the daemon's file cap

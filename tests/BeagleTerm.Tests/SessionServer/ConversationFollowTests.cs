@@ -489,6 +489,77 @@ public sealed class ConversationFollowTests : IDisposable
         Assert.Equal("sam", Assert.Single(await HearAsync(rig, "new")).GetProperty("values").GetProperty("user").GetString());
     }
 
+    /// <summary>The value of a masked field outlives the read mail; the answer itself is heard, so nothing of it waits for an agent.</summary>
+    [Fact]
+    public async Task AMaskedAnswerThatWasReadAsMail_IsNotReportedUnread_WhenItsTerminalEnds()
+    {
+        var rig = Daemon();
+        rig.Messages.WireAnswers(rig.Posts.Delivery, id => rig.Processes.TryGetLiveProcess(id, out _));
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = await AskWithASurfaceAsync(rig, "old", "Sign in");
+        Result(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, actionId = "ok", values = new { user = "sam", pin = "zq-9931-zq" } }));
+        Assert.Contains("Masked fields (pin)", Assert.Single(await ReadAsync(rig, "old")));
+        await rig.EndAsync(P("old"));
+
+        Assert.Null(Notice(rig));
+        await StartAsync(rig, "new", "--resume", Uuid);
+        Assert.Empty(await ReadAllAsync(rig, "new"));
+        Assert.Empty(await HearAsync(rig, "new"));
+    }
+
+    private async Task<JsonElement[]> WaitOnPlanAsync(Rig rig) =>
+        [.. Result(await rig.CallAsync(rig.Surfaces, P("old"), "surface.waitEvent", new { surfaceId = "plan", waitMs = 1 })).GetProperty("events").EnumerateArray()];
+
+    private async Task<Rig> WithAPinAsync()
+    {
+        var rig = Daemon();
+        rig.Messages.WireAnswers(rig.Posts.Delivery, id => rig.Processes.TryGetLiveProcess(id, out _));
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = await AskWithASurfaceAsync(rig, "old", "Sign in");
+        Result(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, actionId = "ok", values = new { user = "sam", pin = "zq-9931-zq" } }));
+        return rig;
+    }
+
+    private static readonly object[] CodeField = [new { name = "code", type = "password" }];
+
+    /// <summary>New fields are a new question, whether they came before or after the old answer's mail was read; a title is not.</summary>
+    [Theory]
+    [InlineData("data", true, false)]
+    [InlineData("data", false, false)]
+    [InlineData("title", true, true)]
+    [InlineData("title", false, true)]
+    public async Task ARedrawnCard_GivesItsOldMaskedValue_OnlyWhenItStillAsksTheSame(string redraw, bool readFirst, bool given)
+    {
+        var rig = await WithAPinAsync();
+        if (readFirst) Assert.Single(await ReadAsync(rig, "old"));
+        Result(await rig.CallAsync(rig.Surfaces, P("old"), "surface.update", redraw == "data"
+            ? (object)new { id = "plan", data = new { fields = CodeField } }
+            : new { id = "plan", title = "Signing in..." }));
+        if (!readFirst) Assert.Single(await ReadAsync(rig, "old"));
+
+        var acts = await WaitOnPlanAsync(rig);
+        if (given) Assert.Equal("zq-9931-zq", Assert.Single(acts).GetProperty("values").GetProperty("pin").GetString());
+        else Assert.Empty(acts);
+        // The wait for the value does not ask the user again; the wait on the new question does.
+        Assert.Equal(given ? 0 : 1, rig.Posts.Store.OpenFrom(P("old")).Count());
+    }
+
+    /// <summary>A donor from before <see cref="SurfaceEvent.Masked"/> hands the value over without saying that it is masked.</summary>
+    [Fact]
+    public async Task AMaskedValueFromAnOlderDonor_StaysForItsWait()
+    {
+        var donor = await WithAPinAsync();
+        var handed = donor.Surfaces.Store.ExportOwner(P("old"))!;
+        handed = handed with { Events = [.. handed.Events.Select(e => e with { Masked = null })] };
+        var next = Daemon();
+        next.Surfaces.Store.ImportOwner(handed);
+
+        next.Surfaces.Store.ReadInMailbox(P("old"), [Assert.Single(handed.Events).EventId]);
+
+        var act = Assert.Single(await next.Surfaces.Store.OfferEventsAsync(P("old"), "plan", TimeSpan.Zero, claim: false, CancellationToken.None));
+        Assert.Equal("zq-9931-zq", act.Values!.Value.GetProperty("pin").GetString());
+    }
+
     [Fact]
     public async Task AQuestionTheResumedAgentAlreadyAsksAgain_ReplacesTheOldOne()
     {

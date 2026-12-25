@@ -229,12 +229,14 @@ public sealed class NeedsYouTests
                 new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "fix/login")),
             (new LiveTerminal("%2", "codex", "codex", "needs-input", Now, null, "/w/notes"), null, RepoIdentity.NoRepo),
         };
-        var handler = new ProjectWorkRpcHandler(gh, time, new WorktrackTasksTests.Worktrack { Installed = false })
+        var handler = new ProjectWorkRpcHandler(new HostWork(gh, time, new WorktrackTasksTests.Worktrack { Installed = false })
         {
-            Find = r => r == "web" ? (web, []) : r == "local" ? (local, []) : (null, []),
             Projects = () => [web, local],
             Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>(everywhere),
             Asking = all => new([], [], [.. all.Select(t => new NeedsYou.Terminal(t.Terminal, t.Project))]),
+        })
+        {
+            Find = r => r == "web" ? (web, []) : r == "local" ? (local, []) : (null, []),
         };
         var output = new MemoryStream();
         await using var client = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(output, new UTF8Encoding(false)) { AutoFlush = true });

@@ -22,6 +22,18 @@ public sealed class UnknownSessionException : InvalidOperationException
 }
 
 /// <summary>
+/// The host does not know the session a request named: its session server was restarted or replaced, or
+/// the session was closed. Nothing ran and nothing was answered in its place, so the caller may connect
+/// again and ask again. The message is fixed text.
+/// </summary>
+public sealed class SessionEndedException : InvalidOperationException
+{
+    public const string Text = "This session has ended";
+
+    public SessionEndedException() : base(Text) { }
+}
+
+/// <summary>
 /// Manages session contexts for all sessions (local, WSL, SSH).
 /// All sessions are routed through their respective <see cref="ISessionBridge"/>
 /// implementations as <see cref="BridgeSessionContext"/> instances.

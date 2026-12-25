@@ -101,6 +101,7 @@ func TestOpExitStatus(t *testing.T) {
 	}{
 		{"wait mirrors a zero exit", "wait", `{"done":true,"state":"exited","exitCode":0}`, 0},
 		{"wait mirrors a failing exit", "wait", `{"done":true,"state":"exited","exitCode":3}`, 3},
+		{"wait mirrors a program ended by a signal", "wait", `{"done":true,"state":"exited","exitCode":137}`, 137},
 		{"wait still running", "wait", `{"done":false,"state":"running"}`, exitTimedOut},
 		{"wait cancelled", "wait", `{"done":true,"state":"cancelled","exitCode":137}`, exitCancelled},
 		{"wait with an out-of-range code", "wait", `{"done":true,"state":"exited","exitCode":-1}`, 1},
