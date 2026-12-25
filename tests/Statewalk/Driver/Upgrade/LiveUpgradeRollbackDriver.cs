@@ -135,6 +135,12 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
             }
             case "calledOff" or "calledOffOther":
                 if (!_seams.Go(Donor)) return Reply.Fault("no hand-over was under way");
+                await Task.WhenAny(_received.Task, _upgrade!).WaitAsync(TimeSpan.FromSeconds(60));
+                if (_received.Task is { IsCompletedSuccessfully: true, Result: { } launch })
+                {
+                    _launch = launch;
+                    return Reply.Refused("told", "a server that had begun to stop told the new one that the path is free");
+                }
                 return await EndedAsync(moved: false);
             case "endsUndecided":
             {
@@ -150,7 +156,7 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
                 _old.SessionManagersForTests.TryRemove(s_manager.Value.Id, out _);
                 await _old.DisposeAsync();
                 _ended = true;
-                return successorEnded ? await EndedAsync(moved: false) : Reply.Fault("the new server was left running");
+                return successorEnded ? await EndedAsync(moved: false) : Reply.Refused("left-running", "the old server ended and left the new one running");
             }
             case "newBinds":
                 await _new.StartAsync();
