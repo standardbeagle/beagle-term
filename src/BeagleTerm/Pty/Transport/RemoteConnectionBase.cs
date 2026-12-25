@@ -840,7 +840,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
             }
             catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested
                 && ex is not ConnectionFailedException
-                { Reason: ConnectionFailureReason.HostSetupNeeded or ConnectionFailureReason.ServerDataNewer or ConnectionFailureReason.Timeout })
+                { Reason: ConnectionFailureReason.HostSetupNeeded or ConnectionFailureReason.ServerDataNewer or ConnectionFailureReason.ServerDataUnavailable or ConnectionFailureReason.Timeout })
             {
                 // A start that failed on an install from before something was removed: ask the host why.
                 if ((await PreflightHostAsync(readOnly: false, ct).ConfigureAwait(false)).Problem is { } problem)

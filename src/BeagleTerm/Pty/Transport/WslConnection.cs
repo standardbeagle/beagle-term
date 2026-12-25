@@ -388,7 +388,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
     /// </summary>
     internal static ConnectionFailedException WrapWithReason(Exception ex, string? host = null)
     {
-        if (ConnectionFailedException.ServerDataNewer(ex, host: host) is { } newer)
+        if (ConnectionFailedException.ServerData(ex, host: host) is { } newer)
             return newer;
 
         var reason = ClassifyWslFailure(ex);

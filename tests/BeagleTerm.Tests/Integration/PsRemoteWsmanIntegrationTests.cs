@@ -37,6 +37,9 @@ public sealed class PsRemoteWsmanIntegrationTests
     /// <summary>The restricted endpoint the CI setup registers: only Get-Date and Get-Command are visible.</summary>
     internal const string JeaEndpoint = "BeagleTerm.Jea";
 
+    /// <summary>The endpoint the setup registers with a one-hour maximum.</summary>
+    internal const string CappedEndpoint = "BeagleTerm.OneHour";
+
     private readonly ITestOutputHelper _output;
 
     public PsRemoteWsmanIntegrationTests(ITestOutputHelper output) => _output = output;
@@ -257,6 +260,39 @@ public sealed class PsRemoteWsmanIntegrationTests
         var said = new List<string>();
         await after.ExecuteAsync("$global:kept", o => said.Add(o.Content), o => said.Add(o.DisplayName), _ => { }, cts.Token);
         Assert.Contains("still here", string.Join("\n", said));
+    }
+
+    /// <summary>What the host granted is what a connection reports, and what the listing shows after a disconnect.</summary>
+    [SkippableFact]
+    public async Task TheSessionIsKeptForADay_OrForAsLongAsTheHostAllows()
+    {
+        RequireWsman();
+        using var hang = TestTimeouts.HangToken();
+        using (var channel = await PsRemoteChannel.OpenAsync(Config(), Cred, "wsman-idle", null, hang.Token))
+            Assert.Equal(86_400, channel.IdleLimit!.GrantedSeconds);
+
+        var capped = Config($"&configuration={CappedEndpoint}");
+        var limited = await PsRemoteChannel.OpenAsync(capped, Cred, "wsman-idle-capped", null, hang.Token);
+        var id = limited.InstanceId;
+        _output.WriteLine(limited.IdleLimit!.Sentence("the host"));
+        Assert.Equal(3600, limited.IdleLimit.GrantedSeconds);
+        Assert.True(limited.IdleLimit.Capped);
+        Assert.True(limited.ReleaseForReattach());
+
+        var listed = await PsRemoteConnector.ListDisconnectedAsync(capped, Cred, hang.Token);
+        Assert.Equal(3600, Assert.Single(listed, s => s.InstanceId == id).KeptForSeconds);
+        (await PsRemoteChannel.OpenAsync(capped, Cred, "wsman-idle-end", id, hang.Token)).Dispose();
+    }
+
+    /// <summary>A recorded session that is gone comes back as a new one that says so.</summary>
+    [SkippableFact]
+    public async Task ARecordedSessionThatIsGone_IsReplaced_AndSaysSo()
+    {
+        RequireWsman();
+        using var hang = TestTimeouts.HangToken();
+        using var channel = await PsRemoteChannel.OpenAsync(Config(), Cred, "wsman-gone", Guid.NewGuid(), hang.Token);
+        Assert.True(channel.ReplacedLostSession);
+        Assert.False(channel.Reattached);
     }
 
     [SkippableFact]

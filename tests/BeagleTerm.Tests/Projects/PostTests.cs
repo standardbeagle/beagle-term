@@ -822,7 +822,7 @@ public sealed class PostTests : IDisposable
         Assert.Equal(SurfaceStore.PutResult.Ok, rig.Surfaces.Put(again));
         var second = rig.Handler.Delivery.Opened(again, Repo("app"), null, null)!;
         Assert.NotEqual(post.Id, second.Id);
-        Assert.Equal(second.Id, rig.Handler.Delivery.PostOf(Agent, "plan")!.Id);
+        Assert.Equal(second.Id, rig.Handler.Delivery.PostOf(Agent, new SurfaceEvent("e-1", "plan", "action", "approve", null, DateTime.UtcNow))!.Id);
     }
 
     private SurfaceRecord Plan(Rig rig)

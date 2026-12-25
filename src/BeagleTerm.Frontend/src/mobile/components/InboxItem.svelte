@@ -306,7 +306,7 @@
           {#each question.options as o (o.id)}
             <button type="button" class="option" role={question.multiple ? 'checkbox' : 'radio'}
               aria-checked={picked.includes(o.id)} disabled={busy} onclick={() => toggle(o.id)}>
-              <span class="label">{o.label}{#if question.recommended.includes(o.id)}<span class="rec"> (recommended)</span>{/if}</span>
+              <span class="label">{o.label}{#if question.recommended.includes(o.id)}<span class="rec">{' '}(recommended)</span>{/if}</span>
               {#if o.detail}<span class="detail">{o.detail}</span>{/if}
             </button>
           {/each}
