@@ -2822,15 +2822,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal bool IsStillAt(string meant, string typist)
     {
-        if (TypingPlace(typist) != meant) return false;
-        return !meant.EndsWith(".runs", StringComparison.Ordinal) || !AsksUnreported();
+        // Nobody has looked since this daemon took the terminal over.
+        if (HandedState is null) CurrentActivity(StatusClock.GetUtcNow().UtcDateTime);
+        return TypingPlace(typist) == meant && (HandedState == ActivityClassifier.NeedsInput || !AsksUnreported());
     }
 
     private bool AsksUnreported()
     {
         if (!_pump.HasScreen) return false;
         lock (_activityLock)
-            if (SpokenLocked(_pump.LastOutputAt, settle: false).Verdict is { } spoken) return spoken.State == ActivityClassifier.NeedsInput;
+            if (SpokenLocked(_pump.LastOutputAt, settle: false).Verdict?.State == ActivityClassifier.NeedsInput) return true;
         // Outside the lock, as in CurrentActivity.
         var (tail, cursorLine) = _pump.TryScreenTailAndCursor(ActivityClassifier.ScreenLinesRead, ActivityClassifier.ScreenCharsRead);
         return MatchPrompt(EffectiveProgram(StatusClock.GetUtcNow().UtcDateTime), tail, cursorLine).State == ActivityClassifier.NeedsInput;

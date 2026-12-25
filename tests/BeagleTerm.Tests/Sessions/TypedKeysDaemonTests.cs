@@ -209,6 +209,24 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         Assert.Equal("typed-elsewhere", CodeOf(await TypeAsync(window, id, "1\r", 3, place: first)));
     }
 
+    /// <summary>The program still says that it works, and its first question was the typist's own to answer.</summary>
+    [SkippableFact]
+    public async Task AKeyKeptFromAnAnsweredQuestion_DoesNotAnswerOneThatOnlyTheScreenShows()
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c",
+            "printf '\\e]7501;state=blocked:kind=question:app=agy\\afirst'; read -r a; "
+            + "printf '\\e]7501;state=working:app=agy\\a'; read -r -p 'Delete the folder? [y/N] ' b; echo \"deleted<$b>\"; sleep 30");
+        await using var _ = window;
+        var first = await UntilAsksAsync(window, id, "first");
+
+        Assert.Equal(1, TypedOf(await TypeAsync(window, id, "1\r", 1, place: first)).GetProperty("through").GetInt64());
+        await UntilPrintedAsync(window, id, "Delete the folder?");
+
+        Assert.Equal("typed-elsewhere", CodeOf(await TypeAsync(window, id, "y\r", 2, place: first)));
+    }
+
     /// <summary>A question read off the screen is reported only after a moment without output. A kept key does not slip in before that.</summary>
     [SkippableFact]
     public async Task AKeyThatWaited_DoesNotAnswerAQuestionThatWasJustDrawn()
