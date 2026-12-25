@@ -83,7 +83,7 @@
     <div class="prompts" data-testid="mobile-terminal-prompts">
       {#each prompts as p (p.id)}
         <div class="prompt-card">
-          <h3>Waiting for input{#if p.hostKey !== LOCAL_HOST}<span class="off"> · {hostLabelOf(p.hostKey)}</span>{/if}</h3>
+          <h3>Waiting for input{#if p.hostKey !== LOCAL_HOST}<span class="off">{' '}· {hostLabelOf(p.hostKey)}</span>{/if}</h3>
           <ConsolePromptCard {store} post={p} />
         </div>
       {/each}
@@ -136,7 +136,7 @@
   {#each groups as host (host.hostKey)}
     <div class="host" data-testid="mobile-terminal-host" data-host={host.hostKey}>
       {#if multiHost}
-        <h2 class="host-name">{host.hostKey === LOCAL_HOST ? 'Your computer' : hostLabelOf(host.hostKey)}{#if !host.reachable}<span class="off"> · offline</span>{/if}</h2>
+        <h2 class="host-name">{host.hostKey === LOCAL_HOST ? 'Your computer' : hostLabelOf(host.hostKey)}{#if !host.reachable}<span class="off">{' '}· offline</span>{/if}</h2>
       {/if}
       {#each host.projects as g (g.id)}
         <div class="project" data-testid="mobile-project" data-project={g.key ?? ''}>

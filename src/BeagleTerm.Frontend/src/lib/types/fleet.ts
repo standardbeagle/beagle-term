@@ -267,6 +267,8 @@ export interface FleetAllocation {
   /** When the daemon expects it to end (running) or start (waiting), from that history; absent without one. */
   estimatedEndAt?: number;
   estimatedStartAt?: number;
+  /** It has been under way for longer than its usual length. */
+  pastUsual?: boolean;
   /** A waiter's priority, -9..9 (`tman prio`): each step places it 5 minutes earlier or later in line. */
   priority?: number;
   /** Since when it fits the room the machine really has but waits on bookings (a false bottleneck). */

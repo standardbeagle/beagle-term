@@ -73,6 +73,17 @@ sealed class HostOvertakenDriver : IScenarioDriver
         return ReferenceEquals(_successor, _loop) ? Reply.Fault("Reconnect now started no loop") : Reply.Done();
     }
 
+    /// <summary>A replacement of the server that is cancelled while it waits on the loop's attempt.</summary>
+    private bool ReplaceAndCancel()
+    {
+        using var cancel = new CancellationTokenSource();
+        var replacing = _manager.ReplaceBridgeAsync(new FakeHostConfig(Key), cancel.Token);
+        cancel.Cancel();
+        try { replacing.Wait(Bound); }
+        catch (AggregateException e) when (e.InnerException is OperationCanceledException) { }
+        return true;
+    }
+
     public async Task<Reply> PerformAsync(Request r)
     {
         switch (r.Action)
@@ -94,6 +105,8 @@ sealed class HostOvertakenDriver : IScenarioDriver
                 return await ReconnectAsync("Asked", () => _manager.TriggerReconnect(Key));
             case "reconnectAfterStop":
                 return await ReconnectAsync("AskedAfterStop", () => _manager.ReconnectNow(Key));
+            case "replaceAfterStop":
+                return await ReconnectAsync("ReplacedAfterStop", ReplaceAndCancel);
             case "connect":
                 if (!_seams.Go(User)) return Reply.Fault("the new loop was not parked");
                 await _successor!.WaitAsync(Bound);

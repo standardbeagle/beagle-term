@@ -154,7 +154,7 @@ sealed class OutboxHosts : IDisposable
     }
 
     /// <summary>The sending daemon's own note to the mate, which it waits for (<c>SendFromDaemonToHostAsync</c>).</summary>
-    public Task<bool> NoteAsync(string text) => Near.Messages.SendFromDaemonToHostAsync(FarLabel, _mate, "BeagleTerm", text, CancellationToken.None);
+    public async Task<bool> NoteAsync(string text) => await Near.Messages.SendFromDaemonToHostAsync(FarLabel, _mate, "BeagleTerm", text, CancellationToken.None) == true;
 
     /// <summary>Whether the receiving daemon could take and save an item now (<c>delivery.accept {check}</c>).</summary>
     public async Task<bool> TakesAsync()

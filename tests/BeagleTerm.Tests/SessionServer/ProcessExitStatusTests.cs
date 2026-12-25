@@ -4,6 +4,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
+using Microsoft.Extensions.Time.Testing;
 using Porta.Pty;
 using Xunit;
 
@@ -53,7 +54,7 @@ public class ProcessExitStatusTests
         public bool ExitCodeKnown => known;
     }
 
-    private static async Task<JsonElement> ExitNotificationAsync(IPtyConnection pty)
+    private static async Task<JsonElement> ExitNotificationAsync(IPtyConnection pty, Action<ManagedProcess>? before = null)
     {
         var id = "exit-" + Guid.NewGuid().ToString("N");
         var clients = new ConcurrentDictionary<string, ServerClient>();
@@ -70,6 +71,7 @@ public class ProcessExitStatusTests
         handler.SeedProcessForTest(proc);
         handler.SeedOwnerForTest(id, owner.Id);
 
+        before?.Invoke(proc);
         handler.OnProcessExited("sm", id, -1);
 
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
@@ -108,5 +110,25 @@ public class ProcessExitStatusTests
         var p = await ExitNotificationAsync(new QuietPty());
         Assert.Equal(-1, p.GetProperty("exitCode").GetInt32());
         Assert.True(p.GetProperty("exitCodeKnown").GetBoolean());
+    }
+
+    [Fact]
+    public async Task AProgramThatNeverStarted_IsSaidInWords_WithWhatToStartAgain()
+    {
+        var clock = new FakeTimeProvider();
+        var p = await ExitNotificationAsync(new QuietPty(), proc =>
+        {
+            proc.LaunchCwd = "/work";
+            proc.StartClock = clock;
+            proc.NeverRanProbe = _ => true;
+            proc.StartReading();
+            clock.Advance(ProgramNeverRan.Limit);
+            clock.Advance(TimeSpan.FromSeconds(1));
+        });
+        Assert.False(p.GetProperty("exitCodeKnown").GetBoolean());
+        Assert.StartsWith("claude did not start", p.GetProperty("failedStart").GetString());
+        Assert.Equal(ProgramNeverRan.Cause, p.GetProperty("outcome").GetProperty("cause").GetString());
+        Assert.Equal("claude", p.GetProperty("launch").GetProperty("command").GetString());
+        Assert.Equal("/work", p.GetProperty("launch").GetProperty("cwd").GetString());
     }
 }

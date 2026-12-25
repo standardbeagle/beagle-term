@@ -226,7 +226,7 @@ internal sealed partial class ProcessRpcHandler
         ManagedProcess target, CancellationToken ct)
     {
         if (PaneKillVerdict(client, request, callerPid, target) is not { } refused) return null;
-        var holder = target.AttachedClientId;
+        var holder = target.GuardedBy;
         if (!OwnershipGuard.IsUserHeld(holder, client) || !OwnershipGuard.AsksUser(OwnershipGuard.ParseForce(request), holder))
             return refused;
         var name = _panes.TryGet(target.Id, out var p) && p.Title is { Length: > 0 } t ? t : target.Model.Name;
@@ -266,7 +266,7 @@ internal sealed partial class ProcessRpcHandler
     {
         if (callerPid is not null && callerPid == target.Id) return null;
         var clientId = client.Id;
-        var holder = target.AttachedClientId;
+        var holder = target.GuardedBy;
         PaneRefusal refusal;
         if (callerPid is not null && _panes.SameSession(callerPid, target.Id))
         {
@@ -274,7 +274,7 @@ internal sealed partial class ProcessRpcHandler
             if (target.Id == leader)
                 refusal = new("session-leader", SessionLeaderMessage, holder);
             else if (string.IsNullOrEmpty(holder) || holder == clientId
-                     || holder == HolderOf(callerPid) || (leader is not null && holder == HolderOf(leader)))
+                     || IsHeldAs(HolderOf(callerPid), holder, client) || (leader is not null && IsHeldAs(HolderOf(leader), holder, client)))
                 return null;
             else
                 refusal = new("held-elsewhere", HeldElsewhereMessage, holder);
@@ -305,8 +305,16 @@ internal sealed partial class ProcessRpcHandler
         return OwnershipGuard.IsUserHeld(holder, client) ? new("other-session", OtherSessionMessage, null) : null;
     }
 
+    /// <summary>
+    /// The same holder, or the window on both sides of a live upgrade: it attaches its terminals one by one, so for a moment it holds
+    /// one of a session while another is still kept for it.
+    /// </summary>
+    private static bool IsHeldAs(string? one, string other, ServerClient client) =>
+        one == other || (one == OwnershipGuard.ReturningWindow || other == OwnershipGuard.ReturningWindow)
+        && client.Callers is { } callers && callers.IsWindow(one) && callers.IsWindow(other);
+
     private string? HolderOf(string processId) =>
-        _processIndex.TryGetValue(processId, out var m) ? m.AttachedClientId : null;
+        _processIndex.TryGetValue(processId, out var m) ? m.GuardedBy : null;
 
     private static Task RefuseAsync(ServerClient client, JsonRpcRequest request, PaneRefusal refusal, string paneId,
         CancellationToken ct) =>
@@ -372,6 +380,8 @@ internal sealed partial class ProcessRpcHandler
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "pane.split", ex, ct);
             return;
         }
+        // Beside its source, wherever that has been moved while the program was starting.
+        if (_panes.TryGet(source.Id, out var stands)) sourcePane = stands;
         _panes.Bind(managed.Id, number, sourcePane.Window, title, cwd);
         RecordStarter(managed.Id, CallerIdentity.Of(client, request).ProcessId);
         if (request.GetParam("detached") is not { ValueKind: JsonValueKind.True })
@@ -424,9 +434,30 @@ internal sealed partial class ProcessRpcHandler
         }
         var cwd = ValidCwd(request) ?? pane.Cwd;
         ManagedProcess managed;
+        ServerClient? holder;
+        // Under way until the new one is its tile's: a desktop that is shut down meanwhile waits for it.
+        var start = TileStarts.Replacing(old.Id, TileStarts.DigestOf(old.Model.Command, StringArray(request, "argv") ?? old.Model.Args));
         try
         {
             managed = await StartPaneAsync(old, pane.Number, StringArray(request, "argv"), cwd, ct);
+            // The window the pane is in now: it may have been broken out or joined while the new program was starting.
+            if (_panes.TryGet(old.Id, out var stands)) pane = stands;
+            // Tell whoever holds the window BEFORE the pane moves: the old process may be the only one
+            // in it with a holder yet.
+            holder = WindowHolder(pane.Window);
+            if (!_panes.Rebind(old.Id, managed.Id))
+            {
+                // The pane went while its new program was starting: it ended, or another respawn took it. The new one has no pane
+                // to be seen in and no window that hears of it, so it does not stay. Nor is it ever its tile's: the tile would
+                // name a program that was ended, and a shutdown of its desktop miss the one that has the pane.
+                ServerLog.Log($"pane.respawn: {PaneRegistry.PaneId(pane.Number)} went meanwhile; ending process={managed.Id}");
+                managed.AttachAndStartReading(null);
+                await EndProcessAsync(managed, ct);
+                await NoPaneAsync(client, request, ct);
+                return;
+            }
+            TileStarts.Replaced(old.Id, managed.Id, TileStarts.DigestOf(managed.Model.Command, managed.Model.Args));
+            start?.StartedAs(managed.Id);
         }
         catch (ExecutableNotFoundException notFound)
         {
@@ -439,10 +470,9 @@ internal sealed partial class ProcessRpcHandler
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "pane.respawn", ex, ct);
             return;
         }
-        // Tell whoever holds the window BEFORE the pane moves: the old process may be the only one
-        // in it with a holder yet.
-        var holder = WindowHolder(pane.Window);
-        _panes.Rebind(old.Id, managed.Id);
+        // When this got nowhere, a window that waited to start the tile looks again: it did not ask for this command, and
+        // another respawn's program may have the pane.
+        finally { start?.Finish(abandoned: true); }
         // A new command of whoever asked for it; a pane that respawns itself still runs for the one that started it.
         var asker = CallerIdentity.Of(client, request).ProcessId;
         RecordStarter(managed.Id, asker == old.Id ? _startedBy.GetValueOrDefault(old.Id) : asker);
@@ -494,6 +524,8 @@ internal sealed partial class ProcessRpcHandler
             await RefuseAsync(client, request, refused, PaneRegistry.PaneId(pane.Number), ct);
             return;
         }
+        // The user may have taken a minute to answer: the window to tell is the one the pane is in now.
+        if (!_panes.TryGet(managed.Id, out pane)) { await NoPaneAsync(client, request, ct); return; }
         var outcome = await KillPaneAsync(managed, pane, ct);
         await client.ReplyAsync(request, new
         {
@@ -529,6 +561,8 @@ internal sealed partial class ProcessRpcHandler
         foreach (var (pid, pane) in others)
         {
             if (!TryGetLiveProcess(pid, out var managed)) continue;
+            // Ending the ones before it takes seconds, and this one may have been broken out into a window of its own meanwhile.
+            if (!_panes.TryGet(pid, out var now) || now.Window != targetPane.Window) continue;
             var paneId = PaneRegistry.PaneId(pane.Number);
             if (pid == windowLeader || pid == sessionLeader)
             {
@@ -739,7 +773,12 @@ internal sealed partial class ProcessRpcHandler
                 new { reason = "same-pane" }, ct);
             return;
         }
-        _panes.Move(sourcePid, targetPane.Window);
+        // Either pane may have ended or moved while the user was asked: join the target where it is now.
+        if (!_panes.TryGet(target.Id, out targetPane) || !_panes.Move(sourcePid, targetPane.Window))
+        {
+            await NoPaneAsync(client, request, ct);
+            return;
+        }
         TellWindow(targetPane.Window, "process.paneLayout", new
         {
             processId = sourcePid,

@@ -76,11 +76,14 @@ describe('estimates in the report and the row', () => {
     const { waitOf, runEstimate } = await import('./fleet-agent-waits');
     const now = Date.parse('2026-12-19T12:00:00Z');
     const queued = { id: 'q', machine: 'build-a', kind: 'test', state: 'waiting', group: 'test', position: 4, predictedWallSeconds: 660, predictedRuns: 32, estimatedStartAt: now + 15 * 60_000 } as FleetAllocation;
-    expect(waitOf(queued)).toEqual({ noun: 'fleet run', state: 'queued', where: 'build-a', position: 4, startsAt: now + 15 * 60_000, basis: 'p90 of 32 runs' });
+    expect(waitOf(queued)).toEqual({ noun: 'fleet run', state: 'queued', where: 'build-a', position: 4, startsAt: now + 15 * 60_000, basis: 'estimated from the runs ahead of it' });
     expect(runEstimate(queued, now)).toBe('starts in ~15m');
     const running = { id: 'r', machine: 'build-a', kind: 'test', state: 'running', group: 'test', predictedWallSeconds: 660, predictedRuns: 32, estimatedEndAt: now + 6 * 60_000 } as FleetAllocation;
     expect(runEstimate(running, now)).toBe('~6m left (usually up to 11m)');
-    expect(runEstimate({ ...running, estimatedEndAt: undefined }, now)).toBe('past its usual 11m');
+    expect(waitOf(running)).toMatchObject({ state: 'running', endsAt: now + 6 * 60_000, basis: 'estimated from 32 earlier runs' });
+    // Past its usual length only when it is: a run with no end to show may still be inside it.
+    expect(runEstimate({ ...running, estimatedEndAt: undefined, pastUsual: true }, now)).toBe('past its usual 11m');
+    expect(runEstimate({ ...running, estimatedEndAt: undefined }, now)).toBe('usually up to 11m');
     // No history: nothing is invented.
     const bare = { id: 'b', machine: 'build-a', kind: 'test', state: 'running', group: 'test' } as FleetAllocation;
     expect(runEstimate(bare, now)).toBeUndefined();

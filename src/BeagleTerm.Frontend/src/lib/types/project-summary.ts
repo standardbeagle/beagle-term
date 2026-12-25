@@ -208,9 +208,9 @@ export interface ProjectView {
   counts: ProjectCounts;
   resources: ProjectResources;
   terminals: Array<ProjectTerminal & { hostKey: string; hostLabel: string }>;
-  /** Two hosts can each have a trend of the same check, so these say whose they are. */
+  /** Two hosts can each have run the same check, so these say whose they are. */
   checks: {
-    recent: ProjectCheckRun[];
+    recent: Array<ProjectCheckRun & { hostKey: string; hostLabel: string }>;
     trends: Array<ProjectCheckTrend & { hostKey: string; hostLabel: string }>;
     flaky: Array<ProjectFlakyTest & { hostKey: string; hostLabel: string }>;
   };

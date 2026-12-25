@@ -29,14 +29,20 @@ $packDir = Join-Path $repo 'publish\win-x64'
 $out = Join-Path $repo 'releases'
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 
-# Authenticode: Azure Trusted Signing when the release environment provides it (docs/release/signing.md).
+# Authenticode: Microsoft Artifact Signing when the release environment provides it (docs/release/signing.md).
 # vpk signs every binary of the package and the Setup.exe/Update.exe it writes through the template.
 $signing = & "$PSScriptRoot\azure-signing.ps1"
 $signArgs = @()
 if ($signing) {
     $signArgs = @('--signTemplate', $signing.Template)
+    # vpk signs .exe and .dll. Scripts, and programs under another extension, are signed here, before they are packed.
+    $list = Join-Path ([IO.Path]::GetTempPath()) "beagle-signatures-$([guid]::NewGuid().ToString('N')).tsv"
+    & "$PSScriptRoot\check-signatures.ps1" -Path $packDir -Out $list | Out-Null
+    $left = @(Import-Csv $list -Delimiter "`t" | Where-Object { $_.Status -ne 'Valid' -and $_.File -notmatch '\.(exe|dll)$' })
+    if ($left.Count -gt 0) { & $signing.Sign @($left | ForEach-Object { Join-Path $packDir $_.File }) }
+    Remove-Item $list
 } else {
-    $msg = 'UNSIGNED Windows build: the Azure Trusted Signing secrets are not set, so SmartScreen will warn on install (docs/release/signing.md)'
+    $msg = 'UNSIGNED Windows build: Artifact Signing is not set up in the release environment, so SmartScreen will warn on install (docs/release/signing.md)'
     if ($env:GITHUB_ACTIONS) { "::warning title=Windows signing::$msg" }
     Write-Warning $msg
 }
@@ -53,19 +59,20 @@ if ($LASTEXITCODE -ne 0) { throw "vpk pack failed ($LASTEXITCODE)" }
 if ($signing) {
     # Signed means every shipped executable is: a template that silently skipped files would ship a mix.
     $setup = Get-ChildItem $out -Filter '*-Setup.exe' | Select-Object -First 1
-    # The package the updater installs, as shipped (vpk signs a staging copy, not $packDir).
-    $nupkg = Get-ChildItem $out -Filter '*-full.nupkg' | Select-Object -First 1
-    $inside = Join-Path ([IO.Path]::GetTempPath()) "beagle-nupkg-$([guid]::NewGuid().ToString('N'))"
+    $sig = Get-AuthenticodeSignature $setup.FullName
+    if ($sig.Status -ne 'Valid') { throw "$($setup.Name) is not validly signed after vpk pack ($($sig.Status))" }
+    Write-Host "Authenticode: $($setup.Name) signed by $($sig.SignerCertificate.Subject)"
+    # The package the updater installs and the portable zip, as shipped (vpk signs a staging copy, not $packDir).
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::ExtractToDirectory($nupkg.FullName, $inside)
-    $check = @($setup.FullName) + @(Get-ChildItem $inside -Recurse -Include 'BeagleTerm.exe', 'BeagleTerm.SessionServer.exe', 'bctl.exe', 'beaglectl.exe', 'beagle-web.exe' | ForEach-Object FullName)
-    if ($check.Count -lt 5) { throw "expected Setup.exe and four executables in $($nupkg.Name), found $($check.Count - 1)" }
-    foreach ($f in $check) {
-        $sig = Get-AuthenticodeSignature $f
-        if ($sig.Status -ne 'Valid') { throw "$f is not validly signed after vpk pack ($($sig.Status))" }
+    foreach ($filter in '*-full.nupkg', '*-Portable.zip') {
+        $archive = Get-ChildItem $out -Filter $filter | Select-Object -First 1
+        if (-not $archive) { throw "vpk did not write $filter" }
+        $inside = Join-Path ([IO.Path]::GetTempPath()) "beagle-signed-$([guid]::NewGuid().ToString('N'))"
+        [IO.Compression.ZipFile]::ExtractToDirectory($archive.FullName, $inside)
+        Write-Host "Signatures in $($archive.Name):"
+        & "$PSScriptRoot\check-signatures.ps1" -Path $inside -MustBeSigned
+        Remove-Item -Recurse -Force $inside
     }
-    Write-Host "Authenticode: $($check.Count) checked executables signed by $((Get-AuthenticodeSignature $setup.FullName).SignerCertificate.Subject)"
-    Remove-Item -Recurse -Force $inside
 }
 
 $feed = Join-Path $out "releases.$Channel.json"

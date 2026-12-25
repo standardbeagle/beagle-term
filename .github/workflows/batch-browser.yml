@@ -126,6 +126,7 @@ jobs:
             > "$RUNNER_TEMP/specs.txt" 2> >(tee "$RUNNER_TEMP/why.txt" >&2)
 
       - name: Run them
+        id: tests
         # The wait for the machine (5), then build, setup and tests (10); past that something hangs.
         timeout-minutes: 17
         env:
@@ -141,21 +142,23 @@ jobs:
 
       # The script removes its fixtures itself; a cancelled or timed-out step ends it before it can. Its mark says that it
       # set some up and has not removed them: without it, the containers on the machine are someone else's.
+      # An earlier job's mark is not this one's to act on (dotnet-tests.yml, test-shard).
       - name: Remove the fixtures
-        if: ${{ always() }}
+        if: ${{ always() && steps.tests.outcome != 'skipped' }}
         run: |
           for mark in test-results/e2e/*/fixtures-up; do
             [ -e "$mark" ] || continue
             for f in ssh docker; do bash "tests/playwright/fixtures/$f/teardown.sh"; done
           done
 
+      # Only this run's own: dotnet-tests.yml, test-shard.
       - name: Report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         run: pwsh -NoProfile -File scripts/ci/batch-browser-report.ps1 "$RUNNER_TEMP/why.txt" >> "$GITHUB_STEP_SUMMARY"
 
       # The week's numbers are read from these, and a failure's trace is in it.
       - name: Keep the run
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           name: batch-browser

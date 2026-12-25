@@ -1,11 +1,13 @@
 /**
  * One question to every host, asked while something shows its answer (project-plan.svelte.ts, project-goals.svelte.ts): the
- * last good answer of each host stays, and a push of the daemons, or a host that still reads, has it asked again sooner.
+ * last good answer of each host stays, and a push of the daemons, or a host that still reads, has it asked again sooner. In a
+ * window nobody touches it is asked less often (page-use.ts).
  */
 import { flushSync, untrack } from 'svelte';
 import { on } from './messages';
 import { tryRequest } from './rpc';
-import { pageVisibility, whileVisible } from './page-visibility.svelte';
+import { whileInUse } from './page-use';
+import { pageVisibility } from './page-visibility.svelte';
 import { CALM, nextPace, type Pace } from '$lib/utils/plan-pace';
 import { parseHosts } from '$lib/utils/project-plan-parse';
 import type { PlanHost } from '$lib/types/project-plan';
@@ -136,7 +138,7 @@ export function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>
         if (viewers++ > 0) return;
         pace = CALM;
         if (pageVisibility.isVisible()) void refresh();
-        stopPoll = whileVisible(() => void refresh(), pollMs);
+        stopPoll = whileInUse(() => void refresh(), pollMs);
         stopHearing = (o.changedBy ?? []).map((type) => on(type, hear));
       });
       let stopped = false;

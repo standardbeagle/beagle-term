@@ -40,6 +40,13 @@ public interface ISessionBridge : IDisposable
     /// behind. The default, for a bridge that never reports it, raises nothing.
     /// </summary>
     event EventHandler? Closed { add { } remove { } }
+
+    /// <summary>
+    /// True once no request can be answered any more. <see cref="Disconnected"/> is raised once and not again for a
+    /// listener that comes later, so whoever takes a new bridge asks this after it listens. The default is for a bridge
+    /// that cannot tell.
+    /// </summary>
+    bool IsClosed => false;
 }
 
 /// <summary>

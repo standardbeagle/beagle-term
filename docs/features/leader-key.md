@@ -80,7 +80,7 @@ group "pane" {
 
 ## The tree and the key sheet
 
-**All keys** (`?` at the top level) shows every key on one printable sheet, drawn from the same layout
+**Key sheet** (`?` at the top level) shows every key on one printable sheet, drawn from the same layout
 as the menu. `F1` lists them too.
 
 A source outside the built-in tree adds a group with `contributeLeaderGroup` (`lib/leader/tree.ts`).
