@@ -68,14 +68,18 @@ internal sealed class TerminalQuestions(TimeProvider clock)
     /// A window of this size (0: it does not say) replies to a question in the frame that ended with chunk <paramref name="seq"/>.
     /// What the program is told; null: the question is settled already.
     /// </summary>
-    public string? Replied(long seq, string reply, int cols, int rows)
+    /// <param name="now">
+    /// The program's size now. A window that resizes the terminal has that size, while the question can have been read just before
+    /// the daemon's screen had it: then the window's word is the right one.
+    /// </param>
+    public string? Replied(long seq, string reply, (int Cols, int Rows) window, (int Cols, int Rows) now)
     {
         var kind = KindOf(reply);
         if (kind == Kind.None) return reply;
         if (seq <= SettledThrough) return null;
         // One that was never replied to would give its place to the next question: too old, it is not used.
         return Close(kind, seq) is { } asked && kind is Kind.Cursor or Kind.ExtendedCursor
-            && cols > 0 && rows > 0 && (cols, rows) != (asked.Cols, asked.Rows)
+            && window is { Cols: > 0, Rows: > 0 } && window != (asked.Cols, asked.Rows) && window != now
             && clock.GetElapsedTime(asked.AskedAt) < StillWaits ? asked.Answer : reply;
     }
 

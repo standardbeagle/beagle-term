@@ -223,7 +223,7 @@ internal sealed class PtyOutputPump
     {
         // Numbered by an earlier pump of this terminal: not a question of this one.
         if (_answer is null || name.Seq < _firstFrameNumber) return name.Text;
-        lock (_lock) return _questions.Replied(name.Seq - _firstFrameNumber, name.Text, name.Cols, name.Rows);
+        lock (_lock) return _questions.Replied(name.Seq - _firstFrameNumber, name.Text, (name.Cols, name.Rows), (_screen.Cols, _screen.Rows));
     }
 
     /// <summary>Input that names no question is about to be written (<see cref="TerminalQuestions.Typed"/>).</summary>

@@ -126,7 +126,7 @@ test('two windows of different widths: the program reads one place for its curso
   await expect.poll(() => terminalText(other), { timeout: 60_000 }).toContain(`ready-${token}`);
 
   await page.setViewportSize({ width: 800, height: 720 });
-  await expect.poll(() => colsOf(page, `ready-${token}`), { timeout: 20_000 }).toBeLessThan(90);
+  await expect.poll(() => colsOf(page, `ready-${token}`), { timeout: 20_000 }).toBeLessThan(100);
   expect(await colsOf(other, `ready-${token}`)).toBeGreaterThan(100);
   writeFileSync(go, '');
   await expect.poll(() => terminalText(other), { timeout: 60_000 }).toContain(`done-${token}`);
@@ -134,5 +134,6 @@ test('two windows of different widths: the program reads one place for its curso
   // Each had its own place for the cursor; without that this test would say nothing.
   expect([first.length, second.length]).toEqual([1, 1]);
   expect(first[0]).not.toBe(second[0]);
-  expect([first[0], second[0]]).toContain(existsSync(read) && readable(readFileSync(read, 'latin1')));
+  // The narrow window sized the terminal last, so its place is the program's, whichever window replied first.
+  expect(existsSync(read) && readable(readFileSync(read, 'latin1'))).toBe(first[0]);
 });

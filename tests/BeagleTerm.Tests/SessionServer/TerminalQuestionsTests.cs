@@ -164,6 +164,21 @@ public sealed class TerminalQuestionsTests
         Assert.Empty(_written);
     }
 
+    /// <summary>The program can ask between its terminal's new size and the daemon's screen having it.</summary>
+    [Fact]
+    public async Task TheWindowThatJustResizedTheTerminal_IsBelieved()
+    {
+        var pump = Pump();
+        var (window, sink) = Window();
+        await using var _ = window;
+        pump.BindInitial(window);
+        Say(pump, "abc" + AskCursor);
+        await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
+        pump.ResizeScreen(60, 24);
+        var asked = Assert.Single(Frames(sink));
+        Assert.Equal($"{Esc}[9;9R", pump.ReplyTo(new AnswerName(asked.Seq, $"{Esc}[9;9R", 0, $"{Esc}[R", 60, 24)));
+    }
+
     /// <summary>A question nobody replied to must not lend its place to a later one.</summary>
     [Fact]
     public async Task APlaceFromLongAgo_IsNotTold()
