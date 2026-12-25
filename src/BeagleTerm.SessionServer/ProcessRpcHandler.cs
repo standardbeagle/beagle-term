@@ -2242,6 +2242,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         var cols = GetIntParam(request, "cols");
         var rows = GetIntParam(request, "rows");
+        await ServerClient.SettleIfClosedAsync(_clients, managed.LiveHolderId, client, cancellationToken);
         // Names the holder the caller expects to displace (see ManagedProcess.AttachAsync and
         // AttachTakeover). Absent, or the legacy `true`: a live foreign holder keeps the refusal.
         var takeover = AttachTakeover.Parse(request);

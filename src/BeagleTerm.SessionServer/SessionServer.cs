@@ -2390,6 +2390,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             // so one wedged handler delays the cleanup rather than preventing it.
             // First of all, before the drain: from here this client holds nothing a live client
             // should be refused for (ServerClient.IsLiveHolder).
+            if (client.BeforeReadLoopEndedForTest is { } hold) await hold();
             client.MarkReadLoopEnded();
             await disconnect.CancelAsync();
             ClientDisconnectObservedForTest?.Invoke();
@@ -3220,7 +3221,57 @@ internal sealed class ServerClient : IAsyncDisposable
     public bool IsLiveHolder => Volatile.Read(ref _readLoopEnded) == 0 && !DisconnectCleanupStarted && !IsFaulted;
 
     /// <summary>The read loop has ended (EOF, fault, cancellation). See <see cref="IsLiveHolder"/>.</summary>
-    internal void MarkReadLoopEnded() => Interlocked.Exchange(ref _readLoopEnded, 1);
+    internal void MarkReadLoopEnded()
+    {
+        Interlocked.Exchange(ref _readLoopEnded, 1);
+        _readLoopOver.TrySetResult();
+    }
+
+    private readonly TaskCompletionSource _readLoopOver = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>How long a request waits for the end of a connection that looks closed; then it is judged as it stands.</summary>
+    private static readonly TimeSpan ClosedNoticeBound = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Before a request is refused for what <paramref name="holderId"/> holds: when the other end of that connection is closed
+    /// and only its read loop has not run since, waits until it has. A window that is started again connects within milliseconds
+    /// of the end of the last one, and was refused its own shell for a holder that had gone. Returns at once for a connection
+    /// that is open, for <paramref name="caller"/>'s own, and for one that has left.
+    /// </summary>
+    internal static Task SettleIfClosedAsync(
+        System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>? clients, string? holderId,
+        ServerClient caller, CancellationToken ct)
+        => holderId is not null && holderId != caller.Id && clients is not null && clients.TryGetValue(holderId, out var holder)
+            ? holder.SettleIfClosedAsync(ct)
+            : Task.CompletedTask;
+
+    private async Task SettleIfClosedAsync(CancellationToken ct)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        // What the socket says is a hint: bytes the read loop is taking at this moment look the same. So it only decides
+        // whether to wait. That the client is gone is said by the read loop alone (IsLiveHolder).
+        while (IsLiveHolder && LooksClosed() && waited.Elapsed < ClosedNoticeBound)
+        {
+            WaitsForItsEndForTest?.Invoke();
+            await Task.WhenAny(_readLoopOver.Task, Task.Delay(50, ct)).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+        }
+    }
+
+    /// <summary>The socket is readable and has nothing to read: the other end has closed it, or a read is under way.</summary>
+    private bool LooksClosed()
+    {
+        if (_socket is null) return false; // a test's streams
+        try { return _socket.Poll(0, SelectMode.SelectRead) && _socket.Available == 0; }
+        catch (SocketException) { return true; }
+        catch (ObjectDisposedException) { return true; }
+    }
+
+    /// <summary>Test seam: runs after the last read and before <see cref="IsLiveHolder"/> says so.</summary>
+    internal Func<Task>? BeforeReadLoopEndedForTest { get; set; }
+
+    /// <summary>Test seam: a request waits for this client's end.</summary>
+    internal Action? WaitsForItsEndForTest { get; set; }
 
     /// <summary>
     /// Whether <paramref name="clientId"/> names a registered client that is still a live holder.
