@@ -216,6 +216,11 @@ still unanswered after a daemon restart, whose notice is still in the queue, is 
 for the user. The daemon records the answer only if the files still hash to what the question named. A
 press for bytes that changed, or could not be read just then, trusts nothing, and is asked again.
 
+The press is carried out before it is recorded, and the notice says what came of it (`pressed.said`): "Trusted: kw. This is
+saved, and its results now show in Checks." The window shows that for a few seconds, then the notice goes; the phone says it
+above its bottom bar. A press that saved nothing, or could not be written to disk, is refused with the reason (`not-done`) and the
+question stands.
+
 - No agent can post or replace the question. `notice.post` refuses a key or category that starts with
   `beagleterm.` (`reason: "reserved"`).
 - A notice a terminal posted is never taken as the answer.

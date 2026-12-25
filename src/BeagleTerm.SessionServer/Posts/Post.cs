@@ -14,8 +14,21 @@ internal sealed record PostAction(string Id, string Label, string Effect);
 /// </summary>
 internal sealed record PostFrom(string? ProcessId, string? Name, string? Agent, string? PaneId = null, NoticeOwner? Owner = null);
 
-/// <summary>The user pressed one of a post's actions.</summary>
-internal sealed record PostPressed(string ActionId, DateTime At);
+/// <summary>
+/// The user pressed one of a post's actions. <see cref="Said"/>: what came of it, in words for the user, where the daemon asked the
+/// question itself (<see cref="PressOutcome"/>); null where the press only tells the poster.
+/// </summary>
+internal sealed record PostPressed(string ActionId, DateTime At, string? Said = null);
+
+/// <summary>
+/// What came of a press on a question this daemon asked itself: what to tell the user, or why nothing was done. A refused press is not
+/// recorded, so the question stands with its buttons.
+/// </summary>
+internal sealed record PressOutcome(string? Said, string? Refused)
+{
+    internal static PressOutcome Done(string said) => new(said, null);
+    internal static PressOutcome Refuse(string why) => new(null, why);
+}
 
 /// <summary>
 /// What a post asked for no longer applies, and why (<see cref="InboxRule"/> decides): <c>pressed</c>,
