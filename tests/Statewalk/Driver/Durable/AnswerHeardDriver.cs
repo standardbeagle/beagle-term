@@ -12,7 +12,7 @@ namespace BeagleTerm.Statewalk;
 /// Bindings: answeredNoWait / answeredToWait = post.answer from the window (answeredToWait then takes the open wait's reply);
 /// waitStarts = notice.waitAction {timeoutMs: 20000} in flight; waitTakes* = notice.waitAction {timeoutMs: 1}; the hooks are
 /// msg.recv {render: "agent", peek, hook} then msg.ack {via: "hook"} for what it showed, as <c>bctl msg hook</c> does —
-/// toolUse post-tool-use, prompt* user-prompt-submit, turnEnds* and stopShows stop; turnCrashes sends nothing. Observed: the act's row in
+/// toolUse post-tool-use, prompt* user-prompt-submit, turnEnds* and stopShows stop; turnCrashes sends nothing; ackShown = msg.ack {ids} without a via, as <c>bctl msg ack</c>; ackAllUnseen = msg.ack {all}. Observed: the act's row in
 /// unheard_answers, the message's receipt and the unread count, and whether the answer's words reached the agent in a wait's
 /// reply or in the context of a turn that then ended (Knows).
 /// </summary>
@@ -133,6 +133,15 @@ sealed class AnswerHeardDriver : IScenarioDriver
                 _shownThisTurn = false;
                 _lastHook = "Working";
                 await HookAsync("user-prompt-submit");
+                return Reply.Done();
+            case "ackAllUnseen":
+                await Rpc.CallAsync(_daemon.Messages, _daemon.NewPeer(), "msg.ack", new JsonObject { ["callerToken"] = _token, ["all"] = true });
+                return Reply.Done();
+            case "ackShown":
+                var acked = await Rpc.CallAsync(_daemon.Messages, _daemon.NewPeer(), "msg.ack",
+                    new JsonObject { ["callerToken"] = _token, ["ids"] = new JsonArray(_lastId) });
+                if (Rpc.Refusal(acked) is { } no) return Reply.Fault($"msg.ack refused: {no.Code}");
+                if (acked.GetProperty("result").GetProperty("acked").GetInt32() == 1 && _shownThisTurn) _knows = true;
                 return Reply.Done();
             case "turnEndsHearing":
             case "turnEnds":

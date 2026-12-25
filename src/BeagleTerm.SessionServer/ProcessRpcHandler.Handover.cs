@@ -55,6 +55,7 @@ internal sealed partial class ProcessRpcHandler
             CellHeight = managed.CellSize?.Height,
             StartedAt = managed.Model.StartedAt,
             LaunchCwd = managed.LaunchCwd,
+            WindowHeld = managed.Pump.IsWindowHeld,
             Screen = screen,
             Token = ProcessTokens.TokenOf(id),
             QuestionToken = ProcessTokens.QuestionTokenOf(id),
@@ -117,7 +118,8 @@ internal sealed partial class ProcessRpcHandler
 
     /// <summary>
     /// The adopter's half: indexes a terminal it was handed, restoring its record, and starts reading.
-    /// Nobody holds it until a client attaches (exactly a detached terminal after a reload).
+    /// Nobody holds it until a client attaches (exactly a detached terminal after a reload), but one the user's window held stays
+    /// guarded as that window's meanwhile (<see cref="PtyOutputPump.KeepForWindow"/>).
     /// </summary>
     internal void AdoptHandedOver(ManagedProcess managed, HandedProcess handed)
     {
@@ -136,6 +138,7 @@ internal sealed partial class ProcessRpcHandler
         if (handed.EndWithParentLabel is { } label) _endWithParent[id] = label;
         // Before the index: a window that lists it is told the turn it is in, not that it has none.
         RestoreTurn?.Invoke(id, handed.Turn, ActivityClock.GetUtcNow().UtcDateTime, managed.AnswersRead);
+        if (handed.WindowHeld) managed.Pump.KeepForWindow();
         _processIndex[id] = managed;
         WireIndexed(managed);
         // A /claude chat came across still running: its queue's facts are read again, and the queue the previous daemon

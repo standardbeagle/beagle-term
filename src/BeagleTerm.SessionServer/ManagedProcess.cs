@@ -46,6 +46,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     public string? LiveHolderId => _pump.Client is { IsLiveHolder: true } holder ? holder.Id : null;
 
+    /// <summary>What <see cref="OwnershipGuard"/> is asked with (<see cref="PtyOutputPump.GuardedBy"/>).</summary>
+    public string? GuardedBy => _pump.GuardedBy;
+
+    /// <summary>The same as <see cref="LiveHolderId"/> reads the holder (<see cref="PtyOutputPump.LiveGuardedBy"/>).</summary>
+    public string? LiveGuardedBy => _pump.LiveGuardedBy;
+
     private CancellationTokenSource? _readCts;
     private Task? _readTask;
     private int _disposed;
@@ -2316,7 +2322,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <param name="client">
     /// The initial holder, or null to start reading with nobody attached — used when the spawn
     /// reply could not be delivered, so the process must not be bound to a client that never
-    /// learned its id. Output then buffers into the ring until someone attaches.
+    /// learned its id. Output then buffers into the ring until someone attaches. Whoever has attached
+    /// already (it is in the list before this) stays the holder, whatever is given here.
     /// </param>
     /// <param name="holdsSeed"><paramref name="client"/> already shows what the ring was seeded with.</param>
     public void AttachAndStartReading(ServerClient? client, bool holdsSeed = false)
@@ -2875,6 +2882,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal static readonly TimeSpan KillGrace = TimeSpan.FromSeconds(2);
     internal static readonly TimeSpan KillHardWait = TimeSpan.FromSeconds(5);
 
+    /// <summary>Its program is over: seen to exit, or confirmed by a stop, which is known before the exit is noted.</summary>
+    internal bool HasEnded => Volatile.Read(ref _exitConfirmed) != 0 || Model.State == ProcessModelState.Exited;
+
     /// <summary>Explicit shutdown requires a transport-confirmed exit, not best-effort disposal.</summary>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
@@ -3045,7 +3055,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// order it the same way.
     /// </para>
     /// </summary>
-    public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null, CellPixelSize? cell = null)
+    /// <param name="onClaimed">
+    /// What the caller records about its holder, run with the claim, under the pump's lock: another window's claim, or the
+    /// program's end, comes before both or after both.
+    /// </param>
+    public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null, CellPixelSize? cell = null,
+        Action? onClaimed = null)
     {
         // A program that has ended is still attached to while its last output is on its way: the window that comes back in
         // that moment gets the rest and then the end. After that there is nothing to hold (EndedScreens has the screen).
@@ -3055,9 +3070,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // process is still held, and gating the holder check on Running let a second client
         // claim it without naming the holder.
         if (!_pump.TryClaim(client, takeover, holdForPaint: true,
-                admit: () => Model.State == ProcessModelState.Running
-                    || (Model.State == ProcessModelState.Exited && !_pump.Ended && Volatile.Read(ref _disposed) == 0)
-                    || ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running),
+                admit: () =>
+                {
+                    if (Model.State != ProcessModelState.Running
+                        && !(Model.State == ProcessModelState.Exited && !_pump.Ended && Volatile.Read(ref _disposed) == 0)
+                        && !ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running))
+                        return false;
+                    onClaimed?.Invoke();
+                    return true;
+                },
                 out var displaced))
         {
             return false;

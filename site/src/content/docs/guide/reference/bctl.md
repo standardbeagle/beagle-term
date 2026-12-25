@@ -157,7 +157,7 @@ Run and track commands in the session server that outlive the calling process an
 | `bctl op wait <id> [--timeout <s>]` | Block until an operation finishes and mirror its exit code. |
 | `bctl op cancel <id> [--force <clientId>\|user]` | Stop a running operation. |
 
-A command never runs again by itself. If the session server stops or crashes while an operation runs, or an update restarts it, the operation ends in the state `cut-off`. `op wait` then exits `122` and prints how to start it again. This says nothing about the command itself: it may have done part of its work. `--rerun` asks the session server to run it again from the start. Use it for something meant to keep running, or safe to run twice. Pushes, publishes, deploys, and merges never repeat, even with `--rerun`.
+A command never runs again by itself. If the session server stops while an operation runs, or an update restarts it, the operation ends in the state `cut-off`. `op wait` then exits `122` and prints how to start it again. After a crash the server may not know the operation any more; `op wait` then exits `125`. This says nothing about the command itself: it may have done part of its work. `--rerun` asks the session server to run it again from the start. Use it for something meant to keep running, or safe to run twice. Pushes, publishes, deploys, and merges never repeat, even with `--rerun`.
 
 `bctl wait` is deprecated; use `bctl op wait <operation-id>`.
 
