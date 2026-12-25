@@ -386,6 +386,92 @@ public sealed class ShutdownLedgerTests : IDisposable
         Assert.Null(Daemon("next").Peek("moves")?.ShellResume);
     }
 
+    /// <summary>
+    /// The line of a terminal that stays was given back while the hand-over was under way, which then failed: the record from
+    /// before it does not return with the line, or one conversation is resumed twice.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)] // the next daemon had taken the terminal's record by then
+    [InlineData(false, false)]
+    public void ALinePutBackWhileATerminalStays_IsInOneRecordWhenTheHandOverFails(bool aStopRecordedIt, bool nextTookIt)
+    {
+        var (old, taken, line, work) = HoldsALine(aStopRecordedIt);
+        old.HandOver(ShutdownPlanner.ActionStop, work, new HashSet<string>(["moves"]));
+        if (nextTookIt) Assert.NotNull(Daemon("next").Take("stays"));
+
+        Assert.True(old.PutBack(taken, line, "stays", byHand: false));
+        old.HandoverFailed();
+        Assert.Equal(line, Daemon("third").Peek("lost")!.ShellResume!);
+        Assert.Null(Daemon("third").Peek("stays")?.ShellResume);
+        Assert.Equal(aStopRecordedIt, Daemon("third").Peek("stays") is not null);
+    }
+
+    /// <summary>The stop is only announced and the shell lives on: its record is still there when the stop is carried out.</summary>
+    [Fact]
+    public void ALinePutBackWhileAStopIsAnnounced_IsInOneRecord()
+    {
+        var (old, taken, line, _) = HoldsALine(aStopRecordedIt: true);
+        Assert.True(old.PutBack(taken, line, "stays", byHand: false));
+        old.Settle(new HashSet<string>(["stays"]));
+        Assert.Equal(line, Daemon("next").Peek("lost")!.ShellResume!);
+        Assert.Null(Daemon("next").Peek("stays")!.ShellResume);
+    }
+
+    /// <summary>Another agent was started by hand in the shell: it is still resumed, and only the line behind it goes.</summary>
+    [Fact]
+    public void ALinePutBackFromBehindAnotherAgent_LeavesThatAgentItsOwn()
+    {
+        string[] codex = ["codex", "resume", "c-1"];
+        var (old, taken, line, _) = HoldsALine(aStopRecordedIt: false);
+        old.Record(ShutdownPlanner.ActionStop,
+            [new LedgerTerminal("stays", ActivityClassifier.Idle, "codex", "bash") { ShellResume = codex, Then = new HeldShellResume(taken, line).Handed().Waiting() }]);
+        Assert.True(old.PutBack(taken, line, "stays", byHand: false));
+        var kept = Daemon("next").Peek("stays")!;
+        Assert.Equal("codex", kept.Agent);
+        Assert.Equal(codex, kept.ShellResume!);
+        Assert.Null(kept.Then);
+        Assert.Equal(line, Daemon("next").Peek("lost")!.ShellResume!);
+    }
+
+    /// <summary>A stop's record of a terminal whose line was being typed when the hand-over failed: still only the user's to type.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALineTypedInPartDuringAHandOver_StaysByHandWhenItFails(bool nextTookIt)
+    {
+        var (old, _, line, work) = HoldsALine(aStopRecordedIt: true);
+        old.HandOver(ShutdownPlanner.ActionStop, work, new HashSet<string>(["moves"]));
+        if (nextTookIt) Assert.NotNull(Daemon("next").Take("stays"));
+
+        old.Typing("stays", line, byHand: true);
+        old.HandoverFailed();
+        Assert.True(Daemon("third").Peek("stays")!.ResumeByHand);
+    }
+
+    /// <summary>It was typed during the hand-over: nothing is held any more, and nothing says so afterwards.</summary>
+    [Fact]
+    public void ALineTypedDuringAHandOver_IsNotHeldAgainWhenItFails()
+    {
+        var (old, _, _, work) = HoldsALine(aStopRecordedIt: false);
+        old.HandOver(ShutdownPlanner.ActionStop, work, new HashSet<string>(["moves"]));
+        old.Release("stays");
+        old.HandoverFailed();
+        Assert.False(File.Exists(PathOf));
+    }
+
+    /// <summary>A terminal, "stays", that holds the line of a lost one, "lost", and does not move.</summary>
+    private (ShutdownLedger Old, LedgerDecision Taken, string[] Line, LedgerTerminal[] Work) HoldsALine(bool aStopRecordedIt)
+    {
+        string[] line = ["claude", "--resume", "s-1"];
+        Daemon("older").Record(ShutdownPlanner.ActionStop, [new LedgerTerminal("lost", ActivityClassifier.Idle, "claude", "bash") { ShellResume = line }]);
+        var old = Daemon("old");
+        var taken = old.Take("lost", heldBy: "stays")!;
+        LedgerTerminal[] work = [new LedgerTerminal("stays", ActivityClassifier.Idle, "claude", "bash") { ShellResume = line }];
+        if (aStopRecordedIt) old.Record(ShutdownPlanner.ActionStop, work);
+        return (old, taken, line, work);
+    }
+
     [Fact]
     public void AFailedHandOver_LeavesNoRecordOfItsOwn_AndACancelledStopLeavesTheHandOversRecords()
     {

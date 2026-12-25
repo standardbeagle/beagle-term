@@ -1,0 +1,108 @@
+// UNPROTECTED VARIANT of ../resume-line-handover.kdl, for evidence only: a failed hand-over puts the terminal's record back as it
+// was before, with a line that was given back meanwhile. `statewalk check` on it must report the violation; testwalk does not run it.
+model "unprotected-resume-line-handover"
+fixture "a-shell-holding-a-line"
+
+actor "daemon" role="daemon"
+
+machine "Line" {
+    state "Waiting" initial=#true observe="the shell holds the line, not typed yet"
+    state "Back" terminal=#true observe="given up: it belongs to the lost terminal again"
+    state "Typed" terminal=#true observe="typed: the agent runs in the shell"
+    instance "line"
+
+    action "giveBack" environment=#true description="typing it failed, and the shell lives on" {
+        move from="Waiting" to="Back"
+        roles "daemon"
+        requires "found is Open" bound=#true
+    }
+    action "type" environment=#true description="the line is typed whole" {
+        move from="Waiting" to="Typed"
+        roles "daemon"
+        requires "found is Open" bound=#true
+    }
+}
+
+machine "Stop" {
+    state "None" initial=#true terminal=#true observe="no stop"
+    state "Announced" terminal=#true observe="a stop is announced, and has recorded what runs"
+    state "Final" terminal=#true observe="the wait is over: what runs now is the next server's"
+    instance "stop"
+
+    action "announce" environment=#true description="a stop is announced" {
+        move from="None" to="Announced"
+        roles "daemon"
+        requires "found is Open" bound=#true
+    }
+    action "settle" environment=#true description="the stop proceeds" {
+        move from="Announced" to="Final"
+        roles "daemon"
+        requires "found is Open" bound=#true
+    }
+    action "cancel" environment=#true description="the stop is cancelled" {
+        move from="Announced" to="None"
+        move from="Final" to="None"
+        roles "daemon"
+        requires "found is Open" bound=#true
+    }
+}
+
+machine "Handover" {
+    state "NotYet" initial=#true observe="this server holds its terminals"
+    state "UnderWay" observe="the successor has the terminals that move; this one stays and is recorded as cut off"
+    state "Failed" terminal=#true observe="this server carries on"
+    state "Succeeded" terminal=#true observe="the successor serves"
+    instance "handover"
+
+    action "handOver" environment=#true description="the hand-over begins" {
+        move from="NotYet" to="UnderWay"
+        roles "daemon"
+    }
+    action "fails" environment=#true description="it fails, and the line is still to be resumed after a restart" {
+        move from="UnderWay" to="Failed"
+        roles "daemon"
+        requires "not (line is Typed and stop is None) and not (line is Back)" bound=#true
+        effect instance="found" from="Open" to="Once"
+    }
+    action "failsTwice" environment=#true description="it fails, and the record from before comes back with a line given back meanwhile" {
+        move from="UnderWay" to="Failed"
+        roles "daemon"
+        requires "line is Back" bound=#true
+        effect instance="found" from="Open" to="Twice"
+    }
+    action "failsTyped" environment=#true description="it fails, the line was typed, and no stop has recorded the agent" {
+        move from="UnderWay" to="Failed"
+        roles "daemon"
+        requires "line is Typed and stop is None" bound=#true
+        effect instance="found" from="Open" to="Nowhere"
+    }
+    action "succeeds" environment=#true description="the successor serves, and has not taken the record yet" {
+        move from="UnderWay" to="Succeeded"
+        roles "daemon"
+        requires "next is Nothing" bound=#true
+        effect instance="found" from="Open" to="Once"
+    }
+}
+
+machine "Next" {
+    state "Nothing" initial=#true terminal=#true observe="the successor has taken no record"
+    state "Took" terminal=#true observe="it has taken the terminal's record to restart it"
+    instance "next"
+
+    action "take" environment=#true description="the successor takes the terminal's record; the hand-over can still fail" {
+        move from="Nothing" to="Took"
+        roles "daemon"
+        requires "handover is UnderWay" bound=#true
+    }
+}
+
+machine "Found" {
+    state "Open" initial=#true observe="the hand-over is not decided"
+    state "Once" terminal=#true observe="a server that starts now finds the line in one record"
+    state "Nowhere" terminal=#true observe="it finds the line in no record"
+    state "Twice" terminal=#true observe="it finds the line in two records"
+    instance "found"
+}
+
+invariant "one-line-one-record" "(handover is Failed or handover is Succeeded) => (found is Once or found is Nowhere)"
+invariant "no-line-is-lost" "found is Nowhere => line is Typed"

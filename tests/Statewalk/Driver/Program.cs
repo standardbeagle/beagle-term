@@ -127,6 +127,7 @@ static class Program
                                 OutboxAnswerDriver.Fixture => new OutboxAnswerDriver(Path.Combine(scratch, "oa" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxSettingDriver.Fixture => new OutboxSettingDriver(Path.Combine(scratch, "oe" + Guid.NewGuid().ToString("N")[..8])),
                                 LiveUpgradeRollbackDriver.Fixture => new LiveUpgradeRollbackDriver(),
+                                ResumeLineDriver.Fixture => new ResumeLineDriver(Path.Combine(scratch, "rl" + Guid.NewGuid().ToString("N")[..8])),
                                 UserConsentDriver.Fixture => new UserConsentDriver(),
                                 SecretStoreDriver.Fixture => new SecretStoreDriver(),
                                 LoadDriver.Fixture => new LoadDriver(),
