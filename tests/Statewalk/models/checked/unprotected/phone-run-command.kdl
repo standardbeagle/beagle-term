@@ -1,0 +1,185 @@
+// UNPROTECTED VARIANT of ../phone-run-command.kdl, for evidence only: the command goes out with the request for the terminal.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// "Run a command" on the phone (run-command.svelte.ts, and TerminalView's line): the phone asks for a new terminal, and the command is
+// typed once that terminal is open and its shell is at its prompt, by itself or with Send. Any of the answers can be lost, the terminal
+// can be closed at any moment, and it can come while the user has another one open: then it waits, with its command, to be opened.
+//
+// Safety: while the Run box has the command, saying it has not run, it has not (`in-the-box-means-not-run`), so tapping Run again
+// never runs it a second time; the command leaves the phone only by being typed (`gone-means-run`); and the page never types by itself
+// what was typed before (`never-twice-by-itself`). After a lost answer the user may send it again, having been told it may have run.
+//
+// Unprotected, the command goes out with the request for the terminal, and statewalk check finds: ask, answer lost. The box still has a
+// command that ran. Unprotected (unprotected/phone-run-command-emptied-early.kdl) the box is emptied when the terminal opens, and it
+// finds: ask, open. The command is gone and nothing ran. Unprotected (unprotected/phone-run-command-send-keeps-waiting.kdl) Send leaves
+// the page waiting for the prompt, and it finds: ask, open, Send with the answer lost, the prompt. Unprotected
+// (unprotected/phone-run-command-lost-on-close.kdl) only a command that still waits for the prompt goes back when its terminal is
+// closed, and it finds: ask, open, the page gives up, closed.
+//
+// Not here: what a prompt is (MessageRpcTests.Device.cs: a start-up file's question is none); "Type anyway" for a terminal a window
+// has open (docs/states/phone-held-accept.md); and a project that goes away (RunCommand.mounted.test.ts).
+//
+// Check and TLC only: run-command.test.ts, RunCommand.mounted.test.ts and mobile-inbox.test.ts run the same orders against the real page.
+model "unprotected-phone-run-command"
+
+actor "user" role="user"
+actor "computer" role="computer"
+
+machine "Request" {
+    state "None" initial=#true terminal=#true observe="no terminal was asked for, or it is not open any more"
+    state "Asked" observe="a new terminal was asked for"
+    state "Lost" terminal=#true observe="a terminal started, and the phone was not told"
+    state "Ready" terminal=#true observe="the new terminal waits to be opened; the user has another one open"
+    state "Open" terminal=#true observe="the new terminal is open on the phone"
+    instance "request"
+
+    action "ask" description="Run is tapped" {
+        move from="None" to="Asked"
+        move from="Lost" to="Asked"
+        roles "user"
+        requires "command is InBox" bound=#true
+    }
+    action "refuse" environment=#true description="no terminal is started" {
+        move from="Asked" to="None"
+        roles "computer"
+    }
+    action "answerLost" environment=#true description="a terminal starts and the answer does not arrive" {
+        move from="Asked" to="Lost"
+        roles "computer"
+        effect instance="run" from="NotRun" to="Run"
+    }
+    action "open" description="the answer names the terminal, which opens with the command waiting in its box" {
+        move from="Asked" to="Open"
+        roles "computer"
+        effect instance="command" from="InBox" to="InView"
+        effect instance="waiting" from="No" to="Yes"
+    }
+    action "arrive" description="the answer names the terminal, and the user has another one open" {
+        move from="Asked" to="Ready"
+        roles "computer"
+        effect instance="command" from="InBox" to="Held"
+    }
+    action "openIt" description="Open it" {
+        move from="Ready" to="Open"
+        roles "user"
+        effect instance="command" from="Held" to="InView"
+        effect instance="waiting" from="No" to="Yes"
+    }
+    action "callOff" description="Don't run it, or Open it when that terminal is not there any more" {
+        move from="Ready" to="None"
+        roles "user"
+        effect instance="command" from="Held" to="InBox"
+    }
+    action "close" description="the terminal's view is closed while the page waits for the prompt; the command goes back to the Run box" {
+        move from="Open" to="None"
+        roles "user"
+        requires "command is InView and waiting is Yes"
+        effect instance="command" from="InView" to="InBox"
+        effect instance="waiting" from="Yes" to="No"
+    }
+    action "closeLater" description="the view is closed after the page gave up, or the command was refused; it goes back as well" {
+        move from="Open" to="None"
+        roles "user"
+        requires "command is InView and waiting is No"
+        effect instance="command" from="InView" to="InBox"
+    }
+    action "closeOnItsWay" description="the view is closed while the command is on its way" {
+        move from="Open" to="None"
+        roles "user"
+        requires "command in (Trying, Sending)"
+    }
+}
+
+machine "Command" {
+    state "InBox" initial=#true terminal=#true observe="it is in the Run box"
+    state "Held" terminal=#true observe="it is with the terminal that waits to be opened"
+    state "InView" terminal=#true observe="it is in the open terminal's box"
+    state "Trying" observe="the page has sent it, for the prompt only"
+    state "Sending" observe="the user has sent it"
+    state "Unsure" terminal=#true observe="it was sent, and no answer came; the phone says that it may have run"
+    state "Gone" terminal=#true observe="no box on the phone has it"
+    instance "command"
+
+    action "try" description="the page sends it, to be typed only at the prompt" {
+        move from="InView" to="Trying"
+        roles "computer"
+        requires "waiting is Yes"
+        effect instance="waiting" from="Yes" to="No"
+    }
+    action "send" description="Send is tapped while the page waits" {
+        move from="InView" to="Sending"
+        roles "user"
+        requires "waiting is Yes"
+        effect instance="waiting" from="Yes" to="No"
+    }
+    action "sendLater" description="Send is tapped after the page gave up, or after a refusal" {
+        move from="InView" to="Sending"
+        roles "user"
+        requires "waiting is No"
+    }
+    action "typed" description="it is typed" {
+        move from="Trying" to="Gone"
+        move from="Sending" to="Gone"
+        roles "computer"
+        effect instance="run" from="NotRun" to="Run"
+    }
+    action "typedUnheard" environment=#true description="it is typed, and the answer does not arrive" {
+        move from="Trying" to="Unsure"
+        move from="Sending" to="Unsure"
+        roles "computer"
+        effect instance="run" from="NotRun" to="Run"
+    }
+    action "notYet" description="the shell is not at its prompt: nothing is typed, and the page goes on waiting" {
+        move from="Trying" to="InView"
+        roles "computer"
+        requires "request is Open"
+        effect instance="waiting" from="No" to="Yes"
+    }
+    action "refused" description="nothing is typed, and the page says why" {
+        move from="Trying" to="InView"
+        move from="Sending" to="InView"
+        roles "computer"
+        requires "request is Open"
+    }
+    action "refusedAfterClose" description="nothing is typed, and its terminal is closed: back in the Run box" {
+        move from="Trying" to="InBox"
+        move from="Sending" to="InBox"
+        roles "computer"
+        requires "request is None"
+    }
+    action "typeAfter" description="the shell is at its prompt while the page still waits for it" {
+        move from="Unsure" to="Gone"
+        roles "computer"
+        requires "waiting is Yes"
+        effect instance="run" from="Run" to="TwiceByPage"
+    }
+    action "sendAgain" description="Send is tapped once more" {
+        move from="Unsure" to="Gone"
+        roles "user"
+        requires "request is Open"
+        effect instance="run" from="Run" to="AgainByUser"
+    }
+}
+
+machine "Waiting" {
+    state "No" initial=#true terminal=#true observe="the page types nothing by itself"
+    state "Yes" terminal=#true observe="the page types the command when the prompt is there"
+    instance "waiting"
+
+    action "giveUp" description="the prompt was never recognised, or the user changes the command" {
+        move from="Yes" to="No"
+        roles "computer"
+        requires "command is InView"
+    }
+}
+
+machine "Run" {
+    state "NotRun" initial=#true terminal=#true observe="it was typed into no terminal"
+    state "Run" terminal=#true observe="it was typed into a terminal"
+    state "AgainByUser" terminal=#true observe="the user sent it again after a lost answer"
+    state "TwiceByPage" terminal=#true observe="the page typed it although it had been typed"
+    instance "run"
+}
+
+invariant "in-the-box-means-not-run" "not (command is InBox and run in (Run, AgainByUser, TwiceByPage))"
+invariant "gone-means-run" "not (command is Gone and run is NotRun)"
+invariant "never-twice-by-itself" "not (run is TwiceByPage)"
