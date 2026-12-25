@@ -185,6 +185,7 @@ export function mergeProjects(hosts: ProjectSummaryHost[]): ProjectView[] {
       const tag = { hostKey: host.hostKey, hostLabel: host.label };
       const prior = byKey.get(key);
       const part = { ...tag, summary: p };
+      const heldBy = host.summary?.promptsShown ? [] : [tag];
       const trends = p.checks.trends.map((t) => ({ ...t, ...tag }));
       const flaky = p.checks.flaky.map((f) => ({ ...f, ...tag }));
       if (!prior) {
@@ -192,7 +193,7 @@ export function mergeProjects(hosts: ProjectSummaryHost[]): ProjectView[] {
           key, name: p.name, kind: p.kind, state: p.state, parts: [part], timing: p.timing, counts: p.counts, resources: p.resources,
           terminals: p.terminals.map((t) => ({ ...t, ...tag })), checks: { recent: p.checks.recent, trends, flaky },
           features: p.features.map((f) => ({ ...f, ...tag })), turns: p.turns.map((t) => ({ ...t, ...tag })),
-          promptsShown: host.summary?.promptsShown ?? false
+          promptsHeldBy: heldBy
         });
         continue;
       }
@@ -227,7 +228,7 @@ export function mergeProjects(hosts: ProjectSummaryHost[]): ProjectView[] {
           trends: [...prior.checks.trends, ...trends],
           flaky: [...prior.checks.flaky, ...flaky].sort((a, b) => b.failures - a.failures)
         },
-        promptsShown: prior.promptsShown && (host.summary?.promptsShown ?? false)
+        promptsHeldBy: [...prior.promptsHeldBy, ...heldBy]
       });
     }
   }

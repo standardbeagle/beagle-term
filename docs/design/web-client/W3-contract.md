@@ -102,7 +102,7 @@ private key is a non-extractable `CryptoKey`. To get a session:
 - `401 bad-signature` | `401 unknown-device` | `401 bad-nonce` (unknown, used or expired: ask for a new one).
 
 **`GET /api/session`** (the cookie rides along) → `200 { "deviceId", "label", "scopes", "expiresAt",
-"mayMovePlan" }` or `401 no-session`. `mayMovePlan` says whether the device gate lets this device send `plan:move` (the `agents` scope). A cookie is bound to its device: a revoked device's cookie stops working at once.
+"mayMovePlan", "mayAnswerPrompt" }` or `401 no-session`. `mayMovePlan` says whether the device gate lets this device send `plan:move` (the `agents` scope), and `mayAnswerPrompt` the same for `project:answerPrompt` (the `respond` scope). A cookie is bound to its device: a revoked device's cookie stops working at once.
 
 **`POST /api/session/end`** → `204`, the session is dropped and the cookie cleared.
 

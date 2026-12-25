@@ -479,8 +479,8 @@ const readAgo = (at: number | null, now: number): Pick<PlanSource, 'state' | 'te
 export const resumesWords = (s: Pick<SourceRead, 'resumesAt'>, now: number): string | null =>
   s.resumesAt !== null && s.resumesAt > now ? `it is read again from ${whenText(s.resumesAt, now)}` : null;
 
-/** What one source came to over some projects. */
-export function sourceOf(id: string, label: string, reads: SourceRead[], now: number): PlanSource | null {
+/** What one source came to over some projects, or `of` what else it was read. */
+export function sourceOf(id: string, label: string, reads: SourceRead[], now: number, of = 'projects'): PlanSource | null {
   if (reads.length === 0) return null;
   const ok = reads.filter((r) => r.state === 'ok');
   const failed = reads.filter((r) => r.state !== null && r.state !== 'ok' && r.state !== 'reading' && !NOT_THERE.has(r.state));
@@ -490,7 +490,7 @@ export function sourceOf(id: string, label: string, reads: SourceRead[], now: nu
     const why = told.text ?? 'could not be read';
     const resumes = resumesWords(told, now);
     const last = oldest(failed);
-    const some = failed.length < reads.length ? ` (${count(failed.length)} of ${count(reads.length)} projects)` : '';
+    const some = failed.length < reads.length ? ` (${count(failed.length)} of ${count(reads.length)} ${of})` : '';
     return { id, label, state: last === null ? 'error' : 'old', text: `${why}${some}${resumes ? `, ${resumes}` : ''}${last === null ? '' : `, last read ${ageText(last, now)}`}` };
   }
   if (ok.length > 0) return { id, label, ...readAgo(oldest(ok), now) };
@@ -499,6 +499,18 @@ export function sourceOf(id: string, label: string, reads: SourceRead[], now: nu
   const why = new Set(reads.map((r) => r.text));
   const [only] = why;
   return { id, label, state: 'off', text: why.size === 1 && only ? only : 'not used' };
+}
+
+/** One host's `project.summary` as it stands now; `at`: when it was last read. */
+export interface SummaryRead { at: number | null; error: string | null; unsupported?: boolean }
+
+/** The terminals, notices and checks of a project, among its page's sources. */
+export function summarySourceOf(hosts: SummaryRead[], failed: string | null, now: number): PlanSource | null {
+  const reads = (hosts.length > 0 || !failed ? hosts : [{ at: null, error: failed }]).map((h: SummaryRead): SourceRead => {
+    const why = failed ?? h.error;
+    return { state: why === null ? 'ok' : h.unsupported ? 'not-installed' : 'error', text: why?.replace(/\.$/, '') ?? null, readAt: h.at, resumesAt: null };
+  });
+  return sourceOf('summary', 'Terminals and checks', reads, now, 'computers');
 }
 
 export interface PlanAnswers {

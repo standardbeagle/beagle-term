@@ -421,7 +421,12 @@ bottom and the same Add work form as a full page. They load with the first one o
 sessions or terminals along (`mobile-import-boundary.test.ts`): which hosts can be asked comes through `stores/host-routes.ts`,
 and opening a terminal, a web page or an inbox row through `stores/plan-shell.ts`. The window binds both (`host-links.svelte.ts`,
 `plan-shell-window.ts`), the phone binds its own (`src/mobile/phone-plan.svelte.ts`). What the device may do is asked again
-with every page. An app update waits while the form has text, and opens the same page again after its reload.
+with every page. Whether it may answer an agent's question is told the same way (`mayAnswerPrompt` of its session). A device
+that may not reads the question and its choices with one sentence in place of the buttons, and the gate stays the judge.
+An app update waits while the form has text, and opens the same page again after its reload.
+"One project" also reaches a project that only `project:summary` tells of: the summary is asked for there while an overview
+could not be read or a host is too old for one. A project's notices open the **Messages** tab of its sheet, on the host with
+the most that are unread.
 
 A project sheet's **Summary** tab (`src/mobile/components/ProjectSummary.svelte`) shows the six
 sections as one column of cards. A phone's project is one host's project, so it asks that host for
@@ -437,7 +442,7 @@ the user's *remote window* (`window: true, remote: true`), so prompts come back 
 is consistent with the device model (AGENTS.md, security item 6; `DeviceGate`): the web host enforces
 the device's scopes, and Observe already includes watching any terminal's screen (`screen:watch`),
 where the same prompt was typed. A host that withholds it (`promptsShown: false`) gets its turns
-listed without text, with a line saying so.
+listed without text, with a line that names the host.
 
 ## Machines: `machines.outlook`
 

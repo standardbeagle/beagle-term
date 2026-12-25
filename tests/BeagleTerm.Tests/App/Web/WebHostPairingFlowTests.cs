@@ -85,6 +85,7 @@ public sealed class WebHostPairingFlowTests : IAsyncLifetime
         Assert.Equal(["observe", "respond"], session.GetProperty("scopes").EnumerateArray().Select(e => e.GetString()));
         // A new device may not start agents, so it may not change the order they start in.
         Assert.False(session.GetProperty("mayMovePlan").GetBoolean());
+        Assert.True(session.GetProperty("mayAnswerPrompt").GetBoolean());
         var setCookie = Assert.Single(response.Headers.GetValues("Set-Cookie"));
         Assert.StartsWith("__Host-bt_session=", setCookie);
         foreach (var attribute in new[] { "Path=/", "HttpOnly", "Secure", "SameSite=Strict", "Max-Age=43200" })
@@ -131,6 +132,27 @@ public sealed class WebHostPairingFlowTests : IAsyncLifetime
         Assert.Equal("error", doc.RootElement.GetProperty("type").GetString());
         Assert.Equal("forbidden", doc.RootElement.GetProperty("payload").GetProperty("code").GetString());
         Assert.Equal("c-1", doc.RootElement.GetProperty("payload").GetProperty("correlationId").GetString());
+    }
+
+    [Fact]
+    public async Task ADeviceThatMayOnlyLook_IsToldSo_AndItsAnswerToAnAgentIsRefused()
+    {
+        using var device = new TestDevice();
+        var id = await PairAsync(device);
+        var cookie = await SignInAsync(device, id);
+        Assert.True(_store.SetWebDeviceScopes(id, [DeviceGate.Observe]));
+        Assert.True(_host!.Auth.Rescope(id));
+
+        var (_, session, _) = await GetSessionAsync(cookie);
+        Assert.False(session.GetProperty("mayAnswerPrompt").GetBoolean());
+
+        using var ws = await ConnectAsync(cookie);
+        await ws.SendAsync(Encoding.UTF8.GetBytes("""{"type":"project:answerPrompt","payload":{"correlationId":"a-1","hostKey":"local","processId":"p","promptId":"q","choice":0,"label":"Yes"}}"""),
+            WebSocketMessageType.Text, true, CancellationToken.None);
+        using var doc = JsonDocument.Parse((await ReceiveTextAsync(ws))!);
+        Assert.Equal("error", doc.RootElement.GetProperty("type").GetString());
+        Assert.Equal("forbidden", doc.RootElement.GetProperty("payload").GetProperty("code").GetString());
+        Assert.Equal("a-1", doc.RootElement.GetProperty("payload").GetProperty("correlationId").GetString());
     }
 
     [Fact]
