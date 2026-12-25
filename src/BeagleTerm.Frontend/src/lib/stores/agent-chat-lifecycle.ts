@@ -64,16 +64,18 @@ import { reportUnconfirmedStartClose } from './agent-close';
 import { interruptions } from './interruptions.svelte';
 import { on as onMessage } from '$lib/stores/messages';
 import { matchesCorrelation } from '$lib/stores/rpc';
+import { contextRestored } from '$lib/utils/auto-resume';
 
 /**
  * A start this chat sent and has not yet BOUND. Kept on the chat's session across remounts.
  * `answered`: a create whose answer arrived while no chat was mounted — the session exists and its
- * desktop record is written; the next mount binds it (`takeAnswered`).
+ * desktop record is written; the next mount binds it (`takeAnswered`). `resumeRefused`: the agent did
+ * not take the old conversation back, which the mount must still learn.
  */
 export type PendingStart =
   | { kind: 'create'; correlationId: string }
   | { kind: 'attach'; correlationId: string; sessionId: string }
-  | { kind: 'answered'; correlationId: string; sessionId: string };
+  | { kind: 'answered'; correlationId: string; sessionId: string; resumeRefused?: true };
 
 /**
  * Creates handed to the store while their chat is unmounted, by correlation id → disposer. Module
@@ -238,9 +240,13 @@ export interface AgentChatAdapter {
   forgetRecord(sessionId: string): void;
   /**
    * Watches the answer to an ABANDONED create, matched on its correlation id alone: `created` when
-   * it turned into a session after all, `refused` when the host refused it. Returns the unsubscribe.
+   * it turned into a session after all (`resumeRefused`: a fresh one, not the conversation asked for),
+   * `refused` when the host refused it. Returns the unsubscribe.
    */
-  watchCreate(correlationId: string, outcome: { created(sessionId: string): void; refused(): void }): () => void;
+  watchCreate(
+    correlationId: string,
+    outcome: { created(sessionId: string, resumeRefused?: boolean): void; refused(): void }
+  ): () => void;
   /**
    * Records, without the component, what binding a session to this chat records — the desktop
    * linkage a reload restores from, owned by the chat slot's `ownerProcessId`. Called when this
@@ -268,7 +274,7 @@ export function watchCreateOn(spec: {
       onMessage<Record<string, unknown>>(spec.created, (payload) => {
         if (!matchesCorrelation(payload, correlationId)) return;
         const id = payload?.[spec.idField];
-        if (typeof id === 'string' && id !== '') outcome.created(id);
+        if (typeof id === 'string' && id !== '') outcome.created(id, contextRestored(payload) === false);
       }),
       ...spec.refusedOn.map((type) => onMessage<unknown>(type, (payload) => {
         if (matchesCorrelation(payload, correlationId)) outcome.refused();
@@ -293,6 +299,11 @@ export interface AgentChatLifecycleHooks {
 export interface AgentChatSessionSlot {
   /** See {@link PendingStart}. A plain field — read from a teardown. */
   pendingStart: PendingStart | null;
+  /**
+   * The attempts a Retry or a takeover replaced: their late answers are not this chat's. On the session
+   * because an answer can come after the chat was unmounted and shown again.
+   */
+  readonly replacedAttempts: Set<string>;
 }
 
 export function createAgentChatLifecycle(
@@ -381,10 +392,28 @@ export function createAgentChatLifecycle(
     });
   }
 
+  function makeCurrent(correlationId: string) {
+    if (currentCorrelationId) slot.replacedAttempts.add(currentCorrelationId);
+    slot.replacedAttempts.delete(correlationId);
+    currentCorrelationId = correlationId;
+  }
+
+  /**
+   * True for a refusal of an attempt that is not the one in flight. A refused attach names the session,
+   * which every attempt of this chat (and another window's) shares, so the session id alone took the late
+   * refusal of a replaced attach for the answer to its retry: the start was given up while its agent was
+   * still coming, and closing the chat then left that agent running. Once bound, errors carry the ids of other
+   * requests (a Stop), so only an attempt known to be replaced counts.
+   */
+  function refusesAnotherAttempt(correlationId: string | null | undefined): boolean {
+    if (!correlationId || correlationId === currentCorrelationId) return false;
+    return boundSessionId ? slot.replacedAttempts.has(correlationId) : true;
+  }
+
   function create() {
     attachingSessionId = null;
     const correlationId = adapter.sendCreate();
-    currentCorrelationId = correlationId;
+    makeCurrent(correlationId);
     pendingCreateId = correlationId;
     slot.pendingStart = { kind: 'create', correlationId };
     arm('create', correlationId, create);
@@ -394,7 +423,7 @@ export function createAgentChatLifecycle(
     replaying = true;
     attachingSessionId = sessionId;
     const correlationId = adapter.sendAttach(sessionId, takeover);
-    currentCorrelationId = correlationId;
+    makeCurrent(correlationId);
     slot.pendingStart = { kind: 'attach', correlationId, sessionId };
     arm('attach', correlationId, () => attach(sessionId));
   }
@@ -432,7 +461,7 @@ export function createAgentChatLifecycle(
     const pending = slot.pendingStart;
     if (pending?.kind !== 'answered') return null;
     currentCorrelationId = pending.correlationId;
-    return bind(pending.correlationId, pending.sessionId) ? pending.sessionId : null;
+    return bind(pending.correlationId, pending.sessionId, pending.resumeRefused) ? pending.sessionId : null;
   }
 
   /**
@@ -441,8 +470,8 @@ export function createAgentChatLifecycle(
    * chat was closed or reopened for something else meanwhile (the slot no longer names this
    * create), the session it turned into is closed, since nothing will ever bind it. A refusal
    * leaves the slot as it is: nothing was started, and the remount reports the start as failed.
-   * Released when a remount takes the start back, the answer arrives, the start goes silent, or
-   * the link drops — the same bounds as {@link closeWhenCreated}.
+   * Released when a remount takes the start back or the answer arrives, and not before: an answer
+   * that is merely late started an agent all the same, and nobody else would hear of it.
    */
   function holdCreateForRemount(correlationId: string, sessionEventTypes: readonly string[]) {
     const record = adapter.recordUnmountedBinding?.bind(adapter);
@@ -451,29 +480,20 @@ export function createAgentChatLifecycle(
     const ownsSlot = () => slot.pendingStart?.kind === 'create' && slot.pendingStart.correlationId === correlationId;
     const release = () => releaseUnmountedCreate(correlationId);
     let unwatch = () => {};
-    let disposeDeadline = () => {};
-    unmountedCreates.set(correlationId, () => {
-      unwatch();
-      disposeDeadline();
-    });
+    unmountedCreates.set(correlationId, () => unwatch());
     unwatch = adapter.watchCreate(correlationId, {
-      created(sessionId) {
+      created(sessionId, resumeRefused) {
         release();
         if (!ownsSlot()) {
           adapter.close(sessionId);
           return;
         }
-        slot.pendingStart = { kind: 'answered', correlationId, sessionId };
+        slot.pendingStart = { kind: 'answered', correlationId, sessionId, ...(resumeRefused ? { resumeRefused } : {}) };
         record(sessionId);
         // What the new agent says next (its answer to the initial prompt) is the remount's too.
         holdSessionEvents(sessionId, sessionEventTypes, null, false);
       },
       refused() { release(); }
-    });
-    disposeDeadline = startPendingAttempt({
-      correlationId,
-      timeoutMs: adapter.createSilenceMs,
-      onSilence: release
     });
   }
 
@@ -484,9 +504,10 @@ export function createAgentChatLifecycle(
 
   /**
    * A `*:created` (or spawned) answer. Binds only when it carries the id of the attempt in
-   * flight and the chat is not bound yet. True when it bound.
+   * flight and the chat is not bound yet. True when it bound. `resumeRefused`: the agent started a
+   * fresh conversation instead of the one it was asked to resume.
    */
-  function bind(correlationId: string | null | undefined, sessionId: string): boolean {
+  function bind(correlationId: string | null | undefined, sessionId: string, resumeRefused = false): boolean {
     if (!correlationId || correlationId !== currentCorrelationId) return false;
     if (boundSessionId) return false;
     settle();
@@ -495,8 +516,12 @@ export function createAgentChatLifecycle(
     slot.pendingStart = null;
     boundSessionId = sessionId;
     gone = false;
-    // The session exists — resumed, or fresh after a refused resume. Only now is the recovered
-    // transcript this chat replaced no longer the one copy of the conversation.
+    // It has its agent: what an earlier attach reported, with a Retry of its own, is over.
+    interruptions.recovered(sessionId);
+    // Resumed: the conversation goes on in this session, so the recovered chat it replaced is closed.
+    // Refused: the recovered transcript is still the only copy of the conversation, and closing it
+    // deletes it. It stays, with its record, until the user closes it.
+    if (resumeRefused) supersededSessionId = null;
     closeSuperseded();
     return true;
   }
@@ -542,7 +567,12 @@ export function createAgentChatLifecycle(
     }
     const holder = heldElsewhereHolder(payload);
     if (holder) return takeoverOffer(() => { hooks.renewCorrelationId?.(); attach(sessionId, holder); });
-    const retry = () => { hooks.renewCorrelationId?.(); attach(sessionId); };
+    // Attached by then, a retry would have the host say the whole conversation again.
+    const retry = () => {
+      if (boundSessionId) return;
+      hooks.renewCorrelationId?.();
+      attach(sessionId);
+    };
     if (adapter.sessionManagerId) {
       interruptions.report({
         sessionManagerId: adapter.sessionManagerId,
@@ -566,31 +596,33 @@ export function createAgentChatLifecycle(
   /**
    * Outlives the chat, on purpose and narrowly: ends the one session an abandoned create turns
    * into. Matched on that create's correlation id and nothing else, and gone once the create is
-   * answered either way, goes silent, or the link drops — when it says so rather than leak quietly.
+   * answered either way. A create the user closed on is reported when it goes silent or the link
+   * drops, and its answer is still listened for: an agent that starts after that is closed too.
    */
   function closeWhenCreated(correlationId: string, opts: { report?: boolean } = {}) {
-    let dispose = () => {};
-    const unwatch = adapter.watchCreate(correlationId, {
-      created(sessionId) {
-        dispose();
-        adapter.close(sessionId);
-      },
-      refused() { dispose(); }
-    });
-    const disposeDeadline = startPendingAttempt({
-      correlationId,
-      timeoutMs: adapter.createSilenceMs,
-      onSilence: () => {
-        dispose();
-        // A create the user closed on: say an agent may be running that nothing will close. (A
-        // create a Retry superseded already went silent once and was reported as a failed start.)
-        if (opts.report !== false) reportUnconfirmedStartClose(adapter.label);
-      }
-    });
-    dispose = () => {
+    let unwatch = () => {};
+    let disposeDeadline = () => {};
+    const answered = () => {
       unwatch();
       disposeDeadline();
     };
+    unwatch = adapter.watchCreate(correlationId, {
+      created(sessionId) {
+        answered();
+        adapter.close(sessionId);
+      },
+      refused: answered
+    });
+    // A create a Retry superseded already went silent once and was reported as a failed start.
+    if (opts.report === false) return;
+    disposeDeadline = startPendingAttempt({
+      correlationId,
+      timeoutMs: adapter.createSilenceMs,
+      onSilence: () => {
+        disposeDeadline();
+        reportUnconfirmedStartClose(adapter.label);
+      }
+    });
   }
 
   /**
@@ -644,6 +676,7 @@ export function createAgentChatLifecycle(
     unbind,
     confirmAttach,
     startFailed,
+    refusesAnotherAttempt,
     refuseAttach,
     teardown,
     settle,
