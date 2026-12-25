@@ -1619,7 +1619,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // "still running with the old value" list. Forgotten on exit and dispose.
         // A read-only terminal has no environment, so it holds no secret.
         // An agent's terminal says which it was not given, so a missing variable has a reason on the tile.
-        var agent = Secrets.AgentStart.Agent(model.Command, model.Args) is not null;
+        // A command's terminal in the PowerShell runspace has the runspace's environment, `auto` secrets included.
+        var agent = connection is not CommandTerminal && Secrets.AgentStart.Agent(model.Command, model.Args) is not null;
         SecretNames = hasScreen && connection is not FeedConnection ? Secrets.SecretUsage.AutoNamesNow(agent: agent) : [];
         SecretsWithheld = agent && hasScreen && connection is not FeedConnection ? Secrets.SecretUsage.WithheldNamesNow() : [];
         Secrets.SecretUsage.Process.Track(id, SecretNames, new DateTimeOffset(DateTime.SpecifyKind(model.StartedAt, DateTimeKind.Utc)));
@@ -3301,7 +3302,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     public IReadOnlyList<string> SecretNames { get; }
 
     /// <summary>The <c>auto</c> secrets this terminal was started without, because it was started as an agent (names only).</summary>
-    public IReadOnlyList<string> SecretsWithheld { get; }
+    public IReadOnlyList<string> SecretsWithheld { get; init; }
 
     // ── Live upgrade (docs/design/live-upgrade.md) ──────────────────────────────────────────
 

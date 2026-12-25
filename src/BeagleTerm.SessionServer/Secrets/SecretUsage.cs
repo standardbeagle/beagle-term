@@ -56,9 +56,13 @@ internal sealed class SecretUsage
     public static IReadOnlyList<string> AutoNamesNow(SecretLeaseCache? cache = null, bool agent = false) =>
         Names(cache, l => SecretDelivery.InTerminal(l.Delivery, agent));
 
-    /// <summary>The names a terminal started as an agent now does NOT get, and another terminal would: why a variable is missing there.</summary>
-    public static IReadOnlyList<string> WithheldNamesNow(SecretLeaseCache? cache = null) =>
-        Names(cache, l => SecretDelivery.InTerminal(l.Delivery, agent: false) && !SecretDelivery.InTerminal(l.Delivery, agent: true));
+    /// <summary>
+    /// The names a terminal started as an agent now does NOT get, and another terminal would: why a variable is missing there.
+    /// Without those whose variables are all in <paramref name="environment"/>: they were handed over by name.
+    /// </summary>
+    public static IReadOnlyList<string> WithheldNamesNow(SecretLeaseCache? cache = null, IReadOnlyDictionary<string, string>? environment = null) =>
+        Names(cache, l => SecretDelivery.InTerminal(l.Delivery, agent: false) && !SecretDelivery.InTerminal(l.Delivery, agent: true)
+            && !(environment is not null && l.Variables.All(environment.ContainsKey)));
 
     private static IReadOnlyList<string> Names(SecretLeaseCache? cache, Func<SecretLease, bool> which) =>
         (cache ?? SecretLeaseCache.Process).Snapshot()

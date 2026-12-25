@@ -14,7 +14,7 @@ Unprotected variant: unprotected/secret-agent-terminal.kdl hands every `auto` se
 
 Not modelled: an agent typed into a shell that already runs (it has the shell's environment), a session server from before this rule (it
 reads the lease as plain `auto` and gives it to agents), and `bctl secret run`, which works for agents as before.
-Checked only: AgentSecretsTests drives the rule, the lease and the terminal's environment.
+Checked only: AgentSecretsTests drives the rule and the lease, AgentSecretsSpawnTests what a started terminal gets.
 
 statewalk explores every reachable combination of the machines below: 13 states reached, 17 steps between them.
 
