@@ -96,8 +96,8 @@ describe('WidgetPanel', () => {
     // The renderer gets the panel's binding, and a payload it fetched is routed back under the id.
     expect(rendererProps[0].connected).toBe(true);
     expect((rendererProps[0].client as Record<string, unknown>).tag).toBe('client');
-    (rendererProps[0].onData as (d: Record<string, unknown>) => void)({ Branch: 'dev' });
-    expect(onData).toHaveBeenCalledWith('panel-1', { Branch: 'dev' });
+    (rendererProps[0].onData as (d: Record<string, unknown>, r: unknown) => void)({ Branch: 'dev' }, { asked: 3 });
+    expect(onData).toHaveBeenCalledWith('panel-1', { Branch: 'dev' }, { asked: 3 });
   });
 
   // Decision 3: by THE host-name rule, never the connection's URI.
