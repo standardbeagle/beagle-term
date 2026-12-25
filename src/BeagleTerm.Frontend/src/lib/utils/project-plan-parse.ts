@@ -100,7 +100,7 @@ function parseAttentionItem(a: Fields): AttentionItem | null {
   const o = isObj(a.owner) && typeof a.owner.processId === 'string' ? a.owner : null;
   return {
     kind: a.kind, title: a.title, since: num(a.since), key: strOrNull(a.key), project: strOrNull(a.project), guess: a.guess === true,
-    noticeId: strOrNull(a.noticeId), surfaceId: strOrNull(a.surfaceId), number: numOrNull(a.number), url: link(a.url), readAt: numOrNull(a.readAt),
+    noticeId: strOrNull(a.noticeId), surfaceId: strOrNull(a.surfaceId), itemId: strOrNull(a.itemId), number: numOrNull(a.number), url: link(a.url), readAt: numOrNull(a.readAt),
     owner: o && { processId: str(o.processId), name: str(o.name) || str(o.processId), agent: strOrNull(o.agent) }
   };
 }

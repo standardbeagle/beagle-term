@@ -107,7 +107,7 @@ export function projectsKnown(...lists: ReadonlyArray<ReadonlyArray<{ key: strin
 // ---- one thing that waits ------------------------------------------------------------------------------------------------
 
 /** What the button on it does. `null`: this window has nowhere to go with it. */
-export type AttentionAct = 'answer' | 'read' | 'page' | 'terminal' | null;
+export type AttentionAct = 'answer' | 'item' | 'read' | 'page' | 'terminal' | null;
 
 const KIND_WORDS: Record<string, string> = {
   question: 'Question', decision: 'Decision', permission: 'Permission', waiting: 'Waits for you', outage: 'Something is down',
@@ -130,7 +130,7 @@ export function attentionWords(i: PlanAttentionItem, now: number, manyHosts = fa
   const kind = KIND_WORDS[i.kind] ?? capitalized(i.kind.replace(/-/g, ' '));
   const long = now - i.since >= 60_000 ? spanText(now - i.since) : null;
   const why = [
-    i.owner ? `${kind} from ${i.owner.name}` : kind,
+    i.owner ? `${kind} from ${i.owner.name}` : i.itemId !== null ? `${kind} in a plan` : kind,
     ...(i.number !== null ? [`pull request #${i.number}`] : []),
     // Whether it still waits is not known of a silent host, so no time is counted on.
     i.old ? `since ${whenText(i.since, now)}` : long ? (ASKS.has(i.kind) ? `waiting ${long}` : `for ${long}`) : 'just now',
@@ -145,12 +145,13 @@ export function attentionWords(i: PlanAttentionItem, now: number, manyHosts = fa
 export function waitingTerminalsAsItems(view: ProjectView, now: number): PlanAttentionItem[] {
   return waitingTerminals(view).map((t) => ({
     kind: 'waiting', title: t.prompt?.question ?? askText(t.why?.detail) ?? ASKS_UNKNOWN, since: t.stateSinceMs ?? now, key: null, project: view.name, projectKey: view.key,
-    guess: false, noticeId: null, surfaceId: null, number: null, url: null, readAt: null, owner: { processId: t.processId, name: t.name, agent: t.agent },
+    guess: false, noticeId: null, surfaceId: null, itemId: null, number: null, url: null, readAt: null, owner: { processId: t.processId, name: t.name, agent: t.agent },
     hostKey: t.hostKey, hostLabel: hostLabelOf(t.hostKey, t.hostLabel)
   }));
 }
 
 export function attentionAct(i: PlanAttentionItem): { act: AttentionAct; label: string } {
+  if (i.itemId !== null) return { act: 'item', label: 'Answer' };
   if (i.surfaceId !== null || i.noticeId !== null) return ASKS.has(i.kind) ? { act: 'answer', label: 'Answer' } : { act: 'read', label: 'Read it' };
   if (i.url !== null) return { act: 'page', label: i.number !== null ? 'Open the pull request' : 'Open the page' };
   if (i.owner !== null) return { act: 'terminal', label: 'Open the terminal' };
@@ -163,13 +164,13 @@ export function attentionAct(i: PlanAttentionItem): { act: AttentionAct; label: 
  */
 export function attentionId(i: PlanAttentionItem): string {
   const ofTerminal = i.owner !== null && i.surfaceId === null && i.noticeId === null && i.number === null;
-  return [i.hostKey, i.kind, i.projectKey, i.surfaceId, i.noticeId, i.number, i.owner?.processId, ofTerminal ? null : i.since].join(' ');
+  return [i.hostKey, i.kind, i.projectKey, i.surfaceId, i.noticeId, i.itemId, i.number, i.owner?.processId, ofTerminal ? null : i.since].join(' ');
 }
 
-/** What waits on this piece of work: its own pull requests and terminals. */
+/** What waits on this piece of work: its own pull requests, backlog items and terminals. */
 export function waitsOn(piece: PlanPiece, project: PlanProject, o: PlanOverview): PlanAttentionItem[] {
   const here = (i: PlanAttentionItem) => i.projectKey === project.key
-    && (i.number !== null ? piece.pullRequests.some((p) => p.number === i.number) : i.owner !== null && piece.terminals.some((t) => t.processId === i.owner!.processId));
+    && (i.number !== null ? piece.pullRequests.some((p) => p.number === i.number) : i.itemId !== null ? piece.backlog.some((b) => b.id === i.itemId) : i.owner !== null && piece.terminals.some((t) => t.processId === i.owner!.processId));
   return [...o.needsYou, ...o.forAgents].filter(here);
 }
 

@@ -144,12 +144,18 @@ describe('what waits', () => {
     expect(attentionAct({ ...q, surfaceId: null }).act).toBe('terminal');
     expect(attentionAct({ ...q, surfaceId: null, owner: null }).act).toBeNull();
     expect(attentionAct(o.forAgents[0])).toEqual({ act: 'page', label: 'Open the pull request' });
+    const inPlan = { ...q, surfaceId: null, owner: null, itemId: 'b1' };
+    expect(attentionAct(inPlan)).toEqual({ act: 'item', label: 'Answer' });
+    expect(attentionWords(inPlan, NOW).why).toBe('Question in a plan, waiting 52 min');
   });
 
   it('belongs to the piece with its terminal or its pull request', () => {
     const { o } = of('normal');
     const p = project(o, ORCHARD);
     expect(p.pieces.map((x) => waitsOn(x, p, o).map((i) => i.kind))).toEqual([['question'], [], [], ['conflicts']]);
+    const asks = { ...o.needsYou[0], surfaceId: null, owner: null, itemId: 'b1' };
+    const planned = { ...p.pieces[1], backlog: [{ id: 'b1' }] } as unknown as typeof p.pieces[0];
+    expect([planned, p.pieces[2]].map((x) => waitsOn(x, p, { ...o, needsYou: [asks], forAgents: [] }).length)).toEqual([1, 0]);
   });
 });
 
