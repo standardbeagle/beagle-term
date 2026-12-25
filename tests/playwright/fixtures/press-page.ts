@@ -41,12 +41,13 @@ const ORDINARY = `<h3>An ordinary page</h3><p><button id="lead" style="padding:8
 <p hidden id="asked">0</p><p hidden id="took">0</p>
 <script>
   const at = (id) => document.getElementById(id);
-  let asked = 0, took = 0;
+  let asked = 0, took = 0, led = false;
   addEventListener('focus', (e) => { if (e.target === window) at('took').textContent = ++took; }, true);
-  addEventListener('blur', () => at('field').focus());
+  // The field's own blur, which comes first, and the window's.
+  addEventListener('blur', () => { if (!led) at('field').focus(); }, true);
   // As a toolbar does it: the button itself never has the focus.
   at('lead').addEventListener('mousedown', (e) => e.preventDefault());
-  at('lead').addEventListener('click', () => { clearInterval(asking); at('other').focus(); });
+  at('lead').addEventListener('click', () => { led = true; clearInterval(asking); at('other').focus(); });
   const asking = setInterval(() => { at('asked').textContent = ++asked; window.focus(); at('field').focus(); at('field').select(); }, ${EVERY_MS});
 </script>`;
 

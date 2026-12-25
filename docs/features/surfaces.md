@@ -147,7 +147,8 @@ choices, dragging a slider) takes a second one. Turning the wheel over it opens 
 again is shut again.
 
 A page that only calls `focus()` or `select()` is as a rule not shut at all, and costs the user no key: once they have pressed in it,
-such a call does nothing while they are elsewhere in the window, except in the half second after a press in the page. What follows is
+such a call does nothing while they are elsewhere in the window, except in the half second after a press in the page. It does nothing either in the half second after they left the page or the
+whole app, so a page that closes a menu at that moment does not get its focus back to the button. What follows is
 for a page that gets the focus all the same, by such a late call or in another way (a modal dialog takes it when it opens).
 
 Until the window has acted, the page's document lets no key through, so a key pressed in that time is dropped. It is an instant as a

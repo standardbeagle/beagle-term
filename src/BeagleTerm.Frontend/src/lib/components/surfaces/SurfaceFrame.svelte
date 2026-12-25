@@ -34,7 +34,7 @@
     parent.postMessage({ beagle: 1, type: 'hello', key: ${JSON.stringify(key)} }, '*', [port2]);
     // The focus is the user's: until they went in here themselves (frame-focus.ts), no key reaches the page.
     let keys = false;
-    // The window's word alone: they are still in here when the whole app is in the background, and the page may move its focus then.
+    // The window's word alone: they are still in here when the whole app is in the background, and the page may move its focus then (after the half second below).
     let within = false, blurredAt = -Infinity;
     // As they are now: a page can put its own in their place.
     const own = (of, name) => Object.getOwnPropertyDescriptor(of.prototype, name);
@@ -181,7 +181,12 @@
         measure();
       }, true],
       ['pointerdown', down, true], ['pointerup', up, true], ['click', pressed, true],
-      ['blur', (e) => { if (e.isTrusted && target(e) === window) { keys = false; blurredAt = now(); } }, true],
+      ['blur', (e) => {
+        if (!e.isTrusted) return;
+        // A field hears it before the window does, and a page may take the focus back there.
+        if (target(e) === window) keys = false; else if (hasFocus()) return;
+        blurredAt = now();
+      }, true],
       ['focus', (e) => { if (e.isTrusted && target(e) === window) say({ beagle: 1, type: 'focused' }); }, true],
       ...['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'paste', 'compositionstart', 'compositionupdate', 'compositionend'].map((type) => [type, block, true]),
       ['scroll', () => {
