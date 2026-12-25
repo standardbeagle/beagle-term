@@ -10,15 +10,15 @@ namespace BeagleTerm.Tests.Hygiene;
 /// </summary>
 public class ReleaseJobsHostedInvariantTests
 {
-    private static readonly Regex JobKey = new(@"^  (?<name>[A-Za-z0-9_-]+):\s*$", RegexOptions.Multiline);
+    private static readonly Regex JobKey = new(@"^  (?<name>[A-Za-z0-9_-]+):[ \t]*(?:#.*)?$", RegexOptions.Multiline);
 
     /// <summary>The release environment, always or on a condition, or a secret other than the run's own token.</summary>
     private static readonly Regex HoldsAKey = new(
-        @"^    environment:.*\brelease\b|^      name:\s*release\s*$|\bsecrets\.(?!GITHUB_TOKEN\b)[A-Za-z_]+",
+        @"^    environment:.*\brelease\b|^      name:.*\brelease\b|\bsecrets(?:\.(?!GITHUB_TOKEN\b)[A-Za-z_]+|\[)",
         RegexOptions.Multiline);
 
     private static readonly Regex GuardFirst = new(
-        @"^    steps:\n      - name: [^\n]*\n        if: runner\.environment != 'github-hosted'\n        run: \|\n(?:          [^\n]*\n)*?          exit 1\n",
+        @"^    steps:\n      - name: [^\n]*\n        if: runner\.environment != 'github-hosted'\n        run: \|\n(?:          [^\n]*\n)*?          exit 1\n(?=      - )",
         RegexOptions.Multiline);
 
     [Fact]
@@ -31,6 +31,8 @@ public class ReleaseJobsHostedInvariantTests
             var text = File.ReadAllText(file).Replace("\r\n", "\n");
             var jobsAt = Regex.Match(text, @"^jobs:\s*$", RegexOptions.Multiline);
             if (!jobsAt.Success) continue;
+            // Every job would get it, those on our own machines too.
+            if (HoldsAKey.IsMatch(text[..jobsAt.Index])) violations.Add($"{Path.GetFileName(file)}: a key for the whole workflow");
             var keys = JobKey.Matches(text, jobsAt.Index).ToList();
             for (var i = 0; i < keys.Count; i++)
             {
