@@ -34,6 +34,17 @@ describe('processActivity', () => {
     expect(readInferred('idle')).toBeUndefined();
   });
 
+  it('knows a prompt by the daemon\'s own word, also under a question the window holds there', () => {
+    processActivity.apply({ processId: 'p1', state: 'needs-input', evidence: 'Do you want to proceed?' });
+    processActivity.apply({ processId: 'p2', state: 'working' });
+    processActivity.hold('p1', 'Asking whether KEY may be used on this host', 'q1');
+    processActivity.hold('p2', 'Asking whether KEY may be used on this host', 'q1');
+    expect(processActivity.atPrompt()).toEqual(['p1']);
+    processActivity.apply({ processId: 'p1', state: 'working' });
+    expect(processActivity.atPrompt()).toEqual([]);
+    expect(processActivity.get('p1')?.state).toBe('needs-input');
+  });
+
   it('keeps the daemon\'s background phase, and its other-task count, only on a working state', () => {
     processActivity.apply({
       processId: 'p1', state: 'working', phase: 'background', evidence: 'waiting on 2 subagents',

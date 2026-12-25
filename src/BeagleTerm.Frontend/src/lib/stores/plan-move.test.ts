@@ -71,4 +71,10 @@ describe('an undo', () => {
     expect(run([{ is: 'undo' }, { is: 'refused', text: 'x', sure: true }], applied.state).state.undo).toBeNull();
     expect(run([{ is: 'undo' }, { is: 'refused', text: 'x', sure: false }], applied.state).state.undo).not.toBeNull();
   });
+
+  it('stays when it reached nobody', () => {
+    const r = run([{ is: 'undo' }, { is: 'refused', text: 'Not connected', sure: true, again: true }], applied.state);
+    expect(r.state).toMatchObject({ phase: 'idle', told: 'Not connected', undo: { undo: UNDO } });
+    expect(run([{ is: 'undo' }], r.state).requests).toEqual([{ do: 'undo', hostKey: LOCAL, undo: UNDO }]);
+  });
 });

@@ -75,10 +75,11 @@ describe('ChatQueue', () => {
     expect(ops).toEqual([{ op: 'edit', itemId: 'a', text: 'first, revised' }]);
   });
 
-  it('says why a paused queue is paused, with Resume', () => {
+  it('says how many prompts wait and why, with Continue', () => {
     const { el, ops } = render({ items: [item('a', 'first')], paused: 'You stopped the turn.', heldForUpgrade: false, interrupting: null, threads: [], telling: false });
     expect(el.querySelector('[data-testid="chat-queue-paused"]')?.textContent).toContain('You stopped the turn.');
-    button(el, 'Resume').click();
+    expect(el.querySelector('.queue-count')?.textContent).toBe('1 prompt waiting');
+    button(el, 'Continue').click();
     expect(ops).toEqual([{ op: 'resume' }]);
   });
 

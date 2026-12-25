@@ -168,7 +168,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
                 {
                     Review = r.Review is { State: SurfaceReview.Pending } rv ? rv with { State = SurfaceReview.Submitted } : r.Review,
                     Chosen = r.Actions.FirstOrDefault(a => a.Id == actionId && a.Effect.Type == "event") is { } button
-                        ? new SurfaceChoice(actionId, e.At, e.EventId, button.Label, r.Chosen?.ActionId, r.Chosen?.Label) : r.Chosen,
+                        ? new SurfaceChoice(actionId, e.At, e.EventId, button.Label, r.Chosen?.ActionId, r.Chosen?.Label, kept?.Clone(), post is not null) : r.Chosen,
                 }, announce: false)?.After;
             return added;
         }, wake: partial, ownerNow: OwnerNow, answered: owner => HasAnswer(owner, thread, postId)
@@ -357,12 +357,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         if (UserConsent.IsConsent(r)) return null;
         if (Posts.OpenIn(r.OwnerProcessId, r.Id) is { } open) return Refreshed(r) ?? open;
         var (key, name) = ProjectOf(cwd, launchCwd);
-        var surface = Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions));
-        var body = r.Kind == "markdown" && r.Data.TryGetProperty("markdown", out var md) && md.ValueKind == JsonValueKind.String
-            ? md.GetString() : null;
-        var draft = new Post("", key, name, "action", "info", null, null, r.Title, body, null, [],
-            new PostFrom(r.OwnerProcessId, r.Emitter.Name, AgentOf(r.OwnerProcessId), r.Emitter.PaneId), default, default, null, null,
-            Surface: surface, Thread: r.Id, Cwd: cwd, Repo: repo);
+        var draft = DraftOf(r, key, name) with { Cwd = cwd, Repo = repo };
         Post post;
         // The surface itself stands, and its answer still reaches the terminal: only the record beside it finds no room.
         try { post = Posts.Add(draft).Post; }
@@ -372,6 +367,57 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         Withdrawn(r.OwnerProcessId, r.Id);
         return null;
     }
+
+    private Post DraftOf(SurfaceRecord r, string projectKey, string projectName)
+    {
+        var body = r.Kind == "markdown" && r.Data.TryGetProperty("markdown", out var md) && md.ValueKind == JsonValueKind.String
+            ? md.GetString() : null;
+        return new Post("", projectKey, projectName, "action", "info", null, null, r.Title, body, null, [],
+            new PostFrom(r.OwnerProcessId, r.Emitter.Name, AgentOf(r.OwnerProcessId), r.Emitter.PaneId), default, default, null, null,
+            Surface: Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions)), Thread: r.Id) { Terminal = r.Terminal };
+    }
+
+    /// <summary>
+    /// Closes every answered surface whose time is over (<see cref="SurfaceRecord.ClosesAt"/>). What was asked and answered stays as
+    /// its post; a button pressed on a page nobody waited on, or a changed answer, has none yet and gets one here.
+    /// </summary>
+    internal int CloseAnswered()
+    {
+        var closed = 0;
+        foreach (var r in Surfaces.AnsweredDue())
+        {
+            if (!Surfaces.CloseAnswered(r, () => File(r))) continue;
+            closed++;
+            ServerLog.Log($"surface: {r.OwnerProcessId}/{r.Id} closed itself: answered at {r.AnsweredAt:O}");
+        }
+        return closed;
+    }
+
+    /// <summary>
+    /// The surfaces of <paramref name="ownerId"/> (or only <paramref name="id"/>) are about to go: a press on one that no post has is filed first.
+    /// </summary>
+    internal void FileAnswers(string ownerId, string? id = null)
+    {
+        foreach (var r in Surfaces.TakeUnfiled(ownerId, id)) File(r);
+    }
+
+    private void File(SurfaceRecord r)
+    {
+        if (r.Chosen is not { Filed: false } c) return;
+        try { Filed(r, c); }
+        catch (Exception ex) { ServerLog.Log($"answer delivery: the answer on {r.OwnerProcessId}/{r.Id} was not filed ({ex.GetType().Name}); its terminal has it"); }
+    }
+
+    private void Filed(SurfaceRecord r, SurfaceChoice c)
+    {
+        var where = Posts.LastIn(r.OwnerProcessId, r.Id);
+        var (key, name) = where is not null ? (where.ProjectKey, where.ProjectName) : ProjectOf(CwdOf(r.OwnerProcessId), null);
+        Posts.Add(DraftOf(r, key, name) with { Cwd = where?.Cwd, Repo = where?.Repo }, out _,
+            new PostAnswer(c.ActionId, [], null, c.Values, "event", c.At, c.Label));
+    }
+
+    /// <summary>Where a terminal is now, or null when it is not known (it has ended).</summary>
+    internal Func<string, string?> CwdOf { get; set; } = _ => null;
 
     /// <summary>
     /// The emitter finished a surface that asked (an interview's closing redraw) while its post was still open — a round
@@ -388,7 +434,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     internal Post? Refreshed(SurfaceRecord r)
     {
         if (UserConsent.IsConsent(r) || Posts.OpenIn(r.OwnerProcessId, r.Id) is not { } open) return null;
-        return Posts.Refresh(open.Id, r.Title, Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions)));
+        return Posts.Refresh(open.Id, r.Title, Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions)), r.Terminal);
     }
 
     internal static JsonElement ActionsJson(IReadOnlyList<SurfaceAction> actions) =>
