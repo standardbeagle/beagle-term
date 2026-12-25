@@ -118,6 +118,7 @@ machine "Disk" {
         move from="Told" to="Read"
         move from="ToldLate" to="ReadLate"
         roles "user"
+        refusal "no-question" from="Quiet,WithFixer,FixerDone,Read,QuietLate,ReadLate" reason="state"
     }
 
     invariant "told-means-short" "(self is Told or self is ToldLate) => room == 'none'"

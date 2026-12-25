@@ -11,7 +11,7 @@ namespace BeagleTerm.Statewalk;
 /// Bindings: the check looks every 30 s of test time at a home on 100 GB, a new reading every time; the fills actions = 1 GB free for
 /// 4 min, roomAgain = 50 GB for 4 min, and fixerMakesRoom the same after the fixer's call has ended with 0; fixerEnds, fixerFails, endsLate =
 /// the open call ends with 0, 1, 1; timeIsUp = 31 min, silentPastItsTime = no reading for 31 min;
-/// userReads = the window's answer (FleetDiskNotices.TryAnswer).
+/// userReads = the window's answer (FleetDiskNotices.TryAnswer), refused when no notice is up.
 /// Observed: the questions up, and the calls of the fixer that have not ended.
 /// </summary>
 sealed class DiskFixerDriver : IScenarioDriver, IFleetDiskNoticesHost
@@ -79,9 +79,11 @@ sealed class DiskFixerDriver : IScenarioDriver, IFleetDiskNoticesHost
                 (_freeGb, _read) = (50, false);
                 return await AfterAsync(4);
             case "userReads":
-                if (_open.LastOrDefault() is not { } q) return Reply.Fault("no notice is up");
+                // With no notice up the answer is given all the same, as from a window that is behind: the daemon itself has to refuse it.
+                if (!_check.TryAnswer(FleetOveruse.WindowOwner, FleetDiskNotices.QuestionId("runner-a"), FleetDiskNotices.LeaveChoice))
+                    return _open.Count == 0 ? Reply.Refused("no-question", "nothing was asked") : Reply.Fault("the answer was not taken");
                 _read = true;
-                return _check.TryAnswer(q.OwnerProcessId, q.Id, FleetDiskNotices.LeaveChoice) ? Reply.Done() : Reply.Fault("the answer was not taken");
+                return Reply.Done();
         }
         return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
     }
