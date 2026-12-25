@@ -41,7 +41,8 @@ namespace BeagleTerm.Web;
 /// <c>files:read</c>) are reads of the same kind; SAVING an opened file (<c>files:write</c>, always against the version it
 /// read) needs <see cref="Terminal"/> as well. The replies carry file bytes and paths, so the hub sends them to the
 /// asking socket alone.</item>
-/// <item><b>chats</b> ("Agent chats"; off unless the user turns it on for the device in Settings): the <c>/acp</c> chats of
+/// <item><b>chats</b> ("Agent chats"; off unless the user turns it on for the device in Settings, or on the device itself with a
+/// verified assertion when it has <see cref="Approve"/>, <c>WebApprovals.ScopeGrant</c>): the <c>/acp</c> chats of
 /// the user's hosts — list them, watch one (its conversation so far, then live; never an attach, so the window keeps
 /// the chat), and take part as the user: a prompt, Stop, an answer to the agent's permission request or question, a
 /// model or mode, its permission level (Allow all and reviews need <see cref="Terminal"/> too). A chat's transcript carries what the agent read and ran, which is more than the inbox shows, so

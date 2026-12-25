@@ -167,7 +167,7 @@ internal sealed partial class BacklogService
     /// <summary>Has the next plan written, when one is due. False: none was, or as many as may be are being written.</summary>
     public async Task<bool> PlanNextAsync(CancellationToken ct)
     {
-        if (!PlansFirst || PlanWriter is not { } writer || IsFrozen || _store.SaveError is not null) return false;
+        if (!PlansFirst || PlanWriter is not { } writer || IsFrozen || ServerEnds() || _store.SaveError is not null) return false;
         await LookAtAccountAsync(ct).ConfigureAwait(false);
         BacklogItem item;
         lock (_gate)

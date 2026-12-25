@@ -31,7 +31,9 @@
 
   async function use(code: string) {
     onClose();
-    await prefillInput(sessionManagerId, code);
+    if (await prefillInput(sessionManagerId, code)) return;
+    const { desktopStore } = await import('$lib/stores/desktop.svelte');
+    desktopStore.addSystemError(code, 'Not inserted: the session this help was read from is no longer connected.');
   }
 </script>
 
@@ -41,7 +43,7 @@
   {:else if phase === 'none' || !form}
     <div class="muted">No help for this command.</div>
   {:else}
-    <div class="head"><span class="name">{form.name}</span>{#if form.module}<span class="muted"> · {form.module}</span>{/if}</div>
+    <div class="head"><span class="name">{form.name}</span>{#if form.module}<span class="muted">{' '}· {form.module}</span>{/if}</div>
     {#if form.synopsis}<div class="synopsis">{form.synopsis}</div>{/if}
     {#if form.examples.length > 0}
       <div class="examples">

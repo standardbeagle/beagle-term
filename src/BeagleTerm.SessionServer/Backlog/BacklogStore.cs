@@ -555,18 +555,8 @@ internal sealed class BacklogStore
         _saveError = null;
     }
 
-    internal static string WhyOf(Exception ex) => ex switch
-    {
-        NewerSchemaException => "its file was written by a newer version of BeagleTerm",
-        SqliteException { SqliteErrorCode: 13 } => "disk full",
-        SqliteException { SqliteErrorCode: 5 or 6 } => "another program is using its file",
-        SqliteException { SqliteErrorCode: 3 or 8 } or UnauthorizedAccessException => "its file is read-only",
-        FileNotFoundException => "its file is gone",
-        SqliteException { SqliteErrorCode: 10 } or IOException => "the disk reports an error",
-        SqliteException { SqliteErrorCode: 14 } => "its file can't be opened",
-        SqliteException { SqliteErrorCode: 11 or 26 } => "its file is damaged",
-        _ => "its file did not take the change",
-    };
+    internal static string WhyOf(Exception ex) =>
+        ex is NewerSchemaException ? "its file was written by a newer version of BeagleTerm" : Store.StoreFault.WhyOf(ex);
 
     private sealed class NewerSchemaException(string message) : Exception(message);
 

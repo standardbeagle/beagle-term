@@ -18,6 +18,9 @@
 // two tasks vouched for at once, a vouched task that changes its record before the next Stop, a blocked
 // record while the turn is in the background (needs-input outranks it), the aliases (OSC 9;4, BeagleState),
 // capacity eviction, a full reset and the shell's prompt mark, and an agent that comes back after quitting.
+//
+// Unprotected (unprotected/program-status.kdl), the records outlive the agent that wrote them: statewalk check finds
+// reportWorking, agentQuits: a shell that says "working" until the record lapses, 12 hours later.
 model "program-status"
 fixture "claude-under-bash"
 

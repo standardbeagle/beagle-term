@@ -58,10 +58,33 @@ describe('project summary: the same check on two hosts', () => {
   it('keeps both, each with its host', () => {
     const reply = fixtureReply();
     const [here, there] = [reply.hosts[0].summary!.projects[0], reply.hosts[1].summary!.projects[0]];
-    Object.assign(there.checks, { trends: here.checks.trends, flaky: here.checks.flaky });
-    const { trends, flaky } = mergeProjects(parseSummaryHosts(reply))[0].checks;
+    Object.assign(there.checks, { recent: [{ ...here.checks.recent[1], startedAtMs: NOW - 5_000 }], trends: here.checks.trends, flaky: here.checks.flaky });
+    const { recent, trends, flaky } = mergeProjects(parseSummaryHosts(reply))[0].checks;
+    expect(recent.map((r) => `${r.hostKey}/${r.id}`)).toEqual(['wsl:Ubuntu/r2', 'local/r3', 'local/r2', 'local/r1']);
+    expect(runBars(recent).map((b) => b.title.includes('Ubuntu'))).toEqual([false, false, false, true]);
     expect(trends.map((t) => `${t.hostKey}/${t.tool}`)).toEqual(['local/vitest', 'wsl:Ubuntu/vitest']);
     expect(flaky.map((f) => `${f.hostKey}/${f.name}`)).toEqual(['local/Login.retries', 'wsl:Ubuntu/Login.retries']);
+  });
+});
+
+describe('project summary: one computer connected twice', () => {
+  const twice = (daemonInstanceId: string) => {
+    const reply = fixtureReply();
+    const [here] = reply.hosts;
+    const again = { ...here, hostKey: 'ssh:me@10.0.0.5', label: '10.0.0.5', summary: { ...here.summary!, daemonInstanceId } };
+    return mergeProjects(parseSummaryHosts({ hosts: [here, again] }));
+  };
+
+  it('counts it once, and a project without an origin still opens by either connection', () => {
+    const [web, ...rest] = twice('d1');
+    expect(web.parts.map((p) => p.hostKey)).toEqual(['local']);
+    expect(web.counts.operationsFailed).toBe(1);
+    expect(rest.map((p) => p.key).sort()).toEqual(['local:local|/w/api', 'local:ssh:me@10.0.0.5|/w/api']);
+  });
+
+  it('two daemons, or ones that do not say who they are, are two hosts', () => {
+    expect(twice('d9')[0].parts).toHaveLength(2);
+    expect(twice('')[0].parts).toHaveLength(2);
   });
 });
 

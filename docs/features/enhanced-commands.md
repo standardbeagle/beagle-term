@@ -47,7 +47,7 @@ A rule of yours for `gs` itself comes before the rules for `git status`.
 
 **Settings > Shell > Enhanced commands** has:
 
-- **What Enter does**: open the view, or run the standard command.
+- **Enter opens**: **The enhanced view** or **The standard command**.
 - **Each rule**: use the setting above, always **Enhanced**, always **Standard** (then `Ctrl+Enter` opens the view), or
   **Off** (the rule is ignored).
 - **Your own rules**: add, edit and remove them.

@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * "Start again" on the note a terminal block ends with when its wait for an agent slot ended without
-   * starting (docs/features/fleet-allocation.md, "Agent slot"), or on a tile whose start failed, which its
-   * block can ask for again itself. The daemon kept the spawn's request;
+   * starting (docs/features/fleet-allocation.md, "Agent slot"), or on a tile whose start failed or a terminal whose program never ran, which
+   * their block can ask for again itself. The daemon kept the spawn's request;
    * the note carries only its id, and the store starts a fresh block that hands it back
    * (desktopStore.startAgainAfterSlotWait) — an ordinary spawn, so it waits for a slot again. The note
    * lives on the execution in the store, so a desktop switch keeps the button.

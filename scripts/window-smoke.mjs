@@ -87,7 +87,8 @@ function inPage(base) {
     new Function('m', bare)(forged('page'));
     await sleep(1000);
     say('bare-sent');
-    await sleep(1000);
+    // Answered once the refusals so far are counted: on a busy machine that is later than any fixed wait, and the frames' would be counted with them.
+    await fetch(`${base}/counted`, { mode: 'no-cors' }).catch(() => {});
     frame((f) => {
       f.setAttribute('sandbox', 'allow-scripts');
       // Four times: the log counts refusals at powers of two only, so one or two more could go unseen.
@@ -113,12 +114,15 @@ Promise.race([fetch(${JSON.stringify(origin)} + '/window-key').then((r) => r.tex
 const opened = [];
 let frameSaid = null;
 let traced = 'nothing';
-const server = http.createServer((req, res) => {
+let countTaken;
+const counted = new Promise((r) => { countTaken = r; });
+const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   const query = decodeURIComponent(url.search.slice(1));
   if (url.hostname === 'smoke.invalid') opened.push(url.pathname === '/opener' ? url.searchParams.get('url') : url.href); // curl, through its proxy
   else if (url.pathname === '/trace') { traced = query; console.log(`page: ${query}`); }
   else if (url.pathname === '/key') frameSaid = query;
+  else if (url.pathname === '/counted') await counted;
   res.setHeader('content-type', 'text/html');
   res.end(url.pathname === '/frame' ? framePage(query) : '');
 });
@@ -182,6 +186,7 @@ try {
     await step('bare-sent');
     check('a message without the key is refused', await until(() => refused() >= 1, 5000), `${refused()} refused`);
     const before = refused();
+    countTaken();
     await step('frames-done');
     // WebView2 gives a frame's messages to the frame's own event, which the app does not listen to: nothing arrives to refuse.
     if (!windows) check('messages from frames are refused', await until(() => refused() > before, 5000), `${before}, then ${refused()}+`);

@@ -223,6 +223,32 @@ type fleetAllocation struct {
 	Group      string          `json:"group"`
 	Attention  string          `json:"attention"`
 	Repo       string          `json:"repo"`
+	Hold       bool            `json:"hold"`
+	Service    bool            `json:"service"`
+	// Where the run came from, when the daemon could trace it.
+	Origin *fleetOriginView `json:"origin"`
+	// A waiter's: what its queue lacks for it, whether only bookings hold it ("false") or the room is not there
+	// ("shortage"), its place (-9..9), and a start-now asked for with what that still waits on.
+	WaitReason string `json:"waitReason"`
+	Bottleneck string `json:"bottleneck"`
+	Priority   int    `json:"priority"`
+	StartNowAt int64  `json:"startNowAt"`
+	WaitingOn  string `json:"waitingOn"`
+	// What its history says; absent where it says nothing.
+	PredictedWallSeconds float64 `json:"predictedWallSeconds"`
+	// The daemon's verdict: under way for longer than its usual length.
+	PastUsual        bool  `json:"pastUsual"`
+	EstimatedEndAt   int64 `json:"estimatedEndAt"`
+	EstimatedStartAt int64 `json:"estimatedStartAt"`
+	// The daemon's over-use case on it, when there is one.
+	Overuse json.RawMessage `json:"overuse"`
+}
+
+type fleetOriginView struct {
+	Host    string `json:"host"`
+	Agent   string `json:"agent"`
+	Name    string `json:"name"`
+	Desktop string `json:"desktop"`
 }
 
 type fleetSnapshot struct {
@@ -321,46 +347,111 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 		}
 		return allocs[i].State < allocs[j].State
 	})
-	fmt.Fprintf(w, "\n%-22s %-16s %-9s %-9s %-10s %-24s %s\n", "ID", "MACHINE", "KIND", "STATE", "COST", "WHAT", "WHO / SINCE")
+	fmt.Fprintf(w, "\n%-22s %-16s %-9s %-9s %-18s %-40s %s\n", "ID", "MACHINE", "KIND", "STATE", "COST", "WHAT", "WHEN / WHO")
 	for _, a := range allocs {
-		cost := ""
-		switch {
-		case a.Slots != nil:
-			cost = fmt.Sprintf("%d slot", *a.Slots)
-		case a.Cores != nil:
-			cost = coresText(*a.Cores) + "c"
-			if a.MemMb != nil {
-				cost += fmt.Sprintf(" %dM", *a.MemMb)
-			}
-		}
 		what := firstNonEmpty(a.AgentLabel, a.Name, a.Program, a.Reason)
 		if a.Repo != "" {
 			what += " " + a.Repo
-		}
-		who := ""
-		if a.Owner != nil {
-			who = firstNonEmpty(a.Owner.Name, a.Owner.ProcessID) + "@" + a.Owner.Host
-		}
-		since := a.AdmittedAt
-		if since == nil {
-			since = a.QueuedAt
-		}
-		if since != nil {
-			who += " " + now.Sub(time.UnixMilli(*since)).Truncate(time.Second).String()
 		}
 		state := a.State
 		if a.State == "waiting" && a.Position != nil {
 			state = fmt.Sprintf("wait#%d", *a.Position)
 		}
-		if a.Attention != "" {
-			// The daemon's verdict: this run has waited past the threshold (activity state "stalled").
-			who += " " + a.Attention
-		}
-		fmt.Fprintf(w, "%-22s %-16s %-9s %-9s %-10s %-24s %s\n", a.ID, a.Machine, a.Kind, state, cost, clipCell(what, 24), strings.TrimSpace(who))
+		fmt.Fprintf(w, "%-22s %-16s %-9s %-9s %-18s %-40s %s\n", a.ID, a.Machine, a.Kind, state, costCell(a), clipCell(what, 40),
+			strings.Join(append(allocationWhen(a, now), allocationWho(a)...), " · "))
 	}
 	if s.Omitted > 0 {
 		fmt.Fprintf(w, "%d more not shown: the daemon lists %d at most\n", s.Omitted, len(s.Allocations))
 	}
+}
+
+// costCell is what a run books: cores and memory, and its slots where it books any (tman sends 0 for a run that books none).
+func costCell(a fleetAllocation) string {
+	var parts []string
+	if a.Cores != nil && *a.Cores > 0 {
+		parts = append(parts, coresText(*a.Cores)+"c")
+	}
+	if a.MemMb != nil && *a.MemMb > 0 {
+		parts = append(parts, mbText(*a.MemMb))
+	}
+	if a.Slots != nil && *a.Slots > 0 {
+		word := "slots"
+		if *a.Slots == 1 {
+			word = "slot"
+		}
+		parts = append(parts, fmt.Sprintf("%d %s", *a.Slots, word))
+	}
+	return strings.Join(parts, " ")
+}
+
+// allocationWhen is how long it has run or waited, when it is likely to end or start, and what a waiter waits on: the
+// daemon's facts and verdicts, in words.
+func allocationWhen(a fleetAllocation, now time.Time) []string {
+	waiting := a.State == "waiting" || a.State == "queued"
+	since := a.AdmittedAt
+	if waiting || since == nil {
+		since = a.QueuedAt
+	}
+	var parts []string
+	if since != nil {
+		age := ageText(now.Sub(time.UnixMilli(*since)))
+		if waiting {
+			age = "waiting " + age
+		}
+		parts = append(parts, age)
+	}
+	usual := time.Duration(a.PredictedWallSeconds * float64(time.Second))
+	switch {
+	case waiting && a.EstimatedStartAt > now.UnixMilli():
+		parts = append(parts, "starts about "+clockText(time.UnixMilli(a.EstimatedStartAt), now))
+	case a.State == "running" && a.EstimatedEndAt > now.UnixMilli():
+		parts = append(parts, "ends about "+clockText(time.UnixMilli(a.EstimatedEndAt), now))
+	case a.PastUsual && usual > 0:
+		parts = append(parts, "past its usual "+ageText(usual))
+	}
+	if waiting {
+		if on := firstNonEmpty(a.WaitingOn, a.WaitReason); on != "" {
+			parts = append(parts, oneLine(stripControl(on), 80))
+		}
+		switch {
+		case a.StartNowAt > 0:
+			parts = append(parts, "start-now asked for")
+		case a.Bottleneck == "false":
+			parts = append(parts, "fits now, only bookings hold it (start-now)")
+		}
+		if a.Priority != 0 {
+			parts = append(parts, fmt.Sprintf("priority %+d", a.Priority))
+		}
+	}
+	if a.Attention != "" {
+		// The daemon's verdict: this run has waited past the threshold (activity state "stalled").
+		parts = append(parts, a.Attention)
+	}
+	if a.Overuse != nil {
+		parts = append(parts, "using more than it booked")
+	}
+	return parts
+}
+
+// allocationWho is the terminal it belongs to: its holder, else where the daemon traced it to.
+func allocationWho(a fleetAllocation) []string {
+	name, host := "", ""
+	if o := a.Owner; o != nil {
+		name, host = o.Name, o.Host
+	}
+	if o := a.Origin; name == "" && o != nil {
+		name, host = firstNonEmpty(o.Name, o.Agent, o.Desktop), o.Host
+	}
+	if o := a.Owner; name == "" && o != nil { // nobody knows its name
+		name, host = o.ProcessID, o.Host
+	}
+	switch {
+	case name == "":
+		return nil
+	case host == "":
+		return []string{stripControl(name)}
+	}
+	return []string{stripControl(name) + "@" + host}
 }
 
 // coresText is a count of cores as the window writes it: one decimal at most, so a sum of tenths is not 1.9000000000000008.
@@ -399,10 +490,11 @@ func siblingOf(machines []fleetMachineView, m fleetMachineView, booker bool) str
 func trimFloat(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 
 func clipCell(s string, n int) string {
-	if len(s) <= n {
+	r := []rune(s)
+	if len(r) <= n {
 		return s
 	}
-	return s[:n-1] + "~"
+	return string(r[:n-1]) + "~"
 }
 
 func allocationOf(raw json.RawMessage, key string) (fleetAllocation, error) {
@@ -564,7 +656,7 @@ func (f *fleetCLI) cancel(args []string) int {
 	return 0
 }
 
-// fleetQueueChange is one run tman changed, as fleet.startNow / fleet.prio answer it.
+// fleetQueueChange is one run tman changed, as fleet.prio answers it.
 type fleetQueueChange struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -573,43 +665,9 @@ type fleetQueueChange struct {
 	Machine  string `json:"machine"`
 }
 
-// startNow asks tman to start a waiting run now (tman start-now). tman still checks the room the machine really has
-// and its pressure guard; when the run cannot start yet the daemon says what it waits on. Whose run may be started is the
-// daemon's rule: this terminal's own, or anything only from the window.
-func (f *fleetCLI) startNow(args []string) int {
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return f.fail("start-now needs a waiting run's id (bctl fleet top)")
-	}
-	p := map[string]any{"allocationId": args[0]}
-	if m := flagValue(args, "--machine"); m != "" {
-		p["machine"] = m
-	}
-	if r := flagValue(args, "--reason"); r != "" {
-		p["reason"] = r
-	}
-	raw, err := f.c.Call("fleet.startNow", p)
-	if err != nil {
-		return f.failRPC("start-now", err)
-	}
-	if hasFlag(args, "--json") {
-		fmt.Fprintln(f.out, string(raw))
-		return 0
-	}
-	var r struct {
-		Changed   []fleetQueueChange `json:"changed"`
-		WaitingOn string             `json:"waitingOn"`
-	}
-	_ = json.Unmarshal(raw, &r)
-	fmt.Fprintf(f.out, "start-now asked for %s: it starts at tman's next admission pass if the machine's real room fits it\n", args[0])
-	if r.WaitingOn != "" {
-		fmt.Fprintf(f.out, "  it was waiting on: %s\n", r.WaitingOn)
-	}
-	return 0
-}
-
 // prio sets a waiting run's priority, or a project's (every waiting run of it, and its future runs where the hub keeps
-// them): -9..9, each step 5 minutes earlier or later in line. An agent may move its own run, and may LOWER a project
-// (yield); raising a project or moving another's run is the user's, from the window.
+// them): -9..9, each step 5 minutes earlier or later in line. An agent may LOWER its own waiting run or its own project
+// (yield); raising either, or moving another's run, is the user's, from the window.
 func (f *fleetCLI) prio(args []string) int {
 	const usage = "usage: bctl fleet prio <allocation-id> <n> [--machine m] | bctl fleet prio --project <repo> <n>   (n is -9..9)"
 	p := map[string]any{}

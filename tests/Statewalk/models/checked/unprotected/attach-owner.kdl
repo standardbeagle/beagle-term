@@ -1,0 +1,56 @@
+// UNPROTECTED VARIANT of ../attach-owner.kdl, for evidence only: the owner is recorded after the claim, in a step of its own.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "attach-owner"
+fixture "one-terminal-two-windows"
+
+actor "daemon" role="daemon"
+
+machine "Holder" {
+    state "Nobody" initial=#true terminal=#true observe="no window gets the output"
+    state "HeldByA" terminal=#true observe="window A gets the output"
+    state "HeldByB" terminal=#true observe="window B gets the output"
+    instance "holder"
+
+    action "claimA" description="window A's attach claims the terminal" {
+        move from="Nobody" to="HeldByA"
+        roles "daemon"
+        effect instance="a" from="Idle" to="Claimed"
+    }
+    action "claimB" description="window B's attach takes it over from A" {
+        move from="HeldByA" to="HeldByB"
+        roles "daemon"
+        effect instance="b" from="Idle" to="Claimed"
+    }
+}
+
+machine "Owner" {
+    state "Unowned" initial=#true terminal=#true observe="nobody would hear of the end"
+    state "OwnedByA" terminal=#true observe="window A hears of the end"
+    state "OwnedByB" terminal=#true observe="window B hears of the end"
+    instance "owner"
+
+    action "recordA" description="window A's attach goes on and records its owner" {
+        move from="Unowned" to="OwnedByA"
+        move from="OwnedByB" to="OwnedByA"
+        roles "daemon"
+        requires "a is Claimed"
+        effect instance="a" from="Claimed" to="Done"
+    }
+    action "recordB" description="window B's attach goes on and records its owner" {
+        move from="Unowned" to="OwnedByB"
+        move from="OwnedByA" to="OwnedByB"
+        roles "daemon"
+        requires "b is Claimed"
+        effect instance="b" from="Claimed" to="Done"
+    }
+}
+
+machine "Attach" {
+    state "Idle" initial=#true terminal=#true observe="not asked, or not handled yet"
+    state "Claimed" observe="it claimed the terminal and has not gone on"
+    state "Done" terminal=#true observe="claimed and recorded"
+    instance "a"
+    instance "b"
+}
+
+invariant "owner-is-holder" "not (a is Done and b is Done and holder is HeldByB and owner is OwnedByA)"

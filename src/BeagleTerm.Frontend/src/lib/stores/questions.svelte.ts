@@ -20,7 +20,7 @@ import { reviews } from './reviews.svelte';
 import { inboxStore, waitingUnplaced } from './inbox.svelte';
 import { interruptions } from './interruptions.svelte';
 import { railClock } from './rail.svelte';
-import { hostKeyOfRoute } from './host-links.svelte';
+import { hostKeyOfRoute, hostLinks } from './host-links.svelte';
 import { needsYou } from './needs-you.svelte';
 import { createSource, REQUEST_TIMEOUT_MS } from './plan-source.svelte';
 import { processStore } from './process.svelte';
@@ -63,11 +63,11 @@ function createQuestions() {
   const stopped = $derived(new Set(interruptions.interruptions.flatMap((i) => (i.reason === 'daemon-stopped' && i.daemonInstanceId ? [i.daemonInstanceId] : []))));
   /**
    * Every terminal at a prompt, on a desktop or not. The record keeps what a host said last while it is away, where the Inbox
-   * stops listing its terminals.
+   * stops listing its terminals. The window's own question on a terminal is no prompt: it must not keep one that has ended.
    */
   const prompts = $derived([
-    ...processActivity.all().flatMap(([id, a]) => (a.state === 'needs-input' ? [id] : [])),
-    ...waitingUnplaced().map((p) => p.daemonProcessId)
+    ...processActivity.atPrompt(),
+    ...waitingUnplaced().flatMap((p) => (processActivity.holds(p.daemonProcessId) === null ? [p.daemonProcessId] : []))
   ]);
   const ids = $derived(idsOf({ prompts, posts: everyPost(), surfaces: surfaces.all, held, turns: turnOutcomes.all }));
   // Plain, not reactive: read by the derivation that writes it, which gives the same again for the same ids.
@@ -103,6 +103,8 @@ function createQuestions() {
   // queue under the user. A round that ran out of questions starts the next one with nothing skipped.
   $effect.root(() => {
     $effect(() => attention.start());
+    // A host that has just connected was not among those asked.
+    $effect(() => untrack(() => hostLinks.onLinked(() => attention.changed())));
     // What the window hears at once (a card, an answer, a prompt) its daemons have decided anew: ask them.
     let before: string | null = null;
     $effect(() => {

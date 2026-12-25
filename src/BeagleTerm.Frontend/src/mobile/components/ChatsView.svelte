@@ -6,7 +6,9 @@
   import { untrack } from 'svelte';
   import ChatRow from './ChatRow.svelte';
   import { groupChats } from '../chat-model';
-  import { CHATS_OFF, CHATS_SCOPE, type MobileChats } from '../chats.svelte';
+  import ChatsOff from './ChatsOff.svelte';
+  import type { Approvals } from '../approvals';
+  import { CHATS_SCOPE, type MobileChats } from '../chats.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
 
   interface Props {
@@ -14,9 +16,12 @@
     scopes: readonly string[];
     /** A routing id's host name (null: this computer). */
     hostName?: (via: string | null) => string | null;
+    /** For turning agent chats on from here; and called when that may have changed what this phone may do. */
+    approvals?: Approvals | null;
+    onscopes?: () => void;
   }
 
-  let { chats, scopes, hostName = (via) => (via ? hostLabelOf(via.replace(/^host:/, '')) : null) }: Props = $props();
+  let { chats, scopes, approvals = null, onscopes, hostName = (via) => (via ? hostLabelOf(via.replace(/^host:/, '')) : null) }: Props = $props();
 
   const allowed = $derived(scopes.includes(CHATS_SCOPE));
   // Listed while on screen, and only with the scope (the web host refuses the list without it anyway).
@@ -29,7 +34,7 @@
 
 <section class="chats" data-testid="mobile-chats" aria-label="Agent chats">
   {#if !allowed}
-    <p class="banner" role="status" data-testid="mobile-chats-off">{CHATS_OFF}</p>
+    <ChatsOff {approvals} {scopes} onchanged={onscopes} />
   {:else}
   {#each chats.errors as e (e)}
     <p class="banner" role="alert" data-testid="mobile-chats-error">{e}</p>
@@ -39,7 +44,7 @@
   {/if}
   {#each groups as g (g.key)}
     <div class="group" data-testid="mobile-chat-group">
-      <h2>{g.name}{#if g.chats[0] && hostName(g.chats[0].via)}<span class="muted"> · {hostName(g.chats[0].via)}</span>{/if}</h2>
+      <h2>{g.name}{#if g.chats[0] && hostName(g.chats[0].via)}<span class="muted">{' '}· {hostName(g.chats[0].via)}</span>{/if}</h2>
       {#each g.chats as c (c.chatId)}
         <ChatRow chat={c} onopen={() => chats.open({ chatId: c.chatId, via: c.via, agent: c.agent })} />
       {/each}

@@ -297,6 +297,29 @@ public sealed class ProjectRegistryTests : IDisposable
     }
 
     [Fact]
+    public async Task A_project_forgotten_as_another_window_pins_it_is_last_said_gone()
+    {
+        var repo = MakeRepo("compiler", "https://github.com/acme/compiler");
+        var h = new ProjectRpcHandler(NewRegistry());
+        h.Observe(repo, RepoIdentityResolver.Resolve(repo), opened: false);
+        var key = Assert.Single(h.Registry.List()).Key;
+        var window = NewPeer(window: true);
+        await CallAsync(h, window, "project.list", new { subscribe = true, window = true });
+        window.Sink.SetLength(0);
+        var say = h.Registry.Changed!;
+        h.Registry.Changed = e =>
+        {
+            h.Registry.Changed = say;
+            Assert.True(h.Registry.Forget(key));
+            say(e);
+        };
+
+        h.Registry.SetPinned(key, true);
+
+        Assert.Equal("project.removed", Frames(window)[^1].GetProperty("method").GetString());
+    }
+
+    [Fact]
     public async Task A_subscribed_window_hears_changes_and_only_a_window_pins_or_forgets()
     {
         var repo = MakeRepo("compiler", "https://github.com/acme/compiler");

@@ -105,6 +105,8 @@ internal sealed class WebApi
             case "/api/consent/answer":
             case "/api/prompt/challenge":
             case "/api/prompt/answer":
+            case "/api/scope/challenge":
+            case "/api/scope/grant":
                 await ApprovalsAsync(context, path, root, origin!);
                 break;
             case WebDownloads.BeginPath:
@@ -354,6 +356,9 @@ internal sealed class WebApi
             "/api/webauthn/forget" => ApprovalResult.Ok(approvals.Forget(session)),
             "/api/consent/challenge" => approvals.ConsentChallenge(session, o, Str(root, "ownerProcessId"), Str(root, "id"),
                 Str(root, "decision"), Str(root, "sessionManagerId")),
+            "/api/scope/challenge" => approvals.ScopeChallenge(session, o, Str(root, "scope")),
+            "/api/scope/grant" => approvals.ScopeGrant(session, o, Str(root, "scope"), Str(root, "credentialId"), Str(root, "clientDataJSON"),
+                Str(root, "authenticatorData"), Str(root, "signature")),
             "/api/prompt/challenge" => approvals.PromptChallenge(session, o, Str(root, "promptId"), Str(root, "sessionManagerId")),
             "/api/prompt/answer" => await approvals.PromptAnswerAsync(session, o, Str(root, "promptId"), Str(root, "sessionManagerId"),
                 root, Str(root, "credentialId"), Str(root, "clientDataJSON"), Str(root, "authenticatorData"), Str(root, "signature"),

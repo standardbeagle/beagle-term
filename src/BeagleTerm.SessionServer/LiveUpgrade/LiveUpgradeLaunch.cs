@@ -40,19 +40,28 @@ internal sealed class LiveUpgradeLaunch : IDisposable
         return new LiveUpgradeLaunch(adopter, package);
     }
 
+    /// <summary>The daemon is made and not started yet.</summary>
+    internal void Expect(SessionServer server) => server.ExpectHandover(_package.Manifest);
+
     /// <summary>The daemon is bound: adopt everything and tell the donor it may go.</summary>
     internal async Task CompleteAsync(SessionServer server)
     {
         server.AdoptHandover(_package);
         using var cts = new CancellationTokenSource(LiveUpgradeAdopter.StepTimeout);
-        try { await _adopter.ServingAsync(SessionServer.InstanceId, cts.Token).ConfigureAwait(false); }
+        try
+        {
+            if (LiveUpgradeFaults.Is("adopter-word-lost")) throw new IOException("injected: 'serving' lost");
+            await _adopter.ServingAsync(SessionServer.InstanceId, cts.Token).ConfigureAwait(false);
+        }
         catch (Exception ex)
         {
             // We serve every terminal now; a donor that missed this times out and exits WITHOUT reclaiming
             // (its endpoint is ours) — see SessionServer.UpgradeCoreAsync. Logged, not fatal.
             ServerLog.Log($"live-upgrade: 'serving' did not reach the donor: {ex.GetType().Name}");
         }
-        server.StartHeldResumes();
+        // The donor has let go: a failure from here on must not end this server, which would end every terminal.
+        try { server.StartHeldResumes(); }
+        catch (Exception ex) { ServerLog.Log($"live-upgrade: held resumes not started: {ex.GetType().Name}: {ex.Message}"); }
         ServerLog.Log("live-upgrade: serving");
     }
 

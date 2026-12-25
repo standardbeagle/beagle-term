@@ -55,8 +55,8 @@ async function typeAndSave(page: Page, text: string, how: 'button' | 'ctrl-s') {
   await expect.soft(editorSaveBtn(page), `Save enabled after typing (${how})`).toBeEnabled({ timeout: 2_000 });
   if (how === 'button') await editorSaveBtn(page).click();
   else await page.keyboard.press('Control+S');
-  // Close sees unsaved changes until the write reply arrives, and then asks to confirm (a dialog
-  // Playwright dismisses), so these two are gates.
+  // Close sees unsaved changes until the write reply arrives, and then keeps them as a draft the next
+  // open of the file would hand back, so these two are gates.
   await expect(editorSaveBtn(page)).toBeDisabled({ timeout: 5_000 });
   await expect(page.locator('.file-editor .modified-indicator')).toHaveCount(0, { timeout: 10_000 });
 }
