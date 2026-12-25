@@ -76,6 +76,12 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
     /// with no page of this window behind it (the web host, whose phones ask for themselves).
     /// </summary>
     public HostLinks? Links { get; init; }
+
+    /// <summary>
+    /// Offers another host this window's signing key once it is subscribed to as a window (<see cref="WindowKeyHandOver.OfferAsync"/>).
+    /// Null in a backend that does not sign.
+    /// </summary>
+    public Func<string, ISessionBridge, Task>? OfferKey { get; init; }
     private readonly EventSubscriptionTracker _connections = new();
 
     /// <summary>
@@ -224,6 +230,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
             }
             foreach (var key in names) Subscribed(key, bridge, at);
             ScheduleDirectory();
+            if (host is not null && host != LocalKey && OfferKey is { } offer) _ = offer(TryHostLabel(host), bridge);   // answers for itself, and nothing here waits for it
             await ResendFormatsAsync(host ?? LocalKey, bridge).ConfigureAwait(false);
             await SubscribeUnplacedAsync(host, bridge).ConfigureAwait(false);
             await SubscribeFleetAsync(host, bridge).ConfigureAwait(false);
