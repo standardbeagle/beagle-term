@@ -60,6 +60,23 @@ const minimized = (page: Page, value: boolean) => page.evaluate(async (v) => {
   (await import('/src/lib/stores/page-visibility.svelte.ts' as string)).pageVisibility.setMinimized(v);
 }, value);
 
+/** Under automation a terminal draws in the DOM (gpu-renderer.ts); the app draws with WebGL, whose cells are another width. */
+async function drawnByGpu(page: Page, run: () => Promise<void>) {
+  await page.evaluate(() => { (window as unknown as { __beagleGpuTerminals?: boolean }).__beagleGpuTerminals = true; });
+  try {
+    // Alone: a second terminal on screen is resized with the window.
+    await leaveOneShell(page);
+    await expect(page.locator('.inline-pty:not(.exited)')).toHaveCount(0, { timeout: 10_000 });
+    await textarea(page).fill('/x pwsh -NoProfile -NoLogo');
+    await textarea(page).press('Enter');
+    const block = page.locator('.desktop-content:not(.hidden) .inline-pty').last();
+    await expect(block.locator('.xterm-screen canvas').first()).toBeAttached({ timeout: 30_000 });
+    await run();
+  } finally {
+    await page.evaluate(() => { delete (window as unknown as { __beagleGpuTerminals?: boolean }).__beagleGpuTerminals; });
+  }
+}
+
 test.describe.configure({ mode: 'serial' });
 
 test.beforeEach(async ({ localPage: page }) => {
@@ -111,16 +128,7 @@ test('a font changed while it is on screen fits it again', async ({ localPage: p
 });
 
 test('drawn by the GPU, which it lost while another desktop was open, it is painted at one size', async ({ localPage: page }) => {
-  // Under automation a terminal draws in the DOM (gpu-renderer.ts); the app draws with WebGL, whose cells are another width.
-  await page.evaluate(() => { (window as unknown as { __beagleGpuTerminals?: boolean }).__beagleGpuTerminals = true; });
-  try {
-    // Alone: a second terminal on screen is resized with the window.
-    await leaveOneShell(page);
-    await expect(page.locator('.inline-pty:not(.exited)')).toHaveCount(0, { timeout: 10_000 });
-    await textarea(page).fill('/x pwsh -NoProfile -NoLogo');
-    await textarea(page).press('Enter');
-    const block = page.locator('.desktop-content:not(.hidden) .inline-pty').last();
-    await expect(block.locator('.xterm-screen canvas').first()).toBeAttached({ timeout: 30_000 });
+  await drawnByGpu(page, async () => {
     // Another desktop keeps the terminal and hides it; a docked one is made anew when it comes back.
     const mine = (await tabs(page).first().locator('.tab-name').textContent())!.trim();
     await addDesktop(page);
@@ -147,9 +155,19 @@ test('drawn by the GPU, which it lost while another desktop was open, it is pain
     // One drawn in the DOM first shows other cell widths for a moment.
     expect((await frames(page)).map((s) => s.gpu)).not.toContain(false);
     expect(await page.evaluate(() => (window as unknown as { __first?: unknown }).__first)).toEqual({ gpu: true, cols: shown.cols });
-  } finally {
-    await page.evaluate(() => { delete (window as unknown as { __beagleGpuTerminals?: boolean }).__beagleGpuTerminals; });
-  }
+  });
+});
+
+test('drawn by the GPU, undocked in a window that has changed since, it is painted at one size', async ({ localPage: page }) => {
+  await drawnByGpu(page, async () => {
+    await dock(page);
+    await page.setViewportSize({ width: 1500, height: 800 });
+    await watchFrames(page);
+    await undock(page);
+    const wide = await sizedOnce(page);
+    expect(wide.gpu).toBe(true);
+    expect(wide.cols).toBeGreaterThan(80);
+  });
 });
 
 test('undocked while the window draws nothing, it has its size when the window is back', async ({ localPage: page }) => {
