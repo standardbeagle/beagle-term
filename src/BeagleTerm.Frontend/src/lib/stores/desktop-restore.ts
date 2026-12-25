@@ -1779,6 +1779,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
       done = true;
       openLists.delete(abandon);
       legacyUnsub();
+      // Settled by a reply without an id: the correlated request has nothing left to wait for.
+      abandoned.abort();
       try {
         settle(outcome);
       } finally {
