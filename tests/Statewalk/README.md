@@ -76,6 +76,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `runner-a-one-run` (`Fleet/OveruseDriver`): the over-use check behind `FleetRpcHandler`, over a fake tman
   (`OveruseDriver.Snapshot`): runner-a with one run whose tree burns the cores and holds the memory the scenario
   sets, and the machine's pressure and memory in use, polled every 15 s of test time.
+- `runner-a-held-by-a-command` (`Fleet/StuckLeaseDriver`): the lease table and the check for leases that look stuck behind one
+  `FleetRpcHandler`; the driver is the command (it renews every 30 s of test time and says whether it did anything) and the fake tman.
 - `runner-a-long-run` (`Fleet/LongRunDriver`): the real over-use check over a fake tman whose run is inside its booking and
   over its predicted time; the notes typed into its agent's terminal are counted.
 - `lead-and-claude-mate` (`Mailbox/MailboxDriver`): `MessageRpcHandler` over a `ProcessRpcHandler` holding two
@@ -109,6 +111,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `backlog-one-slot` (`Backlog/BacklogSlotDriver`): a backlog with a running cap of one whose item runs a claude terminal,
   its hooks sent as `bctl activity hook` sends them, with the service's tick after every step. The items behind it start in
   fake terminals; handler, terminal and service read one test clock.
+- `a-project-in-a-temp-folder` (`Projects/ProjectOfferDriver`): the project registry with the daemon's rule for what lists
+  offer, over folders of the driver's own, on a test clock.
 - `claude-turn-hooks` (`Activity/HookOrderDriver`) and `agent-turns` (`Activity/OutcomeSettleDriver`): a claude
   terminal whose hooks (each stamped with when it fired) and reads land in the order the model says; the order of
   arrival is the interleaving, so no pause point is needed.

@@ -377,7 +377,7 @@ internal static class DispatchOrdering
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
         // backlog.*: the service locks for itself and a start runs on its own loop, never on the request. No stream.
         Add(Unordered, "backlog.add", "backlog.list", "backlog.plan", "backlog.remove", "backlog.reorder", "backlog.update",
-            "backlog.pause", "backlog.resume", "backlog.retry", "backlog.clear",
+            "backlog.pause", "backlog.resume", "backlog.retry", "backlog.clear", "backlog.choseHost",
             "backlog.sources", "backlog.addSource", "backlog.removeSource");
         // project.summary reads stores that lock for themselves; turn.report writes the turn ledger, which does too.
         Add(Unordered, "project.summary", "turn.report");
@@ -612,6 +612,12 @@ internal static class DispatchOrdering
     public static bool IsByteStreamInput(string method) =>
         method is "session.input" or "process.input" or "session.resize" or "process.resize"
             or "process.ackOutput";
+
+    /// <summary>
+    /// Waits that only look: when their connection ends, they end too. Never add a method that takes or changes something
+    /// (a message, a surface's answer): it would be lost between the two.
+    /// </summary>
+    public static bool EndsWithItsConnection(string method) => method is "operation.wait" or "process.waitActivity";
 
     /// <summary>
     /// Requests a client may abandon with <c>$/cancelRequest</c> (<see cref="ClientRequestCancellations"/>):

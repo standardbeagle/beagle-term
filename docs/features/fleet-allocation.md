@@ -667,6 +667,9 @@ step, and `overuse {since, booked, measured, stage, owner, incident, reasons, bo
 reply, replyNote, escalated, ownerAddress, auto}` on the run in the snapshot, drawn as a marker on its row that
 follows the incident: `over booking: 11/1c · agent notified` → `· agent replied: finishing` → `· asked you`.
 
+A **lease** held by a command that does nothing gets the same treatment (its agent first, the user only if it merits):
+[A lease that looks stuck](fleet-leases.md#a-lease-that-looks-stuck).
+
 ## Holds
 
 A hold is a tman booking BeagleTerm supervises, labelled `kind`, `agent`, `parent`, `owner=beagleterm`,

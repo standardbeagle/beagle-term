@@ -272,7 +272,8 @@ Usage:
   bctl op get <id>             Read one operation: state, exit code, output tail
   bctl op wait <id> [--timeout <s>]   Block until it ends; exit status is its exit code
                                 (122 cut off: the session server stopped while it ran, and it was not run again;
-                                124 still running, 125 unknown, 130 cancelled)
+                                124 still running, 125 unknown, 130 cancelled,
+                                75 no place on the session server: the run goes on)
   bctl op cancel <id> [--force <clientId>|user]   Stop it; naming an agent holder to override, or asking the user
   bctl term list [--needs-input]       Live terminals on the daemon and their state (JSON)
   bctl term read <id> [--json]         The visible screen as plain text
@@ -407,5 +408,5 @@ func outputJSON(v any, pretty bool) {
 
 func fatal(msg string) {
 	fmt.Fprintf(os.Stderr, "bctl: %s\n", msg)
-	os.Exit(1)
+	os.Exit(exitStatusFor(msg))
 }

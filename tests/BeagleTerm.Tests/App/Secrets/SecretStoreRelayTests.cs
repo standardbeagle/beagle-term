@@ -67,7 +67,7 @@ public sealed class SecretStoreRelayTests
     public async Task AnExistingSecret_WithoutReplace_IsAnsweredWithoutAsking()
     {
         var vault = new Recorder();
-        vault.Replies["secret.list"] = new { secrets = new[] { new { name = "B2_KEY" } } };
+        vault.Lists = forHost => new { forHost, secrets = new[] { new { name = "B2_KEY" } } };
         var host = new Recorder();
         var asker = new Asker(SecretConsentAnswer.Store);
         var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), asker, () => Task.CompletedTask);
@@ -77,6 +77,76 @@ public sealed class SecretStoreRelayTests
 
         Assert.Null(asker.Kind);
         Assert.Equal("exists", Assert.Single(host.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
+    }
+
+    /// <summary>A host is told only about secrets it may use: about any other the user is asked, and sees what would be replaced.</summary>
+    [Theory]
+    [InlineData(SecretConsentAnswer.Store, null)]
+    [InlineData(SecretConsentAnswer.Deny, "declined")]
+    public async Task AHost_IsToldOnlyAboutSecretsItMayUse(object said, string? reason)
+    {
+        var vault = new Recorder { Lists = forHost => new { forHost, secrets = forHost is null ? new[] { new { name = "B2_KEY" } } : [] } };
+        var host = new Recorder();
+        host.Replies["secret.takeStore"] = new { replace = false, secrets = new[] { new { name = "B2_KEY", value = "v" } } };
+        var asker = new Asker((SecretConsentAnswer)said);
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), asker, () => Task.CompletedTask);
+
+        relay.OnNotification(host, Key, "secret.storeRequested", Request("s1", false, "B2_KEY"));
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.Equal("store", asker.Kind);
+        Assert.Equal(["B2_KEY"], asker.Replacing);
+        var answer = Assert.Single(host.Sent, s => s.Method == "secret.answerStore").Params;
+        if (reason is not null)
+        {
+            Assert.Equal(reason, answer.GetProperty("reason").GetString());
+            Assert.False(answer.TryGetProperty("names", out _));
+            Assert.DoesNotContain(vault.Sent, s => s.Method == "secret.store");
+            return;
+        }
+        Assert.True(Assert.Single(vault.Sent, s => s.Method == "secret.store").Params.GetProperty("replace").GetBoolean());
+        Assert.Equal("B2_KEY", answer.GetProperty("stored")[0].GetString());
+        Assert.Equal(0, answer.GetProperty("replaced").GetArrayLength());
+    }
+
+    /// <summary>What the dialog did not name is not replaced, though it came into the vault while the question was open.</summary>
+    [Fact]
+    public async Task TheVaultIsToldWhichSecretsTheUserSawReplaced()
+    {
+        var vault = new Recorder { Lists = forHost => new { forHost, secrets = new[] { new { name = "B2_KEY" } } } };
+        var host = new Recorder();
+        host.Replies["secret.takeStore"] = new { replace = true, secrets = new[] { new { name = "B2_KEY", value = "v" }, new { name = "NEW_KEY", value = "w" } } };
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), new Asker(SecretConsentAnswer.Store), () => Task.CompletedTask);
+
+        relay.OnNotification(host, Key, "secret.storeRequested", Request("s1", true, "B2_KEY", "NEW_KEY"));
+        await relay.Last.WaitAsync(Bound);
+
+        var store = Assert.Single(vault.Sent, s => s.Method == "secret.store").Params;
+        Assert.Equal(["B2_KEY"], store.GetProperty("mayReplace").EnumerateArray().Select(n => n.GetString()));
+    }
+
+    /// <summary>An older vault doesn't know which names the dialog showed, so the window looks again before it stores.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhatCameIntoTheVaultMeanwhile_OrAVaultThatDoesNotSay_StoresNothing(bool answers)
+    {
+        var asked = 0;
+        var vault = new Recorder
+        {
+            // The dialog's two lists hold B2_KEY only; by the time the user pressed Store the other one is there too.
+            Lists = forHost => ++asked <= 2 ? new { forHost, secrets = new[] { new { name = "B2_KEY" } } }
+                : answers ? (object)new { forHost, secrets = new[] { new { name = "B2_KEY" }, new { name = "NEW_KEY" } } } : new { },
+        };
+        var host = new Recorder();
+        host.Replies["secret.takeStore"] = new { replace = true, secrets = new[] { new { name = "B2_KEY", value = "v" }, new { name = "NEW_KEY", value = "w" } } };
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), new Asker(SecretConsentAnswer.Store), () => Task.CompletedTask);
+
+        relay.OnNotification(host, Key, "secret.storeRequested", Request("s1", true, "B2_KEY", "NEW_KEY"));
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.DoesNotContain(vault.Sent, s => s.Method == "secret.store");
+        Assert.Equal("failed", Assert.Single(host.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
     }
 
     [Fact]
@@ -321,6 +391,7 @@ public sealed class SecretStoreRelayTests
     {
         public string? Kind, Key;
         public IReadOnlyList<string> Names = [];
+        public IReadOnlyList<string> Replacing = [];
         public bool WasCancelled;
         public readonly TaskCompletionSource Asked = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -330,7 +401,7 @@ public sealed class SecretStoreRelayTests
         public async Task<SecretConsentAnswer> AskStoreAsync(string connectionKey, IReadOnlyList<string> names,
             IReadOnlyList<string> replacing, CancellationToken ct)
         {
-            (Kind, Key, Names) = ("store", connectionKey, names);
+            (Kind, Key, Names, Replacing) = ("store", connectionKey, names, replacing);
             Asked.TrySetResult();
             if (answer is { } a) return a;
             try { await Task.Delay(Timeout.Infinite, ct); }
@@ -350,6 +421,8 @@ public sealed class SecretStoreRelayTests
     {
         public readonly ConcurrentDictionary<string, object> Replies = new();
         public readonly HashSet<string> Refused = [];
+        /// <summary>What <c>secret.list</c> answers, by the host it is asked for.</summary>
+        public Func<string?, object>? Lists;
         /// <summary>The error a method answers with.</summary>
         public readonly Dictionary<string, int> Errors = [];
         private readonly ConcurrentQueue<(string Method, JsonElement Params)> _sent = new();
@@ -366,7 +439,10 @@ public sealed class SecretStoreRelayTests
             if (method == Loses) throw new IOException("the connection ended");
             if (Errors.TryGetValue(method, out var code)) return Task.FromResult(new JsonRpcResponse(1L, null, new JsonRpcError(code, "error")));
             if (Refused.Contains(method)) return Task.FromResult(new JsonRpcResponse(1L, null, new JsonRpcError(-32602, "refused")));
-            var reply = Replies.TryGetValue(method, out var r) ? r : new { };
+            var forHost = method == "secret.list" ? JsonSerializer.SerializeToElement(@params).GetProperty("forHost").GetString() : null;
+            var reply = method == "secret.list" && Lists is { } lists ? lists(forHost)
+                : Replies.TryGetValue(method, out var r) ? r
+                : method == "secret.list" ? new { forHost, secrets = Array.Empty<object>() } : new { };
             return Task.FromResult(new JsonRpcResponse(1L, JsonSerializer.SerializeToElement(reply), null));
         }
 

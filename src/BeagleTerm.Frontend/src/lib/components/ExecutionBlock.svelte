@@ -304,6 +304,7 @@
       ended: !!execution.endTime,
       exitCode: execution.exitCode ?? null,
       exitKnown: execution.exitCode !== undefined,
+      outcome: execution.outcome,
       disconnected: !execution.endTime && !!sm && sm.state !== 'connected',
       agent: !!activity?.agent,
       now: activityClock.now

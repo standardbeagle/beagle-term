@@ -1,19 +1,21 @@
 <script lang="ts">
   /**
    * Before and after a rebase, side by side, worked out by the host before anything is changed.
-   * The right side can be edited: move, fold, drop, and back through every step. That edits a draft on
+   * The right side can be edited: move, fold, reword, drop, and back through every step. That edits a draft on
    * the host, never the repository: there is no Apply yet, and the view says so.
    */
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
   import { normalizeRefill, panelArgs, refillRequest } from '$lib/stores/widget-refill';
+  import { dropIndex } from '$lib/utils/drag-sort';
+  import { startPointerDrag } from '$lib/utils/pointer-drag';
   import { refillOnChange } from './git-watch';
   import { DraftEditor } from './history-draft.svelte';
-  import { actionForKey, edit, leads, type Action } from './history-edit';
+  import { actionForKey, edit, foldInto, leads, moveAfter, reword, short, type Action, type Edit, type Plan } from './history-edit';
   import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
     barCells, baseName, count, extractHistory, fateText, fileStatus, hasColumns, inPlace, layout, outcomeText, refusalText,
-    requestedOnto, rowMiddle, title, GAP, ROW, type HistoryRow, type ResultRow,
+    requestedOnto, rowMiddle, textsOf, title, GAP, ROW, type HistoryRow, type ResultRow,
   } from './git-history';
 
   interface Props {
@@ -46,6 +48,7 @@
   const selectedRow = $derived(preview?.rows.find((r) => r.hash === selected) ?? null);
   /** The commit it would be part of, or null when it is left out. */
   const selectedResult = $derived(columns?.after.find((r) => r.sources.some((s) => s.hash === selected)) ?? null);
+  const texts = $derived(textsOf(preview, plan));
   const order = $derived(preview?.rows.map((r) => r.hash) ?? []);
   let root = $state<HTMLElement | null>(null);
   const listId = `history-bases-${crypto.randomUUID()}`;
@@ -105,12 +108,13 @@
   function select(event: MouseEvent, hash: string): void {
     // Not every engine focuses a clicked button, and the keys act on the focused commit.
     (event.currentTarget as HTMLElement).focus();
+    if (picking) { foldTo(hash); return; }
     selected = selected === hash ? null : hash;
   }
 
-  const subjectOf = (hash: string): string => preview?.rows.find((r) => r.hash === hash)?.subject ?? '';
-  const editFor = (action: Action, hash: string) =>
-    connected && draft.editable ? edit(action, plan, hash, order, subjectOf) : null;
+  const canEdit = $derived(connected && draft.editable);
+  const editFor = (action: Action, hash: string) => (canEdit ? edit(action, plan, hash, order, texts) : null);
+  const quoted = (hash: string): string => `“${short(texts.subject(hash))}”`;
 
   function act(action: Action, hash: string, refocus: boolean): void {
     const made = editFor(action, hash);
@@ -123,6 +127,123 @@
     if (refocus) void focusRow('after', selected);
   }
 
+  /** An edit that is not one of the plain actions; the commit stays selected and focused. */
+  function make(name: string, next: Plan | null, hash: string): void {
+    if (!next || !canEdit) return;
+    draft.edit({ name, plan: next } satisfies Edit);
+    selected = columns?.after.find((r) => r.sources.some((s) => s.hash === hash))?.hash ?? hash;
+    void focusRow('after', selected);
+  }
+
+  /** The message being written. It stays open, whatever else is selected, until it is saved or left. */
+  let writing = $state<string | null>(null);
+  /** Not cleared with `writing`: the text field reads it once more after its last input. */
+  let written = $state('');
+  let messageField = $state<HTMLTextAreaElement | null>(null);
+  const canWrite = (hash: string): boolean => canEdit && leads(plan, hash) && texts.message(hash) !== null;
+
+  async function write(hash: string): Promise<void> {
+    if (!canWrite(hash)) return;
+    // One at a time: what is written already is not thrown away for another commit.
+    if (!writing || !order.includes(writing)) {
+      writing = hash;
+      written = texts.message(hash)!;
+    }
+    await tick();
+    messageField?.focus();
+  }
+
+  function stopWriting(): void {
+    const hash = writing;
+    writing = null;
+    if (hash) void focusRow('after', hash);
+  }
+
+  function saveMessage(): void {
+    if (!writing || !canEdit || !written.trim()) return;
+    const hash = writing;
+    const original = preview?.rows.find((r) => r.hash === hash)?.message ?? '';
+    const next = reword(plan, hash, written, original);
+    const name = `New message for ${quoted(hash)}`;
+    stopWriting();
+    make(name, next, hash);
+  }
+
+  function onMessageKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') stopWriting();
+    else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) saveMessage();
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  /** The commit to fold into another one, while that other one is being chosen. */
+  let folding = $state<string | null>(null);
+  const picking = $derived(folding !== null && canEdit && leads(plan, folding) ? folding : null);
+
+  function pickTarget(hash: string): void {
+    folding = hash;
+    void focusRow('after', hash);
+  }
+
+  function stopPicking(): void {
+    const hash = folding;
+    folding = null;
+    if (hash) void focusRow('after', hash);
+  }
+
+  function foldTo(target: string): void {
+    const hash = picking;
+    const next = hash && foldInto(plan, hash, target);
+    // Itself, or one that is dropped: still choosing.
+    if (!hash || !next) return;
+    folding = null;
+    const into = plan.steps.find((s) => s.includes(target))![0];
+    make(`Folded ${quoted(hash)} into ${quoted(into)}`, next, hash);
+  }
+
+  /** `index` is where the dragged row would be among the others on the right. */
+  let drag = $state<{ hash: string; index: number } | null>(null);
+  let endDrag: (() => void) | null = null;
+  onDestroy(() => endDrag?.());
+
+  const others = (hash: string) => columns?.after.filter((r) => r.hash !== hash) ?? [];
+  /** In px from the top of the rows: the middle of the gap the row would go in. */
+  const dropLine = $derived.by(() => {
+    if (!drag) return null;
+    const from = columns?.after.findIndex((r) => r.hash === drag!.hash) ?? -1;
+    return from < 0 || from === drag.index ? null : (drag.index + (drag.index > from ? 1 : 0)) * (ROW + GAP) - GAP / 2;
+  });
+
+  function press(event: PointerEvent, hash: string): void {
+    if (!canEdit || picking) return;
+    endDrag?.();
+    const el = event.currentTarget as HTMLElement;
+    // The list, not the row: a refresh can take the row away while it is dragged.
+    const list = el.parentElement!;
+    const indexNow = () => columns?.after.findIndex((r) => r.hash === hash) ?? -1;
+    endDrag = startPointerDrag(event, {
+      el,
+      // The row is a button itself, and has no control inside.
+      ignore: '',
+      onStart: () => { drag = { hash, index: indexNow() }; },
+      onMove: (e) => {
+        const rows = [...list.querySelectorAll<HTMLElement>('.commit')].filter((r) => r.dataset.hash !== hash);
+        const middles = rows.map((r) => {
+          const box = r.getBoundingClientRect();
+          return box.top + box.height / 2;
+        });
+        drag = { hash, index: dropIndex(middles, e.clientY) };
+      },
+      onEnd: (commit) => {
+        const to = drag?.index ?? -1;
+        drag = null;
+        endDrag = null;
+        if (commit && to >= 0 && to !== indexNow()) make(`Moved ${quoted(hash)}`, moveAfter(plan, hash, others(hash)[to]?.hash ?? null), hash);
+      },
+    });
+  }
+
   /** A moved row is a moved element, which loses the focus. */
   async function focusRow(side: string, hash: string): Promise<void> {
     await tick();
@@ -132,7 +253,7 @@
   }
 
   function onKeydown(event: KeyboardEvent): void {
-    if (event.defaultPrevented || !(event.target instanceof Element) || event.target.matches('input')) return;
+    if (event.defaultPrevented || !(event.target instanceof Element) || event.target.matches('input, textarea')) return;
     const handled = keyed(event, event.target.closest<HTMLElement>('.commit'));
     if (!handled) return;
     event.preventDefault();
@@ -146,18 +267,26 @@
       draft.go(key === 'y' || event.shiftKey ? 1 : -1);
       return true;
     }
+    if (picking && event.key === 'Escape') { stopPicking(); return true; }
     if (!row) return false;
     const { hash, side } = row.dataset;
     if (!hash || !side) return false;
-    const action = actionForKey(event);
+    const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (picking && plain && event.key === 'Enter') { foldTo(hash); return true; }
+    if (!picking && plain && key === 'r' && !event.shiftKey) { void write(hash); return true; }
+    if (!picking && plain && key === 'f' && event.shiftKey) {
+      if (canEdit && leads(plan, hash)) pickTarget(hash);
+      return true;
+    }
+    const action = picking ? null : actionForKey(event);
     // Taken even where there is nothing to do, so the page does not scroll at the end of the list.
     if (action) { act(action, hash, true); return true; }
-    if (event.ctrlKey || event.metaKey || event.altKey) return false;
+    if (!plain) return false;
     const by = key === 'j' || event.key === 'ArrowDown' ? 1 : key === 'k' || event.key === 'ArrowUp' ? -1 : 0;
     if (!by) return false;
     const list: { hash: string }[] = (side === 'after' ? columns?.after : columns?.before) ?? [];
     const next = list[list.findIndex((r) => r.hash === hash) + by];
-    if (next) { selected = next.hash; void focusRow(side, next.hash); }
+    if (next) { if (!picking) selected = next.hash; void focusRow(side, next.hash); }
     return true;
   }
 
@@ -201,15 +330,18 @@
     type="button"
     class="commit {row.outcome}"
     class:selected={isSelected}
+    class:dragged={drag?.hash === row.hash || picking === row.hash}
     data-side="after"
     data-hash={row.hash}
     aria-pressed={isSelected}
     title={row.subject}
+    onpointerdown={(e) => press(e, row.hash)}
     onclick={(e) => select(e, isSelected && selected ? selected : row.hash)}
   >
     <span class="subject">{row.subject}</span>
     <span class="meta">
       {#if row.sources.length > 1}<span>{row.sources.length - 1} folded in</span>{/if}
+      {#if row.reworded}<span>new message</span>{/if}
       <span class="outcome">{outcomeText(row, base)}</span>
     </span>
   </button>
@@ -264,7 +396,14 @@
     <span class="updating" aria-live="polite">{loading || draft.updating ? 'Working it out…' : ''}</span>
   </form>
 
-  {#if loadError ?? draft.error}<div class="problem" role="alert">{loadError ?? draft.error}</div>{/if}
+  {#if loadError ?? draft.error}
+    <div class="problem refused" role="alert">
+      <span>{loadError ?? draft.error}</span>
+      {#if draft.unsaved}
+        <button type="button" disabled={!canEdit || loading} onclick={() => draft.unsaved && draft.edit(draft.unsaved)}>Try again</button>
+      {/if}
+    </div>
+  {/if}
   {#if draft.refused}
     <div class="problem refused" role="alert">
       <span>This draft was changed in another window first. You see that version now.</span>
@@ -327,14 +466,39 @@
         </div>
       {/if}
 
-      {#if selectedRow}
+      {#if writing && order.includes(writing)}
+        <form class="detail" onsubmit={(e) => { e.preventDefault(); saveMessage(); }}>
+          <label for="{listId}-message">Message of {quoted(writing)}</label>
+          <textarea
+            id="{listId}-message"
+            bind:this={messageField}
+            bind:value={written}
+            rows="6"
+            maxlength="65536"
+            spellcheck="true"
+            onkeydown={onMessageKeydown}
+          ></textarea>
+          <div class="actions">
+            <button type="submit" title="Save message (Ctrl+Enter)" disabled={!canEdit || !written.trim()}>Save message</button>
+            <button type="button" title="Cancel (Escape)" onclick={stopWriting}>Cancel</button>
+          </div>
+        </form>
+      {/if}
+
+      {#if picking}
+        <div class="detail" role="status">
+          <span>Fold {quoted(picking)} into which commit? Click it, or go to it with J and K and press Enter. It keeps its own message.</span>
+          <div class="actions"><button type="button" title="Cancel (Escape)" onclick={stopPicking}>Cancel</button></div>
+        </div>
+      {:else if selectedRow}
         {@const fate = fateText(preview, plan, selectedRow)}
         <div class="detail">
-          <strong>{selectedRow.subject}</strong>
+          <strong>{texts.subject(selectedRow.hash)}</strong>
           <span>
             {selectedRow.author}, <code>{selectedRow.hash.slice(0, 7)}</code>:
             {fate ?? outcomeText(selectedResult ?? selectedRow, base)}
           </span>
+          {#if texts.message(selectedRow.hash)?.includes('\n')}<pre>{texts.message(selectedRow.hash)}</pre>{/if}
           {#if selectedResult?.conflictFiles.length}
             <ul>{#each selectedResult.conflictFiles as file}<li><code>{file}</code></li>{/each}</ul>
           {/if}
@@ -347,6 +511,19 @@
                 {@render action('up', 'Move up', 'Alt+K')}
                 {@render action('down', 'Move down', 'Alt+J')}
                 {@render action('fold', 'Fold into the one below', 'F')}
+                {@render action('squash', 'Fold and join messages', 'S')}
+                <button
+                  type="button"
+                  title="Fold into… (Shift+F)"
+                  disabled={!canEdit || plan.steps.length < 2}
+                  onclick={() => pickTarget(selectedRow.hash)}
+                >Fold into…</button>
+                <button
+                  type="button"
+                  title="Edit message (R)"
+                  disabled={!canWrite(selectedRow.hash)}
+                  onclick={() => void write(selectedRow.hash)}
+                >Edit message</button>
                 {@render action('drop', 'Drop', 'D')}
               {:else}
                 {@render action('back', plan.dropped.includes(selectedRow.hash) ? 'Put back' : 'Take out again', null)}
@@ -355,7 +532,7 @@
           {/if}
         </div>
       {:else if preview.draft}
-        <p class="note">Choose a commit to move it, fold it into another or drop it.</p>
+        <p class="note">Choose a commit to change it, or drag it on the right to move it.</p>
       {/if}
 
       {#if columns}
@@ -381,6 +558,7 @@
             <h4>After the rebase</h4>
             <div class="rows">
               {#each columns.after as row (row.hash)}{@render afterRow(row)}{/each}
+              {#if dropLine !== null}<div class="drop-line" style:top="{dropLine}px"></div>{/if}
               <div class="ground">{preview.newOnBase ? `${count(preview.newOnBase, 'new commit')} from ${base}` : 'Where your branch started'}</div>
             </div>
           </section>
@@ -408,6 +586,18 @@
     font: inherit;
     padding: 2px 6px;
   }
+  textarea {
+    box-sizing: border-box;
+    width: 100%;
+    background: var(--surface-base);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font: inherit;
+    font-family: var(--font-mono);
+    padding: 4px 6px;
+    resize: vertical;
+  }
   .base button, .cell button, .actions button, .versions button, .refused button {
     background: var(--surface-raised);
     color: var(--text-primary);
@@ -418,7 +608,7 @@
     cursor: pointer;
   }
   button:disabled { opacity: 0.5; cursor: default; }
-  button:focus-visible, input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
   .updating, .empty, .meta, .label, .note, h4, .ground { color: var(--text-muted); }
   .empty { padding: 16px 0; }
   .problem { margin-top: 8px; padding: 6px 8px; border: 1px solid var(--intent-warning); border-radius: 4px; }
@@ -456,7 +646,9 @@
   .columns > * { align-self: start; }
   svg { width: 100%; margin-top: calc(11 * var(--px) * 1.4 + 6px); }
   h4 { line-height: 1.4; }
-  .rows { display: grid; gap: var(--gap); }
+  .detail pre { margin: 4px 0; max-height: 120px; overflow: auto; white-space: pre-wrap; font-family: var(--font-mono); }
+  .rows { position: relative; display: grid; gap: var(--gap); }
+  .drop-line { position: absolute; left: 0; right: 0; height: 2px; margin-top: -1px; background: var(--intent-info); pointer-events: none; }
   .commit, .ground { box-sizing: border-box; height: var(--row); border-radius: 4px; padding: 4px 8px; min-width: 0; overflow: hidden; }
   .commit {
     display: grid;
@@ -470,6 +662,7 @@
     font: inherit;
     cursor: pointer;
   }
+  .commit.dragged { opacity: 0.5; }
   .commit.selected { background: var(--surface-selected); border-color: var(--intent-info); }
   .commit.conflict { border-color: var(--intent-warning); }
   .commit.conflict .outcome { color: var(--intent-warning); }

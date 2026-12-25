@@ -253,7 +253,7 @@ func refusalText(err error, force string, overrideHint func(holder string) strin
 		return fmt.Sprintf("%s. Held by client %s, another agent's work: tell the user before overriding; to do it anyway: %s",
 			errText(err), holder, overrideHint(holder)), 1
 	}
-	return errText(err), 1
+	return errText(err), exitStatusFor(errText(err))
 }
 
 // errText is a daemon error's own message, without the transport's "rpc error N:" prefix.

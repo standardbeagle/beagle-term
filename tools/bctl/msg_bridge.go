@@ -81,8 +81,7 @@ type msgPeers struct {
 // runMsgBridge handles deliver / status / peers; ok is false for a sub it does not know.
 func runMsgBridge(c caller, sub string, args []string, asJSON bool, stdin func() (string, error), out, errOut io.Writer) (int, bool) {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	switch sub {
 	case "deliver":
