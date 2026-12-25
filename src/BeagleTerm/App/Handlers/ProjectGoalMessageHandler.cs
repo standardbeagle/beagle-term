@@ -147,7 +147,11 @@ internal sealed class ProjectGoalMessageHandler : IMessageHandler
             var name = asked.TrimEnd('?');
             if (p.ValueKind != JsonValueKind.Object || !p.TryGetProperty(name, out var value)) return null;
             if (value.ValueKind == JsonValueKind.Null && asked.Length > name.Length) args[name] = null;
-            else if (name == "revision" && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var revision)) args[name] = revision;
+            else if (name == "revision")
+            {
+                if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out var revision)) return null;
+                args[name] = revision;
+            }
             else if (Text(p, name, LongestOf(name)) is { } text) args[name] = text;
             else return null;
         }
