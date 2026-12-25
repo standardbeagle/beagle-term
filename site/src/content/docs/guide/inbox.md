@@ -35,8 +35,8 @@ The same session-server state drives five places:
 - **Desktop tabs and OS notifications.** A process that needs you lights its desktop tab when another tab is active or the window lacks focus. If the window lacks focus, you also get an OS notification, and on Windows the taskbar button flashes. To hear a chime whenever a tab lights, turn on **Sound when something needs you** in Settings (off by default).
 - **The Questions bar.** While any question, interview, permission prompt, host request, or terminal waiting at a prompt is open on any host, a pill at the top of the window shows how many are open and the first one's title. Click it to open the Questions dialog (oldest first, with previous/next controls).
 - **The Inbox.** The Inbox in the left sidebar groups live work into three sections:
-  - **Needs you:** questions, permission prompts, consent requests, and host issues. A chat permission prompt is listed with **Open**, which takes you to the chat panel to answer it.
-  - **To review:** finished turns and unread notices.
+  - **Needs you:** everything that waits for you on any connected host, longest waiting first: questions, permission prompts, consent requests, questions in a plan, and terminals on desktops you have closed. The number on the Inbox tab, the Projects pages and `Ctrl+Alt+J` all go by this list. A chat permission prompt is listed with **Open**, which takes you to the chat panel to answer it.
+  - **To review:** finished turns, unread notices, and messages that want something done but ask you nothing.
   - **Working:** work in flight.
 
   When nothing needs you and nothing ended unseen, it shows **Inbox zero**.

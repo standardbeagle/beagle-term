@@ -193,7 +193,8 @@ terminal that has it in hand. Without one, nobody on this host has.
   waiting. A prompt on the screen counts beside a card, because answering the card does not answer the prompt.
 - **A plan's questions are one wait**, answered together in their item. An item the user put back, or whose plan is being
   written again, asks nothing. Nor does any on a host that starts items without a plan.
-- **What the user put away stays away**: a dismissed notice, a cleared wait, an ignored terminal.
+- **What the user put away stays away**: a dismissed notice, a question cleared or marked read without an answer, a cleared
+  wait, an ignored terminal. The terminal that asked such a question is not listed in its place.
 - **Empty is an answer.** Drafts, running checks and pull requests in the merge queue are in neither list.
 - **An agent's notice is the user's only when it asks**: a question, a title, summary or last line that ends on a question
   mark, or `--demand decide`. Kind `action` alone, or calling itself blocked, makes it an agent's.
@@ -204,10 +205,13 @@ terminal that has it in hand. Without one, nobody on this host has.
   open than were read, so there may be more. `terminalsNotPlaced` is as in `project.work`.
 - For one project, `needsYou` holds what stands in it and what waits in a terminal that is on one of its pieces, even
   after that terminal moved elsewhere. Such a wait is counted in both projects, and once for the host.
-- **One count in the window.** The bar's "need you" and the planning pages show the same list (`utils/needs-you-list.ts`):
+- **One count in the window.** The bar's "need you", the planning pages, the Inbox with its badge and Ctrl+Alt+J go by the same
+  list (`utils/needs-you-list.ts`; its rows in the Inbox: `utils/inbox-needs.ts`):
   each host's `needsYou`, asked as `plan:attention` every 15 seconds and a second after a card, an answer or a prompt is
   pushed. The window adds its own dialogs, a chat panel's question, a terminal another window holds, a question that came up
-  since the host was last asked, and what it sees itself of a host without this method. A question it saw answered goes at once.
+  since the host was last asked, and what it sees itself of a host without this method. A question it saw answered or put away
+  goes at once, and an older answer does not bring it back ([its states](../states/needs-you-one-list.md)). A message that wants
+  something done and asks nothing is in the Inbox under "To review" and is not counted.
   The phone's pages go by `project.overview`.
 - **Missing:** a permission question inside a chat panel (`/acp`, `/copilot`) is known only to the window that shows it.
 
