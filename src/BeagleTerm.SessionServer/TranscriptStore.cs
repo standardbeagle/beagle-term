@@ -181,10 +181,16 @@ internal sealed class TranscriptStore : IAsyncDisposable
     private int _disposed;
 
     /// <summary>
-    /// Live path → output its file could not take (a full queue, a disk that refused) and does not say yet. A marked append
+    /// Live path → output its file does not have and does not say yet (a disk that refused, or <see cref="_refused"/>). A marked append
     /// writes that first: a mark never vouches for output that is not there.
     /// </summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _missing = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Live path → output the queue did not take. It is missing behind what is queued already, so the next append that is
+    /// taken carries it (<see cref="AppendOp.MissingBefore"/>), and the writer learns of it in its place.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _refused = new(StringComparer.Ordinal);
 
     /// <summary>
     /// The first control (reset, delete, header update) that failed since the last flush. Writer
@@ -205,7 +211,11 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
     /// <summary><paramref name="Bytes"/> is the final serialized record: escaped, newline-terminated, UTF-8.</summary>
     /// <summary><paramref name="Raw"/>: how much output it stands for. <paramref name="Marked"/>: it says that all output up to a place is in the file.</summary>
-    private sealed record AppendOp(string Path, byte[] Bytes, int Raw = 0, bool Marked = false) : Op;
+    private sealed record AppendOp(string Path, byte[] Bytes, int Raw = 0, bool Marked = false) : Op
+    {
+        /// <summary>Output that belongs in front of this and was never queued.</summary>
+        public long MissingBefore { get; set; }
+    }
     private sealed record ResetOp(string Path, string Header, IReadOnlyList<string> Lines, int ArchiveHead = 0,
         bool Continue = false) : Op;
     private sealed record DeleteOp(string Path) : Op;
@@ -356,7 +366,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         if (encoded > MaxLineBytes)
         {
             Interlocked.Increment(ref _dropped);
-            NoteMissing(PathFor(kind, key), raw.Length);
+            Add(_refused, PathFor(kind, key), raw.Length);
             return;
         }
         var bytes = new byte[encoded + (mark is null ? 0 : mark.Length + 1)];
@@ -370,9 +380,9 @@ internal sealed class TranscriptStore : IAsyncDisposable
         Enqueue(new AppendOp(PathFor(kind, key), bytes, raw.Length, mark is not null) { Weight = bytes.Length });
     }
 
-    private void NoteMissing(string path, long bytes)
+    private static void Add(System.Collections.Concurrent.ConcurrentDictionary<string, long> to, string path, long bytes)
     {
-        if (bytes > 0) _missing.AddOrUpdate(path, bytes, (_, was) => was + bytes);
+        if (bytes > 0) to.AddOrUpdate(path, bytes, (_, was) => was + bytes);
     }
 
     /// <summary>
@@ -596,6 +606,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
     private void Enqueue(Op op)
     {
+        if (op is AppendOp next && _refused.TryRemove(next.Path, out var before)) next.MissingBefore = before;
         var isAppend = op is AppendOp;
         var queueFull = false;
         if (Volatile.Read(ref _disposed) == 0)
@@ -607,7 +618,11 @@ internal sealed class TranscriptStore : IAsyncDisposable
             var limit = isAppend ? _maxQueuedAppendBytes : _maxQueuedControlBytes;
             if (Interlocked.Add(ref queued, op.Weight) <= limit)
             {
-                if (_queue.Writer.TryWrite(op)) return;
+                if (_queue.Writer.TryWrite(op))
+                {
+                    if (op is DeleteOp deleted) _refused.TryRemove(deleted.Path, out _);
+                    return;
+                }
                 queueFull = true;
             }
             Interlocked.Add(ref queued, -op.Weight);
@@ -617,7 +632,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         if (isAppend)
         {
             Interlocked.Increment(ref _dropped);
-            if (op is AppendOp refused) NoteMissing(refused.Path, refused.Raw);
+            if (op is AppendOp refused) Add(_refused, refused.Path, refused.MissingBefore + refused.Raw);
             op.Ack?.TrySetException(new IOException("The transcript queue did not take the line"));
             return;
         }
@@ -805,7 +820,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
                         case ReadAllOp readAll: readAll.Done.TrySetException(ex); break;
                         case FlushOp flush: flush.Done.TrySetException(ex); break;
                         case ResetOp or DeleteOp or UpdateHeaderOp or RemoveLinesOp: _controlFailure ??= ex; break;
-                        case AppendOp append: NoteMissing(append.Path, append.Raw); break;
+                        case AppendOp append: Add(_missing, append.Path, append.Raw); break;
                     }
                     op.Ack?.TrySetException(ex);
                     ServerLog.Log($"Transcript operation failed: {ex.GetType().Name}: {ex.Message}");
@@ -899,6 +914,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
                     // unreadable anyway, and resurrecting a deleted transcript is the bug.
                     return;
                 }
+                Add(_missing, append.Path, append.MissingBefore);
                 var bytes = append.Bytes;
                 var missing = append.Marked && _missing.TryGetValue(append.Path, out var lost) ? lost : 0;
                 if (missing > 0) bytes = [.. Encoding.ASCII.GetBytes(Convert.ToBase64String(PtyHost.PipeStreamMark.Gap(missing)) + "\n"), .. bytes];
