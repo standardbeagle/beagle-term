@@ -652,7 +652,7 @@ describe('the planning pages', () => {
     const nav = host!.querySelector<HTMLElement>('[data-testid="plan-nav"]')!;
     const first = host!.querySelector('[data-testid="projects-lens"]')!.firstElementChild;
     expect(first).toBe(nav);
-    expect([...nav.querySelectorAll<HTMLElement>('button')].map((b) => b.dataset.page)).toEqual(['overview']);
+    expect([...nav.querySelectorAll<HTMLElement>('button')].map((b) => b.dataset.page)).toEqual(['overview', 'days']);
     nav.querySelector('button')!.click();
     await settle();
     expect([planView.page, nav.querySelector('button')!.getAttribute('aria-current')]).toEqual(['overview', 'page']);
