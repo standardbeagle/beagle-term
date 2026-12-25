@@ -31,6 +31,9 @@ public sealed partial class SessionServer
     /// </summary>
     internal static IReadOnlyList<string> PredecessorInstanceIds { get; private set; } = [];
 
+    /// <summary>In one test process every server has the same instance id, and a server that once adopted leaves its lineage behind.</summary>
+    internal static void ForgetLineageForTests() => PredecessorInstanceIds = [];
+
     /// <summary>How many predecessors a daemon remembers: a window away for longer than that many upgrades sees a restart.</summary>
     internal const int MaxLineage = 16;
 
@@ -420,6 +423,7 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: the successor did not start: {ex.GetType().Name}: {ex.Message}");
                 return new UpgradeOutcome(false, "start", "the new session server did not start");
             }
+            var adopterStarted = adopterPid > 0 ? BeagleTerm.Utilities.LocalServerDiscovery.ProcessStartTicks(adopterPid) : null;
 
             if (pipeServer is not null)
             {
@@ -574,15 +578,6 @@ public sealed partial class SessionServer
                 successorPid = adopterPid > 0 ? adopterPid : (int?)null,
                 moved = moved.Count + manifest.Sessions.Count,
             }), ShutdownNotifyBound).ConfigureAwait(false);
-            await ReleaseEndpointAsync().ConfigureAwait(false);
-            SaveState(handingOver: true);
-            // The successor reads the smart cd's record next, and writes it from then on.
-            if (SmartCd.SmartCdEngine.Current is { } smartCd && !smartCd.Store.Freeze(TimeSpan.FromSeconds(1)))
-                ServerLog.Log("live-upgrade: a save of the smart cd record is stuck (slow disk?); it is given up");
-            // What does not move (runspaces, pipes processes, agent chats) is cut off: the ledger brings it back.
-            _shutdown.RecordAtFinalStop();
-            _processHandler.Ledger?.DropHandedOver(moved);
-
             async Task<UpgradeOutcome> LetGoAsync(int? pid, string? instance)
             {
                 // Their agent slots move to the successor first, so the booking never leaves the queue; what does not
@@ -602,12 +597,27 @@ public sealed partial class SessionServer
                 return new UpgradeOutcome(true, Pid: pid, InstanceId: instance, Moved: processes.Count + sessions.Count + pipes.Count);
             }
 
-            var backlogSaved = false;
+            var backlogSaved = true;
+            var toldReleased = false;
             try
             {
+                // In here from the first step that has to be undone: whatever fails, the endpoint is taken back.
+                await ReleaseEndpointAsync().ConfigureAwait(false);
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("upgrade.path-freed");
+#endif
+                SaveState(handingOver: true);
+                // The successor reads the smart cd's record next, and writes it from then on.
+                if (SmartCd.SmartCdEngine.Current is { } smartCd && !smartCd.Store.Freeze(TimeSpan.FromSeconds(1)))
+                    ServerLog.Log("live-upgrade: a save of the smart cd record is stuck (slow disk?); it is given up");
+                // What does not move (runspaces, pipes processes, agent chats) is cut off: the ledger brings it back.
+                _shutdown.RecordAtFinalStop();
+                _processHandler.Ledger?.DropHandedOver(moved);
+
                 // The successor reads the file next and writes it from here on, unless this fails.
                 backlogSaved = !LiveUpgradeFaults.Is("donor-backlog-not-saved") && _backlogHandler.Service.Store.HoldWrites();
                 if (!backlogSaved) throw new IOException(BacklogNotSaved);
+                toldReleased = true; // before the send: one that fails may still have arrived
                 await channel.SendAsync("released", null, step.Token).ConfigureAwait(false);
                 using var serve = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 serve.CancelAfter(AdopterServingTimeout);
@@ -623,15 +633,59 @@ public sealed partial class SessionServer
                 // What RecordAtFinalStop wrote is not cut off after all; forgotten before the re-bind,
                 // which (in local mode) relaunches what the ledger lists.
                 _processHandler.Ledger?.ForgetOwn();
-                if (!await ReclaimEndpointAsync().ConfigureAwait(false))
+                // It takes the terminals over only once it was told the path is free.
+                var gaveUp = ex is HandoverRefusedException || !toldReleased;
+                var trying = System.Diagnostics.Stopwatch.StartNew();
+                while (!await ReclaimEndpointAsync().ConfigureAwait(false))
                 {
-                    // The socket is held by a live daemon: the successor IS serving, and only its last
-                    // message was lost. Thawing now would read every terminal twice; it has them.
-                    ServerLog.Log("live-upgrade: the successor holds the endpoint; treating the handover as complete");
-                    return await LetGoAsync(adopterPid > 0 ? adopterPid : null, null).ConfigureAwait(false);
+                    // The socket is held by a live daemon. The successor, when only its last message was lost: thawing now
+                    // would read every terminal twice; it has them. Or one a window started while the path was free.
+                    var successor = await SuccessorServesAsync(adopterPid, adopterStarted, gaveUp, CancellationToken.None).ConfigureAwait(false);
+                    if (successor is SuccessorAnswer.Serves)
+                    {
+                        ServerLog.Log("live-upgrade: the successor holds the endpoint; treating the handover as complete");
+                        return await LetGoAsync(adopterPid > 0 ? adopterPid : null, null).ConfigureAwait(false);
+                    }
+                    if (successor is SuccessorAnswer.Ended)
+                    {
+                        // Its answer took all the time there was. The path it leaves is taken now, not at the next check: a window
+                        // that connects before that starts a server of its own there.
+                        gaveUp = true;
+                        trying.Restart();
+                        continue;
+                    }
+                    if (successor is SuccessorAnswer.Silent)
+                    {
+                        // The path is another's once somebody answers there (CheckEndpointAsync). Given up for one that then failed
+                        // to start, it left these terminals out of reach of every new window.
+                        ServerLog.Log($"live-upgrade: somebody holds {_socketPath} and says nothing; going on without it and trying again");
+                        _endpointLost = true;
+                        break;
+                    }
+                    if (successor is not SuccessorAnswer.IsAnother)
+                    {
+                        if (trying.Elapsed <= SuccessorAnswerTimeout) continue;
+                        // Nobody serves the path and it cannot be bound: its lock is held, or cannot be opened. The terminals
+                        // are paused all this time, so the path is tried again later (CheckEndpointAsync).
+                        ServerLog.Log($"live-upgrade: {_socketPath} cannot be bound again yet; going on without it and trying again");
+                        _endpointLost = true;
+                        break;
+                    }
+                    EndSuccessor();
+                    PathTakenDuringHandover();
+                    return new UpgradeOutcome(false, "serving", "another session server took this one's place while the new one started; this one keeps its terminals");
                 }
+                if (_endpointLost) EndSuccessor();
                 if (!backlogSaved) return new UpgradeOutcome(false, SaveStage, BacklogNotSaved);
                 return new UpgradeOutcome(false, "serving", "the new session server did not start serving; this one carries on");
+
+                // Without the path this server cannot keep a successor that still runs from binding it later and taking over
+                // terminals that are read here again.
+                void EndSuccessor()
+                {
+                    if (!gaveUp && AdopterLives(adopterPid) && !EndAdopter(adopterPid, adopterStarted))
+                        ServerLog.Log($"live-upgrade: the successor (pid {adopterPid}) may still run; it could not be ended");
+                }
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -648,8 +702,17 @@ public sealed partial class SessionServer
             if (!HandedOver)
             {
                 SmartCd.SmartCdEngine.Current?.Store.Thaw();
-                _messageHandler.Mailboxes.Thaw();
-                _follow.Thaw();
+                // A stop that began meanwhile keeps the mail and the resume records of what it takes down: not undone here.
+                lock (_endMarks)
+                {
+                    if (!_goingDown && Volatile.Read(ref _disposed) == 0)
+                    {
+                        _messageHandler.Mailboxes.Thaw();
+                        _follow.Thaw();
+                        // A program that ends from here on ended by itself: its resume record goes.
+                        if (_transcripts is { } records) records.DaemonStopping = false;
+                    }
+                }
             }
             if (OperatingSystem.IsLinux()) foreach (var fd in temporaryFds) UnixHandles.close(fd);
             foreach (var thaw in frozen)
@@ -755,6 +818,7 @@ public sealed partial class SessionServer
         {
             if (_localMode) await StartLocalAsync().ConfigureAwait(false);
             else await StartAsync().ConfigureAwait(false);
+            _endpointLost = false;
             return true;
         }
         catch (SocketInUseException)
@@ -763,9 +827,11 @@ public sealed partial class SessionServer
         }
         catch (Exception ex)
         {
-            // The terminals are still served to the clients already connected, and still ours; only new
-            // connections cannot reach this daemon. Logged loudly: the host needs a reconnect to recover.
-            ServerLog.Log($"live-upgrade: re-binding the endpoint FAILED ({ex.GetType().Name}: {ex.Message})");
+            // The terminals are still served to the clients already connected, and still ours; only new connections cannot
+            // reach this daemon. Tried again every few seconds (CheckEndpointAsync).
+            ServerLog.Log($"live-upgrade: re-binding the endpoint FAILED ({ex.GetType().Name}: {ex.Message}); trying again");
+            try { await ReleaseEndpointAsync().ConfigureAwait(false); } catch (Exception) { } // half bound: nobody accepts there
+            _endpointLost = true;
             return true;
         }
     }
@@ -782,7 +848,6 @@ public sealed partial class SessionServer
     internal void AdoptHandover(AdoptionPackage package)
     {
         var manifest = package.Manifest;
-        PredecessorInstanceIds = LineageOf(manifest.DonorInstanceId, manifest.DonorLineage);
         var byManager = new Dictionary<string, List<ManagedProcess>>(StringComparer.Ordinal);
         using var ticks = EnsureActivityPublisher().HoldTicks();
         for (var index = 0; index < manifest.Processes.Count; index++)
@@ -881,6 +946,8 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: session {handed.Id} was already registered; the handed copy is not adopted");
         }
         package.MarkAdopted();
+        // Not before: a donor that missed this server's word asks for it and lets go of every terminal on the answer.
+        PredecessorInstanceIds = LineageOf(manifest.DonorInstanceId, manifest.DonorLineage);
         _processHandler.BookAdoptedSlots(manifest.Processes.Concat(manifest.Pipes ?? []), manifest.DonorPid);
         // Nothing is posted here: the donor posted what the upgrade cut off, if anything, before it handed over. An
         // upgrade that cut nothing off says nothing; the window's host tag shows it (LiveUpgradePolicy).

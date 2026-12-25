@@ -140,7 +140,8 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
             // surface is compared: its post follows a redraw, so one that is redrawn from here on is no longer this post when it is saved.
             var open = postId is null ? Posts.OpenIn(ownerId, thread) : Posts.Get(postId);
             var up = Surfaces.Get(ownerId, thread);
-            if (shown is not null && up?.StillAsks(shown) == false) return UnheardAnswers.AddResult.Changed;
+            // Dismissed, or taken back, since it was checked: its terminal has heard that, and is not told an answer after it.
+            if (shown is not null && up?.StillAsks(shown) != true) return UnheardAnswers.AddResult.Changed;
             var answersIt = up is not null && Answers(up);
             // What was asked says which values are masked, not what the terminal may have drawn in its place.
             var (kept, withheld) = MaskedValues.Withhold(shown?.Data ?? asked?.Surface?.Data ?? up?.Data ?? open?.Surface?.Data, values);
@@ -320,7 +321,11 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         var draft = new Post("", key, name, "action", "info", null, null, r.Title, body, null, [],
             new PostFrom(r.OwnerProcessId, r.Emitter.Name, AgentOf(r.OwnerProcessId), r.Emitter.PaneId), default, default, null, null,
             Surface: surface, Thread: r.Id, Cwd: cwd, Repo: repo);
-        return Posts.Add(draft).Post;
+        var post = Posts.Add(draft).Post;
+        // Answered or gone while the post was made: the answer found no post to close, and this one would ask it again.
+        if (Surfaces.WithAnswersSaved(() => Surfaces.Get(r.OwnerProcessId, r.Id)) is { Review: not { State: SurfaceReview.Submitted } }) return post;
+        Withdrawn(r.OwnerProcessId, r.Id);
+        return null;
     }
 
     /// <summary>

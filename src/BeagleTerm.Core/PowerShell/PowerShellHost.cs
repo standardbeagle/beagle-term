@@ -774,7 +774,7 @@ public sealed class PowerShellHost : IDisposable
     /// </summary>
     public static string? TranspileBashStatic(string command)
     {
-        if (PowerShellStage.In(command)) return null;
+        if (PowerShellStage.In(command) || PowerShellAssignment.In(command)) return null;
         try
         {
             var result = BashTranspiler.Transpile(command);
@@ -782,7 +782,8 @@ public sealed class PowerShellHost : IDisposable
             // A line that starts with `NAME=value` has no PowerShell reading at all (it would be a
             // command named "NAME=value"), so its transpilation is taken whatever it contains:
             // `VAR=x` becomes `$env:VAR = "x"`, which names no ps-bash helper.
-            if (result != null && (IsGenuineBashTranspilation(result) || CommandAliasResolver.StartsWithAssignment(command)))
+            if (result != null && (IsGenuineBashTranspilation(result) || CommandAliasResolver.StartsWithAssignment(command))
+                && !PowerShellFunction.Defines(command, result))
                 return SessionFolder.Rebase(KeepObjectsForObjectCmdlets(result));
 
             return null;
@@ -819,6 +820,15 @@ public sealed class PowerShellHost : IDisposable
     /// </summary>
     internal static bool IsGenuineBashTranspilation(string transpiled) =>
         PsBashRuntimeUse.IsMatch(SignalPollTrailer.Replace(transpiled, string.Empty));
+
+    // The two kinds of evidence that hold inside a function as well. The third, the native-stdin plumbing, does not:
+    // ps-bash puts it around every program in a function, however the line was written.
+    internal static bool UsesBashCommand(string transpiled) =>
+        SignalPollTrailer.Replace(transpiled, string.Empty).Contains("Invoke-Bash", StringComparison.Ordinal);
+
+    internal static bool UsesBashShellState(string transpiled) =>
+        transpiled.Contains("[PsBash.Cmdlets.BashVariableStore]", StringComparison.Ordinal)
+        || transpiled.Contains("[PsBash.Cmdlets.BashShellState]", StringComparison.Ordinal);
 
     // A PowerShell line that happens to parse as bash (`$x = "v"` → `& (Resolve-BashCommand …) = "v"`,
     // `Get-ChildItem -Filter *.cs` → `ConvertTo-BashGlob`) uses only the word-expansion helpers,

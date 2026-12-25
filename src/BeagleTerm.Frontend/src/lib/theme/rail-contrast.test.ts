@@ -151,6 +151,7 @@ const PAIRS: Pair[] = [
   { what: 'meta line', fg: '--text-subtle', bg: 'rail', min: 4.5 },
   { what: 'meta line on hover', fg: '--text-muted', bg: 'hover', min: 4.5 },
   { what: 'meta line on the open desktop', fg: '--text-subtle', bg: 'active', min: 4.5 },
+  { what: 'context line on the Inbox card under the pointer', fg: '--rail-meta-front', bg: 'hover', min: 4.5 },
   { what: 'meta line on the row in front', fg: '--rail-meta-front', bg: 'front', min: 4.5 },
   { what: 'host tag label', fg: '--text-muted', bg: 'rail', min: 4.5 },
   { what: 'host tag label on hover', fg: '--text-muted', bg: 'hover', min: 4.5 },

@@ -763,6 +763,61 @@ public sealed class LiveUpgradeTests
         }
     }
 
+    /// <summary>
+    /// The path is free while the successor starts, and a window that connects then starts a session server of its own there. The
+    /// successor finds the path taken and gives up. The donor took the held path for its successor's, let go of every terminal,
+    /// and their programs ended with it.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnotherServerOnThePath_IsNotTheSuccessor_TheDonorKeepsItsTerminals(bool successorSaysSo)
+    {
+        SkipUnlessLinux();
+        Daemon.ForgetLineageForTests();
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        var successor = Daemon.CreateSuccessorForTests(donor);
+        var other = Daemon.CreateSuccessorForTests(donor);
+        other.KeepStateRootOnDisposeForTests = true;
+        donor.AdopterLives = _ => successorSaysSo; // a successor that ends without a word has ended
+        try
+        {
+            var (processId, pid, _) = await StartTickingTerminalAsync(donor);
+            await using var client = await DaemonWireClient.ConnectAsync(donor);
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(path =>
+            {
+                adoption = Task.Run(async () =>
+                {
+                    using var launch = await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", path]);
+                    await other.StartAsync();
+                    await Assert.ThrowsAsync<SocketInUseException>(() => successor.StartAsync());
+                    await successor.AbandonEndpointAsync();
+                    if (successorSaysSo) await launch!.AbortAsync("SocketInUseException");
+                });
+                return 0;
+            }, CancellationToken.None);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+
+            Assert.False(outcome.Upgraded, "nobody took the terminals over");
+            Assert.False(donor.HandedOver);
+            Assert.True(donor.Displaced, "the path is the other server's: this one no longer claims it, nor deletes its files");
+            Assert.True(IsAlive(pid), $"child {pid} is still there");
+            Assert.True(File.Exists(other.SocketPath), "the other server still serves the path");
+            Result(await client.RequestAsync("process.attach", new { processId, cols = 80, rows = 24, takeover = (string?)null }), "process.attach on the donor");
+            var first = MaxTick(await WaitForOutputAsync(client, processId, s => MaxTick(s) >= 0, "a tick"));
+            await WaitForOutputAsync(client, processId, s => MaxTick(s) > first + 3, "ticks continuing on the donor");
+            await client.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            await other.DisposeAsync();
+            await successor.DisposeAsync();
+        }
+    }
+
     // ── helpers ────────────────────────────────────────────────────────────────────────────
 
     /// <summary>The successor's side, exactly as Program runs it for <c>--adopt</c>.</summary>
