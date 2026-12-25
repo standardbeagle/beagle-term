@@ -489,7 +489,7 @@ describe('Apply in GitHistoryWidget', () => {
     const version = h.state.version;
     expect(applyButton().textContent).toBe('Apply: 3 commits become 2');
     applyButton().click();
-    await waitFor(() => text().includes('Applied to feature: 3 commits become 2.'), 'the outcome');
+    await waitFor(() => text().includes('Applied to feature: 3 commits became 2.'), 'the outcome');
     await settled();
     expect(h.sent.find(([m]) => m === 'git:historyApply')![1]).toEqual({ head: 'h1', ontoHash: 'base', version, onto: 'main' });
     // The saved plan was for commits that are gone: the view must not hold on to it.

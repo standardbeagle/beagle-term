@@ -21,10 +21,12 @@ export function extractApplied(value: Record<string, unknown>): Applied | { refu
   };
 }
 
-const becomes = (before: number, after: number): string =>
-  (before === after ? count(after, 'commit') : `${count(before, 'commit becomes', 'commits become')} ${after}`);
+const nothingNew = (p: HistoryPreview): boolean => p.rows.every((r) => r.outcome === 'same');
 
-export const applyLabel = (p: HistoryPreview, after: number): string => `Apply: ${becomes(p.commitCount, after)}`;
+export function applyLabel(p: HistoryPreview, after: number): string {
+  if (nothingNew(p)) return 'Apply';
+  return `Apply: ${p.commitCount === after ? count(after, 'commit') : `${count(p.commitCount, 'commit becomes', 'commits become')} ${after}`}`;
+}
 
 /** Why the result on screen cannot be applied, or null when it can. */
 export function blockedText(p: HistoryPreview): string | null {
@@ -37,7 +39,7 @@ export function blockedText(p: HistoryPreview): string | null {
       ? `${why} To only tidy up your commits, choose “Where it started”.`
       : why;
   }
-  return p.rows.every((r) => r.outcome === 'same') ? applyRefusalText('nothing-to-apply') : null;
+  return nothingNew(p) ? applyRefusalText('nothing-to-apply') : null;
 }
 
 export function applyRefusalText(refusal: string): string {
@@ -65,6 +67,6 @@ export function applyRefusalText(refusal: string): string {
 export function appliedText(done: Applied, wentBack: boolean): string {
   return wentBack
     ? `${done.branch} is back on its earlier commits.`
-    : `Applied to ${done.branch}: ${becomes(done.commitsBefore, done.commitsAfter)}.`;
+    : `Applied to ${done.branch}: ${count(done.commitsBefore, 'commit')}${done.commitsBefore === done.commitsAfter ? '' : ` became ${done.commitsAfter}`}.`;
 }
 

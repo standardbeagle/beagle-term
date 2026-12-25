@@ -75,6 +75,7 @@
 </div>
 
 <style>
+  .done, .problem { margin-top: 10px; }
   .apply, .done { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 10px; }
   .apply span { color: var(--text-muted); }
   .done, .problem { padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; }
