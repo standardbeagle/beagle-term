@@ -59,8 +59,10 @@ internal sealed class TaskWorktreeRegistry
     /// <summary>Drops every task bound to this worktree, once it has been removed.</summary>
     public void UnbindRoot(string worktreeRoot)
     {
+        var removed = false;
         foreach (var (id, root) in _roots.ToArray())
-            if (SameRoot(root, worktreeRoot)) Unbind(id);
+            if (SameRoot(root, worktreeRoot)) removed |= _roots.TryRemove(id, out _);
+        if (removed) Persist(); // once: each write can wait for a held file
     }
 
     public bool TryGetRoot(string taskId, out string root) => _roots.TryGetValue(taskId, out root!);
