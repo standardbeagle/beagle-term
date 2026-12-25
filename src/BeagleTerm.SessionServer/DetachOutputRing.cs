@@ -448,7 +448,8 @@ internal sealed class DetachOutputRing
     /// order are exactly those of the chunks, which every consumer appends to one stream anyway.
     /// The span is valid until the ring is next changed.
     /// </summary>
-    public bool TryPeekRun(long afterSeq, int maxBytes, out ReadOnlySpan<byte> data, out long lastSeq)
+    /// <param name="apartAt">No run holds chunks from both sides of this sequence: one that begins at or before it ends there.</param>
+    public bool TryPeekRun(long afterSeq, int maxBytes, out ReadOnlySpan<byte> data, out long lastSeq, long apartAt = -1)
     {
         if (_count == 0) { data = default; lastSeq = -1; return false; }
 
@@ -464,7 +465,7 @@ internal sealed class DetachOutputRing
         {
             var next = _slots[(_head + index) % _slots.Length];
             if (!ReferenceEquals(next.Page, first.Page) || next.Offset != first.Offset + length
-                || length + next.Length > maxBytes)
+                || length + next.Length > maxBytes || (first.Seq <= apartAt && next.Seq > apartAt))
                 break;
             length += next.Length;
             lastSeq = next.Seq;

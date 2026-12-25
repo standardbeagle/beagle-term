@@ -88,6 +88,7 @@ internal sealed class PtyScreen
         _terminal.Resize(cols, rows);
         _feed = new XTerm.TerminalByteFeed(_terminal);
         _terminal.OscReceived += payload => OscObserver?.Invoke(payload);
+        _terminal.DataReceived += (_, e) => AnswerObserver?.Invoke(e.Data);
         _terminal.FullReset += () =>
         {
             LinesTrimmed = false; // the terminal starts anew, and so does what it can have lost
@@ -129,6 +130,12 @@ internal sealed class PtyScreen
     /// owner's lock, so it must only record and return.
     /// </summary>
     public Action<string>? OscObserver { get; set; }
+
+    /// <summary>
+    /// Told what this screen would reply to a question in the stream (<see cref="TerminalQuestions"/>), at the point of the question.
+    /// Runs on the feeding thread under the owner's lock, so it must only record and return.
+    /// </summary>
+    public Action<string>? AnswerObserver { get; set; }
 
     /// <summary>
     /// Applies raw PTY bytes to the screen.
