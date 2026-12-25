@@ -155,6 +155,11 @@ describe('an account', () => {
     const spent = { ...codex, leftPct: 0, emptyFrom: null, emptyUntil: null, emptyLimit: null, refillsAt: NOW + HOUR, limits: [limit('5h', NOW + HOUR), limit('week', NOW + 5 * HOUR)] };
     expect(accountWhen(spent, NOW)).toEqual({ main: 'Refills 20:20', basis: 'nothing is left until then', tone: 'plain' });
   });
+  it('that is used up is empty now, also when its week still has room and runs out later', () => {
+    const limits = [{ name: '5h', leftPct: 0, refillsAt: NOW + HOUR, oneModel: false }, { name: 'week', leftPct: 30, refillsAt: NOW + 72 * HOUR, oneModel: false }];
+    const spent = { ...codex, leftPct: 0, emptyFrom: NOW + 20 * HOUR, emptyUntil: NOW + 30 * HOUR, emptyLimit: 'week', refillsAt: NOW + HOUR, limits };
+    expect(accountWhen(spent, NOW)).toEqual({ main: 'Refills 16:20', basis: 'nothing is left until then', tone: 'plain' });
+  });
   it('that is not read is not counted as free', () => {
     expect(accountNote(gemini, NOW)).toBe('What is left is not known, so it is not counted as free');
     expect(accountWhen(gemini, NOW).main).toBe('Not known');
