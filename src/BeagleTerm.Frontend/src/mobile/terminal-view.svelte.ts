@@ -270,16 +270,24 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
 
   /**
    * The command this terminal was started for, typed only if its shell is at its prompt. `waiting`, or
-   * `asks` when something asks first: nothing was typed and it can be tried again. `offline`: not even tried, as
-   * while keys typed before it still wait, which it must not overtake. `done`:
+   * `asks` when something asks first: nothing was typed and it can be tried again. `offline`: not even tried. `done`:
    * typed, or for the user to send (`status` says why).
    */
   async function typeAtPrompt(line: string, onTyped: () => void, onUnknown: () => void): Promise<AtPrompt> {
     if (target.agent || !scopes.includes('terminal')) return 'done';
-    if (transport.linkStatus() !== 'connected' || typing.queue.view().state !== 'idle') return 'offline';
+    if (transport.linkStatus() !== 'connected') return 'offline';
+    // Keys typed before it still wait: it must not overtake them.
+    if (typing.queue.view().state !== 'idle') return 'waiting';
+    // Its Enter has no number, so nothing else says that what the last key's answer proved is over.
+    const unproven = () => {
+      typing.queue.unproven();
+      typing.changed();
+    };
+    unproven();
     let unknown = false;
     const outcome = await sendTyping(transport, { ...atPromptRequest(target, line), stillAsked: meantForNow(), onTyped,
       onUnknown: () => { unknown = true; onUnknown(); } });
+    unproven();
     if (outcome.code === 'not-at-prompt') return 'waiting';
     if (outcome.code === 'question' || outcome.code === 'secret-prompt') return 'asks';
     if (unknown) setStatus({ kind: 'refused', text: 'No answer came, so it may have run. Look at the screen before you send it again.' });

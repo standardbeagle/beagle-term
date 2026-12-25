@@ -16,6 +16,7 @@ import type { MobileTransport } from '../transport';
 import { RpcError } from '$lib/stores/rpc';
 import { createRunCommand } from '../run-command.svelte';
 import { recentCommands } from '../recent-commands.svelte';
+import { updateHolds } from '../update-holds';
 import RunCommand from './RunCommand.svelte';
 import TerminalView from './TerminalView.svelte';
 
@@ -213,11 +214,13 @@ describe('the terminal a command was started for', () => {
     q('terminal-send')!.click();
     await vi.waitFor(() => expect(typed()).toEqual(['git push\r']));
     await vi.waitFor(() => expect(q<HTMLTextAreaElement>('terminal-compose')!.value, 'it waits in the queue now').toBe(''));
+    expect(updateHolds(), 'an update would lose what waits').toBe(1);
     await screen('~/web $');
     await vi.waitFor(() => expect(typed()).toHaveLength(2), { timeout: 10_000 });
     const [first, again] = asked().map((p) => p.typed as { run: number; seq: number; again?: boolean });
     expect(asked().every((p) => p.atPrompt === undefined)).toBe(true);
     expect(again).toMatchObject({ run: first.run, seq: first.seq, again: true });
+    await vi.waitFor(() => expect(updateHolds()).toBe(0));
     unmount(mounted!);
     mounted = null;
     expect(onunrun, 'the queue has it: it is not offered a second time').not.toHaveBeenCalled();

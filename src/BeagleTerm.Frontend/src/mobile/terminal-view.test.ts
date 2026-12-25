@@ -565,6 +565,31 @@ describe('terminal view', () => {
       view.stop();
     });
 
+    it('a command typed by itself at the prompt ends the proof: a password typed ahead shows no letter', async () => {
+      const t = fakeTransport({
+        'screen:watch': () => ({ ok: true, value: { watchId: 'w1' } }),
+        'screen:inputAny': (p) => {
+          const typed = p.typed as { run: number; seq: number } | undefined;
+          return { ok: true, value: { typed: typed ? { run: typed.run, through: typed.seq, shows: 'shown', place: 'shell' } : null } };
+        }
+      });
+      const view = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
+      view.start();
+      await flush();
+      const screen = (line: string) => t.push('screen:event', { watchId: 'w1', event: {
+        ...snapshot, lines: [line, ''], cursor: { row: 0, col: line.length, visible: true }
+      } });
+      screen('$ ');
+      await view.keys('\u007f');
+      expect(await view.typeAtPrompt('sudo make', () => {}, () => {})).toBe('done');
+      screen('$ sudo make');
+      t.link('disconnected', false);
+      void view.keys('hunter2');
+      await flush();
+      expect(view.typing.queue.view().pieces).toEqual([{ hidden: 7 }]);
+      view.stop();
+    });
+
     it.each(['draft-present', 'held'])('keeps and explains what waited when it is refused later: %s', async (code) => {
       const got: string[] = [];
       let no = true;

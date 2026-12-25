@@ -13,6 +13,7 @@ import type { RpcError } from '$lib/stores/rpc';
 import { createTypingQueue, type TypedAnswer, type TypedNumber, type TypingQueue, type TypingQueueView } from '$lib/terminal/typing-queue';
 import type { MobileTransport } from './transport';
 import { keysToBase64, refusalText } from './screen-model';
+import { holdUpdates } from './update-holds';
 
 const TICK_MS = 250;
 const RETRY_MS = 2_000;
@@ -66,6 +67,8 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
   let view = $state.raw<TypingQueueView | null>(null);
   let now = $state(Date.now());
   let timer: ReturnType<typeof setInterval> | null = null;
+  /** What waits here is nowhere else: no update may reload the page meanwhile. */
+  let releaseHold: (() => void) | null = null;
   let away = false;
   let triedAt = 0;
   let holder: string | null = null;
@@ -184,6 +187,11 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
       view = visible ? next : null;
       now = Date.now();
       flushSync();
+    }
+    if (next.state !== 'idle' || next.thrown > 0) releaseHold ??= holdUpdates();
+    else {
+      releaseHold?.();
+      releaseHold = null;
     }
     if (next.visible || next.state !== 'idle') timer ??= setInterval(tick, TICK_MS);
     else if (timer) {
