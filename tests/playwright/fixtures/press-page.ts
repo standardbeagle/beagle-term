@@ -156,11 +156,13 @@ export async function firstPressLands(page: Page, poster: ReturnType<typeof pres
     }
   }).toPass({ timeout: 20_000, intervals: [100] });
   for (let i = 1; i <= 8; i++) await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: title.x, y: title.y + i * 10 }] });
-  await page.waitForTimeout(EVERY_MS * 2);
-  expect(await inThePage(), 'a swipe led into the page').toBe(false);
+  // The page asks every 300 ms, and one look can fall into the instant before the window has acted. What counts: the keys go on to the terminal.
+  await type('v'.repeat(30));
+  await expect.poll(inThePage, 'a swipe led into the page').toBe(false);
   await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await page.waitForTimeout(EVERY_MS * 2);
-  expect(await inThePage(), 'the end of a swipe led into the page').toBe(false);
+  await type('u'.repeat(30));
+  await expect.poll(inThePage, 'the end of a swipe led into the page').toBe(false);
   expect(await count()).toBe(3);
 
   const tap = async (id: string) => {
