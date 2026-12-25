@@ -52,6 +52,12 @@ public class ActivityWhyTests
         Assert.Equal("Idle · may be waiting on you, by its screen: Asks to approve the deploy · last activity 15m ago", idle.Text(T0));
         var unknown = ActivityWhy.Decide(new(null, null, T0.AddMinutes(-15), Now: T0, Agent: true, Asks: "Asks to approve the deploy"))!;
         Assert.Equal("No status · may be waiting on you, by its screen: Asks to approve the deploy · last activity 15m ago", unknown.Text(T0));
+        // Any program, not only an agent: the Needs you list shows both.
+        var installer = ActivityWhy.Decide(new(ActivityClassifier.Verdict.UnknownVerdict, null, T0.AddMinutes(-15), Now: T0, Asks: "Asks where to install"))!;
+        Assert.Equal("No status · may be waiting on you, by its screen: Asks where to install · last activity 15m ago", installer.Text(T0));
+        var quiet = ActivityWhy.Decide(new(Working, new ActivityQuiet.Quiet(T0.AddMinutes(-12), ""), T0.AddMinutes(-12), Now: T0,
+            Agent: true, Asks: "Asks to approve the deploy"))!;
+        Assert.Equal((ActivityWhy.Stuck, "Quiet 12m · may be waiting on you, by its screen: Asks to approve the deploy"), (quiet.Level, quiet.Text(T0)));
         // The program's own word that it works is not second-guessed.
         var working = ActivityWhy.Decide(new(Working, null, T0, Now: T0, Agent: true, Asks: "Asks to approve the deploy"))!;
         Assert.Equal("Working · active now", working.Text(T0));

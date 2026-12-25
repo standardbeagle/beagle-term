@@ -89,7 +89,7 @@ internal static class ActivityWhy
     /// <param name="Agent">An agent CLI runs in it. One the daemon can say nothing about is "No status", never silence:
     /// each view used to fill that gap with its own word (running, idle, not reported yet).</param>
     /// <param name="Asks">What a model read off its screen as a question to the user (<see cref="StateSummary.InferredStatus"/>),
-    /// while nothing the program said is newer. A guess: said as one beside "Idle" or "No status", never a level.</param>
+    /// while nothing the program said is newer. A guess: said as one unless the program works, never a level.</param>
     internal sealed record Facts(
         ActivityClassifier.Verdict? Verdict,
         ActivityQuiet.Quiet? Quiet,
@@ -231,9 +231,10 @@ internal static class ActivityWhy
         {
             // A terminal the classifier says nothing about can still be waiting on something it started.
             var level = anyQueued ? Waiting : anyOpen ? Working : Unknown;
-            if (f.Agent) return new Why(level, NoStatus, Join(AsksPhrase(f.Asks), waitPhrase, flags), trail, since, null);
+            var asks = AsksPhrase(f.Asks);
+            if (f.Agent || (asks is not null && !anyOpen)) return new Why(level, NoStatus, Join(asks, waitPhrase, flags), trail, since, null);
             if (!anyOpen) return null;
-            return new Why(level, "Running", Join(waitPhrase, flags), trail, since, null);
+            return new Why(level, "Running", Join(asks, waitPhrase, flags), trail, since, null);
         }
 
         if (v.State == ActivityClassifier.NeedsInput)
@@ -264,6 +265,8 @@ internal static class ActivityWhy
 
         if (f.Quiet is { } quiet)
         {
+            // Why it is quiet, when its screen says why: the Needs you list shows that question rather than "stuck".
+            if (AsksPhrase(f.Asks) is { } asks) return new Why(Stuck, "Quiet", Join(asks, steps, flags), AgeAfterHeadline, quiet.Since, 0);
             var checks = new List<string>(3);
             if (f.ToolCount == 0 && f.SubagentCount == 0) checks.Add("no tools running");
             if (!f.ChildBusy) checks.Add("no busy processes");
