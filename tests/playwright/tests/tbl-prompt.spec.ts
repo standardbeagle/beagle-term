@@ -57,11 +57,14 @@ async function openPrompt(page: Page, own: OwnPrompt): Promise<void> {
   await textarea(page).press('Enter');
   await expect.poll(() => screen(page), { timeout: 30_000, message: 'the first shell did not come to its prompt' }).toMatch(/\$ *$/m);
   // The pane is named by the terminal's own id: TMUX_PANE is set only where the tmux shim is, which a Linux dev build lacks.
-  await type(page, `TMUX_PANE=$BEAGLE_PROCESS_ID '${bctl}' term split --template ${own.template} && exit`);
-  const leftover = page.locator(`${active} [data-testid="ended-tile-dismiss"]`).first();
-  await leftover.waitFor({ timeout: 30_000 }).catch(async () => { throw new Error(`the terminal was not opened:\n${await screen(page)}`); });
-  await leftover.click();
-  await expect(page.locator(`${active} .xterm`)).toHaveCount(1);
+  await type(page, `TMUX_PANE=$BEAGLE_PROCESS_ID '${bctl}' term split --template ${own.template} --name Prompt && exit`);
+  // A terminal opened beside another is a preview until it is chosen. The first shell, ended well, leaves by itself.
+  const rows = page.locator('.children[data-active] [data-testid="process-row"]');
+  const row = rows.filter({ hasText: 'Prompt' });
+  await expect(row, 'the terminal was not opened').toHaveCount(1, { timeout: 30_000 });
+  await expect(rows.filter({ hasText: 'bash' }), 'the first shell is still there').toHaveCount(0, { timeout: 30_000 });
+  await row.click();
+  await expect(page.locator(`${active} .xterm`), 'the terminal is not in front').toBeVisible({ timeout: 15_000 });
   // Before PowerShell reads the terminal itself, Enter arrives as a line feed, which only adds a line.
   await expect.poll(() => screen(page), { timeout: 30_000, message: 'PowerShell did not come to its prompt' }).toMatch(/^PS .*> *$/m);
   await type(page, "function prompt { 'PS> ' }; 'pro' + 'file=' + $PROFILE; 'rea' + 'dy=' + (Get-Command tbl -ErrorAction Ignore).ResolvedCommandName");
@@ -71,9 +74,10 @@ async function openPrompt(page: Page, own: OwnPrompt): Promise<void> {
 
 const ITEMS = "10,9,30 | % { [pscustomobject]@{ Name = \"item$_\"; Size = $_ } }";
 
+test.use({ actionTimeout: 20_000, screenshot: 'only-on-failure' });
+
 test.describe('tbl at the user\'s own PowerShell prompt', () => {
   test.setTimeout(300_000);
-  test.use({ actionTimeout: 20_000 });
   let built = false;
   let own: OwnPrompt;
 
