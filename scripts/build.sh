@@ -21,6 +21,15 @@ SERVER_RIDS=(linux-x64 osx-x64 osx-arm64)
 if [ -n "${BEAGLE_RIDS:-}" ]; then read -r -a RIDS <<< "$BEAGLE_RIDS"; fi
 if [ -n "${BEAGLE_SERVER_RIDS:-}" ]; then read -r -a SERVER_RIDS <<< "$BEAGLE_SERVER_RIDS"; fi
 
+# The WSL/SSH payloads ship as machine code too (Precompile.targets): a host's first connect does not wait for the server
+# to be compiled, for an upload about 15 MB larger. BEAGLE_PRECOMPILE_PAYLOAD=off builds them without it.
+PAYLOAD_PRECOMPILE="${BEAGLE_PRECOMPILE_PAYLOAD:-on}"
+case "$PAYLOAD_PRECOMPILE" in
+    on) PAYLOAD_PRECOMPILE_ARG="-p:BeaglePrecompile=true" ;;
+    off) PAYLOAD_PRECOMPILE_ARG="-p:BeaglePrecompile=false" ;;
+    *) echo "ERROR: BEAGLE_PRECOMPILE_PAYLOAD is 'on' or 'off', not '$PAYLOAD_PRECOMPILE'." >&2; exit 2 ;;
+esac
+
 # Builds the bctl command-line tool (tools/bctl, Go) for a .NET RID into $2. Static
 # (CGO off), so the Linux build runs on any host the payload is deployed to. The daemon puts its
 # own directory on the PATH of the terminals it spawns (PtyEnvironment), so the tool needs no
@@ -206,16 +215,20 @@ lane_join() { # <name>: wait for it, print what it said, fail the build if it fa
 }
 
 # The files the session server beside the app runs first ship as machine code (Precompile.targets), so the first shell
-# does not wait for them to be compiled. The app loads the same copies, so its publish gets the property too. BEAGLE_PRECOMPILE=off builds without it. Never passed to a payload publish.
+# does not wait for them to be compiled. The app loads the same copies, so its publish gets the property too.
+# BEAGLE_PRECOMPILE=off builds without it. The payloads have a switch of their own (above).
 PRECOMPILE_ARG="-p:BeaglePrecompile=true"
 VERIFY_ARGS=(-ExpectPrecompiled)
 if [ "${BEAGLE_PRECOMPILE:-}" = off ]; then PRECOMPILE_ARG="-p:BeaglePrecompile=false"; VERIFY_ARGS=(); fi
+VERIFY_ARGS+=(-PayloadPrecompiled "$PAYLOAD_PRECOMPILE")
+RESTORE_ARG="$PRECOMPILE_ARG"
+if [ "$PAYLOAD_PRECOMPILE" = on ]; then RESTORE_ARG="$PAYLOAD_PRECOMPILE_ARG"; fi
 
 # Restore once for all RIDs, before anything runs side by side: every later step is --no-restore. The restore is what
 # fetches the compiler that precompiling needs.
 step "Restoring packages..."
 dotnet restore "$PROJECT" "$PRECOMPILE_ARG"
-dotnet restore "$SESSION_SERVER" "$PRECOMPILE_ARG"
+dotnet restore "$SESSION_SERVER" "$RESTORE_ARG"
 [ "${BEAGLE_NO_WEB:-}" = "1" ] || dotnet restore "$WEB_HOST"
 
 # Build frontend once upfront, then skip per-RID with SkipFrontend.
@@ -394,7 +407,7 @@ build_payloads() { # <server_rid>
     local top="$PUBLISH_DIR/session-server"
     local server_outdir="$top/$server_rid" server_fd_outdir="$top/$server_rid-fd"
     local items=("$server_rid" "$server_rid-fd" "$server_rid.tar.gz" "$server_rid.hash" "$server_rid-fd.tar.gz" "$server_rid-fd.hash")
-    PAYLOAD_ARGS=()
+    PAYLOAD_ARGS=("$PAYLOAD_PRECOMPILE_ARG")
     # `dotnet publish` never cleans its -o directory. These top-level dirs persist between
     # runs and are then copied wholesale into the (clean) app dirs, so a dependency removed
     # from the project would keep shipping from the last publish. Remove them, and their
@@ -410,8 +423,8 @@ build_payloads() { # <server_rid>
         commit="$(git -C "$REPO_ROOT" log -1 --format=%H -- "${DEPLOY_PAYLOAD_INPUTS[@]}")"
         date="$(git -C "$REPO_ROOT" log -1 --format=%cI -- "${DEPLOY_PAYLOAD_INPUTS[@]}")"
         export BEAGLE_COMMIT_DATE="$date"
-        PAYLOAD_ARGS=("-p:SourceRevisionId=$commit")
-        key="$(deploy_cache_key "$server_rid" "$CONFIGURATION" "${BEAGLE_VERSION:-}" "$commit" "$date" "$(dotnet --version)" "$(go version)" -- "${DEPLOY_PAYLOAD_INPUTS[@]}")"
+        PAYLOAD_ARGS+=("-p:SourceRevisionId=$commit")
+        key="$(deploy_cache_key "$server_rid" "$CONFIGURATION" "precompile=$PAYLOAD_PRECOMPILE" "${BEAGLE_VERSION:-}" "$commit" "$date" "$(dotnet --version)" "$(go version)" -- "${DEPLOY_PAYLOAD_INPUTS[@]}")"
         if deploy_cache_restore "payload-$server_rid" "$key" "$LANE_LOGS/payload-$server_rid"; then
             for item in "${items[@]}"; do mv "$LANE_LOGS/payload-$server_rid/$item" "$top/$item"; done
             step "Session server unchanged: reused the payloads ${key:0:12}"

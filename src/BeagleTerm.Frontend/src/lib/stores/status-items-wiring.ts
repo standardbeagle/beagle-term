@@ -13,6 +13,7 @@ import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { connectionKindFromString } from '$lib/utils/connection';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { openNode } from '$lib/utils/rail-open';
+import { planView } from './plan-view.svelte';
 import type { HostedStatusItem } from '$lib/utils/status-items';
 
 export const statusItemsDeps: StatusItemsDeps = {
@@ -79,6 +80,7 @@ export async function clickStatusItem(item: HostedStatusItem): Promise<string | 
         : undefined;
       const run = await launchOnHost(item.click, item.hostKey);
       if (!run.command) return null;
+      planView.close();
       desktopStore.createPtyProcess(desktopId, run.command, run.args, undefined, {
         name: item.key ?? item.click,
         byUser: true,
