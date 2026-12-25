@@ -67,7 +67,7 @@ export type InboxAct =
   | { act: 'keep-older'; hostKey: string }
   | { act: 'retry'; interruptionId: string }
   /** A project's notice queue: the Projects lens opens it, scrolled to the notice. */
-  | { act: 'open-notices'; windowKey: string; noticeId: string }
+  | { act: 'open-notices'; windowKey: string; noticeId: string; /** It asks the user something: the button says Answer. */ asks?: boolean }
   | { act: 'restart'; interruptionId: string }
   /** A terminal another window holds: take it over here, naming the holder the daemon reported (the pane marker's act). */
   | { act: 'take-over'; interruptionId: string }
@@ -254,6 +254,8 @@ export interface InboxReview {
 
 /** A notice in a project's queue that is unread or still asks something, as the Inbox lists it. */
 export interface InboxProjectNotice {
+  /** It asks the user something (`asksUser`). */
+  asks?: boolean;
   id: string;
   windowKey: string;
   projectName: string;
@@ -661,7 +663,7 @@ export function buildInbox(src: InboxSources): InboxLists {
     // Ambient: only in its queue and the history, never asks for the Inbox.
     if (section === null) continue;
     const key = `project-notice:${n.id}`;
-    const open: InboxAct = { act: 'open-notices', windowKey: n.windowKey, noticeId: n.id };
+    const open: InboxAct = { act: 'open-notices', windowKey: n.windowKey, noticeId: n.id, asks: n.asks };
     (section === 'needs' ? needs : review).push({
       key,
       item: { kind: 'project-notice', key, noticeId: n.id, windowKey: n.windowKey, action: section === 'needs' },

@@ -39,7 +39,7 @@ import { notices } from './posts.svelte';
 import { needsYou } from './needs-you.svelte';
 import { inboxNeeds } from '$lib/utils/inbox-needs';
 import { processRef } from '$lib/utils/needs-you';
-import { postSection } from './post-model';
+import { asksUser, postSection } from './post-model';
 import { reviewPlaceName } from '$lib/utils/review-list';
 import { titleWorthShowing } from '$lib/utils/terminal-context';
 import {
@@ -192,6 +192,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       windowKey: n.windowKey,
       projectName: n.projectName,
       kind: n.kind,
+      asks: asksUser(n),
       section: postSection(n),
       severity: n.severity,
       title: n.title ?? (n.body && withLocalTimes(n.body))?.replace(/\s+/g, ' ').trim().slice(0, 80) ?? (n.hasHtml ? 'Page' : 'Notice'),
@@ -317,6 +318,13 @@ function createInboxStore() {
     /** How many of them have no row, because their host lists only its longest waiting. */
     get notListed(): number {
       return shown.total - shown.counted.length;
+    },
+    /** What was put away here and still waits. */
+    get hidden(): readonly string[] {
+      return needsYou.list?.hidden ?? [];
+    },
+    showHidden(): void {
+      clearedAsks.restore(needsYou.list?.hidden ?? []);
     },
     get cursor(): string | null {
       return cursor;

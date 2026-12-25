@@ -85,6 +85,8 @@ export interface NeedsYouSources {
   hostOf: (processId: string) => string | null;
   /** The question the window itself asks on this terminal's behalf (a secret's consent), by its id: no daemon knows. */
   holds: (processId: string) => string | null;
+  /** Whether the user put this wait away in this window, by its `waitKey`. */
+  isHidden?: (key: string) => boolean;
 }
 
 /** One wait, as a planning page lists it and as the questions queue shows it. */
@@ -97,6 +99,17 @@ export interface NeedsYouList {
   waits: Wait[];
   /** All of them: a host lists only its longest waiting. */
   total: number;
+  /** What the user put away here and still waits, by its `waitKey`: in no count, and told of so that it can be brought back. */
+  hidden: string[];
+}
+
+/**
+ * Names ONE ask for being put away here: another question, or the same one asked anew, has another key and shows. What only the
+ * window sees may have no time of its own; its `since` is then the clock, which would show it again at once.
+ */
+export function waitKey({ item: i, question: q }: Wait): string {
+  const timeless = (q.kind === 'thread' || q.kind === 'request') && i.heldKey !== undefined && q.entry.since === undefined;
+  return `wait:${JSON.stringify([i.hostKey, i.noticeId, i.surfaceId, i.itemId, i.number, i.owner?.processId ?? null, i.heldKey ?? null, i.title, timeless ? null : i.since])}`;
 }
 
 /** The daemon's terminal an inbox entry is about; null for what is no terminal of a daemon. */
@@ -224,7 +237,9 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
   }
 
   waits.sort((a, b) => a.question.since - b.question.since || (a.question.key < b.question.key ? -1 : a.question.key > b.question.key ? 1 : 0));
-  return { waits, total: waits.length + notListed };
+  const hidden = waits.map(waitKey).filter((k) => src.isHidden?.(k) ?? false);
+  const shown = hidden.length === 0 ? waits : waits.filter((w) => !hidden.includes(waitKey(w)));
+  return { waits: shown, total: shown.length + notListed, hidden };
 }
 
 /**

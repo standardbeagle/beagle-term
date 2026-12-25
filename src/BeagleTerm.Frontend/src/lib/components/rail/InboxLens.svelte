@@ -5,7 +5,7 @@
   /** A button's words for an act (§3.6). Never "Approve": answering happens in the dialog or chat. */
   export function actLabel(act: InboxAct): string {
     switch (act.act) {
-      case 'open': return 'Open';
+      case 'open': return act.ref.to === 'chat' ? 'Open the chat' : act.ref.to === 'task' ? 'Open the task' : 'Open the terminal';
       case 'go-terminal': return 'Go to terminal';
       case 'show-terminal': return 'Open its terminal';
       case 'open-listed': return attentionAct(act.wait).label;
@@ -19,7 +19,7 @@
       case 'keep-older': return 'Keep older server';
       case 'retry': return 'Retry';
       case 'restart': return 'Open';
-      case 'open-notices': return 'Read';
+      case 'open-notices': return act.asks ? 'Answer' : 'Read';
       case 'take-over': return 'Take over here';
       case 'dismiss':
       case 'dismiss-held': return 'Dismiss';
@@ -29,6 +29,9 @@
       case 'ignore': return act.ignored ? 'Ignore' : 'Stop ignoring';
     }
   }
+
+  /** Both lead to the same place: one button is enough. */
+  export const sameWay = (a: InboxAct, b: InboxAct): boolean => a.act === b.act || ('ref' in a && 'ref' in b && a.ref !== null && a.ref === b.ref);
 
   /** Every focusable row in Inbox order: Needs you, To review, then Working and No status when unfolded. */
   export function inboxOrder(
@@ -186,6 +189,12 @@
     const held = rowEl(entry.key)?.contains(document.activeElement) ?? false;
     run(act, true);
     if (held && next) void focusKey(next.key);
+  }
+
+  /** Brings back what was hidden here; the button goes with it, so the keyboard stays with the list. */
+  function showHidden() {
+    inbox.showHidden();
+    listEl?.focus();
   }
 
   /** Exactly what is listed at the press: each act names its own ask, so one arriving meanwhile stays. */
@@ -500,7 +509,8 @@
       <span class="zero-mark"><RailIcon name="check" size={16} /></span>
       <span class="zero-title">Inbox zero</span>
       <span class="zero-sub">
-        {closedCount > 0
+        {inbox.hidden.length > 0 ? 'Nothing else needs you.'
+          : closedCount > 0
           ? 'Nothing needs you. What ended on a closed desktop is not listed here.'
           : 'Nothing needs you, and nothing ended unseen.'}
       </span>
@@ -564,7 +574,7 @@
                     data-testid="inbox-ignore"
                   >{actLabel(entry.ignore)}</button>
                 {/if}
-                {#if entry.act && entry.open && entry.act.act !== entry.open.act}
+                {#if entry.act && entry.open && !sameWay(entry.act, entry.open)}
                   <button
                     type="button"
                     class="act quiet"
@@ -592,6 +602,11 @@
         <p class="not-listed" data-testid="inbox-not-listed">{inbox.notListed} more {inbox.notListed === 1 ? 'has' : 'have'} waited less long and {inbox.notListed === 1 ? 'is' : 'are'} not listed here.</p>
       {/if}
     </section>
+  {/if}
+
+  {#if inbox.hidden.length > 0}
+    <p class="not-listed" data-testid="inbox-hidden">{inbox.hidden.length} hidden here, still open.
+      <button type="button" class="show-hidden" data-testid="inbox-show-hidden" onclick={showHidden}>Show again</button></p>
   {/if}
 
   {#if lists.review.length > 0}
@@ -817,8 +832,24 @@
     border-radius: 4px;
     background: transparent;
     color: var(--text-muted);
+    font-family: inherit;
     font-size: var(--fs-meta);
     cursor: pointer;
+  }
+
+  .show-hidden {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-primary);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .show-hidden:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
   }
 
   .clear {
@@ -983,6 +1014,7 @@
     border: 1px solid var(--border);
     background: var(--surface-overlay);
     color: var(--text-primary);
+    font-family: inherit;
     font-size: var(--fs-meta);
     cursor: pointer;
     white-space: nowrap;

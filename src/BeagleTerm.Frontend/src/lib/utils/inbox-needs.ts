@@ -11,9 +11,10 @@
  *
  * Without a list (nobody keeps one) everything is as the window sees it.
  */
+import { asksUser } from '$lib/stores/post-model';
 import { hostLabelOf } from './host-name';
 import { eligibleOf, type InboxAct, type InboxEntry, type InboxLists } from './inbox-items';
-import type { NeedsYouList, Wait } from './needs-you-list';
+import { waitKey, type NeedsYouList, type Wait } from './needs-you-list';
 import { attentionAct, attentionKind, GUESSED, lastKnown } from './plan-overview';
 import type { PlanAttentionItem } from './project-plan';
 import { isHeldElsewhere, type QuestionItem } from './questions';
@@ -69,7 +70,7 @@ function listedRow(key: string, wait: PlanAttentionItem, known?: InboxEntry): In
 function postRow(q: QuestionItem & { kind: 'post' }): InboxEntry {
   const { post } = q;
   const key = `project-notice:${post.id}`;
-  const act: InboxAct = { act: 'open-notices', windowKey: post.windowKey, noticeId: post.id };
+  const act: InboxAct = { act: 'open-notices', windowKey: post.windowKey, noticeId: post.id, asks: asksUser(post) };
   return {
     key,
     item: { kind: 'project-notice', key, noticeId: post.id, windowKey: post.windowKey, action: true },
@@ -90,6 +91,10 @@ const forAnAgent = (row: InboxEntry): InboxEntry => ({ ...row, section: 'review'
 
 /** A terminal another window holds, whose wait has a row of its own: what can be done about the terminal stays. */
 const heldBeside = (row: InboxEntry): InboxEntry => ({ ...row, section: 'review', orb: 'unv' });
+
+/** Every row can be put away. Where neither a daemon nor the window has a way of its own, it is hidden here and stays open. */
+const clearable = (row: InboxEntry, wait: Wait): InboxEntry =>
+  (row.clear || row.dismiss ? row : { ...row, clear: { act: 'clear-local', askKey: waitKey(wait) } });
 
 export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNeeds {
   if (!list) {
@@ -136,7 +141,7 @@ export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNe
   };
   const needs: InboxEntry[] = [];
   for (const wait of list.waits) {
-    const row = rowOf(wait);
+    const row = clearable(rowOf(wait), wait);
     used.add(row.key);
     needs.push(row);
   }

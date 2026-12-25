@@ -6,7 +6,7 @@
  *
  * Needs only the frontend: the page's socket is answered with a fixed desktop (fixtures/fixed-desktop.ts).
  */
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { fixedTerminals, routeFixedHost, type FixedHost } from '../fixtures/fixed-desktop';
 
 test.describe.configure({ timeout: 120_000 });
@@ -67,6 +67,13 @@ for (const colorScheme of ['dark', 'light'] as const) {
       await expect(page.getByTestId('questions-pill')).toContainText('4 need you');
       await expect(rows(page).first().getByTestId('inbox-act')).toHaveText('Answer');
       await expect(rows(page).nth(1).getByTestId('inbox-act')).toHaveText('Open the terminal');
+      await expect(rows(page).nth(2).getByTestId('inbox-act')).toHaveText('Answer');
+      // One way to one place, and every row can be put away.
+      await expect(rows(page).getByTestId('inbox-open')).toHaveCount(0);
+      await expect(rows(page).getByTestId('inbox-clear')).toHaveCount(4);
+      const font = (l: Locator) => l.evaluate((el) => getComputedStyle(el).fontFamily);
+      const own = await font(page.locator('body'));
+      for (const b of [rows(page).first().getByTestId('inbox-act'), page.getByTestId('inbox-clear-all'), page.locator('.status-btn').first()]) expect(await font(b)).toBe(own);
       // It asks nothing: listed to be read, and in no count.
       await expect(page.getByTestId('inbox-review')).toContainText('The nightly run stopped at the import step');
       // Pointing at a card lights it up and moves nothing in it.
@@ -115,6 +122,32 @@ test('put away with its X, a question leaves the rows, the badge and the bar at 
     const asked = host.seen.filter((t) => t === 'plan:attention').length;
     await expect.poll(() => host.seen.filter((t) => t === 'plan:attention').length, { timeout: 30_000 }).toBeGreaterThan(asked);
     await expect(tab.getByTestId('lens-count')).toHaveText('3');
+  } finally {
+    await context.close();
+  }
+});
+
+test('a question in a plan is put away here only: nothing is sent, it stays open, and it can be brought back', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ baseURL, viewport: { width: 1400, height: 1000 }, deviceScaleFactor: 2 });
+  try {
+    const page = await context.newPage();
+    const { host } = world(Date.now());
+    await routeFixedHost(page, host);
+    await page.goto('/');
+    const tab = page.locator('nav.sidebar [data-lens="inbox"]');
+    await expect(tab.getByTestId('lens-count')).toHaveText('4', { timeout: 60_000 });
+    await tab.click();
+    const sent = () => host.seen.filter((t) => /answer|respond|dismiss|post:read|clear/.test(t));
+    const before = sent().length;
+    for (const said of ['Keep the old price columns', 'Import the November orders']) await rows(page).filter({ hasText: said }).getByTestId('inbox-clear').click({ force: true });
+    await expect(tab.getByTestId('lens-count')).toHaveText('2');
+    await expect(page.getByTestId('questions-pill')).toContainText('2 need you');
+    await expect(page.getByTestId('inbox-hidden')).toContainText('2 hidden here, still open.');
+    expect(sent().length).toBe(before);
+    if (OUT) await page.locator('nav.sidebar').screenshot({ path: `${OUT}/inbox-hidden.png` });
+    await page.getByTestId('inbox-show-hidden').click();
+    await expect(tab.getByTestId('lens-count')).toHaveText('4');
+    await expect(rows(page)).toHaveCount(4);
   } finally {
     await context.close();
   }

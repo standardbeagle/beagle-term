@@ -23,6 +23,7 @@ import { interruptions } from './interruptions.svelte';
 import { railClock } from './rail.svelte';
 import { hostKeyOfRoute, hostLinks } from './host-links.svelte';
 import { needsYou } from './needs-you.svelte';
+import { clearedAsks } from './cleared-asks.svelte';
 import { createSource, REQUEST_TIMEOUT_MS } from './plan-source.svelte';
 import { processStore } from './process.svelte';
 import { tryRequest } from './rpc';
@@ -76,7 +77,8 @@ function createQuestions() {
   let lastSeen: Seen = NOTHING_SEEN;
   const seen = $derived((lastSeen = look(lastSeen, ids, asks)));
   const list = $derived(needsYouFrom({
-    hosts: ownOrRead(attention.hosts, needsYou.read), stopped, seen, posts: everyPost(), held, hostOf: hostOfTerminal, holds: (id) => processActivity.holds(id)
+    hosts: ownOrRead(attention.hosts, needsYou.read), stopped, seen, posts: everyPost(), held, hostOf: hostOfTerminal, holds: (id) => processActivity.holds(id),
+    isHidden: (key) => clearedAsks.has(key)
   }));
   const items = $derived(list.waits.map((w) => w.question));
   const keys = $derived(items.map((q) => q.key));

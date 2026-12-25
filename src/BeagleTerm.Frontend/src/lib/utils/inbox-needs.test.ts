@@ -70,7 +70,7 @@ describe('what the Inbox lists under Needs you', () => {
   });
 
   it('keeps the row the window has, with what can be done there', () => {
-    const own = terminal('t1', 'needs', { ignore: { act: 'ignore', daemonProcessId: 't1', ignored: true } });
+    const own = terminal('t1', 'needs', { clear: { act: 'clear-ask', daemonProcessId: 't1', ask: 3 }, ignore: { act: 'ignore', daemonProcessId: 't1', ignored: true } });
     const [r] = shown({ needs: [own] }, [at('local', [wait({ kind: 'permission', owner: by('t1') })])]).lists.needs;
     expect(r).toBe(own);
   });
@@ -136,6 +136,39 @@ describe('what the Inbox lists under Needs you', () => {
     expect(now.lists).toBe(seen);
     expect(keys(now.counted)).toEqual(['thread:t1', 'project-notice:a']);
     expect(now.total).toBe(2);
+  });
+});
+
+describe('every row can be put away', () => {
+  const surface = row('surface:t3:s1', 'needs', { kind: 'surface', ownerProcessId: 't3', surfaceId: 's1' });
+  const hosts = [at('local', [
+    wait({ itemId: 'b1', project: 'web', title: 'Which database?' }), wait({ kind: 'waiting', owner: by('t1'), title: 'Import them?' }),
+    wait({ surfaceId: 's1', owner: by('t3') }), wait({ noticeId: 'a' }), wait({ kind: 'outage', noticeId: 'n9' })
+  ], { total: 7 })];
+  const seen = { needs: [surface], working: [terminal('t1', 'working')] };
+
+  it('and what has no way of its own is hidden here', () => {
+    for (const r of shown(seen, hosts, { posts: [post('a')] }).lists.needs) expect(r.clear ?? r.dismiss, r.key).toBeTruthy();
+  });
+
+  it('then it is in no count, is told of, and its terminal keeps its row', () => {
+    const before = shown(seen, hosts, { posts: [post('a')] });
+    const away = before.lists.needs.flatMap((r) => (r.clear?.act === 'clear-local' ? [r.clear.askKey] : []));
+    expect(away).toHaveLength(4);
+    const list = listOf(lists(seen), hosts, { posts: [post('a')], isHidden: (k) => away.includes(k) });
+    expect([...list.hidden].sort()).toEqual([...away].sort());
+    const now = inboxNeeds(lists(seen), list);
+    expect(keys(now.lists.needs)).toEqual(['project-notice:a']);
+    // The two that the host counts and does not list still count.
+    expect(now.total).toBe(3);
+    expect(keys(now.lists.working)).toEqual(['thread:t1']);
+  });
+
+  it('asked anew it shows again', () => {
+    const [first] = shown({}, [at('local', [wait({ itemId: 'b1' })])]).lists.needs;
+    const key = first.clear?.act === 'clear-local' ? first.clear.askKey : '';
+    const again = (over: Partial<AttentionItem>) => listOf(lists({}), [at('local', [wait({ itemId: 'b1', ...over })])], { isHidden: (k) => k === key }).total;
+    expect([again({}), again({ since: AT + 1 }), again({ title: 'Which region?' })]).toEqual([0, 1, 1]);
   });
 });
 
