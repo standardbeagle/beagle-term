@@ -5,7 +5,7 @@
    * point the accent, so the eye lands on "now"; a minute no poll answered breaks the line rather than
    * bridging it. Over capacity, a dashed line marks 100% and the scale widens to fit.
    */
-  import { percentText, sparklineGeometry } from '$lib/utils/fleet-dock-lines';
+  import { sparklineGeometry, useWords } from '$lib/utils/fleet-dock-lines';
 
   interface Props {
     values: ReadonlyArray<number | null>;
@@ -16,16 +16,18 @@
     span?: string;
     /** The figure is bookings alone somewhere on the host: drawn dashed, and said. */
     partial?: boolean;
+    /** The figure is this machine's bookings, not its use: an empty one is said to be unmeasured, not 0%. */
+    bookedOnly?: boolean;
     width?: number;
     height?: number;
   }
 
-  let { values, label, now = null, span = '30 min', partial = false, width = 36, height = 12 }: Props = $props();
+  let { values, label, now = null, span = '30 min', partial = false, bookedOnly = false, width = 36, height = 12 }: Props = $props();
 
   const g = $derived(sparklineGeometry(values, width, height));
   const over = $derived(g.max > 100);
   const hundredY = $derived(Math.round((height - 1.5 - (100 / g.max) * (height - 3)) * 10) / 10);
-  const name = $derived(`${label} ${percentText(now)} now${over ? ', over capacity' : ''}${partial ? ', unbooked load not all counted' : ''}; last ${span}`);
+  const name = $derived(`${useWords(label, now, bookedOnly)} now${over ? ', over capacity' : ''}${partial ? ', unbooked load not all counted' : ''}; last ${span}`);
 </script>
 
 <svg class="spark" {width} {height} viewBox="0 0 {width} {height}" role="img" aria-label={name} data-testid="fleet-sparkline">

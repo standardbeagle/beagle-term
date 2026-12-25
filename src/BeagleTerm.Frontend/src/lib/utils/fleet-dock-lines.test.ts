@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  dockHostLines, dockHostLineLabel, dockRunRows, percentText, runningGroups, sparklineGeometry, usageIncomplete, waitingTotal, workText
+  dockHostLines, dockHostLineLabel, dockRunRows, percentText, runningGroups, sparklineGeometry, usageIncomplete, useText, useWords, waitingTotal, workText
 } from './fleet-dock-lines';
 import { fixtureSnapshot, NOW } from '$lib/components/fleet/fleet-fixtures';
 import type { FleetHostRuns, FleetSnapshot, FleetUsage } from '$lib/types/fleet';
@@ -168,6 +168,13 @@ describe('the work of each host (builds, tests, CI)', () => {
     expect(dockHostLineLabel(hub, NOW)).toContain('builds, tests and CI: 1 test running; 1 build waiting');
     expect(workText(null, NOW)).toBe('no builds, tests or CI');
     expect(runningGroups(null)).toEqual([]);
+  });
+});
+
+describe('a machine tman reads bookings from', () => {
+  it('is not measured while nothing is booked, never 0%', () => {
+    expect([useText(0, true), useText(0.2, true), useText(null, true), useText(25, true), useText(0, false)]).toEqual(['–', '–', '–', '25%', '0%']);
+    expect([useWords('CPU', 0, true), useWords('CPU', 25, true), useWords('CPU', 0, false)]).toEqual(['CPU not measured', 'CPU 25% booked', 'CPU 0%']);
   });
 });
 

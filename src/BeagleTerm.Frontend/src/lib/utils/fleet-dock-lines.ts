@@ -262,6 +262,20 @@ export function percentText(v: number | null | undefined): string {
   return typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v)}%` : '–';
 }
 
+/**
+ * A use figure as the line shows it. Where tman sees bookings only, no booking is no reading: "–", never a 0% that
+ * reads as an idle machine.
+ */
+export function useText(v: number | null | undefined, bookedOnly: boolean | undefined): string {
+  return bookedOnly && !Math.round(v ?? 0) ? '–' : percentText(v);
+}
+
+/** The same in words: "CPU 42%", "CPU 25% booked", "CPU not measured". */
+export function useWords(what: string, v: number | null | undefined, bookedOnly: boolean | undefined): string {
+  if (!bookedOnly) return `${what} ${percentText(v)}`;
+  return Math.round(v ?? 0) ? `${what} ${percentText(v)} booked` : `${what} not measured`;
+}
+
 /** Whether the line's figures leave out unbooked load somewhere on the host (marked `*`). */
 export function usageIncomplete(line: DockHostLine): boolean {
   return !!line.usage && (line.usage.bookedOnly === true || line.usage.partial === true || line.unmeasured.length > 0);
@@ -271,8 +285,8 @@ export function usageIncomplete(line: DockHostLine): boolean {
 export function dockHostLineLabel(line: DockHostLine, now: number = Date.now()): string {
   const parts = [line.name, dockStateText(line, now)];
   if (line.usage) {
-    const booked = line.usage.bookedOnly ? ' booked' : '';
-    parts.push(`CPU ${percentText(line.usage.cpuNow)}${booked}`, `memory ${percentText(line.usage.memNow)}${booked}`);
+    const { cpuNow, memNow, bookedOnly } = line.usage;
+    parts.push(useWords('CPU', cpuNow, bookedOnly), useWords('memory', memNow, bookedOnly));
   }
   if (line.agents) parts.push(`agents ${line.agents.used} of ${line.agents.budget}`);
   parts.push(`${line.running} running`, `${line.waiting} waiting`);
@@ -290,8 +304,7 @@ export function dockHostLineLabel(line: DockHostLine, now: number = Date.now()):
 export function dockSideLineLabel(side: DockSideLine, host: DockHostLine, now: number = Date.now()): string {
   const parts = [side.name, dockStateText(side, now), `on ${host.name}${host.capText ? ` (${host.capText})` : ''}`];
   if (side.usage) {
-    const booked = side.bookedOnly ? ' booked' : '';
-    parts.push(`CPU ${percentText(side.usage.cpuNow)}${booked}`, `memory ${percentText(side.usage.memNow)}${booked}`);
+    parts.push(useWords('CPU', side.usage.cpuNow, side.bookedOnly), useWords('memory', side.usage.memNow, side.bookedOnly));
   }
   if (side.agents) parts.push(`agents ${side.agents.used} of ${side.agents.budget}`);
   parts.push(`${side.running} running`, `${side.waiting} waiting`);
