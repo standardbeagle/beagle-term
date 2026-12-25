@@ -1241,8 +1241,9 @@
       <!-- The desktop's tiles and its dock side by side: the dock's columns take their width from the
            tiles, like a split, inside the content area (DockSidebar). -->
       <div class="work-area">
-      <!-- Hidden, not removed, under a planning page: its terminals keep their size and go on. -->
-      <div class="desktops-row" class:covered={planView.isOpen}>
+      <!-- Hidden, not removed, under a planning page: its terminals keep their size and go on. Inert as well, since a browser
+           panel makes itself visible again (OverlayStack .browser-slot) and would take the keyboard under the page. -->
+      <div class="desktops-row" class:covered={planView.isOpen} inert={planView.isOpen}>
       {#each desktopStore.desktops as desktop (desktop.id)}
         {@const overlay = overlayManager.getOrCreateOverlay(desktop.id)}
         {@const isActive = desktop.id === desktopStore.activeDesktopId}
