@@ -114,6 +114,11 @@ describe('needsYouFrom: what the window adds', () => {
     expect(keys({ hosts: [at('local', [])], held, holds: (id) => (id === 't3' ? 'q2' : 'q1') })).toEqual(['thread:t1', 'thread:t3']);
   });
 
+  it('a terminal another window holds beside a question about its host', () => {
+    const held = [thread('t1'), thread('t2', { facts: { interruption: 'held-elsewhere' } })];
+    expect(keys({ hosts: [at('local', [])], held, holds: () => 'q1' })).toEqual(['thread:t1', 'thread:t2']);
+  });
+
   it('counts a terminal once that another window holds and that is at a prompt', () => {
     const held = [thread('t1', { facts: { interruption: 'held-elsewhere' } })];
     const hosts = [at('local', [item({ kind: 'permission', owner: { processId: 't1', name: 'x', agent: null } })])];

@@ -50,6 +50,7 @@ function createProjectPlanStore() {
   const reads = { overview, machines, accounts, backlog };
 
   const read = $derived(mergeOverviews(overview.hosts));
+  needsYou.alsoRead(() => overview.hosts.map((h) => ({ ...h, result: h.result && h.result.attention })));
   /** What needs the user is the window's one list, the same as in its bar; the phone has only its read. */
   const merged = $derived.by(() => {
     const list = needsYou.list;
