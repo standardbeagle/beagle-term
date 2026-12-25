@@ -42,7 +42,7 @@ export const waiting = (kind: string, title: string, o: Partial<AttentionItem> =
 });
 
 const attention = (needsYou: AttentionItem[], forAgents: AttentionItem[], o: Partial<Attention> = {}): Attention =>
-  ({ at: NOW, needsYouTotal: needsYou.length, forAgentsTotal: forAgents.length, forAgentsAtLeast: false, terminalsNotPlaced: 0, projectsNotRead: 0, needsYou, forAgents, ...o });
+  ({ at: NOW, daemonInstanceId: 'daemon-1', needsYouTotal: needsYou.length, forAgentsTotal: forAgents.length, forAgentsAtLeast: false, terminalsNotPlaced: 0, projectsNotRead: 0, needsYou, forAgents, ...o });
 
 const read = (state: string | null = 'ok', o: Partial<SourceRead> = {}): SourceRead => ({ state, text: null, readAt: state === 'ok' ? NOW - 2 * MIN : null, resumesAt: null, ...o });
 const NO_TASKS = read('not-connected', { text: 'No task tracker is connected on this host' });
@@ -72,7 +72,7 @@ const machines = (list: Machine[], o: Partial<MachinesResult> = {}): MachinesRes
   ({ at: NOW, daemonInstanceId: 'daemon-a', schedules: true, machines: list, text: null, ...o });
 
 export const account = (id: string, provider: string, name: string, o: Partial<Account> = {}): Account => ({
-  id, provider, name, state: 'ok', asOf: NOW - 4 * MIN, leftPct: 60, refillsAt: NOW + 2 * DAY, emptyFrom: null, emptyUntil: null, limits: [], ...o
+  id, provider, name, state: 'ok', asOf: NOW - 4 * MIN, leftPct: 60, refillsAt: NOW + 2 * DAY, emptyFrom: null, emptyUntil: null, emptyLimit: null, limits: [], ...o
 });
 
 const accounts = (list: Account[], o: Partial<AccountsResult> = {}): AccountsResult =>
@@ -166,7 +166,7 @@ export const LOADTEST = piece('item:b-load', 'Load test the new sign-in', {
   titleFrom: 'backlog', stage: stage('task', 'queued', { done: [] }), backlog: [{ id: 'b-load', title: 'Load test the new sign-in', state: 'queued', priority: 'normal', by: 'itself' }],
   suggestions: [SUGGESTS]
 });
-const OFFLINE = piece('branch:feat/offline', 'Offline sync for the phone app', { terminals: [agent('t-sync', 'sync')], pullRequests: [{ number: 88, by: 'branch' }], stage: stage('pull-request', 'draft') });
+const OFFLINE = piece('branch:feat/offline', 'Offline sync for the phone app', { terminals: [agent('t-sync', 'sync', 'needs-input')], pullRequests: [{ number: 88, by: 'branch' }], stage: stage('pull-request', 'draft') });
 const MAPS = piece('branch:chore/maps-5', 'Upgrade the map library', { pullRequests: [{ number: 90, by: 'branch' }], stage: stage('checks', 'checks-failed'), finish: finish({ state: 'no-basis', longer: 0, halfBy: null, mostBy: null }) });
 const SNAPSHOTS = piece('branch:feat/zstd', 'Compress old snapshots', { pullRequests: [{ number: 91, by: 'branch' }], stage: stage('merge', 'in-merge-queue'), finish: finish({ longer: 34, halfBy: NOW + 40 * MIN, mostBy: NOW + 70 * MIN }) });
 const FONTS = piece('branch:spike/fonts', 'Try a new font engine', { titleFrom: 'branch', stage: stage('branch', 'resting', { since: null }) });
@@ -183,7 +183,9 @@ const CLASH = waiting('conflicts', 'Faster first sign-in', { since: NOW - 26 * H
 const orchardHere = () => project(ORCHARD, 'orchard-api', [PASSKEYS, LIMITS, STALE, LOADTEST], {
   counts: counts({ needsYou: 1, forAgents: 1, running: 1, queued: 1, unattended: 1, pullRequests: 2, issues: 3 }), next: { pieceId: LIMITS.id, title: LIMITS.title, finish: finish() }
 });
-const orchardThere = () => project(ORCHARD, 'orchard-api', [LIMITS], { counts: counts({ running: 1, pullRequests: 2, issues: 3 }), github: read('ok', { readAt: NOW - 5 * MIN }) });
+/** The other host's copy of a piece has the terminal that is there. */
+const LIMITS_THERE: WorkPiece = { ...LIMITS, terminals: [agent('t-load', 'load', 'working', 'codex')] };
+const orchardThere = () => project(ORCHARD, 'orchard-api', [LIMITS_THERE], { counts: counts({ running: 1, pullRequests: 2, issues: 3 }), github: read('ok', { readAt: NOW - 5 * MIN }) });
 const tidepool = () => project(TIDEPOOL, 'tidepool', [OFFLINE, MAPS, SNAPSHOTS], {
   counts: counts({ needsYou: 1, forAgents: 1, running: 2, pullRequests: 3, drafts: 1, issues: 0 }), next: { pieceId: SNAPSHOTS.id, title: SNAPSHOTS.title, finish: SNAPSHOTS.finish! }
 });
@@ -201,8 +203,13 @@ const ATTIC = machine('attic', [run('r-4', 'Browser tests', { expectedEndAt: nul
 const GARAGE = machine('garage', [], { state: 'away', text: 'Does not answer', asOf: NOW - 3 * HOUR, freeCores: null, freeMemMb: null });
 
 const CLAUDE = account('claude-main', 'claude', 'Claude, main', {
-  leftPct: 23, refillsAt: NOW + 16 * HOUR, emptyFrom: NOW + 30 * MIN, emptyUntil: NOW + 3 * HOUR,
-  limits: [{ name: 'Five hours', leftPct: 23, refillsAt: NOW + 2 * HOUR }, { name: 'Week', leftPct: 61, refillsAt: NOW + 3 * DAY }]
+  leftPct: 23, refillsAt: NOW + 16 * HOUR, emptyFrom: NOW + 30 * MIN, emptyUntil: NOW + 3 * HOUR, emptyLimit: 'day',
+  limits: [{ name: 'day', leftPct: 23, refillsAt: NOW + 16 * HOUR, oneModel: null }, { name: 'week', leftPct: 61, refillsAt: NOW + 3 * DAY, oneModel: null }]
+});
+/** Tight for hours, and stopped for days: the limit with the least left is not the one that runs out. */
+export const WEEK_RUNS_OUT = account('claude-spare', 'claude', 'Claude, spare', {
+  leftPct: 25, refillsAt: NOW + 4 * HOUR, emptyFrom: NOW + 2 * HOUR, emptyUntil: NOW + 5 * HOUR, emptyLimit: 'week',
+  limits: [{ name: '5h', leftPct: 25, refillsAt: NOW + 4 * HOUR, oneModel: false }, { name: 'week', leftPct: 50, refillsAt: NOW + 3 * DAY, oneModel: false }]
 });
 const CODEX = account('codex', 'codex', 'Codex');
 const GEMINI = account('gemini', 'gemini', 'Gemini', { state: 'unknown', asOf: null, leftPct: null, refillsAt: null });
@@ -254,7 +261,7 @@ function normal(): PlanScene {
         }),
         tasks: tasks({ state: 'ok', text: null, readAt: NOW - 3 * MIN, total: 1, workspaces: ['orchard'], counts: { todo: 1 }, tasks: [task('t-1', 'Write the sign-in guide')] })
       }),
-      [workAt(SECOND, ORCHARD)]: work(ORCHARD, 'orchard-api', [LIMITS], { daemonInstanceId: 'daemon-b' }),
+      [workAt(SECOND, ORCHARD)]: work(ORCHARD, 'orchard-api', [LIMITS_THERE], { daemonInstanceId: 'daemon-b' }),
       [workAt(LOCAL, TIDEPOOL)]: work(TIDEPOOL, 'tidepool', [OFFLINE, MAPS, SNAPSHOTS], { github: github({ repo: 'acme/tidepool', url: 'https://github.com/acme/tidepool' }) }),
       [workAt(LOCAL, PAPERKITE)]: work(PAPERKITE, 'paperkite', [FONTS], { usual: null, github: github({ state: 'not-github', text: 'This project has no GitHub repository', host: null, repo: null, url: null, readAt: null, checkedAt: null, defaultBranch: null }) })
     }
@@ -264,7 +271,7 @@ function normal(): PlanScene {
 const one = (o: OverviewResult, m: MachinesResult, a: AccountsResult, b: BacklogPlan): PlanScene =>
   ({ overview: [host(o)], machines: [host(m)], accounts: [host(a)], backlog: [host(b)], work: {} });
 
-const laptop = () => machines([machine('laptop', [], { cores: 8, memMb: 16_384, freeCores: 5 })], { schedules: false });
+const laptop = () => machines([machine('laptop', [], { cores: 8, memMb: 16_384, freeCores: 5, freeMemMb: 9_216 })], { schedules: false });
 const noReader = () => accounts([], { available: false, text: 'Nothing on this host can read the limits of AI accounts' });
 const idleLine = () => backlog([], { usual: [], runs: 0 });
 
@@ -300,7 +307,7 @@ function oldData(): PlanScene {
   const o = s.overview[0].result!;
   s.overview[0].result = { ...o, projects: o.projects.map((p) => (p.github.state === 'ok' ? { ...p, github: read('error', { text: 'GitHub was not reached', readAt: then }) } : p)) };
   s.overview.length = 1;
-  s.accounts = [host(accounts([{ ...CLAUDE, state: 'old', asOf: then, emptyFrom: null, emptyUntil: null }]))];
+  s.accounts = [host(accounts([{ ...CLAUDE, state: 'old', asOf: then, emptyFrom: null, emptyUntil: null, emptyLimit: null }]))];
   s.machines = [host(machines([{ ...CELLAR, state: 'away', text: 'Does not answer', asOf: then }, GARAGE]))];
   return s;
 }
@@ -313,6 +320,14 @@ function hostAway(): PlanScene {
   s.machines[1] = second<MachinesResult>(null, away);
   s.accounts[1] = second<AccountsResult>(null, away);
   s.backlog[1] = second<BacklogPlan>(null, away);
+  return s;
+}
+
+/** The host with most of the work is not connected any more: what it said last is still here. */
+function hostGone(): PlanScene {
+  const s = normal();
+  const [here, there] = s.overview;
+  s.overview = [{ ...here, result: there.result }, { ...there, result: here.result, error: 'The host is not connected', away: true }];
   return s;
 }
 
@@ -415,7 +430,7 @@ function heldBack(): PlanScene {
 }
 
 /** Every world a screen has to look right in. */
-export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, olderHost, firstRead, longTitles, many, cutShort, standsStill, heldBack } as const;
+export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, hostGone, olderHost, firstRead, longTitles, many, cutShort, standsStill, heldBack } as const;
 export type SceneName = keyof typeof scenes;
 
 // ---- goals ----------------------------------------------------------------------------------------------------------
@@ -462,6 +477,7 @@ export function answerPlan(scene: PlanScene, type: string, payload: Record<strin
   const only = <T>(hosts: PlanHost<T>[]) => ({ hosts: typeof payload.hostKey === 'string' ? hosts.filter((h) => h.hostKey === payload.hostKey) : hosts });
   switch (type) {
     case 'plan:overview': return asSent(only(scene.overview));
+    case 'plan:attention': return asSent(only(scene.overview.map((h) => ({ ...h, result: h.result && h.result.attention }))));
     case 'plan:machines': return asSent(only(scene.machines));
     case 'plan:accounts': return asSent(only(scene.accounts));
     case 'plan:backlog': {

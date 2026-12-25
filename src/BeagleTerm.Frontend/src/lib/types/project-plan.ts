@@ -113,6 +113,8 @@ export interface AttentionItem {
 
 export interface Attention {
   at: number;
+  /** The daemon that says so. */
+  daemonInstanceId: string;
   needsYouTotal: number;
   forAgentsTotal: number;
   /** More pull requests are open than were read, so there may be more for agents. */
@@ -322,7 +324,13 @@ export interface MachinesResult {
 
 // ---- accounts.outlook -------------------------------------------------------------------------------------------
 
-export interface AccountLimit { name: string; leftPct: number; refillsAt: number | null }
+export interface AccountLimit {
+  name: string;
+  leftPct: number;
+  refillsAt: number | null;
+  /** A limit on one model's share, which does not stop the account. Null: not known. */
+  oneModel: boolean | null;
+}
 
 export interface Account {
   id: string;
@@ -334,6 +342,8 @@ export interface Account {
   refillsAt: number | null;
   emptyFrom: number | null;
   emptyUntil: number | null;
+  /** Which of `limits` runs out in that time. It need not be the one that `leftPct` and `refillsAt` are of. */
+  emptyLimit: string | null;
   limits: AccountLimit[];
 }
 
@@ -360,7 +370,7 @@ export interface PlannedItem {
   priority: Word<'urgent' | 'high' | 'normal' | 'low'>;
   state: string;
   startedAt: number | null;
-  /** Its place in the line, 1 first; null once it has started. */
+  /** Its place in the line, 1 first; null once it has started, and while it is paused. */
   place: number | null;
   starts: LikelyRange | null;
   ends: LikelyRange | null;

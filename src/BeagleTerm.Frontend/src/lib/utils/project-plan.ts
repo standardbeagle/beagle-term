@@ -9,7 +9,7 @@ import { hostLabelOf } from './host-name';
 import { windowKeyOf } from './rail-projects';
 import type {
   Account, AccountsResult, AttentionItem, BacklogPlan, LikelyRange, Machine, MachinesResult, OverviewCounts, OverviewResult, PlanHost, PlannedItem,
-  ProjectOverview, SourceRead, StepId, WorkFinish, WorkPiece, WorkStage
+  PieceTerminal, ProjectOverview, SourceRead, StepId, WorkFinish, WorkPiece, WorkStage
 } from '$lib/types/project-plan';
 
 const MIN = 60_000;
@@ -25,7 +25,11 @@ export interface FromHost {
 }
 
 /** A piece, and every host that knows it. `hostKey` is the one whose word about it is shown, and the one to act on. */
-export interface PlanPiece extends WorkPiece, FromHost { onHosts: FromHost[] }
+export interface PlanPiece extends Omit<WorkPiece, 'terminals'>, FromHost {
+  onHosts: FromHost[];
+  /** Each with the host it runs on: a piece may have terminals on several. */
+  terminals: Array<PieceTerminal & FromHost>;
+}
 
 export interface PlanProject {
   /** The window's key (`windowKeyOf`), the one the sidebar groups by. */
@@ -45,6 +49,8 @@ export interface PlanProject {
 export interface PlanAttentionItem extends AttentionItem, FromHost {
   /** The window's key of its project; null for one in no project. */
   projectKey: string | null;
+  /** Seen by this window only (needs-you-list.ts): its key in the questions queue. */
+  heldKey?: string;
 }
 
 export interface PlanOverview {
@@ -121,7 +127,7 @@ export function mergePieces(lists: PlanPiece[][]): PlanPiece[] {
 
 export const piecesFrom = (pieces: WorkPiece[], h: FromHost): PlanPiece[] => {
   const tag: FromHost = { hostKey: h.hostKey, hostLabel: h.hostLabel, ...(h.old ? { old: true } : {}) };
-  return pieces.map((p) => ({ ...p, ...tag, onHosts: [tag] }));
+  return pieces.map((p) => ({ ...p, ...tag, onHosts: [tag], terminals: p.terminals.map((t) => ({ ...t, ...tag })) }));
 };
 
 /**
@@ -219,7 +225,7 @@ function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOver
   };
 }
 
-function attentionFrom(items: AttentionItem[], h: FromHost): PlanAttentionItem[] {
+export function attentionFrom(items: AttentionItem[], h: FromHost): PlanAttentionItem[] {
   return items.map((i) => ({ ...i, ...h, projectKey: i.key === null ? null : windowKeyOf(i.key, h.hostKey) }));
 }
 
@@ -289,22 +295,41 @@ export function mergeMachines(hosts: PlanHost<MachinesResult>[]): PlanMachine[] 
   return [...best.values()].map((b) => b.m);
 }
 
-export interface PlanAccount extends Account, FromHost {}
+/** `onHosts`: every host that is signed in to it. The reading is the one of `hostKey`. */
+export interface PlanAccount extends Account, FromHost { onHosts: FromHost[] }
+
+/** The provider's own times, read by two hosts: a refill is the same moment within this. */
+const SAME_REFILL_MS = 5 * 60_000;
 
 /**
- * Each account a host reports once, as it was read last. One that is signed in on two hosts comes twice: the id is made
- * anew by every daemon (AccountOutlookRules.IdKey), and an equal name proves nothing. So the page names the host.
+ * Whether two hosts' accounts are one. The id is made anew by every daemon (AccountOutlookRules.IdKey) and an equal name proves
+ * nothing, but the limits of one account refill at the same moments. A refill that was over by the later reading tells nothing.
  */
+function sameRefills(a: Account, b: Account): boolean {
+  const read = Math.max(a.asOf ?? 0, b.asOf ?? 0);
+  const apart = a.limits.flatMap((x) => {
+    const y = b.limits.find((l) => l.name === x.name);
+    return x.refillsAt !== null && y && y.refillsAt !== null && Math.min(x.refillsAt, y.refillsAt) > read ? [Math.abs(x.refillsAt - y.refillsAt)] : [];
+  });
+  return apart.length > 0 && apart.every((ms) => ms <= SAME_REFILL_MS);
+}
+
+/** Each account once, as it was read last, with every host that is signed in to it. Where nothing shows that two are one, both stay. */
 export function mergeAccounts(hosts: PlanHost<AccountsResult>[]): PlanAccount[] {
-  const best = new Map<string, PlanAccount>();
+  const rows: PlanAccount[] = [];
   for (const h of answered(hosts)) {
     for (const a of h.result.accounts) {
-      const id = `${a.provider} ${a.id}`;
-      const prior = best.get(id);
-      if (!prior || (a.asOf ?? -1) > (prior.asOf ?? -1)) best.set(id, { ...a, ...from(h) });
+      const own: PlanAccount = { ...a, ...from(h), onHosts: [from(h)] };
+      const byId = rows.findIndex((r) => r.provider === a.provider && r.id === a.id);
+      const at = byId >= 0 ? byId
+        : rows.findIndex((r) => r.provider === a.provider && r.name === a.name && !r.onHosts.some((x) => x.hostKey === h.hostKey) && sameRefills(r, a));
+      if (at < 0) { rows.push(own); continue; }
+      const prior = rows[at];
+      const onHosts = prior.onHosts.some((x) => x.hostKey === h.hostKey) ? prior.onHosts : [...prior.onHosts, from(h)];
+      rows[at] = { ...((a.asOf ?? -1) > (prior.asOf ?? -1) ? own : prior), onHosts };
     }
   }
-  return [...best.values()];
+  return rows;
 }
 
 /** A host's line of work. Lines are never merged: each host starts its own. */
@@ -347,6 +372,24 @@ function dayAfter(now: number): string {
 export function whenText(at: number, now: number): string {
   if (at > now && day(at) !== day(now) && day(at) === dayAfter(now)) return `tomorrow ${time(at)}`;
   return clock(at, now);
+}
+
+/** When the limit that runs out first (`emptyLimit`) refills; null when that is not known. */
+export const emptyRefillsAt = (a: Account): number | null => a.limits.find((l) => l.name === a.emptyLimit)?.refillsAt ?? null;
+
+/** The limits that are always of the whole account (AccountOutlookRules.OfTheWhole). */
+const OF_THE_WHOLE: readonly string[] = ['5h', 'week'];
+
+/** When an account refills. A used-up one has room again with the last of its used-up limits, not with the first of them. */
+export function refillOf(a: Account, now: number): number | null {
+  if (a.leftPct === null || a.leftPct > 0) return a.refillsAt;
+  // As the daemon counts (EndsFirst): a limit on one model's share does not stop the account, where that is not known only
+  // those that are always of the whole account count, and one that has started anew says nothing.
+  const whole = a.limits.filter((l) => l.oneModel !== true);
+  const sure = whole.filter((l) => l.oneModel === false || OF_THE_WHOLE.includes(l.name));
+  const spent = (sure.length ? sure : whole).filter((l) => l.leftPct <= 0 && (l.refillsAt === null || l.refillsAt > now));
+  if (!spent.length) return a.refillsAt;
+  return spent.some((l) => l.refillsAt === null) ? null : Math.max(...spent.map((l) => l.refillsAt!));
 }
 
 /** An estimate is not known to the minute, and is not written as if it were; one still ahead is not rounded into the past. */

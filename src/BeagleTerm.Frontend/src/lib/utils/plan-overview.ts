@@ -1,0 +1,239 @@
+/**
+ * The words and the grouping of the page "All projects" and of the sidebar's line per project, pure. What waits for whom,
+ * what runs and when it is likely done are the daemon's; this puts them into sentences and lists.
+ */
+import { hostInText } from './host-name';
+import { capitalized, joined, least, plural } from './plan-words';
+import { compareNames, count, upTo } from './formats.svelte';
+import {
+  ageText, emptyRefillsAt, likelyText, OLD_AFTER_MS, rangeText, refillOf, spanText, whenText, type PlanAccount, type PlanAttentionItem, type PlanMachine, type PlanOverview, type PlanPiece,
+  type PlanProject, type PlanSource, type PlanTone
+} from './project-plan';
+import type { OverviewCounts } from '$lib/types/project-plan';
+
+// ---- counts that are only the least there is --------------------------------------------------------------------------------
+
+/** Whether the project may have more of these than were counted. */
+export const isLeast = (p: PlanProject, name: Exclude<keyof OverviewCounts, 'atLeast'> | 'piecesTotal'): boolean => p.counts.atLeast.includes(name);
+/** The same of its pieces, listed or not. */
+export const morePieces = (p: PlanProject): boolean => isLeast(p, 'piecesTotal');
+
+// ---- which project is where on the page ---------------------------------------------------------------------------------
+
+/** `busy`: something is under way, in line or waited for. `resting`: it has open work and nobody is on it. `idle`: nothing is open. */
+export interface ProjectGroups { busy: PlanProject[]; resting: PlanProject[]; idle: PlanProject[] }
+
+export function projectGroups(projects: PlanProject[]): ProjectGroups {
+  const rank = (p: PlanProject) => (p.counts.needsYou > 0 ? 0 : p.counts.running > 0 ? 1 : p.counts.queued > 0 || p.counts.forAgents > 0 ? 2 : 3);
+  const busy = projects.filter((p) => rank(p) < 3);
+  const rest = projects.filter((p) => rank(p) === 3);
+  return {
+    // A stable sort: within a rank the daemon's order stays.
+    busy: [...busy].sort((a, b) => rank(a) - rank(b)),
+    resting: rest.filter((p) => p.piecesTotal > 0),
+    idle: rest.filter((p) => p.piecesTotal === 0)
+  };
+}
+
+/** Rows of a project on the page before "3 more": never a button that hides a single row. */
+export const PIECES_SHOWN = 4;
+export function shownOf<T>(list: T[], all: boolean, most = PIECES_SHOWN): { shown: T[]; hidden: T[] } {
+  if (all || list.length <= most) return { shown: list, hidden: [] };
+  return { shown: list.slice(0, most - 1), hidden: list.slice(most - 1) };
+}
+
+/** "3 more in tidepool, 1 of them a draft". */
+export function moreWords(hidden: PlanPiece[], name: string): string {
+  const drafts = hidden.filter((p) => p.stage?.state === 'draft').length;
+  return `${count(hidden.length)} more in ${name}${drafts > 0 ? `, ${count(drafts)} of them ${drafts === 1 ? 'a draft' : 'drafts'}` : ''}`;
+}
+
+// ---- the sentence at the top ---------------------------------------------------------------------------------------------
+
+/** A run of the sentence; `strong` ones carry it. */
+export interface SayPart { text: string; strong?: boolean; tone?: PlanTone }
+
+/** What the page comes to, in a line or two: what needs the user, what needs an agent, what runs, who is silent, what is done next. */
+export function leadSentence(o: PlanOverview, silent: Array<{ hostLabel: string; older: boolean }>, now: number): SayPart[] {
+  const sum = (n: (p: PlanProject) => number) => o.projects.reduce((s, p) => s + n(p), 0);
+  const out: SayPart[] = [];
+  if (now - o.at > OLD_AFTER_MS) out.push({ text: `As of ${whenText(o.at, now)}: `, strong: true });
+  out.push(o.needsYouTotal > 0
+    ? { text: `${plural(o.needsYouTotal, 'thing needs', 'things need')} you`, strong: true, tone: 'need' }
+    : { text: 'Nothing needs you', strong: true });
+  if (o.forAgentsTotal > 0) out.push({ text: ', ' }, { text: plural(o.forAgentsTotal, 'needs an agent', 'need an agent', o.forAgentsAtLeast), strong: true, tone: 'trouble' });
+  const some = (name: 'running' | 'queued') => least(sum((p) => p.counts[name]), o.projects.some((p) => isLeast(p, name)));
+  out.push({ text: `, ${some('running')} running and ${some('queued')} in line.` });
+  const away = silent.filter((h) => !h.older).map((h) => h.hostLabel);
+  if (away.length > 0) out.push({ text: ' ' }, { text: joined(away), strong: true }, { text: ` ${away.length === 1 ? 'does' : 'do'} not answer.` });
+  if (o.projects.some((p) => p.parts.some((x) => x.old))) out.push({ text: ` What ${away.length === 1 ? 'it' : 'they'} said last is counted in.` });
+  const next = o.projects
+    .flatMap((p) => (p.next?.finish.state === 'estimated' && p.next.finish.halfBy !== null && p.next.finish.halfBy > now ? [{ p, n: p.next, at: p.next.finish.halfBy }] : []))
+    .sort((a, b) => a.at - b.at)[0];
+  if (next) out.push({ text: ` Next to finish: ${next.n.title} in ` }, { text: next.p.name, strong: true }, { text: `, ${likelyText(next.n.finish, now)}.` });
+  else {
+    // The merge queue says what is next where nothing measured says when.
+    const p = o.projects.find((x) => x.next?.finish.state === 'no-basis');
+    if (p) out.push({ text: ` Next to finish: ${p.next!.title} in ` }, { text: p.name, strong: true }, { text: ', with no basis for a time yet.' });
+  }
+  return out;
+}
+
+/** Said under the sentence while it matters to it: what is being read, and that old news of pull requests may be over. */
+export function cautions(o: PlanOverview, sources: PlanSource[]): string[] {
+  const out: string[] = [];
+  if (o.reading > 0) out.push(`${plural(o.reading, 'project is', 'projects are')} still being read, so there may be more.`);
+  if (o.terminalsNotPlaced > 0) {
+    out.push(`The ${o.terminalsNotPlaced === 1 ? 'folder' : 'folders'} of ${plural(o.terminalsNotPlaced, 'terminal', 'terminals')} did not answer, so it is not known which project ${o.terminalsNotPlaced === 1 ? 'it is' : 'they are'} in.`);
+  }
+  const github = sources.find((s) => s.id === 'github' && (s.state === 'old' || s.state === 'error'));
+  if (github) out.push(`${github.text.startsWith('read') ? `GitHub was last ${github.text}` : github.text}. Pull requests and checks may be further than this page says.`);
+  return out;
+}
+
+// ---- one thing that waits ------------------------------------------------------------------------------------------------
+
+/** What the button on it does. `null`: this window has nowhere to go with it. */
+export type AttentionAct = 'answer' | 'held' | 'read' | 'page' | 'terminal' | null;
+
+const KIND_WORDS: Record<string, string> = {
+  question: 'Question', decision: 'Decision', permission: 'Permission', waiting: 'Waits for you', outage: 'Something is down',
+  notice: 'Notice', 'checks-failed': 'Checks failed', 'changes-requested': 'Changes requested', conflicts: 'Has conflicts',
+  'not-merged': 'Checks passed, not merged', quiet: 'Gone quiet'
+};
+const ASKS = new Set(['question', 'decision', 'permission', 'waiting']);
+
+/** "on this PC", "on cellar". */
+export const onHost = (labels: string[]): string => `on ${joined(labels.map(hostInText))}`;
+
+/** Of what a host said that is silent now: nobody knows whether it is still so. */
+export const lastKnown = (hostLabel: string): string => `as last known, ${hostInText(hostLabel)} does not answer`;
+
+/** None of the project's hosts answers now, so nothing of it is known to be so still. */
+export const isAway = (p: PlanProject): boolean => p.parts.length > 0 && p.parts.every((x) => x.old);
+
+/** `title`: its own words, after the project's name; `why`: what it is, from whom, for how long. */
+export function attentionWords(i: PlanAttentionItem, now: number, manyHosts = false): { who: string; title: string; why: string } {
+  const kind = KIND_WORDS[i.kind] ?? capitalized(i.kind.replace(/-/g, ' '));
+  const long = now - i.since >= 60_000 ? spanText(now - i.since) : null;
+  const why = [
+    i.owner ? `${kind} from ${i.owner.name}` : kind,
+    ...(i.number !== null ? [`pull request #${i.number}`] : []),
+    // Whether it still waits is not known of a silent host, so no time is counted on.
+    i.old ? `since ${whenText(i.since, now)}` : long ? (ASKS.has(i.kind) ? `waiting ${long}` : `for ${long}`) : 'just now',
+    ...(i.old ? [lastKnown(i.hostLabel)] : manyHosts && i.number === null ? [onHost([i.hostLabel])] : []),
+    ...(i.guess ? ['a guess from what its screen shows'] : []),
+    ...(i.readAt !== null && now - i.readAt > OLD_AFTER_MS ? [`as read ${ageText(i.readAt, now)}`] : [])
+  ].join(', ');
+  return { who: i.project ?? i.owner?.name ?? 'No project', title: i.title, why };
+}
+
+export function attentionAct(i: PlanAttentionItem): { act: AttentionAct; label: string } {
+  if (i.surfaceId !== null || i.noticeId !== null) return ASKS.has(i.kind) ? { act: 'answer', label: 'Answer' } : { act: 'read', label: 'Read it' };
+  if (i.url !== null) return { act: 'page', label: i.number !== null ? 'Open the pull request' : 'Open the page' };
+  if (i.owner !== null) return { act: 'terminal', label: 'Open the terminal' };
+  if (i.heldKey) return { act: 'held', label: 'Answer' };
+  return { act: null, label: '' };
+}
+
+/** One of a list, for `{#each}` and for what is said about a press. What only this window sees may have no time of its own. */
+export const attentionId = (i: PlanAttentionItem) => [i.hostKey, i.kind, i.projectKey, i.surfaceId, i.noticeId, i.number, i.owner?.processId, i.heldKey ?? i.since].join(' ');
+
+/** What waits on this piece of work: its own pull requests and terminals. */
+export function waitsOn(piece: PlanPiece, project: PlanProject, o: PlanOverview): PlanAttentionItem[] {
+  const here = (i: PlanAttentionItem) => i.projectKey === project.key
+    && (i.number !== null ? piece.pullRequests.some((p) => p.number === i.number) : i.owner !== null && piece.terminals.some((t) => t.processId === i.owner!.processId));
+  return [...o.needsYou, ...o.forAgents].filter(here);
+}
+
+// ---- a piece's second line -------------------------------------------------------------------------------------------------
+
+/** Who is on it and where: "auth and 1 more, #41, on cellar". */
+export function pieceWho(p: PlanPiece, manyHosts = false): string {
+  const [first] = p.terminals;
+  const who = first ? (p.terminals.length > 1 ? `${first.name} and ${count(p.terminals.length - 1)} more` : first.name)
+    : p.stage?.state === 'queued' ? 'in the backlog' : p.pullRequests.length === 0 ? p.branch : null;
+  // An agent's title is often the piece's own: said once.
+  return [who === p.title ? null : who, ...p.pullRequests.map((r) => `#${r.number}`), p.old ? lastKnown(p.hostLabel) : manyHosts ? onHost(p.onHosts.map((h) => h.hostLabel)) : null].filter(Boolean).join(', ');
+}
+
+// ---- the room there is -------------------------------------------------------------------------------------------------------
+
+export interface RoomWords { name: string; /** 0 to 100, or null: not known. */ pct: number | null; text: string; old: boolean; warn: string | null }
+
+const gb = (mb: number) => count(Math.max(0, Math.round(mb / 1024)));
+
+export function machineRoom(m: PlanMachine, now: number): RoomWords {
+  const as = m.asOf !== null && now - m.asOf > OLD_AFTER_MS ? ageText(m.asOf, now) : null;
+  if (m.state !== 'ok' || m.freeCores === null || !m.cores) {
+    const why = m.text ?? (m.state === 'away' ? 'Out of reach' : 'Not known');
+    return { name: m.name, pct: null, text: as ? `${why}, last seen ${as}` : why, old: as !== null, warn: null };
+  }
+  const cores = Math.max(0, Math.min(m.cores, Math.round(m.freeCores)));
+  const memory = m.freeMemMb !== null && m.memMb ? `, ${gb(m.freeMemMb)} of ${gb(m.memMb)} GB` : '';
+  return { name: m.name, pct: (cores / m.cores) * 100, text: `${upTo(cores, 1)} of ${upTo(m.cores, 1)} cores${memory} free${as ? `, as of ${as}` : ''}`, old: as !== null, warn: null };
+}
+
+/** Whether two accounts have one name, so each is to be told with its host: nothing shows that they are the same (`mergeAccounts`). */
+export const namesRepeat = (accounts: PlanAccount[]) => accounts.some((a, i) => accounts.findIndex((b) => b.provider === a.provider && b.name === a.name) !== i);
+
+/** The accounts that can stop a piece's agents. Which one an agent uses is not known; where its host has only one of its kind, it is that one. */
+export function accountRisks(piece: PlanPiece, accounts: PlanAccount[], now: number): string[] {
+  const told = new Set<string>();
+  for (const t of piece.terminals) {
+    const own = accounts.filter((a) => a.provider === t.agent && a.onHosts.some((h) => h.hostKey === t.hostKey));
+    const words = own.length === 1 ? emptyWords(own[0], now) : null;
+    if (words) told.add(`${own[0].name}: ${words.charAt(0).toLowerCase()}${words.slice(1)}`);
+  }
+  return [...told].sort(compareNames);
+}
+
+/** The daemon says when an account runs out before it refills; that is all that is warned of. `withHost`: `namesRepeat`. */
+export function accountRoom(a: PlanAccount, now: number, withHost = false): RoomWords {
+  const on = withHost ? `${a.hostLabel}: ` : '';
+  const as = a.asOf !== null && now - a.asOf > OLD_AFTER_MS ? ageText(a.asOf, now) : null;
+  if (a.leftPct === null) return { name: a.name, pct: null, text: on ? `${on}limit not known` : 'Limit not known', old: false, warn: null };
+  const refillsAt = refillOf(a, now);
+  const refills = refillsAt !== null && refillsAt > now ? `, refills ${whenText(refillsAt, now)}` : '';
+  return {
+    name: a.name, pct: Math.max(0, Math.min(100, a.leftPct)), text: `${on}${count(Math.round(a.leftPct))}% left${refills}${as ? `, as of ${as}` : ''}`, old: as !== null,
+    warn: emptyWords(a, now)
+  };
+}
+
+export function emptyWords(a: PlanAccount, now: number): string | null {
+  if (a.emptyFrom === null) return null;
+  const until = a.emptyUntil ?? a.emptyFrom;
+  if (until <= now) return 'May be empty by now';
+  const refills = emptyRefillsAt(a);
+  const from = a.emptyFrom <= now ? `by ${whenText(until, now)}` : rangeText(a.emptyFrom, until, now);
+  // Where another limit runs out than the one whose refill the line gives already, its own refill is said too.
+  return `Empty ${from} at this pace${refills !== null && refills !== a.refillsAt ? `, until it refills ${whenText(refills, now)}` : ''}`;
+}
+
+// ---- the sidebar's line ----------------------------------------------------------------------------------------------------------
+
+export interface RailStatus { text: string; tone: PlanTone; /** When the next piece here is likely done. */ next: string | null }
+
+/** `silent`: the hosts that give no answer now. */
+export function railStatus(p: PlanProject, o: PlanOverview, silent: ReadonlySet<string>, now: number): RailStatus {
+  if (p.parts.every((x) => silent.has(x.hostKey))) return { text: 'Out of reach', tone: 'quiet', next: null };
+  const { needsYou, running, queued, issues } = p.counts;
+  const said: string[] = [];
+  if (needsYou > 0) {
+    const since = o.needsYou.filter((i) => i.projectKey === p.key).reduce<number | null>((a, i) => (a === null ? i.since : Math.min(a, i.since)), null);
+    said.push(since === null ? 'needs you' : `needs you, ${spanText(now - since)}`);
+  }
+  if (running > 0) said.push(`${least(running, isLeast(p, 'running'))} running`);
+  if (queued > 0) said.push(`${least(queued, isLeast(p, 'queued'))} in line`);
+  const waiting = p.pieces.filter((x) => x.stage?.state === 'waits-for-user').length;
+  const open = Math.max(0, p.piecesTotal - running - queued - waiting);
+  if (open > 0) said.push(`${least(open, morePieces(p))} open`);
+  if (issues !== null && issues > 0) said.push(plural(issues, 'issue', 'issues', isLeast(p, 'issues')));
+  const halfBy = p.next?.finish.state === 'estimated' ? p.next.finish.halfBy : null;
+  return {
+    text: capitalized(said.join(', ') || (p.github.state === null && o.reading > 0 ? 'being read' : 'nothing open')),
+    tone: needsYou > 0 ? 'need' : 'quiet',
+    next: halfBy !== null && halfBy > now ? likelyText(p.next!.finish, now) : null
+  };
+}

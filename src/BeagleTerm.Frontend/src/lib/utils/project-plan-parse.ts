@@ -101,7 +101,7 @@ export function parseAttention(v: unknown): Attention {
   const needsYou = list(a.needsYou, parseAttentionItem);
   const forAgents = list(a.forAgents, parseAttentionItem);
   return {
-    at: num(a.at), projectsNotRead: num(a.projectsNotRead), needsYou, forAgents,
+    at: num(a.at), daemonInstanceId: str(a.daemonInstanceId), projectsNotRead: num(a.projectsNotRead), needsYou, forAgents,
     needsYouTotal: Math.max(num(a.needsYouTotal), needsYou.length), forAgentsTotal: Math.max(num(a.forAgentsTotal), forAgents.length),
     forAgentsAtLeast: a.forAgentsAtLeast === true, terminalsNotPlaced: num(a.terminalsNotPlaced)
   };
@@ -251,7 +251,8 @@ export function parseMachines(v: unknown): MachinesResult {
 const parseAccount = (a: Fields): Account | null => (typeof a.id !== 'string' ? null : {
   id: a.id, provider: str(a.provider), name: str(a.name) || str(a.provider) || a.id, state: str(a.state, 'unknown'), asOf: numOrNull(a.asOf),
   leftPct: numOrNull(a.leftPct), refillsAt: numOrNull(a.refillsAt), emptyFrom: numOrNull(a.emptyFrom), emptyUntil: numOrNull(a.emptyUntil),
-  limits: list(a.limits, (l) => (typeof l.leftPct !== 'number' ? null : { name: str(l.name), leftPct: l.leftPct, refillsAt: numOrNull(l.refillsAt) }))
+  emptyLimit: strOrNull(a.emptyLimit),
+  limits: list(a.limits, (l) => (typeof l.leftPct !== 'number' ? null : { name: str(l.name), leftPct: l.leftPct, refillsAt: numOrNull(l.refillsAt), oneModel: typeof l.oneModel === 'boolean' ? l.oneModel : null }))
 });
 
 export function parseAccounts(v: unknown): AccountsResult {

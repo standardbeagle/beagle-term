@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveFormats, useFormats } from './formats.svelte';
 import { accountLane, axisMarks, labelledMarks, pieceLane, placedBars, plannedLane, runLane } from './plan-time';
-import { DAY, HOUR, MIN, NOW, account, finish, piece, planned, range, run, stage } from '$lib/components/plan/plan-fixtures';
+import { WEEK_RUNS_OUT, DAY, HOUR, MIN, NOW, account, finish, piece, planned, range, run, stage } from '$lib/components/plan/plan-fixtures';
 
 const zone = (timeZone: string) => useFormats({ locale: 'en-GB', timeZone, hourCycle: 'h23', firstDay: 1 });
 beforeEach(() => zone('UTC'));
@@ -61,6 +61,40 @@ describe('what is drawn', () => {
     expect(kinds(accountLane(a, axis))).toEqual(['running', 'could', 'away']);
     expect(accountLane(account('a', 'claude', 'A', { leftPct: null }), axis).note?.text).toBe('limit not known');
     expect(accountLane(account('a', 'claude', 'A', { emptyFrom: null, refillsAt: NOW - MIN }), axis).note?.text).toBe('was to refill, not read since');
+    // No refill time of the limit that runs out: to the edge, and nothing is claimed.
+    expect(accountLane(a, axis).bars[2]).toMatchObject({ to: NOW + 12 * HOUR, label: 'Empty, refill time not known' });
+  });
+
+  it('an account stays empty until the limit that ran out refills, not until the tightest one does', () => {
+    const week = { now: NOW, spanMs: 7 * DAY };
+    expect(accountLane(WEEK_RUNS_OUT, week).bars.map((b) => [b.kind, b.from, b.to])).toEqual([
+      ['running', NOW, NOW + 2 * HOUR], ['could', NOW + 2 * HOUR, NOW + 5 * HOUR], ['away', NOW + 5 * HOUR, NOW + 3 * DAY]]);
+    expect(accountLane(WEEK_RUNS_OUT, week).bars[2].label).toMatch(/^Empty until it refills /);
+  });
+
+  it('an account that is used up is empty, and one of unknown pace has room now', () => {
+    const refillsAt = NOW + 2 * HOUR;
+    expect(kinds(accountLane(account('a', 'claude', 'A', { leftPct: 0, refillsAt }), axis))).toEqual(['away']);
+    expect(accountLane(account('a', 'claude', 'A', { leftPct: 0, refillsAt: null }), axis)).toEqual({ bars: [], note: { text: 'empty, refill time not known', at: NOW } });
+    expect(accountLane(account('a', 'claude', 'A', { leftPct: 0, refillsAt: NOW - MIN }), axis).note?.text).toBe('was to refill, not read since');
+    expect(accountLane(account('a', 'claude', 'A', { refillsAt }), axis).bars).toMatchObject([{ kind: 'running', to: refillsAt, label: expect.stringMatching(/^Has room now, refills /) }]);
+  });
+
+  it('an account with two used-up limits is empty until the later one refills', () => {
+    const limit = (name: string, refillsAt: number | null, o = {}) => ({ name, leftPct: 0, refillsAt, oneModel: false as boolean | null, ...o });
+    const lane = (...limits: ReturnType<typeof limit>[]) => accountLane(account('a', 'claude', 'A', { leftPct: 0, refillsAt: NOW + HOUR, limits }), axis);
+    expect(lane(limit('5h', NOW + HOUR), limit('week', NOW + 2 * DAY)).bars).toMatchObject([{ kind: 'away', to: NOW + 2 * DAY }]);
+    expect(lane(limit('5h', NOW + HOUR), limit('week', null)).note?.text).toBe('empty, refill time not known');
+    expect(lane(limit('5h', NOW + HOUR), limit('week of one model', NOW + 2 * DAY, { oneModel: true })).bars).toMatchObject([{ to: NOW + HOUR }]);
+    expect(lane(limit('5h', NOW + HOUR), limit('week', NOW + 2 * DAY, { leftPct: 5 })).bars).toMatchObject([{ to: NOW + HOUR }]);
+    // An account that could not be read now does not say which limits are of one model.
+    const unsaid = { oneModel: null };
+    expect(lane(limit('5h', NOW + HOUR, unsaid), limit('week', NOW + 2 * DAY, unsaid), limit('some model', NOW + 3 * DAY, unsaid)).bars).toMatchObject([{ to: NOW + 2 * DAY }]);
+    expect(lane(limit('day', NOW + HOUR, unsaid), limit('month', NOW + 2 * DAY, unsaid)).bars).toMatchObject([{ to: NOW + 2 * DAY }]);
+  });
+
+  it('a paused item is not drawn as running', () => {
+    expect(plannedLane(planned('a', 'A', { place: null, starts: null, ends: null, unknown: 'paused' }), axis)).toEqual({ bars: [], note: { text: 'paused', at: NOW } });
   });
 
   it('a run, and a start that is held for it', () => {

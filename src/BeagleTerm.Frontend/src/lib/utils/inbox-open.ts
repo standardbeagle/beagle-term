@@ -27,6 +27,7 @@ import { openSurfacePost } from './post-open';
 import { clearAsk, ignoreTerminal } from '$lib/stores/ask-clear';
 import { clearedAsks } from '$lib/stores/cleared-asks.svelte';
 import { pressShowTerminal, showTerminal } from '$lib/stores/show-terminal';
+import { planView } from '$lib/stores/plan-view.svelte';
 
 export interface InboxActContext {
   chats?: ChatSelector;
@@ -58,9 +59,14 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       return;
     case 'show-terminal': {
       const id = act.daemonProcessId;
-      void pressShowTerminal(id, () => showTerminal(id)).then((refused) => {
-        if (refused) (ctx.notice ?? ctx.say)?.(refused);
-        else if (!ctx.stay) ctx.focusWork?.();
+      void pressShowTerminal(id, () => showTerminal(id, { stay: ctx.stay })).then((refused) => {
+        if (refused) {
+          (ctx.notice ?? ctx.say)?.(refused);
+          return;
+        }
+        // Also where the sidebar keeps the keyboard: a planning page would hide the terminal.
+        planView.close();
+        if (!ctx.stay) ctx.focusWork?.();
       });
       return;
     }

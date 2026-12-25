@@ -603,6 +603,10 @@ export function createProcessActivityStore() {
     all(): Array<[string, ProcessActivity]> {
       return [...byProcess.keys()].map((id) => [id, effective(id)!] as [string, ProcessActivity]).filter(([, a]) => !!a);
     },
+    /** The terminals at a prompt by their daemon's own word, those too on which the window's own question shows (`hold`). Reactive. */
+    atPrompt(): string[] {
+      return [...byProcess].flatMap(([id, a]) => (a.state === 'needs-input' ? [id] : []));
+    },
     /** The session manager a terminal's daemon names it under, when it said: how to reach its host. */
     sessionManagerOf(processId: string | undefined | null): string | undefined {
       return processId ? sessionManagers.get(processId) : undefined;
@@ -642,6 +646,8 @@ export function createProcessActivityStore() {
     release,
     clearHold,
     holdCleared,
+    /** The window's own question this terminal waits on (`hold`), by its id; its daemon does not know. */
+    holds: (id: string): string | null => (raised(id) ? heldAsks.get(id) ?? id : null),
     /** The processes currently held. */
     heldIds(): string[] {
       return Object.keys(held);

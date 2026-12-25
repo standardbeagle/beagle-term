@@ -1,0 +1,15 @@
+/** Small helpers for a sentence with counts and names in it. */
+import { count } from './formats.svelte';
+
+/** A count that may be only the least there is: "at least 12", and never a bare 12. */
+export const least = (n: number, isLeast: boolean): string => (!isLeast ? count(n) : n > 0 ? `at least ${count(n)}` : '0 known');
+
+/** "1 thing", "3 things", "at least 3 things". */
+export const plural = (n: number, one: string, many: string, isLeast = false): string => `${least(n, isLeast)} ${n === 1 ? one : many}`;
+
+/** "a", "a and b", "a, b and c". */
+export function joined(names: string[]): string {
+  return names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+export const capitalized = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
