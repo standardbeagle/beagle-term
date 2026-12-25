@@ -1,0 +1,78 @@
+// UNPROTECTED VARIANT of ../fleet-held-shell.kdl, for evidence only: a kept connection that has ended is the last word on the machine.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+model "unprotected-fleet-held-shell"
+
+actor "daemon" role="daemon"
+
+machine "Shell" {
+    state "None" initial=#true terminal=#true observe="no ssh client of the daemon's to the machine" description="No connection is held."
+    state "Open" terminal=#true observe="one ssh client, its shell waiting for a line" description="The connection is up and waits for the next read."
+    state "Dropped" terminal=#true observe="an ssh client that has ended, or says nothing" description="The connection has ended, and nobody has noticed yet."
+    instance "sh"
+
+    action "drops" environment=#true description="the network, the server or this computer's sleep ends the connection" {
+        move from="Open" to="Dropped"
+        roles "daemon"
+    }
+}
+
+machine "Machine" {
+    state "There" initial=#true terminal=#true observe="ssh reaches it" description="The machine is up."
+    state "Away" terminal=#true observe="ssh does not reach it" description="The machine is off or cut off."
+    instance "m"
+
+    action "goes" environment=#true description="the machine goes away" {
+        move from="There" to="Away"
+        roles "daemon"
+    }
+}
+
+machine "Read" {
+    state "Due" initial=#true terminal=#true observe="(the next read)" description="Nothing is being read."
+    state "Asked" observe="a line sent to the shell" description="The open connection has been sent the command."
+    state "Login" observe="ssh <machine> sh" description="A new connection is being made for it."
+    state "Read" terminal=#true observe="the command's output and exit code" description="The machine answered."
+    state "Lost" terminal=#true observe="exit 255" description="The machine is taken for unreachable."
+    instance "r"
+
+    action "asks" environment=#true description="a connection is held: the command goes over it" {
+        move from="Due" to="Asked"
+        roles "daemon"
+        requires "not sh is None" bound=#true
+    }
+    action "logsIn" environment=#true description="none is held" {
+        move from="Due" to="Login"
+        roles "daemon"
+        requires "sh is None" bound=#true
+    }
+    action "answers" environment=#true description="the answer comes back over it" {
+        move from="Asked" to="Read"
+        roles "daemon"
+        requires "sh is Open" bound=#true
+        requires "m is There" bound=#true
+    }
+    action "findsDropped" environment=#true description="the connection ended without the answer: the machine is unreachable" {
+        move from="Asked" to="Lost"
+        roles "daemon"
+        requires "sh is Dropped" bound=#true
+        effect instance="sh" from="Dropped" to="None"
+    }
+    action "connected" environment=#true description="ssh reaches it, and the shell answers and stays" {
+        move from="Login" to="Read"
+        roles "daemon"
+        requires "m is There" bound=#true
+        effect instance="sh" from="None" to="Open"
+    }
+    action "refused" environment=#true description="ssh does not reach it" {
+        move from="Login" to="Lost"
+        roles "daemon"
+        requires "m is Away" bound=#true
+    }
+    action "next" environment=#true description="the next read is due" {
+        move from="Read" to="Due"
+        roles "daemon"
+    }
+}
+
+invariant "a-machine-ssh-reaches-is-not-lost" "r is Lost => m is Away"
+invariant "a-login-only-when-none-is-held" "r is Login => sh is None"

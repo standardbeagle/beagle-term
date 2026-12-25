@@ -114,12 +114,24 @@ internal sealed class FakeHostManager : RemoteConnectionManagerBase<FakeHostConn
         AttemptStarting?.Invoke(attempt);
     }
 
+    /// <summary>Called by a Disconnect once it has cancelled and evicted everything, before it tells the tab.</summary>
+    public Action? Leaving;
+
+    protected override void OnDisconnectedByUser(string connectionKey)
+    {
+        base.OnDisconnectedByUser(connectionKey);
+        Leaving?.Invoke();
+    }
+
     public Task Loop(string key) => ReconnectLoopOf(key);
     /// <summary>"Reconnect now" as both transports do it: a new loop takes over, whatever the running one is doing.</summary>
     public void ReplaceLoop(string key) => StartReconnect(key, new FakeHostConfig(key), supersede: true);
 
     /// <summary>"Reconnect now": a new loop in place of whatever loop the key has.</summary>
     public bool ReconnectNow(string key) => StartReconnect(key, new FakeHostConfig(key), supersede: true);
+
+    /// <summary>"Reconnect now" over a connection that is there, as SSH does it: the connection goes, a new loop starts.</summary>
+    public bool ReconnectAfresh(string key) { RemoveConnection(key); return ReconnectNow(key); }
 
     protected override void OnReconnectLoopEnded(string key, CancellationTokenSource cts)
     {

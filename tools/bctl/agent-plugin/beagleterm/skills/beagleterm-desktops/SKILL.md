@@ -14,8 +14,10 @@ BeagleTerm terminal, and every open window shows the change at once.
 
     bctl desktop list               # this host's desktops and their terminals (JSON)
 
-`desktops` are this host's. `elsewhere` lists other hosts' desktops with their `owner`, as the open
-window last reported them; it is empty while no window is open.
+`desktops` are this host's. `elsewhere` lists other hosts' desktops with their `owner`, as a window
+last reported them, keeping that list after the last window closes. It is empty when no window has
+reported since the session server started, or other hosts have no desktops.
+Changing one of those desktops needs an open window.
 
 ## Make and change them
 

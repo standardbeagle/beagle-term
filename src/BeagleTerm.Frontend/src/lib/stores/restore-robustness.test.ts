@@ -716,6 +716,50 @@ describe('a failed sm:connect during restore', () => {
     expect(mockCreateSessionManager.mock.calls.at(-1)![3]).toBe('proc-1');
     expect(restoreStatus.connectFailure('proc-1')).toBeUndefined();
   });
+
+  // The tab was closed and opened again while the shell's first connect was out: it comes back cold, and connects again.
+  it('is not reported on a shell that a second connect gave its session', async () => {
+    const connects: Array<{ land: () => void; fail: () => void }> = [];
+    mockCreateSessionManager.mockImplementation(() => new Promise((resolve, reject) => {
+      connects.push({ land: () => resolve({ sessionManagerId: 'sm-1' }), fail: () => reject(new Error('bridge down')) });
+    }));
+    answerActiveList();
+    emit('desktop:restored', { desktops: [desktopWire()] });
+    await settle();
+    desktopStore.createDesktop('Other');
+    desktopStore.closeDesktop('d1');
+    desktopStore.reattachDesktop('d1');
+    emit('desktop:reattached', {
+      id: 'd1', correlationId: sent('desktop:reattach')[0].correlationId, desktops: [desktopWire()]
+    });
+    await settle();
+    expect(connects, 'the restore and the reattach both connect').toHaveLength(2);
+
+    connects[0].fail();
+    await settle();
+    connects[1].land();
+    await settle();
+
+    expect(restoreStatus.connectFailure('proc-1')).toBeUndefined();
+    const shell = desktopStore.desktops.find((d) => d.id === 'd1')?.processes[0];
+    expect(shell).toMatchObject({ sessionManagerId: 'sm-1', connectionStatus: undefined });
+  });
+
+  it('its retry connects the tab on the desktop it was moved to since', async () => {
+    mockCreateSessionManager.mockRejectedValueOnce(new Error('bridge down'));
+    answerActiveList();
+    emit('desktop:restored', { desktops: [desktopWire(), desktopWire({ id: 'other', isActive: false, processes: [] })] });
+    await settle();
+    expect(desktopStore.moveProcess('proc-1', 'other')).toBe(true);
+
+    mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-1' });
+    restoreStatus.retryConnect('proc-1');
+    await settle();
+
+    const moved = desktopStore.desktops.find((d) => d.id === 'other')?.processes.find((p) => p.id === 'proc-1');
+    expect(moved?.sessionManagerId).toBe('sm-1');
+    expect(restoreStatus.connectFailure('proc-1')).toBeUndefined();
+  });
 });
 
 // --- a process killed while its restore connect is out ---

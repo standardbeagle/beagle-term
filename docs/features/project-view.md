@@ -19,13 +19,29 @@ Each host's session server answers `project.summary` (capability `projectsummary
 | Waiting on you | first, and only while something waits: each question as the daemon read it, longest wait first, who asks it, and one button that opens the terminal at the question | `ActivityWhy`, the one why-line `process.listActivity` also sends (`terminals[].why`) |
 | Timing | time the project has had terminals; agents' time working / waiting on the user / idle; when an agent last waited | `ActivityLedger`, fed by `ActivityPublisher`'s 1s classification tick (in memory; a gap over 30s is not charged) |
 | Agents ("Also here" while something waits) | the terminals and agents that do not wait on the user, by state, each with its branch, state duration and time split; a button to show the terminal | live `ManagedProcess`es, `ActivityClassifier`, `RepoIdentityCache` |
-| Resources | CPU (% of one core), resident memory and process count of each terminal's process tree, listening ports, totals | `/proc` (`ProcessTreeProbe`; Linux and WSL — other hosts show a dash) |
+| Resources | CPU (% of one core), resident memory and process count of each terminal's process tree, listening ports, totals | `/proc` (`ProcessTreeProbe`) on Linux and WSL; Toolhelp and TCP tables on Windows; terminal's root process only on macOS |
 | Tests & Builds | per check (kind + tool): last 12 outcomes, pass count, median duration, direction; flaky suspects (a test that failed and whose check later passed); recent runs | `CheckStore` (bounded: 100 finished runs, persisted in `checks.json`) |
 | Features | each working tree (branch or linked worktree) with terminals in it, agent count, last commit | `RepoIdentityCache`; `git log -1` in detail mode only (cached 60s, 3s budget) |
 | Prompts | each prompt an agent was given, how its turn ended, the files it wrote, the checks and operations that started while it ran; a jump to the terminal | `TurnLedger`, fed by `turn.report` |
 
 Counts also include unread notices (`PostStore`) and operations started with `bctl op start` /
 `run_command` (`OperationStore`, only those launched as operations).
+
+**Which projects lists offer has one owner too.** `ProjectOffer` (`SessionServer/Projects/`) judges every project in the
+registry and each one sent says `offered`. Lists, pickers and the phone show the offered ones and judge no path
+themselves; `ProjectRegistry.ListOffered()` is the same list in the daemon.
+
+- Offered: a pinned project; one that something holds (unread notices, backlog items and sources, a running terminal, chat,
+  operation or check); one with a folder that is really there. A folder on a drive that isn't there now counts as there.
+- Not offered: a project whose every folder is in a system temp directory, gone, or an agent's work folder (`.cache`,
+  `.local/state`, `.local/share`, the agents' own dot folders, and a folder named `scratch`, all under the home directory).
+- Removed, and written to the daemon's log: temporary ones a day after their last use, ones whose folders are gone after a
+  week. Never one that is pinned or held, and none while something that could hold it can't be read.
+- A checkout in a temp directory is recorded only once something is opened there.
+
+A new feature that keeps something of the user's in a project adds an `OfferReason`. The life of one project is modelled in
+`tests/Statewalk/models/project-offer.kdl` ([page](../states/project-offer.md)). In a picker, typing also finds what is not
+offered, after everything that is.
 
 **What a project is has one owner.** `RepoIdentity.ProjectKey` (`BeagleTerm.Capabilities`) is the key:
 `origin:<url, lowercased>` for a repository with an origin, else `repo:<mainRoot>`. The daemon's registry
@@ -271,3 +287,24 @@ next days needs to know of the machines work runs on. `bctl machines` and the `m
 - **A lease or a reservation** is `held`: it takes the room without running anything, until it is released.
 - **A computer on its own** answers for itself with what it measures (`schedules: false`), and lists no runs.
 - **Something that schedules work** registers as `IMachineOutlookSource`. Core knows nothing of it but that interface.
+
+## AI accounts: `accounts.outlook`
+
+`accounts.outlook` (capability `accountoutlook`, `SessionServer/Capabilities/AccountOutlook/`) answers what each AI account has
+left, of every provider the host can read. `bctl accounts` and the `account_outlook` MCP tool show it.
+
+- **The source** is `ai-usage --json` on the host. Without it the answer is `available: false` with a sentence saying so.
+  `claudeacct.usage`, which switches Claude accounts, reads `ai-usage pace --json`; `AiUsageCli` runs both.
+- **Each account**: `leftPct` and `refillsAt` of the limit that ends first, and every limit. A limit on one model's share does
+  not stop the account, so it counts only when there is no other.
+- **When it runs out** (`emptyFrom`, `emptyUntil`) is a range from the measured pace. It is of the limit `emptyLimit` names, today
+  always the week, and is given only when it starts before that limit's own refill. The limit with least left now can be another. `emptyFrom` alone: at a slower pace it lasts. ai-usage has that range for the Claude account in use; for others
+  nothing is said.
+- **Names, not addresses.** Every client may ask, agents too, so the answer has the name before the @ of the sign-in and an id
+  that says nothing and lasts as long as the daemon. Two accounts of one provider with the same name also get the first part of
+  their address' domain, to tell them apart. The full address and the provider's number of the account stay in the daemon.
+- **No account is dropped.** One that cannot be read now is `old`, with its last figures and their time (`asOf`). One of which
+  nothing was ever read is `unknown` for as long as ai-usage lists it. An account paid from a balance has no limits, so it is `unknown` too.
+- **The providers are asked rarely.** A read happens only when somebody asks, at most every 5 minutes, and everyone who asks
+  meanwhile gets the same one. After a read that failed, or that a provider answered with "too many requests" (HTTP 429), the
+  next waits 10, 20, then 40 minutes. The accounts that were read are not called old for that wait.

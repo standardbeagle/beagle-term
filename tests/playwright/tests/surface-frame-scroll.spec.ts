@@ -6,7 +6,7 @@
  * tool, above a terminal running an agent. It had three scrollbars nested in the one panel — the page's own
  * document, the card's body (40vh) and the carousel / strip around it — because the frame was sized up to 60%
  * of the window inside boxes capped lower than that; a wheel that reached the end of one moved the next; and
- * every re-post replaced the iframe's `srcdoc`, which reloaded the page back to its top.
+ * every re-post reloaded the page, back to its top.
  *
  * A fake program posts a tall page and re-posts it twice when told to: once as plain HTML (swapped into the
  * running page) and once with a script (the frame reloads, and is put back where the user had scrolled it).
@@ -155,7 +155,8 @@ for (const program of [
         await expect.poll(() => card.evaluate((el) =>
           el.closest<HTMLElement>('[data-testid="pane-panel-view"], [data-testid="agent-carousel"], [data-testid="surface-strip"]')?.dataset.testid ?? 'elsewhere'),
         { timeout: 30_000 }).toBe('pane-panel-view');
-        const frame = (await card.locator('iframe').elementHandle().then((h) => h?.contentFrame()))!;
+        const frameNow = () => card.locator('iframe').elementHandle().then((h) => h?.contentFrame());
+        let frame = (await frameNow())!;
         expect(frame, 'no frame in the panel').toBeTruthy();
         await expect.poll(async () => (await pageState(frame)).version, { timeout: 15_000 }).toBe('Fleet queue v1');
 
@@ -218,7 +219,9 @@ for (const program of [
 
         // ---- 4. a re-post with a script: reloaded, back at the same place ------------------------------
         writeFileSync(join(dir, 'go3'), '');
-        await expect.poll(async () => (await pageState(frame)).version, { timeout: 30_000 }).toBe('Fleet queue v3');
+        // A page that is loaded anew has a new frame.
+        await expect.poll(async () => { const f = await frameNow().catch(() => null); return f ? (await pageState(f).catch(() => null))?.version : ''; }, { timeout: 30_000 }).toBe('Fleet queue v3');
+        frame = (await frameNow())!;
         await expect.poll(async () => (await pageState(frame)).top, { timeout: 5_000, message: 'the reloaded page was not put back' }).toBe(400);
         const v3 = await pageState(frame);
         expect(v3.scripted, 'the script page did not run').toBe(true);

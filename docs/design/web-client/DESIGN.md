@@ -46,7 +46,7 @@ Paths are relative to the repository root.
 - **MessageGate** in `MessageDispatcher`: deny by default, including the fallback handler. A per-device scope allowlist:
   - **observe** (on approval): inbox, screen watch and preview, notices, surface reads.
   - **respond** (default on): compose and quick answers into agent terminals, and the agent's own `surface_ask` actions. Writes use a new `InputPolicy.RemoteUserKeys` (ownership passes only with the holder named in force; `DraftRule.WaitIfSubmits`; `LogName "input.remote"`).
-  - **approve:** `UserConsent` cards, with WebAuthn user verification.
+  - **approve:** `UserConsent` cards, and turning on **chats** for the device itself, each with WebAuthn user verification.
   - **terminal** (default off): the raw key bar into plain shells.
   - **agents** ("Start agents", default off): `backlog:add` — queue a claude or agy session in a project on its host. The device names a project KEY, an agent, an optional prompt and a priority; never a folder, a command, a desktop or an estimate (`DeviceGate.Refuse`). Its own scope rather than Full terminal's, so a user can allow agents without plain shells; it adds no power Full terminal lacks (a shell in the project can run `claude`). Reading the queue (`backlog:list`, the `backlog:*` pushes) is observe. Also `plan:move`: change the order in which that work starts, and undo it, from the page "Next days" (revised 2026-12-24), with that page's fields and no others.
   - **files** ("Transfer files", default off; revised 2026-12-11 at the user's request): `files:*` — attach a file to a terminal's host and save one from it, and browse and view the host's files (see "Files"). Saving an edited file (`files:write`) needs **terminal** as well. Typing the attached path is typing, under respond / terminal and the daemon's device rules. Its replies go to the asking socket only.
@@ -351,8 +351,13 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
 - **A device refuses any byte beside a desktop draft**, not only an Enter (W1's `WaitIfSubmits`): Esc or ^C would
   clear an agent's input box just as surely. A draft that is never sent or cleared at the computer keeps the phone
   out of that terminal; that is deliberate — the phone says why, and the user clears it at the computer.
-- **Held terminals** keep W1's rule: only with the holder named. The phone offers "Type anyway", which resends with
-  `force: <holderClientId>`; the desktop window keeps the terminal and shows every key. It is asked **once per
+- **Held terminals** keep W1's rule: only with the holder named. Wherever the phone types (the terminal view, an
+  inbox card's quick reply or one-tap answer, the path of an attached file) it says the same and offers the same "Type
+  anyway" (`mobile/typing.ts`, `HeldNotice.svelte`), which resends exactly what was refused with
+  `force: <holderClientId>`; the desktop window keeps the terminal and its size, and shows every key. The notice shows
+  the words it would type. An accept that meets another window than the one asked about is refused and asked anew; an
+  answer from a card, or to a menu, is not sent once the terminal asks something else; and the
+  compose box keeps its words until they are typed (`docs/states/phone-held-accept.md`). It is asked **once per
   terminal per signed-in session**, not per entry: the web host's hub records the grant when a device's typing frame
   names a holder (`HeldTerminalGrants`, keyed by the session's id — a digest of its cookie — the route and the process
   id), and marks that session's later typing into that terminal `typeWhileHeld` (stripping any the device sent);
@@ -454,6 +459,17 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   Python's `cryptography` (`WebAuthnVectorTests`) and end to end with a hand-written authenticator (`WebApprovalsApiTests`).
 - **The scope** is granted on the approval card ("Approve") or per device in Settings › Remote access, off by default,
   revocable; the host re-reads the device row on every consent request.
+- **Agent chats, turned on from the phone** (revised 2026-12-24 at the user's request). A device with the approve scope
+  may give itself ONE more scope, **chats**, with the same fresh assertion (`/api/scope/*`, `WebApprovals.ScopeGrant`;
+  the button is `ChatsOff.svelte`, in the Chats tab and in "Start agent"). Why approve is the condition: it is the user
+  saying, at the computer, that this phone's Face ID counts as them. Full terminal, Start agents, Transfer files and
+  Approve itself are still turned on at the computer only: a phone cannot give itself plain shells, starting agents or
+  the host's files. Chats is a real grant all the same: prompts to an `/acp` agent, and answers to its permission
+  requests, need no Face ID once it is on. Turning anything off stays at the computer, and turning Approve off leaves
+  chats on. The scope is added in one write that checks approve in the row as it is at
+  that moment (`AddWebDeviceScope`), so it undoes nothing the computer changed meanwhile, and one Face ID turns it on
+  once: an old answer does not turn it on again (`docs/states/phone-turns-on-chats.md`). Settings and the approval card
+  say that Approve includes this.
 - **Remote hosts:** not answerable from the phone. The design gives the phone consent cards and is silent on a remote
   daemon's; W5 kept those at that computer, and so does this (`remote-host`). An older remote daemon would also not know
   `approvedBy`.

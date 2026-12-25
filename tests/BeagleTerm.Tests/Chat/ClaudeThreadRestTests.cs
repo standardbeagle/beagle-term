@@ -67,6 +67,22 @@ public sealed class ClaudeThreadRestTests : IAsyncLifetime
     };
 
     [Fact]
+    public void AChatThatAsksForRoomAgain_StillSaysWhyItWaits()
+    {
+        Assert.True(_rests.TryBegin(Record()));
+        Assert.True(_rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting));
+        Assert.NotNull(_rests.TryBeginWake(Chat));
+        Assert.True(_rests.TryWaitForRoom(Chat, "no room"));
+
+        // It is said a moment later, when the chat already asks again.
+        Assert.NotNull(_rests.TryBeginWake(Chat));
+        Assert.Equal("no room", _rests.HoldText(Chat));
+
+        Assert.False(_rests.TryWaitForRoom(Chat, "no room")); // no news, so nothing more is said
+        Assert.Equal("no room", _rests.HoldText(Chat));
+    }
+
+    [Fact]
     public void AFailureOfAnEarlierStart_DoesNotEndTheNextOne()
     {
         Assert.True(_rests.TryBegin(Record()));

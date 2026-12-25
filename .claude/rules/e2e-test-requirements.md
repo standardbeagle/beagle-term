@@ -39,30 +39,17 @@ test.skip(!isWindows || !await checkWslFixture(), 'WSL fixture unavailable');
 LocalSessionBridge 索 `BeagleTerm.SessionServer.dll` 於後端出處。試前必建：
 
 ```bash
-dotnet build src/BeagleTerm.SessionServer -o src/BeagleTerm/bin/Debug/net10.0/
+tman build-e2e
 ```
 
 無此檔。後端啟。然 `createSession` 皆敗。報「Local bridge is not available」。
 
-## 大跑之間重啟
+## Claude 與 ACP 之仿
 
-連試七十餘。PowerShell runspace 枯。健檢點仍返 200。雖會話不可生。故整跑之間重啟後端。
+`backend-e2e` 自設二者（`scripts/start-backend.ps1`）。勿手設之。亦勿裸跑 `dotnet run`：
 
-## Claude 之仿
-
-指 `BEAGLE_CLAUDE_PATH` 於仿：
-
-```bash
-BEAGLE_CLAUDE_PATH="node tests/playwright/fixtures/mock-claude.js" dotnet run ...
-```
-
-## ACP 之仿
-
-指 `BEAGLE_ACP_COMMAND` 於仿 ACP 代理（`mock-acp.js` 說真 ACP JSON-RPC）：
-
-```bash
-BEAGLE_ACP_COMMAND="node tests/BeagleTerm.Tests/Fixtures/mock-acp.js" dotnet run ...
-```
+- `BEAGLE_CLAUDE_PATH` → `mock-claude.js`。
+- `BEAGLE_ACP_COMMAND` → `mock-acp.js`（說真 ACP JSON-RPC）。
 
 `acp.spec.ts` 依 `BEAGLE_ACP_COMMAND` 之有無明跳（`test.skip`）。同仿亦供 C# `AcpServiceLifecycleTests`（經 `command` 參注入），故單一仿覆單元與 E2E 二層。無 node 則 `SkippableFact` 明跳。
 
@@ -107,20 +94,8 @@ Docker 治具不常駐。不跨跑復用。每容器跑一 SessionServer 守護�
 
 ## Docker SSH 治具拓撲
 
-| 埠 | 容器 | .NET | 二進制路 |
-|----|------|------|----------|
-| 2232 | beagleterm-ssh-fixture | 有 | linux-x64-fd（FD）— 埠 2232 非 2222：避主機 portproxy 佔 2222 |
-| 2223 | beagleterm-ssh-password | 有 | linux-x64-fd（FD） |
-| 2224 | beagleterm-ssh-multiauth | 有 | linux-x64-fd（FD） |
-| 2225 | beagleterm-ssh-noserver | 有 | 無（測無服端） |
-| 2226 | beagleterm-ssh-ed25519 | 有 | linux-x64-fd（FD） |
-| 2227 | beagleterm-ssh-ecdsa | 有 | linux-x64-fd（FD） |
-| 2228 | beagleterm-ssh-passphrase | 有 | linux-x64-fd（FD） |
-| 2229 | beagleterm-ssh-nodotnet | 無 | linux-x64（SC） |
-
-SSH config host aliases（`~/.ssh/config` 中）：`beagle-test-ssh`（2232）、`beagle-test-ssh-password`（2223）、`beagle-test-ssh-multiauth`（2224）、`beagle-test-ssh-noserver`（2225）、`beagle-test-ssh-ed25519`（2226）、`beagle-test-ssh-ecdsa`（2227）、`beagle-test-ssh-passphrase`（2228）、`beagle-test-ssh-nodotnet`（2229）。
-
-FD 路需遠端有 .NET 10+。SC 路自足，無需 dotnet。連時後端探針自擇路（`IsDotNetCompatible`）。
+埠、容器、認證、FD／SC、SSH 別名之表：見 `docker-fixtures` 技。唯此一表。勿復抄。
+別名居 `tests/playwright/.ssh-test-state/`。勿書於用者之 `~/.ssh/config`。
 
 ## 選擇器陷阱
 

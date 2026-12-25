@@ -32,6 +32,8 @@ public static class HttpCapabilityMethods
 
     public const string CollectionsList = "http.collections.list";
     public const string CollectionsSave = "http.collections.save";
+    /// <summary>Puts one request into a collection, which keeps every other request it holds.</summary>
+    public const string CollectionsSaveRequest = "http.collections.saveRequest";
     public const string CollectionsDelete = "http.collections.delete";
     public const string EnvironmentsList = "http.environments.list";
     public const string EnvironmentsSave = "http.environments.save";

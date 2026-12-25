@@ -1,5 +1,6 @@
 using System.Management.Automation;
 using System.Management.Automation.Runspaces;
+using BeagleTerm.Policy;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.PowerShell.Xray;
 
@@ -71,6 +72,7 @@ internal sealed class PowerShellExecutionEngine : IDisposable
         Func<CancellationToken, IDisposable>? beginTurn = null)
     {
         var effectiveCommand = command;
+        string? explained = null;
         _resultIndex.BeginCommand();
 
         // X-ray: the line is rewritten so the real run records each stage (PipelineXrayPlan). A local runspace
@@ -183,7 +185,10 @@ internal sealed class PowerShellExecutionEngine : IDisposable
                 var error = collection[e.Index];
                 // Release after delivery; the stream would otherwise hold every record until disposal.
                 collection.RemoveAt(e.Index);
-                onError(FormatError(error));
+                // A refusal by a rule is said in plain words, once per command: a loop over blocked scripts is one cause.
+                var why = PowerShellBlock.Explain(error);
+                onError(why is null || why == explained ? FormatError(error) : $"{FormatError(error)}\n{why}");
+                explained = why ?? explained;
             };
 
             _currentPipeline.Streams.Warning.DataAdded += (sender, e) =>

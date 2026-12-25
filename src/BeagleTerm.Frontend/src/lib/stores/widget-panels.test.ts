@@ -29,6 +29,7 @@ vi.mock('svelte', async () => {
 
 import { widgetPanelStore, repoLabel, isPersistablePanelKind } from './widget-panels.svelte';
 import { gitResultEvent, createGitClient, GIT_DISCONNECTED } from './git';
+import { nextRead } from '$lib/utils/read-order';
 
 const DESKTOP = 'desktop-1';
 
@@ -646,5 +647,89 @@ describe('restore — panels whose command took arguments', () => {
       payload: { widgetKind: 'gitBlame', repoPath: '/src/app', connected: true }
     }], () => 'sm-1');
     expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(0);
+  });
+});
+
+/** The host answers two questions in the order it finishes them, not in the order they were asked. */
+describe('a panel asked again before its first answer', () => {
+  const target = { sessionManagerId: 'sm-1', repoPath: '/src/app' };
+  const answer = (sent: Record<string, unknown>, count: number) => emit('git:dag:result', {
+    correlationId: sent.correlationId, nodes: [], edges: [], maxColumns: count
+  });
+  const settled = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+
+  it('shows and keeps what was asked last, though the first answer comes after it', async () => {
+    const panel = widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    const first = lastSent('git:dag');
+    widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 5 });
+    const second = lastSent('git:dag');
+    expect(second.correlationId).not.toBe(first.correlationId);
+
+    answer(second, 5);
+    await settled();
+    answer(first, 30);
+    await settled();
+
+    expect(panel.data).toMatchObject({ MaxColumns: 5, Count: 5 });
+    expect(panel.args).toMatchObject({ count: 5 });
+    expect(lastSent('desktop:recordAttachment')).toMatchObject({ payload: { args: { count: 5 } } });
+  });
+
+  it('shows the first answer when the newer one fails', async () => {
+    const panel = widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    const first = lastSent('git:dag');
+    widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    const second = lastSent('git:dag');
+    emit('git:error', { correlationId: second.correlationId, error: 'busy' });
+    await settled();
+    answer(first, 30);
+    await settled();
+    expect(panel.data).toMatchObject({ MaxColumns: 30 });
+  });
+
+  it('is not held up by an older answer the widget asked for itself', async () => {
+    const panel = widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    answer(lastSent('git:dag'), 30);
+    await settled();
+    const older = nextRead();
+    widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    const newer = lastSent('git:dag');
+
+    widgetPanelStore.applyData(DESKTOP, panel.id, { MaxColumns: 7, Count: 30, Nodes: [], Edges: [] }, { asked: older });
+    answer(newer, 8);
+    await settled();
+    expect(panel.data).toMatchObject({ MaxColumns: 8 });
+    // And the other way round: the widget's older answer comes last.
+    widgetPanelStore.applyData(DESKTOP, panel.id, { MaxColumns: 7, Count: 30, Nodes: [], Edges: [] }, { asked: older });
+    expect(panel.data).toMatchObject({ MaxColumns: 8 });
+  });
+
+  it('takes the scope it was given, though the scope before is refreshed meanwhile', async () => {
+    const panel = widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    answer(lastSent('git:dag'), 30);
+    await settled();
+    widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 5 });
+    const rescoped = lastSent('git:dag');
+    const old = { MaxColumns: 31, Count: 30, Nodes: [], Edges: [] };
+
+    widgetPanelStore.applyData(DESKTOP, panel.id, old, { asked: nextRead(), automatic: true });
+    answer(rescoped, 5);
+    await settled();
+    expect(panel.data).toMatchObject({ MaxColumns: 5 });
+    expect(panel.args).toMatchObject({ count: 5 });
+    // Once it has landed, a refresh is of that scope.
+    widgetPanelStore.applyData(DESKTOP, panel.id, { ...old, MaxColumns: 6, Count: 5 }, { asked: nextRead(), automatic: true });
+    expect(panel.data).toMatchObject({ MaxColumns: 6 });
+  });
+
+  it('keeps what a command in the terminal showed since', async () => {
+    const panel = widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    const asked = lastSent('git:dag');
+    widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitDag', target, { MaxColumns: 9, Count: 9, Nodes: [], Edges: [] });
+
+    answer(asked, 30);
+    await settled();
+
+    expect(panel.data).toMatchObject({ MaxColumns: 9 });
   });
 });
