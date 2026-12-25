@@ -46,6 +46,8 @@ function createAddWork() {
     open(at: { hostKey?: string; project?: string } = {}) {
       if (isOpen) return;
       isOpen = true;
+      // Nothing was typed the last time: an agent or a priority chosen then was for work that never came.
+      if (!prompt.trim()) byHand = false;
       if (!prompt.trim() || at.project) put(at);
     },
     /** What it said was seen. A refusal that comes after this shows when it is opened again. */
