@@ -54,6 +54,8 @@ export interface WindowCommandDeps {
   repoOf(process: DesktopProcess): string | null;
   overlayOf(desktopId: string): WindowOverlay | undefined;
   ensureOverlay(desktopId: string): WindowOverlay;
+  /** The user edits this file for a program that waits for it (edit-rounds). */
+  answersRound?(desktopId: string, path: string): boolean;
   overlays: {
     openEditor(overlay: WindowOverlay, path: string, opts: { ownerProcessId: string; line?: number; column?: number; focus?: boolean }): void;
     closeEditor(overlay: WindowOverlay): void;
@@ -317,12 +319,16 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       const desktop = targetDesktop(deps, args, ctx);
       const owner = sessionOnHost(deps, desktop, args, ctx);
       const overlay = deps.ensureOverlay(desktop.id);
-      // openEditor drops the buffer of a different file (or the same path on another host). An
-      // unsaved buffer is the user's work: refuse instead of replacing it.
-      if (overlay.editingFilePath && overlay.editorDirty) {
+      // An unsaved buffer of a different file (or the same path on another host) is the user's work on
+      // screen: another program never takes its place, though openEditor would keep the draft.
+      if (overlay.editingFilePath) {
         const sameFile = overlay.editingFilePath === path && hostOfId(desktop, overlay.editorOwnerProcessId) === ctx.host;
-        if (!sameFile) {
+        if (!sameFile && overlay.editorDirty) {
           throw new WindowCommandError('dirty', `the editor on that desktop has unsaved changes to ${short(overlay.editingFilePath)}`);
+        }
+        // The user is editing it for a program that waits: only the user ends that (edit-rounds).
+        if (!sameFile && deps.answersRound?.(desktop.id, overlay.editingFilePath)) {
+          throw new WindowCommandError('busy', `the user is editing ${short(overlay.editingFilePath)} for another program on that desktop`);
         }
       }
       // A window command is another program's doing, never a keystroke here: what it opens shows
@@ -371,6 +377,10 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       if (e.overlay.editorDirty) {
         if (args.discard === true) throw new WindowCommandError('refused', 'close it in the window');
         throw new WindowCommandError('dirty', `unsaved changes to ${short(e.path)}`);
+      }
+      // As in open: a program waits for this edit, and only the user ends it.
+      if (deps.answersRound?.(e.desktop.id, e.path)) {
+        throw new WindowCommandError('busy', `the user is editing ${short(e.path)} for another program on that desktop`);
       }
       deps.overlays.closeEditor(e.overlay);
       return { id: e.id, closed: true };

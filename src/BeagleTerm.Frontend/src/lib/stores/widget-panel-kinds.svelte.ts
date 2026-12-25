@@ -14,6 +14,7 @@
 import type { Component } from 'svelte';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import { loadWithRetry } from '$lib/utils/load-retry';
+import type { OnPanelData } from '$lib/utils/read-order';
 import { createGitClient, type GitTarget } from '$lib/stores/git';
 import { createCodeIntelClient } from '$lib/stores/code-intel.svelte';
 import { createHttpPanelClient, HTTP_RESTORE_METHOD, HTTP_WIDGET_KIND, restoreArgs } from '$lib/stores/http-client';
@@ -52,7 +53,7 @@ export interface PanelWidgetProps {
   data: Record<string, unknown>;
   client: PanelClient;
   connected?: boolean;
-  onData?: (data: Record<string, unknown>) => void;
+  onData?: OnPanelData;
   /** Open a file on the panel's host (relative paths are the widget's to resolve). */
   onOpen?: (path: string, line?: number) => void;
   /** Open another panel on the same binding: a module's summary from the module map. */

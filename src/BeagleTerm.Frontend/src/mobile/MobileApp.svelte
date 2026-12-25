@@ -178,11 +178,18 @@
 
   async function begin(): Promise<void> {
     session = { kind: 'starting' };
-    transport ??= given ?? (await chooseTransport());
-    const state = await transport.start();
+    let state: SessionState;
+    try {
+      transport ??= given ?? (await chooseTransport());
+      state = await transport.start();
+    } catch (error) {
+      // Its parts are loaded on the way. Left to throw, the page said "Connecting" for good, with nothing to press.
+      console.error('[mobile] could not start', error);
+      state = { kind: 'error', message: 'This page did not load completely. Check the connection, then try again.' };
+    }
     if (destroyed) return;
     session = state;
-    if (state.kind !== 'ready') return;
+    if (state.kind !== 'ready' || !transport) return;
     if (transport.name === 'paired' && !pushClient) {
       const client = givenPush ?? createPushClient();
       pushClient = client;

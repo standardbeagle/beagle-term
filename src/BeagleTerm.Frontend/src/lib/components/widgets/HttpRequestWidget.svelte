@@ -8,6 +8,7 @@
    * typed credentials came back blank, and hands the panel store its data so the binding persists.
    */
   import { count } from '$lib/utils/formats.svelte';
+  import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import { onMount, untrack } from 'svelte';
   import HttpJsonNode from './HttpJsonNode.svelte';
   import {
@@ -22,7 +23,7 @@
     /** The panel's client: every call goes to the panel's host. */
     client: HttpPanelClient;
     connected?: boolean;
-    onData?: (data: Record<string, unknown>) => void;
+    onData?: OnPanelData;
   }
 
   let { data, client, connected = true, onData }: Props = $props();
@@ -84,7 +85,8 @@
   function emit(snap: HttpPanelData): void {
     const next = { request: snap.request, response: snap.response } as Record<string, unknown>;
     emitted = next;
-    onData?.(next);
+    // Newer than a restored panel's refill that is still out: that one has the request before the edit.
+    onData?.(next, { asked: nextRead() });
   }
 
   function edit(mutate: (r: HttpRequestSpec) => void): void {
