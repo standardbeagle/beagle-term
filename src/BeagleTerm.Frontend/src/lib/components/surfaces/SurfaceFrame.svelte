@@ -43,8 +43,8 @@
     };
     const hrefOf = (a) => {
       const href = (a.getAttribute('href') ?? a.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ?? '\\0').trim();
-      // A javascript: link is the page's own button: the engine runs it, in here.
-      return href === '\\0' || /^javascript:/i.test(href.replace(/[\\t\\n\\r]/g, '')) ? null : href;
+      // An empty javascript: address (\`javascript:void(0)\`) belongs to a click handler of the page's, which has done the work.
+      return href === '\\0' || /^javascript:(void)?\\W*(0|null)?\\W*$/i.test(href.replace(/[\\t\\n\\r]/g, '')) ? null : href;
     };
     // From the event's path, so a link around a shadow root counts.
     const linkAt = (e) => {

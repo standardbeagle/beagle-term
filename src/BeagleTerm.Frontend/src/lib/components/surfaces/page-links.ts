@@ -38,6 +38,7 @@ export function pageLinkTarget(href: string): { kind: 'web' | 'app'; url: string
     return { kind: 'none', why: 'It is not a full web address, and this page has none of its own to complete it with.' };
   }
   if (isWebLink(url.href)) return { kind: 'web', url: url.href };
+  if (url.protocol === 'javascript:') return { kind: 'none', why: 'A script in a link does not run in a page shown here. A button in the page can do this.' };
   if (url.protocol === 'mailto:' || url.protocol === 'tel:') return { kind: 'app', url: url.href };
   return { kind: 'none', why: `Links that start with "${url.protocol}" are not opened from a page.` };
 }

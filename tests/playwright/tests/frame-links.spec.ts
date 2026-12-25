@@ -23,6 +23,7 @@ const HTML = `<h1>Report</h1>
 <p><a href="https://example.com/three" onclick="event.stopPropagation()">The third page</a></p>
 <p><a href="https://example.com/four" onclick="event.stopPropagation(); event.preventDefault()">The page's own</a></p>
 <p><a href="javascript:void(document.querySelector('h1').textContent = 'Report, read')">Mark read</a></p>
+<p><a href="javascript:void(0)" onclick="document.querySelector('h1').textContent = 'Report, marked'">Tick it off</a></p>
 <p><a href="#end">To the end</a></p>
 <p><button id="by-script">Script</button></p>
 <div style="height:3000px"></div><h2 id="end">The end</h2>
@@ -104,12 +105,11 @@ for (const [name, viewport] of [['window', { width: 1280, height: 800 }], ['phon
     expect(context.pages()).toHaveLength(1);
     await expect(card.getByTestId('frame-left')).toHaveCount(0);
     await expect(posted.getByRole('heading', { name: 'Report' })).toBeAttached();
-    if (name === 'window') {
-      // Last: the page's own link runs in the page.
-      page.on('console', (m) => console.log(`page says: ${m.text().slice(0, 300)}`));
-      await link('Mark read').click();
-      await expect(posted.getByRole('heading', { name: 'Report, read' })).toBeAttached();
-      expect(opened).toHaveLength(4);
-    }
+    // A script in a link does not run in here, and that is said; a link with a click handler of its own is the page's button.
+    await link('Mark read').click();
+    await expect(said).toContainText('Not opened: javascript:');
+    await link('Tick it off').click();
+    await expect(posted.getByRole('heading', { name: 'Report, marked' })).toBeAttached();
+    expect(opened).toHaveLength(4);
   });
 }
