@@ -227,7 +227,7 @@ describe('a project', () => {
     waits[0] = { ...waits[0], kind: 'permission', surfaceId: null, noticeId: null };
     const summary = summaryOf(s) as Reply;
     const terminal = summary.hosts[0].summary!.projects[0].terminals[0];
-    const asks = (id: string, question: string) => ({ id, question, detail: [], choices: [{ index: 1, label: 'Yes', title: 'Yes' }] });
+    const asks = (id: string, question: string) => ({ id, question, detail: [], choices: [{ index: 1, label: 'Yes', title: 'Yes' }, { index: 2, label: 'No', title: 'No' }] });
     terminal.prompt = asks('p-1', 'Run the tests?');
     await show(s, ORCHARD, summary);
     const read = world.answer!;
@@ -240,9 +240,9 @@ describe('a project', () => {
     const choice = () => all('[data-testid="plan-waits"]')[0].querySelector<HTMLButtonElement>('[data-testid="prompt-choice"]')!;
     await vi.waitFor(() => { flushSync(); expect(choice().disabled).toBe(false); }, { timeout: 5_000 });
     press(choice());
-    await settle();
     const row = all('[data-testid="plan-waits"]')[0];
-    expect(words(row.querySelector('.t'))).toBe('Delete the index?');
+    await vi.waitFor(() => { flushSync(); expect(words(row.querySelector('.t'))).toBe('Delete the index?'); }, { timeout: 5_000 });
+    expect(row.isConnected).toBe(true);
     expect(words(row.querySelector('[data-testid="prompt-result"]'))).toBe('Nothing was sent. The question changed.');
   });
 

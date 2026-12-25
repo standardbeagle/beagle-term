@@ -31,7 +31,7 @@ vi.mock('$lib/stores/rpc', () => ({
 }));
 vi.mock('$lib/stores/posts.svelte', () => ({ posts: {
   all: [{ id: 'post-1', hostKey: 'local', from: { processId: 't-auth' }, surface: { id: 's-1' } }], closed: []
-} }));
+}, notices: { openPanel: () => {}, unreadCount: () => 0 } }));
 vi.mock('$lib/utils/post-open', () => ({ openPostInColumn: async (p: { id: string }) => { opened.posts.push(p.id); return true; } }));
 vi.mock('$lib/stores/browser-open', () => ({ openPage: async (r: unknown) => { opened.pages.push(r); return null; } }));
 vi.mock('$lib/stores/show-terminal', () => ({
