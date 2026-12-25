@@ -11,6 +11,8 @@
 // Safety: once a change was announced, a window that listens shows the list as it is (`a-source-there-is-listed`,
 // `a-source-gone-is-not-listed`).
 //
+// Both have steps of their own (`forgotten`, `returnsToNone`, `returnsToIt`), so that a walk comes to each with a last word kept.
+//
 // Driven with no pause point: the sources' own word Changed waits in the driver until the step that says it.
 model "backlog-sources-told"
 fixture "a-backlog-nobody-watches"
@@ -57,10 +59,15 @@ machine "Change" {
         effect instance="last" from="There" to="None"
         effect instance="window" from="SeesIt" to="SeesNone"
     }
-    action "saidToNobody" environment=#true description="nobody listens: the last word is forgotten" {
+    action "saidToNobody" environment=#true description="nobody listens, and there is no last word" {
         move from="Made" to="Quiet"
         roles "daemon"
-        requires "window is Away" bound=#true
+        requires "window is Away and last is Nothing" bound=#true
+    }
+    action "forgotten" environment=#true description="nobody listens: the last word is forgotten" {
+        move from="Made" to="Quiet"
+        roles "daemon"
+        requires "window is Away and not (last is Nothing)" bound=#true
         effect instance="last" from="None" to="Nothing"
         effect instance="last" from="There" to="Nothing"
     }
@@ -82,14 +89,24 @@ machine "Window" {
     action "comesToNone" environment=#true description="a window comes, and reads that there is no source" {
         move from="Away" to="SeesNone"
         roles "daemon"
-        requires "source is None" bound=#true
+        requires "source is None and last is Nothing" bound=#true
+    }
+    action "returnsToNone" environment=#true description="a window comes after a last word it has not heard: that word is forgotten, and it reads that there is no source" {
+        move from="Away" to="SeesNone"
+        roles "daemon"
+        requires "source is None and not (last is Nothing)" bound=#true
         effect instance="last" from="None" to="Nothing"
         effect instance="last" from="There" to="Nothing"
     }
     action "comesToIt" environment=#true description="a window comes, and reads the source" {
         move from="Away" to="SeesIt"
         roles "daemon"
-        requires "source is There" bound=#true
+        requires "source is There and last is Nothing" bound=#true
+    }
+    action "returnsToIt" environment=#true description="a window comes after a last word it has not heard: that word is forgotten, and it reads the source" {
+        move from="Away" to="SeesIt"
+        roles "daemon"
+        requires "source is There and not (last is Nothing)" bound=#true
         effect instance="last" from="None" to="Nothing"
         effect instance="last" from="There" to="Nothing"
     }

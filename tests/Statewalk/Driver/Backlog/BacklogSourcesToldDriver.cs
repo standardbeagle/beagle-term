@@ -11,7 +11,7 @@ namespace BeagleTerm.Statewalk;
 /// models/backlog-sources-told.kdl: BacklogRpcHandler with one project, a source that comes and goes, and windows that do too.
 ///
 /// Bindings: adds and removes = backlog.addSource and backlog.removeSource; what the sources have to say about it (their Changed)
-/// waits here until said…. comes… = a new connection that subscribes (backlog.list) and reads backlog.sources, as the page does;
+/// waits here until said… or forgotten. comes… and returns… = a new connection that subscribes (backlog.list) and reads backlog.sources, as the page does;
 /// leaves… = CleanupClient, as the daemon calls it.
 /// Observed: the list the window read or was last sent, and by reflection the last word the daemon keeps, which the wire never shows.
 /// </summary>
@@ -58,11 +58,11 @@ sealed class BacklogSourcesToldDriver : IScenarioDriver, IBacklogSource
                 if (Rpc.Refusal(await Rpc.CallAsync(_backlog, _cli, "backlog.removeSource", new JsonObject { ["id"] = _source })) is { } notRemoved) return notRemoved;
                 _source = null;
                 return Reply.Done();
-            case "saidThere" or "saidNone" or "saidToNobody":
+            case "saidThere" or "saidNone" or "saidToNobody" or "forgotten":
                 if (_waiting.Count == 0) return Reply.Fault("the sources had nothing to say");
                 while (_waiting.TryDequeue(out var word)) word();
                 return Reply.Done();
-            case "comesToNone" or "comesToIt":
+            case "comesToNone" or "comesToIt" or "returnsToNone" or "returnsToIt":
                 _window = new Peer();
                 if (Rpc.Refusal(await Rpc.CallAsync(_backlog, _window, "backlog.list", new JsonObject { ["subscribe"] = true })) is { } deaf) return deaf;
                 var list = await Rpc.CallAsync(_backlog, _window, "backlog.sources", []);
