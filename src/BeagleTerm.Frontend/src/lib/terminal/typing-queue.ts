@@ -222,12 +222,14 @@ export function createTypingQueue(deps: TypingQueueDeps) {
       why ??= 'full';
       return;
     }
-    if (!waiting.length) {
+    // A field emptied while it is changed still stands for what waited.
+    if (!waiting.length && why !== 'editing') {
       meantFor = place;
       wasAway = !linkUp;
     } else if (meantFor !== null && place !== null && place !== meantFor) {
       // Typed at another program than what waits already, and all of it goes to one: the user says which.
-      why ??= 'elsewhere';
+      if (why === 'editing') whyBefore ??= 'elsewhere';
+      else why ??= 'elsewhere';
     }
     waiting.push(piece);
     waitingLength += piece.data.length;
@@ -253,7 +255,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     waiting = pieces;
     closeBehindActs();
     waitingLength = pieces.reduce((n, p) => n + p.data.length, 0);
-    if (!pieces.length) wasAway = false;
+    if (!pieces.length && why !== 'editing') wasAway = false;
   }
 
   const stalled = () => {
@@ -350,10 +352,15 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   /** Another window has the terminal: this one hears no more of it, so it shows no letter until it has it back. */
   function unheld(): void {
     elsewhere = true;
-    // Emptied to type it anew: the old text is all there is.
-    if (why === 'editing' && !changing) setWaiting([...asItWas, ...waiting]);
+    ask(false);
+    refill();
     if (shows !== 'hidden') doubt(true, true);
     if (why === 'editing') closeEdit();
+  }
+
+  /** The edit ends without the user. What they emptied to type it anew is all there is of it. */
+  function refill(): void {
+    if (why === 'editing' && !changing) setWaiting([...asItWas, ...waiting]);
   }
 
   /** This window is told again. */
@@ -426,6 +433,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     if (sent.length && uncertain) mayBeTyped = true;
     const back = sent.flatMap((s) => s.pieces);
     newRun();
+    refill();
     setWaiting([...back, ...waiting]);
     // The word on what typing shows was about the program these were for.
     shows = shows === 'hidden' ? shows : 'unknown';
@@ -451,7 +459,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
 
   function linkDown(): void {
     linkUp = false;
-    if (waiting.length) wasAway = true;
+    if (waiting.length || why === 'editing') wasAway = true;
   }
 
   function linkBack(): void {
@@ -459,7 +467,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     if (sent.length && !numbered) return giveUp('unknown', true);
     for (const s of sent) {
       const old = deps.now() - s.pieces[0].at >= ASK_AFTER_MS;
-      if (!putAgain(s, old ? NOWHERE : (s.place ?? NOWHERE))) return;
+      if (!putAgain(s, old ? NOWHERE : (s.guard ?? s.place ?? NOWHERE))) return;
     }
     pump();
   }
@@ -468,6 +476,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     // What was on its way when the link went may never have arrived; what did, the session server gives back itself.
     const back = linkUp ? [] : sent.flatMap((s) => s.pieces);
     newRun();
+    refill();
     if (back.length) {
       mayBeTyped = true;
       setWaiting([...back, ...waiting]);
@@ -576,6 +585,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   function ask(on: boolean): void {
     const may = on && revealable();
     for (const p of pending()) p.asked = may;
+    if (!may) for (const p of asItWas) p.asked = false;
   }
 
   const pending = () => [...taken, ...sent].flatMap((s) => s.pieces).concat(waiting);

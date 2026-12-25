@@ -91,7 +91,10 @@ function rig(opts: { numbers?: boolean; deaf?: boolean } = {}) {
     hold() { held = true; },
     letGo() { held = false; draw(); },
     become(next: Program) { program = next; },
-    /** The same, and the session server says so before the program's output, as it does while the link is up. */
+    /**
+     * The same, and the session server says so. It does before the program's output while keys are pending there or letters may
+     * show, and within TypedEchoWatch.Every of it otherwise; what is typed in that moment counts as typed at the program before.
+     */
     front(next: Program) {
       program = next;
       const told = { run: 0, through: 0, shows: shows(), place: program } as const;
@@ -651,6 +654,56 @@ describe('typing queue', () => {
     expect(t.typed()).toBe('abc');
   });
 
+  it.each([['done', 'b!'], ['emptied and put back', null]])('nor when the second one is typed at while the text is being changed: %s', (_, text) => {
+    const t = rig();
+    t.rest();
+    t.queue.type('a');
+    t.pass(HOLD_MS);
+    t.queue.type('b');
+    expect(t.queue.edit()).toBe('b');
+    if (text === null) t.queue.drafted('');
+    t.front('editor');
+    t.hear();
+    t.queue.type('c');
+    t.queue.edited(text);
+    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'elsewhere' });
+    t.front('shell');
+    t.settle();
+    expect(t.typed()).toBe('a');
+    t.queue.sendAnyway();
+    t.settle();
+    expect(t.typed()).toBe(`a${text ?? 'b'}c`);
+  });
+
+  it('what waited for one program and was lost on its way does not go again to another', () => {
+    const t = rig();
+    t.rest();
+    t.queue.type('a');
+    t.pass(HOLD_MS);
+    t.queue.type('b');
+    t.front('editor');
+    t.deliver();
+    while (t.hear());
+    // 'b' goes out under the shell's name while the page knows that the editor is in front, and is lost.
+    expect(t.sent.at(-1)).toMatchObject({ data: 'b', typed: { place: 'shell' } });
+    t.drop();
+    t.back();
+    t.settle();
+    expect(t.typed()).toBe('a');
+    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'elsewhere', waiting: 1 });
+  });
+
+  it('an edit that ends by itself keeps the text the user had emptied', () => {
+    const t = rig();
+    t.rest();
+    t.drop();
+    t.queue.type('abc');
+    t.queue.edit();
+    t.queue.drafted('');
+    t.queue.programEnded();
+    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'ended', waiting: 3 });
+  });
+
   it('a late refusal of a run that was given up says nothing about the keys since', () => {
     const t = rig();
     t.queue.type('a');
@@ -726,12 +779,12 @@ function walk(steps: Iterable<number>, faulty: { numbers?: boolean; deaf?: boole
   t.rest();
   let next = 0x4e00;
   /** `for`: what was in front then. `at`: what the page knew to be, so what the user typed it at. `blind`: typed before the page could know that somebody else's Enter had started something. */
-  const typed: { key: string; for: Program; at: Program; drops: number; blind: boolean }[] = [];
+  const typed: { key: string; for: Program; at: Program; drops: number; blind: boolean; behind: boolean }[] = [];
   let anothers = false;
   const key = (behindEnter = false) => {
     const k = String.fromCharCode(next++);
     const goesTo = (p: Program) => (!behindEnter ? p : p === 'shell' ? 'password' : 'shell');
-    typed.push({ key: k, for: goesTo(t.program()), at: goesTo(t.known()), drops, blind: anothers && !t.current() });
+    typed.push({ key: k, for: goesTo(t.program()), at: goesTo(t.known()), drops, blind: anothers && !t.current(), behind: behindEnter });
     return k;
   };
   let discards = 0;
@@ -741,6 +794,9 @@ function walk(steps: Iterable<number>, faulty: { numbers?: boolean; deaf?: boole
   const allowed = new Set<string>();
   let drops = 0;
   let checked = 0;
+  let named = 0;
+  /** What the user adds to the text they are changing. */
+  let more = '';
   let away = false;
   /** Text thrown away is dropped, on purpose, once it may be a password. */
   let thrown = 0;
@@ -760,7 +816,7 @@ function walk(steps: Iterable<number>, faulty: { numbers?: boolean; deaf?: boole
       case 6: t.pass(HOLD_MS); t.queue.tick(); break;
       case 7: t.front('editor'); break;
       case 8:
-        if (t.queue.view().state === 'asking') { for (const k of typed) allowed.add(k.key); t.queue.sendAnyway(); }
+        if (t.queue.view().state === 'asking' && t.queue.view().why !== 'editing') { for (const k of typed) allowed.add(k.key); t.queue.sendAnyway(); }
         break;
       case 9: {
         const { waiting } = t.queue.view();
@@ -777,13 +833,19 @@ function walk(steps: Iterable<number>, faulty: { numbers?: boolean; deaf?: boole
       case 14: t.another(); anothers = true; break;
       case 15: t.queue.type(`${key()}\r${key(true)}`); break;
       case 16: {
+        const open = t.queue.view().why === 'editing';
         const text = t.queue.edit();
         if (text === null) break;
-        const more = key();
+        if (!open) {
+          more = String.fromCharCode(next++);
+          break;
+        }
+        typed.push({ key: more, for: t.program(), at: t.known(), drops, blind: false, behind: false });
         allowed.add(more);
         t.queue.edited(`${text}\n${more}`);
         break;
       }
+      case 17: t.queue.edited(null); break;
     }
     dropped();
     for (const p of t.queue.view().pieces) if ('text' in p) for (const c of p.text) seen.add(c);
@@ -791,6 +853,12 @@ function walk(steps: Iterable<number>, faulty: { numbers?: boolean; deaf?: boole
     const got = t.typed().replaceAll('\r', '');
     if (new Set(got).size !== got.length) return `typed twice: ${steps}`;
     if (!broughtBack && [...got].some((c, i) => i > 0 && c < got[i - 1])) return `out of order: ${steps}`;
+    for (; named < t.sent.length; named++) {
+      const { data, typed: { place } } = t.sent[named];
+      if (place !== 'shell' && place !== 'password' && place !== 'editor') continue;
+      const other = typed.some((k) => !k.behind && k.at !== place && data.includes(k.key) && !allowed.has(k.key));
+      if (other) return `under another program's name: ${steps}`;
+    }
     for (; checked < t.got.length; checked++) {
       const { data, by } = t.got[checked];
       for (const c of data.replaceAll('\r', '')) {
@@ -802,6 +870,7 @@ function walk(steps: Iterable<number>, faulty: { numbers?: boolean; deaf?: boole
     }
   }
   // Nothing vanishes: with the link back and the user's yes, every key they did not throw away has arrived.
+  t.queue.edited(null);
   if (away) t.back();
   t.letGo();
   for (let i = 0; i < 60; i++) {
@@ -834,7 +903,7 @@ function shortest(steps: number[], fault: string, faulty = {}): string {
 }
 
 describe('typing queue, walked', () => {
-  const ACTIONS = 17;
+  const ACTIONS = 18;
 
   it('every sequence of four steps loses, doubles, reorders, misdirects and shows nothing', () => {
     const faults: string[] = [];
