@@ -140,7 +140,7 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
             return (null, $"It was not moved. {removed.Refusal}. It is listed on both hosts now: let one go on, and remove the other.", removed.Reason);
         }
         if (!removed.Done)
-            return (null, "Its host did not say whether the item is gone. A copy is held back on the other host: let it go on once the first is removed.", "no-word");
+            return (null, "Its host did not say whether the item is gone. A copy is held back on the other host. If the item is still listed on its own host, compare the two first: a change made during the move is only there. Then remove one and let the other go on.", "no-word");
 
         if (wasHeld) return (newId, null, null);
         var goesOn = await AskAsync(there, "backlog.hold", new { id = newId, held = false }).ConfigureAwait(false);

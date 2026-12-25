@@ -24,6 +24,8 @@ function createWorkActs() {
     const { [about]: _before, ...rest } = refused;
     refused = text === null ? rest : { ...rest, [about]: text };
   }
+  const refuse = (r: Pick<WorkRow, 'key' | 'hostKey' | 'item'>, what: string, why: string) =>
+    say(r.key, `Couldn't ${what} "${r.item.title}" on ${hostInText(hostLabelOf(r.hostKey))}: ${why.replace(/\.$/, '')}.`);
   async function run(r: Pick<WorkRow, 'key' | 'hostKey' | 'item'>, what: string, act: () => Promise<string | null>): Promise<boolean> {
     if (busy[r.key]) return false;
     busy = { ...busy, [r.key]: true };
@@ -31,7 +33,7 @@ function createWorkActs() {
     const why = await act();
     const { [r.key]: _done, ...rest } = busy;
     busy = rest;
-    if (why) say(r.key, `Couldn't ${what} "${r.item.title}" on ${hostInText(hostLabelOf(r.hostKey))}: ${why.replace(/\.$/, '')}.`);
+    if (why) refuse(r, what, why);
     return why === null;
   }
   async function onHost(hostKey: string, about: string, what: string, act: Promise<string | null>) {
@@ -46,6 +48,8 @@ function createWorkActs() {
   return {
     isBusy: (key: string): boolean => busy[key] === true,
     get refused(): Array<{ about: string; text: string }> { return Object.entries(refused).map(([about, text]) => ({ about, text })); },
+    /** Says why an act was not even asked for. */
+    refuse,
     putAway(about: string) { say(about, null); },
     /** Tests only: forgets what is asked, refused and written. */
     reset() { busy = {}; refused = {}; drafts = {}; },

@@ -102,6 +102,10 @@ public class BacklogReadinessTests
         // The folder around a shared file is not shared.
         Assert.Equal(NotReady.Overlaps, Weigh(Item("a", Plan(["docs"])), Item("b", Plan(["docs/guide.md"]), holds: true)).Why);
         Assert.Equal("Mine.", SharedFiles.For([new("CHANGELOG.md", "Mine.")]).Of("CHANGELOG.md")!.Merge);
+        // A folder at the root has no slash in it once the one at its end is taken off.
+        var generated = SharedFiles.For([new("generated", "Generate it again.")]);
+        Assert.NotNull(generated.Of("generated/api/a.ts"));
+        Assert.Null(generated.Of("generated-by-hand/a.ts"));
     }
 
     [Fact]

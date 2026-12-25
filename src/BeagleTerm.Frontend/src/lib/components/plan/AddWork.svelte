@@ -27,7 +27,10 @@
   const planned = $derived(!!backlogStore.host(addWork.place.hostKey)?.plans);
 
   const fit = createHostFit();
+  /** A host that comes or goes changes the answer, a change in one's backlog does not. */
+  const connected = $derived(backlogStore.hosts.map((h) => h.hostKey).join('\n'));
   $effect(() => {
+    void connected;
     const q = { project: addWork.place.project, agent: addWork.agent, hostKey: addWork.place.hostKey };
     untrack(() => (q.project && backlogStore.hosts.length > 1 ? void fit.ask(q) : fit.forget()));
   });
