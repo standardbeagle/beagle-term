@@ -108,7 +108,7 @@ describe('dockHostLines', () => {
     const b3 = since.find((l) => l.name === 'buildhost3')!;
     expect(b3.downSince).toBe(NOW - 12 * 60_000);
     expect(dockHostLineLabel(b3, NOW)).toContain('buildhost3, offline 12m, 0 running');
-    expect(dockHostLineLabel(lines.find((l) => l.name === 'mac')!)).toContain('CPU – booked');
+    expect(dockHostLineLabel(lines.find((l) => l.name === 'mac')!)).toContain('mac, stale, CPU not measured, memory not measured, 0 running');
   });
 });
 
