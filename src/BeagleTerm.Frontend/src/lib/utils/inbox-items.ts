@@ -751,10 +751,10 @@ export function buildInbox(src: InboxSources): InboxLists {
       key,
       item: { kind: 'request', key, request: 'secret', requestId: key, hostKey },
       section: 'needs',
-      // The host is the second line's: after a long name it was cut off here.
+      // The host is the second line's: after a long name it was cut off here. That line is short too, so a long host fits beside a wide font.
       title: names.length === 1 ? `Use ${names[0]}?` : `Use ${names.length} secrets?`,
       orb: 'needs',
-      phrases: [`${host} waits for your answer`, ...(names.length > 1 ? [names.join(', ')] : [])],
+      phrases: [`${host} is waiting`, ...(names.length > 1 ? [names.join(', ')] : [])],
       where: [host],
       status: onScreen ? 'Dialog open' : undefined,
       since: Math.min(...secrets.map((s) => s.since)),
