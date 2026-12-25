@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using BeagleTerm.SessionServer.Shutdown;
+using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
