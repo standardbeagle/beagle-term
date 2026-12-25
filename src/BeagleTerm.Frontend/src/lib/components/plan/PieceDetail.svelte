@@ -96,6 +96,8 @@
   dl { display: grid; grid-template-columns: 7.6em minmax(0, 1fr); align-items: baseline; gap: 6px 10px; margin: 0; }
   /* As tall as a finger needs, and no taller in the text than its words: the rows stay evenly apart. */
   :global([data-input-mode='touch'] .plan-parts.plan-parts) dl :global(.plan-link) { padding-block: 11px; margin-block: -11px; }
+  /* Buttons under such a link, or above one, keep out of its reach. */
+  :global([data-input-mode='touch'] .plan-parts.plan-parts) dl :global(.acts) { margin-block: 12px; }
   dt { color: var(--text-muted); }
   dd { margin: 0; overflow-wrap: anywhere; }
   dd small { display: block; font-size: 0.86em; color: var(--text-muted); }
