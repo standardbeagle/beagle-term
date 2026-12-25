@@ -965,10 +965,11 @@ describe('one-shot restore subscriptions', () => {
     // Correlated now (rpc.ts mints the id), so match the routing field rather than the whole body.
     expect(sent('sm:get-history')).toEqual([expect.objectContaining({ sessionManagerId: 'sm-1' })]);
     expect(typeof sent('sm:get-history')[0].correlationId).toBe('string');
-    expect(desktopStore.trackedSubscriptionCount).toBe(baseline + 2);
+    // One per reply, and the history request's listener for commands that end meanwhile.
+    expect(desktopStore.trackedSubscriptionCount).toBe(baseline + 3);
 
     emit('sm:processes', { sessionManagerId: 'sm-1', processes: [{ id: 'process:old', kind: 'pty', state: 'running', name: 'htop' }] });
-    expect(desktopStore.trackedSubscriptionCount).toBe(baseline + 1);
+    expect(desktopStore.trackedSubscriptionCount).toBe(baseline + 2);
 
     emit('sm:history', { sessionManagerId: 'sm-1', entries: [] });
     expect(desktopStore.trackedSubscriptionCount).toBe(baseline);
@@ -988,7 +989,7 @@ describe('one-shot restore subscriptions', () => {
     await Promise.resolve();
 
     emit('sm:processes', { sessionManagerId: 'sm-other', processes: [] });
-    expect(desktopStore.trackedSubscriptionCount).toBe(baseline + 2);
+    expect(desktopStore.trackedSubscriptionCount).toBe(baseline + 3);
 
     emit('sm:processes', { sessionManagerId: 'sm-1', processes: [] });
     emit('sm:history', { sessionManagerId: 'sm-1', entries: [] });
