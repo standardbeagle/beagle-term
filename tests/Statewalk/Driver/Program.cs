@@ -95,6 +95,8 @@ static class Program
                                 DesktopShutdownRaceDriver.Fixture => new DesktopShutdownRaceDriver(Path.Combine(scratch, "ds" + Guid.NewGuid().ToString("N")[..8])),
                                 TakeoverDriver.Fixture => new TakeoverDriver(Path.Combine(scratch, "t" + Guid.NewGuid().ToString("N")[..8])),
                                 LeaseExitDriver.Fixture => new LeaseExitDriver(),
+                                ReservationExitDriver.Fixture => new ReservationExitDriver(),
+                                ReservationForwardDriver.Fixture => new ReservationForwardDriver(),
                                 WaiterDriver.Fixture => new WaiterDriver(),
                                 EscalationDriver.Fixture => new EscalationDriver(),
                                 LongRunDriver.Fixture => new LongRunDriver(),

@@ -201,6 +201,8 @@ the poll inside `FleetMachinePoller.Run`.
 |---|---|---|
 | `lease-takeover-race` | `hub-restarting-holding-l1` (`Fleet/TakeoverDriver`) | `fleet.own.beforeRestore`, `fleet.route.owned` |
 | `lease-exit-race` | `runner-a-free-t1` (`Fleet/LeaseExitDriver`) | `fleet.lease.proven`, `fleet.lease.inserted` |
+| `reservation-exit-race` | `a-terminal-that-reserves-here` (`Fleet/ReservationExitDriver`) | `fleet.reserve.proven`, `fleet.reserve.started` |
+| `reservation-forward-race` | `a-terminal-that-reserves-on-hub` (`Fleet/ReservationForwardDriver`) | none: the real window backend runs between the two handlers, and the driver holds its request and its answer |
 | `lease-waiter-race` | `runner-a-held-l1-queued-on-c1` (`Fleet/WaiterDriver`) | `fleet.waiter.untied` |
 | `overuse-escalation-race` | `runner-a-agent-told` (`Fleet/EscalationDriver`) | `fleet.overuse.escalating`, `fleet.overuse.asked` |
 | `machine-poll-race` | `runner-a-hold-waiting` (`Fleet/PollDriver`) | the fake tman's `poll.started`, `poll.printed` |
