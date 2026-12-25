@@ -37,11 +37,13 @@ vi.mock('$lib/stores/ui-actions-wiring', () => ({ actionRoute: () => null }));
 import axe from 'axe-core';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import NextDays from './NextDays.svelte';
+import { withGoals } from './goal-fixtures';
 import { LOCAL, NOW, UNDO, answerPlan, scenes, type PlanScene, type SceneName } from './plan-fixtures';
 import '$lib/stores/host-links.svelte';
 import '$lib/stores/plan-shell-window';
 import { MAY_NOT_MOVE, planAccess } from '$lib/stores/plan-access.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
+import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
 import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 
@@ -88,6 +90,7 @@ afterEach(async () => {
   planView.close();
   planAccess.reset();
   projectPlanStore.reset();
+  projectGoalsStore.reset();
   host.remove();
   useFormats(resolveFormats());
 });
@@ -125,6 +128,15 @@ describe('the next days', () => {
     expect(words(one(id('days-accounts')))).toContain('Empty 15:50 to 18:20');
     const assumed = words(one(id('days-assumes')));
     for (const s of ['Machines count as they are now', 'A reserved start is kept', 'go on at today\'s pace', 'Times are measured from']) expect(assumed).toContain(s);
+  });
+
+  it('says which goal a move makes late, and nothing of those it leaves alone', async () => {
+    await show(withGoals());
+    await pick('b-load', 'bottom');
+    expect(all(`${id('move-goals')} li`).map(words)).toEqual([expect.stringMatching(/^Spring release \(11 Mar\) may miss its day: /)]);
+    press(one(id('move-cancel'))!);
+    await settle();
+    expect(one(id('move-goals'))).toBeNull();
   });
 
   it('is one quiet line where a source is not there', async () => {
