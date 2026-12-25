@@ -145,6 +145,25 @@ describe('output gate', () => {
     expect(written).toEqual(['screen']);
   });
 
+  it('behind the lock screen it writes once a second, and a burst past the cap is written, never dropped', () => {
+    gate.setMode('resting');
+    gate.push(bytes('12'));
+    t.advance(HIDDEN_FLUSH_MS - 1);
+    expect(written).toEqual([]);
+    t.advance(1);
+    expect(written).toEqual(['12']);
+    gate.push(bytes('123456'));
+    gate.push(bytes('7890AB')); // 12 > cap 10
+    expect(written).toEqual(['12', '1234567890AB']);
+    expect(gate.lost).toBe(false);
+    expect(discarded).toBe(0);
+    expect(t.pendingCount()).toBe(0);
+    gate.push(bytes('more'));
+    gate.setMode('visible');
+    expect(written).toEqual(['12', '1234567890AB', 'more']);
+    expect(resyncs).toBe(0);
+  });
+
   it('shows held output at once when the terminal is seen again', () => {
     gate.setMode('hidden');
     gate.push(bytes('held'));

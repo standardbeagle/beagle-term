@@ -206,7 +206,7 @@
   data-font-px={fontPx.toFixed(1)} data-fit={(!wrap && chosen === null) || undefined} data-wrap={wrap}
   data-drag={drag}>
   <div class="tools" role="toolbar" aria-label="Text size">
-    <span class="geom">{screen.cols}×{screen.rows}{#if screen.alt} · full screen{/if}</span>
+    <span class="geom">{screen.cols}×{screen.rows}{#if screen.alt}{' '}· full screen{/if}</span>
     <div class="sizes">
       {#if onlinks}
         <button type="button" class="zoom links" onclick={() => onlinks?.(screenLinks)} data-testid="watch-links"

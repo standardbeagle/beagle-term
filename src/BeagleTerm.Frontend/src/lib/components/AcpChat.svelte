@@ -488,8 +488,8 @@
     sendAttach(sessionId, takeover) {
       reattachFailure = null;
       kept.lastReplayedPermission = null;
-      // The host answers a retry that overlaps its first replay without replaying again, and a
-      // retry goes out under a fresh id, so the slow first attempt cannot bind this chat either.
+      // The host answers every attach with the whole conversation. A retry goes out under a fresh id, so
+      // only its own answer binds, and the slow first one's replay is not shown as well.
       send('acp:attach', {
         sessionId, correlationId: session.correlationId, sessionManagerId,
         // Only ever the holder a refusal named, after the user chose to displace it.
@@ -531,7 +531,8 @@
   }, {
     // The chat's session, read at each use: the start in flight is the session's, not this mount's.
     get pendingStart() { return session.pendingStart; },
-    set pendingStart(v) { session.pendingStart = v; }
+    set pendingStart(v) { session.pendingStart = v; },
+    get replacedAttempts() { return session.replacedAttempts; }
   });
 
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
@@ -542,8 +543,8 @@
       // to a retried attach whose first answer arrived after all — binding again would re-record
       // the attachment and re-run the initial prompt. The recovered transcript this chat replaced
       // is closed in the same step this chat's own record is written below, so a reload never
-      // restores both.
-      if (!lifecycle.bind(payload.correlationId, payload.sessionId)) return;
+      // restores both — unless the agent refused to resume it, when it is the only copy and stays.
+      if (!lifecycle.bind(payload.correlationId, payload.sessionId, contextRestored(payload) === false)) return;
       kept.permission = parseAcpPermission(payload.permission);
       if (payload.queues === true) kept.queueSupported = true;
       bindCreated(payload.sessionId);
@@ -1027,6 +1028,7 @@
 
     const unsubError = lifecycle.on<{ sessionId?: string | null; error: string; correlationId?: string; requestId?: string }>('acp:error', (payload) => {
       if (!sess.isOurReply(payload, attachSessionId)) return;
+      if (lifecycle.refusesAnotherAttempt(payload.correlationId)) return;
       const unbound = !sess.sessionId;
       let heldOffer: typeof reattachFailure = null;
 
@@ -1169,7 +1171,8 @@
     });
 
     // A restart of a recovered chat (the overlay stamps the chat it replaced on `init`). Only
-    // while this chat is still to be created: once bound, the replaced one is already closed.
+    // while this chat is still to be created: once bound, the replaced one is closed, or, when the agent
+    // refused to go on with it, left alone.
     const restartOf = sess.init?.restartOf;
     lifecycle.setSuperseded(!sess.sessionId && !attachSessionId && typeof restartOf === 'string' && restartOf
       ? restartOf : null);
@@ -1189,8 +1192,13 @@
     } else if (sess.pendingStart?.kind === 'answered') {
       // This chat's create was answered while it was unmounted: the agent is running and already
       // recorded on the desktop (recordUnmountedBinding). Bind it now — never create again.
+      const { resumeRefused } = sess.pendingStart;
       const sessionId = lifecycle.takeAnswered();
-      if (sessionId) bindCreated(sessionId);
+      if (sessionId) {
+        bindCreated(sessionId);
+        // The answer itself is gone with the unmounted chat; what it said about the resume is not.
+        if (resumeRefused) showContinued(sess, { contextRestored: false });
+      }
     } else if (lifecycle.resumePending()) {
       // Remounted while this chat's own create or attach is still out: wait for ITS answer.
       // Sending it again started a second agent that nothing would ever close.
