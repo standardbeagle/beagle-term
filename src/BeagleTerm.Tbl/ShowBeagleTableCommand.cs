@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Management.Automation;
+using System.Management.Automation.Language;
 using System.Text.RegularExpressions;
 
 namespace BeagleTerm.Tbl;
@@ -90,7 +91,7 @@ public sealed class ShowBeagleTableCommand : PSCmdlet
         }
 
         var columns = TableColumns.For(_kept[0], FormatViews);
-        var document = TableDocument.Build(Title ?? DefaultTitle(MyInvocation.Line, MyInvocation.OffsetInLine), columns, _kept, _seen);
+        var document = TableDocument.Build(Title ?? DefaultTitle(MyInvocation.Line, MyInvocation.OffsetInLine, MyInvocation.ScriptLineNumber), columns, _kept, _seen);
         try
         {
             using var run = Start(bctl, document);
@@ -212,23 +213,23 @@ public sealed class ShowBeagleTableCommand : PSCmdlet
     private static readonly Regex CommandWord = new Regex(@"^[A-Za-z][\w.-]*$");
 
     /// <summary>
-    /// The name of the command the rows came from, or "Table". Only a bare command name is taken from the line: its
-    /// arguments stay in the session, since one of them may be a password.
+    /// The name of the command the rows came from, or "Table". Only the name PowerShell's own parser finds is taken: the
+    /// arguments stay in the session, since one of them may be a password. A later line of a longer input gives no name,
+    /// because it can begin inside an argument and PowerShell passes on that line alone.
     /// </summary>
-    internal static string DefaultTitle(string? line, int offset)
+    internal static string DefaultTitle(string? line, int offset, int lineNumber)
     {
-        var name = "Table";
-        if (!string.IsNullOrEmpty(line) && offset > 1 && offset <= line!.Length)
-        {
-            var before = line.Substring(0, offset - 1).TrimEnd();
-            if (before.EndsWith("|", StringComparison.Ordinal))
-            {
-                var start = before.LastIndexOfAny(new[] { ';', '{', '(', '=', '\n' }) + 1;
-                var word = before.Substring(start).TrimStart().Split(' ', '|')[0];
-                if (word.Length <= 60 && CommandWord.IsMatch(word)) name = word;
-            }
-        }
-        return name + " \u00b7 from your prompt";
+        var name = lineNumber == 1 && !string.IsNullOrEmpty(line) ? FirstCommand(line!, offset - 1) : null;
+        return (name is { Length: <= 60 } && CommandWord.IsMatch(name) ? name : "Table") + " \u00b7 from your prompt";
+    }
+
+    /// <summary>The first command of the pipeline that has a later one at <paramref name="at"/>, or null.</summary>
+    private static string? FirstCommand(string line, int at)
+    {
+        var pipeline = Parser.ParseInput(line, out _, out _)
+            .FindAll(a => a is PipelineAst && a.Extent.StartOffset <= at && at < a.Extent.EndOffset, true)
+            .OrderBy(a => a.Extent.EndOffset - a.Extent.StartOffset).FirstOrDefault() as PipelineAst;
+        return pipeline?.PipelineElements[0] is CommandAst first && first.Extent.EndOffset <= at ? first.GetCommandName() : null;
     }
 }
 

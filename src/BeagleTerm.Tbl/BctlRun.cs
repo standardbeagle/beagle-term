@@ -34,11 +34,15 @@ internal sealed class BctlRun : IDisposable
     private readonly BlockingCollection<Step> _steps = new BlockingCollection<Step>();
     private readonly CancellationTokenSource _cancel = new CancellationTokenSource();
     private readonly Task<string> _errors;
+    private readonly Task _sent;
 
-    private BctlRun(Process process)
+    private BctlRun(Process process, string document, bool keepOpen)
     {
         _process = process;
         _errors = process.StandardError.ReadToEndAsync();
+        // bctl may not read before it has reached the session server, and a pipe holds less than a table: neither the
+        // prompt nor Ctrl+C waits for the write.
+        _sent = Task.Factory.StartNew(() => Send(document, keepOpen), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     public static BctlRun Start(string bctl, string arguments, string document, bool keepOpen)
@@ -57,19 +61,26 @@ internal sealed class BctlRun : IDisposable
             },
         };
         process.Start();
-        var run = new BctlRun(process);
+        var run = new BctlRun(process, document, keepOpen);
         new Thread(run.Read) { IsBackground = true, Name = "tbl" }.Start();
+        return run;
+    }
+
+    private void Send(string document, bool keepOpen)
+    {
         try
         {
             // The document is ASCII (Json), so the console's own encoding never touches it.
             var bytes = Encoding.ASCII.GetBytes(document + "\n");
-            var stdin = process.StandardInput.BaseStream;
+            var stdin = _process.StandardInput.BaseStream;
             stdin.Write(bytes, 0, bytes.Length);
             stdin.Flush();
-            if (!keepOpen) process.StandardInput.Close();
+            if (!keepOpen) _process.StandardInput.Close();
         }
-        catch (IOException) { /* it ended early; what it said is read below */ }
-        return run;
+        catch (Exception ex) when (ex is IOException || ex is ObjectDisposedException || ex is InvalidOperationException)
+        {
+            /* bctl ended early: what it said is read in Read */
+        }
     }
 
     /// <summary>What bctl wrote to standard error, without its own name in front.</summary>
@@ -118,22 +129,32 @@ internal sealed class BctlRun : IDisposable
         catch (OperationCanceledException) { return null; }
     }
 
-    /// <summary>Ends the wait at once. Closing standard input is what tells bctl.</summary>
+    /// <summary>
+    /// Ends the wait at once. Closing standard input is what tells bctl; one that has not taken the whole document yet has
+    /// published nothing and is ended.
+    /// </summary>
     public void Cancel()
     {
         try { _cancel.Cancel(); } catch (ObjectDisposedException) { return; }
-        CloseInput();
+        EndInput();
     }
 
-    private void CloseInput()
+    private void EndInput()
     {
-        try { _process.StandardInput.Close(); }
-        catch (Exception ex) when (ex is IOException || ex is InvalidOperationException) { /* closed before, or bctl has gone */ }
+        try
+        {
+            if (_sent.IsCompleted) _process.StandardInput.Close();
+            else _process.Kill();
+        }
+        catch (Exception ex) when (ex is IOException || ex is InvalidOperationException || ex is System.ComponentModel.Win32Exception)
+        {
+            /* closed before, or bctl has gone */
+        }
     }
 
     public void Dispose()
     {
-        CloseInput();
+        EndInput();
         // The prompt never waits for bctl: it is left to finish, and ended if it does not.
         Task.Run(() =>
         {

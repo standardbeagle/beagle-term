@@ -40,6 +40,7 @@ public sealed class TblModuleTests : IDisposable
             File.WriteAllText(At("bctl"), $"""
                 #!/bin/sh
                 echo "$@" > '{At("args")}'
+                if [ -f '{At("deaf")}' ]; then exec sleep 40; fi
                 head -n 1 > '{At("doc")}'
                 cat '{At("replies")}'
                 if [ -f '{At("hold")}' ]; then cat > /dev/null; echo ended > '{At("ended")}'; fi
@@ -54,6 +55,7 @@ public sealed class TblModuleTests : IDisposable
             class P { static void Main(string[] a) {
               string d = AppDomain.CurrentDomain.BaseDirectory;
               File.WriteAllText(d + "args", string.Join(" ", a) + "\n");
+              if (File.Exists(d + "deaf")) System.Threading.Thread.Sleep(40000);
               File.WriteAllText(d + "doc", Console.In.ReadLine());
               Console.Out.Write(File.ReadAllText(d + "replies")); Console.Out.Flush();
               if (File.Exists(d + "hold")) { Console.In.ReadToEnd(); File.WriteAllText(d + "ended", "ended"); }
@@ -128,6 +130,20 @@ public sealed class TblModuleTests : IDisposable
     }
 
     [SkippableTheory]
+    [InlineData("mytool --password=hunter2 | tbl", "mytool")]
+    [InlineData("mytool -Password 'abc;hunter2 x' | tbl", "mytool")]
+    [InlineData("mytool \"a | hunter2 (hunter2\" | Select-Object Length | tbl", "mytool")]
+    [InlineData("$x = @(mytool { hunter2 } | tbl)", "mytool")]
+    [InlineData("'hunter2' | tbl", "Table")]
+    [InlineData("mytool -Password `\nhunter2 | tbl", "Table")] // PowerShell passes on the second line alone
+    public async Task ATitleIsTheCommandsNameOnly(string command, string name)
+    {
+        var said = await RunAsync("pwsh", "function mytool { 1 }; " + command);
+        Assert.Equal(name + " \u00b7 from your prompt", Document(said).GetProperty("title").GetString());
+        Assert.DoesNotContain("hunter2", File.ReadAllText(At("args")));
+    }
+
+    [SkippableTheory]
     [MemberData(nameof(TblShell.All), MemberType = typeof(TblShell))]
     public async Task WhatIsCutIsSaid(string shell)
     {
@@ -185,6 +201,22 @@ public sealed class TblModuleTests : IDisposable
             """, """{"state":"waiting","window":true}""", hold: true);
         Assert.Contains("STATE=Stopped", said);
         Assert.Contains("TOLD=True", said);
+    }
+
+    [SkippableTheory]
+    [MemberData(nameof(TblShell.All), MemberType = typeof(TblShell))]
+    public async Task StoppingThePipelineDoesNotWaitForABctlThatReadsNothing(string shell)
+    {
+        // bctl reaches the session server before it reads, and the table is larger than what a pipe holds.
+        File.WriteAllText(At("deaf"), "");
+        var said = await RunAsync(shell, $$"""
+            $ps = [powershell]::Create(); $null = $ps.AddScript("Import-Module '{{At("BeagleTerm.Tbl.dll")}}'; 1..500 | ForEach-Object { [pscustomobject]@{ A = 'x' * 400 } } | Show-BeagleTable")
+            $run = $ps.BeginInvoke(); while (-not (Test-Path '{{At("args")}}')) { Start-Sleep -Milliseconds 50 }; Start-Sleep -Milliseconds 300
+            $clock = [Diagnostics.Stopwatch]::StartNew(); $ps.Stop()
+            'STATE=' + $ps.InvocationStateInfo.State + ' SOON=' + ($clock.Elapsed.TotalSeconds -lt 20)
+            """);
+        Assert.Contains("STATE=Stopped SOON=True", said);
+        Assert.False(File.Exists(At("doc")));
     }
 
     [SkippableFact]
