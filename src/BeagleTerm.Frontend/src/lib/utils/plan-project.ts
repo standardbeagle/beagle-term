@@ -104,9 +104,9 @@ export const standsStill = (number: number, pieces: PlanPiece[]): boolean =>
 export function pullRequestWords(pr: PullRequest, now: number, still = false): Say[] {
   const q = pr.mergeQueue;
   const age = ownAge(pr, now);
+  const checks = checksWords(pr.checks, still);
   return [
-    ...(pr.draft ? [{ text: 'Draft', tone: 'quiet' as PlanTone }] : []),
-    checksWords(pr.checks, still),
+    ...(pr.draft ? [{ text: 'Draft', tone: 'quiet' as PlanTone }, { ...checks, text: checks.text.charAt(0).toLowerCase() + checks.text.slice(1) }] : [checks]),
     ...(pr.mergeable === 'conflicts' ? [{ text: 'has conflicts', tone: 'trouble' as PlanTone }] : []),
     ...(pr.review ? [REVIEW[pr.review] ?? { text: pr.review.replace(/-/g, ' '), tone: 'plain' as PlanTone }] : []),
     ...(q ? [{ text: `place ${count(q.position)} in the merge queue${still ? ', which stands still' : q.estimatedMs !== null ? `, GitHub expects ${spanText(q.estimatedMs)}` : ''}`, tone: 'plain' as PlanTone }] : []),

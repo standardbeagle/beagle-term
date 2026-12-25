@@ -67,7 +67,7 @@ describe('the next step', () => {
 describe('a pull request', () => {
   it('says its checks by name, its review, its conflicts and its place in the merge queue', () => {
     const say = (i: number) => pullRequestWords(tidepool.github.pullRequests[i], NOW).map((x) => x.text);
-    expect(say(0)).toEqual(['Draft', 'No checks']);
+    expect(say(0)).toEqual(['Draft', 'no checks']);
     expect(say(1)).toEqual(['2 checks failed: unit tests and browser tests', 'needs a review']);
     expect(say(2)).toEqual(['8 checks passed', 'approved', 'place 2 in the merge queue, GitHub expects 40 min']);
     expect(pullRequestWords(orchard.github.pullRequests[1], NOW).map((x) => x.text)).toContain('has conflicts');
