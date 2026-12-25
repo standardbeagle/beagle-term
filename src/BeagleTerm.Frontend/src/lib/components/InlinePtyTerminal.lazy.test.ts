@@ -191,11 +191,12 @@ afterEach(async () => {
 // suite (gpu-renderer.ts); these tests are about the app, so opt in the way a GPU spec would.
 (globalThis as { __beagleGpuTerminals?: boolean }).__beagleGpuTerminals = true;
 
-function mountBlock(props: Record<string, unknown> = {}) {
+function mountBlock(props: Record<string, unknown> = {}, context?: Map<unknown, unknown>) {
   const host = document.createElement('div');
   document.body.appendChild(host);
   const instance = mount(InlinePtyTerminal as never, {
     target: host,
+    context,
     props: { sessionManagerId: 'sm-1', command: 'htop', executionId: 'exec-1', ...props }
   }) as Record<string, unknown>;
   mounted.push({ instance, host });
@@ -849,7 +850,10 @@ describe('an inline terminal with no box on screen', () => {
     await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
   });
 
-  it('out of sight long enough to lose the GPU, it is measured with the GPU\'s cells and asks again whether it is in view', async () => {
+  // Switching to its desktop fits it at once, before the browser reports the box.
+  it.each(['the browser reports its box', 'its desktop is shown'])('out of sight long enough to lose the GPU, it is measured with the GPU\'s cells and asks again whether it is in view: %s', async (how) => {
+    const shows: Array<() => void> = [];
+    const desktop = { isActive: true, onHide: () => () => {}, onShow: (cb: () => void) => { shows.push(cb); return () => {}; } };
     const seen: Array<{ cb: IntersectionObserverCallback; asked: number }> = [];
     vi.stubGlobal('IntersectionObserver', class {
       private rec: { cb: IntersectionObserverCallback; asked: number };
@@ -861,7 +865,7 @@ describe('an inline terminal with no box on screen', () => {
     const inView = (isIntersecting: boolean, side: number) => {
       for (const o of seen) o.cb([{ isIntersecting, boundingClientRect: { width: side, height: side } } as IntersectionObserverEntry], {} as IntersectionObserver);
     };
-    mountBlock({ executionId: 'exec-unseen-gpu', attachSessionId: 'proc-gpu-unseen' });
+    mountBlock({ executionId: 'exec-unseen-gpu', attachSessionId: 'proc-gpu-unseen' }, new Map([['desktop-lifecycle', desktop]]));
     await vi.waitFor(() => expect(observers.size).toBeGreaterThan(1));
     await pastFirstLayout();
     vi.useFakeTimers();
@@ -874,7 +878,11 @@ describe('an inline terminal with no box on screen', () => {
       const live: number[] = [];
       const resize = terminal.resize.bind(terminal);
       terminal.resize = (cols, rows) => { live.push(FakeTerminal.WebglAddon.live); resize(cols, rows); };
-      box(808, 300);
+      if (how === 'its desktop is shown') {
+        measured(808, 300);
+        expect(shows).toHaveLength(1);
+        shows[0]();
+      } else box(808, 300);
       expect(live).toEqual([1]);
       expect(seen.some((o, i) => o.asked > asked[i])).toBe(true);
       // Scrolled out all the same: the context goes back.

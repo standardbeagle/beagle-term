@@ -536,6 +536,8 @@
   }
   const onDesktopShow = () => {
     if (!pty || !containerRef || destroyed || exited) return;
+    // This runs before the browser reports the box, so before the box observer.
+    takeGpuForBox();
     refitAndTell();
     pty?.terminal.refresh(0, pty.terminal.rows - 1);
   };
@@ -761,9 +763,6 @@
     // The IntersectionObserver above answers after the first visible frame has painted, and a DOM
     // renderer built while this terminal had no box paints that frame double-spaced. A
     // ResizeObserver answers after layout and before paint, so the spacing is right in frame one.
-    // WebGL is taken back here too, before anything measures: its cells are whole pixels and the DOM
-    // renderer's are not, so a size measured first was corrected in a later frame. Whether it is really in
-    // view (it may be scrolled out) the IntersectionObserver is asked again: it reports only a change.
     if (typeof ResizeObserver === 'undefined') return;
     let hadNoBox = false;
     boxObserver = new ResizeObserver((entries) => {
@@ -771,16 +770,24 @@
       const r = entries[entries.length - 1].contentRect;
       const noBox = r.width === 0 || r.height === 0;
       if (hadNoBox && !noBox) {
-        if (gpuVisibility && gpuObserver && containerRef) {
-          gpuVisibility.setVisible(true);
-          gpuObserver.unobserve(containerRef);
-          gpuObserver.observe(containerRef);
-        }
+        takeGpuForBox();
         pty?.remeasure();
       }
       hadNoBox = noBox;
     });
     boxObserver.observe(containerRef);
+  }
+
+  /**
+   * Given a box again, the terminal takes WebGL back before anything measures it: WebGL's cells are whole pixels and
+   * the DOM renderer's are not, so a size measured first was corrected in a later frame. Whether it is really in view
+   * (it may be scrolled out) the IntersectionObserver is asked again: it reports only a change.
+   */
+  function takeGpuForBox() {
+    if (!gpuVisibility || !gpuObserver || !containerRef || !hasTerminalBox(containerRef)) return;
+    gpuVisibility.setVisible(true);
+    gpuObserver.unobserve(containerRef);
+    gpuObserver.observe(containerRef);
   }
 
   function gateMode(): OutputGateMode {
