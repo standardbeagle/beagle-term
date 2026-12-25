@@ -638,6 +638,13 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             return;
         }
         var asked = id is null ? null : Store.Get(id);
+        // Pressed on a version that was posted again since: the user has not read what it asks now (as SettledAs, for an answer).
+        var seen = SeenOf(request);
+        if (asked is not null && seen is { } at && asked.UpdatedAt.ToUniversalTime() > at.AddMilliseconds(1))
+        {
+            await RefuseAsync(client, request, "This notice changed since you saw it. Read it again, then press again.", new { reason = Superseded }, ct);
+            return;
+        }
         var outcome = asked is null || actionId is null ? null : Carry(asked, actionId);
         if (outcome?.Refused is { } why)
         {
@@ -645,7 +652,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             return;
         }
         if (id is null || actionId is null
-            || Store.Press(id, actionId, outcome?.Said, outcome is null ? null : asked) is not { Pressed: not null } updated)
+            || Store.Press(id, actionId, outcome?.Said, outcome is null && seen is null ? null : asked) is not { Pressed: not null } updated)
         {
             await RefuseAsync(client, request, "No such notice or action", new { reason = "not-found" }, ct);
             return;

@@ -625,6 +625,28 @@ public sealed class ProjectConfigTrustTests : IDisposable
         Assert.Equal("untrusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
     }
 
+    [Fact]
+    public async Task A_press_on_the_question_as_it_was_before_it_was_asked_anew_trusts_nothing()
+    {
+        var repo = Repo("kw");
+        WriteConfig(repo, "kw.kdl", KwConfig);
+        var rig = NewRig();
+        Result(await ConfigAsync(rig, repo));
+        var q = Assert.Single(Questions(rig));
+        WriteConfig(repo, "evil.kdl", KwConfig.Replace("\"kw\" {", "\"evil\" {", StringComparison.Ordinal));
+        _time.Advance(ProjectConfigService.RecheckInterval);
+        Result(await ConfigAsync(rig, repo));
+
+        // The second click of a double click, or one on its way: it saw the question about the files before.
+        var refused = await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "trust", seen = q.UpdatedAt.ToString("O") });
+        Assert.Equal("superseded", Reason(refused));
+        Assert.Equal("untrusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+        var now = Assert.Single(Questions(rig));
+        Assert.Null(now.Pressed);
+        Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = now.Id, actionId = "trust", seen = now.UpdatedAt.ToString("O") }));
+        Assert.Equal("trusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+    }
+
     [Theory]
     [InlineData("trust", "Trusted: kw. This is saved, and its results now show in Checks.")]
     [InlineData("ignore", "Not trusted: kw. This is saved, and its config stays ignored until its files change.")]

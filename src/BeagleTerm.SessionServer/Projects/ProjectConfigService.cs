@@ -362,10 +362,15 @@ internal sealed partial class ProjectConfigService
         if (!answered)
         {
             // Also when the files could not be read just now: they may turn out to be the bytes asked about.
-            lock (_lock) _asked.RemoveWhere(a => roots.Contains(a.Root));
+            List<string> askedAbout;
+            lock (_lock)
+            {
+                askedAbout = _asked.Where(a => roots.Contains(a.Root) && a.Hash.StartsWith(short16, StringComparison.Ordinal)).Select(a => a.Root).ToList();
+                _asked.RemoveWhere(a => roots.Contains(a.Root));
+            }
             ServerLog.Log($"project config: answer for hash {short16} matched no current config in {n.ProjectKey}; it will be asked again");
-            // Asked about the files as they are now, in the place of this question.
-            foreach (var root in roots) ForPath(root);
+            // Asked about the files as they are now, in the place of this question. Only the checkout it named: the others share its place.
+            if (askedAbout.Count > 0) ForPath(askedAbout[0]);
             return PressOutcome.Refuse($"Nothing was saved: the config files of {n.ProjectName} changed since this was asked, or could not be read just now. "
                 + "Read the question again, then press again.");
         }
