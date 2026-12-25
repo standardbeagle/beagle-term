@@ -143,7 +143,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   for (const m of mounted.splice(0)) await unmount(m);
-  addWork.reset();
+  addWork.close();
+  addWork.prompt = '';
   workActs.reset();
   planView.close();
   planAccess.reset();
