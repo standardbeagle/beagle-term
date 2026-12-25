@@ -33,7 +33,7 @@
   import SurfaceFrame from '$lib/components/surfaces/SurfaceFrame.svelte';
   import ActRow from './ActRow.svelte';
   import { noticeHeadline, noticeStateWord, openNoticePage, pressNoticeAction, type NoticeViewerHost } from '$lib/utils/notice-acts';
-  import { acceptedWord, answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, unsentWord } from '$lib/utils/post-answer';
+  import { acceptedWord, answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, textOf, unsentWord } from '$lib/utils/post-answer';
   import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
   import type { Draft } from '$lib/components/surfaces/interview/interview-model';
   import OptionalMark from '$lib/components/OptionalMark.svelte';
@@ -129,6 +129,7 @@
   const answeredLine = $derived(answerSummary(post));
   const ended = $derived(closedWord(post));
   const awaits = $derived(awaitsWord(post));
+  const body = $derived(textOf(post));
   /** Typed here, but the post stopped taking a reply first (its terminal ended): kept to read and copy. */
   const unsent = $derived(open && !kept && text.trim() ? unsentWord(post) : null);
   /** Beside options, the words go with a choice or in place of one; with nothing to choose they are the answer. */
@@ -222,10 +223,10 @@
         {#if post.category}{post.category} ·{' '}{/if}<When at={post.updatedAt}>{ago(post.updatedAt, railClock.now)}</When>{#if post.updatedAt !== post.createdAt}{' '}(updated){/if}{#if noticeStateWord(post)}{' '}· {noticeStateWord(post)}{/if}
       </p>
       {#if post.summary && post.title && post.summary !== noticeHeadline(post)}<p class="summary" data-testid="notice-column-summary">{post.summary}</p>{/if}
-      {#if post.body && !(liveSurface && live)}
+      {#if body && !(liveSurface && live)}
         <!-- Markdown with diagrams, charts, trees and math; untrusted, sanitized (RichBody). -->
         <!-- A Program Question body never fetches (spec, Body): inline images only. -->
-        <RichBody markdown={post.body} testid="notice-column-body" remoteImages={!post.round} />
+        <RichBody markdown={body} testid="notice-column-body" remoteImages={!post.round} />
       {/if}
     </article>
 

@@ -40,6 +40,13 @@ export function noticeTldr(n: Notice): string | null {
 
 export const KIND_WORD: Record<Notice['kind'], string> = { update: 'Update', answer: 'Answer', action: 'Needs you' };
 
+/** Whether a notice calls for the user to act: the daemon ends that by resolving it (pressed, answered, its poster gone). */
+export const callsToAct = (n: Pick<Notice, 'kind' | 'resolved'>): boolean => n.kind === 'action' && !n.resolved;
+
+/** The word for what a notice is now: a call to act that was handled needs nobody. */
+export const kindWord = (n: Pick<Notice, 'kind' | 'resolved'>): string =>
+  n.kind === 'action' && n.resolved ? 'Notice' : KIND_WORD[n.kind];
+
 /** The overlay manager's two calls a notice uses to open a file in the viewer. */
 export type NoticeViewerHost = Pick<OverlayManager, 'getOrCreateOverlay' | 'openViewer'>;
 
