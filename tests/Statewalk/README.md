@@ -181,6 +181,8 @@ the poll inside `FleetMachinePoller.Run`.
 |---|---|---|
 | `lease-takeover-race` | `hub-restarting-holding-l1` (`Fleet/TakeoverDriver`) | `fleet.own.beforeRestore`, `fleet.route.owned` |
 | `lease-exit-race` | `runner-a-free-t1` (`Fleet/LeaseExitDriver`) | `fleet.lease.proven`, `fleet.lease.inserted` |
+| `reservation-exit-race` | `a-terminal-that-reserves-here` (`Fleet/ReservationExitDriver`) | `fleet.reserve.proven`, `fleet.reserve.started` |
+| `reservation-forward-race` | `a-terminal-that-reserves-on-hub` (`Fleet/ReservationForwardDriver`) | none: the real window backend runs between the two handlers, and the driver holds its request and its answer |
 | `lease-waiter-race` | `runner-a-held-l1-queued-on-c1` (`Fleet/WaiterDriver`) | `fleet.waiter.untied` |
 | `overuse-escalation-race` | `runner-a-agent-told` (`Fleet/EscalationDriver`) | `fleet.overuse.escalating`, `fleet.overuse.asked` |
 | `machine-poll-race` | `runner-a-hold-waiting` (`Fleet/PollDriver`) | the fake tman's `poll.started`, `poll.printed` |
@@ -201,6 +203,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `prompt-asked-again` | `an-answered-prompt-still-up` (`Activity/PromptAskedAgainDriver`) | none (the test clock is its order) |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
 | `backlog-folder-race` | `two-items-in-one-project` (`Backlog/BacklogFolderDriver`) | the driver's own source: `Claim` answers when the step says so |
+| `backlog-lease-end-race` | `an-imported-run-about-to-end` (`Backlog/BacklogLeaseEndDriver`) | the service's own words, none in the product: `Changed` (an exit on record, not yet reported) and `Removed` (the item is out); the driver's own tracker answers when the step says so |
 | `chat-thread-race` | `chat-with-a-waiting-message` (`Chat/ChatThreadDriver`) | `chat.thread.saved` |
 | `chat-auto-move-race` | `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`) | `chat.judge.answered` |
 | `chat-judge-race` | `chat-being-judged` (`Chat/ChatJudgeDriver`) | `chat.judge.answered` |

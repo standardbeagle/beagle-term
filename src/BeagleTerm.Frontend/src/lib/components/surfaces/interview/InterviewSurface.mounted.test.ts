@@ -134,6 +134,61 @@ describe('InterviewSurface', () => {
     expect(button('Send answers')!.disabled).toBe(true);
   });
 
+  describe('an optional question', () => {
+    const optional = (extra: Record<string, unknown>[]) => ({ ...round1, questions: [round1.questions[0], ...extra] });
+    const marks = (sel: string) => $(sel)!.querySelectorAll('[data-testid="optional-mark"]').length;
+
+    it('says Optional, is not counted, and the main button sends the round without it', async () => {
+      await render(optional([
+        { id: 'days', title: 'Keep how long?', kind: 'scale', min: 1, max: 9, required: false },
+        { id: 'name', title: 'A name', kind: 'text', body: 'Any', required: false }
+      ]));
+      expect(marks('section[data-question="days"]')).toBe(1);
+      expect(marks('section[data-question="name"]')).toBe(1);
+      expect(marks('section[data-question="db"]')).toBe(0);
+      expect($('section[data-question="days"]')!.classList.contains('done')).toBe(false); // the slider's own value is not an answer
+      expect($('[data-testid="interview-count"]')!.textContent).toBe('0 of 1 answered');
+      await click($('button[data-option="pg"]'));
+      expect($('[data-testid="interview-count"]')!.textContent).toBe('1 of 1 answered');
+      expect(button("Send what I've answered")).toBeUndefined();
+      await click(button('Send answers'));
+      expect(lastValues().answers).toEqual({
+        db: { choice: 'pg', seconds: expect.any(Number) }, days: { leftEmpty: true, seconds: 0 }, name: { leftEmpty: true, seconds: 0 }
+      });
+    });
+
+    it('"Anything else?" is the round\'s quiet last field, once, and its words go under its own id', async () => {
+      await render(optional([{ id: 'more', title: 'Anything else I should know?', kind: 'text', required: false }]));
+      expect($$('section.q').map((s) => s.dataset.question)).toEqual(['db']);
+      expect($$('[data-testid="interview-own-words"]')).toHaveLength(1);
+      expect($('.own-words')!.textContent).toContain('Anything else I should know?');
+      expect(marks('.own-words')).toBe(1);
+      await type($('[data-testid="interview-own-words"]'), 'use the old importer');
+      // Words alone, with the required one still open: it goes back to be asked again.
+      expect(button('Send answers')!.disabled).toBe(true);
+      expect(button('Send only my words')).toBeDefined();
+      await click($('button[data-option="pg"]'));
+      expect(button('Send only my words')).toBeUndefined();
+      await click(button('Send answers'));
+      expect(lastValues().answers.more).toEqual({ text: 'use the old importer', seconds: expect.any(Number) });
+      expect(lastValues().note).toBeUndefined();
+    });
+
+    it('left empty, the quiet field goes back as left empty also when only some are answered', async () => {
+      await render({ ...round1, questions: [...round1.questions, { id: 'more', title: 'Anything else?', kind: 'text', required: false }] });
+      await click($('button[data-option="pg"]'));
+      await click(button("Send what I've answered"));
+      expect(lastValues().answers).toMatchObject({ db: { choice: 'pg' }, name: { skipped: true }, more: { leftEmpty: true } });
+    });
+
+    it('a round with nothing required can be sent as it is', async () => {
+      await render({ ...round1, questions: [{ id: 'more', title: 'Anything else?', kind: 'text', required: false }] });
+      expect($('[data-testid="interview-count"]')!.textContent).toBe('Nothing here is required');
+      await click(button('Send answers'));
+      expect(lastValues().answers).toEqual({ more: { leftEmpty: true, seconds: 0 } });
+    });
+  });
+
   it('"Send what I\'ve answered" sends the rest back as skipped', async () => {
     await render(round1);
     expect(button("Send what I've answered")).toBeUndefined(); // nothing answered yet

@@ -697,6 +697,7 @@ public sealed partial class SessionServer
                 if (!unsure) _processHandler.Ledger?.HandedOn();
                 // Let go of them without a signal.
                 _backlogHandler.Service.Store.LetGo();
+                foreach (var participant in HandoverParticipants()) participant.OnProcessesHandedOver(processes.Concat(pipes).Select(p => p.Id));
                 foreach (var p in processes) _processHandler.ForgetHandedOver(p);
                 foreach (var p in pipes) _processHandler.ForgetHandedOver(p);
                 foreach (var s in sessions) _sessionHandler.ForgetHandedOver(s);
@@ -705,7 +706,7 @@ public sealed partial class SessionServer
                 return new UpgradeOutcome(true, Pid: pid, InstanceId: instance, Moved: processes.Count + sessions.Count + pipes.Count);
             }
 
-            var backlogSaved = true;
+            string? notSaved = null;
             var toldReleased = false;
             // Ended before this server takes its terminals down, or it would take over ones that are dying and drop their records.
             endForStop = async () =>
@@ -734,8 +735,16 @@ public sealed partial class SessionServer
                 }
 
                 // The successor reads the file next and writes it from here on, unless this fails.
-                backlogSaved = !LiveUpgradeFaults.Is("donor-backlog-not-saved") && _backlogHandler.Service.Store.HoldWrites();
-                if (!backlogSaved) throw new IOException(BacklogNotSaved);
+                notSaved = BacklogNotSaved;
+                if (LiveUpgradeFaults.Is("donor-backlog-not-saved") || !_backlogHandler.Service.Store.HoldWrites()) throw new IOException(notSaved);
+                foreach (var participant in HandoverParticipants())
+                {
+                    notSaved = "a file could not be saved"; // what is said of one that throws
+                    if (LiveUpgradeFaults.Is("donor-file-not-saved")) throw new IOException(notSaved);
+                    notSaved = participant.HoldWrites();
+                    if (notSaved is not null) throw new IOException(notSaved);
+                }
+                notSaved = null;
                 lock (_endMarks)
                 {
                     if (IsEnding || _handoverStep is not HandoverStep.Preparing) throw new OperationCanceledException(Stopping);
@@ -799,7 +808,7 @@ public sealed partial class SessionServer
                 }
                 // Nor one that ends: the path it leaves is free again while its terminals are taken down.
                 if (_endpointLost || IsEnding) EndSuccessor();
-                if (!backlogSaved) return new UpgradeOutcome(false, SaveStage, BacklogNotSaved);
+                if (notSaved is not null) return new UpgradeOutcome(false, SaveStage, notSaved);
                 return new UpgradeOutcome(false, "serving", "the new session server did not start serving; this one carries on");
 
                 // Without the path this server cannot keep a successor that still runs from binding it later and taking over
@@ -852,6 +861,12 @@ public sealed partial class SessionServer
             // After the terminals: it reads a file, and they should not wait for that.
             if (!HandedOver)
             {
+                // Displaced meanwhile: the file is the other server's.
+                foreach (var participant in _displaced ? [] : HandoverParticipants())
+                {
+                    try { participant.ResumeWrites(); }
+                    catch (Exception ex) { ServerLog.Log($"live-upgrade: {participant.GetType().Name} did not resume: {ex.GetType().Name}: {ex.Message}"); }
+                }
                 try { ResumeBacklog(); }
                 catch (Exception ex) { ServerLog.Log($"live-upgrade: the backlog did not resume: {ex.GetType().Name}: {ex.Message}"); }
             }
@@ -1068,6 +1083,7 @@ public sealed partial class SessionServer
             _processHandler.TileStarts.Unnamed(SessionManagerRegistry.SessionKeyOf(manifest.Managers.Find(m => m.Id == p.SessionManagerId)?.IndexKey),
                 p.Id, TileStarts.DigestOf(p.Command, p.Args));
         _messageHandler.OnProcessesAdopted();
+        foreach (var participant in HandoverParticipants()) participant.OnProcessesAdopted(manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id));
         _hasHandedTerminals = true;
         _follow.OnProcessesAdopted();
         for (var index = 0; index < manifest.Sessions.Count; index++)
