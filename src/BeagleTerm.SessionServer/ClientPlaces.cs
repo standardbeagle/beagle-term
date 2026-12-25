@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -167,7 +168,7 @@ internal sealed class ClientPlaces
         {
             _all = all;
             _refused = refused;
-            _silent = all._time.CreateTimer(_ => Silent(), null, ArrivingFor, Timeout.InfiniteTimeSpan);
+            _silent = all._time.CreateTimer(CallbackGuard.ForTimer("client place", m => ServerLog.Log(m), Silent), null, ArrivingFor, Timeout.InfiniteTimeSpan);
         }
 
         public PlaceKind Kind { get { lock (_all._gate) return _kind; } }
