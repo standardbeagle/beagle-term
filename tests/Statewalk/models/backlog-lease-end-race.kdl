@@ -1,0 +1,143 @@
+// How the lease of an imported backlog item is given back when its run ends badly while the user takes the item out or starts it
+// again (BacklogService.OnExited, Remove and Retry; BacklogSources.EndLease; docs/design/backlog/DESIGN.md §8).
+//
+// Three can ask for it: the report of the terminal's exit, the renewal pass, and the removal. Each looks at the item first and asks
+// a moment later, and giving back takes a call to the tracker. Whoever goes by what it saw gives back a lease that somebody else
+// has given back meanwhile, or the one a new run was given: the tracker then offers a task that an agent is working on.
+//
+// The protection: a removal asks in the same step that takes the item out (under the lock the item's lease is changed under), for
+// from then on nobody else knows of the lease. Everybody else asks the store at that moment: an item that is gone took its lease
+// with it, and one started again holds it anew. While one of them is being answered, nobody asks a second time.
+//
+// Safety: a lease is given back once (`given-back-once`), never under a run (`work-under-way-is-not-offered`), and not forgotten
+// with its item (`nothing-is-left-taken`).
+// Two unprotected variants. unprotected/backlog-lease-end-race.kdl: the removal asks after it, by the copy it took.
+// unprotected/backlog-lease-end-race-late.kdl: the exit's report asks without looking at the item again.
+//
+// Left out: work that ended well (closed instead of given back, by the same path), a tracker that cannot be reached
+// (backlog-tracker-lease), a removed source (BacklogSourcesTests.RemovingTheSourceOfAnItemBeingGivenBack_…), a live upgrade.
+//
+// Driven with two pause points, none in the product: the service's own words Changed (the exit is recorded, not yet reported)
+// and Removed (the item is out). The driver's tracker answers when the step says so.
+model "backlog-lease-end-race"
+fixture "an-imported-run-about-to-end"
+
+actor "daemon" role="daemon"
+
+machine "Item" {
+    state "Running" initial=#true observe="its agent works on the task"
+    state "Over" observe="its run failed; it still has the lease"
+    state "Settled" terminal=#true observe="its run failed, and the lease is given back"
+    state "SecondRun" terminal=#true observe="the user started it again, and an agent works on the task"
+    state "Out" terminal=#true observe="the user took it out of the backlog"
+    instance "item"
+
+    action "exits" environment=#true description="its terminal ends badly; that is on record, and not reported yet" {
+        move from="Running" to="Over"
+        roles "daemon"
+        effect instance="report" from="Idle" to="Between"
+    }
+    action "removedRunning" environment=#true description="the user takes it out while its agent works: its lease is given back" {
+        move from="Running" to="Out"
+        roles "daemon"
+        requires "end is Free" bound=#true
+        effect instance="removal" from="Idle" to="Between"
+        effect instance="end" from="Free" to="Asking"
+    }
+    action "removedOwing" environment=#true description="the user takes it out before its lease was given back: that is asked for now" {
+        move from="Over" to="Out"
+        roles "daemon"
+        requires "end is Free" bound=#true
+        effect instance="removal" from="Idle" to="Between"
+        effect instance="end" from="Free" to="Asking"
+    }
+    action "removedWhileAsking" environment=#true description="the user takes it out while its lease is being given back" {
+        move from="Over" to="Out"
+        roles "daemon"
+        requires "end is Asking" bound=#true
+        effect instance="removal" from="Idle" to="Between"
+    }
+    action "removedSettled" environment=#true description="the user takes it out after its lease was given back" {
+        move from="Settled" to="Out"
+        roles "daemon"
+        effect instance="removal" from="Idle" to="Between"
+    }
+    action "retriedOwing" environment=#true description="the user starts it again before its lease was given back: it keeps the task" {
+        move from="Over" to="SecondRun"
+        roles "daemon"
+        requires "end is Free" bound=#true
+    }
+    action "retriedSettled" environment=#true description="the user starts it again: it takes the task anew" {
+        move from="Settled" to="SecondRun"
+        roles "daemon"
+        requires "end is Free" bound=#true
+        effect instance="task" from="Ready" to="Taken"
+    }
+}
+
+machine "Report" {
+    state "Idle" initial=#true terminal=#true observe="the terminal's end is not on record"
+    state "Between" observe="the end is on record, and the lease has not been thought of"
+    state "Done" terminal=#true observe="the end is reported"
+    instance "report"
+
+    action "reportAsks" environment=#true description="the report has the lease given back" {
+        move from="Between" to="Done"
+        roles "daemon"
+        requires "item is Over and end is Free" bound=#true
+        effect instance="end" from="Free" to="Asking"
+    }
+    action "reportLeavesIt" environment=#true description="somebody else has seen to the lease" {
+        move from="Between" to="Done"
+        roles "daemon"
+        requires "not (item is Over) or end is Asking" bound=#true
+    }
+}
+
+machine "Removal" {
+    state "Idle" initial=#true terminal=#true observe="nobody took the item out"
+    state "Between" observe="the item is out, and the removal goes on"
+    state "Done" terminal=#true observe="the removal is through"
+    instance "removal"
+
+    action "removalReturns" environment=#true description="the removal ends" {
+        move from="Between" to="Done"
+        roles "daemon"
+    }
+}
+
+machine "End" {
+    state "Free" initial=#true terminal=#true observe="the tracker is asked nothing"
+    state "Asking" observe="the tracker is being told that the lease is given back"
+    instance "end"
+
+    action "passAsks" environment=#true description="the renewal pass finds the run over and has its lease given back" {
+        move from="Free" to="Asking"
+        roles "daemon"
+        requires "item is Over" bound=#true
+    }
+    action "answered" environment=#true description="the tracker has the task back, and the item says so" {
+        move from="Asking" to="Free"
+        roles "daemon"
+        requires "item is Over" bound=#true
+        effect instance="task" from="Taken" to="Ready"
+        effect instance="item" from="Over" to="Settled"
+    }
+    action "answeredForGone" environment=#true description="the tracker has the task back; its item is gone" {
+        move from="Asking" to="Free"
+        roles "daemon"
+        requires "item is Out" bound=#true
+        effect instance="task" from="Taken" to="Ready"
+    }
+}
+
+machine "Task" {
+    state "Taken" initial=#true terminal=#true observe="the tracker shows the task as taken by this host"
+    state "Ready" terminal=#true observe="the tracker offers the task: it was given back once"
+    state "TwiceBack" terminal=#true observe="it was given back a second time, with nobody having taken it in between"
+    instance "task"
+}
+
+invariant "given-back-once" "not (task is TwiceBack)"
+invariant "work-under-way-is-not-offered" "item is SecondRun => task is Taken"
+invariant "nothing-is-left-taken" "(item is Out and end is Free) => not (task is Taken)"
