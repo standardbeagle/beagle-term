@@ -256,7 +256,7 @@ internal sealed class GoalStore
         if (kept.Count - _limits.Suggestions + 1 is > 0 and var over)
         {
             var leaving = kept.Where(k => k.Refused || gone?.Invoke(k.Suggestion) == true).OrderBy(k => k.Refused ? 0 : 1).ThenBy(k => k.RefusedAt ?? 0).ThenBy(k => k.Suggestion.At).ThenBy(k => k.Suggestion.Id, StringComparer.Ordinal).Take(over).ToList();
-            if (leaving.Count < over) throw Full($"This host keeps {_limits.Suggestions} suggestions, and none can go: the user refused none, and the work they are for is still there or could not be read. There is room again when the user takes or refuses one in the list of goals");
+            if (leaving.Count < over) throw Full($"This host keeps {_limits.Suggestions} suggestions, and none can go: the user refused none, and each is newer than 30 days, or for work that is still there or could not be read. There is room again when the user takes or refuses one in the list of goals");
             foreach (var k in leaving) Exec(db, "DELETE FROM suggestions WHERE id = $id", ("$id", k.Suggestion.Id));
         }
         var made = new GoalSuggestion("suggestion_" + Guid.NewGuid().ToString("N"), project, piece, named?.Id, named?.Title ?? title!, from, Now);
