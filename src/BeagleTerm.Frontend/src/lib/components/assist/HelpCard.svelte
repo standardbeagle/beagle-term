@@ -43,7 +43,7 @@
   {:else if phase === 'none' || !form}
     <div class="muted">No help for this command.</div>
   {:else}
-    <div class="head"><span class="name">{form.name}</span>{#if form.module}<span class="muted"> · {form.module}</span>{/if}</div>
+    <div class="head"><span class="name">{form.name}</span>{#if form.module}<span class="muted">{' '}· {form.module}</span>{/if}</div>
     {#if form.synopsis}<div class="synopsis">{form.synopsis}</div>{/if}
     {#if form.examples.length > 0}
       <div class="examples">

@@ -92,8 +92,8 @@
     <span class="name">{name}</span>
     <span class="count">{unread.length ? `${unread.length} unread` : list.length || lists.earlier.length ? 'all read' : 'no notices'}</span>
     <span class="grow"></span>
-    {#if unread.length}
-      <button type="button" class="link" onclick={() => void notices.markRead(list).then(report)}>Mark all read</button>
+    {#if list.some((n) => !n.cleared)}
+      <button type="button" class="link" onclick={() => void notices.clear(list).then(report)}>Mark all read</button>
     {/if}
     {#if list.length}
       <button type="button" class="link" data-testid="notices-dismiss-all" onclick={() => void notices.dismiss(list).then(report)}>Dismiss all</button>

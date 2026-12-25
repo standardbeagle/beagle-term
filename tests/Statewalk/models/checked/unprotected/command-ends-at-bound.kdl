@@ -1,0 +1,88 @@
+// UNPROTECTED VARIANT of ../command-ends-at-bound.kdl, for evidence only: the report that gives up does not ask whether the
+// command has ended since it looked. `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-command-ends-at-bound"
+fixture "one-cancelled-command"
+
+actor "daemon" role="daemon"
+
+machine "Command" {
+    state "Running" initial=#true terminal=#true observe="the session is busy" description="The cancelled command's cleanup still runs; it may never end."
+    state "Over" terminal=#true observe="the session takes the next command" description="The command has ended, and its end is recorded."
+    instance "c"
+
+    action "end" environment=#true description="the cleanup ends" {
+        move from="Running" to="Over"
+        roles "daemon"
+        effect instance="o" from="NotDue" to="Reading"
+    }
+}
+
+machine "OwnReport" {
+    state "NotDue" initial=#true terminal=#true observe="nothing sent" description="The command has not ended."
+    state "Reading" observe="nothing sent yet" description="The command's own report reads the repository."
+    state "Finished" terminal=#true observe="nothing more is sent" description="It reported the command, or found it reported."
+    instance "o"
+
+    action "reportEnd" description="the command is reported with how it ended" {
+        move from="Reading" to="Finished"
+        roles "daemon"
+        requires "r is None"
+        effect instance="r" from="None" to="Ended"
+    }
+    action "alreadyReported" description="the command was given up before it ended: nothing more is reported" {
+        move from="Reading" to="Finished"
+        roles "daemon"
+        requires "r is GivenUp"
+    }
+}
+
+machine "GivingUp" {
+    state "Due" initial=#true observe="nothing sent" description="The bound is over; the report has not been looked at yet."
+    state "Reading" observe="nothing sent yet" description="It found the command not reported, and reads the repository."
+    state "Finished" terminal=#true observe="nothing more is sent" description="It gave the command up, or left it to its own report."
+    instance "g"
+
+    action "look" description="the command is not reported yet" {
+        move from="Due" to="Reading"
+        roles "daemon"
+        requires "r is None"
+    }
+    action "lookTooLate" description="the command was reported before the bound was over" {
+        move from="Due" to="Finished"
+        roles "daemon"
+        requires "r is Ended"
+    }
+    action "giveUp" description="the command still runs: reported as cancelled and not ended yet" {
+        move from="Reading" to="Finished"
+        roles "daemon"
+        requires "r is None and c is Running"
+        effect instance="r" from="None" to="GivenUp"
+    }
+    action "giveUpAnyway" description="the command ended meanwhile, and is reported as not ended" {
+        move from="Reading" to="Finished"
+        roles "daemon"
+        requires "r is None and c is Over"
+        effect instance="r" from="None" to="GivenUp"
+        effect instance="t" from="Nothing" to="Wrong"
+    }
+    action "leaveIt" description="the command ended meanwhile: its own report says how" {
+        move from="Reading" to="Finished"
+        roles "daemon"
+        requires "r is Ended"
+    }
+}
+
+machine "Report" {
+    state "None" initial=#true observe="no sm.complete" description="The client has not been told."
+    state "Ended" terminal=#true observe="sm.complete with abandoned false" description="The client was told how the command ended."
+    state "GivenUp" terminal=#true observe="sm.complete with abandoned true, after sm.error" description="The client was told the command has not ended yet and the session stays busy."
+    instance "r"
+}
+
+machine "Told" {
+    state "Nothing" initial=#true terminal=#true observe="no false message" description="The client was told nothing false."
+    state "Wrong" terminal=#true observe="sm.complete with abandoned true for a command that had ended" description="The client was told that a command which was over had not ended."
+    instance "t"
+}
+
+invariant "given-up-only-while-it-runs" "not (t is Wrong)"

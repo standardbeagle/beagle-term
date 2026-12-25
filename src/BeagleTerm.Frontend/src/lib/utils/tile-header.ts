@@ -5,6 +5,7 @@
  */
 import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
 import { IN_BACKGROUND_WORD } from './rail-nodes';
+import { stoppedOnRequest, type RunOutcome } from './run-outcome';
 
 /** The facts a tile's state is read from. */
 export interface TileStateFacts {
@@ -22,6 +23,8 @@ export interface TileStateFacts {
   exitCode?: number | null;
   /** False for an ended terminal whose exit status is not known (an adopted terminal). */
   exitKnown?: boolean;
+  /** How the daemon says it ended: one ended on request is no failure, whatever its code. */
+  outcome?: RunOutcome;
   /** Its host is down, or it is held elsewhere. */
   disconnected?: boolean;
   /** A detected agent runs in it (an idle agent is a ring; an idle shell is `›_`). */
@@ -57,6 +60,7 @@ export function tileState(f: TileStateFacts): TileState {
       return { orb: 'exit', word: 'ended', label: 'ended', tone: 'muted' };
     }
     if (f.exitCode === 0) return { orb: 'done', word: null, label: 'done', tone: 'done' };
+    if (stoppedOnRequest(f.outcome)) return { orb: 'exit', word: 'stopped', label: 'stopped', tone: 'muted' };
     const word = `failed · exit ${f.exitCode}`;
     return { orb: 'fail', word, label: word, tone: 'fail' };
   }

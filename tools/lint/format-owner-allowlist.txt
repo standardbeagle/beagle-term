@@ -16,6 +16,8 @@ src/BeagleTerm.Core/PowerShell/Prompts/BeagleHost.cs::public override CultureInf
 src/BeagleTerm.Core/PowerShell/Styling/StrataHtmlRenderer.cs::IFormattable f => f.ToString(null, CultureInfo.CurrentCulture),  # debt: a cell of a user's own object, in the host's culture
 src/BeagleTerm.Core/Telemetry/TelemetryPayload.cs::["day"] = day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),  # wire: the day a count belongs to
 src/BeagleTerm.Services/Git/GitHistoryApplyService.cs::private const string IdTime = "yyyyMMdd'T'HHmmssfff'Z'";  # part of a git ref's name, read back by the same service
+src/BeagleTerm.Services/Store/SessionStoreOpener.cs::var name = $"{path}.damaged-{DateTime.Now.ToString("yyyy-MM-dd-HHmmss", CultureInfo.InvariantCulture)}";  # a file or folder name
+src/BeagleTerm.Services/Store/StoreCopies.cs::private const string Stamp = "yyyyMMdd'T'HHmmss'Z'";  # a file or folder name
 src/BeagleTerm.SessionServer/Capabilities/Http/HttpClientStore.cs::var aside = $"{file}.bad-{_time.GetUtcNow():yyyyMMddHHmmss}";  # a file or folder name
 src/BeagleTerm.SessionServer/Capabilities/PasteRpcHandler.Files.cs::var dir = Path.Combine(_filesDirectory, $"{now:yyyyMMdd-HHmmss}-{id[..8]}");  # a file or folder name
 src/BeagleTerm.SessionServer/Capabilities/PasteRpcHandler.cs::var name = $"paste-{now:yyyyMMdd-HHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}.{extension}";  # a file or folder name

@@ -386,7 +386,7 @@ test.describe('interview', () => {
         options: [{ id: 'auth', label: 'Login' }, { id: 'export', label: 'Export' }] },
       { id: 'top', title: 'Top two', kind: 'pickorder', min: 2, max: 2,
         options: [{ id: 'fast', label: 'Fast' }, { id: 'safe', label: 'Safe' }, { id: 'cheap', label: 'Cheap' }] },
-      { id: 'later', title: 'Anything else?', kind: 'text' },
+      { id: 'later', title: 'What comes later?', kind: 'text' },
     ]));
     const out = join(dir, 'answers.json');
 

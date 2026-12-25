@@ -30,16 +30,18 @@ internal static class CheckOutcomes
     /// <summary>
     /// The outcome of a check run (build, test or lint) the daemon recognised or was told about. A run whose state is
     /// <c>failed</c> delivered a verdict unless its exit says the machinery failed; a run with failed tests or error
-    /// diagnostics is a verdict whatever odd exit it had. Null while it runs.
+    /// diagnostics is a verdict whatever odd exit it had. Null while it runs. One <paramref name="stopped"/> on request
+    /// is a cancel also where it took a kill to end it; one killed by anything else is the machinery's fault.
     /// </summary>
-    public static RunOutcome? For(string state, int? exitCode, string? tool, int failedTests = 0, int errors = 0)
+    public static RunOutcome? For(string state, int? exitCode, string? tool, int failedTests = 0, int errors = 0,
+        bool stopped = false)
     {
         switch (state)
         {
             case CheckStates.Running: return null;
             case CheckStates.Passed: return RunOutcome.Ok;
             case CheckStates.Cancelled:
-                return exitCode is { } x && RunOutcome.FromExit(x, tool) is { Outcome: RunOutcome.Cancelled or RunOutcome.InfraFailed } byExit
+                return exitCode is { } x && (stopped ? RunOutcome.FromStoppedExit(x, tool) : RunOutcome.FromExit(x, tool)) is { Outcome: RunOutcome.Cancelled or RunOutcome.InfraFailed } byExit
                     ? byExit
                     : new(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner);
         }
@@ -175,6 +177,8 @@ internal sealed class CheckRun
     public bool Truncated { get; set; }
     /// <summary>Read back from the record a previous daemon wrote: nothing behind it is running.</summary>
     public bool Recovered { get; set; }
+    /// <summary>The session server was asked to end it (a cancel, a closed terminal), so its end alarms nobody.</summary>
+    public bool Stopped { get; set; }
     /// <summary>
     /// Why a config recognizer's exec adapter gave no record (timed out, exited non-zero, wrote no JSON, wrote a
     /// record the validation refused); the run then keeps what its output said. Null when there was none or it worked.
@@ -187,7 +191,7 @@ internal sealed class CheckRun
     /// How it ended in the shared vocabulary (<see cref="CheckOutcomes.For"/>), null while it runs. A <c>failed</c>
     /// run is a verdict — a finding about the code, not a failure of the terminal — unless the machinery failed.
     /// </summary>
-    public RunOutcome? Outcome => CheckOutcomes.For(State, ExitCode, Tool, Counts.Failed, Counts.Errors);
+    public RunOutcome? Outcome => CheckOutcomes.For(State, ExitCode, Tool, Counts.Failed, Counts.Errors, Stopped);
 
     public CheckRun Copy() => new()
     {
@@ -195,7 +199,7 @@ internal sealed class CheckRun
         ProcessId = ProcessId, SessionManagerId = SessionManagerId, StartedAt = StartedAt, EndedAt = EndedAt,
         State = State, ExitCode = ExitCode, Counts = Counts, Diagnostics = [.. Diagnostics],
         FailedTests = [.. FailedTests], Source = Source, Truncated = Truncated, Recovered = Recovered,
-        AdapterError = AdapterError,
+        AdapterError = AdapterError, Stopped = Stopped,
     };
 
     /// <summary>The wire shape (camelCase by the protocol's serializer).</summary>

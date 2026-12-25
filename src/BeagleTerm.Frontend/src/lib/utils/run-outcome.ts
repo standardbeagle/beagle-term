@@ -41,6 +41,11 @@ export function outcomeAlerts(o: RunOutcome | undefined | null): boolean {
   return o?.alerts === true;
 }
 
+/** Ended because its owner asked (a kill, a closed terminal, Ctrl+C): nothing went wrong, whatever its exit code. */
+export function stoppedOnRequest(o: RunOutcome | undefined | null): boolean {
+  return o?.outcome === 'cancelled' && !o.alerts;
+}
+
 /**
  * How a result is drawn: `success` (green tick), `finding` (a verdict to read — neutral, informative),
  * `alarm` (the machinery failed — red), `muted` (cancelled, not known, or no outcome sent).
@@ -69,6 +74,7 @@ const CAUSE_WORDS: Record<string, string> = {
   'tool-missing': 'program not found',
   'killed-sigkill': 'killed',
   lost: 'lost',
+  'never-ran': 'did not start',
   transport: 'connection lost',
   'session-busy': 'session busy',
   sync: 'could not change directory',
@@ -99,6 +105,7 @@ export function causeWords(o: RunOutcome | undefined | null): string | null {
  * non-zero says its verdict plainly ("tests failed", "exit 2"). A negative code is one nobody knows.
  */
 export function exitWords(exitCode: number | null | undefined, o?: RunOutcome | null): string {
+  if (o?.cause === 'never-ran') return causeWords(o)!;
   if (outcomeAlerts(o)) return typeof exitCode === 'number' ? `failed · exit ${exitCode}` : `failed · ${causeWords(o) ?? 'unknown'}`;
   if (exitCode === 0) return 'done';
   if (typeof exitCode !== 'number' || exitCode < 0) return 'ended';

@@ -138,16 +138,17 @@ internal static class SpawnCommandResolver
 
     /// <summary>
     /// A start that failed because a still-bare command was not found becomes an
-    /// <see cref="ExecutableNotFoundException"/>; anything else is returned unchanged.
+    /// <see cref="ExecutableNotFoundException"/>, and one that Windows blocked a <see cref="ProgramBlockedException"/>;
+    /// anything else is returned unchanged.
     /// The OS error is looked for down the inner chain: the Windows PTY provider wraps it in an
     /// <see cref="InvalidOperationException"/> ("Could not start terminal process …"), and testing
     /// only the outer exception let every not-found PTY start on Windows reach the client as
     /// "Internal error".
     /// </summary>
     public static Exception TranslateStartFailure(Exception ex, string executable) =>
-        IsBareName(executable) && IsNotFound(ex)
-            ? new ExecutableNotFoundException(executable, ex)
-            : ex;
+        ProgramBlockedException.From(executable, ex) is { } blocked ? blocked
+        : IsBareName(executable) && IsNotFound(ex) ? new ExecutableNotFoundException(executable, ex)
+        : ex;
 
     private static bool IsNotFound(Exception ex)
     {
@@ -222,3 +223,35 @@ internal class ExecutableNotFoundException : Exception, IQuotesCommand
 /// </summary>
 internal sealed class AgentStandInMissingException(string command, string message)
     : ExecutableNotFoundException(command, "no-stand-in", message);
+
+/// <summary>
+/// Windows blocked the program (AppLocker, App Control, antivirus). It is said to the user wherever a missing program is,
+/// and it is never started another way or from another place: the rule is the answer.
+/// </summary>
+internal sealed partial class ProgramBlockedException : ExecutableNotFoundException
+{
+    public const string BlockedReason = "blocked";
+
+    private ProgramBlockedException(string command, int code)
+        : base(command, BlockedReason, Policy.WindowsBlock.Say(CommandLog.Program(command), code)) => Code = code;
+
+    /// <summary>Windows' error number.</summary>
+    public int Code { get; }
+
+    /// <summary>
+    /// The block in a failed start, or null when it failed for another reason. The PTY host answers with text only, and a
+    /// running host is not replaced by an upgrade, so its number is read from the end of <see cref="CommandLog.StartFault"/>'s message.
+    /// </summary>
+    public static ProgramBlockedException? From(string command, Exception ex)
+    {
+        if (ex is ProgramBlockedException already) return already;
+        if (Policy.WindowsBlock.CodeOf(ex) is { } code) return new(command, code);
+        return ex is PtyHost.PtyHostRequestException && ErrorNumber().Match(ex.Message) is { Success: true } said
+            && int.Parse(said.Groups[1].Value) is var number && Policy.WindowsBlock.IsBlock(number)
+            ? new(command, number)
+            : null;
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\(error (\d{1,8})\)$")]
+    private static partial System.Text.RegularExpressions.Regex ErrorNumber();
+}

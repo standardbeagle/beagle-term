@@ -17,13 +17,29 @@ Each host's session server answers `project.summary` (capability `projectsummary
 | Waiting on you | first, and only while something waits: each question as the daemon read it, longest wait first, who asks it, and one button that opens the terminal at the question | `ActivityWhy`, the one why-line `process.listActivity` also sends (`terminals[].why`) |
 | Timing | time the project has had terminals; agents' time working / waiting on the user / idle; when an agent last waited | `ActivityLedger`, fed by `ActivityPublisher`'s 1s classification tick (in memory; a gap over 30s is not charged) |
 | Agents ("Also here" while something waits) | the terminals and agents that do not wait on the user, by state, each with its branch, state duration and time split; a button to show the terminal | live `ManagedProcess`es, `ActivityClassifier`, `RepoIdentityCache` |
-| Resources | CPU (% of one core), resident memory and process count of each terminal's process tree, listening ports, totals | `/proc` (`ProcessTreeProbe`; Linux and WSL — other hosts show a dash) |
+| Resources | CPU (% of one core), resident memory and process count of each terminal's process tree, listening ports, totals | `/proc` (`ProcessTreeProbe`) on Linux and WSL; Toolhelp and TCP tables on Windows; terminal's root process only on macOS |
 | Tests & Builds | per check (kind + tool): last 12 outcomes, pass count, median duration, direction; flaky suspects (a test that failed and whose check later passed); recent runs | `CheckStore` (bounded: 100 finished runs, persisted in `checks.json`) |
 | Features | each working tree (branch or linked worktree) with terminals in it, agent count, last commit | `RepoIdentityCache`; `git log -1` in detail mode only (cached 60s, 3s budget) |
 | Prompts | each prompt an agent was given, how its turn ended, the files it wrote, the checks and operations that started while it ran; a jump to the terminal | `TurnLedger`, fed by `turn.report` |
 
 Counts also include unread notices (`PostStore`) and operations started with `bctl op start` /
 `run_command` (`OperationStore`, only those launched as operations).
+
+**Which projects lists offer has one owner too.** `ProjectOffer` (`SessionServer/Projects/`) judges every project in the
+registry and each one sent says `offered`. Lists, pickers and the phone show the offered ones and judge no path
+themselves; `ProjectRegistry.ListOffered()` is the same list in the daemon.
+
+- Offered: a pinned project; one that something holds (unread notices, backlog items and sources, a running terminal, chat,
+  operation or check); one with a folder that is really there. A folder on a drive that isn't there now counts as there.
+- Not offered: a project whose every folder is in a system temp directory, gone, or an agent's work folder (`.cache`,
+  `.local/state`, `.local/share`, the agents' own dot folders, and a folder named `scratch`, all under the home directory).
+- Removed, and written to the daemon's log: temporary ones a day after their last use, ones whose folders are gone after a
+  week. Never one that is pinned or held, and none while something that could hold it can't be read.
+- A checkout in a temp directory is recorded only once something is opened there.
+
+A new feature that keeps something of the user's in a project adds an `OfferReason`. The life of one project is modelled in
+`tests/Statewalk/models/project-offer.kdl` ([page](../states/project-offer.md)). In a picker, typing also finds what is not
+offered, after everything that is.
 
 **What a project is has one owner.** `RepoIdentity.ProjectKey` (`BeagleTerm.Capabilities`) is the key:
 `origin:<url, lowercased>` for a repository with an origin, else `repo:<mainRoot>`. The daemon's registry

@@ -19,7 +19,7 @@ namespace BeagleTerm.Statewalk;
 /// surfaces and posts over a temp posts.db; <see cref="HostConnectionDriver"/>: the window's connection manager over a
 /// fake host; <see cref="BacklogSlotDriver"/>: a backlog's running cap over a claude terminal's hooks) and sends
 /// them the JSON-RPC requests <c>bctl</c> and the MCP tools send, each reset on a fresh test clock and a
-/// fresh temp directory. Nothing here opens a socket, reads the user's configuration or reaches a running daemon,
+/// fresh temp directory. Nothing here opens a socket (<see cref="LiveUpgradeRollbackDriver"/> does: one of its own, named after its temp directory), reads the user's configuration or reaches a running daemon,
 /// so the user's own terminals and fleet are never touched. Which driver answers is chosen by the model's fixture.
 /// </summary>
 static class Program
@@ -67,6 +67,7 @@ static class Program
                             {
                                 LeaseDriver.Fixture => new LeaseDriver(Path.Combine(scratch, "r" + Guid.NewGuid().ToString("N")[..8])),
                                 OveruseDriver.Fixture => new OveruseDriver(),
+                                StuckLeaseDriver.Fixture => new StuckLeaseDriver(Path.Combine(scratch, "sl" + Guid.NewGuid().ToString("N")[..8])),
                                 MailboxDriver.Fixture => new MailboxDriver(),
                                 ProgramStatusDriver.Fixture => new ProgramStatusDriver(),
                                 ActivityQuietDriver.Fixture => new ActivityQuietDriver(),
@@ -74,7 +75,9 @@ static class Program
                                 PromptAnswerDriver.Fixture => new PromptAnswerDriver(),
                                 PromptAskedAgainDriver.Fixture => new PromptAskedAgainDriver(),
                                 BacklogSlotDriver.Fixture => new BacklogSlotDriver(),
+                                ProjectOfferDriver.Fixture => new ProjectOfferDriver(),
                                 BacklogFolderDriver.Fixture => new BacklogFolderDriver(),
+                                BacklogLeaseEndDriver.Fixture => new BacklogLeaseEndDriver(),
                                 HookOrderDriver.Fixture => new HookOrderDriver(),
                                 QuestionAskedDriver.Fixture => new QuestionAskedDriver(),
                                 OutcomeSettleDriver.Fixture => new OutcomeSettleDriver(),
@@ -88,8 +91,11 @@ static class Program
                                 DesktopShutdownRaceDriver.Fixture => new DesktopShutdownRaceDriver(Path.Combine(scratch, "ds" + Guid.NewGuid().ToString("N")[..8])),
                                 TakeoverDriver.Fixture => new TakeoverDriver(Path.Combine(scratch, "t" + Guid.NewGuid().ToString("N")[..8])),
                                 LeaseExitDriver.Fixture => new LeaseExitDriver(),
+                                ReservationExitDriver.Fixture => new ReservationExitDriver(),
+                                ReservationForwardDriver.Fixture => new ReservationForwardDriver(),
                                 WaiterDriver.Fixture => new WaiterDriver(),
                                 EscalationDriver.Fixture => new EscalationDriver(),
+                                LongRunDriver.Fixture => new LongRunDriver(),
                                 PollDriver.Fixture => new PollDriver(),
                                 FollowDriver.Fixture => new FollowDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
                                 FollowAnswerDriver.Fixture => new FollowAnswerDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
@@ -108,6 +114,7 @@ static class Program
                                 MailboxDurableDriver.Fixture => new MailboxDurableDriver(Path.Combine(scratch, "m" + Guid.NewGuid().ToString("N")[..8])),
                                 AnswerAckRaceDriver.Fixture => new AnswerAckRaceDriver(Path.Combine(scratch, "ar" + Guid.NewGuid().ToString("N")[..8])),
                                 AnswerHeardDriver.Fixture => new AnswerHeardDriver(Path.Combine(scratch, "ah" + Guid.NewGuid().ToString("N")[..8])),
+                                PressedButtonDriver.Fixture => new PressedButtonDriver(Path.Combine(scratch, "pb" + Guid.NewGuid().ToString("N")[..8])),
                                 AnswerChangedDriver.Fixture => new AnswerChangedDriver(Path.Combine(scratch, "ac" + Guid.NewGuid().ToString("N")[..8])),
                                 AnswerTwiceRaceDriver.Fixture => new AnswerTwiceRaceDriver(Path.Combine(scratch, "at" + Guid.NewGuid().ToString("N")[..8])),
                                 HandoverRequestsDriver.Fixture => new HandoverRequestsDriver(Path.Combine(scratch, "hr" + Guid.NewGuid().ToString("N")[..8])),
@@ -122,6 +129,8 @@ static class Program
                                 OutboxSameIdDriver.Fixture => new OutboxSameIdDriver(Path.Combine(scratch, "os" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxAnswerDriver.Fixture => new OutboxAnswerDriver(Path.Combine(scratch, "oa" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxSettingDriver.Fixture => new OutboxSettingDriver(Path.Combine(scratch, "oe" + Guid.NewGuid().ToString("N")[..8])),
+                                AgentChatJournalDriver.Fixture => new AgentChatJournalDriver(Path.Combine(scratch, "aj" + Guid.NewGuid().ToString("N")[..8])),
+                                LiveUpgradeRollbackDriver.Fixture => new LiveUpgradeRollbackDriver(),
                                 UserConsentDriver.Fixture => new UserConsentDriver(),
                                 SecretStoreDriver.Fixture => new SecretStoreDriver(),
                                 LoadDriver.Fixture => new LoadDriver(),

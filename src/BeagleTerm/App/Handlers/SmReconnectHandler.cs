@@ -15,6 +15,7 @@ internal sealed class SmReconnectHandler : IMessageHandler
     private readonly ITransportResolver _transportResolver;
     private readonly SessionTransportRegistry _registry;
     private readonly Action<ISessionBridge, string?> _wire;
+    private readonly BridgeRequestPipeline _pipeline;
 
     /// <summary>
     /// Guards against duplicate in-flight reconnects for the same session manager ID.
@@ -23,12 +24,13 @@ internal sealed class SmReconnectHandler : IMessageHandler
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _reconnectCts = new();
 
     public SmReconnectHandler(MessageSender sender, ITransportResolver transportResolver,
-        SessionTransportRegistry registry, Action<ISessionBridge, string?> wire)
+        SessionTransportRegistry registry, Action<ISessionBridge, string?> wire, BridgeRequestPipeline pipeline)
     {
         _sender = sender;
         _transportResolver = transportResolver;
         _registry = registry;
         _wire = wire;
+        _pipeline = pipeline;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -70,6 +72,10 @@ internal sealed class SmReconnectHandler : IMessageHandler
             scope.Error("This session does not reconnect");
             return Task.CompletedTask;
         }
+
+        // The local daemon holds this session's link to its host: it tries, and reports the states itself.
+        if (config is { ServedByLocalDaemon: true } and not LocalTransportConfig)
+            return RelayReconnectAsync(sessionManagerId, scope);
 
         // Cancel any existing in-flight reconnect for this session manager.
         // The superseded attempt may already be in its finally, disposing this very CTS.
@@ -153,6 +159,15 @@ internal sealed class SmReconnectHandler : IMessageHandler
         });
 
         return Task.CompletedTask;
+    }
+
+    private async Task RelayReconnectAsync(string sessionManagerId, ReplyScope scope)
+    {
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.reconnect",
+            new Dictionary<string, object?> { ["sessionManagerId"] = sessionManagerId }, scope);
+        if (reply.Answered) return;
+        if (reply.TryGetResult(out var result)) scope.Result(MessageSenderReplyExtensions.Flatten(result));
+        else scope.Error(reply.Refusal?.Message ?? BridgeRefusals.NoResult("sm.reconnect"));
     }
 
     /// <summary>

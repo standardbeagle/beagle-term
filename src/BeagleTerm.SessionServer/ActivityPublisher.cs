@@ -101,6 +101,14 @@ internal sealed class ActivityPublisher : IDisposable
         lock (_turnsLock) return _turns.TryGetValue(processId, out var t) && !t.SinceUnknown ? t.WorkingSince : null;
     }
 
+    /// <summary>
+    /// When the process entered <paramref name="state"/>, for the listing and the push (unix ms, <c>stateSince</c>); null
+    /// when nobody knows (<see cref="Capabilities.ProjectView.ActivityLedger"/>), or when the tick has yet to see it in
+    /// that state. A client keeps the time it had for the same state then, and never makes one up as if it were known.
+    /// </summary>
+    internal long? StateSince(string processId, string state) =>
+        Ledger?.Get(processId) is { StateSince: { } since } totals && totals.State == state ? WireMs(since) : null;
+
     private sealed class Turn
     {
         /// <summary>The state last tracked; null before the first.</summary>
@@ -487,6 +495,8 @@ internal sealed class ActivityPublisher : IDisposable
                     // When the current turn began ("time on task"); null when it is not working.
                     turnStartedAt = TurnStartedAt(id) is { } began
                         ? new DateTimeOffset(DateTime.SpecifyKind(began, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : (long?)null,
+                    // When it entered `state`; null when nobody knows.
+                    stateSince = StateSince(id, verdict.State),
                     // The agent CLI the pane runs (AgentProcessDetector), or null: what the dock card's
                     // mark names. The window keeps no list of agents; it shows this word.
                     agent,
