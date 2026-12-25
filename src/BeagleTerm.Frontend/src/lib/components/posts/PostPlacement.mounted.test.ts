@@ -236,7 +236,9 @@ describe('where a post may show', () => {
   });
 
   it('a card whose holder says nothing (the carousel) says itself that the terminal it is about is gone', async () => {
-    mockTryRequest.mockResolvedValue(null);
+    // The host answers, and knows no such terminal.
+    mockTryRequest.mockImplementation(async (type: unknown) =>
+      ({ ok: true, value: type === 'process:unplaced' ? { status: 'ok', processes: [] } : {} }));
     const target = document.body.appendChild(document.createElement('div'));
     const card = mount(PostCard, { target, props: { post: { ...post('n1', 'p1'), hostKey: 'local', sessionManagerId: 'sm1', terminal: { processId: 'gone', name: 'neon' } } as never } });
     try {
