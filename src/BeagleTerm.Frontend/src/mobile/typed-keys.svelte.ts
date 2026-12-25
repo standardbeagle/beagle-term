@@ -170,7 +170,8 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
       if (next.why) holder = null;
     }
     if (next.state === 'idle') {
-      settle({ kind: 'sent', whileHeld });
+      // What was thrown away meanwhile was not sent: "Undo" has it.
+      settle(next.thrown ? { kind: 'waiting' } : { kind: 'sent', whileHeld });
       whileHeld = false;
       promised = false;
       holder = null;
@@ -242,7 +243,14 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
       drop();
       // Ctrl+C throws away what the yes would have been about. One already given goes with it.
       if (bytes === '\u0003' && untold !== null) holder = null;
-      return outcomeOf(() => queue.type(bytes));
+      const before = queue.view();
+      queue.type(bytes);
+      const after = queue.view();
+      if (after.refused > before.refused && after.waiting === before.waiting) {
+        changed();
+        return Promise.resolve({ kind: 'refused', code: 'full', message: 'Too much is waiting for this terminal already. This was not sent.' });
+      }
+      return outcomeOf(() => {});
     },
     force(by) {
       if (queue.view().why !== 'refused')
@@ -259,6 +267,15 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
     },
     ended() {
       drop();
+      if (waiters.length && queue.view().state !== 'idle') {
+        // Their answer will not come, and the text is still theirs unless they were told that it waits here.
+        const theirs = !promised;
+        settle({ kind: 'refused', code: 'process-exited', message: '' });
+        if (theirs) {
+          queue.discard();
+          queue.forgetThrown();
+        }
+      }
       queue.programEnded();
       changed();
       over = true;

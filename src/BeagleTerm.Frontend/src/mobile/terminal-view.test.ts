@@ -290,6 +290,57 @@ describe('terminal view', () => {
     expect(got).toEqual(['make\r']);
   });
 
+  it('a line on its way when its program ends is not called sent, and stays in the box', async () => {
+    const t = fakeTransport({
+      'screen:watch': () => ({ ok: true, value: { watchId: 'w1' } }),
+      'screen:inputAny': () => new Promise<RpcOutcome<unknown>>(() => {})
+    });
+    const view = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
+    view.start();
+    await flush();
+    t.push('screen:event', { watchId: 'w1', event: snapshot });
+    let inBox = true;
+    const line = view.compose('make', () => { inBox = false; });
+    t.push('screen:event', { watchId: 'w1', event: { type: 'exit', seq: 2, exitCode: 0 } });
+    expect(await line).toBe(false);
+    expect(inBox).toBe(true);
+    expect(view.status).toMatchObject({ kind: 'refused', text: 'This terminal has ended.' });
+    view.stop();
+  });
+
+  it('a line that Ctrl+C threw away before it left is not called sent', async () => {
+    const answers: Array<(r: RpcOutcome<unknown>) => void> = [];
+    const got: string[] = [];
+    const t = fakeTransport({
+      'screen:inputAny': (p) => new Promise<RpcOutcome<unknown>>((r) => {
+        got.push(atob(p.data as string));
+        const { run, seq } = p.typed as { run: number; seq: number };
+        answers.push(() => r({ ok: true, value: { typed: { run, through: seq, shows: 'shown', place: 'shell' } } }));
+      })
+    });
+    const view = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
+    const all = [view.keys('a'), view.compose('make'), view.keys('\u0003')];
+    for (let i = 0; i < 4; i++) {
+      answers.shift()?.({ ok: true, value: {} });
+      await flush();
+    }
+    await Promise.all(all);
+    expect(got).toEqual(['a', '\u0003']);
+    expect(view.status).toBeNull();
+    expect(view.typing.view).toMatchObject({ thrown: 5 });
+  });
+
+  it('a line that no longer fits is not kept, and its sender hears so', async () => {
+    const t = fakeTransport({});
+    t.link('disconnected', false);
+    const view = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
+    expect(await view.keys('x'.repeat(16_000))).toBe(true);
+    let inBox = true;
+    expect(await view.compose('y'.repeat(1_000), () => { inBox = false; })).toBe(false);
+    expect(inBox).toBe(true);
+    expect(view.typing.view).toMatchObject({ why: 'full', waiting: 16_000 });
+  });
+
   it('"Type anyway" repeats the refusal on show: a line refused after a drag, and not the drag', async () => {
     const got: string[] = [];
     let answer!: () => void;
