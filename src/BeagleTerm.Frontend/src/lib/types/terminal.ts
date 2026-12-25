@@ -351,6 +351,11 @@ export interface Execution {
 export interface TileStart {
   startOf: string;
   replaces?: string;
+  /**
+   * The user asked for this program to be kept running (a server started from Serve): the daemon may run it again
+   * after a stop or update cut it off. Sent for nothing else; no other command ever runs a second time by itself.
+   */
+  rerun?: true;
 }
 
 /** A console machine whose connect failed, as its entry in the output names it (stores/console-add.ts). */

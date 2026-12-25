@@ -1023,7 +1023,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   function createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string; continueOf?: string; submittedAt?: number; untyped?: true }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string; continueOf?: string; submittedAt?: number; untyped?: true; rerun?: true }
   ): string | null {
     const argv = tileArgv(tile);
     // The tile's process as this window sees it now, when it decides to start one: another window that decided the same
@@ -1040,7 +1040,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       ...(opts.untyped ? { untyped: true } : {}),
       ...(opts.attachSessionId
         ? { attachSessionId: opts.attachSessionId }
-        : { tileStart: { startOf: processId, ...(replaces ? { replaces } : {}) } })
+        : { tileStart: { startOf: processId, ...(replaces ? { replaces } : {}), ...(opts.rerun ? { rerun: true } : {}) } })
     });
   }
 
