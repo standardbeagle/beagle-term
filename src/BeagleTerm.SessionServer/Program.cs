@@ -963,6 +963,9 @@ static bool ConfigureRunspaceHosts()
 
 static void WarmPowerShellInBackground(bool runspaceHosts = false)
 {
+    // Whether a run under way at a live upgrade keeps its result here: tried once, now, while nothing waits for it.
+    _ = BeagleTerm.SessionServer.LiveUpgrade.ExitTrial.Answer;
+
     // The user's shell environment first, and alone. Every child this daemon starts is built from
     // the process environment, so the rc files' PATH has to be in it: applied here once, for the
     // daemon's life (UserShellEnvironment). It is asked BEFORE the prewarm, not beside it: on a

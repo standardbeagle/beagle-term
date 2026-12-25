@@ -239,14 +239,23 @@ the poll inside `FleetMachinePoller.Run`.
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
 | `backlog-folder-race` | `two-items-in-one-project` (`Backlog/BacklogFolderDriver`) | the driver's own source: `Claim` answers when the step says so |
 | `backlog-lease-end-race` | `an-imported-run-about-to-end` (`Backlog/BacklogLeaseEndDriver`) | the service's own words, none in the product: `Changed` (an exit on record, not yet reported) and `Removed` (the item is out); the driver's own tracker answers when the step says so |
+| `backlog-pull-race` | `an-imported-item-at-work` (`Backlog/BacklogPullDriver`) | none: the driver's own tracker makes its answer when it is asked and sends it when the step says so |
+| `backlog-sources-told` | `a-backlog-nobody-watches` (`Backlog/BacklogSourcesToldDriver`) | none: the sources' own word `Changed` waits in the driver until the step that says it |
 | `chat-thread-race` | `chat-with-a-waiting-message` (`Chat/ChatThreadDriver`) | `chat.thread.saved` |
 | `chat-auto-move-race` | `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`) | `chat.judge.answered` |
 | `chat-judge-race` | `chat-being-judged` (`Chat/ChatJudgeDriver`) | `chat.judge.answered` |
+| `check-announce-race` | `a-check-under-way` (`Checks/CheckAnnounceDriver`) | `checks.announcing` |
+| `surface-feed-race` | `a-surface-in-two-hands` (`Surfaces/SurfaceFeedDriver`) | none: the store's own words `Changed` and `Removed` wait in the driver until the step that says them |
 | `tile-start-race` | `one-tile-in-two-windows` (`Durable/TileStartRaceDriver`) | `process.spawn.claimed`, `process.spawn.recorded` |
 | `pane-respawns` | `a-pane-respawned-twice` (`Durable/PaneRespawnsDriver`) | none: `TileStarts` is called directly |
 | `desktop-shutdown-race` | `a-desktop-with-one-tile` (`Desktops/DesktopShutdownRaceDriver`) | `session.stop.read`, `process.spawn.claimed`; the driver's own fake terminal: `terminal.spawn` |
 | `user-consent-race` | `an-agent-asks-the-user` (`Durable/UserConsentDriver`) | `consent.timeUp` |
+| `status-command-race` | `a-command-on-the-status-bar` (`Status/StatusCommandDriver`) | `status.item.writing`, in the store's own writes, and `status.run.over`, which only says that a run has ended |
+| `event-watch-race` | `a-client-about-to-watch-events` (`Events/EventWatchDriver`) | `events.subscribed` |
 | `secret-store-race` | `a-host-asks-to-store-a-secret` (`Secrets/SecretStoreDriver`) | `secret.store.declining` |
+| `secret-lend-race` | `a-secret-held-here` (`Secrets/SecretLendDriver`) | `secret.lending` |
+| `project-trust-race` | `one-project-answered-twice` (`Projects/ProjectTrustDriver`) | `trust.saving` |
+| `project-registry-race` | `one-project-in-three-hands` (`Projects/ProjectRegistryDriver`) | `registry.saving` |
 | `powershell-load-race` | `no-session-yet` (`PowerShell/LoadDriver`) | the driver's own load: `load.halfway` |
 | `db-limit-race` | `an-endless-db-query` (`Database/DbLimitDrivers`) | `db.query.stepping` |
 | `db-limit-thread-race` | `no-db-limit-set` (`Database/DbLimitDrivers`) | `db.limits.leaving` |

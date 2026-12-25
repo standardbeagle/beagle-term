@@ -531,10 +531,14 @@ adopter resolves to the same process.
 ## 8. Limits, stated
 
 - **Exit codes after adoption (Linux).** The adopter is not the parent of an adopted child, so it
-  cannot `waitpid` it: when the child exits, its pidfd says so but not how. The exit is reported
-  with code -1 and `exitCodeKnown: false`. A later refinement keeps the donor alive as a tiny
-  reaper for its children (it is still their parent) and relays their statuses, or moves to
-  exec-in-place with a lifeboat (§3).
+  cannot `waitpid` it. From Linux 6.15 the pidfd it was handed also says how the child ended, to any
+  holder, once the child's parent has collected it (`PIDFD_GET_INFO` with `PIDFD_INFO_EXIT`), so the code
+  is the program's own, also for one that ends between the two daemons, and for one a signal ended
+  (128 and the signal). Whether the system does is tried once as the server starts, on a short-lived
+  child (`ExitTrial`), never read off the kernel's version. Where it does not, an operation has no exit
+  code and its outcome says why ("this system can't report it after an update"); `process.exited` keeps
+  its placeholder -1 beside `exitCodeKnown: false` for older windows. A donor that stays as a tiny
+  reaper for its children and relays their statuses would cover those. States: `docs/states/exit-after-upgrade.md`.
 - **Runspaces, ACP agents, and pipes processes outside the PTY host restart** (§4),
   through the ledger, as before. On Linux the host is off by default (`BEAGLE_PTY_HOST=on` turns
   it on), so there a `/claude` chat moves only with the host on.

@@ -1077,7 +1077,7 @@ public sealed partial class SessionServer
         }
         // The donor went on recording after this daemon read the file: its answered questions are answered here too.
         _noticeHandler.Store.Reload();
-        _projectWorkHandler.Sightings.Reload();
+        _projectWorkHandler.Host.Sightings.Reload();
         if (!manifest.AnswersOnDisk)
             _surfaceHandler.Store.ForgetSaved(manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id));
         foreach (var owner in manifest.Surfaces ?? []) _surfaceHandler.Store.ImportOwner(owner);
