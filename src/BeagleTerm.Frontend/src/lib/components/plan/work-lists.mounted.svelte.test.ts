@@ -535,6 +535,23 @@ describe('adding work', () => {
     expect(chosen()).toEqual(['claude', 'urgent']);
   });
 
+  it('forgets a priority chosen by hand when it was closed empty, and keeps it with a text', async () => {
+    await seed([]);
+    backlogStore.stateChanged({ sessionManagerId: 'sm1', choices: {
+      projects: [{ project: APP, agent: 'claude', priority: 'low', at: '2026-12-08T09:00:00Z' }], host: { host: 'local', at: '2026-12-08T09:00:00Z' }
+    } });
+    addWork.open();
+    addWork.setPriority('urgent');
+    addWork.close();
+    addWork.open();
+    expect(addWork.priority).toBe('low');
+    addWork.setPriority('urgent');
+    addWork.prompt = 'Fix the import';
+    addWork.close();
+    addWork.open({ hostKey: 'local', project: APP });
+    expect(addWork.priority).toBe('urgent');
+  });
+
   it('does not start on a project its host no longer offers, but on the one chosen before it', async () => {
     await seed([]);
     projectRegistry.changed({ sessionManagerId: 'sm1', project: { key: WEB, name: 'Acme Web', kind: 'git', checkouts: [], offered: false } });
