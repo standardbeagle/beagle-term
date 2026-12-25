@@ -128,10 +128,33 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
   `work.db` for the 5,000 last seen. An agent that changes branch and back within one turn is not noticed.
 - `finish` says when a piece's pull request is likely to merge. It is measured, on the repository's last 50 merged pull
   requests: of those that took longer to merge than this one has been open (from the first commit, or from the opening
-  where a rebase dated the commit later), half had merged by `halfBy`
+  where that was earlier), half had merged by `halfBy`
   and 8 in 10 by `mostBy`. That includes the time they waited for people, and assumes this one merges at all. `state` is
   `estimated`, `longer-than-usual` (fewer than 3 took longer than this one already has) or `no-basis` (fewer than 3 merged,
   or its first commit is not known). Work without a pull request has no `finish`. `usual` is the repository's own measure.
+- `late` says whether a piece is late, decided in `Capabilities/ProjectWork/LateWork.cs` for every view. `state` is
+  `late`, `in-time` or `no-basis`; `limitAt` is the moment from which it is late. Its own date comes first (`by` is
+  `date`): the earliest milestone date of the open issues it closes, late once that day is over for the reader. Without
+  one (`usual`) it is late when it has been open longer than 8 in 10 of the merged ones took, on `samples` of them; it
+  is measured from its first commit, without a pull request too: there it is the branch's first commit that is not on
+  `origin`'s default branch, read from the repository on the host and not fetched. A branch made from another unmerged
+  one is measured from that one's first commit until it has a pull request. A commit counts from its author date, or from its
+  commit date where that is earlier or the only one: a rebase commits everything anew and leaves the author date. So it is
+  for branches, pull requests and the merged ones they are compared with. One that was picked from old work brings its old
+  date with it. `no-basis` names what is `missing`:
+  `too-few-merged` (fewer than 3), `merged-not-read` (GitHub was never read, or it has no repository there), `start-unknown` (no commit yet, no branch of its own, or it could not be read) or
+  `start-not-read` (it is read behind the answer, so a later ask knows). `ofThoseRead` says that it closes more issues than
+  the 20 that are read, so an earlier date may be missing.
+  Only work that has not begun and work that is merged have no `late`; a merge is known from the last 50, and
+  after that from `work.db`, which keeps when each branch was last merged for the last 5,000 branches this host read. A
+  branch name used again after its merge is measured from its first commit that came after it, and a pull request opened
+  from it from that merge at the earliest, for `finish` too: after a squash merge the branch still has its old commits.
+  `waitedMs` is
+  how long, at least, an agent on it has waited for the user. It is said beside the verdict and not taken off, because
+  the merged ones waited too. Only waiting that was seen on this branch counts: where a terminal stands is noted when its
+  agent takes a prompt, when a turn ends and when an answer lists it. It is left out where nothing is known: no agent of
+  this host is on the piece, it waited before anybody saw where, or its folder is slow and only said earlier where it
+  stood. A thread that rested goes on from what it had waited. Being late alone does not put anything in `needsYou`.
 - `issuesMore` marks a piece whose pull request closes more issues than the 20 that are read.
 - `terminalsNotPlaced` counts the terminals whose folder did not answer within 2 seconds (a network drive that hangs). They
   are in no piece, and one of them may be at work here. Only the first answer waits for such a folder; the next ones do
@@ -193,11 +216,15 @@ the piece likely to merge next. `bctl project overview` and the `project_overvie
   left. A repository that was read within the hour leaves a quarter of the 1000 to the others, and one in which nothing
   changed for up to 6 hours leaves half, so the busy ones do not take it all. What is held back stays as it was,
   `rate-limited` with its `readAt` and `resumesAt`, and `project.work` still reads it.
-- **`reading`** counts the projects a later ask knows more about. A view asks again until it is 0
+- **`reading`** counts the projects a later ask knows more about. That includes the first commits of branches
+  without a pull request, which git on the host names: four are read at a time behind the answer, one for each working tree,
+  each again after a minute, and a folder that hangs is given up after 10 seconds. A view asks again until it is 0
   ([model](../states/project-overview-reads.md)).
 - **Unknown is not zero.** A count whose source was never read is null, and `github` and `tasks` say why, or how old it is.
   `counts.atLeast` names the counts that are only the least there is, because the project has more than one read goes
-  through. It can name `piecesTotal` too.
+  through, or because some pieces could not be judged (`late`). It can name `piecesTotal` too.
+- **`late`** in the counts is null where none of the pieces could be judged, and in `atLeast` where some could
+  not, or were judged by only some of the issues they close.
 - **`next`** is the first piece in the merge queue, whether or not a time can be measured for it, else the one with the
   earliest measured estimate that nothing holds up.
 - At most 200 projects with 12 pieces each, and about 1 MB of pieces; the totals count all, and `attention` and `reading` are
