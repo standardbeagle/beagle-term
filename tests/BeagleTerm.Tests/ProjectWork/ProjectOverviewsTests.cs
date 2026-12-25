@@ -37,7 +37,7 @@ public sealed class ProjectOverviewsTests
         var (user, agents) = NeedsYou.Decide(
             new([], [], [.. terminals.Select(t => new NeedsYou.Terminal(t.Terminal, new ProjectRef(t.Project.Key, t.Project.Name, "git")))]),
             [.. projects.Where(p => p.GitHub is not null).Select(p => new NeedsYou.Work(p.Entry.Key, p.Entry.Name, p.GitHub!, p.Pieces))]);
-        return new(NowMs, projects, user, agents, 0, [.. terminals.Select(t => t.Terminal)]);
+        return new(NowMs, projects, user, agents, 0, [.. terminals.Select(t => t.Terminal)], TimeZoneInfo.Utc, new Dictionary<string, long>(), new Dictionary<(string, string), BranchStarts.Start>());
     }
 
     private static BacklogItem Queued(int i) => new()
@@ -149,6 +149,26 @@ public sealed class ProjectOverviewsTests
         Assert.Equal((WorkFinishStates.NoBasis, null), ProjectOverviews.Of(At([Project(Entry("web"), Read(Pr(1, queue: true)))]))[0].Next is { } next ? (next.Finish.State, next.Finish.HalfBy) : default);
         // Nothing moves a draft, one that failed or one nobody has touched; and without a start there is nothing to measure.
         Assert.Null(Next(Pr(1, draft: true, started: NowMs - 5 * Hour), Pr(2, "failed", started: NowMs - 5 * Hour), Pr(3, hoursAgo: 30, started: NowMs - 35 * Hour), Pr(4)));
+    }
+
+    [Fact]
+    public void Late_IsCountedWhereItCouldBeJudged()
+    {
+        int? Late(int merged) => ProjectOverviews.Of(At([Project(Entry("web"), Read(Pr(1, started: NowMs - 50 * Hour), Pr(2, started: NowMs - Hour)) with
+            { Merged = [.. Enumerable.Range(1, merged).Select(i => new GitHubMergedPullRequest(100 + i, "M", "m", 0, 0, i * 10 * Hour, false))] })]))[0].Counts.Late;
+        Assert.Equal((null, 1), (Late(2), Late(3)));
+        OverviewCounts Cut(int merged) => ProjectOverviews.Of(At([Project(Entry("web"), Read(Pr(1, started: NowMs - 50 * Hour)) with
+            { PullRequestsTotal = 400, Merged = [.. Enumerable.Range(1, merged).Select(i => new GitHubMergedPullRequest(100 + i, "M", "m", 0, 0, i * 10 * Hour, false))] })]))[0].Counts;
+        // Of more pull requests than were read, there may be more late ones; where none could be judged there is no count.
+        Assert.Contains("late", Cut(3).AtLeast!);
+        Assert.DoesNotContain("late", Cut(2).AtLeast!);
+        // Nor is it exact where one of them could not be judged.
+        IReadOnlyList<string>? Judged(long? start, int closes = 0) => ProjectOverviews.Of(At([Project(Entry("web"), Read(Pr(1, started: NowMs - Hour), Pr(2, started: start) with { ClosesTotal = closes }) with
+            { Merged = [.. Enumerable.Range(1, 3).Select(i => new GitHubMergedPullRequest(100 + i, "M", "m", 0, 0, i * 10 * Hour, false))] })]))[0].Counts.AtLeast;
+        Assert.Equal(["late"], Judged(null));
+        Assert.Null(Judged(NowMs - Hour));
+        // One of the issues that were not read may have had an earlier day.
+        Assert.Equal(["late"], Judged(NowMs - Hour, closes: 21));
     }
 
     [Fact]

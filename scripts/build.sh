@@ -170,6 +170,11 @@ if [ "${BEAGLE_SELF_CONTAINED:-}" = "1" ]; then
     echo "Self-contained app: the package carries the .NET runtime"
 fi
 
+# The commit a Windows package names in `build-commit` (push-windows-commit.sh compares it with the installed one). Read
+# before anything is built: a build writes into the checkout. Empty outside a git checkout: the package then names none.
+BUILD_COMMIT="$(git -C "$REPO_ROOT" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
+if [ -n "$BUILD_COMMIT" ] && [ -n "$(git -C "$REPO_ROOT" status --porcelain)" ]; then BUILD_COMMIT="$BUILD_COMMIT changed"; fi
+
 echo "Building BeagleTerm ($CONFIGURATION) for: ${RIDS[*]}"
 
 # Independent steps run side by side (the frontend, each session-server flavour, the app). What shares an
@@ -348,6 +353,7 @@ publish_app() { # <rid>; publish_local_server has already filled "$LANE_LOGS/ser
     esac
     copy_agent_plugin "$outdir"
     copy_notice "$outdir"
+    case "$rid" in win-*) if [ -n "$BUILD_COMMIT" ]; then printf '%s\n' "$BUILD_COMMIT" > "$outdir/build-commit"; fi ;; esac
     # The menu icon scripts/install.sh gives the .desktop entry (Linux) and the launcher bundle (macOS).
     case "$rid" in win-*) ;; *) cp -f "$REPO_ROOT/assets/icon/beagle-term-256.png" "$outdir/beagle-term.png" ;; esac
 }

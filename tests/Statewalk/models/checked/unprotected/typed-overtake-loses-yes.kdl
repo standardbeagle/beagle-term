@@ -1,0 +1,79 @@
+// UNPROTECTED VARIANT of ../typed-overtake.kdl, for evidence only: a refusal ends the "Type anyway", so the second try goes without it.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// The phone sends its keys as requests of their own, and the way there may swap two. Here a key is on its way, typed with "Type
+// anyway" at a terminal another window holds, and Ctrl+C, which waits for nobody, is sent behind it. If Ctrl+C comes first, the
+// session server refuses it: its turn has not come. The phone sends it again by itself once the key was answered.
+//
+// Safety: the phone says "waiting" only for a key that waits for something outside it, never for one it is about to send again
+// (`no-false-waiting`), and the user's "Type anyway" goes with every try until the keys have arrived (`yes-kept`).
+// Liveness: a Ctrl+C refused for good is a deadlock, which the check reports, too.
+// The unprotected variants: typed-overtake-says-waiting (each refusal is reported) and typed-overtake-loses-yes (a refusal ends
+// the "Type anyway", so the second try is refused as held).
+//
+// Check and TLC only: typed-overtake.test.ts walks the phone's own code through every order of these steps. That a key ahead of
+// its turn is refused, and typed once when it comes again, is typed-once.kdl, driven against the session server.
+model "unprotected-typed-overtake-loses-yes"
+
+actor "phone" role="window"
+actor "host" role="host"
+
+machine "Key" {
+    state "OnItsWay" initial=#true observe="sent with the user's Type anyway, no answer"
+    state "Typed" terminal=#true observe="the terminal has it"
+    instance "key"
+
+    action "keyArrives" environment=#true description="the session server types it and answers" {
+        move from="OnItsWay" to="Typed"
+        roles "host"
+    }
+}
+
+machine "CtrlC" {
+    state "NotTyped" initial=#true terminal=#true observe="not pressed"
+    state "OnItsWay" observe="sent, no answer"
+    state "TooEarly" observe="refused: the key before it is not here yet"
+    state "Typed" terminal=#true observe="the terminal has it"
+    state "RefusedAsHeld" observe="refused: another window holds the terminal, and nobody said to type anyway"
+    instance "c"
+
+    action "press" environment=#true description="the user presses Ctrl+C" {
+        move from="NotTyped" to="OnItsWay"
+        roles "window"
+    }
+    action "overtakes" environment=#true description="it arrives before the key" {
+        move from="OnItsWay" to="TooEarly"
+        roles "host"
+        requires "key is OnItsWay" bound=#true
+        effect instance="yes" from="Named" to="Dropped"
+    }
+    action "goesAgain" environment=#true description="the key was answered, so it is sent again under its number" {
+        move from="TooEarly" to="OnItsWay"
+        roles "window"
+        requires "key is Typed" bound=#true
+    }
+    action "arrives" environment=#true description="it arrives in its turn, with the Type anyway" {
+        move from="OnItsWay" to="Typed"
+        roles "host"
+        requires "key is Typed and yes is Named" bound=#true
+    }
+    action "refusedAsHeld" environment=#true description="it arrives in its turn, without it" {
+        move from="OnItsWay" to="RefusedAsHeld"
+        roles "host"
+        requires "key is Typed and yes is Dropped" bound=#true
+    }
+}
+
+machine "Yes" {
+    state "Named" initial=#true terminal=#true observe="each request names the window the user said to type past"
+    state "Dropped" terminal=#true observe="it does not any more"
+    instance "yes"
+}
+
+machine "Said" {
+    state "Nothing" initial=#true terminal=#true observe="the phone still says that it is sending"
+    state "Waiting" terminal=#true observe="it says that the key waits"
+    instance "said"
+}
+
+invariant "no-false-waiting" "count(Said, Waiting) == 0"
+invariant "yes-kept" "count(Yes, Dropped) == 0"

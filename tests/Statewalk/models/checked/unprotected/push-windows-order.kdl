@@ -1,0 +1,103 @@
+// UNPROTECTED VARIANT of ../push-windows-order.kdl, for evidence only: the older push's install does not check that what its
+// push saw is still there (`installOlderOverNewer` also goes ahead after `SawOther`).
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// Two pushes of the Windows app to one machine (scripts/push-windows.sh): one built from an older commit of main, one from a
+// newer. A build takes minutes, so the push that started first can be the one that installs last, and the older build then
+// goes over the newer one. The package carries its commit, and a push compares it with the installed one
+// (scripts/push-windows-commit.sh) while it holds the machine's lock. That lock ends with the push, cut off or not, while the
+// install it started on Windows can go on and finish later: the lock alone does not keep what was compared true. So the
+// install is told what the push saw, and replaces nothing when something else is there (install-windows.ps1
+// -ExpectInstalled, under a lock of its own).
+//
+// Safety: the machine goes from the newer build to the older one only when somebody asked for it with --allow-older
+// (`back-only-when-asked`). Unprotected, the install does not look again, and statewalk check finds: the older push sees an
+// install it may replace, the newer build is installed, and the older one goes over it. A push that does not compare at all
+// goes wrong the same way.
+//
+// `Installed` starts at an install that carries no commit: there is nothing to compare, so either push goes through, and the
+// machine has a commit from then on. An early build on a WSL or SSH host is a different install, the host's session server,
+// and no push touches it; but a window that does not know that host's mark replaces such a build, and this rule is what
+// keeps such a window from coming back by accident.
+//
+// Checked only: scripts/tests/push-windows-commit.test.sh drives the comparison through push-windows.sh itself, two pushes at
+// once included, and InstallWindowsScriptTests the install's own look and its lock.
+model "unprotected-push-windows-order"
+
+actor "older" role="older"
+actor "newer" role="newer"
+actor "person" role="person"
+
+machine "Installed" {
+    state "Unmarked" initial=#true terminal=#true observe="an install that carries no commit"
+    state "Older" terminal=#true observe="the older push's build; the newer one was never there"
+    state "Newer" terminal=#true observe="the newer push's build"
+    state "WentBack" terminal=#true observe="the older push's build, put over the newer one"
+    instance "installed"
+
+    action "installNewer" environment=#true description="the newer push's install replaces the build, its push still there or not; what is there is an ancestor of it" {
+        move from="Unmarked" to="Newer"
+        move from="Older" to="Newer"
+        move from="WentBack" to="Newer"
+        roles "newer"
+        requires "newerPush is Installing" bound=#true
+    }
+    action "installOlder" environment=#true description="the older push's install finds what its push saw" {
+        move from="Unmarked" to="Older"
+        roles "older"
+        requires "olderPush is SawOther" bound=#true
+    }
+    action "installOlderOverNewer" environment=#true description="the older push's install finds the newer build" {
+        move from="Newer" to="WentBack"
+        roles "older"
+        requires "olderPush is SawNewer or olderPush is SawOther" bound=#true
+    }
+}
+
+machine "OlderPush" {
+    state "Building" initial=#true terminal=#true observe="it has not compared yet"
+    state "SawOther" terminal=#true observe="it said that the installed build is not a newer one, and goes on"
+    state "SawNewer" terminal=#true observe="it said that the installed build is newer, and goes on because it was asked to"
+    state "Refused" terminal=#true observe="it said that the installed build is newer, and sent nothing"
+    instance "olderPush"
+
+    action "compares" environment=#true description="what is installed carries no commit, or the same one" {
+        move from="Building" to="SawOther"
+        roles "older"
+        requires "not (installed is Newer)" bound=#true
+    }
+    action "refuses" environment=#true description="what is installed is newer, and nobody asked to go back" {
+        move from="Building" to="Refused"
+        roles "older"
+        requires "installed is Newer and flag is NotGiven" bound=#true
+    }
+    action "goesBackAsAsked" environment=#true description="what is installed is newer, and --allow-older was given" {
+        move from="Building" to="SawNewer"
+        roles "older"
+        requires "installed is Newer and flag is Given" bound=#true
+    }
+}
+
+machine "NewerPush" {
+    state "Building" initial=#true terminal=#true observe="it has not started its install"
+    state "Installing" terminal=#true observe="its install was started on Windows; the push itself may have been cut off since"
+    instance "newerPush"
+
+    action "startsInstall" environment=#true description="it has built, compared and sent its package" {
+        move from="Building" to="Installing"
+        roles "newer"
+    }
+}
+
+machine "Flag" {
+    state "NotGiven" initial=#true terminal=#true observe="the older push was started without --allow-older"
+    state "Given" terminal=#true observe="the older push was started with --allow-older"
+    instance "flag"
+
+    action "asks" environment=#true description="somebody wants the older build back, and says so when starting the push" {
+        move from="NotGiven" to="Given"
+        roles "person"
+        requires "olderPush is Building" bound=#true
+    }
+}
+
+invariant "back-only-when-asked" "installed is WentBack => flag is Given"
