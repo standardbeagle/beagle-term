@@ -218,7 +218,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (reference is not null)
         {
             var (entry, ambiguous) = _projects.Registry.Find(reference);
-            if (entry is not null) return new(entry.Key, entry.Name, null, null);
+            if (entry is not null && _projects.Registry.Use(entry.Key) is not null) return new(entry.Key, entry.Name, null, null);
             if (ambiguous.Count > 0)
                 return new(null, null, "ambiguous", "That names more than one project",
                     ambiguous.Select(e => new { key = e.Key, name = e.Name }).ToArray());
@@ -583,7 +583,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var ids = IdsOf(request);
         var project = request.GetStringParam("project");
         if (ids is not { Count: > 0 } && project is null) { await BadAsync(client, request, "ids or project is required", ct); return; }
-        var changed = Store.MarkRead(ids, project);
+        // Opening one marks it read; only the user's own "Mark read" or "Clear" takes a question off their lists.
+        var clear = request.GetParam("clear") is { ValueKind: JsonValueKind.True };
+        var changed = Store.MarkRead(ids, project, clear);
         await client.ReplyAsync(request, new { read = changed.Count }, ct);
     }
 

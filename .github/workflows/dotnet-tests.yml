@@ -417,6 +417,7 @@ jobs:
       # vstest on the built assembly: `dotnet test` on the project would look for obj/, which is not shared. Two processes, the
       # gate's tests and the rest, as the one job had: see test-shards.ps1. The second runs whatever the first did.
       - name: Run the shard
+        id: tests
         timeout-minutes: 40
         run: |
           $failed = 0
@@ -431,16 +432,19 @@ jobs:
           }
           exit $failed
 
+      # Only what this job's own tests wrote: a job that ends in "Set up runner" (no room on the machine) skips the checkout that
+      # empties the workspace, and always() alone then takes the results an earlier job left there (batch 150, 2026-12-25).
+      #
       # Budgets report and never fail (tests/BeagleTerm.Tests/Helpers/PerfBudget.cs): each overrun
       # becomes a warning annotation on the run, never a red check.
       - name: Perf budget overruns
-        if: always()
+        if: ${{ always() && steps.tests.outcome != 'skipped' }}
         run: |
           New-Item -ItemType File -Force "$env:RUNNER_TEMP/stop-sampler" | Out-Null
           pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
 
       - name: Upload test results
-        if: always()
+        if: ${{ always() && steps.tests.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           name: dotnet-test-results-${{ matrix.shard }}
@@ -528,6 +532,7 @@ jobs:
       # The filter is `test`'s "Run the rest of the suite" (change both together), plus the one test that reads the
       # published linux-x64 payloads: this build publishes them (the Windows job no longer does) and they are Linux's.
       - name: Run the rest of the suite
+        id: tests
         timeout-minutes: 20
         run: >
           dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
@@ -539,7 +544,7 @@ jobs:
           --results-directory ${{ github.workspace }}/test-results
 
       - name: Upload test results
-        if: always()
+        if: ${{ always() && steps.tests.outcome != 'skipped' }}     # as in test-shard
         uses: actions/upload-artifact@v4
         with:
           name: dotnet-linux-integration-results

@@ -290,7 +290,7 @@ export function buildProjects(
 
   // The registry: an open project learns it is recorded (and pinned); a pinned one with nothing
   // open is an empty pinned project; anything else is Recent — except an unpinned folder, which is
-  // where a raw terminal once was, not a project (§6.6).
+  // where a raw terminal once was, not a project (§6.6), and what its daemon does not offer.
   const recent = new Map<string, RecentProject>();
   for (const entry of registry) {
     const open = projects.get(entry.key);
@@ -309,7 +309,7 @@ export function buildProjects(
       });
       continue;
     }
-    if (entry.kind === 'folder') continue;
+    if (entry.kind === 'folder' || !entry.offered) continue;
     const r = recent.get(entry.key);
     if (r) {
       r.registry.push(entry);
