@@ -36,11 +36,11 @@ func TestCalendarDay_IsTheSameInEveryZone(t *testing.T) {
 	defer func() { userFormats = was }()
 	for _, zone := range []string{"Pacific/Kiritimati", "Pacific/Pago_Pago"} {
 		userFormats = func() viewerFormats { return viewerFormats{TimeZone: zone} }
-		if day := calendarDay("2027-01-15"); day != "Fri 15 Jan 2027" {
+		if day := calendarDay("2027-01-15", true); day != "Fri 15 Jan 2027" {
 			t.Errorf("%s: %q", zone, day)
 		}
 	}
-	if day := calendarDay("some\x1b[31m day"); strings.Contains(day, "\x1b") {
+	if day := calendarDay("some\x1b[31m day", true); strings.Contains(day, "\x1b") {
 		t.Errorf("a day drives the terminal: %q", day)
 	}
 }
