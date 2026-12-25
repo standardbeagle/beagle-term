@@ -277,6 +277,48 @@ public class BashTranspileStaticTests
         Assert.Contains(expected, transpiled);
     }
 
+    /// <summary>
+    /// ps-bash reads `function NAME { … }` as bash and puts its stdin handling around every program in it, which
+    /// counted as proof of bash: the wrapper's program got no terminal, and `@args` reached it as that word.
+    /// </summary>
+    [Theory]
+    [InlineData("function cdsp { node a.js --skip-permissions }")]
+    [InlineData("function cdsp { node a.js --skip-permissions @args }")]
+    [InlineData("function cdsp { node a.js --skip-permissions @args; }")]
+    [InlineData("function cdsp {\n  node a.js @args\n}")]
+    [InlineData("function cdsp { node a.js @ARGS > out.txt }")]
+    [InlineData("function cdsp { node a.js $args; }")]
+    [InlineData("function edit { code ${HOME} }")]
+    [InlineData("function edit { code \"$dir/x\" }")]
+    [InlineData("function build { npm run @args; Write-Host done }")]
+    [InlineData("function top { git log @args | head -3 }")]
+    [InlineData("function a { node x }; function b { node y }")]
+    public void APowerShellFunction_StaysPowerShell(string command)
+    {
+        Assert.NotNull(PsBash.Core.Transpiler.BashTranspiler.Transpile(command));
+        Assert.Null(PowerShellHost.TranspileBashStatic(command));
+    }
+
+    [Theory]
+    [InlineData("f() { node a.js; }")]
+    [InlineData("f() { claude --verbose \"$@\"; ls; }")]
+    [InlineData("function ll { ls -la }")]
+    [InlineData("function ll { ls -la; }")]
+    [InlineData("function f { export X=1; }")]
+    [InlineData("function f { A=1 node a.js; }")]
+    [InlineData("function f { node a.js < /dev/null; }")]
+    [InlineData("function f { npm i @args/parser react; }")]
+    [InlineData("function push { docker build -t $IMG .; docker push; }")]
+    [InlineData("function f { code \"$HOME/x\"; }")]
+    [InlineData("function f { git log | head -3; }")]
+    [InlineData("function publish { node publish.js; }")]
+    [InlineData("function publish {\n  node publish.js\n}")]
+    [InlineData("function deploy { return 1; node deploy.js; }")]
+    [InlineData("function build { export MODE=release; node build.js @args; }")]
+    [InlineData("MODE=release; function run { node app.js @args; }")]
+    public void ABashFunction_IsStillTranspiled(string command) =>
+        Assert.Contains("EnterFunction", PowerShellHost.TranspileBashStatic(command));
+
     [Theory]
     [InlineData("$env:X = \"1\"; [PsBash.Cmdlets.BashVariableStore]::Export('X')", true)]
     [InlineData("& { $__psbash_native_stdin = Enter-BashNativeStdin 'sudo'; sudo }", true)]
