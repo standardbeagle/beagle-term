@@ -40,7 +40,7 @@
   <div class="squares"><StageSquares stage={piece.stage} {now} words={false} /><span>{stepMarks(piece.stage).map((s) => s.words).join(', ')}</span></div>
 
   <h4>When it is done</h4>
-  <WhenDone words={done} />
+  <WhenDone words={done} keepBasis />
   {#if started !== null}<p class="quiet">Started <time datetime={new Date(started).toISOString()} title={full(started)}>{ageText(started, now)}</time></p>{/if}
   {#if late}
     <p data-tone={late.tone} data-testid="plan-late-detail">{late.text}.</p>
