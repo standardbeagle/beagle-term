@@ -31,7 +31,7 @@ export const planView = {
   get cameFrom(): HTMLElement | null { return cameFrom; },
   open(page: PlanPage, at: { projectKey?: string | null; pieceId?: string | null } = {}) {
     const next: PlanPlace = { page, projectKey: at.projectKey ?? null, pieceId: at.pieceId ?? null };
-    if (!place) cameFrom = document.activeElement as HTMLElement | null;
+    if (!place) cameFrom = typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null);
     if (place && (place.page !== next.page || place.projectKey !== next.projectKey)) earlier = [...earlier, place].slice(-MAX_BACK);
     place = next;
   },
