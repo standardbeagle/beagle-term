@@ -50,6 +50,8 @@
   $effect(() => {
     const asked = current ? refuseRef : undefined;
     if (!asked) return;
+    // The clock ticks once a second: a question counts down from its own start, not from the last tick.
+    now = Date.now();
     untrack(() => centerFocus.claimDialog(asked));
     return () => centerFocus.releaseDialog(asked);
   });

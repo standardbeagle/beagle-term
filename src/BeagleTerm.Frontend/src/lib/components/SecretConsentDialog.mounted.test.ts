@@ -100,6 +100,18 @@ describe('SecretConsentDialog (SPEC §6.2)', () => {
     expect(host!.querySelector('[data-testid="secret-consent-dialog"]')).toBeNull();
   });
 
+  it('counts down from the question, however long the window has been open', async () => {
+    const later = Date.now() + 600_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      emit('secret:consentRequested', { correlationId: 'late', connectionKey: 'beagle@buildhost3:22', names: ['OPENAI_API_KEY'], timeoutMs: 60_000 });
+      await tick();
+      expect(host!.textContent).toContain('(60s)');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('starts on the button that allows nothing', async () => {
     ask();
     await tick();

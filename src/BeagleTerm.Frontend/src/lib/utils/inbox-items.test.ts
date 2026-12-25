@@ -239,6 +239,7 @@ describe('buildInbox', () => {
     expect(lists.needs).toHaveLength(1);
     expect(lists.needs[0]).toMatchObject({
       key: 'secret:q1', title: 'Use 2 secrets on k1?', since: NOW - 9_000,
+      phrases: ['k1 waits for your answer', 'A_KEY, B_KEY'],
       act: { act: 'ask-secret', hostKey: 'k1' }
     });
 

@@ -261,7 +261,7 @@
     {@const host = hostLabelOf(w.connectionKey)}
     <div class="sk-warn waiting" data-testid="secret-waiting">
       <span>{w.denied ? `Not on ${host}: you chose Deny there.` : `Not on ${host} yet: it waits for your answer.`}</span>
-      <button type="button" class="sk-btn sk-btn-quiet" onclick={() => askAgain(s.name, w.connectionKey)}
+      <button type="button" class="sk-btn" onclick={() => askAgain(s.name, w.connectionKey)}
         aria-label={`${w.denied ? 'Ask again' : 'Answer now'}: ${s.name} on ${host}`}>{w.denied ? 'Ask again' : 'Answer now'}</button>
     </div>
   {/each}
