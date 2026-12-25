@@ -36,8 +36,8 @@ const HTML = `<h3>A page with a button</h3>
   setInterval(() => { at('asked').textContent = ++asked; takeFocus(at('field')); }, ${EVERY_MS});
 </script>`;
 
-/** An ordinary page: it asks for the focus on a timer, and has a button that leads to its field. */
-const ORDINARY = `<h3>An ordinary page</h3><p><button id="lead" style="padding:8px 20px">To the field</button> <input id="field" aria-label="Field" style="padding:8px"></p>
+/** An ordinary page: it asks for the focus on a timer, and has a button that leads to its other field and ends the timer. */
+const ORDINARY = `<h3>An ordinary page</h3><p><button id="lead" style="padding:8px 20px">To the field</button> <input id="field" aria-label="Field" style="padding:8px"> <input id="other" aria-label="Other" style="padding:8px"></p>
 <p hidden id="asked">0</p><p hidden id="took">0</p>
 <script>
   const at = (id) => document.getElementById(id);
@@ -45,8 +45,8 @@ const ORDINARY = `<h3>An ordinary page</h3><p><button id="lead" style="padding:8
   addEventListener('focus', (e) => { if (e.target === window) at('took').textContent = ++took; }, true);
   // As a toolbar does it: the button itself never has the focus.
   at('lead').addEventListener('mousedown', (e) => e.preventDefault());
-  at('lead').addEventListener('click', () => at('field').focus());
-  setInterval(() => { at('asked').textContent = ++asked; window.focus(); at('field').focus(); }, ${EVERY_MS});
+  at('lead').addEventListener('click', () => { clearInterval(asking); at('other').focus(); });
+  const asking = setInterval(() => { at('asked').textContent = ++asked; window.focus(); at('field').focus(); at('field').select(); }, ${EVERY_MS});
 </script>`;
 
 /** A program that pins the page above its terminal, then keeps what is typed there. The same on every system. */
@@ -78,16 +78,16 @@ async function shown(page: Page, poster: ReturnType<typeof pressPoster>): Promis
   return { card, frame, pty: page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited)`).last() };
 }
 
-/** A page that only asks for the focus costs the user no key at all, is never shut, and its own button still leads to its field. */
+/** A page that only asks for the focus costs the user no key at all, and its own button still leads to its field. */
 export async function ordinaryPageCostsNoKey(page: Page, poster: ReturnType<typeof pressPoster>): Promise<void> {
-  const { card, frame, pty } = await shown(page, poster);
+  const { card, pty } = await shown(page, poster);
   const inPage = card.frameLocator('iframe');
   const number = async (id: string) => Number(await inPage.locator(id).textContent());
   // The browser lets a page take the focus only once the user has pressed in it.
   await inPage.locator('#field').click();
   await page.waitForTimeout(EVERY_MS * 2);
-  await page.keyboard.type('in');
-  await expect(inPage.locator('#field')).toHaveValue('in');
+  await page.keyboard.type('i');
+  await expect(inPage.locator('#field')).toHaveValue('i');
 
   await pty.locator('.xterm-screen').click();
   await expect(pty.locator('.xterm-helper-textarea')).toBeFocused();
@@ -98,12 +98,11 @@ export async function ordinaryPageCostsNoKey(page: Page, poster: ReturnType<type
   await expect.poll(() => poster.inTerminal().length - already, 'the terminal lost what was typed').toBe(60);
   expect((await number('#asked')) - asked, 'the page did not ask: this proves nothing').toBeGreaterThan(5);
   expect(await number('#took'), 'the page got the focus').toBe(took);
-  expect(await frame.evaluate((el) => (el as HTMLIFrameElement).inert), 'the page was shut').toBe(false);
 
   await inPage.locator('#lead').click();
   await page.waitForTimeout(EVERY_MS * 2);
-  await page.keyboard.type('side');
-  await expect(inPage.locator('#field'), "the page's own button did not lead to its field").toHaveValue('inside');
+  await page.keyboard.type('led');
+  await expect(inPage.locator('#other'), "the page's own button did not lead to its field").toHaveValue('led');
 }
 
 /**
@@ -139,9 +138,9 @@ export async function firstPressLands(page: Page, poster: ReturnType<typeof pres
     await page.keyboard.type(text, { delay: 50 });
     await expect.poll(() => frame.evaluate((el) => (el as HTMLIFrameElement).inert), { message: 'the page was not shut: this proves nothing', intervals: [20] }).toBe(true);
     expect(await inPage.locator('#heard').textContent(), 'the page heard keys meant for the terminal').toBe(heard);
-    // Each time the page takes the focus, the key of that instant reaches nobody, and a few do before it is shut the first time.
-    const took = (await asked()) - before;
-    await expect.poll(() => poster.inTerminal().length - already, 'the terminal lost what was typed').toBeGreaterThanOrEqual(text.length - 3 - took);
+    // Each time the page tries, the key of that instant can reach nobody, and a few do before it is shut the first time.
+    const tries = (await asked()) - before;
+    await expect.poll(() => poster.inTerminal().length - already, 'the terminal lost what was typed').toBeGreaterThanOrEqual(text.length - 3 - tries);
   };
   const backToTerminal = async () => {
     await pty.locator('.xterm-screen').click();

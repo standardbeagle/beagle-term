@@ -146,8 +146,9 @@ a box and a field do what they would have done, and one let go over something el
 choices, dragging a slider) takes a second one. Turning the wheel over it opens it for scrolling. A page that then takes the focus
 again is shut again.
 
-An ordinary page is not shut at all: once the user has been in it, its `focus()` does nothing while they are elsewhere, for half a
-second after a press in it excepted, so it costs them no key. What follows is for a page that takes the focus in another way.
+A page that only calls `focus()` or `select()` is as a rule not shut at all, and costs the user no key: once they have pressed in it,
+such a call does nothing while they are elsewhere in the window, except in the half second after a press in the page. What follows is
+for a page that gets the focus all the same, by such a late call or in another way (a modal dialog takes it when it opens).
 
 Until the window has acted, the page's document lets no key through, so a key pressed in that time is dropped. It is an instant as a
 rule, up to 100 ms while the pointer is over an open page, and up to 250 ms when the browser tells the window nothing (`LOOK_EVERY_MS`).

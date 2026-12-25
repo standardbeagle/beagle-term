@@ -34,6 +34,8 @@
     parent.postMessage({ beagle: 1, type: 'hello', key: ${JSON.stringify(key)} }, '*', [port2]);
     // The focus is the user's: until they went in here themselves (frame-focus.ts), no key reaches the page.
     let keys = false;
+    // The window's word alone: they are still in here when the whole app is in the background, and the page may move its focus then.
+    let within = false;
     // As they are now: a page can put its own in their place.
     const own = (of, name) => Object.getOwnPropertyDescriptor(of.prototype, name);
     const call = (fn) => Function.prototype.call.bind(fn);
@@ -67,12 +69,13 @@
     };
     // A page that asks for the focus while the user is elsewhere is not heard: each time it got it, a key typed in that instant was dropped.
     // Before the user's first press in here the browser does not give it away, and the page may choose its field. This is no protection:
-    // a page can take the focus in other ways, and is then shut (frame-focus.ts).
+    // a page can take the focus in other ways (a modal dialog does), and is then shut (frame-focus.ts).
     const hasFocus = Document.prototype.hasFocus.bind(document);
-    const mayAsk = () => keys || hasFocus() || navigator.userActivation?.hasBeenActive === false || now() - pressedAt < ${ON_THE_WAY_MS};
-    for (const on of [window, HTMLElement.prototype, SVGElement.prototype]) {
-      const { focus } = on;
-      on.focus = function () { if (mayAsk()) return run(focus, this, arguments); };
+    const mayAsk = () => within || hasFocus() || navigator.userActivation?.hasBeenActive === false || now() - pressedAt < ${ON_THE_WAY_MS};
+    for (const [on, name] of [[window, 'focus'], [HTMLElement.prototype, 'focus'], [SVGElement.prototype, 'focus'],
+      [HTMLInputElement.prototype, 'select'], [HTMLTextAreaElement.prototype, 'select']]) {
+      const asks = on[name];
+      on[name] = function () { if (mayAsk()) return run(asks, this, arguments); };
     }
     // Writing the document anew drops every listener and the root: ours are put back before the program goes on.
     const hear = addEventListener.bind(window), run = Reflect.apply, define = Object.defineProperty;
@@ -148,6 +151,7 @@
     const press = ({ fromX, fromY, x, y, shiftKey, ctrlKey, altKey, metaKey }) => {
       const at = elementAt(fromX, fromY), end = elementAt(x, y);
       if (!at || !end) return;
+      pressedAt = now();
       const from = holders(at), both = holders(end).find((el) => from.includes(el));
       const off = 'button:disabled, input:disabled, select:disabled, textarea:disabled';
       const send = (Kind, type, on, clientX, clientY) => {
@@ -215,7 +219,7 @@
     });
     port.onmessage = (e) => {
       const m = read(e);
-      if (m.type === 'there') say({ beagle: 1, type: 'here', n: m.n }); else if (m.type === 'keys') keys = m.allowed === true;
+      if (m.type === 'there') say({ beagle: 1, type: 'here', n: m.n }); else if (m.type === 'keys') keys = within = m.allowed === true;
       // Read here, where the page cannot put another in its place, and done outside this port's event.
       else if (m.type === 'press') later(() => press(m)); else pass(m);
     };

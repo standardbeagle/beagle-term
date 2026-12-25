@@ -11,7 +11,7 @@
 // a key or by the button, into a shut page too.
 //
 // An ordinary page that asks for the focus is not heard while the user is elsewhere (`ask is Unheard`), so it costs them no key. Only one that
-// takes the focus in another way (`kind is OwnWay`) gets that far. Before the user's first press in it the browser gives no page the focus.
+// takes the focus in another way (`kind is OwnWay`) gets that far; one that asks within half a second of a press in it counts as that. Before the user's first press in it the browser gives no page the focus.
 //
 // Not in here (docs/features/surfaces.md): a frame inside the page can hear a key in the instant before the window acts, and text
 // composed with an input method is not held back. That the page's document really lets no key through is taken for granted by
