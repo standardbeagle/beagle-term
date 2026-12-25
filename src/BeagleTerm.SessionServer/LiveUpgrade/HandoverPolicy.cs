@@ -88,8 +88,8 @@ internal static class HandoverPolicy
         // An agent chat's queue and place, the review rules (files, read at start).
         "acp.queue", "acp.place", "acp.reviewRule", "acp.removeReviewRule",
         // The vault, what it was asked to lend, and its backup settings (files and memory). A lease is recorded, not asked for:
-        // the window asked the user before. Where there is no vault a restore asks the user (SecretRpcHandler says so).
-        "secret.put", "secret.update", "secret.delete", "secret.lease", "secret.revoke", "secret.restore",
+        // the window asked the user before. Where there is no vault a store, a delivery change and a restore ask the user (SecretRpcHandler says so).
+        "secret.put", "secret.update", "secret.delete", "secret.store", "secret.setDelivery", "secret.lease", "secret.revoke", "secret.restore",
         "secret.recovery.create", "secret.recovery.confirm", "secret.recovery.cancel",
         "secret.backup.hook.set", "secret.backup.hook.clear",
         // The other stores of a host.
@@ -115,8 +115,8 @@ internal static class HandoverPolicy
 
     private static readonly HashSet<string> AskedAgain = new(StringComparer.Ordinal)
     {
-        // A message is offered to a connection; a store request waits for the user and is answered on the one that asked.
-        "msg.recv", "secret.store",
+        // A message is offered to a connection.
+        "msg.recv",
     };
 
     private static readonly HashSet<string> HungUp = new(StringComparer.Ordinal)
