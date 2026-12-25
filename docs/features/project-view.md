@@ -204,6 +204,11 @@ terminal that has it in hand. Without one, nobody on this host has.
   open than were read, so there may be more. `terminalsNotPlaced` is as in `project.work`.
 - For one project, `needsYou` holds what stands in it and what waits in a terminal that is on one of its pieces, even
   after that terminal moved elsewhere. Such a wait is counted in both projects, and once for the host.
+- **One count in the window.** The bar's "need you" and the planning pages show the same list (`utils/needs-you-list.ts`):
+  each host's `needsYou`, asked as `plan:attention` every 15 seconds and a second after a card, an answer or a prompt is
+  pushed. The window adds its own dialogs, a chat panel's question, a terminal another window holds, a question that came up
+  since the host was last asked, and what it sees itself of a host without this method. A question it saw answered goes at once.
+  The phone's pages go by `project.overview`.
 - **Missing:** a permission question inside a chat panel (`/acp`, `/copilot`) is known only to the window that shows it.
 
 ## What the user works towards: goals

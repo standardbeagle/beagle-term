@@ -267,7 +267,7 @@ internal static partial class DeviceGate
             // The project view's data (each host's project.summary), for the mobile project screen.
             "project:summary",
             // The planning pages' reads. Making a move (plan:move) is the agents scope's.
-            "plan:overview", "plan:work", "plan:machines", "plan:accounts", "plan:backlog", "plan:fit",
+            "plan:overview", "plan:attention", "plan:work", "plan:machines", "plan:accounts", "plan:backlog", "plan:fit",
             // The user's goals to look at. No scope lists a change of one (goal:create, edit, delete, restore, link, unlink, take, refuse):
             // those are made in the window on the user's computer, and the daemon takes them from no other.
             "goal:list", "goal:history",

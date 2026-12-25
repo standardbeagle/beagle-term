@@ -33,6 +33,8 @@ export interface Source<T> {
    * `reread`: the daemons read their sources anew, in the ask after the one that is out if there is one.
    */
   refresh(o?: { anew?: boolean; reread?: boolean }): Promise<void>;
+  /** Something it is about changed: asked again in a moment, once for a burst of changes. */
+  changed(): void;
   reset(): void;
 }
 
@@ -145,6 +147,7 @@ export function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>
       };
     },
     refresh,
+    changed: hear,
     reset() {
       turn++;
       stopAll();

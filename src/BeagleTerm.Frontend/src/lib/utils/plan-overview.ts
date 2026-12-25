@@ -107,7 +107,7 @@ export function projectsKnown(...lists: ReadonlyArray<ReadonlyArray<{ key: strin
 // ---- one thing that waits ------------------------------------------------------------------------------------------------
 
 /** What the button on it does. `null`: this window has nowhere to go with it. */
-export type AttentionAct = 'answer' | 'item' | 'read' | 'page' | 'terminal' | null;
+export type AttentionAct = 'answer' | 'held' | 'item' | 'read' | 'page' | 'terminal' | null;
 
 const KIND_WORDS: Record<string, string> = {
   question: 'Question', decision: 'Decision', permission: 'Permission', waiting: 'Waits for you', outage: 'Something is down',
@@ -155,6 +155,7 @@ export function attentionAct(i: PlanAttentionItem): { act: AttentionAct; label: 
   if (i.surfaceId !== null || i.noticeId !== null) return ASKS.has(i.kind) ? { act: 'answer', label: 'Answer' } : { act: 'read', label: 'Read it' };
   if (i.url !== null) return { act: 'page', label: i.number !== null ? 'Open the pull request' : 'Open the page' };
   if (i.owner !== null) return { act: 'terminal', label: 'Open the terminal' };
+  if (i.heldKey) return { act: 'held', label: 'Answer' };
   return { act: null, label: '' };
 }
 
@@ -164,7 +165,7 @@ export function attentionAct(i: PlanAttentionItem): { act: AttentionAct; label: 
  */
 export function attentionId(i: PlanAttentionItem): string {
   const ofTerminal = i.owner !== null && i.surfaceId === null && i.noticeId === null && i.number === null;
-  return [i.hostKey, i.kind, i.projectKey, i.surfaceId, i.noticeId, i.itemId, i.number, i.owner?.processId, ofTerminal ? null : i.since].join(' ');
+  return [i.hostKey, i.kind, i.projectKey, i.surfaceId, i.noticeId, i.itemId, i.number, i.owner?.processId, i.heldKey, ofTerminal ? null : i.since].join(' ');
 }
 
 /** What waits on this piece of work: its own pull requests, backlog items and terminals. */
