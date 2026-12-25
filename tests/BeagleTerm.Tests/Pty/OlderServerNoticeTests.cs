@@ -198,6 +198,44 @@ public class OlderServerNoticeTests
         Assert.Equal(overASave ? 0 : 1, offered);
     }
 
+    private sealed class UpgradesByItself : IServerReplacementConfirmer
+    {
+        public bool AutoUpgradesLive => true;
+        public Task<bool> ConfirmReplaceAsync(string connectionKey, ServerReplacementContext context, CancellationToken ct) => Task.FromResult(false);
+    }
+
+    /// <summary>
+    /// The connection is lost and back while an automatic upgrade waits for a chat's turn, before the wait has noticed: the upgrade goes on
+    /// over the new one. Its plan would otherwise hold the chats' queues on the server with nobody following it.
+    /// </summary>
+    [Fact]
+    public async Task AnUpgradeThatWaitsForChats_GoesOnOverTheNextConnection()
+    {
+        using var manager = new FakeHostManager();
+        var announced = System.Threading.Channels.Channel.CreateUnbounded<FakeHostConnection>();
+        manager.Host = async c =>
+        {
+            c.Answers(method =>
+            {
+                if (method == "server.announceShutdown") announced.Writer.TryWrite(c);
+                return method switch
+                {
+                    "server.shutdownPreview" => new { total = 0, liveUpgrade = true, noImpact = false, defer = true, chats = 1,
+                        chatClasses = new { defers = 1, resumes = 0, asks = 0 } },
+                    _ => (object)new { id = "sd-1", pending = true, plan = new { id = "sd-1", action = "replace", untilIdle = true } },
+                };
+            });
+            c.ReplacementConfirmer = new UpgradesByItself();
+            await c.ConfirmDeploymentAsync(ServerDeployment.Evaluate("/embedded", Local, Remote, socketRunning: true), Local, Remote, CancellationToken.None);
+        };
+
+        await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        var first = await announced.Reader.ReadAsync().AsTask().WaitAsync(TestTimeouts.Hang);
+        first.Drop();
+
+        Assert.NotSame(first, await announced.Reader.ReadAsync().AsTask().WaitAsync(TestTimeouts.Hang));
+    }
+
     [Fact]
     public void ReplaceOlderServer_ForAKeyNobodyOwns_DoesNothing()
     {

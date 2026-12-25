@@ -726,19 +726,11 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
         steps = new AutoLiveUpgradeSteps(
             LocalKey, "this computer", running, expected,
             Preview: (live, c) => PreviewAsync(bridge, live, c),
-            UpgradeLiveOnly: async c =>
-            {
-                var donor = (await LineageAsync(bridge, c).ConfigureAwait(false))?.Instance;
-                Volatile.Write(ref _tried, donor is null ? null : new TriedUpgrade(donor, expected));
-                var attempt = await UpgradeLiveAsync(bridge, donor, c).ConfigureAwait(false);
-                // Refused: it answered and goes on serving. Asking again is the caller's to decide.
-                if (attempt.Outcome == LiveUpgradeAttemptOutcome.Refused) Volatile.Write(ref _tried, null);
-                return attempt;
-            },
+            UpgradeLiveOnly: c => TryUpgradeLiveAsync(bridge, expected, c),
             Replace: (_mode, liveOnly) =>
             {
                 // The retry is a check like the first one, so that no second one runs beside it.
-                _ = Task.Run(() => ReplaceAsync(bridge, liveOnly, Status, id => plan = id, () => StartVersionCheck(bridge,
+                _ = Task.Run(() => ReplaceAsync(bridge, expected, liveOnly, Status, id => plan = id, () => StartVersionCheck(bridge,
                     () => AutoLiveUpgrade.RetryAfterRefusalAsync(steps!, ct)), ct));
                 return true;
             },
@@ -812,6 +804,17 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
         return !reply.IsError && reply.Result is { } preview ? preview.Clone() : null;
     }
 
+    /// <summary>The live upgrade, remembered unless it was refused (<see cref="TriedUpgrade"/>), also when the user agreed to it.</summary>
+    private async Task<LiveUpgradeAttempt> TryUpgradeLiveAsync(ISessionBridge bridge, string expected, CancellationToken ct)
+    {
+        var donor = (await LineageAsync(bridge, ct).ConfigureAwait(false))?.Instance ?? (bridge as LocalSessionBridge)?.DaemonInstanceId;
+        Volatile.Write(ref _tried, donor is null ? null : new TriedUpgrade(donor, expected));
+        var attempt = await UpgradeLiveAsync(bridge, donor, ct).ConfigureAwait(false);
+        // Refused: it answered and goes on serving. Asking again is the caller's to decide.
+        if (attempt.Outcome == LiveUpgradeAttemptOutcome.Refused) Volatile.Write(ref _tried, null);
+        return attempt;
+    }
+
     /// <summary>
     /// Asks the running daemon to hand everything to this app's server binary (<c>server.upgrade {program}</c>). A refusal
     /// leaves it serving, untouched. The reply can be lost with the donor's exit; then the successor's lineage decides.
@@ -883,7 +886,7 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
     /// to go (<see cref="ShutdownNegotiation"/>), then the daemon is upgraded live — or, when the user agreed to a
     /// restart, stopped gracefully (the shutdown ledger records what it ends) and the reconnect starts this app's build.
     /// </summary>
-    private async Task ReplaceAsync(ISessionBridge bridge, bool liveOnly, Action<LiveUpgradePhase, string?> status, Action<string> onPlan,
+    private async Task ReplaceAsync(ISessionBridge bridge, string expected, bool liveOnly, Action<LiveUpgradePhase, string?> status, Action<string> onPlan,
         Action afterRefusal, CancellationToken ct)
     {
         try
@@ -894,7 +897,7 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
             if (liveOnly)
             {
                 status(LiveUpgradePhase.Upgrading, null);
-                var attempt = await UpgradeLiveAsync(bridge, ct).ConfigureAwait(false);
+                var attempt = await TryUpgradeLiveAsync(bridge, expected, ct).ConfigureAwait(false);
                 // Asked about once already: a refusal now is reported, never turned into a restart nobody agreed to.
                 status(attempt.Outcome == LiveUpgradeAttemptOutcome.Upgraded ? LiveUpgradePhase.Upgraded : LiveUpgradePhase.Failed, attempt.Why);
                 if (attempt.Outcome == LiveUpgradeAttemptOutcome.Refused) afterRefusal();

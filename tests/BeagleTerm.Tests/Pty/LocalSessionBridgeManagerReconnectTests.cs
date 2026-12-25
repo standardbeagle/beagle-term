@@ -305,7 +305,7 @@ public sealed class LocalSessionBridgeManagerReconnectTests
     }
 
     /// <summary>An older server that drops the connection when it is asked to hand over.</summary>
-    private sealed class OlderBridge(string instance, string[] before, List<string> asked) : ISessionBridge
+    private sealed class OlderBridge(string instance, string[] before, List<string> asked, bool cutsOff = false) : ISessionBridge
     {
         public string Host => "local";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
@@ -319,7 +319,10 @@ public sealed class LocalSessionBridgeManagerReconnectTests
             {
                 "server.capabilities" => new { version = "old" },
                 "health" => new { instanceId = instance, predecessorInstanceIds = before },
-                "server.shutdownPreview" => new { total = 0, liveUpgrade = true, noImpact = true },
+                "server.shutdownPreview" => cutsOff
+                    ? (object)new { total = 0, liveUpgrade = true, noImpact = false, chats = 1, chatClasses = new { defers = 0, resumes = 0, asks = 1 } }
+                    : new { total = 0, liveUpgrade = true, noImpact = true },
+                "server.announceShutdown" => new { id = "sd-2", proceeding = true },
                 "server.shutdownStatus" => new { proceeding = true, plan = new { id = "sd-1", action = "replace", requestedBy = "window",
                     liveUpgrade = true, reason = ShutdownNegotiation.AutomaticReason } },
                 _ => null,
@@ -342,22 +345,25 @@ public sealed class LocalSessionBridgeManagerReconnectTests
     {
         public bool AutoUpgradesLive => true;
         public Task<bool> ConfirmReplaceAsync(string connectionKey, BeagleTerm.Utilities.ServerReplacementContext context, CancellationToken ct) => Task.FromResult(false);
+        public Task<BeagleTerm.Utilities.ServerReplacementAnswer> AskReplaceAsync(string connectionKey, BeagleTerm.Utilities.ServerReplacementContext context, CancellationToken ct)
+            => Task.FromResult(BeagleTerm.Utilities.ServerReplacementAnswer.Approved);
     }
 
     /// <summary>
     /// An upgrade that costs the connection and changes nothing is not tried again on the next connection: not on the same server, nor on
-    /// a successor that runs yet another build. A server that has nothing to do with the first is another matter.
+    /// a successor that runs yet another build. A server that has nothing to do with the first is another matter. It makes no difference that the user agreed to it.
     /// </summary>
     [Theory]
-    [InlineData("a", null, 1)]
-    [InlineData("b", "a", 1)]
-    [InlineData("c", null, 2)]
-    public async Task AnUpgradeWithoutEffect_IsNotTriedAgainOnThatServer(string next, string? tookOverFrom, int tries)
+    [InlineData("a", null, 1, false)]
+    [InlineData("a", null, 1, true)]
+    [InlineData("b", "a", 1, false)]
+    [InlineData("c", null, 2, false)]
+    public async Task AnUpgradeWithoutEffect_IsNotTriedAgainOnThatServer(string next, string? tookOverFrom, int tries, bool userAgreed)
     {
         var asked = new List<string>();
         var built = 0;
         using var manager = NewManager(_ => Task.FromResult<ISessionBridge?>(Interlocked.Increment(ref built) == 1
-            ? new OlderBridge("a", [], asked) : new OlderBridge(next, tookOverFrom is null ? [] : [tookOverFrom], asked)));
+            ? new OlderBridge("a", [], asked, userAgreed) : new OlderBridge(next, tookOverFrom is null ? [] : [tookOverFrom], asked, userAgreed)));
         manager.ExpectedServerVersion = () => "new";
         manager.SuccessorProgram = () => ["session-server"];
         manager.ReplacementConfirmer = new UpgradesByItself();

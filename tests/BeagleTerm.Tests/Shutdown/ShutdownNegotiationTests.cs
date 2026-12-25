@@ -242,9 +242,11 @@ public sealed class ShutdownNegotiationTests
         // An automatic upgrade that could not be taken back: "Later" must not turn into a replace when the chats are done.
         var automatic = new ByMethod(new()
         {
-            ["server.shutdownStatus"] = [Ok($$$"""{"pending":false,"proceeding":true,"plan":{"action":"replace","untilIdle":true,"reason":"{{{ShutdownNegotiation.AutomaticReason}}}"}}""")],
+            ["server.shutdownStatus"] = [Ok($$$"""{"pending":false,"proceeding":true,"plan":{"action":"replace","untilIdle":true,"id":"sd-1","requestedBy":"window","liveUpgrade":true,"reason":"{{{ShutdownNegotiation.AutomaticReason}}}"}}""")],
+            ["server.cancelShutdown"] = [Ok("""{"cancelled":true}""")],
         });
         Assert.Null(await ShutdownNegotiation.ResumeUntilIdleAsync(automatic.Send, TimeSpan.FromSeconds(1), null, CancellationToken.None));
+        Assert.Contains(automatic.Calls, c => c.Method == "server.cancelShutdown"); // nor may it go on holding the queues
 
         var held = new ByMethod(new()
         {
