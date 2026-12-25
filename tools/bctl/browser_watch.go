@@ -229,8 +229,7 @@ func cmdBrowserWatch(args []string) int {
 // --count lines, 124 on --timeout, 125 when there is no such panel.
 func runBrowserWatch(c eventsConn, args []string, out, errOut io.Writer) int {
 	fail := func(code int, format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return code
+		return failSaidWith(code, errOut, "bctl: ", format, a...)
 	}
 	asJSON := hasFlag(args, "--json")
 	bodies := hasFlag(args, "--bodies")

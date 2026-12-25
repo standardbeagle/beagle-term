@@ -127,10 +127,10 @@ type fleetCLI struct {
 }
 
 // windowBlipReasons are refusals that say nothing about the lease, only that the window it lives with
-// was out of reach for a moment: its computer slept, its connection to this host dropped, or it was busy
-// past the relay budget. A wait that hits one keeps waiting (until --wait runs out) instead of failing
+// was out of reach for a moment: its computer slept, its connection to this host dropped, it was busy
+// past the relay budget, or a session server that has just taken over has no place for another waiter. A wait that hits one keeps waiting (until --wait runs out) instead of failing
 // the lease and leaving its place in the queue to expire.
-var windowBlipReasons = map[string]bool{"no-window": true, "timeout": true, "window-gone": true, "unreachable": true}
+var windowBlipReasons = map[string]bool{"no-window": true, "timeout": true, "window-gone": true, "unreachable": true, serverFullReason: true}
 
 // windowBlip reports whether err is a refusal from windowBlipReasons.
 func windowBlip(err error) bool {
@@ -285,8 +285,7 @@ func runFleetChild(argv []string, env []string) int {
 }
 
 func (f *fleetCLI) fail(format string, a ...any) int {
-	fmt.Fprintf(f.errOut, "bctl: fleet: "+format+"\n", a...)
-	return 1
+	return failSaid(f.errOut, "bctl: fleet: ", format, a...)
 }
 
 // failRPC words a daemon refusal; the daemon's message is already a sentence for a person.
