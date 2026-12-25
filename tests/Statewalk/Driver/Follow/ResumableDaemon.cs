@@ -218,9 +218,12 @@ sealed class ResumableDaemon : IDisposable
         return JsonDocument.Parse((await Questions.HandleLineAsync(new PqConnection(), line, CancellationToken.None))!).RootElement.Clone();
     }
 
-    public Task<JsonElement> AnswerAsync(string post) => Rpc.CallAsync(Posts, Window, "post.answer", Posts.Store.Get(post)?.Round is null
+    public Task<JsonElement> AnswerAsync(string post) => Rpc.CallAsync(Posts, Window, "post.answer", AnswerTo(post));
+
+    /// <summary>A valid answer to the post, whether a notice or a round.</summary>
+    public JsonObject AnswerTo(string post) => Posts.Store.Get(post)?.Round is null
         ? AnswerOf(post)
-        : new JsonObject { ["id"] = post, ["answers"] = new JsonObject { ["answer"] = new JsonObject { ["choices"] = new JsonArray("yes") } } });
+        : new JsonObject { ["id"] = post, ["answers"] = new JsonObject { ["answer"] = new JsonObject { ["choices"] = new JsonArray("yes") } } };
 
     public static JsonObject AnswerOf(string post) => new() { ["id"] = post, ["choices"] = new JsonArray("yes") };
 
