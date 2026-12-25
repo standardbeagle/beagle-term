@@ -8,10 +8,13 @@
 // Safety: what was typed never answers a question it was not meant for (`no-other-question-answered`), and what is typed once the
 // window was told is never held back while the program asks nothing (`not-held-for-nothing`). A key typed before the window
 // was told is kept and the user is asked: nobody can say which question it was for.
-// The unprotected variants: typed-after-answer-held (the window is told and does not ask for the place, as before) and
-// typed-after-answer-astray (the session server types what waited wherever the program is by then).
+// A window whose link was away when the question began was last told "nothing is asked". Told the same once more, when the
+// question is over, it must still ask: what it was told before the link went away counts no more.
+// The unprotected variants: typed-after-answer-held (the window is told and does not ask for the place, as before),
+// typed-after-answer-missed (it takes that word for one it knows already) and typed-after-answer-astray (the session server
+// types what waited wherever the program is by then).
 //
-// A link that goes away, and another program in front, are typing-queue.kdl.
+// What becomes of keys while a link is away, and another program in front, are typing-queue.kdl.
 // Check and TLC only: typing-queues.test.ts drives the window's own code through these steps.
 model "typed-after-answer"
 
@@ -37,16 +40,23 @@ machine "Question" {
 
 machine "Word" {
     state "KnowsAsked" initial=#true terminal=#true observe="the window counts the terminal as asking the first question"
+    state "FoundAsked" terminal=#true observe="the window missed the word that the question began, and found it when its link came back"
     state "Told" observe="the window was told of a change, and asks for the place"
     state "KnowsOver" terminal=#true observe="the window knows that nothing is asked"
     state "KnowsAnother" terminal=#true observe="the window knows the new question"
     instance "word"
 
+    action "linkComesBack" environment=#true description="the link was away when the question began; back again, the window asks for the place" {
+        move from="KnowsAsked" to="FoundAsked"
+        roles "window"
+        requires "question is Asked" bound=#true
+    }
     action "isTold" environment=#true description="the session server says that the question is over, or another one is asked" {
         move from="KnowsAsked" to="Told"
+        move from="FoundAsked" to="Told"
         move from="KnowsOver" to="Told"
         roles "host"
-        requires "(word is KnowsAsked and question is Over) or (word is KnowsAsked and question is Another) or (word is KnowsOver and question is Another)" bound=#true
+        requires "(word is KnowsAsked and question is Over) or (word is KnowsAsked and question is Another) or (word is FoundAsked and question is Over) or (word is FoundAsked and question is Another) or (word is KnowsOver and question is Another)" bound=#true
     }
     action "hearsOver" environment=#true description="asked for the place, the session server says that nothing is asked" {
         move from="Told" to="KnowsOver"
@@ -74,7 +84,7 @@ machine "Line" {
     action "typeUntold" environment=#true description="the user types before the window has the new place" {
         move from="NotTyped" to="ForAsked"
         roles "user"
-        requires "(word is KnowsAsked and question is Over) or (word is KnowsAsked and question is Another) or word is Told" bound=#true
+        requires "(word is KnowsAsked and question is Over) or (word is KnowsAsked and question is Another) or (word is FoundAsked and question is Over) or (word is FoundAsked and question is Another) or word is Told" bound=#true
     }
     action "typeOn" environment=#true description="the user types at the program that goes on" {
         move from="NotTyped" to="ForOver"
