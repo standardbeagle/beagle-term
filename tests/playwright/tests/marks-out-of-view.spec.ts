@@ -74,31 +74,34 @@ test('a mark out of view stands still, and is right in the first frame it is see
     const settled = async () => { const all = await cards(page); return all.every((c) => c.moving === c.inView) && all.some((c) => c.inView) && all.some((c) => !c.inView); };
     await expect.poll(settled, { timeout: 10_000, message: JSON.stringify(await cards(page)) }).toBe(true);
 
-    // The last one starts to need the user while nobody can see its card.
-    const last = (await cards(page)).at(-1)!;
-    expect(last.inView).toBe(false);
-    writeFileSync(`${base}.${programs.get(last.id)}`, 'blocked:kind=permission');
+    // The first one starts to need the user while nobody can see its card: the dock is scrolled to its end. Not one further
+    // down: what needs the user is drawn first (list-order.ts, needsFirst), so its card would move up into view.
+    await page.locator('aside.dock-sidebar .dock-card').last().evaluate((card) => card.scrollIntoView({ block: 'end', behavior: 'instant' }));
+    await expect.poll(settled, { timeout: 10_000 }).toBe(true);
+    const first = (await cards(page))[0];
+    expect(first.inView).toBe(false);
+    writeFileSync(`${base}.${programs.get(first.id)}`, 'blocked:kind=permission');
     try {
-      await expect.poll(async () => (await cards(page)).find((c) => c.id === last.id)?.state, { timeout: 15_000 }).toBe('needs-input');
+      await expect.poll(async () => (await cards(page)).find((c) => c.id === first.id)?.state, { timeout: 15_000 }).toBe('needs-input');
     } catch (e) {
       const said = readdirSync(tmp.path).filter((f) => f.startsWith('mark.')).map((f) => `${f}: ${readFileSync(tmp.file(f), 'utf8')}`);
       const names = await page.locator('aside.dock-sidebar .dock-card').evaluateAll((all) => all.map((c) => `${(c as HTMLElement).dataset.processId} ${c.getAttribute('aria-label')}`));
-      throw new Error(`${(e as Error).message}\nlast ${last.id}\nprograms ${JSON.stringify([...programs])}\n${said.join('\n')}\n${names.join('\n')}`);
+      throw new Error(`${(e as Error).message}\nfirst ${first.id}\nprograms ${JSON.stringify([...programs])}\n${said.join('\n')}\n${names.join('\n')}`);
     }
-    expect((await cards(page)).find((c) => c.id === last.id)!.inView, 'its card stays out of view').toBe(false);
+    expect((await cards(page)).find((c) => c.id === first.id)!.inView, 'its card stays out of view').toBe(false);
 
     // Scrolled in: every painted frame from the first on says so, in colour and in words.
     const frames = await page.evaluate(async (id) => {
       const card = Array.from(document.querySelectorAll<HTMLElement>('aside.dock-sidebar .dock-card')).find((c) => c.dataset.processId === id)!;
       const ring = () => card.querySelector<HTMLElement>('.state-ring')!;
-      card.scrollIntoView({ block: 'end', behavior: 'instant' });
+      card.scrollIntoView({ block: 'start', behavior: 'instant' });
       const seen: string[] = [];
       for (let i = 0; i < 20; i++) {
         await new Promise((r) => requestAnimationFrame(r));
         seen.push(`${ring().dataset.state} ${getComputedStyle(ring()).getPropertyValue('--ring-color').trim()} ${card.querySelector('.ring-light') ? 'light' : ''}`);
       }
       return [...new Set(seen)];
-    }, last.id);
+    }, first.id);
     expect(frames).toHaveLength(1);
     expect(frames[0]).toMatch(/^needs-input \S/);
     expect(frames[0]).not.toContain('light');
