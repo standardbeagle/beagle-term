@@ -10,7 +10,7 @@ namespace BeagleTerm.Statewalk;
 /// Bindings: takesOut… = the first window configures nothing; leaves… = it is gone (Release); putsBack… = a second window configures
 /// the command; each parks as it writes the bar (<c>status.item.writing</c>), or waits before it. lands, comesBehind and dropped =
 /// the program the driver plays ends; its result parks at the same point, waits, or is dropped. The other steps let one go on, and
-/// with it whoever waited.
+/// with it whoever waited. The point <c>status.run.over</c> only says that a run has ended.
 /// Observed: the ids that are configured, the item in the store, and where each of the three is.
 /// </summary>
 sealed class StatusCommandDriver : IScenarioDriver

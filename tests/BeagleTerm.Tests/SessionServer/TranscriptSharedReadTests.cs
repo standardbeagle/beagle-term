@@ -158,6 +158,16 @@ public sealed class TranscriptSharedReadTests : IAsyncLifetime
         Assert.Throws<IOException>(() => SharedFile.Retry<bool>(() => { attempts++; throw sharing; }, sleep: _ => { }));
         Assert.Equal(SharedFile.MaxAttempts, attempts);
 
+        // A rename also waits while the file is mapped (a scanner reading it). Never long: terminals, commands and
+        // shutdown can be behind the caller.
+        attempts = 0;
+        var waited = 0;
+        var mapped = new IOException("mapped", unchecked((int)0x800704C8));
+        Assert.Throws<IOException>(() =>
+            SharedFile.Retry<bool>(() => { attempts++; throw mapped; }, renameOrDelete: true, sleep: ms => waited += ms));
+        Assert.Equal(SharedFile.MaxAttempts, attempts);
+        Assert.InRange(waited, 1, 400);
+
         // Anything that is not "in use" is not retried at all.
         attempts = 0;
         Assert.Throws<FileNotFoundException>(() =>
