@@ -38,6 +38,7 @@ public sealed partial class FleetOveruseTests
         public long? MemNow;
         public FleetOriginWire? Origin;
         public string? Parent;           // tman's parentId: the run this one is nested in
+        public (DateTimeOffset At, double WallSeconds, int Runs)? Since;   // admitted then, with this history
         public int? RunnerPid;           // the `tman run` that supervises it: where its ancestry is read from
     }
 
@@ -71,7 +72,7 @@ public sealed partial class FleetOveruseTests
             rig.Traced.Add(machine + "/" + runId);
             return Task.FromResult(rig.Trace);
         }
-        public Task<bool> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct)
+        public Task<bool?> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct)
         {
             rig.SentRemote.Add((hostKey + "/" + processId, text));
             return Task.FromResult(rig.RemoteReachable);
@@ -134,7 +135,7 @@ public sealed partial class FleetOveruseTests
         public bool? AnsweredOnSight;
         public readonly List<string> Scanned = [];
         public (string Root, IReadOnlyList<string> Findings)? Caps;
-        public bool RemoteReachable = true;
+        public bool? RemoteReachable = true;   // null: handed over, and nobody can say whether it arrived
         /// <summary>How tman recorded a run's end (EndOfAsync): by default it exited 0 on its own.</summary>
         public Func<string, TmanRunRecord?> EndOf = id => Ended(id, exitCode: 0);
         public readonly List<string> EndsRead = [];
@@ -146,6 +147,7 @@ public sealed partial class FleetOveruseTests
         public double Unattributed;
         public bool Reachable = true;
         public long FreeMemMb = 16384;
+        public double FreeCores = 10;
         /// <summary>Each start pid's chain on the machine (the pid first); null: the machine cannot be read.</summary>
         public Dictionary<int, IReadOnlyList<int>>? Ancestors = [];
         public readonly List<(string Machine, List<int> Pids)> AncestryReads = [];
@@ -171,12 +173,13 @@ public sealed partial class FleetOveruseTests
             var at = _polled.ToUnixTimeMilliseconds();
             FleetMachineWire Machine(string name, string reach) => new(name, "runner", reach, Reachable || name == Hub ? "ok" : "unreachable", null, at,
                 name, "linux", "native", null, null, new FleetCostWire(12, 32768), null,
-                [new FleetQueueWire("default", new FleetCostWire(12, 32768), new FleetCostWire(2, 0), new FleetCostWire(10, FreeMemMb),
+                [new FleetQueueWire("default", new FleetCostWire(12, 32768), new FleetCostWire(2, 0), new FleetCostWire(FreeCores, FreeMemMb),
                     HostMeasured ? new FleetCostWire(name == Box ? Unattributed : 0, 0) : null, false, 1, name == Box ? Waiting : 0,
                     name == Box ? Measured : null)], null, Pressure: name == Box ? Pressure : null);
             var allocs = Runs.Select(r => new FleetAllocationWire(r.Id, r.Machine, r.Queue, r.Kind, r.State, "dotnet-test", "dotnet",
                 new Dictionary<string, string>(r.Labels), r.AgentSession, r.Labels.GetValueOrDefault("agent"), null, null,
-                r.Booked, r.BookedMem, null, null, null, null, null, null, r.Hold, r.Service, false, r.Source, TmanId: r.Id,
+                r.Booked, r.BookedMem, null, null, null, null, r.Since?.At.ToUnixTimeMilliseconds(), null, r.Hold, r.Service, false, r.Source, TmanId: r.Id,
+                PredictedWallSeconds: r.Since?.WallSeconds, PredictedRuns: r.Since?.Runs,
                 CurrentCores: r.CoresNow, CpuSeconds: r.Cpu, Origin: r.Origin, Pid: r.Pid, CurrentMemMb: r.MemNow,
                 TmanParentId: r.Parent, RunnerPid: r.RunnerPid)).ToList();
             allocs.AddRange(Holds.Select(h => new FleetAllocationWire(h.Id, h.Machine, "default", "other", "running", "hold", null,

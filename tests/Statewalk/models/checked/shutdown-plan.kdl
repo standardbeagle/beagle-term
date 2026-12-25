@@ -1,0 +1,74 @@
+// A plan to stop the daemon, and the tick that carries it out (ShutdownPlanner.TickAsync, Proceed, Cancel). The tick tells the terminals
+// that came after the announcement before it decides, which takes time. Meanwhile the user can cancel the plan, and an agent that was
+// idle can go to work.
+//
+// The protection: after it has told them the tick reads the terminals again, and the step that ends the wait asks, under the planner's
+// lock, whether the plan is still the one in force.
+//
+// Safety: `a-cancelled-plan-stops-nothing` and `an-agent-at-work-is-not-stopped-as-idle`. Without the protection
+// (unprotected/shutdown-plan.kdl) statewalk check finds: tellLate, cancel, stopOnWhatItSaw.
+// Checked only: ShutdownPlannerTests forces the order by holding the note to a late terminal. Not in the model: an agent that goes to work
+// between the last look and the stop itself, and the deadline, which stops agents at work on purpose.
+model "shutdown-plan"
+fixture "a-plan-that-waits-for-idle"
+
+actor "user" role="user"
+actor "agent" role="agent"
+actor "daemon" role="daemon"
+
+machine "Plan" {
+    state "Pending" initial=#true terminal=#true observe="shutdown.status: pending"
+    state "Cancelled" terminal=#true observe="shutdown.status: no plan"
+    state "Stopping" terminal=#true observe="server.shutdownProceeding, and the daemon ends"
+    state "StoppedThoughCancelled" terminal=#true observe="the daemon ends after it said cancelled"
+    instance "p"
+
+    action "cancel" description="shutdown.cancel" {
+        move from="Pending" to="Cancelled"
+        roles "user"
+    }
+}
+
+machine "Agent" {
+    state "Idle" initial=#true terminal=#true observe="its terminal is idle"
+    state "Working" terminal=#true observe="its terminal is working"
+    state "CutOff" terminal=#true observe="stopped at work, by a plan that waits for idle"
+    instance "a"
+
+    action "goToWork" {
+        move from="Idle" to="Working"
+        roles "agent"
+        requires "p in (Pending, Cancelled)" bound=#true
+    }
+    action "rest" {
+        move from="Working" to="Idle"
+        roles "agent"
+        requires "p in (Pending, Cancelled)" bound=#true
+    }
+}
+
+machine "Tick" {
+    state "Resting" initial=#true terminal=#true observe="no tick runs"
+    state "Telling" observe="a tick found everybody idle and is telling a late terminal"
+    instance "k"
+
+    action "tellLate" {
+        move from="Resting" to="Telling"
+        roles "daemon"
+        requires "p is Pending and a is Idle" bound=#true
+    }
+    action "stop" description="looked again: still in force, and everybody idle" {
+        move from="Telling" to="Resting"
+        roles "daemon"
+        requires "p is Pending and a is Idle" bound=#true
+        effect instance="p" from="Pending" to="Stopping"
+    }
+    action "leaveIt" description="looked again: cancelled, or somebody is at work" {
+        move from="Telling" to="Resting"
+        roles "daemon"
+        requires "p is Cancelled or a is Working" bound=#true
+    }
+}
+
+invariant "a-cancelled-plan-stops-nothing" "count(Plan, StoppedThoughCancelled) == 0"
+invariant "an-agent-at-work-is-not-stopped-as-idle" "count(Agent, CutOff) == 0"

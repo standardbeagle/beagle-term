@@ -5,7 +5,8 @@
  * own server as the chat, resolves each secret by NAME from what that host holds, and withholds an http
  * server from an agent that cannot reach one. No secret value is ever stored here.
  */
-import { contributePreference } from '$lib/stores/preferences.svelte';
+import { contributePreference, preferences } from '$lib/stores/preferences.svelte';
+import { LIST_NOT_LOADED } from '$lib/stores/ui-prefs';
 
 const section = 'Agent tools';
 
@@ -98,7 +99,11 @@ export function parseServers(json: string): AcpMcpServerSetting[] {
 
 export const acpMcpServers = {
   get list(): AcpMcpServerSetting[] { return parseServers(acpMcpServersJson.value); },
-  save(list: AcpMcpServerSetting[]): boolean { return acpMcpServersJson.set(JSON.stringify(list)); },
+  /** Saves the whole list; why it was not, or null. */
+  save(list: AcpMcpServerSetting[]): string | null {
+    if (!preferences.mayReplace(acpMcpServersJson.id)) return LIST_NOT_LOADED;
+    return acpMcpServersJson.set(JSON.stringify(list)) ? null : 'The list is too long to save.';
+  },
 };
 
 /** What `acp:create` carries as `mcp`: the user's switch and servers, secret names only. */
