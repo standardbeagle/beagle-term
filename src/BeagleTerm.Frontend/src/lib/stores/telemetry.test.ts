@@ -74,6 +74,8 @@ describe('telemetry store', () => {
     await closing;
     expect(telemetryStore.askNow).toBe(false);
     expect(tryRequest.mock.calls).toEqual([['telemetry:close', {}]]);
+    telemetryStore.note('panel.editor');
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("never sends a widget kind's own name unless it is on the schema's list", () => {

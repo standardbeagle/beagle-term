@@ -78,11 +78,11 @@ internal enum TelemetryMode
     Disabled,
 }
 
-/// <param name="Closed">The user closed the question without an answer. Still <see cref="TelemetryMode.Ask"/>, so nothing is kept or sent, but it is not shown again.</param>
+/// <param name="Closed">The user closed the question without an answer. Still <see cref="TelemetryMode.Ask"/>, but it is not shown again, and nothing is counted.</param>
 internal sealed record TelemetryDecision(TelemetryMode Mode, string? DisabledReason, bool DryRun, bool Closed = false)
 {
-    /// <summary>Counting in memory: only while asking (so the preview is real) or after a yes.</summary>
-    public bool Recording => Mode is TelemetryMode.Ask or TelemetryMode.On;
+    /// <summary>Counting in memory: only while asking (so the preview is real) or after a yes. Not once the question was closed.</summary>
+    public bool Recording => !Closed && Mode is (TelemetryMode.Ask or TelemetryMode.On);
 }
 
 /// <summary>
@@ -98,8 +98,8 @@ internal sealed record TelemetryDecision(TelemetryMode Mode, string? DisabledRea
 ///   <item>A yes stands until the user changes it.</item>
 ///   <item>A no is remembered and never asked again, except once after a later major version and only
 ///   if what is collected changed (the schema's fingerprint differs from the one the no was given to).</item>
-///   <item>A question that was closed has no answer: statistics are as before one, and it is never asked again. Settings
-///   still takes a yes or a no.</item>
+///   <item>A question that was closed has no answer: nothing is counted, as after a no, and it is never asked again.
+///   Settings still takes a yes or a no.</item>
 ///   <item>Otherwise: ask.</item>
 /// </list>
 /// </summary>

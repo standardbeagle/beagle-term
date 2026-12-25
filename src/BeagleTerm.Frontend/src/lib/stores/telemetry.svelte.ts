@@ -78,8 +78,8 @@ export const telemetryStore = {
   get askNow() { return status?.askNow === true; },
   /** Whether this build offers usage statistics at all. False until the backend has said so. */
   get offered() { return !!status && status.reason !== 'unavailable'; },
-  /** Whether the backend is counting (asking or after a yes); notes are not sent otherwise. */
-  get recording() { return status?.mode === 'ask' || status?.mode === 'on'; },
+  /** Whether the backend is counting (asking or after a yes, not once the question was closed); notes are not sent otherwise. */
+  get recording() { return !status?.closed && (status?.mode === 'ask' || status?.mode === 'on'); },
 
   /** Starts listening; returns the unsubscribe. Asks for the status now and after each reconnect. */
   start(): () => void {
@@ -104,7 +104,7 @@ export const telemetryStore = {
 
   /** The card's X. It goes at once, whatever becomes of the request; the backend keeps that it was closed. */
   async close(): Promise<RpcOutcome<TelemetryStatus>> {
-    if (status) status = { ...status, askNow: false };
+    if (status) status = { ...status, askNow: false, closed: true };
     const out = await tryRequest<TelemetryStatus>('telemetry:close', {});
     if (out.ok) apply(out.value);
     return out;
