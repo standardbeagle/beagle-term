@@ -30,6 +30,7 @@ internal sealed class HostFileSource(SessionManagerBridgeResolver routes)
     public async Task<OpenHostFile> OpenAsync(DownloadTarget target, CancellationToken ct)
     {
         var route = routes.RouteFor(target.SessionManagerId);
+        if (route.Config.HostWorkRefusal is { } refusal) throw FileDownloadException.Refused(refusal);
         // Asked for every time: a link that drops or a host that restarts gets a new bridge, and the old one never works again.
         // A host's own route holds the one connection it was made with, so that is looked up again. Any other route is kept: an id
         // that is no longer known would be answered with this computer.
@@ -43,7 +44,7 @@ internal sealed class HostFileSource(SessionManagerBridgeResolver routes)
         if (target.ProcessId is { } processId)
         {
             JsonRpcResponse reply;
-            try { reply = await (await BridgeAsync(ct)).SendRequestAsync("process.resolvePath", new { path, processId }, ct); }
+            try { reply = await (await BridgeAsync(ct)).SendRequestAsync("process.resolvePath", new { path, processId, throughSessionManagerId = target.SessionManagerId }, ct); }
             catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && ct.IsCancellationRequested))
             {
                 throw FileDownloadException.ConnectionLost(ex);
@@ -64,7 +65,7 @@ internal sealed class HostFileSource(SessionManagerBridgeResolver routes)
         async Task<HostFileSlice> ReadAsync(long offset, long length, CancellationToken token)
         {
             var bridge = await BridgeAsync(token);
-            var reply = await bridge.SendRequestAsync("file.serve", HostFileSlice.Request(path, null, offset, length), token);
+            var reply = await bridge.SendRequestAsync("file.serve", HostFileSlice.RequestThrough(path, target.SessionManagerId, offset, length), token);
             var slice = HostFileSlice.From(reply, offset);
             // The device named the file its own way, and learns no more about the host's folders than that.
             return path == target.Path ? slice : slice with { Error = slice.Error?.Replace(path, target.Path) };

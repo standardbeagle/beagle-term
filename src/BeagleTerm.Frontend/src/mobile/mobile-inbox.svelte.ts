@@ -40,6 +40,7 @@ import { cardLooks, type CardLook } from './card-facts';
 import { hostWorthShowing } from '$lib/utils/card-identity';
 import { createRunCommand, type RunProject } from './run-command.svelte';
 import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
+import { ownActs } from '$lib/utils/question-hold.svelte';
 import { answerPrompt, type PromptAnswerResult } from '$lib/utils/prompt-answer';
 import type { PromptChoice } from '$lib/types/project-summary';
 import { summaryOf, SUMMARY_TIMEOUT_MS, type MobileSummary } from './project-summary-model';
@@ -202,6 +203,8 @@ export interface MobileInboxOptions {
   visible?: () => boolean;
   /** Answers consent cards with WebAuthn (the web host only); without it a consent card says to answer at the computer. */
   approvals?: (Pick<Approvals, 'answer'> & Partial<Pick<Approvals, 'answerPrompt'>>) | null;
+  /** What is on the screen now, terminal, chat and sheet alike: a slow start opens only where it was asked for. */
+  where?: () => string;
 }
 
 /** The daemon has not said which question it waits on: a new wait it has not looked at yet, or a server from before it did. */
@@ -701,6 +704,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   function setRow(key: string, status: RowStatus | null): void {
+    // Busy is this page's own act on the row: what comes next may follow it at once (question-hold).
+    if (status?.busy) ownActs.mark(key);
+    else if (status?.error) ownActs.undo(key);
     if (status) rowStatus = { ...rowStatus, [key]: status };
     else {
       const { [key]: _gone, ...rest } = rowStatus;
@@ -1007,7 +1013,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     return true;
   }
 
-  const run = createRunCommand({ start: (p) => startTerminal(p), opened: () => opened, open: openTerminal });
+  const where = options.where ?? (() => opened ?? '');
+  const run = createRunCommand({ start: (p) => startTerminal(p), where, open: openTerminal });
 
   return {
     /** The terminal open in the terminal view, as the inbox last heard of it (null: the inbox is showing). */
@@ -1220,6 +1227,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       const timer = setTimeout(() => commitPending(row.key), UNDO_MS);
       pendingRows.set(row.key, { row, timer });
       pending = [...pending, { key: row.key, text: pendingText(row) }];
+      ownActs.mark(row.key);
       flushSync();
     },
     /** Undo a swipe still within its window: the row comes back, nothing was sent. */
@@ -1229,6 +1237,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       clearTimeout(held.timer);
       pendingRows.delete(key);
       pending = pending.filter((p) => p.key !== key);
+      ownActs.mark(key);
       flushSync();
     },
     /** Swiped rows within their Undo window, oldest first. */
@@ -1304,11 +1313,20 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
      * (`process:spawnInProject`; the Full terminal scope on the web host). Opens it. Resolves to a refusal, or null.
      * `shell` names one of the host's Windows shells (`windowsShells`) in place of the user's own.
      */
-    async newTerminal(project: RunProject, shell?: string): Promise<string | null> {
+    async newTerminal(
+      project: RunProject,
+      shell?: string,
+      /** Called as it comes up on the screen; not when the user went elsewhere meanwhile. */
+      onOpen?: () => void
+    ): Promise<string | null> {
+      const before = where();
       const started = await startTerminal(project, shell);
       if (!started) return null;
       if ('refused' in started) return started.refused;
-      openTerminal(started.processId);
+      // The user went elsewhere while a slow host started this one: that stays in front, with what is being typed
+      // there. The new one is in the list.
+      if (where() === before && openTerminal(started.processId)) onOpen?.();
+      else flushSync();
       return null;
     },
     /** "Run a command": the line, where it runs, and a run that is starting. */

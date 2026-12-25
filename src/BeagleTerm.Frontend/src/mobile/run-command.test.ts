@@ -12,7 +12,7 @@ function rig() {
   const answers: Array<(r: { processId: string } | { refused: string }) => void> = [];
   const start = vi.fn(() => new Promise<{ processId: string } | { refused: string }>((r) => answers.push(r)));
   const ended = new Set<string>();
-  const run = createRunCommand({ start, opened: () => opened, open: (id) => !ended.has(id) && ((opened = id), true) });
+  const run = createRunCommand({ start, where: () => opened ?? '', open: (id) => !ended.has(id) && ((opened = id), true) });
   return { ended, run, start, answers, opened: () => opened, userOpens: (id: string | null) => (opened = id) };
 }
 

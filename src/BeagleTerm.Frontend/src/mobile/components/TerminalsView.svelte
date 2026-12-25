@@ -53,9 +53,9 @@
     : [])));
   // A run outlives this view: back here, its start or its refusal is on screen.
   let runOpen = $state(untrack(() => store.run.busy));
-  // A command that was not typed after all comes back into view.
+  // A command that was not typed after all comes back into view, and so does one that waits to be opened.
   $effect(() => {
-    if (store.run.returned && untrack(() => store.run.busy)) runOpen = true;
+    if (store.run.ready || (store.run.returned && untrack(() => store.run.busy))) runOpen = true;
   });
   let starting = $state<string | null>(null);
   let errors = $state<Record<string, string>>({});

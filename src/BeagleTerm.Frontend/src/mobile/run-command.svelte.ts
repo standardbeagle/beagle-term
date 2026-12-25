@@ -20,8 +20,8 @@ export interface RunPlace extends RunProject {
 export interface RunHost {
   /** Starts a terminal without opening it; null when the page is going away. */
   start: (project: RunProject) => Promise<{ processId: string } | { refused: string } | null>;
-  /** The terminal open now. */
-  opened: () => string | null;
+  /** What is on the screen now: a slow start opens only where it was asked for. */
+  where: () => string;
   /** False when that terminal is not listed any more. */
   open: (processId: string) => boolean;
 }
@@ -37,7 +37,7 @@ export function createRunCommand(host: RunHost) {
   let place = $state<RunPlace | null>(null);
   let starting = $state(false);
   let problem = $state<{ text: string; place: RunPlace | null } | null>(null);
-  /** Started while the user had opened another terminal: it waits there with its line. */
+  /** Started while the user went elsewhere: that stays in front, and this one waits with its line. */
   let ready = $state<{ processId: string; place: RunPlace } | null>(null);
   /** How often a command came back from a terminal it was not typed into: the box shows itself for it. */
   let returned = $state(0);
@@ -120,7 +120,7 @@ export function createRunCommand(host: RunHost) {
     async go(at: RunPlace): Promise<boolean> {
       if (starting || ready || !line.trim()) return false;
       const typed = line.trimEnd();
-      const before = host.opened();
+      const before = host.where();
       place = at;
       starting = true;
       problem = null;
@@ -143,8 +143,7 @@ export function createRunCommand(host: RunHost) {
       }
       lines.set(started.processId, typed);
       line = '';
-      const now = host.opened();
-      if (now !== null && now !== before) {
+      if (host.where() !== before) {
         ready = { processId: started.processId, place: at };
         changed();
         return false;

@@ -50,7 +50,7 @@ type Started = { processId: string } | { refused: string };
 function runStore(start: () => Promise<Started> = async () => ({ processId: 'p-1' })) {
   const asked = vi.fn(start);
   const open = vi.fn(() => true);
-  return { asked, open, run: createRunCommand({ start: asked, opened: () => null, open }) };
+  return { asked, open, run: createRunCommand({ start: asked, where: () => '', open }) };
 }
 
 describe('Run a command', () => {

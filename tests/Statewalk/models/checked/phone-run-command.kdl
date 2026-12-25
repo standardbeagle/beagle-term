@@ -1,6 +1,6 @@
 // "Run a command" on the phone (run-command.svelte.ts, and TerminalView's line): the phone asks for a new terminal, and the command is
 // typed once that terminal is open and its shell is at its prompt, by itself or with Send. Any of the answers can be lost, the terminal
-// can be closed at any moment, and it can come while the user has another one open: then it waits, with its command, to be opened.
+// can be closed at any moment, and it can come when the user has gone elsewhere: then it waits, with its command, to be opened.
 //
 // Safety: while the Run box has the command, saying it has not run, it has not (`in-the-box-means-not-run`), so tapping Run again
 // never runs it a second time; the command leaves the phone only by being typed (`gone-means-run`); and the page never types by itself
@@ -26,7 +26,7 @@ machine "Request" {
     state "None" initial=#true terminal=#true observe="no terminal was asked for, or it is not open any more"
     state "Asked" observe="a new terminal was asked for"
     state "Lost" terminal=#true observe="a terminal started, and the phone was not told"
-    state "Ready" terminal=#true observe="the new terminal waits to be opened; the user has another one open"
+    state "Ready" terminal=#true observe="the new terminal waits to be opened; the user has gone elsewhere"
     state "Open" terminal=#true observe="the new terminal is open on the phone"
     instance "request"
 
@@ -50,7 +50,7 @@ machine "Request" {
         effect instance="command" from="InBox" to="InView"
         effect instance="waiting" from="No" to="Yes"
     }
-    action "arrive" description="the answer names the terminal, and the user has another one open" {
+    action "arrive" description="the answer names the terminal, and the user has gone elsewhere" {
         move from="Asked" to="Ready"
         roles "computer"
         effect instance="command" from="InBox" to="Held"

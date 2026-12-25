@@ -179,11 +179,18 @@
 
   async function begin(): Promise<void> {
     session = { kind: 'starting' };
-    transport ??= given ?? (await chooseTransport());
-    const state = await transport.start();
+    let state: SessionState;
+    try {
+      transport ??= given ?? (await chooseTransport());
+      state = await transport.start();
+    } catch (error) {
+      // Its parts are loaded on the way. Left to throw, the page said "Connecting" for good, with nothing to press.
+      console.error('[mobile] could not start', error);
+      state = { kind: 'error', message: 'This page did not load completely. Check the connection, then try again.' };
+    }
     if (destroyed) return;
     session = state;
-    if (state.kind !== 'ready') return;
+    if (state.kind !== 'ready' || !transport) return;
     if (transport.name === 'paired' && !pushClient) {
       const client = givenPush ?? createPushClient();
       pushClient = client;
@@ -193,14 +200,15 @@
     }
     if (transport.name === 'paired') approvals ??= givenApprovals ?? createApprovals();
     store?.stop();
-    const next = createMobileInbox(transport, { approvals });
+    const where = () => [view, project?.id, store?.opened?.processId, chats?.opened?.chatId].join('\u0000');
+    const next = createMobileInbox(transport, { approvals, where });
     next.start();
     store = next;
     chats?.stop();
     chats = createMobileChats(transport, () => [
       null,
       ...next.remoteHosts.filter((h) => h.state === 'online').map((h) => h.sessionManagerId)
-    ]);
+    ], where);
     wireUpdates(transport);
     // A device revoked (or expired) while the page is open: back to the pairing screen, nothing more asked.
     unsubLost ??=
@@ -248,7 +256,11 @@
   // The terminal may be listed a moment after the first listing, so it is tried as the list fills, for a while.
   const resumeUntil = Date.now() + RESUME_WAIT_MS;
   let scrolled = false;
+  // The user going anywhere else first ends it: the old terminal must not come up over what they are typing into.
   $effect(() => {
+    const elsewhere = !!store?.opened || !!store?.messagesFor || !!chats?.opened || !!project || drawerOpen || addonsOpen
+      || whatsNewOpen || view !== resume?.view;
+    if (elsewhere) resume = null;
     if (!resume || !store?.listed || !inbox) return;
     const r = resume;
     if (!scrolled && r.scrollTop && scrollEl) {
@@ -256,7 +268,14 @@
       const el = scrollEl;
       requestAnimationFrame(() => (el.scrollTop = r.scrollTop));
     }
-    if (!r.opened || store.open(r.opened) || Date.now() > resumeUntil) resume = null;
+    const id = r.opened;
+    if (!id) { resume = null; return; }
+    // After this effect, not in it: open() flushes, and a flush inside a running effect breaks the effect's own reads.
+    const from = store;
+    queueMicrotask(() => {
+      if (destroyed || resume !== r || store !== from) return;
+      if (from.open(id) || Date.now() > resumeUntil) resume = null;
+    });
   });
   /** The row the notification points at, once the inbox shows it. */
   const focusKey = $derived(inbox ? rowKeyForRef(focusRef, inbox) : null);

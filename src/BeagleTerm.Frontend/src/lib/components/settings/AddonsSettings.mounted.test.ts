@@ -47,7 +47,7 @@ vi.mock('$lib/stores/status-items.svelte', () => ({ statusItemsStore: { configur
 vi.mock('$lib/stores/plugins.svelte', () => ({ pluginRegistry: { plugins: new Map() } }));
 vi.mock('$lib/stores/settings-dialog.svelte', () => ({ settingsDialog: { get item() { return h.dialogItem; } } }));
 vi.mock('$lib/utils/host-name', () => ({ hostLabelOf: (k: string | null, l?: string) => l ?? (k === 'local' ? 'This PC' : k) }));
-vi.mock('$lib/stores/status-commands.svelte', () => ({ statusCommands: { list: [], loaded: true, save: vi.fn(() => true) } }));
+vi.mock('$lib/stores/status-commands.svelte', () => ({ statusCommands: { list: [], loaded: true, save: vi.fn(() => null) } }));
 
 import { mount, unmount, tick } from 'svelte';
 import AddonsSettings from './AddonsSettings.svelte';

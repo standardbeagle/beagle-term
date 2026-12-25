@@ -30,7 +30,7 @@
     group: ProjectGroup;
     onclose: () => void;
     /** The wire, for the project's backlog ("Start agent"); absent, the tab offers no agents. */
-    transport?: Pick<MobileTransport, 'request' | 'on'>;
+    transport?: Pick<MobileTransport, 'request' | 'on' | 'onLink'>;
     /** The device's scopes (`agents` = Start agents). */
     scopes?: readonly string[];
     /** The device has Full terminal; null while that is not known. */
@@ -84,9 +84,9 @@
   async function newTerminal(shell?: string): Promise<void> {
     if (!group.key || starting) return;
     starting = true;
-    error = await store.newTerminal({ key: group.key, name: group.name, hostKey: group.hostKey, via: group.via }, shell);
+    // Closed as the new terminal comes up, and only then: by the time a slow host answers, another project may be open.
+    error = await store.newTerminal({ key: group.key, name: group.name, hostKey: group.hostKey, via: group.via }, shell, onclose);
     starting = false;
-    if (!error) onclose();
   }
 </script>
 
