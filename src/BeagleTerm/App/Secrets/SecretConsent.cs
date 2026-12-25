@@ -17,6 +17,8 @@ internal enum SecretConsentAnswer
     NotNow,
     /// <summary>"Store in BeagleTerm" — the answer to a host's request to add secrets to the vault.</summary>
     Store,
+    /// <summary>"Change" — the answer to a host's request to change how secrets are handed to new terminals.</summary>
+    Change,
 }
 
 /// <summary>Asks the user whether secrets that reach a host only through <c>hosts:*</c> may go there.</summary>
@@ -29,6 +31,13 @@ internal interface ISecretConsentAsker
     /// Store, Deny or NotNow; <paramref name="replacing"/> names the ones already in the vault.
     /// </summary>
     Task<SecretConsentAnswer> AskStoreAsync(string connectionKey, IReadOnlyList<string> names, IReadOnlyList<string> replacing,
+        CancellationToken ct) => Task.FromResult(SecretConsentAnswer.NotNow);
+
+    /// <summary>
+    /// "Hand these secrets out only when asked for?" — a program on that host asked (<c>bctl secret delivery</c>).
+    /// Change, Deny or NotNow; <paramref name="names"/> are the ones that would change.
+    /// </summary>
+    Task<SecretConsentAnswer> AskDeliveryAsync(string connectionKey, IReadOnlyList<string> names, string delivery,
         CancellationToken ct) => Task.FromResult(SecretConsentAnswer.NotNow);
 }
 
@@ -46,9 +55,10 @@ internal sealed class SecretConsentService : ISecretConsentAsker
 {
     internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(3);
 
-    /// <summary><c>Kind</c> is "lend" (may this host have them?) or "store" (may this host add them?).</summary>
+    /// <summary><c>Kind</c> is "lend" (may this host have them?), "store" (may this host add them?) or "delivery" (may it change how they are handed out?).</summary>
     private sealed record Pending(TaskCompletionSource<SecretConsentAnswer> Answer, string ConnectionKey,
-        IReadOnlyList<string> Names, DateTimeOffset Deadline, string Kind = "lend", IReadOnlyList<string>? Replacing = null);
+        IReadOnlyList<string> Names, DateTimeOffset Deadline, string Kind = "lend", IReadOnlyList<string>? Replacing = null,
+        string? Delivery = null);
 
     private readonly Action<string, object> _send;
     private readonly TimeSpan _timeout;
@@ -76,12 +86,15 @@ internal sealed class SecretConsentService : ISecretConsentAsker
     public Task<SecretConsentAnswer> AskStoreAsync(string connectionKey, IReadOnlyList<string> names, IReadOnlyList<string> replacing,
         CancellationToken ct) => AskAsync(connectionKey, names, "store", replacing, ct);
 
+    public Task<SecretConsentAnswer> AskDeliveryAsync(string connectionKey, IReadOnlyList<string> names, string delivery,
+        CancellationToken ct) => AskAsync(connectionKey, names, "delivery", null, ct, delivery);
+
     private async Task<SecretConsentAnswer> AskAsync(string connectionKey, IReadOnlyList<string> names, string kind,
-        IReadOnlyList<string>? replacing, CancellationToken ct)
+        IReadOnlyList<string>? replacing, CancellationToken ct, string? delivery = null)
     {
         var id = "secret-consent-" + Guid.NewGuid().ToString("N");
         var pending = new Pending(new TaskCompletionSource<SecretConsentAnswer>(TaskCreationOptions.RunContinuationsAsynchronously),
-            connectionKey, names, _time.GetUtcNow() + _timeout, kind, replacing);
+            connectionKey, names, _time.GetUtcNow() + _timeout, kind, replacing, delivery);
         _pending[id] = pending;
         try
         {
@@ -111,8 +124,14 @@ internal sealed class SecretConsentService : ISecretConsentAsker
         if (id is null || !_pending.TryGetValue(id, out var pending)) return;
         var answer = Parse(raw);
         // Each question has its own answers: a lend question cannot be answered "store", nor the reverse.
-        if (pending.Kind == "store" && answer is SecretConsentAnswer.AllowHost or SecretConsentAnswer.AllowOnce) answer = SecretConsentAnswer.NotNow;
-        if (pending.Kind == "lend" && answer == SecretConsentAnswer.Store) answer = SecretConsentAnswer.NotNow;
+        var belongs = answer switch
+        {
+            SecretConsentAnswer.AllowHost or SecretConsentAnswer.AllowOnce => pending.Kind == "lend",
+            SecretConsentAnswer.Store => pending.Kind == "store",
+            SecretConsentAnswer.Change => pending.Kind == "delivery",
+            _ => true,
+        };
+        if (!belongs) answer = SecretConsentAnswer.NotNow;
         pending.Answer.TrySetResult(answer);
     }
 
@@ -128,6 +147,7 @@ internal sealed class SecretConsentService : ISecretConsentAsker
         "allow-once" => SecretConsentAnswer.AllowOnce,
         "deny" => SecretConsentAnswer.Deny,
         "store" => SecretConsentAnswer.Store,
+        "change" => SecretConsentAnswer.Change,
         _ => SecretConsentAnswer.NotNow,
     };
 
@@ -138,6 +158,7 @@ internal sealed class SecretConsentService : ISecretConsentAsker
         names = pending.Names,
         kind = pending.Kind,
         replacing = pending.Replacing ?? [],
+        delivery = pending.Delivery,
         timeoutMs = (long)Math.Max(0, (pending.Deadline - _time.GetUtcNow()).TotalMilliseconds),
     });
 }
