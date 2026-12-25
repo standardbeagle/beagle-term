@@ -222,8 +222,9 @@ the piece likely to merge next. `bctl project overview` and the `project_overvie
   ([model](../states/project-overview-reads.md)).
 - **Unknown is not zero.** A count whose source was never read is null, and `github` and `tasks` say why, or how old it is.
   `counts.atLeast` names the counts that are only the least there is, because the project has more than one read goes
-  through. It can name `piecesTotal` too.
-- **`late`** in the counts is null where none of the pieces could be judged, and in `atLeast` where some could not.
+  through, or because some pieces could not be judged (`late`). It can name `piecesTotal` too.
+- **`late`** in the counts is null where none of the pieces could be judged, and in `atLeast` where some could
+  not, or were judged by only some of the issues they close.
 - **`next`** is the first piece in the merge queue, whether or not a time can be measured for it, else the one with the
   earliest measured estimate that nothing holds up.
 - At most 200 projects with 12 pieces each, and about 1 MB of pieces; the totals count all, and `attention` and `reading` are

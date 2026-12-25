@@ -38,7 +38,7 @@ internal static class ProjectOverviews
             read ? github!.PullRequestsTotal : null,
             read && github!.PullRequestsTotal <= github.PullRequests.Count ? github.PullRequests.Count(p => p.Draft) : null,
             read ? github!.IssuesTotal : null, tasks?.ReadAt is not null ? tasks.Total : null,
-            late) { AtLeast = AtLeastOf(project, late, pieces.Any(p => p.Late?.State == WorkLateStates.NoBasis)) };
+            late) { AtLeast = AtLeastOf(project, late, pieces.Any(p => p.Late is { State: WorkLateStates.NoBasis } or { State: WorkLateStates.InTime, OfThoseRead: true })) };
         var prs = (github?.PullRequests ?? []).ToDictionary(p => p.Number);
         return new ProjectOverview(project.Entry.Key, project.Entry.Name, github?.Url ?? PageOf(project.Entry.OriginUrl),
             new OverviewSource(github?.State, github?.Text, github?.ReadAt, github?.ResumesAt), new OverviewSource(tasks?.State, tasks?.Text, tasks?.ReadAt),

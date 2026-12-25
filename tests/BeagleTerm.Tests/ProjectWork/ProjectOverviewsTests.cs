@@ -163,10 +163,12 @@ public sealed class ProjectOverviewsTests
         Assert.Contains("late", Cut(3).AtLeast!);
         Assert.DoesNotContain("late", Cut(2).AtLeast!);
         // Nor is it exact where one of them could not be judged.
-        IReadOnlyList<string>? Judged(long? start) => ProjectOverviews.Of(At([Project(Entry("web"), Read(Pr(1, started: NowMs - Hour), Pr(2, started: start)) with
+        IReadOnlyList<string>? Judged(long? start, int closes = 0) => ProjectOverviews.Of(At([Project(Entry("web"), Read(Pr(1, started: NowMs - Hour), Pr(2, started: start) with { ClosesTotal = closes }) with
             { Merged = [.. Enumerable.Range(1, 3).Select(i => new GitHubMergedPullRequest(100 + i, "M", "m", 0, 0, i * 10 * Hour, false))] })]))[0].Counts.AtLeast;
         Assert.Equal(["late"], Judged(null));
         Assert.Null(Judged(NowMs - Hour));
+        // One of the issues that were not read may have had an earlier day.
+        Assert.Equal(["late"], Judged(NowMs - Hour, closes: 21));
     }
 
     [Fact]
