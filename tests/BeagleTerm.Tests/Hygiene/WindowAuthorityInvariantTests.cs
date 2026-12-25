@@ -40,15 +40,15 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "backlog.answerPlan: the user's answer to a plan's question, from the desktop or a phone that may start agents"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);"] =
             (Needs.Any, "backlog.planNow: an agent must not plan the user's open question or hold away; the user's phone may"),
-        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::var (outcome, item) = Service.SetHeld(id, held.GetBoolean(), client.IsWindow && !(moving && wasHeld));"] =
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::var (outcome, item) = move is null ? Service.SetHeld(id, held.GetBoolean(), client.IsWindow)"] =
             (Needs.Any, "backlog.hold: what the user held back, only the user lets go on, from the desktop or a phone that may start agents"),
         [Ss + "Backlog/BacklogRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "backlog.choseHost: what the Add form opens with next time is the user's choice, not an agent's"),
-        [Ss + "Backlog/BacklogRpcHandler.cs::if (client.IsWindow)"] =
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (client.IsWindow && !moved)"] =
             (Needs.Any, "backlog.add: only what the user queued is kept as the form's last choice"),
         [Ss + "Backlog/BacklogRpcHandler.cs::if (!client.IsWindow || Pairs(given, \"question\", \"answer\", BacklogService.MaxAnswers, BacklogService.MaxAnswerText) is not { } pairs)"] =
             (Needs.Any, "backlog.add: only the window passes on what the user answered on the host an item comes from"),
-        [Ss + "Backlog/BacklogRpcHandler.cs::source ?? new BacklogSource(\"client\", null, null), held, client.IsWindow, answers));"] =
+        [Ss + "Backlog/BacklogRpcHandler.cs::source ?? new BacklogSource(\"client\", null, null), held, client.IsWindow && !agentsHold, answers));"] =
             (Needs.Any, "backlog.add: whose hold it is, so that an agent can't let go on what the user held back"),
         [Ss + "Backlog/BacklogRpcHandler.cs::var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow);"] =
             (Needs.Any, "backlog.update: an agent must not drop the user's open question with another task"),
