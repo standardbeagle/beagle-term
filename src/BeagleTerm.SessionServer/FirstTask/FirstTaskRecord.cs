@@ -4,21 +4,23 @@ namespace BeagleTerm.SessionServer.FirstTask;
 
 /// <summary>
 /// Whether the first task has happened on this host: a command the person started has finished without an error, or
-/// a terminal they started has ended (any exit code). The one owner of that fact, and of what waits for it (the usage-statistics question). It happens once and stays: kept in a
-/// file, so a restart does not make someone new again. A file that cannot be read or written is no reason to hold the
-/// person up: the fact is then this daemon's until the next task says it again.
+/// a terminal they started has ended (any exit code). The one owner of that fact, and of what waits for it (the
+/// usage-statistics question). It is written down only when that question is due (<see cref="MayAsk"/>), so that a restart
+/// does not make someone new again: where nobody may be asked — on another computer's host, in a build without statistics,
+/// after an answer — it is this daemon's memory and no more. A file that cannot be read or written holds nobody up.
 /// </summary>
 internal sealed class FirstTaskRecord
 {
     private readonly string? _path;
     private readonly object _writing = new();
     private int _happened;
+    private bool _kept;
 
     /// <param name="path">Where it is kept; null keeps it in memory.</param>
     public FirstTaskRecord(string? path)
     {
         _path = path;
-        try { if (path is not null && File.Exists(path)) _happened = 1; }
+        try { if (path is not null && File.Exists(path)) (_happened, _kept) = (1, true); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             ServerLog.Log($"first task: the record could not be read: {ex.GetType().Name}");
@@ -28,17 +30,18 @@ internal sealed class FirstTaskRecord
     public bool Happened => Volatile.Read(ref _happened) == 1;
 
     /// <summary>
-    /// Whether the question may be shown: it is open, neither answered nor closed (the asker's fact), and the first task has happened. The
-    /// one place that decides it.
+    /// Whether the question may be shown: it is open, neither answered nor closed (the asker's fact), and the first task has
+    /// happened. The one place that decides it. From the first yes on, the fact is kept in the file.
     /// </summary>
-    public bool MayAsk(bool open) => open && Happened;
-
-    /// <summary>A task of the person's is done. Cheap when it is not the first: called under the report lock of a command.</summary>
-    public void Note()
+    public bool MayAsk(bool open)
     {
-        if (Volatile.Read(ref _happened) == 1 || Interlocked.Exchange(ref _happened, 1) == 1) return;
-        _ = Task.Run(Save);
+        if (!open || !Happened) return false;
+        Keep();
+        return true;
     }
+
+    /// <summary>A task of the person's is done. Cheap: called under the report lock of a command.</summary>
+    public void Note() => Volatile.Write(ref _happened, 1);
 
     /// <summary>E2E only (<see cref="FirstTaskRpcHandler"/>): as on a new computer.</summary>
     internal void Forget()
@@ -46,16 +49,17 @@ internal sealed class FirstTaskRecord
         lock (_writing)
         {
             Volatile.Write(ref _happened, 0);
+            _kept = false;
             if (_path is not null) File.Delete(_path);
         }
     }
 
-    private void Save()
+    private void Keep()
     {
         if (_path is null) return;
         lock (_writing)
         {
-            if (!Happened) return;
+            if (_kept || !Happened) return;
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
@@ -66,6 +70,7 @@ internal sealed class FirstTaskRecord
             {
                 ServerLog.Log($"first task: the record could not be saved: {ex.GetType().Name}");
             }
+            _kept = true; // or could not be: said once, not at every question
         }
     }
 }

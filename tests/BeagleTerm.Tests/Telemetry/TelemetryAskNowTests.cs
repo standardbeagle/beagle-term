@@ -90,6 +90,29 @@ public sealed class TelemetryAskNowTests : IDisposable
         Assert.Equal(0, asked);
     }
 
+    /// <summary>
+    /// A question the session server is asked is what makes it write its first-task file: a build without statistics, or a
+    /// computer that turned them off, never asks it.
+    /// </summary>
+    [Fact]
+    public async Task WhereStatisticsAreNotOffered_TheServerIsNeverAsked()
+    {
+        var release = new TelemetryEnvironment { Available = true, VersionStamped = true };
+        foreach (var env in new[] { release with { Available = false }, release with { Switch = "off" }, release with { DoNotTrack = "1" }, release with { IsCi = true } })
+        {
+            var asked = 0;
+            using var service = new TelemetryService(env, TelemetrySchemaTests.Facts, new TelemetryStore(_dir), new FakeTelemetryTransport());
+            service.Initialize();
+            using var handler = new TelemetryMessageHandler(new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+                () => service, null, null, (_, _) => { asked++; return Task.FromResult(true); });
+            var handlers = new Dictionary<string, Func<JsonElement, Task>>();
+            handler.Register(handlers.Add);
+            await handlers["telemetry:status"](JsonDocument.Parse("{}").RootElement.Clone()).WaitAsync(TestTimeouts.Hang);
+            await handler.AnnounceAsync();
+            Assert.Equal(0, asked);
+        }
+    }
+
     [Fact]
     public async Task OnceClosed_ItIsNotAskedAgain_AndThatIsNoAnswer()
     {

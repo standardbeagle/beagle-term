@@ -7,7 +7,7 @@ namespace BeagleTerm.SessionServer.FirstTask;
 /// <summary>
 /// <c>firstTask.get {window, open}</c> → <c>{happened, mayAsk}</c>: whether the window may ask its question now
 /// (<see cref="FirstTaskRecord.MayAsk"/>). <c>firstTask.note {window}</c>: a task the window was told of, here or
-/// on another host, and this computer's daemon keeps the record. Windows on this computer only.
+/// on another host, and this computer's daemon has it on record. Windows on this computer only.
 ///
 /// <para>
 /// <c>firstTask.happened</c> goes to the window whose person started the task and to no other, once for each connection: the other

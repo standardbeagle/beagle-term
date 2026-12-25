@@ -24,7 +24,7 @@ namespace BeagleTerm.Statewalk;
 ///   terminalEnds*, agentsEnds        the terminal's program ends, and its exit is reported
 ///   closes, allows, declines         telemetry:close, telemetry:decide, as the card and Settings send them
 ///   windowRestarts                   another <see cref="TelemetryService"/> and handler read the same files
-///   restarts                         what runs is let go of, and another handler reads the same file
+///   restarts, restartsAndForgets     what runs is let go of, and another handler reads the same file
 /// Observed: telemetry:status, whose askNow is firstTask.get's word; the decision in state.json; and firstTask.get's happened.
 /// </summary>
 sealed class FirstTaskDriver : IScenarioDriver
@@ -100,7 +100,7 @@ sealed class FirstTaskDriver : IScenarioDriver
             case "commandFails":
                 return await TellCommandAsync("fail", Completed, ends: true);
             case "commandFinishes" or "commandFinishesNotAsked":
-                return await TellCommandAsync("finish", Completed, ends: true) is { Result: not "done" } fault ? fault : await SavedAsync();
+                return await TellCommandAsync("finish", Completed, ends: true) is { Result: not "done" } fault ? fault : await ToldAsync();
             case "stopsCommand":
                 return await StopCommandAsync() ? Reply.Done() : Reply.Fault("the command did not stop");
             case "terminalPrints":
@@ -108,7 +108,7 @@ sealed class FirstTaskDriver : IScenarioDriver
                 return await Waits.UntilAsync(() => _persons.Process.LastOutputAt is not null) ? Reply.Done() : Reply.Fault("the terminal printed nothing");
             case "terminalEnds" or "terminalEndsNotAsked":
                 await EndAsync(_persons!);
-                return await SavedAsync();
+                return await ToldAsync();
             case "agentsEnds":
                 await EndAsync(_agents!);
                 _agentEnded = true;
@@ -121,7 +121,7 @@ sealed class FirstTaskDriver : IScenarioDriver
                 _app.Dispose();
                 _app = new AppWindow(_answers, MayAskAsync);
                 return Reply.Done();
-            case "restarts":
+            case "restarts" or "restartsAndForgets":
                 await EndAsync();
                 (_handler, _window) = Daemon();
                 return Reply.Done();
@@ -130,9 +130,13 @@ sealed class FirstTaskDriver : IScenarioDriver
         }
     }
 
-    /// <summary>Saved before the server can be started again.</summary>
-    private async Task<Reply> SavedAsync() =>
-        await Waits.UntilAsync(() => File.Exists(_file)) ? Reply.Done() : Reply.Fault("the first task was not saved");
+    /// <summary>The window is told, and says its status again, for which it asks whether the question may show.</summary>
+    private async Task<Reply> ToldAsync()
+    {
+        if (!await Waits.UntilAsync(() => _handler.Record.Happened)) return Reply.Fault("the first task was not noted");
+        await StatusAsync();
+        return Reply.Done();
+    }
 
     private string Word(string word) => Path.Combine(_directory, $"{_commandsRun}-{word}");
 
@@ -215,6 +219,7 @@ sealed class FirstTaskDriver : IScenarioDriver
                     TelemetryState.Declined => "Declined",
                     var other => $"Other({other})",
                 });
+            case "File": return Reply.Ok(File.Exists(_file) ? "Kept" : "None");
             case "Statistics": return Reply.Ok((await StatusAsync()).GetProperty("mode").GetString() == "on" ? "On" : "Off");
             case "Server" or "Window": return Reply.Ok("Up");
             default: return Reply.Unsupported($"no observation for {machine}");

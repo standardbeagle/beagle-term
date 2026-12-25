@@ -124,15 +124,51 @@ public sealed class FirstTaskRpcHandlerTests
         Assert.Equal(1, told);
     }
 
+    /// <summary>
+    /// Nothing is on disk until the window asks a question that is open and due. A window whose statistics are withheld, off by
+    /// the environment, answered or closed never asks (TelemetryAskNowTests), and nobody asks on another computer's host.
+    /// </summary>
     [Fact]
-    public void ARecordThatCannotBeKept_DoesNotStopTheTask()
+    public void ItIsKeptOnlyOnceTheQuestionIsDue()
+    {
+        var file = TestTemp.NewPath("first-task-");
+        var record = new FirstTaskRecord(file);
+        Assert.False(record.MayAsk(open: true));
+        record.Note();
+        Assert.False(record.MayAsk(open: false));
+        Assert.False(File.Exists(file));
+        Assert.False(new FirstTaskRecord(file).Happened);
+
+        Assert.True(record.MayAsk(open: true));
+        Assert.True(File.Exists(file));
+        Assert.True(new FirstTaskRecord(file).Happened);
+        File.Delete(file);
+    }
+
+    /// <summary>A remote host's session server keeps nothing, whoever asks it; the local one does.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARemoteSessionServer_KeepsNoFile(bool local)
+    {
+        await using var server = local
+            ? new BeagleTerm.SessionServer.SessionServer(47001) : BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var handler = server.FirstTaskForTests;
+        await Ask(handler, FirstTaskRpcHandler.NoteMethod, new { window = true });
+        var said = (await Ask(handler, FirstTaskRpcHandler.Get, new { window = true, open = true })).GetProperty("result");
+        Assert.True(said.GetProperty("mayAsk").GetBoolean());
+        Assert.Equal(local, File.Exists(Path.Combine(server.IsolatedStateRootForTests!, "first-task")));
+    }
+
+    [Fact]
+    public void ARecordThatCannotBeKept_DoesNotStopTheQuestion()
     {
         // A file where the folder should be: nothing can be written under it.
         var file = TestTemp.NewPath("first-task-");
         File.WriteAllText(file, "");
         var record = new FirstTaskRecord(Path.Combine(file, "first-task"));
         record.Note();
-        Assert.True(record.Happened);
+        Assert.True(record.MayAsk(open: true));
         File.Delete(file);
     }
 }

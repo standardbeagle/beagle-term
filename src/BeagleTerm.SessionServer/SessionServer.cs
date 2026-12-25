@@ -601,6 +601,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>A test daemon's private state root (its ledger, data, transcripts), or null for a production one.</summary>
     internal string? IsolatedStateRootForTests => _isolatedStateRoot;
 
+    /// <summary>Test seam: <c>firstTask.*</c> as this daemon wired it.</summary>
+    internal FirstTask.FirstTaskRpcHandler FirstTaskForTests => _firstTaskHandler;
+
     /// <summary>Test seam: the mailboxes of this daemon.</summary>
     internal ProcessMailboxes MailboxesForTests => _messageHandler.Mailboxes;
 
@@ -1391,7 +1394,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         _capabilities.Catalog.Register(_startHandler);
         _firstTaskHandler = new FirstTask.FirstTaskRpcHandler(
-            new FirstTask.FirstTaskRecord(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "first-task")),
+            // The question is this computer's: a daemon on another host only tells the window that started the task.
+            new FirstTask.FirstTaskRecord(_localMode ? Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "first-task") : null),
             (window, method, payload) => _desktopHandler.Feed.NotifyWindow(window, method, payload),
             (method, payload) => _desktopHandler.Feed.NotifyWindows(method, payload));
         _smHandler.PersonsTask = _processHandler.PersonsTask = _firstTaskHandler.WatchFor;

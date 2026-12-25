@@ -11,6 +11,8 @@
 // started again (`asked-when-due`).
 // Closing the question (its X) is no answer: it goes for good, on every window and after a restart, and closed never becomes consent. Statistics
 // are on only after a yes (`only-after-a-yes`). Settings still takes either answer.
+// The first task is on disk only once the question was due (`kept-only-after-the-task`): a session server that nobody asks, on another host or beside
+// a window that offers no statistics or has its answer, keeps nothing and forgets it when it stops.
 // Two unprotected variants: unprotected/first-task-question.kdl counts output, and whoever it is, so the question shows over work that is still
 // going on; unprotected/first-task-question-closed-is-a-yes.kdl takes the X for a yes.
 //
@@ -86,12 +88,14 @@ machine "PersonsTask" {
         roles "computer"
         requires "answer is None" bound=#true
         effect instance="question" from="Hidden" to="Shown"
+        effect instance="file" from="None" to="Kept"
     }
     action "terminalPrints" environment=#true description="it prints a prompt, and that is taken for the first task" {
         move from="TerminalRuns" to="TerminalRuns"
         roles "computer"
         requires "answer is None" bound=#true
         effect instance="question" from="Hidden" to="Shown"
+        effect instance="file" from="None" to="Kept"
     }
     action "commandFails" environment=#true description="it ends with an error, which does not count" {
         move from="CommandRuns" to="NotStarted"
@@ -106,6 +110,7 @@ machine "PersonsTask" {
         roles "computer"
         requires "answer is None" bound=#true
         effect instance="question" from="Hidden" to="Shown"
+        effect instance="file" from="None" to="Kept"
     }
     action "commandFinishesNotAsked" environment=#true description="it ends without an error, and the question was answered or closed before" {
         move from="CommandRuns" to="Done"
@@ -117,12 +122,19 @@ machine "PersonsTask" {
         roles "computer"
         requires "answer is None" bound=#true
         effect instance="question" from="Hidden" to="Shown"
+        effect instance="file" from="None" to="Kept"
     }
     action "terminalEndsNotAsked" environment=#true description="it ends, with any exit code, and the question was answered or closed before" {
         move from="TerminalRuns" to="Done"
         roles "computer"
         requires "answer is Closed or answer is Allowed or answer is Declined" bound=#true
     }
+}
+
+machine "File" {
+    state "None" initial=#true terminal=#true observe="(no first-task file)" description="Nothing about the first task is on disk."
+    state "Kept" terminal=#true observe="(first-task in the data folder)" description="That the first task has happened outlives the session server."
+    instance "file"
 }
 
 machine "AgentsTask" {
@@ -140,6 +152,7 @@ machine "AgentsTask" {
         roles "computer"
         requires "answer is None" bound=#true
         effect instance="question" from="Hidden" to="Shown"
+        effect instance="file" from="None" to="Kept"
     }
 }
 
@@ -150,8 +163,16 @@ machine "Server" {
     action "restarts" environment=#true description="the session server starts again: what ran is gone, and does not count" {
         move from="Up" to="Up"
         roles "computer"
+        requires "task is NotStarted or task is CommandRuns or task is TerminalRuns or file is Kept" bound=#true
         effect instance="task" from="CommandRuns" to="NotStarted"
         effect instance="task" from="TerminalRuns" to="NotStarted"
+        effect instance="agents" from="Running" to="NotStarted"
+    }
+    action "restartsAndForgets" environment=#true description="the same, with a first task that nobody was going to be asked after" {
+        move from="Up" to="Up"
+        roles "computer"
+        requires "task is Done and file is None" bound=#true
+        effect instance="task" from="Done" to="NotStarted"
         effect instance="agents" from="Running" to="NotStarted"
     }
 }
@@ -169,4 +190,5 @@ machine "Window" {
 invariant "only-after-the-first-task" "question is Shown => task is Done"
 invariant "never-after-an-answer-or-an-x" "question is Shown => answer is None"
 invariant "only-after-a-yes" "statistics is On => answer is Allowed"
+invariant "kept-only-after-the-task" "file is Kept => task is Done"
 invariant "asked-when-due" "(task is Done and answer is None) => question is Shown"
