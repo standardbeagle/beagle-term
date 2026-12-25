@@ -98,7 +98,14 @@ internal sealed record SurfaceChoice(string ActionId, DateTime At, string EventI
 /// </summary>
 internal sealed record SurfaceEvent(
     string EventId, string SurfaceId, string Type, string? ActionId, JsonElement? Values, DateTime At,
-    bool Saved = false, IReadOnlyList<string>? Withheld = null);
+    bool Saved = false, IReadOnlyList<string>? Withheld = null)
+{
+    /// <summary>The masked fields among <see cref="Values"/>, which hold their values: this daemon's memory is the only place they are.</summary>
+    public IReadOnlyList<string>? Masked { get; init; }
+}
+
+/// <summary>A heard act kept for its masked value only, and since when (<see cref="SurfaceStore.ReadInMailbox"/>).</summary>
+internal sealed record HeldValue(SurfaceEvent Act, DateTime Since);
 
 /// <summary>
 /// The daemon's surfaces (<see cref="SurfaceRpcHandler"/>): records keyed by owner process and
@@ -137,6 +144,10 @@ internal sealed class SurfaceStore
     internal const int MaxEnded = 64;
     /// <summary>How long an ended record is kept after its owner went.</summary>
     internal static readonly TimeSpan EndedTtl = TimeSpan.FromHours(24);
+    /// <summary>How long a masked value waits for the wait its mail named, from when that mail was read.</summary>
+    internal static readonly TimeSpan ValueTtl = TimeSpan.FromHours(1);
+    /// <summary>Most such values kept for one owner; the oldest goes first.</summary>
+    internal const int MaxHeldValues = 8;
 
     internal enum PutResult { Ok, TooLarge, TooMany, StoreFull, RateLimited, Closed }
 
@@ -144,6 +155,8 @@ internal sealed class SurfaceStore
     {
         public readonly Dictionary<string, SurfaceRecord> Surfaces = new(StringComparer.Ordinal);
         public readonly List<SurfaceEvent> Events = [];
+        /// <summary>Heard acts whose masked value no wait has returned yet (<see cref="ReadInMailbox"/>), oldest first.</summary>
+        public readonly List<HeldValue> Values = [];
         /// <summary>Events in a reply now being written to a client that does not acknowledge; nobody else gets them.</summary>
         public readonly HashSet<string> Claimed = new(StringComparer.Ordinal);
         public TaskCompletionSource Arrived = NewSignal();
@@ -412,6 +425,7 @@ internal sealed class SurfaceStore
             if (owner.Events.Count(e => e.Saved) is > 0 and var unheard)
                 ServerLog.Log($"surface: {ownerProcessId} ended with {unheard} unread act(s) of the user's; they stay on disk");
             owner.Events.Clear();
+            owner.Values.Clear();
             wake = owner.Arrived;
             foreach (var r in owner.Surfaces.Values.ToList())
             {
@@ -456,10 +470,11 @@ internal sealed class SurfaceStore
     /// An ended owner whose agent can be resumed (<see cref="Awaits"/>) has no queue: the act is only saved.
     /// <paramref name="answered"/>, asked under the same lock that queues the act: whether the owner's question has its
     /// answer already. Of two answers at once, the second one to get here finds the first one's and is not queued.
+    /// <paramref name="masked"/>, asked once it is saved: the fields whose values were left out there.
     /// </summary>
     internal RaiseResult Raise(string ownerProcessId, string surfaceId, string type, string? actionId, JsonElement? values, bool liveOwner,
         Func<SurfaceEvent, Posts.UnheardAnswers.AddResult>? save, bool mustSave = true, bool wake = true, Func<string>? ownerNow = null,
-        Func<string, bool>? answered = null)
+        Func<string, bool>? answered = null, Func<IReadOnlyList<string>?>? masked = null)
     {
         var e = new SurfaceEvent("e-" + Guid.NewGuid().ToString("N")[..16], surfaceId, type, actionId, values?.Clone(), _now());
         lock (_unheardGate)
@@ -489,7 +504,7 @@ internal sealed class SurfaceStore
                     lock (_lock) _joining = null;
                     throw;
                 }
-                if (saved == Posts.UnheardAnswers.AddResult.Added) e = e with { Saved = Unheard.IsDurable };
+                if (saved == Posts.UnheardAnswers.AddResult.Added) e = e with { Saved = Unheard.IsDurable, Masked = masked?.Invoke() };
                 else if (mustSave)
                 {
                     lock (_lock) _joining = null;
@@ -601,6 +616,12 @@ internal sealed class SurfaceStore
                     owner.WaitingOn[on] = owner.WaitingOn.GetValueOrDefault(on) + 1;
                 }
                 var offered = owner.Events.Where(e => (surfaceId is null || e.SurfaceId == surfaceId) && !owner.Claimed.Contains(e.EventId)).ToList();
+                if (surfaceId is not null && owner.Values.Count > 0)
+                {
+                    ExpireValuesLocked();
+                    offered.AddRange(owner.Values.Select(v => v.Act).Where(e => e.SurfaceId == surfaceId && !owner.Claimed.Contains(e.EventId)));
+                    offered.Sort((a, b) => a.At.CompareTo(b.At));
+                }
                 if (offered.Count > 0)
                 {
                     if (claim) owner.Claimed.UnionWith(offered.Select(e => e.EventId));
@@ -664,8 +685,88 @@ internal sealed class SurfaceStore
     internal void Heard(string ownerProcessId, IReadOnlyCollection<string> eventIds)
     {
         if (eventIds.Count == 0) return;
-        HeardLocked(ownerProcessId, eventIds);
+        lock (_unheardGate) // whole, against ReadInMailbox: it must not keep the value of an act that is acknowledged meanwhile
+        {
+            lock (_lock)
+                foreach (var o in _owners.Values) o.Values.RemoveAll(v => eventIds.Contains(v.Act.EventId));
+            HeardLocked(ownerProcessId, eventIds);
+        }
         HeardActs?.Invoke(ownerProcessId, eventIds);
+    }
+
+    /// <summary>
+    /// The owner read these acts as mail (<see cref="Posts.AnswerMail"/>): they are heard, here and on disk. The message only names
+    /// a masked field, and this memory is the only place its value is. So the value stays for the wait the message names, one on
+    /// that very surface, until it is returned, the surface is posted again, or <see cref="ValueTtl"/> is over.
+    /// </summary>
+    internal void ReadInMailbox(string ownerProcessId, IReadOnlyList<string> eventIds)
+    {
+        if (eventIds.Count == 0) return;
+        lock (_unheardGate)
+        {
+            List<(Owner Owner, SurfaceEvent Act)> masked;
+            lock (_lock)
+                masked = [.. _owners.Values.SelectMany(o => o.Events.Where(e => e.Masked is { Count: > 0 } && eventIds.Contains(e.EventId)).Select(e => (o, e)))];
+            HeardLocked(ownerProcessId, eventIds);
+            lock (_lock)
+            {
+                foreach (var (owner, act) in masked)
+                    if (!owner.Gone) HoldValueLocked(owner, new(act with { Saved = false }, _now()));
+                ExpireValuesLocked();
+            }
+            // A wait that began while the act was gone and its value not yet kept looks again.
+            if (masked.Count > 0) Wake(ownerProcessId);
+        }
+        HeardActs?.Invoke(ownerProcessId, eventIds);
+    }
+
+    private static void HoldValueLocked(Owner owner, HeldValue value)
+    {
+        owner.Values.Add(value);
+        if (owner.Values.Count > MaxHeldValues) owner.Values.RemoveAt(0);
+    }
+
+    /// <summary>
+    /// The surface asks something new: a wait on it must not take the value given before. An act whose mail is not read yet
+    /// stays unheard, but reading that mail then keeps nothing (<see cref="SurfaceEvent.Masked"/> empty, not null: null is
+    /// an older donor's, which <see cref="ImportEvents"/> fills in).
+    /// </summary>
+    internal void DropValues(string ownerProcessId, string surfaceId)
+    {
+        lock (_lock)
+        {
+            if (!_owners.TryGetValue(ownerProcessId, out var owner)) return;
+            owner.Values.RemoveAll(v => v.Act.SurfaceId == surfaceId);
+            for (var i = 0; i < owner.Events.Count; i++)
+                if (owner.Events[i] is { Masked.Count: > 0 } e && e.SurfaceId == surfaceId) owner.Events[i] = e with { Masked = [] };
+        }
+    }
+
+    /// <summary>Whether this act was heard as mail and only its masked value is still here.</summary>
+    internal bool IsHeldValue(string ownerProcessId, string eventId)
+    {
+        lock (_lock) return _owners.TryGetValue(ownerProcessId, out var o) && o.Values.Exists(v => v.Act.EventId == eventId);
+    }
+
+    private Timer? _valueTimer;
+
+    /// <summary>Drops the values nobody waited for in time, and looks again when the next one is due.</summary>
+    private void ExpireValuesLocked()
+    {
+        var now = _now();
+        DateTime? oldest = null;
+        foreach (var (id, owner) in _owners)
+        {
+            var late = owner.Values.RemoveAll(v => v.Since <= now - ValueTtl);
+            if (late > 0) ServerLog.Log($"surface: dropped {late} masked value(s) given to {id}: no wait took them within {ValueTtl.TotalMinutes:0} minutes of their mail being read");
+            foreach (var v in owner.Values)
+                if (oldest is null || v.Since < oldest) oldest = v.Since;
+        }
+        if (oldest is not { } since) return;
+        var due = since + ValueTtl - now;
+        _valueTimer ??= new Timer(BeagleTerm.Utilities.CallbackGuard.ForTimer("masked value expiry", m => ServerLog.Log(m), () => { lock (_lock) ExpireValuesLocked(); }), null,
+            Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _valueTimer.Change(due < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : due > ValueTtl ? ValueTtl : due, Timeout.InfiniteTimeSpan);
     }
 
     private void HeardLocked(string ownerProcessId, IReadOnlyCollection<string> eventIds)
@@ -807,6 +908,7 @@ internal sealed class SurfaceStore
             lock (_lock)
                 ids = _owners.TryGetValue(ownerProcessId, out var owner)
                     ? owner.Events.Where(e => e.SurfaceId == surfaceId).Select(e => e.EventId).ToArray() : [];
+            DropValues(ownerProcessId, surfaceId);
             if (ids.Length > 0) HeardLocked(ownerProcessId, ids);
         }
         if (ids.Length > 0 && !keepMail) HeardActs?.Invoke(ownerProcessId, ids);
@@ -844,9 +946,12 @@ internal sealed class SurfaceStore
                     var asksAgain = moved.Where(p => p.State == Posts.Post.Withdrawn).Select(p => p.AnswerThread).ToHashSet(StringComparer.Ordinal);
                     var acts = source.Events.Where(e => e.Saved && !asksAgain.Contains(e.SurfaceId)).ToList();
                     source.Events.RemoveAll(e => e.Saved);
-                    if (acts.Count > 0)
+                    var values = source.Values.Where(v => !asksAgain.Contains(v.Act.SurfaceId)).ToList();
+                    source.Values.Clear();
+                    if (acts.Count + values.Count > 0)
                     {
                         if (!_owners.TryGetValue(to, out var target)) _owners[to] = target = new Owner();
+                        foreach (var v in values) HoldValueLocked(target, v);
                         var all = target.Events.Concat(acts).OrderBy(e => e.At).ToList();
                         target.Events.Clear();
                         target.Events.AddRange(all);
@@ -888,9 +993,10 @@ internal sealed class SurfaceStore
         lock (_lock)
         {
             if (!_owners.TryGetValue(ownerProcessId, out var owner) || owner.Gone) return null;
-            if (owner.Surfaces.Count == 0 && owner.Events.Count == 0) return null;
+            if (owner.Surfaces.Count == 0 && owner.Events.Count == 0 && owner.Values.Count == 0) return null;
             return new LiveUpgrade.HandedSurfaceOwner(ownerProcessId,
-                owner.Surfaces.Values.OrderBy(r => r.Seq).ToList(), owner.Events.ToList());
+                owner.Surfaces.Values.OrderBy(r => r.Seq).ToList(), owner.Events.ToList())
+            { Values = owner.Values.Count > 0 ? owner.Values.ToList() : null };
         }
     }
 
@@ -931,7 +1037,7 @@ internal sealed class SurfaceStore
     /// </summary>
     private void ImportEvents(LiveUpgrade.HandedSurfaceOwner handed)
     {
-        if (handed.Events.Count == 0) return;
+        if (handed.Events.Count == 0 && handed.Values is not { Count: > 0 }) return;
         lock (_unheardGate)
         {
             SyncLocked(handed.OwnerProcessId);
@@ -941,14 +1047,24 @@ internal sealed class SurfaceStore
                 foreach (var e in handed.Events)
                 {
                     var at = owner.Events.FindIndex(x => x.EventId == e.EventId);
-                    if (at >= 0) owner.Events[at] = e with { Saved = owner.Events[at].Saved };
-                    else if (e.Saved && Unheard.IsDurable) continue;
+                    // An older donor does not say which values are masked; the row does.
+                    if (at >= 0) owner.Events[at] = e with { Saved = owner.Events[at].Saved, Masked = e.Masked ?? owner.Events[at].Withheld };
+                    else if (e.Saved && Unheard.IsDurable)
+                    {
+                        // Heard on the donor after it exported: by a wait, which has the value, or as mail, whose value stayed there.
+                        // Which one is not known, and a used password must not be given out again, so it is not kept.
+                        if (e.Masked is { Count: > 0 })
+                            ServerLog.Log($"live-upgrade: an act on {handed.OwnerProcessId}/{e.SurfaceId} was heard during the upgrade; its masked value is not carried");
+                        continue;
+                    }
                     else if (owner.Events.Count < MaxEventsPerOwner) owner.Events.Add(e with { Saved = false });
                     else ServerLog.Log($"live-upgrade: an act on {handed.OwnerProcessId}/{e.SurfaceId} did not fit; not carried");
                 }
                 var ordered = owner.Events.OrderBy(e => e.At).ToList();
                 owner.Events.Clear();
                 owner.Events.AddRange(ordered);
+                foreach (var v in handed.Values ?? []) HoldValueLocked(owner, v);
+                ExpireValuesLocked();
             }
         }
         Wake(handed.OwnerProcessId);

@@ -29,6 +29,24 @@ public class AwayHostTests
         return loop;
     }
 
+    /// <summary>What the host's tag shows; it goes with every state but Connected, so each connect has to say it again.</summary>
+    [Fact]
+    public async Task AHostOnAnEarlyBuild_IsReportedAfterConnected_ByTheFirstConnectAndByEachReconnect()
+    {
+        using var manager = new FakeHostManager();
+        var mark = new BeagleTerm.Utilities.EarlyBuildMark("early", DateTimeOffset.UnixEpoch.AddDays(1));
+        var reports = new List<(string Key, BeagleTerm.Utilities.EarlyBuildMark Mark, ConnectionStateKind After)>();
+        manager.EarlyBuildAttached += (_, e) => { lock (reports) reports.Add((e.ConnectionKey, e.Mark, manager.StatesSoFar()[^1].State)); };
+        Task Marked(FakeHostConnection c) { c.Keeps(mark); return Task.CompletedTask; }
+        manager.Host = Marked;
+
+        var loop = await DropAsync(manager, Marked);
+        await loop.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(mark, manager.EarlyBuilds["box"]); // for a page that loads later
+        lock (reports) Assert.Equal(new[] { ("box", mark, ConnectionStateKind.Connected), ("box", mark, ConnectionStateKind.Connected) }, reports);
+    }
+
     [Fact]
     public async Task AHostThatReturnsAfterTenHours_ComesBackByItself_AndWasOnlyEverAttachedTo()
     {
