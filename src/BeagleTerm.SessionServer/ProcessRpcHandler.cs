@@ -823,6 +823,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                         repo = ReadRepo(cwd),
                         // Names of the secrets it started with (the tile's key badge). Never values.
                         secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                        secretsWithheld = managed.SecretsWithheld.Count > 0 ? managed.SecretsWithheld : null,
                         // The agent template it was started from, when it was.
                         template = templated?.Name,
                         // The agent slot it took or the tman queue it runs in; absent when neither.
@@ -973,6 +974,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 // B11: a pipes process's turn state (fields only; never waits on a write). Absent for a PTY.
                 turnState = managed.Turns?.Snapshot().ToWire(),
                 secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                secretsWithheld = managed.SecretsWithheld.Count > 0 ? managed.SecretsWithheld : null,
                 @readonly = ReadonlyFlag(managed),
                 ended = FeedEndedFlag(managed),
             });
@@ -2408,6 +2410,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                     // Absent for a PTY.
                     turnState = managed.Turns?.Snapshot().ToWire(),
                     secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                    secretsWithheld = managed.SecretsWithheld.Count > 0 ? managed.SecretsWithheld : null,
                     // A /claude chat's prompt queue (§6.1), as it stands. Later changes arrive as process.queue.
                     queue = IsClaudeChat(managed) ? QueueWireOf(processId, live: true) : null,
                     // A /claude chat handing over to a terminal (D8) while its CLI still ends.
