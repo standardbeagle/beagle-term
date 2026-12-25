@@ -41,11 +41,12 @@ public sealed class NoticeAheadOfOutputTests
     public async Task TheEnd_IsToldAfterTheNoticeAndTheAnswer()
     {
         using var chat = new Chat();
+        chat.Process.Pump.EndClaimLimit = TimeSpan.Zero; // for an attach; a notice is waited for as long as it takes
         chat.HoldTheChainUp();
         chat.Process.SendOrdered(Notice, chat.Holder, [], aheadOfOutput: true);
         chat.Pty.Emit("the last words\n");
         chat.Pty.End();
-        await UntilAsync(() => chat.Process.Pump.BufferedChunkCount == 1);
+        await UntilAsync(() => chat.Process.Model.State == ProcessModelState.Exited);
         Assert.False(chat.Ended.IsCompleted);
 
         chat.LetTheChainGo();

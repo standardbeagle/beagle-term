@@ -126,10 +126,11 @@ internal sealed class PtyOutputPump
     private bool _ended;
     private bool _repaintLacksLines;
     private bool _repaintLeftUnsaid; // the last repaint built lacks lines and does not say so
-    private TaskCompletionSource? _resumesSettled; // no resume and no notice is owed any more
+    private TaskCompletionSource? _resumesSettled;
 
     // Notices on their way to the holder that the output must not overtake. Guarded by _lock.
     private int _noticesOwed;
+    private TaskCompletionSource? _noticesSettled;
 
     /// <summary>Unacknowledged bytes past which the reader waits. Settable for tests.</summary>
     internal long OutputAckWindow { get; set; } = 512 * 1024;
@@ -564,7 +565,8 @@ internal sealed class PtyOutputPump
         lock (_lock)
         {
             if (--_noticesOwed > 0) return;
-            if (_resumesOwed == 0) _resumesSettled?.TrySetResult();
+            _noticesSettled?.TrySetResult();
+            _noticesSettled = null;
         }
         // Not awaited: a program that keeps printing would keep the next notice waiting behind its output.
         _ = DeliverAsync();
@@ -587,7 +589,7 @@ internal sealed class PtyOutputPump
         {
             _resumesOwed = Math.Max(0, _resumesOwed - 1);
             settles = _resumesOwed == 0;
-            if (settles && _noticesOwed == 0) _resumesSettled?.TrySetResult(); // before the paint: the end takes the gate after it
+            if (settles) _resumesSettled?.TrySetResult(); // before the paint: the end takes the gate after it
         }
         if (!settles)
         {
@@ -668,7 +670,7 @@ internal sealed class PtyOutputPump
         lock (_lock) _programEnded = true;
     }
 
-    /// <summary>How long the end waits for an attach that has claimed the terminal and not been painted yet, or for a notice.</summary>
+    /// <summary>How long the end waits for an attach that has claimed the terminal and not been painted yet.</summary>
     internal TimeSpan EndClaimLimit { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Nothing more will be delivered: the end may be reported. A claim is refused from here on.</summary>
@@ -685,6 +687,7 @@ internal sealed class PtyOutputPump
         while (true)
         {
             Task settled;
+            bool notice;
             lock (_lock)
             {
                 _programEnded = true;
@@ -694,14 +697,22 @@ internal sealed class PtyOutputPump
                     if (_client is not null) _forwarding = true;
                     break;
                 }
-                _resumesSettled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                settled = _resumesSettled.Task;
+                notice = _noticesOwed > 0;
+                settled = notice
+                    ? (_noticesSettled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task
+                    : (_resumesSettled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            }
+            if (notice)
+            {
+                // No limit here: like the output's own, a notice's write is bounded by the client's send timeout.
+                await settled.ConfigureAwait(false);
+                continue;
             }
             try { await settled.WaitAsync(EndClaimLimit, StallClock).ConfigureAwait(false); }
             catch (TimeoutException)
             {
-                // Its reply, or the notice, is still being written. What follows it delivers what is left by itself.
-                ServerLog.Log($"{_label}: an attach or a notice was not answered {EndClaimLimit.TotalSeconds:0}s after the end");
+                // Its reply is still being written. The resume that follows delivers what is left by itself.
+                ServerLog.Log($"{_label}: an attach was not answered {EndClaimLimit.TotalSeconds:0}s after the end");
                 lock (_lock) { _ended = true; }
                 return;
             }

@@ -11,7 +11,7 @@
 // tells of the end without waiting for the notice, and so for the output behind it.
 //
 // Not modelled: a window whose connection breaks, which is given the chat from the top when it is back; a window that does not read, which
-// is dropped after ten seconds; and the other windows, which are told on a chain of their own and hold nothing up.
+// is dropped after ten seconds, and the end waits that long too; and the other windows, which are told as well and hold nothing up.
 // Checked only: NoticeAheadOfOutputTests drives each case, ClaudeChatQueueIntegrationTests the order with a real process.
 model "sent-notice-first"
 fixture "a-chat-with-one-queued-prompt"
