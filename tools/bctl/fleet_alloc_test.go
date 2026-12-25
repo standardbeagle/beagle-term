@@ -224,7 +224,7 @@ const statsOutcomeReply = `{"days":1,"from":"2026-12-04","to":"2026-12-04","time
  "hosts":[],
  "fleet":{"host":"fleet","machines":["build-x"],"capacityCores":32,"days":[],"total":{"date":"total","runs":40,"kinds":{"test":40},"failures":5,"cancelled":2,
    "cpuHours":10,"wallHours":4,"bookedCoreHours":21,"waited":15,"passed":20,"verdicts":15,"infraFailures":4,"infraCauses":{"queue-timeout":3,"lost":1},
-   "cancelledBySystem":1,"fleetFaults":5,"infraFailureRate":0.119,"unclassifiedRuns":0,"unclassifiedFailures":0,"bookedOverUsedCores":2.1,"bookedOverPeakMem":3.4,"unknown":7,"unmeasuredCoreHours":9.5,"unmeasuredRuns":3}},
+   "cancelledBySystem":1,"fleetFaults":5,"infraFailureRate":0.119,"unclassifiedRuns":0,"unclassifiedFailures":0,"bookedOverUsedCores":2.1,"bookedOverPeakMem":3.4,"unknown":7,"unmeasuredCoreHours":9.5,"unmeasuredRuns":3,"otherMayBeHolds":12}},
  "trend":{"verdict":"steady","windowDays":3},"collection":[],"storedHours":1,"retentionDays":400}`
 
 func TestFleetStats_ShowsFleetFaultsApartFromVerdicts_AndTheirCauses(t *testing.T) {
@@ -236,10 +236,16 @@ func TestFleetStats_ShowsFleetFaultsApartFromVerdicts_AndTheirCauses(t *testing.
 	s := out.String()
 	for _, want := range []string{"total         40       5    12%      15     2", "2.1x   3.4x", "fleet faults by cause: lost 1, queue-timeout 3",
 		"9.5 of the booked hours are 3 runs whose CPU tman cannot see (Windows jobs booked from WSL): not in BK/CPU or UTIL",
+		"up to 12 of the \"other\" runs may be containers' holds, not work: hours counted before those were left out",
 		"7 runs ended without an exit status anybody saw: neither passed nor failed"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("stats lacks %q:\n%s", want, s)
 		}
+	}
+	f.replies["fleet.stats"] = []string{strings.Replace(statsOutcomeReply, `"otherMayBeHolds":12`, `"otherMayBeHolds":0`, 1)}
+	cli, out, _ = newFleetCLI(f)
+	if code := cli.run([]string{"stats"}); code != 0 || strings.Contains(out.String(), "containers' holds") {
+		t.Errorf("exit %d, holds named where none can be counted:\n%s", code, out)
 	}
 	if strings.Contains(s, "+N?") {
 		t.Errorf("a classified day was called unsplit:\n%s", s)

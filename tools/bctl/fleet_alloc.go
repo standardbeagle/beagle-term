@@ -993,6 +993,8 @@ type fleetRunDay struct {
 	// Of BookedCoreHours: work whose CPU tman could not see, in how many runs. Not in CPUHours, the ratios or the utilisation.
 	UnmeasuredCoreHours float64 `json:"unmeasuredCoreHours"`
 	UnmeasuredRuns      int     `json:"unmeasuredRuns"`
+	// "other" runs of hours counted while a container's standing hold was one too: up to that many of Runs are not work.
+	OtherMayBeHolds int `json:"otherMayBeHolds"`
 }
 
 // faults is the fleet's own failures, and the failures it cannot split (from hours recorded before outcomes, or a
@@ -1171,6 +1173,9 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 	if h.Total.UnmeasuredRuns > 0 {
 		fmt.Fprintf(w, "  %s of the booked hours are %d runs whose CPU tman cannot see (Windows jobs booked from WSL): not in BK/CPU or UTIL\n",
 			trimFloat(h.Total.UnmeasuredCoreHours), h.Total.UnmeasuredRuns)
+	}
+	if h.Total.OtherMayBeHolds > 0 {
+		fmt.Fprintf(w, "  up to %d of the \"other\" runs may be containers' holds, not work: hours counted before those were left out\n", h.Total.OtherMayBeHolds)
 	}
 	if unsplit {
 		fmt.Fprintln(w, "  +N?: failures recorded before runs were classified (failing tests and fleet faults together, not split)")

@@ -468,6 +468,8 @@ export interface FleetRunDay {
   /** Of `bookedCoreHours`: work whose CPU tman could not see, in how many runs. Not in `cpuHours`, the ratios or `utilisation`. */
   unmeasuredCoreHours?: number;
   unmeasuredRuns?: number;
+  /** `other` runs of hours counted while a container's standing hold was one too: up to that many of `runs` are not work. */
+  otherMayBeHolds?: number;
 }
 
 export interface FleetRunHostStats {

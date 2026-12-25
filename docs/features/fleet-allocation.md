@@ -282,7 +282,8 @@ cpu: booked vs used), the machine's cores, and the queue wait — exact nearest-
 hour, plus a fixed histogram (`FleetRunWaits`: 0 / 5s / 15s / … / 2h buckets) that a day's percentiles are
 merged from. Counted: runs and holds that are work (not agent slots, services, containers' standing holds, or runs
 nested inside another tman run, whose cpu is their parent's). The live counts leave out the same, except
-that a nested run still waiting in line is counted as waiting. The daemon marks what counts with its `group`; the window counts those.
+that a nested run still waiting in line is counted as waiting. An hour counted before the holds were left out (`holdsLeftOut`
+false) keeps its numbers, and `fleet.stats` says how many of its runs may be holds (`otherMayBeHolds`). The daemon marks what counts with its `group`; the window counts those.
 
 **Outcomes, not "failures".** Failing tests are a success for the fleet: the run executed and delivered a
 verdict. Each run is counted by one vocabulary (`FleetRunOutcome`; the same rule and the same vectors,
@@ -348,7 +349,7 @@ wallHours, bookedCoreHours, waited, waitP50Seconds, waitP90Seconds, waitMaxSecon
 usedCores, utilisation, passed, verdicts, infraFailures, infraCauses, cancelledByOwner, cancelledBySystem,
 relocated, unknown, fleetFaults, infraFailureRate, unclassifiedRuns, unclassifiedFailures,
 bookedOverUsedCores, bookedOverPeakMem,
-unmeasuredCoreHours, unmeasuredRuns}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
+unmeasuredCoreHours, unmeasuredRuns, otherMayBeHolds}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
 classified runs, cancelled ones included; `verdicts` are the work's result; `failures` = `fleetFaults` +
 `unclassifiedFailures`, for older readers; the two `bookedOver…` ratios are booked over used, 1 = exact) (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
 over the host's cores, the largest any of its machines reported); `trend {verdict, windowDays,
