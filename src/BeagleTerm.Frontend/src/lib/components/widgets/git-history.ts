@@ -26,6 +26,11 @@ export interface HistoryDraft { version: number; at: number; names: string[]; go
 export interface HistoryPreview {
   refusal: string | null;
   branch: string | null;
+  /** The commits this was worked out from. */
+  head: string | null;
+  ontoHash: string | null;
+  /** The host can apply a result that changes no file. */
+  canApply: boolean;
   onto: string | null;
   newOnBase: number;
   commitCount: number;
@@ -72,6 +77,9 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     draft: extractDraft(data.draft),
     refusal: str(data.refusal) || null,
     branch: str(data.branch) || null,
+    head: str(data.head) || null,
+    ontoHash: str(data.ontoHash) || null,
+    canApply: data.canApply === true,
     onto: str(data.onto) || null,
     newOnBase: num(data.newOnBase),
     commitCount: num(data.commitCount),
