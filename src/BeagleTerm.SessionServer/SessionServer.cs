@@ -2665,7 +2665,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             var rule = HandoverRuleOf(request);
             await _handoverGate.RunAsync(rule, request.Method,
                 () => ServeAsync(client, request, cancellationToken),
-                () => PassOnAsync(client, request, rule, cancellationToken));
+                () => PassOnAsync(client, request, rule, cancellationToken),
+                () => RefuseUpgradingAsync(client, request, cancellationToken));
             // A remote window (the phone client) is counted once per connection, after it declared itself.
             _telemetryHandler.NoteClient(client);
         }

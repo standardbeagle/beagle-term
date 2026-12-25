@@ -3382,6 +3382,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>Whether its read loop is frozen for a handover.</summary>
     internal bool IsFrozen => Volatile.Read(ref _frozen) == 1;
 
+    private int _typedRecordMoves;
+
+    /// <summary>
+    /// The record of the numbered keys taken (<see cref="TypedKeys"/>) is on its way to the next session server: none is written here.
+    /// Over as soon as the hand-over is called off, also when the read loop cannot be started again.
+    /// </summary>
+    internal bool TypedRecordMoves => Volatile.Read(ref _typedRecordMoves) == 1;
+
     /// <summary>
     /// Stops reading the PTY without ending anything: the read loop is cancelled and awaited, so no
     /// byte is read after this returns true, and what was read is on the screen. Only a connection
@@ -3392,6 +3400,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal async Task<bool> FreezeAsync(TimeSpan timeout)
     {
         if (!_connection.SupportsCancellableRead || _readTask is null || Volatile.Read(ref _disposed) == 1) return false;
+        Volatile.Write(ref _typedRecordMoves, 1);
         Volatile.Write(ref _frozen, 1);
         _readCts?.Cancel();
         var task = _readTask;
@@ -3401,6 +3410,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>Undoes <see cref="FreezeAsync"/>: the read loop starts again from where it stopped.</summary>
     internal async Task ThawAsync()
     {
+        Volatile.Write(ref _typedRecordMoves, 0);
         if (Volatile.Read(ref _frozen) == 0) return;
         if (_readTask is { } previous)
         {

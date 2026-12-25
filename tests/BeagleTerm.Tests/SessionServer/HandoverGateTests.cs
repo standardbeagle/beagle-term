@@ -9,12 +9,13 @@ namespace BeagleTerm.Tests.Sessions;
 /// <summary>The gate every request of a live upgrade goes through, and the table that says which rule a request has.</summary>
 public sealed class HandoverGateTests
 {
-    private readonly HandoverGate _gate = new();
-    private int _served, _passedOn;
+    private HandoverGate _gate = new() { KeyWait = TestTimeouts.Hang };
+    private int _served, _passedOn, _tooLong;
 
     private Task Run(HandoverRule rule, Func<Task>? serve = null) => _gate.RunAsync(rule, "m",
         serve ?? (() => { Interlocked.Increment(ref _served); return Task.CompletedTask; }),
-        () => { Interlocked.Increment(ref _passedOn); return Task.CompletedTask; });
+        () => { Interlocked.Increment(ref _passedOn); return Task.CompletedTask; },
+        () => { Interlocked.Increment(ref _tooLong); return Task.CompletedTask; });
 
     private static Task Within(Task task) => task.WaitAsync(TestTimeouts.Hang);
 
@@ -85,6 +86,18 @@ public sealed class HandoverGateTests
         else _gate.Reopen();
         await Within(next);
         Assert.Equal(upgraded ? (2, 1) : (3, 0), (_served, _passedOn));
+    }
+
+    /// <summary>A successor that never starts must not have an old key typed minutes later: its window is told, and asks the user.</summary>
+    [Fact]
+    public async Task ANumberedKeyThatWaitsTooLong_IsRefused_AndNeverServed()
+    {
+        _gate = new HandoverGate { KeyWait = TimeSpan.FromMilliseconds(20) };
+        await _gate.CloseAsync(TestTimeouts.Hang);
+        Assert.True(await _gate.DescribingAsync(TestTimeouts.Hang));
+        await Within(Run(HandoverRule.HereUntilDescribed));
+        _gate.Reopen();
+        Assert.Equal((0, 0, 1, 0), (_served, _passedOn, _tooLong, _gate.Unsettled));
     }
 
     [Fact]
