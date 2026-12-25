@@ -64,7 +64,7 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
             _store ??= new TranscriptStore(_dir);
             store = new ChatQueueStore(_store);
         }
-        var svc = new ChatQueueService(_agent, store, (id, q, sent) => _published.Add((id, q, sent)), _time);
+        var svc = new ChatQueueService(_agent, store, (id, q, sent) => { lock (_published) _published.Add((id, q, sent)); }, _time);
         if (holds is not null) svc.UpgradeHolds = holds;
         return svc;
     }
@@ -455,9 +455,8 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         Assert.True((bool)q.ToWire()["notSaved"]!);
 
         Directory.Delete(inTheWay);
-        _time.Advance(TimeSpan.FromSeconds(2));
-        await WaitFor(() => !svc.Snapshot(Chat).NotSaved);
-        Assert.False(_published[^1].Queue.NotSaved); // the window is told
+        await SavedLater(svc, Chat);
+        await WaitFor(() => !LastPublished().NotSaved); // the window is told
         Assert.Equal("a", Assert.Single(Assert.Single(new ChatQueueStore(_store!).LoadAll()).Items).Text);
     }
 
@@ -498,8 +497,7 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         Assert.True(_store.Exists(ChatQueueStore.Kind, "old-chat"));
 
         Directory.Delete(inTheWay);
-        _time.Advance(TimeSpan.FromSeconds(2));
-        await WaitFor(() => !svc.IsBehindForTests("new-chat"));
+        await SavedLater(svc, "new-chat");
         var (chat, items) = Assert.Single(new ChatQueueStore(_store).LoadAll());
         Assert.Equal(("new-chat", "next"), (chat, Assert.Single(items).Text));
     }
@@ -515,6 +513,8 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         await svc.AdoptAsync("new-chat", "old-chat", contextRestored);
         return (svc, inTheWay);
     }
+
+    private ChatQueueSnapshot LastPublished() { lock (_published) return _published[^1].Queue; }
 
     private Task SavedLater(ChatQueueService svc, string chat) => WaitFor(() =>
     {
@@ -608,6 +608,7 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
 
         Directory.Delete(inTheWay);
         await SavedLater(svc, Chat);
+        await WaitFor(() => LastPublished().SaveProblem is null); // said after it was decided what goes
         Assert.Empty(_agent.Sent);
         await svc.ApplyAsync(Chat, "resume", null, null);
         Assert.Equal(["a"], _agent.Sent);
@@ -669,6 +670,109 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         });
         Assert.Equal(["a"], _agent.Sent);
         await WaitFor(() => OnDisk() is [Chat + ":b"]);
+    }
+
+    /// <summary>A disk that stays full must not end the conversation: the user is told why nothing goes and may send all the same.</summary>
+    [Fact]
+    public async Task WhileNothingCanBeSaved_TheUserMaySendAnyway_AndTheNextPromptsGoToo()
+    {
+        using var svc = NewService(persistent: true);
+        var inTheWay = BlockWrites(Chat);
+        var q = await svc.ApplyAsync(Chat, "add", "a", null);
+        Assert.Empty(_agent.Sent);
+        Assert.Equal(ChatQueuePauses.NotSaved, q.Paused);
+        Assert.True((bool)q.ToWire()["canSendUnsaved"]!);
+        Assert.False(string.IsNullOrEmpty((string?)q.ToWire()["saveProblem"]));
+
+        await svc.ApplyAsync(Chat, "sendUnsaved", null, null);
+        Assert.Equal(["a"], _agent.Sent);
+        await svc.ApplyAsync(Chat, "add", "b", null);
+        Assert.NotNull(svc.NotSaved(TimeSpan.Zero)); // a live upgrade still waits
+        await EndTurn(svc, AgentTurnOutcomes.Done);
+        Assert.Equal(["a", "b"], _agent.Sent);
+        Assert.Null(svc.Snapshot(Chat).Paused);
+
+        // Once a save has worked, the next failure is asked about again.
+        Directory.Delete(inTheWay);
+        await svc.ApplyAsync(Chat, "add", "c", null);
+        Assert.Null(svc.NotSaved(TimeSpan.Zero));
+        BlockWrites(Chat);
+        await EndTurn(svc, AgentTurnOutcomes.Done);
+        Assert.Equal(ChatQueuePauses.NotSaved, svc.Snapshot(Chat).Paused);
+        Assert.Equal(["a", "b"], _agent.Sent);
+    }
+
+    /// <summary>Pressed just after the save landed: the prompt went by itself, once.</summary>
+    [Fact]
+    public async Task SendAnyway_AfterTheSave_SendsNothingTwice()
+    {
+        using var svc = NewService(persistent: true);
+        var inTheWay = BlockWrites(Chat);
+        await svc.ApplyAsync(Chat, "add", "a", null);
+        Directory.Delete(inTheWay);
+        await SavedLater(svc, Chat);
+        await WaitFor(() => _agent.Sent.Count > 0);
+        await svc.ApplyAsync(Chat, "sendUnsaved", null, null);
+        await EndTurn(svc, AgentTurnOutcomes.Done);
+        Assert.Equal(["a"], _agent.Sent);
+    }
+
+    /// <summary>"Send anyway" does not reach past a live upgrade: the next daemon reads the files.</summary>
+    [Fact]
+    public async Task SendAnyway_WhileTheNextDaemonTakesOver_SendsNothing()
+    {
+        using var svc = NewService(persistent: true);
+        BlockWrites(Chat);
+        await svc.ApplyAsync(Chat, "add", "a", null);
+        Assert.False(svc.HoldWrites(TestTimeouts.Hang));
+        await svc.ApplyAsync(Chat, "sendUnsaved", null, null);
+        Assert.Empty(_agent.Sent);
+    }
+
+    /// <summary>Saved by the last try before a hand-over that then failed: this daemon still owes the prompt its sending.</summary>
+    [Fact]
+    public async Task APromptSavedDuringAFailedUpgrade_IsSentAfterIt()
+    {
+        using var svc = NewService(persistent: true);
+        var inTheWay = BlockWrites(Chat);
+        await svc.ApplyAsync(Chat, "add", "a", null);
+        Directory.Delete(inTheWay);
+        Assert.True(svc.HoldWrites(TestTimeouts.Hang));
+        Assert.Empty(_agent.Sent);
+
+        svc.ResumeWrites();
+        await WaitFor(() => _agent.Sent.Count > 0);
+        await WaitFor(() => LastPublished() is { Paused: null, NotSaved: false });
+        Assert.Equal(["a"], _agent.Sent);
+    }
+
+    /// <summary>A closed chat whose file is held goes from the disk later, or the next daemon would bring its prompts back.</summary>
+    [Fact]
+    public async Task AClosedChat_WhoseFileIsHeld_IsDeletedLater()
+    {
+        using var svc = NewService(persistent: true);
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "a", null);
+        var held = Path.ChangeExtension(_store!.PathFor(ChatQueueStore.Kind, Chat), ".archive");
+        Directory.CreateDirectory(held);
+        await Assert.ThrowsAnyAsync<Exception>(() => svc.ForgetAsync(Chat));
+
+        Directory.Delete(held);
+        await File.WriteAllTextAsync(held, "older prompts"); // only another try takes it away
+        await WaitFor(() =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return !File.Exists(held) && !_store.Exists(ChatQueueStore.Kind, Chat);
+        });
+    }
+
+    [Fact]
+    public void WhyASaveFailed_IsSaidInFixedWords()
+    {
+        Assert.Equal("BeagleTerm is not allowed to write in its data folder", ChatQueueService.ProblemOf(new UnauthorizedAccessException("/secret/path")));
+        Assert.DoesNotContain("/secret", ChatQueueService.ProblemOf(new IOException("/secret/path")));
+        var full = new IOException("full", OperatingSystem.IsWindows() ? unchecked((int)0x80070070) : 28);
+        Assert.Equal("the disk is full", ChatQueueService.ProblemOf(full));
     }
 
     /// <summary>Both chat surfaces are asked before the next daemon reads their files.</summary>

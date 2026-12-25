@@ -96,6 +96,9 @@ describe('parseChatQueue', () => {
   it('reads that the prompts are not on disk, and leaves it out otherwise', () => {
     expect(parseChatQueue({ items: [], notSaved: true })?.notSaved).toBe(true);
     expect(parseChatQueue({ items: [], notSaved: false })).not.toHaveProperty('notSaved');
+    expect(parseChatQueue({ items: [], saveProblem: 'the disk is full', canSendUnsaved: true }))
+      .toMatchObject({ saveProblem: 'the disk is full', canSendUnsaved: true });
+    expect(parseChatQueue({ items: [], saveProblem: null, canSendUnsaved: false })).not.toHaveProperty('canSendUnsaved');
   });
 
   it('reads the item the daemon just sent', () => {

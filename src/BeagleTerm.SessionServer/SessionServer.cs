@@ -1854,6 +1854,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private readonly Lock _endMarks = new();
 
+    private int _queuesSavedForStop;
+
     /// <param name="handingOver">The terminals are paused for a successor: nothing it does not read is waited for.</param>
     private void SaveState(bool handingOver)
     {
@@ -1872,8 +1874,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         catch (Exception ex) { ServerLog.Log($"SaveState: registry save failed: {ex.GetType().Name}: {ex.Message}"); }
         if (!handingOver)
         {
-            _processHandler.SaveQueuesBeforeStop(TimeSpan.FromSeconds(1));
-            _acpHandler.SaveQueuesBeforeStop(TimeSpan.FromSeconds(1));
+            // Once, though a stop comes by here twice, and both at a time: whoever stops this server waits only a few seconds.
+            if (Interlocked.Exchange(ref _queuesSavedForStop, 1) == 0)
+                Parallel.Invoke(() => _processHandler.SaveQueuesBeforeStop(TimeSpan.FromSeconds(1)),
+                    () => _acpHandler.SaveQueuesBeforeStop(TimeSpan.FromSeconds(1)));
         }
         // The transcripts are written continuously; this only drains what is still queued, so a
         // signal-driven exit does not lose the last few seconds of every session.

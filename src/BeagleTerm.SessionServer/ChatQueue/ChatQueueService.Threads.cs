@@ -239,7 +239,8 @@ internal sealed partial class ChatQueueService
         {
             int removed;
             lock (own.Items) removed = own.Items.RemoveAll(i => i.Id == thread.Id);
-            if (removed == 0) return;
+            // Asked again after the first removal was not saved: the file still lists it.
+            if (removed == 0 && !own.Unsaved) return;
             ResetPauseIfEmpty(own);
             gone = await PersistAsync(own);
             Publish(own);

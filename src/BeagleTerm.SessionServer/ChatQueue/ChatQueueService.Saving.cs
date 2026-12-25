@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using BeagleTerm.Pty.Transport;
 
 namespace BeagleTerm.SessionServer;
 
@@ -13,9 +14,46 @@ internal sealed partial class ChatQueueService
     /// <summary>The next daemon reads the files now: nothing here writes them, and nothing is sent.</summary>
     private volatile bool _writesHeld;
 
-    /// <summary>The terminals are paused meanwhile. Several tries at a held file fit in.</summary>
-    internal static readonly TimeSpan HandoverSaveTimeout = TimeSpan.FromSeconds(1.5);
+    /// <summary>
+    /// The terminals are paused meanwhile. All tries at a held file fit in, and what is known to be behind was tried before the pause
+    /// (<see cref="NotSaved"/>).
+    /// </summary>
+    internal static readonly TimeSpan HandoverSaveTimeout = TimeSpan.FromSeconds(0.75);
     internal const string HandoverNotSaved = "the prompts queued in a chat could not be saved";
+
+    /// <summary>What a live upgrade cannot hand on now, for the user, or null: tried once more within <paramref name="tryFor"/>.</summary>
+    public string? NotSaved(TimeSpan tryFor)
+    {
+        if (!_chats.Values.Any(IsBehind) || (tryFor > TimeSpan.Zero && SaveAll(lastBeforeHandover: false, tryFor))) return null;
+        return _chats.Values.Where(IsBehind).Select(st => st.SaveProblem).FirstOrDefault(p => p is not null) is { } why
+            ? $"{HandoverNotSaved}: {why}" : HandoverNotSaved;
+    }
+
+    private static bool CanSendUnsaved(ChatState st) => st.Unsaved && st.Paused == ChatQueuePauses.NotSaved;
+
+    /// <summary>
+    /// "Send anyway": the prompt goes without its record on disk, and so do the next ones until a save works, so that a full disk never
+    /// ends a conversation. The file may still list what was sent: after a restart it can be there again, which the user was told.
+    /// </summary>
+    private async Task SendUnsavedAsync(ChatState st)
+    {
+        if (!CanSendUnsaved(st)) return; // saved meanwhile: it goes, or went, as any other
+        st.SendUnsaved = true;
+        st.SendWhenSaved = false;
+        st.Paused = null;
+        if (st.WaitsForSave is { } id && Find(st, id) is { State: ChatQueueStates.Queued } item && !_agent.IsTurnRunning(st.ChatId))
+            await TryDispatchAsync(st, item, explicitByUser: true);
+        else await TryDrainAsync(st);
+    }
+
+    /// <summary>In fixed words: a system message can hold a path.</summary>
+    internal static string ProblemOf(Exception ex)
+    {
+        if (DiskRoom.IsDiskFull(ex)) return "the disk is full";
+        var readOnly = ex is UnauthorizedAccessException
+            || (ex is IOException io && (OperatingSystem.IsWindows() ? (io.HResult & 0xFFFF) == 19 : io.HResult == 30)); // WRITE_PROTECT, EROFS
+        return readOnly ? "BeagleTerm is not allowed to write in its data folder" : "the file could not be written; another program may be holding it";
+    }
 
     /// <summary>Whether the chat's files on disk are not what it shows.</summary>
     internal bool IsBehindForTests(string chatId) => _chats.TryGetValue(chatId, out var st) && (st.Unsaved || st.ThreadsUnsaved);
@@ -40,6 +78,7 @@ internal sealed partial class ChatQueueService
                     throw new IOException("the file still holds the prompts of the chat that continued this one");
                 await _store.SaveAsync(st.ChatId, items).ConfigureAwait(false);
                 st.Persisted = items.Count > 0;
+                st.SendUnsaved = false; // a write worked; with nothing to write, nothing is known
                 lock (st.Items)
                 {
                     st.OnDisk.Clear();
@@ -52,11 +91,14 @@ internal sealed partial class ChatQueueService
                 st.OldQueueIds = st.OldQueueIds.Remove(id);
             }
             st.Unsaved = false;
+            st.WaitsForSave = null;
+            st.SaveProblem = null;
             return true;
         }
         catch (Exception ex)
         {
             _log?.Invoke($"[queue] not saved for {st.ChatId}: {ex.GetType().Name}: {ex.Message}");
+            st.SaveProblem = ProblemOf(ex);
             st.Unsaved = true;
             ArmSaveRetry(st);
             return false;
@@ -89,6 +131,7 @@ internal sealed partial class ChatQueueService
         catch (Exception ex)
         {
             _log?.Invoke($"[queue] threads not saved for {st.ChatId}: {ex.GetType().Name}: {ex.Message}");
+            st.SaveProblem = ProblemOf(ex);
             st.ThreadsUnsaved = true;
             ArmSaveRetry(st);
         }
@@ -98,21 +141,66 @@ internal sealed partial class ChatQueueService
     private bool HasFilesOf(string chatId, ChatState? except, Func<ChatState, ImmutableList<string>> oldIds)
         => _chats.Values.Any(other => other != except && oldIds(other).Contains(chatId));
 
-    /// <summary>Deletes what the user ended, except a file another chat still needs. One that fails does not keep the others.</summary>
+    /// <summary>
+    /// Deletes what the user ended, except a file another chat still needs. One that fails does not keep the others, and is tried
+    /// again until it is gone, or the closed chat's prompts would come back with the next daemon.
+    /// </summary>
     private async Task DeleteFilesAsync(ChatState? of, ImmutableList<string> queues, ImmutableList<string> threads, CancellationToken ct)
     {
         Exception? failed = null;
         foreach (var id in queues)
-            if (_store is not null && !HasFilesOf(id, of, s => s.OldQueueIds)) await TryAsync(() => _store!.DeleteAsync(id, ct));
+            if (_store is not null && !HasFilesOf(id, of, s => s.OldQueueIds)) await TryAsync(id, threadList: false, () => _store!.DeleteAsync(id, ct));
         foreach (var id in threads)
-            if (ThreadStore is not null && !HasFilesOf(id, of, s => s.OldThreadIds)) await TryAsync(() => ThreadStore!.DeleteAsync(id, ct));
+            if (ThreadStore is not null && !HasFilesOf(id, of, s => s.OldThreadIds)) await TryAsync(id, threadList: true, () => ThreadStore!.DeleteAsync(id, ct));
         if (failed is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failed);
 
-        async Task TryAsync(Func<Task> delete)
+        async Task TryAsync(string id, bool threadList, Func<Task> delete)
         {
             try { await delete().ConfigureAwait(false); }
-            catch (Exception ex) { failed ??= ex; }
+            catch (Exception ex)
+            {
+                failed ??= ex;
+                lock (_deletes) _deletes.Add((id, threadList));
+                ArmDeleteRetry();
+            }
         }
+    }
+
+    /// <summary>Files of closed chats that could not be deleted yet. Its own lock.</summary>
+    private readonly HashSet<(string Id, bool ThreadList)> _deletes = [];
+    private ITimer? _deleteRetry;
+
+    private void ArmDeleteRetry()
+    {
+        lock (_deletes)
+        {
+            if (_deleteRetry is not null || _deletes.Count == 0 || Volatile.Read(ref _disposed) == 1) return;
+            _deleteRetry = _time.CreateTimer(_ => Fire(DeleteAgainAsync), null, TimeSpan.FromMinutes(1), Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private async Task DeleteAgainAsync()
+    {
+        List<(string Id, bool ThreadList)> due;
+        lock (_deletes)
+        {
+            _deleteRetry?.Dispose();
+            _deleteRetry = null;
+            due = [.. _deletes];
+        }
+        foreach (var file in due)
+        {
+            if (_writesHeld) break; // the next daemon's files now
+            try
+            {
+                // A chat has that id again and has written there: the file is its own.
+                if (!_chats.TryGetValue(file.Id, out var again) || !(file.ThreadList ? again.Threads.Count > 0 : again.Persisted || again.Items.Count > 0))
+                    await (file.ThreadList ? ThreadStore!.DeleteAsync(file.Id) : _store!.DeleteAsync(file.Id)).ConfigureAwait(false);
+                lock (_deletes) _deletes.Remove(file);
+            }
+            catch (Exception ex) { _log?.Invoke($"[queue] a closed chat's file is still there: {ex.GetType().Name}: {ex.Message}"); }
+        }
+        ArmDeleteRetry();
     }
 
     /// <summary>Tries again in 2 seconds, then in twice that each time, up to a minute.</summary>
@@ -123,7 +211,7 @@ internal sealed partial class ChatQueueService
         st.SaveRetry = _time.CreateTimer(_ => Fire(() => SaveAgainAsync(st)), null, wait, Timeout.InfiniteTimeSpan);
     }
 
-    private async Task SaveAgainAsync(ChatState st)
+    private async Task SaveAgainAsync(ChatState st, bool whatever = false)
     {
         await st.Gate.WaitAsync().ConfigureAwait(false);
         try
@@ -131,7 +219,7 @@ internal sealed partial class ChatQueueService
             st.SaveRetry?.Dispose();
             st.SaveRetry = null;
             if (st.Forgotten || _writesHeld) return;
-            if (st.Unsaved) await PersistAsync(st);
+            if (st.Unsaved || whatever) await PersistAsync(st);
             if (st.ThreadsUnsaved) await PersistThreadsAsync(st);
             if (st.SaveRetry is null) st.SaveRetries = 0;
             if (st.Unsaved) return;
@@ -169,12 +257,16 @@ internal sealed partial class ChatQueueService
         return SaveAll(lastBeforeHandover: true, within);
     }
 
-    /// <summary>The live upgrade failed and this daemon carries on: what was due meanwhile is written, and held prompts go.</summary>
+    /// <summary>
+    /// The live upgrade failed and this daemon carries on: what was due meanwhile is written, and prompts that waited go. Every
+    /// queue is written, saved or not: the other daemon may have been at the files.
+    /// </summary>
     public void ResumeWrites()
     {
         if (!_writesHeld) return;
         _writesHeld = false;
-        foreach (var st in _chats.Values.Where(IsBehind)) Fire(() => SaveAgainAsync(st));
+        foreach (var st in _chats.Values) Fire(() => SaveAgainAsync(st, whatever: true));
+        ArmDeleteRetry();
     }
 
     private static bool IsBehind(ChatState st) => st.Unsaved || st.ThreadsUnsaved;

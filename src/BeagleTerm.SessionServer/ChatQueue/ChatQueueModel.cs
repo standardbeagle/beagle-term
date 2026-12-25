@@ -140,7 +140,11 @@ internal sealed record ChatQueueSnapshot(
     // What this chat's project does with messages that look separate, and since when nothing is judged; null: no judge here.
     Dictionary<string, object?>? Judge = null,
     // What is listed here is not on disk: a restart now would lose it. It is written again until it is.
-    bool NotSaved = false)
+    bool NotSaved = false,
+    // Why the last save failed; null when everything is on disk.
+    string? SaveProblem = null,
+    // A prompt waits only because it cannot be saved: the user may send it all the same.
+    bool CanSendUnsaved = false)
 {
     public static readonly ChatQueueSnapshot Empty = new([], null, false, null, [], false);
 
@@ -154,6 +158,8 @@ internal sealed record ChatQueueSnapshot(
         ["telling"] = Telling,
         ["judge"] = Judge,
         ["notSaved"] = NotSaved,
+        ["saveProblem"] = SaveProblem,
+        ["canSendUnsaved"] = CanSendUnsaved,
     };
 }
 

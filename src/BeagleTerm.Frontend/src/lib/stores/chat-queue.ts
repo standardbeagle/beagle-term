@@ -101,6 +101,10 @@ export interface ChatQueueState {
   judge?: ChatJudge;
   /** The daemon could not write these prompts to disk and keeps trying: a restart now would lose them. */
   notSaved?: boolean;
+  /** Why the last save failed, composed by the daemon. */
+  saveProblem?: string;
+  /** A prompt waits only because it can't be saved: the user may send it all the same. */
+  canSendUnsaved?: boolean;
 }
 
 export const EMPTY_QUEUE: ChatQueueState = Object.freeze({
@@ -173,7 +177,9 @@ export function parseChatQueue(raw: unknown): ChatQueueState | null {
     threads: Array.isArray(r.threads) ? r.threads.map(readThread).filter((t): t is ChatThreadRow => t !== null) : [],
     telling: r.telling === true,
     ...(judge ? { judge } : {}),
-    ...(r.notSaved === true ? { notSaved: true } : {})
+    ...(r.notSaved === true ? { notSaved: true } : {}),
+    ...(typeof r.saveProblem === 'string' && r.saveProblem ? { saveProblem: r.saveProblem } : {}),
+    ...(r.canSendUnsaved === true ? { canSendUnsaved: true } : {})
   };
 }
 
@@ -203,6 +209,8 @@ export type ChatQueueOp =
   | { op: 'edit'; itemId: string; text: string }
   | { op: 'sendNow' | 'remove' | 'resend' | 'discard' | 'thread' | 'threadUndo' | 'threadBack' | 'threadHide' | 'threadTell' | 'keepHere'; itemId: string }
   | { op: 'judgeMode'; text: ThreadMode }
+  /** Sends what waits only because it can't be saved, and the next ones too until saving works again. */
+  | { op: 'sendUnsaved' }
   | { op: 'resume' };
 
 /** Which chat's queue an op is for: an ACP session, or a `/claude` chat's process on its session manager. */

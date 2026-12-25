@@ -593,6 +593,26 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
         Assert.Single(_svc.Snapshot(Chat).Threads);
     }
 
+    /// <summary>"Stop and send here" pressed again while the thread's own file cannot be written: that file still lists the message.</summary>
+    [Fact]
+    public async Task StopAndSendHere_PressedTwice_WaitsForTheThreadsFile_BothTimes()
+    {
+        var id = await MoveFirstAsync();
+        await _svc.ClaimThreadAsync(Chat, id);
+        _agent.Running.Add(Thread); // so the message waits in the thread's own queue
+        await _svc.TakeThreadAsync(Chat, id, FakeHost.Folder, Thread);
+        var inTheWay = _store.PathFor(ChatQueueStore.Kind, Thread) + ".tmp";
+        Directory.CreateDirectory(inTheWay);
+        for (var press = 0; press < 2; press++)
+            await Assert.ThrowsAsync<ChatQueueRefusedException>(() => _svc.ApplyAsync(Chat, "threadBack", null, id));
+        Assert.Equal(["b:queued"], Lines(_svc.Snapshot(Chat)));
+
+        Directory.Delete(inTheWay);
+        await _svc.ApplyAsync(Chat, "threadBack", null, id);
+        Assert.Equal(["a:queued", "b:queued"], Lines(_svc.Snapshot(Chat)));
+        Assert.DoesNotContain(new ChatQueueStore(_store).LoadAll(), c => c.ChatId == Thread && c.Items.Count > 0);
+    }
+
     [Fact]
     public async Task AChatWithoutAThreadHost_Refuses()
     {
