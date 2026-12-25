@@ -807,7 +807,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
     private DaemonDesktopBackend? _desktopBackend;
     private RemoteAccess.RemoteHostWatch? _remoteHosts;
     /// <summary>Null in the web host.</summary>
-    private readonly GoalCarrier? _goalCarrier;
+    private GoalCarrier? _goalCarrier;
     /// <summary>The web host's courier; null in the window, whose desktop backend has its own.</summary>
     private RemoteAccess.PhoneCourier? _phoneCourier;
     private SmHandler _smHandler = null!;
