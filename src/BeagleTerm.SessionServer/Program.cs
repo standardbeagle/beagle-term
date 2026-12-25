@@ -31,6 +31,7 @@ return mode switch
     Mode.PsHost => await RunPsHostAsync(args),
     Mode.Version => RunVersion(),
     Mode.HashDir => RunHashDir(args),
+    Mode.WritePsBash => RunWritePsBash(args),
     Mode.Paths => RunPaths(),
     Mode.Help => RunHelp(),
     _ => RunHelp()
@@ -53,10 +54,24 @@ static Mode ParseMode(string[] args)
         BeagleTerm.SessionServer.RunspaceHost.RunspaceHostProtocol.Mode => Mode.PsHost,
         "--version" or "-v" => Mode.Version,
         "--hash-dir" => Mode.HashDir,
+        "--write-psbash" => Mode.WritePsBash,
         "--paths" => Mode.Paths,
         "--help" or "-h" => Mode.Help,
         _ => Mode.Help
     };
+}
+
+// For the release scripts: ps-bash's module as files of the install, where they are signed with it.
+static int RunWritePsBash(string[] args)
+{
+    if (args.Length < 2 || !Directory.Exists(args[1]))
+    {
+        Console.Error.WriteLine("usage: --write-psbash <app folder>");
+        return 2;
+    }
+    var written = BeagleTerm.PowerShell.ShippedPsBashModule.WriteTo(args[1]);
+    Console.WriteLine($"{written} files of the ps-bash module");
+    return 0;
 }
 
 static int RunVersion()
@@ -963,6 +978,9 @@ static bool ConfigureRunspaceHosts()
 
 static void WarmPowerShellInBackground(bool runspaceHosts = false)
 {
+    // Whether a run under way at a live upgrade keeps its result here: tried once, now, while nothing waits for it.
+    _ = BeagleTerm.SessionServer.LiveUpgrade.ExitTrial.Answer;
+
     // The user's shell environment first, and alone. Every child this daemon starts is built from
     // the process environment, so the rc files' PATH has to be in it: applied here once, for the
     // daemon's life (UserShellEnvironment). It is asked BEFORE the prewarm, not beside it: on a
@@ -1039,6 +1057,7 @@ static void WarmPowerShellInBackground(bool runspaceHosts = false)
 enum Mode
 {
     PsHost,
+    WritePsBash,
     Upgrade,
     Paths,
     TcpRelay,

@@ -29,5 +29,4 @@ When you need the host's actual shell, run it in a terminal tile with `/x bash`.
 ## Limits
 
 - Syntax coverage depends on the PsBash version in the build. The project does not publish an exhaustive list, so test a script before relying on it.
-- `[[ ]]`, `shopt`, and functions in rc files are not supported.
-- `uname` inside PsBash reports a Windows-like value on every host, so do not use it to tell which machine ran a command.
+- On Windows, `uname` inside PsBash reports an MSYS-style MINGW64 value; on Linux and macOS it reports the host kernel.

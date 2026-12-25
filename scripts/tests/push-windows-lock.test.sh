@@ -7,7 +7,8 @@
 #
 # What it proves: two pushes to one host never interleave their sync and install (the second waits,
 # says so, then goes); a push that fails or is interrupted releases the lock; a holder killed with
-# SIGKILL — no trap runs — releases it too; and a bounded wait gives up with a clear error.
+# SIGKILL — no trap runs — releases it too; a bounded wait gives up with a clear error; and a push that lost
+# the lock while it synced installs nothing.
 set -euo pipefail
 set -m   # each background job its own process group, so a "Ctrl-C" can be sent to one push's group
 
@@ -33,15 +34,22 @@ wait_for() {
 # A repo tree holding just what push-windows.sh needs with --no-build.
 repo="$work/repo"
 mkdir -p "$repo/scripts" "$repo/publish/win-x64" "$work/bin" "$work/home"
-cp "$here/../push-windows.sh" "$here/../push-windows-lock.sh" "$here/../deploy-steps.sh" "$here/../deploy-cache.sh" "$repo/scripts/"
+cp "$here/../push-windows.sh" "$here/../push-windows-lock.sh" "$here/../push-windows-commit.sh" "$here/../deploy-steps.sh" "$here/../deploy-cache.sh" "$repo/scripts/"
 : > "$repo/publish/win-x64/BeagleTerm.exe"
+# The package names a commit of main and nothing is installed, so what is compared there (push-windows-commit.test.sh)
+# never stops a push here.
+git init -q -b main "$repo"
+git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m main
+git -C "$repo" update-ref refs/remotes/origin/main HEAD
+git -C "$repo" rev-parse HEAD > "$repo/publish/win-x64/build-commit"
+mkdir -p "$work/home/profile"
 
 export LOG="$work/log" FAKE_HOME="$work/home"
 cat > "$work/bin/ssh" <<'FAKE'
 #!/usr/bin/env bash
 while [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done
 shift   # the host
-cmd="$*"
+cmd="${*//\/mnt\/fake-profile/$FAKE_HOME/profile}"
 case "$cmd" in
     *USERPROFILE*) echo /mnt/fake-profile ;;
     "mkdir -p "*) : ;;
@@ -57,6 +65,8 @@ cat > "$work/bin/rsync" <<'FAKE'
 #!/usr/bin/env bash
 echo "rsync-start ${PUSH_TAG:-?}" >> "$LOG"
 sleep "${FAKE_RSYNC_SECS:-0.5}"
+# The connection that holds the lock is the push's own child, like this one.
+if [ -n "${FAKE_LOSE_LOCK:-}" ]; then kill $(pgrep -P "$PPID" -f beagle-term-push-windows); sleep 0.5; fi
 echo "rsync-end ${PUSH_TAG:-?}" >> "$LOG"
 FAKE
 chmod +x "$work/bin/ssh" "$work/bin/rsync"
@@ -124,5 +134,12 @@ if ( holder B 2 ) > "$work/b.out" 2>&1; then fail "holder B took the lock A hold
 grep -q "another push still holds fakehost's push lock after 2s" "$work/b.out" || fail "no clear timeout error: $(cat "$work/b.out")"
 touch "$LOG.release-A"; wait "$a" || fail "holder A failed"
 ok "a bounded wait times out with a clear error"
+
+# --- 6. the lock is lost while the package is sent: another push may have it, so nothing is installed ------
+: > "$LOG"
+if PUSH_TAG=A FAKE_LOSE_LOCK=1 push > "$work/a.out" 2>&1; then fail "a push that lost its lock installed"; fi
+grep -q "lost fakehost's push lock" "$work/a.out" || fail "no clear error for a lost lock: $(cat "$work/a.out")"
+! grep -q install-start "$LOG" || fail "a push that lost its lock reached the install"
+ok "a push that lost its lock during the sync installs nothing"
 
 echo "all push-windows lock tests passed"

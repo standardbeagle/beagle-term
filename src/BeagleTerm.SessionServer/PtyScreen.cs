@@ -298,6 +298,88 @@ internal sealed class PtyScreen
         }
     }
 
+    private TypingField Field(string text, int row, int col, int left, bool box, bool inside) => new(
+        text, row, col, left, _terminal.Cols, _terminal.Rows,
+        _terminal.Buffer.GetLine(_terminal.Buffer.YBase + row)?.TranslateToString(false, 0, col).TrimEnd() ?? "", box, inside);
+
+    /// <summary>The shell's command line up to the cursor, as a place that shows typing.</summary>
+    public TypingField? TryCommandLine() =>
+        TryInputLine() is ({ } line, var textAfter)
+            ? Field(line, _terminal.Buffer.Y, _terminal.Buffer.X, 0, box: false, inside: textAfter)
+            : null;
+
+    /// <summary>Rows around an agent's box in which a word for a secret says that the box may be for one.</summary>
+    private const int RowsAboveBox = 3, RowsBelowBox = 2;
+
+    /// <summary>
+    /// An agent's input box: the rows between the last two horizontal rules, as <see cref="ActivityClassifier.InputBoxText"/>
+    /// reads them, with the cell its next letter goes to. A dim text in it is a hint and not typed. The caret is the one the
+    /// agent draws (an inverse cell), else the terminal's own, else the end of the text. Null when no box is on the screen.
+    /// </summary>
+    /// <param name="agent">Whose box it is: whether it is that agent's known message box (<see cref="TypingField.Message"/>).</param>
+    public TypingField? TryAgentBox(string? agent)
+    {
+        try
+        {
+            var buffer = _terminal.Buffer;
+            var rows = ReadRows(buffer.YBase, _terminal.Rows, out var masked);
+            var bottom = Array.FindLastIndex(rows, ActivityClassifier.IsRule);
+            var top = bottom <= 0 ? -1 : Array.FindLastIndex(rows, bottom - 1, ActivityClassifier.IsRule);
+            if (top < 0 || bottom - top - 1 is < 1 or > ActivityClassifier.MaxInputBoxRows) return null;
+            if (masked is not null && masked.Skip(top).Take(bottom - top).Any(m => m)) return null;
+
+            var text = new StringBuilder();
+            (int Row, int Col)? caret = null;
+            (int Row, int Col) end = default;
+            var left = 0;
+            int plain = 0, dim = 0;
+            var (sign, hint) = ("", new StringBuilder());
+            for (var r = top + 1; r < bottom; r++)
+            {
+                if (buffer.GetLine(buffer.YBase + r) is not { } line) return null;
+                int first = 0, last = _terminal.Cols - 1;
+                while (first <= last && line[first].Content is "" or " " or "│" or "|" && !line[first].Attributes.IsInverse()) first++;
+                while (last >= first && line[last].Content is "" or " " or "│" or "|" && !line[last].Attributes.IsInverse()) last--;
+                if (r == top + 1)
+                {
+                    if (first <= last && line[first].Content is "❯" or ">" or "›" or "▌") sign = line[first++].Content;
+                    // Where the text starts, also in a box that is empty.
+                    if (first < _terminal.Cols && line[first].Content is "" or " " && !line[first].Attributes.IsInverse()) first++;
+                    (left, end) = (first, (r, first));
+                }
+                else text.Append('\n');
+                for (var c = Math.Min(first, left); c <= last; c++)
+                {
+                    var cell = line[c];
+                    if (cell.Width == 0) continue;
+                    var blank = cell.Content is "" or " ";
+                    if (caret is null && cell.Attributes.IsInverse()) caret = (r, c);
+                    text.Append(blank ? " " : cell.Content);
+                    if (blank || cell.Attributes.IsDim()) hint.Append(blank ? " " : cell.Content);
+                    if (blank) continue;
+                    if (cell.Attributes.IsDim()) dim++;
+                    else plain++;
+                    end = (r, c + cell.Width);
+                }
+            }
+            // The hint's first letter is under the caret, so it alone is not dim.
+            var onlyHint = dim > 0 && plain <= 1;
+            var message = ActivityClassifier.IsMessageSign(agent, sign)
+                && !ActivityClassifier.MentionsSecret((onlyHint ? text : hint).ToString())
+                && !rows[Math.Max(0, top - RowsAboveBox)..top].Concat(rows.Skip(bottom + 1).Take(RowsBelowBox)).Any(ActivityClassifier.MentionsSecret);
+            if (onlyHint)
+                return Field("", top + 1, left, left, box: true, inside: false) with { Message = message };
+            if (caret is null && _terminal.CursorVisible && buffer.Y > top && buffer.Y < bottom) caret = (buffer.Y, buffer.X);
+            var at = caret ?? end;
+            return Field(text.ToString().Trim(), at.Row, at.Col, left, box: true, inside: at.CompareTo(end) < 0) with { Message = message };
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"{_ownerId} input box failed: {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
     /// <summary>
     /// What the terminal shows right now — the visible rows, top to bottom, at the PTY's own
     /// geometry — so a card can draw a miniature of the SAME shape rather than a tail of text.
@@ -400,9 +482,10 @@ internal sealed class PtyScreen
     /// <summary>
     /// Rows <paramref name="first"/> .. +<paramref name="count"/> as right-trimmed text, with every live
     /// process token masked (<see cref="ProcessTokens.MaskInPlace"/>) — the one way screen text leaves
-    /// here. A token is looked for in the whole logical line, a row and the rows wrapped onto it, so one
-    /// that wraps at the right edge (a narrow pane) is caught; rows outside the range are read only when
-    /// a logical line crosses its edge. <paramref name="masked"/> marks the rows that changed (null: none).
+    /// here. A token is looked for across every row break it could cross: the text above ends in one of
+    /// a token's characters, and the row begins with one. Not by the wrap marks: a line feed through the rows
+    /// ends those and leaves the token standing, and a resize then splits it anew. Rows outside the range are
+    /// read only as far as a token could reach. <paramref name="masked"/> marks the rows that changed (null: none).
     /// The holder's attach snapshot (<see cref="TrySerializeUtf8"/>) does not come through here: it goes
     /// only to the client that can type into the terminal, and the stream it shows was already redacted
     /// where it entered (<see cref="Secrets.SecretRedactor"/>).
@@ -416,18 +499,25 @@ internal sealed class PtyScreen
             lines[i] = buffer.GetLine(first + i)?.TranslateToString(trimRight: true) ?? string.Empty;
         if (!ProcessTokens.AnyLive) return lines;
 
-        bool Wrapped(int row) => row >= 0 && row < buffer.Length && buffer.GetLine(row)?.IsWrapped == true;
+        // Asked of the text, not of the cells: half a wide character left in a cell is no text, and no break in a token.
+        string Text(int row) => row >= first && row < first + count
+            ? lines[row - first]
+            : buffer.GetLine(row)?.TranslateToString(trimRight: true) ?? string.Empty;
+        bool Joins(int row) => row > 0 && row < buffer.Length
+            && Text(row - 1) is [.., var last] && ProcessTokens.IsTokenChar(last)
+            && Text(row) is [var next, ..] && ProcessTokens.IsTokenChar(next);
 
-        // A token is 43 characters, so it reaches at most that many rows past either edge.
+        // A token with one character inside the range has the rest of them outside it at most.
+        const int reach = ProcessTokens.TokenChars - 1;
         var lo = first;
-        while (Wrapped(lo) && lo > 0 && first - lo < ProcessTokens.TokenChars) lo--;
+        for (var read = 0; read < reach && Joins(lo); read += Text(lo).Length) lo--;
         var hi = first + count;
-        while (Wrapped(hi) && hi - (first + count) < ProcessTokens.TokenChars) hi++;
+        for (var read = 0; read < reach && Joins(hi); hi++) read += Text(hi).Length;
 
         for (var row = lo; row < hi;)
         {
             var end = row + 1;
-            while (end < hi && Wrapped(end)) end++;
+            while (end < hi && Joins(end)) end++;
             if (end - row == 1)
             {
                 // One row on its own: the common case, scanned in place and copied only on a hit.
@@ -450,10 +540,10 @@ internal sealed class PtyScreen
     private void MaskLogicalLine(int row, int end, int first, string[] lines, ref bool[]? masked)
     {
         var buffer = _terminal.Buffer;
-        // Every row but the last at its full width, so a row's text starts where the previous one's ended.
+        // Right-trimmed, so a row's text starts where the previous one's ended: a token holds no blank.
         var parts = new string[end - row];
         for (var r = row; r < end; r++)
-            parts[r - row] = buffer.GetLine(r)?.TranslateToString(trimRight: r == end - 1) ?? string.Empty;
+            parts[r - row] = buffer.GetLine(r)?.TranslateToString(trimRight: true) ?? string.Empty;
         var joined = string.Concat(parts).ToCharArray();
         if (!ProcessTokens.MaskInPlace(joined)) return;
         var offset = 0;

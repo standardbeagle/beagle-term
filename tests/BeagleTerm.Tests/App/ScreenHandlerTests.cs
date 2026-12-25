@@ -78,6 +78,31 @@ public sealed class ScreenHandlerTests
     }
 
     [Fact]
+    public async Task ANumberedKey_KeepsItsNumber_AndItsAnswerOrRefusalSaysHowFarTheyGot()
+    {
+        const string key = """{"correlationId":"c1","processId":"p1","data":"MQ==","typist":"phone-1","typed":{"run":2,"seq":3,"place":"9.runs"}}""";
+        var rig = new Rig();
+        rig.Bridge.On("process.input", """{"written":true,"typed":{"run":2,"through":3,"shows":"shown","place":"9.runs"}}""");
+        var (_, payload) = await rig.SendAsync("screen:input", key);
+        var sent = Assert.Single(rig.Bridge.Requests, r => r.Method == "process.input").Params;
+        Assert.Contains("\"typist\":\"phone-1\"", sent);
+        Assert.Contains("\"seq\":3", sent);
+        Assert.Equal(3, payload.GetProperty("typed").GetProperty("through").GetInt32());
+
+        var refused = new Rig();
+        refused.Bridge.Refuse("process.input", -32602, "Not typed", """{"processId":"p1","reason":"typed-elsewhere","typed":{"run":2,"through":2}}""");
+        (_, payload) = await refused.SendAsync("screen:input", key);
+        Assert.Equal("typed-elsewhere", payload.GetProperty("code").GetString());
+        Assert.Equal(2, payload.GetProperty("typedThrough").GetInt32());
+
+        // A no without a reason is still a no, not a lost link.
+        var bare = new Rig();
+        bare.Bridge.Refuse("process.input", -32602, "No", "{}");
+        (_, payload) = await bare.SendAsync("screen:input", key);
+        Assert.Equal("refused", payload.GetProperty("code").GetString());
+    }
+
+    [Fact]
     public async Task ALineForAPrompt_IsRelayedAsOne_FromAFullTerminalOnly()
     {
         var any = new Rig();

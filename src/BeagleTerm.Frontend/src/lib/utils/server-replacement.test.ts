@@ -173,7 +173,7 @@ describe('a replace the daemon will do as a live upgrade', () => {
 
   it('lists only what the daemon says is cut off', () => {
     const words = hostWords(host('hub', live));
-    expect(words.summary).toBe('6 terminals keep running; 1 terminal that cannot move restarts, 1 agent chat restarts, 2 PowerShell tabs restart their session (1 working)');
+    expect(words.summary).toBe('6 terminals keep running; 1 terminal that cannot move stops, 1 agent chat restarts, 2 PowerShell tabs restart their session (1 working)');
     expect(words.lines).toEqual(['claude in ~/work/x — working']);
     expect(hostWords(host('hub', { liveUpgrade: true, moving: 3, total: 0, terminals: [] })).summary)
       .toBe('3 terminals keep running; nothing stops');

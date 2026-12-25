@@ -49,6 +49,7 @@ public sealed partial class FleetOveruseTests
     {
         public FleetSnapshotWire Snapshot() => rig.Snap();
         public string? ActivityOf(string processId) => rig.Activity.GetValueOrDefault(processId);
+        public string AgentOver(string processId) => rig.StartedBy.GetValueOrDefault(processId, processId);
         public Task<bool> SendAsync(string processId, string text, bool typed, CancellationToken ct)
         {
             rig.Sent.Add((processId, text, typed));
@@ -118,6 +119,7 @@ public sealed partial class FleetOveruseTests
     private sealed class Rig
     {
         public readonly FakeTimeProvider Time = new(T0);
+        public readonly Dictionary<string, string> StartedBy = [];   // an operation → the agent that started it
         public readonly List<Run> Runs = [];
         public readonly List<FleetAgentWire> Agents = [];
         public readonly Dictionary<string, string> Activity = new(StringComparer.Ordinal);
@@ -478,6 +480,28 @@ public sealed partial class FleetOveruseTests
     {
         var agents = new[] { AgentWire("p-1", "worker"), AgentWire("p-2", "worker") };
         Assert.Equal(((string?)null, "none"), FleetOveruse.ResolveOwner(Alloc(new() { ["agent"] = "worker" }), agents, Hub, _ => true));
+    }
+
+    [Fact]
+    public async Task ARunAnOperationStarted_IsToldToTheAgentThatStartedTheOperation()
+    {
+        var rig = new Rig { StartedBy = { ["p-op"] = Agent } };
+        rig.Activity["p-op"] = ActivityClassifier.Working;
+        await StartsOffendingAsync(rig, ActivityClassifier.Idle, run => run.Labels["btproc"] = "p-op");
+        await rig.PollAsync();
+        Assert.Equal(Agent, rig.Check.Episodes[0].Owner);
+        Assert.All(rig.Sent, s => Assert.Equal(Agent, s.Pid));
+        Assert.NotEmpty(rig.Sent);
+    }
+
+    [Fact]
+    public async Task ARunThatCarriesOnlyAName_IsTraced()
+    {
+        var rig = await OffendingAsync(ActivityClassifier.Idle, run => { run.Labels.Remove("btproc"); run.Labels["agent"] = "lead"; });
+        await rig.PollAsync();
+        Assert.Null(rig.Check.Episodes[0].Owner);
+        Assert.Empty(rig.Sent);
+        Assert.NotEmpty(rig.Traced);   // where it came from is looked up instead
     }
 
     // ---- telling the agent, asking the user -------------------------------------------------------

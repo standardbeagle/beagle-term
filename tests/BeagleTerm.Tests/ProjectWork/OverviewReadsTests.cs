@@ -57,6 +57,7 @@ public sealed class OverviewReadsTests : IAsyncDisposable
     private string[] _busy = [];
     private bool _hangs;
     private Action _whileAnswering = () => { };
+    private Task<BranchStarts.Start> _start = Task.FromResult(new BranchStarts.Start(null, Known: true));
 
     public OverviewReadsTests()
     {
@@ -64,6 +65,7 @@ public sealed class OverviewReadsTests : IAsyncDisposable
         _host = new HostWork(_gh, _time, new WorktrackTasksTests.Worktrack { Installed = false })
         {
             Projects = () => _projects,
+            Starts = new BranchStarts(_time) { Read = (_, _) => _start },
             Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>(
                 [.. _busy.Select((name, i) => (new LiveTerminal("%" + i, "claude", "claude", "working", default, null, "/w"),
                     _hangs ? null : new ProjectRef("key:" + name, name, "git"), _hangs ? RepoIdentity.Failed : new RepoIdentity(RepoIdentityStates.Repo, "/w", "/w", "topic")))]),
@@ -263,6 +265,25 @@ public sealed class OverviewReadsTests : IAsyncDisposable
         Assert.Null(answer.Projects[0].GitHub.State);
         Assert.Equal(1, answer.Reading);
         Assert.Equal("ok", (await Settled()).Projects[0].GitHub.State);
+    }
+
+    [Fact]
+    public async Task ABranchWhoseStartIsStillRead_CountsAsReading_AndHoldsNoAnswerUp()
+    {
+        _busy = ["web"];
+        // The branch its agent is on was merged before: whether newer work is on it, only git on this host knows.
+        _gh.Inner.Body = _gh.Inner.Body.Replace("\"headRefName\":\"old\",\"isCrossRepository\":true", "\"headRefName\":\"topic\",\"isCrossRepository\":false");
+        var git = new TaskCompletionSource<BranchStarts.Start>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _start = git.Task;
+        ReadNow();
+
+        var first = await Ask();
+        Assert.Equal((1, "no-basis"), (first.Reading, first.Projects[0].Pieces.Single(p => p.Branch == "topic").Late!.State));
+        Assert.Equal(1, (await Ask()).Reading);
+        Assert.Empty(_gh.Started.Skip(1));
+
+        git.SetResult(new BranchStarts.Start(null, Known: true));
+        Assert.Null((await Settled()).Projects[0].Pieces.Single(p => p.Branch == "topic").Late);
     }
 
     private void ReadNow()
