@@ -151,7 +151,7 @@
           Every program in a new terminal can read {q.names.length === 1 ? 'it' : 'them'}, on each host
           {q.names.length === 1 ? 'it is' : 'they are'} allowed on. {q.delivery === 'auto-agents'
             ? 'So can an agent, which can print a key or send it on.'
-            : 'A terminal started as an agent does not get ' + (q.names.length === 1 ? 'it.' : 'them.')}
+            : 'A terminal started as an agent does not get ' + (q.names.length === 1 ? 'it' : 'them') + ', unless its host still runs an older session server.'}
         {/if}
         Only change {q.names.length === 1 ? 'it' : 'them'} if you know about this request.
       </p>

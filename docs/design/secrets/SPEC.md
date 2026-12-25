@@ -420,10 +420,10 @@ so a value never passes through the frontend, the recorded command line, or the 
 
 **A terminal started as an agent does not get them.** An agent is the program most likely to print a key or
 send it on. The daemon decides from the command, before the start (`AgentStart`: `claude`, `codex`, `agy`…, also
-behind `env`, `nice`, `bctl secret run … --` or `bash -c`). The tile's key badge names what was left out and
+behind `env`, `nice`, `bctl secret run … --`, `tman run … --`, `npx` or `bash -c`). The tile's key badge names what was left out and
 how to get it, `bctl secret run` works as before, and `process.spawn {secrets}` still hands over what it names.
 A secret agents are meant to have is `auto-agents`: `auto`, in an agent's terminal too. On the lease it is
-`delivery: auto, agents: true`, because an older session server refuses a delivery it doesn't know; that one
+`delivery: auto, agents: true`, and in the vault file and its backups too, because an older session server refuses a delivery it doesn't know, and so does an older restore; that session server
 then gives it to agents, as it does every `auto` secret. Model: `secret-agent-terminal`.
 
 Not covered: an agent typed into a shell that already runs has that shell's environment, and so has a shell an

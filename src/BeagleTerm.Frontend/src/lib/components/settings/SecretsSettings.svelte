@@ -356,7 +356,7 @@
         value={d.delivery}
         onChange={(v) => (d.delivery = v)}
         options={[
-          { value: 'auto', label: 'Every new terminal', hint: 'Set in the environment of each terminal started on an allowed host. Any program in that terminal can read it. A terminal started as an agent (claude, codex) does not get it.' },
+          { value: 'auto', label: 'Every new terminal', hint: 'Set in the environment of each terminal started on an allowed host. Any program in that terminal can read it. A terminal started as an agent (claude, codex) does not get it, unless its host still runs an older session server.' },
           { value: 'auto-agents', label: 'Every new terminal, agents too', hint: 'As above, and agents get it at their start. An agent can print a key or send it on.' },
           { value: 'on-request', label: 'Only when asked', hint: 'Not in any environment. A program gets it with bctl secret run. Better for keys that can change production.' },
         ]}

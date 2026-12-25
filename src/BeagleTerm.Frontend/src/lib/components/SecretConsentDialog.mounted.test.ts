@@ -213,7 +213,7 @@ describe('a host asking to change how secrets are handed out (bctl secret delive
   });
 
   it.each([
-    ['auto', 'Put A_KEY into every new terminal?', 'A terminal started as an agent does not get it.'],
+    ['auto', 'Put A_KEY into every new terminal?', 'A terminal started as an agent does not get it, unless its host still runs an older session server.'],
     ['auto-agents', 'Put A_KEY into every new terminal, agents too?', 'So can an agent, which can print a key or send it on.']
   ])('%s says whether agents get them', async (delivery, title, agents) => {
     askDelivery(delivery, ['A_KEY']);
