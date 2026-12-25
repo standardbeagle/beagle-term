@@ -84,6 +84,9 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// <summary>The user answered something a terminal asked: its id (<see cref="InboxFollow.Acted"/>).</summary>
     internal Action<string>? Answered { get; set; }
 
+    /// <summary>A terminal has ended, said before what it asked is closed: what is to be kept is taken note of here.</summary>
+    internal Action<string>? Ended { get; set; }
+
     /// <summary>A post was answered, pressed or closed: whoever waits on it hears (<c>notice.waitAction</c>).</summary>
     internal Action<Post>? Settled { get; set; }
 
@@ -246,6 +249,19 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     }
 
     /// <summary>
+    /// The user dismissed a question written into a notice's text: it closes, and then the terminal that asked hears it. False when it
+    /// no longer waits, or nobody is known to have asked it. By its id: <see cref="PostStore.OpenIn"/> knows only what <see cref="Post.Asks"/>.
+    /// </summary>
+    internal bool DismissText(Post question)
+    {
+        if (question.From.ProcessId is not { } owner || Posts.Dismiss([question.Id], null, allow: PostStore.StillWaits).Count == 0) return false;
+        Settle(owner, question.AnswerThread);
+        Tell(owner, question.AnswerThread, "dismissed", null, question.Id);
+        if (Posts.Get(question.Id) is { } closed) Closed(closed);
+        return true;
+    }
+
+    /// <summary>
     /// Queues an act that carries no answer (a button on a notice, a dismissal), on disk first. One that cannot be
     /// saved is still told, from memory: the user's act already stands, and there is nothing to ask them again.
     /// </summary>
@@ -278,9 +294,22 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// </summary>
     internal void OwnerGone(string ownerId)
     {
+        Ended?.Invoke(ownerId);
+        LetGo(ownerId);
+    }
+
+    /// <summary>
+    /// <see cref="OwnerGone"/> for one that ended before and that nobody took up in time: what it asked is not kept a second time.
+    /// </summary>
+    internal void LetGo(string ownerId)
+    {
         var kept = AwaitsResume(ownerId);
         var asked = Posts.OpenFrom(ownerId).Where(p => p.Asks && p.Answer is null).ToLookup(p => kept && p.OfAgent);
-        foreach (var p in Posts.Resolve([.. asked[false].Select(p => p.Id)], InboxRule.PosterGoneReason)) Closed(p);
+        foreach (var p in Posts.Resolve([.. asked[false].Select(p => p.Id)], InboxRule.PosterGoneReason))
+        {
+            ServerLog.Log($"answer delivery: question {p.Id} closed unanswered: {ownerId}, which asked it, has ended, and it was no agent's or nobody took it up in time");
+            Closed(p);
+        }
         foreach (var p in asked[true]) Posts.Announce(p);
         if (!kept) NeverHeard(ownerId);
     }
@@ -334,7 +363,10 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         var draft = new Post("", key, name, "action", "info", null, null, r.Title, body, null, [],
             new PostFrom(r.OwnerProcessId, r.Emitter.Name, AgentOf(r.OwnerProcessId), r.Emitter.PaneId), default, default, null, null,
             Surface: surface, Thread: r.Id, Cwd: cwd, Repo: repo);
-        var post = Posts.Add(draft).Post;
+        Post post;
+        // The surface itself stands, and its answer still reaches the terminal: only the record beside it finds no room.
+        try { post = Posts.Add(draft).Post; }
+        catch (PostStore.PostStoreFull) { return null; }
         // Answered or gone while the post was made: the answer found no post to close, and this one would ask it again.
         if (Surfaces.WithAnswersSaved(() => Surfaces.Get(r.OwnerProcessId, r.Id)) is { Review: not { State: SurfaceReview.Submitted } }) return post;
         Withdrawn(r.OwnerProcessId, r.Id);

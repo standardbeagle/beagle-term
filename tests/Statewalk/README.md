@@ -111,6 +111,15 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `backlog-one-slot` (`Backlog/BacklogSlotDriver`): a backlog with a running cap of one whose item runs a claude terminal,
   its hooks sent as `bctl activity hook` sends them, with the service's tick after every step. The items behind it start in
   fake terminals; handler, terminal and service read one test clock.
+- `two-keys-nobody-answered` (`Activity/TypedKeysDriver`): one bash terminal typed into with numbered keys. An upgrade is the
+  next handler over the record the last one hands over, a crash one without it; a reconnect is another client of the same handler; which program is in front is set by the driver.
+- `claude-reads-late` (`Activity/TypedShownDriver`): the watch that says when typed letters are shown, over the session server's
+  own screen. The driver reads and draws as Claude Code does, each when the model says; its clock stands still.
+  `claude-behind-an-enter` is the same with an Enter in a box that has text: whether letters typed behind it may show.
+  `claude-asks-for-a-secret` starts there too: the program puts a box that asks for a key in the place of its message box, and hangs.
+- `a-line-the-shell-reads-at-once` (`Activity/TypedLineDriver`): the same question at a shell's prompt. The driver holds the
+  terminal's write of the Enter open, so the shell reads it and starts a program before `process.input` has returned. Or an
+  agent presses Enter there, and the driver looks at what the window was told before it got the next output.
 - `a-project-in-a-temp-folder` (`Projects/ProjectOfferDriver`): the project registry with the daemon's rule for what lists
   offer, over folders of the driver's own, on a test clock.
 - `claude-turn-hooks` (`Activity/HookOrderDriver`) and `agent-turns` (`Activity/OutcomeSettleDriver`): a claude
@@ -227,6 +236,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `answer-changed-race` | `a-question-a-program-may-change` (`Follow/AnswerChangedDriver`) | `post.answer.addressed` |
 | `prompt-answer-race` | `one-prompt-on-two-devices` (`Activity/PromptAnswerDriver`) | `prompt.answer.checked` |
 | `prompt-asked-again` | `an-answered-prompt-still-up` (`Activity/PromptAskedAgainDriver`) | none (the test clock is its order) |
+| `prompt-late-arrow` | `an-arrow-the-program-has-not-read` (`Activity/PromptLateArrowDriver`) | none (the test clock is its order) |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
 | `backlog-folder-race` | `two-items-in-one-project` (`Backlog/BacklogFolderDriver`) | the driver's own source: `Claim` answers when the step says so |
 | `backlog-lease-end-race` | `an-imported-run-about-to-end` (`Backlog/BacklogLeaseEndDriver`) | the service's own words, none in the product: `Changed` (an exit on record, not yet reported) and `Removed` (the item is out); the driver's own tracker answers when the step says so |
