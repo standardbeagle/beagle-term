@@ -365,7 +365,7 @@ internal sealed class UiActionRunner
     }
 
     /// <summary>A terminal of this daemon exited: if it was a run's command, the run ends.</summary>
-    internal void OnExited(string processId, int exitCode)
+    internal void OnExited(string processId, int? exitCode)
     {
         Run? run;
         lock (_gate)
@@ -374,7 +374,7 @@ internal sealed class UiActionRunner
             {
                 // A spawn in flight may be this process's: keep the exit for it to claim. Only while one is in flight,
                 // so the exits of every other terminal on the host are not collected.
-                if (_spawning > 0) _earlyExits[processId] = exitCode;
+                if (_spawning > 0) _earlyExits[processId] = exitCode ?? -1;
                 return;
             }
             if (!_runs.TryGetValue(id, out run) || run.State != RunningState) return;
@@ -394,7 +394,10 @@ internal sealed class UiActionRunner
             run.ExitCode = exitCode;
             run.EndedAt = Time.GetUtcNow().UtcDateTime;
             if (exitCode != 0 && run.Result is null)
-                run.Error = LastLine(tail) is { } line ? $"exit {exitCode}: {line}" : $"exit {exitCode}";
+                {
+                var how = exitCode is { } code ? $"exit {code}" : "ended, result not known";
+                run.Error = LastLine(tail) is { } line ? $"{how}: {line}" : how;
+            }
             _runOfProcess.Remove(processId);
             wire = run.Wire();
         }

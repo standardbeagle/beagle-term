@@ -129,7 +129,7 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
     [SkippableFact]
     public async Task ARunThatEndsAfterTheUpgrade_KeepsItsResult()
     {
-        Skip.IfNot(LiveUpgradeExitCodeTests.KernelTells, "this kernel tells only the parent how a process ended");
+        Skip.IfNot(await ExitTrial.Answer.WaitAsync(TestTimeouts.Hang), "this kernel tells only the parent how a process ended");
         Skip.IfNot(File.Exists(ServerDll), "the session server was not built beside the tests");
         if (!OperatingSystem.IsLinux()) return;
         foreach (var dir in new[] { "home", "tmp" }) _root.CreateSubdirectory(dir);

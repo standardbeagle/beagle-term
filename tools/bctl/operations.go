@@ -22,6 +22,10 @@ type operation struct {
 	Done        bool    `json:"done"`
 	ExitCode    *int    `json:"exitCode"`
 	Tail        *string `json:"tail"`
+	Outcome     *struct {
+		// The daemon's sentence for why nobody knows how it ended.
+		Reason string `json:"reason"`
+	} `json:"outcome"`
 }
 
 func init() {
@@ -81,6 +85,9 @@ func cmdOp(args []string) {
 			refusedOrFatal(err, "op "+sub+" "+remaining[0], force)
 		}
 		outputJSON(json.RawMessage(result), pretty)
+		if why := opUnknownReason(sub, result); why != "" {
+			fmt.Fprintln(os.Stderr, "bctl: "+why)
+		}
 		os.Exit(opExitStatus(sub, result))
 
 	default:
@@ -110,6 +117,16 @@ func opExitStatus(sub string, result json.RawMessage) int {
 	default:
 		return 1
 	}
+}
+
+// opUnknownReason is why a waited-for operation has no exit code: said beside the 1 that `wait` then ends with, which
+// alone reads as a failed run.
+func opUnknownReason(sub string, result json.RawMessage) string {
+	var op operation
+	if sub != "wait" || json.Unmarshal(result, &op) != nil || !op.Done || op.ExitCode != nil || op.Outcome == nil {
+		return ""
+	}
+	return op.Outcome.Reason
 }
 
 // takeOpFlags pulls --timeout <seconds> and --force <clientId> out of args. timeoutSec is -1 when absent.

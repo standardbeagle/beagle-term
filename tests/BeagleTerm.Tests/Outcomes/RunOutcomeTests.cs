@@ -160,6 +160,22 @@ public class RunOutcomeTests
         Assert.Equal(exit, OperationStore.OutcomeOf(OperationStore.States.Exited, code, "npm test", stopped: stopped));
     }
 
+    /// <summary>Not "-1", and not only "unknown": why, in words, wherever the run is asked about.</summary>
+    [Fact]
+    public void A_run_whose_result_an_update_lost_says_why_and_has_no_code()
+    {
+        var store = new OperationStore();
+        store.Begin("process", "p1", "sm", "npm");
+        store.Complete("p1", null, null, unknownExit: RunOutcome.UntoldAfterUpdate);
+        var op = store.Get(OperationStore.IdForProcess("p1"))!;
+        Assert.Null(op.ExitCode);
+        Assert.Equal((RunOutcome.Unknown, false), (op.Outcome!.Outcome, op.Outcome.Alerts));
+        Assert.Contains("this system can't report it after an update", op.Outcome.Reason);
+        Assert.Equal(op.Outcome, ProcessRpcHandler.ExitOutcome(-1, exitCodeKnown: false, lostWithHost: false, "npm", unknownExit: RunOutcome.UntoldAfterUpdate));
+        Assert.NotNull(RunOutcome.FromExit(null).Reason);
+        Assert.Null(RunOutcome.FromExit(1).Reason);
+    }
+
     [Fact]
     public void An_operations_outcome_follows_its_state_and_exit()
     {
