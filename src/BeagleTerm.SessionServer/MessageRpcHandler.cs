@@ -838,7 +838,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         // Behind another message for the same terminal: queued already.
         if (!previous.IsCompleted)
             reply.TrySetResult(Queued(peer.Process.CurrentActivity(DateTime.UtcNow)?.State,
-                caller.Forced.Contains(OwnershipGuard.ForceUser) && OwnershipGuard.IsUserHeld(peer.Process.AttachedClientId, client)));
+                caller.Forced.Contains(OwnershipGuard.ForceUser) && OwnershipGuard.IsUserHeld(peer.Process.GuardedBy, client)));
         return await reply.Task.ConfigureAwait(false);
     }
 

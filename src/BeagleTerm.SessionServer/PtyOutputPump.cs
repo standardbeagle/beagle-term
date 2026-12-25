@@ -130,7 +130,7 @@ internal sealed class PtyOutputPump
     /// <summary>How long a held reader waits with no ack before flow control is turned off.</summary>
     internal TimeSpan OutputAckStallLimit { get; set; } = TimeSpan.FromSeconds(5);
 
-    /// <summary>The clock <see cref="OutputAckStallLimit"/> is measured on. Settable for tests.</summary>
+    /// <summary>The clock <see cref="OutputAckStallLimit"/> and <see cref="WindowReturnLimit"/> are measured on. Settable for tests.</summary>
     internal TimeProvider StallClock { get; set; } = TimeProvider.System;
 
     /// <summary>
@@ -204,6 +204,49 @@ internal sealed class PtyOutputPump
 
     public bool HasClient => _client is not null;
 
+    /// <summary>How long a terminal handed over waits for the window that held it.</summary>
+    internal static readonly TimeSpan WindowReturnLimit = TimeSpan.FromMinutes(1);
+
+    private long? _keptForWindowSince; // guarded by _lock
+
+    /// <summary>
+    /// The user's window held this terminal in the daemon it was handed over from, and cannot have attached here yet: until a
+    /// client attaches, or for <see cref="WindowReturnLimit"/>, it is guarded as that window's (<see cref="GuardedBy"/>).
+    /// </summary>
+    internal void KeepForWindow()
+    {
+        lock (_lock) if (_client is null) _keptForWindowSince = StallClock.GetTimestamp();
+    }
+
+    private bool KeptForWindowLocked =>
+        _client is null && _keptForWindowSince is { } since && StallClock.GetElapsedTime(since) < WindowReturnLimit;
+
+    /// <summary>
+    /// Whom <see cref="OwnershipGuard"/> asks about: the attached client, else <see cref="OwnershipGuard.ReturningWindow"/>
+    /// while the terminal is kept for the window (<see cref="KeepForWindow"/>), else null.
+    /// </summary>
+    internal string? GuardedBy
+    {
+        get { lock (_lock) return _client?.Id ?? (KeptForWindowLocked ? OwnershipGuard.ReturningWindow : null); }
+    }
+
+    /// <summary>The same with a client whose connection has ended read as nobody.</summary>
+    internal string? LiveGuardedBy
+    {
+        get
+        {
+            lock (_lock)
+                return _client is { } holder ? holder.IsLiveHolder ? holder.Id : null
+                    : KeptForWindowLocked ? OwnershipGuard.ReturningWindow : null;
+        }
+    }
+
+    /// <summary>Whether the user's window holds it, or it is kept for one: what a successor is told.</summary>
+    internal bool IsWindowHeld
+    {
+        get { lock (_lock) return _client is { } holder ? holder.IsLiveHolder && (holder.IsWindow || holder.IsReturningWindow) : KeptForWindowLocked; }
+    }
+
     /// <summary>The attached client, or null. Read without the lock (the field is volatile): a holder for a side notification.</summary>
     internal ServerClient? Client => _client;
 
@@ -238,7 +281,11 @@ internal sealed class PtyOutputPump
     /// <summary>Makes <paramref name="client"/> the holder of a PTY that is not read yet, unless someone has taken it.</summary>
     public void HoldIfFree(ServerClient client)
     {
-        lock (_lock) _client ??= client;
+        lock (_lock)
+        {
+            _client ??= client;
+            _keptForWindowSince = null;
+        }
     }
 
     /// <summary>
@@ -271,6 +318,8 @@ internal sealed class PtyOutputPump
                     return false; // someone live holds it, and the caller did not name them
                 displaced = holder;
             }
+            // Kept for the user's window: no terminal's program takes it first.
+            if (KeptForWindowLocked && client.IsProcessCaller) return false;
 
             if (admit is not null && !admit())
             {
@@ -289,7 +338,9 @@ internal sealed class PtyOutputPump
                 _claimEpoch++; // a send already in flight belongs to the previous claim
             }
 
+            if (KeptForWindowLocked) client.TakeForReturningWindow(StallClock);
             _client = client;
+            _keptForWindowSince = null;
             _forwarding = true;
             _paintPending = holdForPaint;
             if (holdForPaint) _resumesOwed++;
