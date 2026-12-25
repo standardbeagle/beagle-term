@@ -26,9 +26,9 @@ internal interface IFleetDiskNoticesHost
 /// Tells the user that a disk of the fleet is so full that work there will soon fail (docs/features/fleet-allocation.md, "A disk that is
 /// almost full"): one notice per machine, about everything that is short there (<see cref="FleetDisk.Shortages"/>), on the aggregating
 /// daemon, which sees every machine. What it says goes by itself once there is room to spare again (<see cref="RoomToSpare"/>, so a disk at
-/// the bar does not make it come and go). A machine that does not answer, and a part that could not be read, say nothing: nothing is raised
-/// for it, and nothing taken down. What the user has read stays unsaid until there was room again; something else that runs short is said.
-/// Nothing is ever deleted here. Model: tests/Statewalk/models/disk-notice.kdl.
+/// the bar does not make it come and go). A machine that does not answer, and a part that could not be read, say nothing: nothing new is
+/// found there, and nothing taken down; what was found before is still said. What the user has read stays unsaid until there was room
+/// again; something else that runs short is said. Nothing is ever deleted here. Model: tests/Statewalk/models/disk-notice.kdl.
 /// <para>
 /// A fixer the user has set (<see cref="FleetFixer"/>) is told first, once for each thing that runs short, and the user only when that is
 /// still short after the fixer's time. Whatever keeps the fixer from helping (it cannot be started, it fails, an earlier call still works)
