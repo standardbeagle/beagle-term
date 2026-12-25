@@ -33,6 +33,10 @@
   const colonBefore = (text: string) => (/^\p{Lu}/u.test(text) ? ':' : '');
   let heading: HTMLHeadingElement;
   let frame: HTMLElement;
+  /** Not known (0) until it is laid out. */
+  let width = $state(0);
+  /** The width of `@container plan` below: the sources then scroll with the page, which has little height to give them. */
+  const narrow = $derived(width > 0 && width <= 700);
   let reading = $state(false);
   let destroyed = false;
 
@@ -57,13 +61,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<section class="plan plan-parts" class:with-detail={!!detail} aria-label={title} data-testid="plan-frame" bind:this={frame}>
-  <header class="head">
-    {#if back}<button type="button" class="plan-btn back" onclick={back.go}>{back.label}</button>{/if}
-    <h2 class="title" tabindex="-1" bind:this={heading}>{title}</h2>
-    {#if actions}<div class="actions">{@render actions()}</div>{/if}
-    <button type="button" class="x" aria-label="Close" title="Close (Esc)" data-panel-close onclick={onClose}>×</button>
-  </header>
+{#snippet from()}
   {#if sources.length > 0}
     <ul class="sources" aria-label="Where this comes from">
       {#each sources as s (s.id)}
@@ -72,8 +70,18 @@
       {#if onRefresh}<li><button type="button" class="plan-link" disabled={reading} onclick={readAgain}>{reading ? 'Reading' : 'Read again'}</button></li>{/if}
     </ul>
   {/if}
+{/snippet}
+
+<section class="plan plan-parts" class:with-detail={!!detail} aria-label={title} data-testid="plan-frame" bind:this={frame} bind:clientWidth={width}>
+  <header class="head">
+    {#if back}<button type="button" class="plan-btn back" onclick={back.go}>{back.label}</button>{/if}
+    <h2 class="title" tabindex="-1" bind:this={heading}>{title}</h2>
+    {#if actions}<div class="actions">{@render actions()}</div>{/if}
+    <button type="button" class="x" aria-label="Close" title="Close (Esc)" data-panel-close onclick={onClose}>×</button>
+  </header>
+  {#if !narrow}{@render from()}{/if}
   <div class="body">
-    <div class="page">{@render children()}</div>
+    <div class="page">{#if narrow}{@render from()}{/if}{@render children()}</div>
     {#if detail}{@render detail()}{/if}
   </div>
 </section>
@@ -129,7 +137,7 @@
     .x { grid-row: 1; grid-column: 3; }
     .actions { grid-column: 1 / 4; flex-wrap: wrap; }
     .actions > :global(.plan-switch) { flex: 1; }
-    .sources { padding: 7px 12px; gap: 3px 12px; }
+    .sources { margin: -12px -12px 12px; padding: 7px 12px; gap: 3px 12px; }
     .page { padding: 12px 12px 24px; }
   }
 </style>

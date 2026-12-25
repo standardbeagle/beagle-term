@@ -50,6 +50,12 @@ if (!SCENE_FILE) {
       // Pausing, retrying and removing are the computer's.
       await expect(w.frame().getByTestId('work-pause-host')).toHaveCount(0);
 
+      // Where it comes from is the first of the page, and leaves the height to the work once it is scrolled.
+      const from = w.frame().getByRole('list', { name: 'Where this comes from' });
+      await expect(from).toBeInViewport();
+      await w.frame().getByTestId('work-entered').scrollIntoViewIfNeeded();
+      await expect(from).not.toBeInViewport();
+
       const row = w.frame().locator('[data-item="b-guide"]');
       await row.getByTestId('work-more').tap();
       await picture(w.page, 'phone-menu');
@@ -77,6 +83,7 @@ if (!SCENE_FILE) {
       await row.getByTestId('work-more').tap();
       await w.page.getByTestId('menu-start').tap();
       await expect.poll(() => w.host.sent!.find((m) => m.type === 'backlog:start')?.payload.id).toBe('b-guide');
+      await expect(w.frame().getByTestId('work-refused')).toHaveCount(0);
 
       await w.frame().locator('[data-item="e-colour"] [data-work-key]').tap();
       await expect(w.frame().getByTestId('work-answer-form')).toBeVisible();

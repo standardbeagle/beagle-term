@@ -32,7 +32,7 @@ export class World {
   host: FixedHost;
   constructor(public page: Page, public size: Size, public scene: PlanScene, prefs: Record<string, string> = {}) {
     this.host = { terminals: terminalsOf(scene), seen: [], prefs: { 'sidebar.introSeen': 'true', 'rail.lensIntroSeen': 'true', ...prefs },
-      replies: (type, payload) => (type === 'host:links' ? { links: [HERE] } : type.startsWith('plan:') || (type === 'backlog:list' && this.scene.listed) ? answerPlan(this.scene, type, payload) : type === 'project:summary' ? summaryFor(summaryOf(this.scene), payload) : undefined) };
+      replies: (type, payload) => (type === 'host:links' ? { links: [HERE] } : type === 'backlog:start' ? {} : type.startsWith('plan:') || (type === 'backlog:list' && this.scene.listed) ? answerPlan(this.scene, type, payload) : type === 'project:summary' ? summaryFor(summaryOf(this.scene), payload) : undefined) };
   }
   frame = () => this.page.getByTestId('plan-frame');
   press = (l: Locator) => (this.size.touch ? l.tap() : l.click());
