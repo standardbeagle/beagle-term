@@ -8,11 +8,11 @@
  */
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, runCommand, textarea } from '../fixtures';
-import { e2eTmpdir } from '../fixtures/temp';
+import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
@@ -56,11 +56,14 @@ const PAGES: { title: string; html: string; asks?: boolean }[] = [
   { title: 'one that takes the focus once, when it is lost, with methods of its own', html: OWN_METHODS, asks: false }
 ];
 
+let temp: TestTempDir | undefined;
+test.afterEach(() => temp?.dispose());
+
 /** A program that pins the page above its terminal, then keeps what is typed there. */
 function poster(html: string) {
   mkdirSync(SHOTS, { recursive: true });
   const token = randomUUID().slice(0, 8);
-  const dir = mkdtempSync(join(e2eTmpdir(), `beagle-frame-focus-${token}-`));
+  const { path: dir } = (temp = testTempDir('frame-focus'));
   const bc = join(dir, 'bctl');
   execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
   writeFileSync(join(dir, 'page.json'), JSON.stringify({ html }));
