@@ -249,7 +249,10 @@ internal sealed class LiveUpgradeAdopter : IDisposable
         await _channel.SendAsync("fail", new { reason }, cts.Token).ConfigureAwait(false);
     }
 
-    /// <summary>Waits until <paramref name="pid"/> has exited (or the bound runs out).</summary>
+    /// <summary>
+    /// Waits until <paramref name="pid"/> has exited (or the bound runs out). One whose parent never collects it has exited too:
+    /// in a container without an init it would otherwise count as running for good. A process that can't be read has not.
+    /// </summary>
     internal static async Task WaitForExitAsync(int pid, TimeSpan bound)
     {
         if (pid <= 0 || pid == Environment.ProcessId) return;
@@ -257,11 +260,43 @@ internal sealed class LiveUpgradeAdopter : IDisposable
         {
             using var process = Process.GetProcessById(pid);
             using var cts = new CancellationTokenSource(bound);
-            await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+            for (var unreadable = false; ; await Task.Delay(ExitPollEvery, cts.Token).ConfigureAwait(false))
+            {
+                try
+                {
+                    if (IsUncollected(pid) || (unreadable ? !Runs(pid) : process.HasExited)) return;
+                }
+                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or NotSupportedException)
+                {
+                    ServerLog.Log($"live-upgrade: the exit of process {pid} can't be read ({ex.GetType().Name}); waiting until its id is gone");
+                    unreadable = true;
+                }
+            }
         }
         catch (ArgumentException) { /* already gone */ }
         catch (InvalidOperationException) { }
         catch (OperationCanceledException) { }
+    }
+
+    private static readonly TimeSpan ExitPollEvery = TimeSpan.FromMilliseconds(100);
+
+    private static bool Runs(int pid)
+    {
+        try { Process.GetProcessById(pid).Dispose(); return true; }
+        catch (ArgumentException) { return false; }
+    }
+
+    /// <summary>Linux: it has exited and only its entry is left (state Z, or X in passing).</summary>
+    private static bool IsUncollected(int pid)
+    {
+        if (!OperatingSystem.IsLinux()) return false;
+        try
+        {
+            var stat = File.ReadAllText($"/proc/{pid}/stat");
+            var close = stat.LastIndexOf(')'); // the name before it may hold anything
+            return close >= 0 && stat.AsSpan(close + 1).TrimStart() is [('Z' or 'X'), ..];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
     public void Dispose() => _channel.Dispose();

@@ -124,7 +124,7 @@ internal static class HandoverPolicy
         // Acts on the program in a terminal.
         "process.input", "process.answerPrompt", "process.takeUnread", "process.resize", "session.input", "session.resize",
         // Reads what this daemon forgets with the terminals: a list without them says that they ended.
-        "process.list", "process.listActivity", "process.preview", "process.transcript", "process.unplaced", "process.describeWork",
+        "process.list", "process.listActivity", "process.preview", "process.unplaced", "process.describeWork",
         "process.threadDiff", "process.threadHint", "process.resolvePath", "pane.list", "pane.windows", "session.list", "msg.directory",
         "operation.get", "operation.list",
     };
@@ -134,6 +134,8 @@ internal static class HandoverPolicy
         // A terminal's stream belongs to the connection it was asked for on.
         "process.attach", "process.detach", "process.foreground", "process.background", "process.resume", "process.watch", "process.unwatch",
         "process.createReadonly", "process.feed", "process.openUrl", "session.attach", "session.detach",
+        // The successor answers for a chat this daemon cut off only once it has exited, so it can't wait for that answer.
+        "process.transcript",
     };
 
     private static readonly HashSet<string> Served = new(StringComparer.Ordinal)
