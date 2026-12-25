@@ -122,7 +122,7 @@
         {#if agents}
           <StartAgent {agents} canStart={scopes.includes(START_AGENTS_SCOPE)} onopen={jump}
             canChat={scopes.includes(CHATS_SCOPE)} {scopes} {approvals} {onscopes}
-            onstartchat={chats && group.key ? (agent, prompt) => chats.start({ key: group.key!, via: group.via }, agent, prompt) : undefined} />
+            onstartchat={chats && group.key ? (agent, prompt, rest) => chats.start({ key: group.key!, via: group.via }, agent, prompt, rest) : undefined} />
         {/if}
       {:else if id === 'messages'}
         <ProjectMessages {store} rows={messages} {shown} />

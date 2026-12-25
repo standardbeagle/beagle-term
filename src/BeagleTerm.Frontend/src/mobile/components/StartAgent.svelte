@@ -11,6 +11,7 @@
    * "ACP chat" instead of "Terminal" starts agy, opencode, codex, cursor or copilot as an `/acp` agent chat in the
    * project's folder on its host (`chat:start`; Start agents and Agent chats), and opens the chat.
    */
+  import { unsent } from '../unsent';
   import { BACKLOG_AGENTS, MAX_PROMPT_CHARS, backlogDetail, backlogStateWord, hasTerminal, type BacklogAgent } from '$lib/utils/backlog';
   import { cardAgent } from '$lib/utils/card-identity';
   import { START_AGENTS_OFF, type ProjectAgents, type StartWhen } from '../project-agents.svelte';
@@ -24,8 +25,11 @@
     canStart: boolean;
     /** Opens a terminal; false when the phone does not list it yet. */
     onopen: (processId: string) => boolean;
-    /** Starts an `/acp` chat in the project and opens it; absent, only terminals are offered. Resolves to a refusal. */
-    onstartchat?: (agent: ChatAgent, prompt: string) => Promise<string | null>;
+    /**
+     * Starts an `/acp` chat in the project and opens it, with what was written since (`rest`) in its box; absent, only
+     * terminals are offered. Resolves to a refusal.
+     */
+    onstartchat?: (agent: ChatAgent, prompt: string, rest: () => string) => Promise<string | null>;
     /** Whether this device has the Agent chats scope as well. */
     canChat?: boolean;
     scopes?: readonly string[];
@@ -44,14 +48,15 @@
   async function startChat(): Promise<void> {
     if (!onstartchat || chatBusy || !canChat) return;
     chatBusy = true;
-    const refusal = await onstartchat(chatAgent, prompt);
+    const sent = prompt;
+    const refusal = await onstartchat(chatAgent, sent, () => unsent(prompt, sent));
     chatBusy = false;
     if (refusal) {
       message = { ok: false, text: refusal };
       return;
     }
     message = null;
-    prompt = '';
+    prompt = unsent(prompt, sent);
     open = false;
   }
 
@@ -70,13 +75,14 @@
   }
 
   async function start(when: StartWhen): Promise<void> {
-    const r = await agents.startAgent({ agent, prompt, when });
+    const sent = prompt;
+    const r = await agents.startAgent({ agent, prompt: sent, when });
     if (!r.text) return;
     message = { ok: r.ok, text: r.text };
     if (r.ok) {
       startedId = r.id;
-      prompt = '';
-      open = false;
+      prompt = unsent(prompt, sent);
+      open = !!prompt;
     }
   }
 
