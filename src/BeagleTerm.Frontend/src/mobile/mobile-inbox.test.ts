@@ -256,6 +256,26 @@ describe('mobile inbox store', () => {
     });
   });
 
+  it('a press nobody heard keeps its reason, also once the notice says it was pressed', async () => {
+    const at = new Date(NOW).toISOString();
+    const notice = (over: Record<string, unknown> = {}) => askPost({ kind: 'action', surface: undefined, answerable: false,
+      actions: [{ id: 'go', label: 'Go', effect: 'event' }], ...over });
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [notice()] }),
+      'post:action': () => ({ ok: false, error: new RpcError('backend', 'post:action', 'c', 'The terminal that asked has ended', { code: 'poster-gone' }) }),
+      'post:get': () => ok({ post: notice({ readAt: at, pressed: { actionId: 'go', at }, resolved: { reason: 'pressed', at } }) })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const row = store.inbox.needs[0];
+    if (row.kind !== 'post') throw new Error('expected a post row');
+    await store.press(row.post, 'go');
+    expect(store.accepted).toBeNull();
+    expect(store.rowStatus('post:n-ask')).toMatchObject({ busy: false, error: 'The terminal that asked has ended' });
+    store.stop();
+  });
+
   describe('a reply to a notice whose terminal has ended', () => {
     const notice = (over: Record<string, unknown> = {}) => askPost({ kind: 'action', surface: undefined, replyable: true, ...over });
     const refusal = { ok: false as const, error: new RpcError('backend', 'post:answer', 'c', 'The terminal that asked has ended', { code: 'poster-gone' }) };

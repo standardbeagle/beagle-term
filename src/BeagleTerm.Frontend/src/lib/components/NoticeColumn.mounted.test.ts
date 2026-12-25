@@ -379,7 +379,7 @@ describe('NoticeColumn', () => {
       }
     });
 
-    it('one refused after it was recorded says only the refusal, and stays', async () => {
+    it.each(['before', 'after'])('one refused after it was recorded says only the refusal, and stays (its change comes %s the refusal)', async (order) => {
       await open();
       vi.useFakeTimers();
       try {
@@ -387,13 +387,34 @@ describe('NoticeColumn', () => {
         mockTryRequest.mockReturnValueOnce(new Promise((r) => (reply = r)));
         button(column()!, 'Trust')!.click();
         await settle();
-        pressed('n1');
+        if (order === 'before') pressed('n1');
         reply({ ok: false, error: { message: 'The terminal that asked has ended' } });
+        await settle();
+        if (order === 'after') pressed('n1');
         await settle();
         vi.advanceTimersByTime(10_000);
         await settle();
         expect(acceptedLine()).toBeNull();
         expect(column()!.querySelector('[role="alert"]')?.textContent).toContain('has ended');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("an agent's notice says it and stays: its buttons can be pressed again", async () => {
+      const from = { processId: 'p1', name: 'claude', agent: 'claude' };
+      await listed([wire('n1', { ...trust, from })]);
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'n1')!);
+      await settle();
+      vi.useFakeTimers();
+      try {
+        pressed('n1', { from, pressed: { actionId: 'trust', at: '2026-12-01T09:05:00Z' } });
+        await settle();
+        vi.advanceTimersByTime(10_000);
+        await settle();
+        expect(acceptedLine()).toContain('Sent to claude: Trust.');
+        expect(button(column()!, 'Ignore')!.disabled).toBe(false);
       } finally {
         vi.useRealTimers();
       }

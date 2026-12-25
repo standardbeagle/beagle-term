@@ -800,7 +800,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         // An answer that lost is told of here when the post could not be read: nothing else would say it was not taken.
         const refused = p2.code === POSTER_GONE || (answer && !(now.ok && now.value.post)) ? outcome.error.message : null;
         // The closed post says it itself; an older host leaves it open, so the row has to.
-        setRow(key, refused && (posts[p.id] ?? p).answerable ? { busy: false, error: refused, endedAsk: { id: p.id, postedAt: p.postedAt } } : null);
+        setRow(key, refused && (method === 'post:action' || (posts[p.id] ?? p).answerable) ? { busy: false, error: refused, endedAsk: { id: p.id, postedAt: p.postedAt } } : null);
         flushSync();
         return refused;
       }

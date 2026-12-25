@@ -379,7 +379,7 @@
     {:else if post.round}
       <MobileRound {store} {post} {busy} />
     {:else}
-      <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? acceptedWord(post) ?? closedWord(post) ?? 'Done.'}</p>
+      <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? (status?.error ? null : acceptedWord(post)) ?? closedWord(post) ?? 'Done.'}</p>
     {/if}
     {#if unsent}
       <div class="unsent" role="alert" data-testid="mobile-unsent">

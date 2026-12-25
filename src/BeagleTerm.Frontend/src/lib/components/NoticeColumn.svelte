@@ -118,7 +118,8 @@
   $effect(() => {
     const at = ref ? `post:${ref.hostKey}:${ref.noticeId}` : null;
     const waits = !!live && !live.pressed;
-    const said = live ? acceptedWord(live) : null;
+    // An agent's buttons can be pressed again: its notice says it and stays.
+    const said = live && !live.from.processId ? acceptedWord(live) : null;
     untrack(() => {
       if (waits) {
         unpressedAt = at;
@@ -502,7 +503,9 @@
   function report(refused: string | null) {
     error = refused;
     // Refused after all: the reason stays.
-    if (refused) confirming = false;
+    if (!refused) return;
+    confirming = false;
+    unpressedAt = null;
   }
 
   function close() {
