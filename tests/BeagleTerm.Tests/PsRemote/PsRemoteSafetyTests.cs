@@ -93,6 +93,7 @@ public class PsRemoteSafetyTests
             Assert.False(info.SkipCNCheck);
             Assert.False(info.SkipRevocationCheck);
             Assert.Equal(5986, info.Port);
+            Assert.Equal(86_400_000, info.IdleTimeout); // a day unless the connection says otherwise
             Assert.Equal(PsRemoteConnector.ShellUriPrefix + "Microsoft.PowerShell", info.ShellUri);
             return;
         }
@@ -107,7 +108,7 @@ public class PsRemoteSafetyTests
     {
         if (!OperatingSystem.IsWindows()) return; // WSManConnectionInfo is a Windows client
         var info = Assert.IsType<WSManConnectionInfo>(PsRemoteConnector.BuildConnectionInfo(
-            Wsman("&ssl=1&skipca=1&skipcn=1&configuration=JEA.Ops&auth=kerberos&opentimeout=12&operationtimeout=34&proxy=none"), null));
+            Wsman("&ssl=1&skipca=1&skipcn=1&configuration=JEA.Ops&auth=kerberos&opentimeout=12&operationtimeout=34&idletimeout=7200&proxy=none"), null));
         Assert.True(info.SkipCACheck);
         Assert.True(info.SkipCNCheck);
         Assert.False(info.SkipRevocationCheck);
@@ -115,6 +116,7 @@ public class PsRemoteSafetyTests
         Assert.Equal(AuthenticationMechanism.Kerberos, info.AuthenticationMechanism);
         Assert.Equal(12_000, info.OpenTimeout);
         Assert.Equal(34_000, info.OperationTimeout);
+        Assert.Equal(7_200_000, info.IdleTimeout);
         Assert.Equal(ProxyAccessType.NoProxyServer, info.ProxyAccessType);
     }
 

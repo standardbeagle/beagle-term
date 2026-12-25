@@ -231,7 +231,7 @@ internal static class DispatchOrdering
         Add(Stop, "sm.stop");
         Add(Cancel, "sm.cancel");
         Add(Manager,
-            "sm.attach", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.getHistory", "sm.clearOutput", "sm.markCleared", "sm.markExecutionsCleared",
+            "sm.attach", "sm.reconnect", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.getHistory", "sm.clearOutput", "sm.markCleared", "sm.markExecutionsCleared",
             "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren", "sm.commandHelp", "sm.historySearch", SmRpcHandler.LaunchCheckMethod,
             "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.seen", "sm.jobs.remove", "sm.variable.get",
             "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",

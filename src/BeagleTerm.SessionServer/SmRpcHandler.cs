@@ -133,6 +133,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register(HistorySearchMethod, RpcWork.Plumbing, HandleSmHistorySearch);
         Register(LaunchCheckMethod, RpcWork.Plumbing, HandleSmLaunchCheck);
         Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
+        Register("sm.reconnect", RpcWork.Plumbing, HandleSmReconnect);
         RegisterPrompts();
         RegisterEnhanced();
         RegisterResetForTests(instance);
@@ -288,6 +289,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             ApplySmartCd(request);
 
             var envInfo = existing.GetEnvironmentInfo();
+            var told = existing.TakeRemoteLoss();
             await client.WriteResponseAsync(request.Id, new
             {
                 sessionManagerId = existing.Id,
@@ -298,6 +300,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
                 shell = envInfo.PsVersion,
                 reattached = true,
+                psRemote = RemoteWire(existing, told),
                 // What this computer calls itself (ComputerName): the GUI names the host by it.
                 hostName = ComputerName.Current,
                 daemonInstanceId = SessionServer.InstanceId,
@@ -305,6 +308,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
                 predecessorInstanceIds = SessionServer.PredecessorInstanceIds
             }, cancellationToken);
+            if (client.IsFaulted) existing.KeepRemoteLoss(told);
+            existing.RetryRemoteIfDown(); // after the reply, which introduces the session its states are about
             return;
         }
 
@@ -1099,11 +1104,14 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
             shell = envInfo.PsVersion,
             reattached = true,
+            // The loss stays the tab's to tell: the window that adopts this shell connects its tab next.
+            psRemote = RemoteWire(sm, sm.RemoteLoss),
             hostName = ComputerName.Current,
             daemonInstanceId = SessionServer.InstanceId,
             // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
             predecessorInstanceIds = SessionServer.PredecessorInstanceIds
         }, ct);
+        sm.RetryRemoteIfDown();
     }
 
     private static string Short(string id) => id[..Math.Min(8, id.Length)];
@@ -2182,6 +2190,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // No live manager: the key's console history is the shell's record, deleted only
                 // when the caller named that shell (or everything) — never as a side effect.
                 ShellRetention.Forget(lockKey!);
+                RemoteLedger?.Forget(lockKey!);
                 if (_transcripts is { } store)
                     await store.DeleteAsync(ConsoleProcess.TranscriptKind, lockKey!, ct);
             }
@@ -2214,6 +2223,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var stopTask = sm.StopAsync(ct);
         releaseKeyLock?.Invoke();
         await stopTask;
+        // The stop ended the remote session with the rest: a server started later must not look for it.
+        if (sm.Remote is not null && sm.IndexKey is { } remoteKey) RemoteLedger?.Forget(remoteKey);
         // The stop gave the runspace up because a pipeline would not release it. Queued commands
         // have already failed themselves; the stuck one is still "running" here unless an
         // sm.cancel already reported it abandoned. Settle it now, while the manager can still
