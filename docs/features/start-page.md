@@ -46,7 +46,8 @@ The command bar has the keyboard from the start. Tab in an empty bar goes to the
 
 ## The first task
 
-The first task has happened when a command or terminal the person started has printed something. Work an agent, a
+The first task has happened when a command the person started has finished without an error, or a terminal they started
+has ended, with any exit code. Output alone is not enough. Work an agent, a
 template or a relay started does not count. The local session server keeps that fact (`first-task` in its data
 folder) and decides from it whether the usage-statistics question may show (`firstTask.get` with `unanswered`). The
 window passes on a first task that happened on another host (`firstTask.note`). While the session server cannot say,

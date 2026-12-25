@@ -1,15 +1,18 @@
-// UNPROTECTED VARIANT of ../first-task-question.kdl, for evidence only: whatever prints counts as the first task, whoever
-// started it. `statewalk check` on it must report the violation; testwalk does not run it.
-// When the usage-statistics question may show (firstTask.get, docs/features/start-page.md; FirstTask/FirstTaskRecord): after the first task, which
-// is a command or a terminal the person started that has printed something, and only while the question has no answer. The session server keeps the
-// one record of it; the window brings whether the question is answered, and shows what the server says.
+// UNPROTECTED VARIANT of ../first-task-question.kdl, for evidence only: output counts as the first task, and so does an agent's
+// work. `statewalk check` on it must report the violation; testwalk does not run it.
+// When the usage-statistics question may show (firstTask.get, docs/features/start-page.md; FirstTask/FirstTaskRecord): after the first task, and only
+// while the question has no answer. The first task has happened when a command the person started has finished without an error, or a terminal they
+// started has ended, with any exit code. The session server keeps the one record of it; the window brings whether the question is answered, and shows
+// what the server says.
 //
-// Safety: the question never shows before the person's own first task (`only-after-the-first-task`): starting something is not enough, and what an
-// agent runs does not count. It never shows once it is answered (`never-after-an-answer`). Afterwards it is not lost: with the first task done and no
-// answer it shows, also after the session server started again (`asked-when-due`).
-// The unprotected variant (unprotected/first-task-question.kdl) counts anything that prints: statewalk check finds the question over an agent's work.
+// Safety: the question never shows before the person's own first task (`only-after-the-first-task`): starting something is not enough, nor is its
+// output (a shell prints its prompt before anything was done), nor a command that failed or was stopped, nor what an agent runs. It never shows once
+// it is answered (`never-after-an-answer`). Afterwards it is not lost: with the first task done and no answer it shows, also after the session server
+// started again (`asked-when-due`).
+// The unprotected variant (unprotected/first-task-question.kdl) counts output, and whoever it is: statewalk check finds the question over work that
+// is still going on.
 //
-// Driven: FirstTaskRpcHandler over its file, and two terminals that print when the scenario says so.
+// Driven: FirstTaskRpcHandler over its file, asked by SmRpcHandler for commands on a real runspace and by terminals that end when the scenario says so.
 model "unprotected-first-task-question"
 fixture "first-task-question"
 
@@ -36,23 +39,59 @@ machine "Answer" {
 }
 
 machine "PersonsTask" {
-    state "NotStarted" initial=#true terminal=#true observe="(the person has started nothing that still runs or has printed)" description="The person has started nothing yet."
-    state "Running" terminal=#true observe="(started, and nothing printed)" description="The person started something, and it has printed nothing."
-    state "Printed" terminal=#true observe="firstTask.get says happened" description="The first task has happened."
+    state "NotStarted" initial=#true terminal=#true observe="(the person has started nothing that still runs, and nothing has counted)" description="The person has started nothing yet, or only what failed."
+    state "CommandRuns" terminal=#true observe="(sm.exec accepted, and no completion)" description="A command of the person's runs."
+    state "TerminalRuns" terminal=#true observe="(process.spawn accepted, and no exit)" description="A terminal of the person's runs."
+    state "Done" terminal=#true observe="firstTask.get says happened" description="The first task has happened."
     instance "task"
 
-    action "starts" environment=#true description="the person starts a command or a terminal" {
-        move from="NotStarted" to="Running"
+    action "startsCommand" environment=#true description="the person runs a command" {
+        move from="NotStarted" to="CommandRuns"
         roles "person"
     }
-    action "prints" environment=#true description="it prints, and the question has no answer" {
-        move from="Running" to="Printed"
+    action "startsTerminal" environment=#true description="the person starts a terminal" {
+        move from="NotStarted" to="TerminalRuns"
+        roles "person"
+    }
+    action "commandPrints" environment=#true description="it prints, and that is taken for the first task" {
+        move from="CommandRuns" to="CommandRuns"
         roles "computer"
         requires "answer is None" bound=#true
         effect instance="question" from="Hidden" to="Shown"
     }
-    action "printsAnswered" environment=#true description="it prints, and the question was answered before" {
-        move from="Running" to="Printed"
+    action "terminalPrints" environment=#true description="it prints a prompt, and that is taken for the first task" {
+        move from="TerminalRuns" to="TerminalRuns"
+        roles "computer"
+        requires "answer is None" bound=#true
+        effect instance="question" from="Hidden" to="Shown"
+    }
+    action "commandFails" environment=#true description="it ends with an error, which does not count" {
+        move from="CommandRuns" to="NotStarted"
+        roles "computer"
+    }
+    action "stopsCommand" environment=#true description="the person cancels it, which does not count" {
+        move from="CommandRuns" to="NotStarted"
+        roles "person"
+    }
+    action "commandFinishes" environment=#true description="it ends without an error, and the question has no answer" {
+        move from="CommandRuns" to="Done"
+        roles "computer"
+        requires "answer is None" bound=#true
+        effect instance="question" from="Hidden" to="Shown"
+    }
+    action "commandFinishesAnswered" environment=#true description="it ends without an error, and the question was answered before" {
+        move from="CommandRuns" to="Done"
+        roles "computer"
+        requires "answer is Given" bound=#true
+    }
+    action "terminalEnds" environment=#true description="it ends, with any exit code, and the question has no answer" {
+        move from="TerminalRuns" to="Done"
+        roles "computer"
+        requires "answer is None" bound=#true
+        effect instance="question" from="Hidden" to="Shown"
+    }
+    action "terminalEndsAnswered" environment=#true description="it ends, with any exit code, and the question was answered before" {
+        move from="TerminalRuns" to="Done"
         roles "computer"
         requires "answer is Given" bound=#true
     }
@@ -60,16 +99,16 @@ machine "PersonsTask" {
 
 machine "AgentsTask" {
     state "NotStarted" initial=#true terminal=#true observe="(no agent has started anything)" description="No agent has started anything."
-    state "Running" terminal=#true observe="(started, and nothing printed)" description="An agent started something, and it has printed nothing."
-    state "Printed" terminal=#true observe="(it printed)" description="What an agent started has printed."
+    state "Running" terminal=#true observe="(started, and no exit)" description="A terminal an agent started runs."
+    state "Ended" terminal=#true observe="(it ended)" description="What an agent started has ended."
     instance "agents"
 
-    action "agentStarts" environment=#true description="a program in a terminal starts a command or a terminal, with that terminal's token" {
+    action "agentStarts" environment=#true description="a program in a terminal starts a terminal, with its own terminal's token" {
         move from="NotStarted" to="Running"
         roles "agent"
     }
-    action "agentsPrints" environment=#true description="it prints, and that is taken for the first task" {
-        move from="Running" to="Printed"
+    action "agentsEnds" environment=#true description="it ends, and that is taken for the first task" {
+        move from="Running" to="Ended"
         roles "computer"
         requires "answer is None" bound=#true
         effect instance="question" from="Hidden" to="Shown"
@@ -80,14 +119,15 @@ machine "Server" {
     state "Up" initial=#true terminal=#true observe="(the session server answers)" description="The session server runs."
     instance "server"
 
-    action "restarts" environment=#true description="the session server starts again: what ran and had printed nothing is gone" {
+    action "restarts" environment=#true description="the session server starts again: what ran is gone, and does not count" {
         move from="Up" to="Up"
         roles "computer"
-        effect instance="task" from="Running" to="NotStarted"
+        effect instance="task" from="CommandRuns" to="NotStarted"
+        effect instance="task" from="TerminalRuns" to="NotStarted"
         effect instance="agents" from="Running" to="NotStarted"
     }
 }
 
-invariant "only-after-the-first-task" "question is Shown => task is Printed"
+invariant "only-after-the-first-task" "question is Shown => task is Done"
 invariant "never-after-an-answer" "question is Shown => answer is None"
-invariant "asked-when-due" "(task is Printed and answer is None) => question is Shown"
+invariant "asked-when-due" "(task is Done and answer is None) => question is Shown"

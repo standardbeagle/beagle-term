@@ -10,7 +10,7 @@
  */
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { addDesktop, openSettings, resetAppState, runCommand } from '../fixtures';
+import { addDesktop, openSettings, resetAppState } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -34,7 +34,7 @@ test.afterAll(async ({ localPage }) => {
   await rpc(localPage, 'telemetry:decide', { allow: false });
 });
 
-test('the card appears once, after the first command has printed, previews the exact payload, and No thanks is remembered', async ({ localPage: page }, testInfo) => {
+test('the card appears once, after the first command has finished, previews the exact payload, and No thanks is remembered', async ({ localPage: page }, testInfo) => {
   const reset = await rpc(page, 'telemetry:e2eReset');
   test.skip(!reset.ok, `this backend has no telemetry E2E hook: ${reset.error}`);
   expect(reset.value.mode).toBe('ask');
@@ -45,7 +45,19 @@ test('the card appears once, after the first command has printed, previews the e
   await expect(page.locator('.desktop-content:not(.hidden) [data-testid="start-page"]')).toBeVisible();
   await page.waitForTimeout(1_000);
   await expect(card, 'the question shows before anything was run').toHaveCount(0);
-  await runCommand(page, 'Write-Output first-task');
+
+  // A command that failed is not the first task, and neither is one that has printed and still runs.
+  const input = page.locator('.desktop-content:not(.hidden) .command-input textarea').first();
+  const output = page.locator('.desktop-content:not(.hidden) .output-block');
+  await input.fill('Write-Error did-not-work');
+  await input.press('Enter');
+  await expect(page.getByTestId('command-failed')).toBeVisible({ timeout: 15_000 });
+  await input.fill("Write-Output still-running; Start-Sleep -Seconds 3; Write-Output now-done");
+  await input.press('Enter');
+  await expect(output.getByText('still-running', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await page.waitForTimeout(1_000);
+  await expect(card, 'the question shows while the first command still runs').toHaveCount(0);
+  await expect(output.getByText('now-done', { exact: true })).toBeVisible({ timeout: 15_000 });
   await expect(card).toBeVisible({ timeout: 10_000 });
   await expect(card.getByRole('heading', { name: 'Help improve BeagleTerm?' })).toBeVisible();
   await expect(card.getByTestId('telemetry-never-list')).toContainText('File names');

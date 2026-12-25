@@ -3,8 +3,8 @@ using BeagleTerm.Utilities;
 namespace BeagleTerm.SessionServer.FirstTask;
 
 /// <summary>
-/// Whether the first task has happened on this host: a command or a terminal the person started has printed something. The
-/// one owner of that fact, and of what waits for it (the usage-statistics question). It happens once and stays: kept in a
+/// Whether the first task has happened on this host: a command the person started has finished without an error, or
+/// a terminal they started has ended (any exit code). The one owner of that fact, and of what waits for it (the usage-statistics question). It happens once and stays: kept in a
 /// file, so a restart does not make someone new again. A file that cannot be read or written is no reason to hold the
 /// person up: the fact is then this daemon's until the next task says it again.
 /// </summary>
@@ -14,7 +14,7 @@ internal sealed class FirstTaskRecord
     private readonly object _writing = new();
     private int _happened;
 
-    /// <summary>Called once, when it happens; its owner sets it. Never under a lock, and off the thread that read the output.</summary>
+    /// <summary>Called once, when it happens; its owner sets it. Never under a lock, and off the thread that told it.</summary>
     public Action? JustHappened { get; set; }
 
     /// <param name="path">Where it is kept; null keeps it in memory.</param>
@@ -36,7 +36,7 @@ internal sealed class FirstTaskRecord
     /// </summary>
     public bool MayAsk(bool unanswered) => unanswered && Happened;
 
-    /// <summary>A task of the person's printed something. Cheap when it is not the first: called from output paths.</summary>
+    /// <summary>A task of the person's is done. Cheap when it is not the first: called under the report lock of a command.</summary>
     public void Note()
     {
         if (Volatile.Read(ref _happened) == 1 || Interlocked.Exchange(ref _happened, 1) == 1) return;

@@ -91,9 +91,9 @@ public sealed class FirstTaskRpcHandlerTests
         var handler = new FirstTaskRpcHandler(new FirstTaskRecord(kept), (_, _) => Interlocked.Increment(ref _told), mayForget: false);
         await using var client = Client();
         client.TryDeclareWindow();
-        var printed = handler.WatchFor(client, Request("sm.exec", new { command = "ls" }))!;
-        printed();
-        printed();
+        var done = handler.WatchFor(client, Request("sm.exec", new { command = "ls" }))!;
+        done();
+        done();
         var until = DateTime.UtcNow + TestTimeouts.Hang;
         while (Volatile.Read(ref _told) == 0 && DateTime.UtcNow < until) await Task.Delay(5);
         Assert.Equal(1, Volatile.Read(ref _told));

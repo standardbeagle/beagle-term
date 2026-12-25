@@ -860,7 +860,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         {
             Command = command,
             Enhanced = enhanced,
-            Printed = PersonsTask?.Invoke(client, request),
+            Succeeded = PersonsTask?.Invoke(client, request),
             // The CLI order this command was accepted under (desktop.consoleAccept), kept on its Command entry so a
             // reload sorts the CLI's list by it. Opaque and bounded; a positive number or nothing.
             ConsoleSeq = request.GetParam("consoleSeq") is { ValueKind: JsonValueKind.Number } cs && cs.TryGetInt64(out var seqValue) && seqValue > 0 ? seqValue : null,
@@ -1190,6 +1190,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                     var console = sm.Console;
                     error = Secrets.SecretText.RedactOrNull(error);
                     if (error is not null) console.AppendError(error, executionId);
+                    // The rule that says a command failed says that this one did not (CommandFailureVerdict).
+                    if (commandFailure is null && !cancelled && !abandoned) record.Succeeded?.Invoke();
                     console.AppendComplete(exitCode, executionId);
 
                     if (error is not null)
@@ -1257,11 +1259,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
     }
 
-    /// <summary>What to tell when a command prints, when it is the person's own (FirstTaskRpcHandler.WatchFor); set by the server.</summary>
+    /// <summary>What to tell when a command has finished without an error, when it is the person's own (FirstTaskRpcHandler.WatchFor); set by the server.</summary>
     internal Func<ServerClient, JsonRpcRequest, Action?>? PersonsTask { get; set; }
-
-    /// <summary>Calls back when a terminal first prints (<see cref="ProcessRpcHandler.WhenPrints"/>); set by the server.</summary>
-    internal Action<string, Action>? WhenTerminalPrints { get; set; }
 
     /// <summary>
     /// Registers a command's terminal as a process (<see cref="ProcessRpcHandler.AdoptCommandTerminal"/>); set by the
@@ -1368,7 +1367,6 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                             is not { } processId) return null;
                         lastScreen = RecordCommandTerminal(console, executionId, processId);
                         record.TerminalProcessId = processId;
-                        if (record.Printed is { } printed) WhenTerminalPrints?.Invoke(processId, printed);
                         record.TryReport(record, static r => r.FlushHeldLocked());
                         _ = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.terminal", new
                         {
@@ -1393,7 +1391,6 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         effectiveCommand,
                         output => record.TryReport((console, sm, sessionId, executionId, record, output: Secrets.SecretText.Redact(output)), static s =>
                         {
-                            s.record.Printed?.Invoke();
                             s.record.Rows?.FlushLocked();
                             s.console.AppendOutput(s.output, s.executionId);
                             if (s.record.Lines is { } lines)
@@ -1410,7 +1407,6 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         }),
                         obj => record.TryReport((console, sm, sessionId, executionId, record, obj: Secrets.SecretText.Redact(obj)), static s =>
                         {
-                            s.record.Printed?.Invoke();
                             s.record.Lines?.FlushLocked();
                             s.console.AppendObject(s.obj, s.executionId);
                             if (s.record.Rows is { } rows)

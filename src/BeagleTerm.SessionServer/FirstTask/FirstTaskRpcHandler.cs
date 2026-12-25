@@ -11,7 +11,7 @@ namespace BeagleTerm.SessionServer.FirstTask;
 ///
 /// <para>
 /// <c>firstTask.happened</c> goes to every such window when it happens here, and once for each connection whose person starts
-/// something that prints: a host whose own record is old still tells a computer that is new.
+/// something that comes to its end: a host whose own record is old still tells a computer that is new.
 /// </para>
 /// </summary>
 internal sealed class FirstTaskRpcHandler : RpcHandlerBase
@@ -39,8 +39,8 @@ internal sealed class FirstTaskRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// What to call when the command or terminal <paramref name="request"/> starts prints, or null when it is not the
-    /// person's: an agent's, a launcher's, a relay's (<see cref="ProcessRpcHandler.StartedByThePerson"/>, the same rule that gives the person's own
+    /// What to call when the command <paramref name="request"/> starts has finished without an error, or the terminal it starts has
+    /// ended; null when it is not the person's: an agent's, a launcher's, a relay's (<see cref="ProcessRpcHandler.StartedByThePerson"/>, the same rule that gives the person's own
     /// terminals their slot).
     /// </summary>
     public Action? WatchFor(ServerClient client, JsonRpcRequest request)

@@ -1394,7 +1394,6 @@ public sealed partial class SessionServer : IAsyncDisposable
             new FirstTask.FirstTaskRecord(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "first-task")),
             (method, payload) => _desktopHandler.Feed.NotifyWindows(method, payload));
         _smHandler.PersonsTask = _processHandler.PersonsTask = _firstTaskHandler.WatchFor;
-        _smHandler.WhenTerminalPrints = _processHandler.WhenPrints;
     }
 
     /// <summary><c>claudeacct.*</c> (docs/features/claude-accounts.md). Called from <see cref="WireEvents"/>.</summary>
@@ -3338,7 +3337,7 @@ internal sealed class ServerClient : IAsyncDisposable
 
     private int _firstTaskTold;
 
-    /// <summary>True the first time only: a connection whose person's task printed is told of once (<c>firstTask.happened</c>).</summary>
+    /// <summary>True the first time only: a connection whose person's task is done is told of once (<c>firstTask.happened</c>).</summary>
     internal bool MarkFirstTaskTold() => Interlocked.Exchange(ref _firstTaskTold, 1) == 0;
 
     private int _telemetryCounted;

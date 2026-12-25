@@ -281,14 +281,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         });
     }
 
-    /// <summary>What to tell when a terminal prints, when the person started it (FirstTaskRpcHandler.WatchFor); set by the server.</summary>
+    /// <summary>What to tell when a terminal has ended, when the person started it (FirstTaskRpcHandler.WatchFor); set by the server.</summary>
     internal Func<ServerClient, JsonRpcRequest, Action?>? PersonsTask { get; set; }
-
-    /// <summary>Calls <paramref name="printed"/> once <paramref name="processId"/> prints something.</summary>
-    internal void WhenPrints(string processId, Action printed)
-    {
-        if (_processIndex.TryGetValue(processId, out var managed)) managed.WhenPrinted(printed);
-    }
 
     /// <summary>A process of this daemon's is in the index, live: spawned, or taken over from another daemon.</summary>
     internal Action<string>? Indexed { get; set; }
@@ -708,7 +702,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 title: Title(request) ?? templated?.TitleFor(pane) ?? (admission.Wrapped ? ActivityClassifier.ProgramName(command) : null), cwd: cwd);
             managed.LaunchCwd = cwd;
             if (!usePty) managed.LaunchEnv = extraEnv;
-            if (PersonsTask?.Invoke(client, request) is { } printed) managed.WhenPrinted(printed);
+            if (PersonsTask?.Invoke(client, request) is { } done) managed.WhenEnded(done);
             managed.RunOnce = request.GetParam("once") is { ValueKind: JsonValueKind.True };
             managed.EndsWithParent = endWithParent;
             // An operation (op start, run_command) is kept as it was asked, for the daemon's own re-run after a replace.
