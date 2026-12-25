@@ -47,7 +47,8 @@ foreach ($dir in @(Get-ChildItem (Join-Path $Path 'session-server') -Directory -
 if ($ExpectPrecompiled) {
     foreach ($name in @('BeagleTerm.SessionServer.dll', 'BeagleTerm.Core.dll', 'System.Management.Automation.dll')) {
         $file = Join-Path $Path $name
-        if ((Test-Path $file) -and -not (Test-MachineCode $file)) { $problems += "$name is not precompiled: the first shell would wait for it to be compiled (Precompile.targets)" }
+        if (-not (Test-Path $file)) { $problems += "missing $name (looked for as a precompiled file)" }
+        elseif (-not (Test-MachineCode $file)) { $problems += "$name is not precompiled: the first shell would wait for it to be compiled (Precompile.targets)" }
     }
 }
 if ($PrecompiledOnly) {

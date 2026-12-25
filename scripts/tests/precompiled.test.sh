@@ -2,8 +2,10 @@
 # Precompiling the app's own session server (Precompile.targets) must not reach what is uploaded to WSL/SSH hosts:
 #   - no payload carries a file it precompiles, and verify-package.ps1 says so when one does;
 #   - a payload's version hash is the same when it is built again in the same folders with a precompiled server built
-#     in between. Another hash makes every host ask for, and upload, a server that did not change.
-# Publishes the session server five times (a few minutes).
+#     in between. Another hash makes every host ask for, and upload, a server that did not change;
+#   - the session server that the app's publish builds from inside itself stays in the folder without a RID, where
+#     scripts/publish-windows.ps1 looks for the tool that computes those hashes.
+# Publishes the session server eight times (a few minutes).
 #
 #   bash scripts/tests/precompiled.test.sh
 set -euo pipefail
@@ -32,8 +34,18 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 
 dotnet restore "$project" -p:BeaglePrecompile=true --nologo -v:q
+
+# As the app's publish runs it, on a tree that has not built the server without a RID.
+nested="$repo/src/BeagleTerm.SessionServer/bin/Release/net10.0/BeagleTerm.SessionServer.dll"
+rm -f "$nested"
+dotnet msbuild "$repo/src/BeagleTerm/BeagleTerm.csproj" -t:BuildLocalSessionServer -nologo -v:q \
+    -p:Configuration=Release -p:RuntimeIdentifier=linux-x64 -p:_IsPublishing=true -p:BeaglePrecompile=true
+if [ -f "$nested" ]; then ok "the server built inside the app's publish is where the hash tool is looked for"; else bad "the server built inside the app's publish is not at $nested"; fi
+
 publish_payloads
 first="$(hashes)"
+# Both kinds: the self-contained one shares its folders with the self-contained payload.
+publish -p:BeaglePrecompile=true -p:SelfContained=true -o "$work/server-sc"
 publish -p:BeaglePrecompile=true -o "$work/server"
 find "$work/server" -maxdepth 1 -type f -exec cp -f {} "$pkg/" \;
 

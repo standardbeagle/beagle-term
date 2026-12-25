@@ -198,8 +198,8 @@ lane_join() { # <name>: wait for it, print what it said, fail the build if it fa
     done
 }
 
-# The app and the session server beside it ship as machine code (Precompile.targets), so the first shell does not
-# wait for them to be compiled. BEAGLE_PRECOMPILE=off builds without it. Never passed to a payload publish.
+# The files the session server beside the app runs first ship as machine code (Precompile.targets), so the first shell
+# does not wait for them to be compiled. The app loads the same copies, so its publish gets the property too. BEAGLE_PRECOMPILE=off builds without it. Never passed to a payload publish.
 PRECOMPILE_ARG="-p:BeaglePrecompile=true"
 VERIFY_ARGS=(-ExpectPrecompiled)
 if [ "${BEAGLE_PRECOMPILE:-}" = off ]; then PRECOMPILE_ARG="-p:BeaglePrecompile=false"; VERIFY_ARGS=(); fi

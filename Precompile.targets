@@ -1,6 +1,6 @@
 <Project>
   <!-- -p:BeaglePrecompile=true publishes the files the session server runs first as machine code (ReadyToRun):
-       ours, PowerShell and ps-bash. Compiling them at run time was most of a first connect. The IL stays in each
+       its own, PowerShell and ps-bash. Compiling them at run time was most of a first connect. The IL stays in each
        file, so a runtime that cannot use the machine code compiles as before.
 
        Only for the server that ships beside the app. A payload for a WSL/SSH host is uploaded over the user's own
@@ -8,11 +8,15 @@
        scripts/tests/precompiled.test.sh checks that a payload is the same with and without this beside it.
 
        The way back: BEAGLE_PRECOMPILE=off for scripts/publish-windows.ps1 and scripts/build.sh. -->
-  <PropertyGroup Condition="'$(BeaglePrecompile)' == 'true'">
+  <!-- Not for the session server the app's publish builds from inside itself (BuildLocalSessionServer): that one has no
+       RID on purpose, and the SDK would give a ReadyToRun publish this machine's, which moves its output to a folder
+       where neither the app's dev probe nor Get-PayloadHash in scripts/publish-windows.ps1 looks. -->
+  <PropertyGroup Condition="'$(BeaglePrecompile)' == 'true' and !('$(_IsPublishing)' == 'true' and '$(RuntimeIdentifier)' == '')">
     <PublishReadyToRun>true</PublishReadyToRun>
   </PropertyGroup>
 
-  <!-- Every other library stays IL: compiling all of them adds as much again and gains nothing measurable.
+  <!-- Every other library stays IL: compiling all of them adds as much again and gains nothing measurable. So does the
+       window's own BeagleTerm.dll, which the server does not load.
        BeforeTargets runs after that target's own dependencies, so the list of files to publish is complete here. -->
   <Target Name="ChoosePrecompiledFiles" BeforeTargets="_PrepareForReadyToRunCompilation" Condition="'$(BeaglePrecompile)' == 'true'">
     <ItemGroup>
