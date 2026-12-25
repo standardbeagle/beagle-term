@@ -109,16 +109,15 @@ public sealed class ClaudeTerminalHandoverIntegrationTests : IDisposable
         client.WaitForNotificationAsync("process.turn", match: e => Params(e).GetProperty("processId").GetString() == pid
             && Params(e).GetProperty("completedOrdinal").GetInt64() >= ordinal);
 
-    /// <summary>The conversation id the CLI's init named.</summary>
-    private static string SessionOf(DaemonWireClient client, string pid)
+    /// <summary>The conversation id the CLI's init named. The end of the turn is told on its own, and the output that holds the init
+    /// line can reach the client after it.</summary>
+    private static async Task<string> SessionOfAsync(DaemonWireClient client, string pid)
     {
-        foreach (var line in Output(client, pid).Split('\n'))
-        {
-            if (!line.Contains("\"init\"")) continue;
-            using var doc = JsonDocument.Parse(line);
-            return doc.RootElement.GetProperty("session_id").GetString()!;
-        }
-        throw new InvalidOperationException("no init line");
+        string? init = null;
+        // Only whole lines: the last piece may still be on its way.
+        await UntilAsync(() => (init = Output(client, pid).Split('\n')[..^1].FirstOrDefault(l => l.Contains("\"init\""))) is not null, "the CLI's init line");
+        using var doc = JsonDocument.Parse(init!);
+        return doc.RootElement.GetProperty("session_id").GetString()!;
     }
 
     private static async Task SendPromptAsync(DaemonWireClient client, string pid, string text)
@@ -183,7 +182,7 @@ public sealed class ClaudeTerminalHandoverIntegrationTests : IDisposable
             await using var client = await DaemonWireClient.ConnectAsync(server);
             var sm = await ConnectAsync(client);
             var chat = await SpawnChatAsync(client, sm, claude!);
-            var session = SessionOf(client, chat);
+            var session = await SessionOfAsync(client, chat);
             await SendPromptAsync(client, chat, "before the terminal");
             await UntilAsync(() => Output(client, chat).Contains("Echo: before the terminal"), "the first answer");
             // Until the turn's end a handover is refused as mid-turn.
@@ -261,7 +260,7 @@ public sealed class ClaudeTerminalHandoverIntegrationTests : IDisposable
             await using var client = await DaemonWireClient.ConnectAsync(server);
             var sm = await ConnectAsync(client);
             var chat = await SpawnChatAsync(client, sm, claude!);
-            var session = SessionOf(client, chat);
+            var session = await SessionOfAsync(client, chat);
             var terminal = await ToTerminalAsync(client, chat, sm);
 
             // No second handover, no Back to chat, and no other /claude --resume of the same conversation meanwhile.
