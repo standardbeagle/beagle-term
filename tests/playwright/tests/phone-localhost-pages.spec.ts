@@ -180,11 +180,15 @@ export default { clearScreen: false, plugins: [{ name: 'note', configureServer(s
     expect(await signedIn(phone)).toBe(200);
 
     // More cookies than any server takes: both addresses throw them away, and the phone is back without a press.
-    await page.evaluate(() => { for (let i = 0; i < 200; i++) document.cookie = `fill${i}=${'x'.repeat(4000)}; Path=/`; });
-    expect((await context.cookies(network.app)).length).toBeGreaterThan(100);
+    // The app's own answer is what counts: any request of the phone can be the one that has them thrown away.
+    const thrownAway: string[] = [];
+    context.on('response', (r) => { if (r.status() === 431 && r.url().startsWith(network.app)) thrownAway.push(r.url()); });
+    // A browser stores what a script writes a moment later; reading them back waits for the last one.
+    await page.evaluate(() => { for (let i = 0; i < 200; i++) document.cookie = `fill${i}=${'x'.repeat(4000)}; Path=/`; return document.cookie.length; });
     await phone.reload();
     await connected(phone);
     expect(await signedIn(phone)).toBe(200);
+    expect(thrownAway.length).toBeGreaterThan(0);
     expect((await context.cookies(network.app)).filter((c) => c.name.startsWith('fill'))).toEqual([]);
     // The page's own cookie went too.
     await page.goto(`${network.pages}/`);
