@@ -121,6 +121,15 @@ alive, the connect completes with a single SSH probe call — no upload, no rest
 The two stamp files are independent.  Switching a host from SC to FD (or vice versa) results in
 a mismatch on the newly selected stamp file, triggering a redeploy.
 
+### An SSH update sends only what changed
+
+An SSH host that already has an install is asked which contents it holds: it hashes the payload's files there and then. The
+app sends an archive of the missing contents, the host copies the rest from its install into the staging directory, and the
+whole set must hash to the payload's version hash before the usual swap. The install is only read. When the set can't be
+put together or proven, when the host has no `sha256sum` or `shasum`, or when at least 80 % of the archive would be sent
+anyway, the whole archive is sent. A WSL distro always takes the whole archive, which it reads from the Windows disk.
+Code: `ChangedFilesUpload.cs`; states: [changed-files-upload](../states/changed-files-upload.md).
+
 ### A host that keeps an early build
 
 A window puts its own build on every host it connects to: when a host's stamp differs, the server there is upgraded live, or
