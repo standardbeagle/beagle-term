@@ -148,6 +148,8 @@ internal sealed partial class FleetAllocations : IDisposable
         var host = new FleetOveruseHost(this, processes, messages, surfaces.Store, bus);
         AwayRuns = new FleetAwayRuns(Poller, host.Ask, host.Withdraw, _time, look: LookAtRuns);
         _lostQuestions = surfaces.RegisterDaemonQuestions(FleetAwayRuns.QuestionIdPrefix, AwayRuns.TryAnswer);
+        _diskNotices = new FleetDiskNotices(new FleetDiskNoticesHost(this, host), DiskThresholds, _time);
+        _diskQuestions = surfaces.RegisterDaemonQuestions(FleetDiskNotices.QuestionIdPrefix, _diskNotices.TryAnswer);
         if (!FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
         var overuse = new FleetOveruse(host);
         _overuseQuestions = surfaces.RegisterDaemonQuestions(FleetOveruse.QuestionIdPrefix, overuse.TryAnswer);
@@ -179,6 +181,8 @@ internal sealed partial class FleetAllocations : IDisposable
     /// <summary>The runs of machines that do not answer, on the aggregating daemon once started.</summary>
     internal FleetAwayRuns? AwayRuns { get; set; }
     private IDisposable? _lostQuestions;
+    private FleetDiskNotices? _diskNotices;
+    private IDisposable? _diskQuestions;
 
     private FleetStuckLeases? _stuckLeases;
     private IDisposable? _stuckLeaseQuestions;
@@ -327,7 +331,7 @@ internal sealed partial class FleetAllocations : IDisposable
         poller = new FleetMachinePoller(transport, interval, _time)
         {
             // Free disk is read by a real daemon only: a test that drives its own polls sets its own reader.
-            ReadDisk = readDisk is null || held is null ? readDisk : async ct => await held.DiskAsync(ct).ConfigureAwait(false) ?? await readDisk(ct).ConfigureAwait(false),
+            ReadDisk = readDisk is null || held is null ? readDisk : ct => FleetDisk.HeldOrDirectAsync(held.DiskAsync, readDisk, FleetDisk.IsWindows(spec), ct),
             DiskGoodFor = windowsOverSsh ? FleetMachinePoller.WindowsDiskEvery : FleetMachinePoller.DiskEvery,
             DiskAfterPoll = windowsOverSsh,
             Held = held,
@@ -904,6 +908,8 @@ internal sealed partial class FleetAllocations : IDisposable
     {
         _lostQuestions?.Dispose();
         AwayRuns?.Dispose();
+        _diskQuestions?.Dispose();
+        _diskNotices?.Dispose();
         _overuseQuestions?.Dispose();
         _provenance?.Dispose();
         _overuse?.Dispose();
