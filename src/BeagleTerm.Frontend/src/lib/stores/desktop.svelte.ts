@@ -490,7 +490,7 @@ function createDesktopStore() {
   function backendProcessPayload(p: DesktopProcess) {
     return {
       id: p.id,
-      name: p.name,
+      name: clipName(p.name),
       type: p.type,
       // An agent process's row carries its provider and chat in the two columns it has no other
       // use for, so the layout needs no column that is null for every other process.
