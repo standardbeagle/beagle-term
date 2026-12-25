@@ -408,6 +408,24 @@ it. `plan:rehost {hostKey, id, to}` gives an entered or ready item to another ho
 hosts while it changes hands, so a host that gives no word can't lose it or start it twice (state model `backlog-rehost`). An
 item that names a folder of its host, or was imported by a source there, stays.
 
+**The user's goals** are on three pages. All projects lists its pieces of work by project or by goal; the window remembers
+which. By goal the open goals come by their day, then those without one, and what is under no goal comes last. One project has
+its pieces under the same goals, and is one plain list before the first goal. A piece's detail names its goal, changes it or
+takes it off, and shows what an agent suggests; a suggestion is counted nowhere. A goal opens from its name. Deleting one and
+taking a piece off have an Undo instead of a question. Next days says which goals a move would make late, from the finish times
+that both answers carry.
+
+`stores/project-goals.svelte.ts` holds the list and every change, `utils/plan-goals.ts` groups the pieces and words the rest.
+How far a goal is counts its pieces that are no longer open, and only for projects whose open pieces were all listed. Pieces
+without a time are named before the time of the others, so no date hides them. A change goes to one host: for a piece the one
+whose `goalChoice` is shown, for a new goal this computer, or the piece's host when it is made there. `changed` means that
+nothing was made: the page shows the goal or the choice as it is now and why. A failed change stays in sight until the next try.
+
+The backend carries each change to the other connected hosts (`goal.merge`) and compares the lists when a host connects
+(`goal.records`); `behind` in every answer names the hosts that have not got the last one yet
+([model](../states/goal-carrier.md)). A change made by another computer's window reaches this one's other hosts at their next
+connect. A paired device reads all of it and is refused every change, so its pages say why and have no buttons for it.
+
 Components (`lib/components/project/`): `ProjectDockLines`, `ProjectRunSparkline`, `ProjectPanel`,
 and one component per section (`ProjectWaitingSection`, `ProjectTimingSection`, `ProjectAgentsSection`,
 `ProjectResourcesSection`, `ProjectChecksSection`, `ProjectFeaturesSection`,
