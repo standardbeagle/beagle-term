@@ -96,6 +96,27 @@ test('a font changed while it was docked is in its first frame', async ({ localP
   expect((await sizedOnce(page)).cols).toBeLessThan(before.cols);
 });
 
+test('drawn by the GPU, which it lost while it was docked, it is painted at one size', async ({ localPage: page }) => {
+  // Under automation a terminal draws in the DOM (gpu-renderer.ts); the app draws with WebGL, whose cells are another width.
+  await page.evaluate(() => { (window as unknown as { __beagleGpuTerminals?: boolean }).__beagleGpuTerminals = true; });
+  try {
+    await textarea(page).fill('/x pwsh -NoProfile -NoLogo');
+    await textarea(page).press('Enter');
+    const block = page.locator('.desktop-content:not(.hidden) .inline-pty').last();
+    await expect(block.locator('.xterm-screen canvas').first()).toBeAttached({ timeout: 30_000 });
+    await dock(page);
+    // The context is handed back after 5 s out of sight.
+    await page.waitForTimeout(7_000);
+    await page.setViewportSize({ width: 1500, height: 800 });
+    await watchFrames(page);
+    await undock(page);
+    await expect(block.locator('.xterm-screen canvas').first()).toBeAttached({ timeout: 10_000 });
+    await sizedOnce(page);
+  } finally {
+    await page.evaluate(() => { delete (window as unknown as { __beagleGpuTerminals?: boolean }).__beagleGpuTerminals; });
+  }
+});
+
 test('undocked while the window draws nothing, it has its size when the window is back', async ({ localPage: page }) => {
   await dock(page);
   await minimized(page, true);

@@ -5,7 +5,8 @@
 // observer follows every later change. Between the two is a pause (`ignoreResizeUntil`) in which nothing observes.
 //
 // Safety:
-//  - A terminal in front of someone is never left without a size while no report is on its way (`first-box-is-sized`).
+//  - A terminal in front of someone is never left without a size while no report is on its way (`first-box-is-sized`). A first
+//    observer that told only of changes would never size one that had its box already (unprotected/terminal-first-box-unseen.kdl).
 //  - Once followed and with every report handled, a terminal that is shown has the size of its box (`shown-is-fitted`). What
 //    keeps this is that observing reports the box as it is, not only what changes from then on: a box that changed during the
 //    pause, or before the first observer was there, is in the first report. An observer that told only of changes would leave the

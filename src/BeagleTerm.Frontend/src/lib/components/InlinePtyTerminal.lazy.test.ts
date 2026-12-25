@@ -848,6 +848,91 @@ describe('an inline terminal with no box on screen', () => {
     box(808, 300);
     await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
   });
+
+  it('out of sight long enough to lose the GPU, it is measured with the GPU\'s cells and asks again whether it is in view', async () => {
+    const seen: Array<{ cb: IntersectionObserverCallback; asked: number }> = [];
+    vi.stubGlobal('IntersectionObserver', class {
+      private rec: { cb: IntersectionObserverCallback; asked: number };
+      constructor(cb: IntersectionObserverCallback) { this.rec = { cb, asked: 0 }; seen.push(this.rec); }
+      observe() { this.rec.asked++; }
+      unobserve() {}
+      disconnect() {}
+    });
+    const inView = (isIntersecting: boolean, side: number) => {
+      for (const o of seen) o.cb([{ isIntersecting, boundingClientRect: { width: side, height: side } } as IntersectionObserverEntry], {} as IntersectionObserver);
+    };
+    mountBlock({ executionId: 'exec-unseen-gpu', attachSessionId: 'proc-gpu-unseen' });
+    await vi.waitFor(() => expect(observers.size).toBeGreaterThan(1));
+    await pastFirstLayout();
+    vi.useFakeTimers();
+    try {
+      inView(false, 0);
+      vi.advanceTimersByTime(6000);
+      expect(FakeTerminal.WebglAddon.live).toBe(0);
+      const asked = seen.map((o) => o.asked);
+      const terminal = FakeTerminal.instances.at(-1)!;
+      const live: number[] = [];
+      const resize = terminal.resize.bind(terminal);
+      terminal.resize = (cols, rows) => { live.push(FakeTerminal.WebglAddon.live); resize(cols, rows); };
+      box(808, 300);
+      expect(live).toEqual([1]);
+      expect(seen.some((o, i) => o.asked > asked[i])).toBe(true);
+      // Scrolled out all the same: the context goes back.
+      inView(false, 300);
+      vi.advanceTimersByTime(6000);
+      expect(FakeTerminal.WebglAddon.live).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('unmounted while it waits, it stops watching and asks for nothing', async () => {
+    const { instance } = mountBlock({ executionId: 'exec-unseen-gone', attachSessionId: 'proc-gone' });
+    await vi.waitFor(() => expect(observers.size).toBeGreaterThan(1));
+    await pastFirstLayout();
+    await unmount(instance);
+    mounted.splice(mounted.findIndex((m) => m.instance === instance), 1);
+    expect(observers.size).toBe(0);
+    box(808, 300);
+    await pastFirstLayout();
+    expect(sent('process:attach')).toHaveLength(0);
+  });
+
+  it('a program that ended before it was seen is not told a size', async () => {
+    mountBlock({ executionId: 'exec-unseen-ended' });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1), { timeout: 3000 });
+    deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-ended', pid: 9, sessionManagerId: 'sm-1' });
+    deliver('process:exited', { processId: 'proc-ended', exitCode: 0 });
+    await tick();
+    mockSend.mockClear();
+    box(808, 300);
+    await pastFirstLayout();
+    expect(sent('process:resize')).toHaveLength(0);
+    expect(sent('process:spawn')).toHaveLength(0);
+  });
+
+  it('given its box while a font loads, it is measured once the font is there', async () => {
+    let loaded!: () => void;
+    const fonts = { status: 'loaded', ready: new Promise<void>((resolve) => { loaded = resolve; }) };
+    const before = Object.getOwnPropertyDescriptor(document, 'fonts');
+    Object.defineProperty(document, 'fonts', { configurable: true, value: fonts });
+    try {
+      mountBlock({ executionId: 'exec-unseen-font', attachSessionId: 'proc-font' });
+      await vi.waitFor(() => expect(observers.size).toBeGreaterThan(1));
+      await pastFirstLayout();
+      fonts.status = 'loading';
+      box(808, 300);
+      await pastFirstLayout();
+      expect(sent('process:attach')).toHaveLength(0);
+      fonts.status = 'loaded';
+      loaded();
+      await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+      expect(sent('process:attach')[0]).toMatchObject({ cols: 99, rows: 18 });
+    } finally {
+      if (before) Object.defineProperty(document, 'fonts', before);
+      else delete (document as unknown as { fonts?: unknown }).fonts;
+    }
+  });
 });
 
 describe('an inline terminal whose first fit had to estimate the cell size', () => {

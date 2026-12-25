@@ -758,13 +758,23 @@
     // The IntersectionObserver above answers after the first visible frame has painted, and a DOM
     // renderer built while this terminal had no box paints that frame double-spaced. A
     // ResizeObserver answers after layout and before paint, so the spacing is right in frame one.
+    // WebGL is taken back here too, before anything measures: its cells are whole pixels and the DOM
+    // renderer's are not, so a size measured first was corrected in a later frame. Whether it is really in
+    // view (it may be scrolled out) the IntersectionObserver is asked again: it reports only a change.
     if (typeof ResizeObserver === 'undefined') return;
     let hadNoBox = false;
     boxObserver = new ResizeObserver((entries) => {
       if (destroyed) return;
       const r = entries[entries.length - 1].contentRect;
       const noBox = r.width === 0 || r.height === 0;
-      if (hadNoBox && !noBox) pty?.remeasure();
+      if (hadNoBox && !noBox) {
+        if (gpuVisibility && gpuObserver && containerRef) {
+          gpuVisibility.setVisible(true);
+          gpuObserver.unobserve(containerRef);
+          gpuObserver.observe(containerRef);
+        }
+        pty?.remeasure();
+      }
       hadNoBox = noBox;
     });
     boxObserver.observe(containerRef);
@@ -1467,7 +1477,7 @@
         if (document.fonts?.status === 'loading') {
           try { await document.fonts.ready; } catch {}
         }
-        if (!pty || !containerRef || destroyed) return;
+        if (!pty || !containerRef || destroyed || exited) return;
         if (!hasTerminalBox(containerRef)) {
           waitForBox();
           return;
