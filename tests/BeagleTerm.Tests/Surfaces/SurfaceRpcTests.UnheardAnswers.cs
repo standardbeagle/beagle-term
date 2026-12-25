@@ -539,7 +539,7 @@ public partial class SurfaceRpcTests
         var rig = file.Rig();
         var mailed = new List<BeagleTerm.SessionServer.Posts.Post?>();
         await CallAsync(rig, rig.Cli, "surface.post", Approval());
-        await WaitAsync(rig, 1);
+        await WaitAsync(rig, waitMs: 1);
         Result(await PressAsync(rig, "approve"));
         await WaitAsync(rig, ack: [IdOf(Assert.Single(await WaitAsync(rig)))]);
         rig.Handler.Delivery.Mail = (_, _, post) => mailed.Add(post);
