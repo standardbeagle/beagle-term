@@ -49,6 +49,9 @@ survive GUI reloads and reconnects but not a daemon restart.
   hosts without post support, the strip shows interview chips. The strip draws `panel` surfaces only where there is no pane around it.
   Overlay and inline placements are not drawn yet. An interview (`app: "beagle-interview/1"`) is the exception, whatever its placement:
   see Apps below.
+- `terminal`: the terminal it is about, `{processId, name}`, when the emitter named another than its own
+  (`%N`, process id or name; the daemon finds it, and refuses one it cannot find). An update that does
+  not name one keeps it. The card then has a "Go to <name>" button.
 - `state`: `fresh`, `stale` (the emitter is recomputing), `closed` (the owner exited; see below).
 
 | kind | required data | notes |
