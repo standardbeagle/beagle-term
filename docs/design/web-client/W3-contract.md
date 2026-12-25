@@ -184,6 +184,16 @@ challenge ones above, `401 bad-challenge` (unknown, used, or for another card/de
 | `bad-signature` | `bad-origin` | `bad-rp` | `no-user-verification` | `sign-count`, `410 gone` (the card is no longer
 open), `503 unavailable`.
 
+**`POST /api/scope/challenge`** `{ scope: "chats" }` → the same payload as the consent challenge. The device asks to
+have one of its own scopes turned on. The challenge is `nonce(16) ‖ SHA-256("beagleterm-scope-v1\n" deviceId "\n"
+scope)`: single use, 60 s. Refusals: `403 forbidden` (no `approve` scope), `403 not-grantable` (any scope but `chats`:
+those are turned on at the computer), `409 not-registered`, `400 bad-request`, `429 rate-limited`.
+
+**`POST /api/scope/grant`** `{ scope, credentialId, clientDataJSON, authenticatorData, signature }` →
+`{ granted: true, scope }`. Verified as a consent answer is; then the scope is added to the device's row if the row has
+`approve` at that moment (else `403 forbidden`), and the device's open sockets have it at once. Every refusal consumes the
+challenge; the `401` words are the consent answer's.
+
 Secrets and SSH credential prompts are not consent cards: no scope or assertion reaches `secret:*` or `auth:*`, and a
 secret store is approved only by the local window.
 
@@ -221,7 +231,8 @@ ticks it on the approval card, and can be turned on or off per device in Setting
 (§3.6). `approve` is off unless the user ticks it on the approval card or turns it on per device in Settings › Remote
 access (`remote:setApprove`), and is revocable the same way. `agents` ("Start agents") is off until the user turns it
 on per device in Settings › Remote access (`remote:setStartAgents`), and is revocable the same way. `files` ("Transfer
-files") likewise (`remote:setFiles`). `approve`'s socket list is empty: a consent card is answered only
+files") likewise (`remote:setFiles`). `chats` ("Agent chats") likewise (`remote:setChats`), and a device with `approve`
+may also turn it on for itself with a fresh assertion (`/api/scope/*`, §2.5). `approve`'s socket list is empty: a consent card is answered only
 over `/api/consent/*` with a fresh WebAuthn assertion (§2.5), never by a frame — `surface:action` on a `beagle-` id is
 refused whatever the device's scopes.
 

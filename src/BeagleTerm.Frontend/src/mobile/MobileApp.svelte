@@ -362,7 +362,7 @@
         <button type="button" class="primary" onclick={() => void begin()}>Try again</button>
       </section>
     {:else if store && chats && view === 'chats'}
-      <ChatsView {chats} {scopes} hostName={chatHostName} />
+      <ChatsView {chats} {scopes} {approvals} onscopes={readScopes} hostName={chatHostName} />
     {:else if store && inbox && view === 'terminals'}
       {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}
         <p class="banner" role="alert" data-testid="mobile-unreachable"><strong>{hostName(h)}</strong> {h.reason}</p>
@@ -450,7 +450,7 @@
   {#if store && project && !opened && !openedChat}
     {#key project.id}
       <ProjectScreen {store} transport={transport ?? undefined} {scopes} group={project} onclose={() => (project = null)}
-        {canRun} chats={chats ?? undefined} />
+        {canRun} chats={chats ?? undefined} {approvals} onscopes={readScopes} />
     {/key}
   {/if}
 
