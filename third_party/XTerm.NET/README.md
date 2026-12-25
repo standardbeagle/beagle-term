@@ -44,6 +44,8 @@ independently:
   host can drop state a full reset ends (the daemon's OSC 7501 program-status records).
 - **Reflow on resize** — width changes clipped long lines and left wrapped ones broken at the old
   margin.
+- **A wrap mark ends** — a line feed to a row, and an erase of it, clear `IsWrapped`, as xterm.js does. The mark stayed, so a
+  reflow joined two lines and moved the cursor.
 
 `EMULATOR-GAPS.md` in the fork lists what is still *not* implemented and the symptom each
 omission produces. Read it before debugging a rendering problem — most gaps fail silently.
