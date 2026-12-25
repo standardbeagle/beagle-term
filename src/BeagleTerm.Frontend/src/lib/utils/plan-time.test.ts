@@ -60,6 +60,7 @@ describe('what is drawn', () => {
     const a = account('a', 'claude', 'A', { refillsAt: NOW + 8 * HOUR, emptyFrom: NOW + HOUR, emptyUntil: NOW + 3 * HOUR });
     expect(kinds(accountLane(a, axis))).toEqual(['running', 'could', 'away']);
     expect(accountLane(account('a', 'claude', 'A', { leftPct: null }), axis).note?.text).toBe('limit not known');
+    expect(accountLane(account('a', 'claude', 'A', { emptyFrom: null, refillsAt: NOW - MIN }), axis).note?.text).toBe('was to refill, not read since');
     // No refill time of the limit that runs out: to the edge, and nothing is claimed.
     expect(accountLane(a, axis).bars[2]).toMatchObject({ to: NOW + 12 * HOUR, label: 'Empty, refill time not known' });
   });

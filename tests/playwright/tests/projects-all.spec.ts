@@ -115,6 +115,8 @@ if (SCENE_FILE) {
   test('larger text: the page folds, and nothing is cut off', async ({ browser, baseURL }) => {
     await open(browser, baseURL, SIZES[0], scenes.normal(), async (w) => {
       await w.openPage();
+      // A browser panel under the page would show itself again, and take the keyboard there.
+      await expect(w.page.locator('.desktops-row')).toHaveAttribute('inert', '');
       await expect(w.frame().getByTestId('plan-piece').first()).toBeVisible();
       expect(await w.frame().evaluate((e) => parseFloat(getComputedStyle(e.querySelector('h3')!).fontSize))).toBeGreaterThan(20);
       expect(await overflowing(w.frame())).toEqual([]);
