@@ -465,8 +465,7 @@ func splitAtDashes(args []string) ([]string, []string, bool) {
 
 func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	flags, words, hasDashes := splitAtDashes(args)
 	asJSON := hasFlag(flags, "--json")

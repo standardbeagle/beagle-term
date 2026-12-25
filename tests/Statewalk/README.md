@@ -34,6 +34,9 @@ Never edit a page. After a change to a model run `tman state-docs` (statewalk on
 `StateDocsTests` (fast gate) fails when a model and its page are out of step, and `tman state-docs -Check`
 compares the whole text, where statewalk is installed.
 
+The models under `models/window/` are the window's own lifecycles, driven against its TypeScript by a driver of their own (see
+"The window driver" below).
+
 Some models are checked only, because their cases are driven by .NET tests, by the page's own tests, or need two
 processes. They live in `models/checked/`, and each one's header says so in a line that begins `Checked only:` or `Check and TLC
 only:` and names what drives its cases, so its page says it too. `testwalk.kdl` names each directory once, with a glob
@@ -45,6 +48,14 @@ their headers.
 A model under `unprotected/` (beside its model, in either directory) is the model it names without its protection. It is evidence that the rule needs the
 protection, so it must fail `statewalk check`: generating the pages stops when one passes.
 
+## The window driver
+
+`src/BeagleTerm.Frontend/scripts/statewalk-driver.mjs` speaks the same protocol on node. Vite loads the window's modules
+with its server build (`$state` is a plain variable and effects do not run, so no component is driven), happy-dom stands in for the page, and the real message bus talks to the scenario, which plays the
+backend. Timers are node's mock timers, so a deadline passes at once. The scenarios are in
+`src/BeagleTerm.Frontend/src/test-setup/statewalk/`, one file per fixture, found by its `export const fixture`; what it plays is in its header. The type check covers them. It
+draws nothing: what is on screen, focus and typing stay with the mounted tests.
+
 ## The driver
 
 `BeagleTerm.Statewalk.Driver` speaks statewalk's driver protocol v1 itself (no Statewalk.DriverKit, so the repo
@@ -52,88 +63,29 @@ needs nothing from outside nuget.org). It is a **test host**: it runs the daemon
 process and sends them the JSON-RPC requests `bctl` and the MCP tools send. That is what makes the clock
 movable: a lease's 2-minute TTL, the over-use check's 60-second debounce and 5-minute escalation, and a status
 record's 12-hour age bound run on a `FakeTimeProvider`, and a run's thousands of scenarios take seconds. A
-daemon process has no test clock a client can move. The model's fixture picks the host:
+daemon process has no test clock a client can move. The model's `fixture` picks the driver.
 
-- `runner-a-e2e` (`Fleet/LeaseDriver`): `FleetRpcHandler` over a `FleetLeaseTable` with one resource.
-- `runner-a-one-run` (`Fleet/OveruseDriver`): the over-use check behind `FleetRpcHandler`, over a fake tman
-  (`OveruseDriver.Snapshot`): runner-a with one run whose tree burns the cores and holds the memory the scenario
-  sets, and the machine's pressure and memory in use, polled every 15 s of test time.
-- `lead-and-claude-mate` (`Mailbox/MailboxDriver`): `MessageRpcHandler` over a `ProcessRpcHandler` holding two
-  terminals (a bash lead, a claude mate) and the activity tick (`ActivityPublisher.Poll`) that drives the ping.
-- `host-connected` (`Hosts/HostConnectionDriver`), `host-away-answering` (`Hosts/HostStopDriver`) and
-  `host-away-absent` (`Hosts/HostOvertakenDriver`): the window's
-  `RemoteConnectionManagerBase` over the unit tests' fake host and jumping clock (`FakeHostManager`,
-  `JumpingTimeProvider`, compiled from tests/BeagleTerm.Tests/Helpers). Every wait ends at once, so anything the manager
-  would do later it does now: it is always either asking the host for a connect or doing nothing.
-- `ssh-host-connected` (`Hosts/HostConnectionDriver` over `ModelHost.Ssh`): the real `WorkspaceConnectionManager`;
-  nothing is dialled, the scenario answers each connect (`HostForTest`).
-- the concurrency models' fixtures: see "Concurrency models and the pause points" below.
-- `one-conversation-three-agents`, `a-question-of-an-ended-agent` and `daemon-taking-terminals-back` (`Follow/`): the
-  process, message, surface and post handlers over one `posts.db` (`ResumableDaemon`), with `ConversationFollow` wired as the
-  daemon wires it. The next daemon is another of these over the same files. Only a spawn's own rule writes the evidence of
-  which conversation a terminal runs; that a daemon has settled who runs is set by the driver.
-- `two-downloads-of-one-name` (`Transfers/SaveDownloadDriver`): the window's `LocalFileSaver` saving two files into one folder of
-  the run's temp directory. The driver stands in for the rename and the wait (`FinishedDownload.Steps`): it decides when each
-  happens and whether another program refuses it, and a rename that goes ahead is the real one.
-- `daemon-no-desktops` (`Desktops/DesktopsDriver`): `DesktopRpcHandler` over a `LayoutService` built as the
-  daemon builds it, on a `desktops.db` in the run's temp directory.
-- `claude-quiet` (`Activity/ActivityQuietDriver`): one claude terminal that prints nothing (silence is the test
-  clock's), its hooks sent as `bctl activity hook` sends them, observed through `process.listActivity`.
-- `claude-watched` (`Activity/ActivityWaitDriver`): one claude terminal and another agent's `process.waitActivity` on it.
-  The wait looks only when the scenario raises an event about the terminal, and the terminal's state is observed without
-  reading it (`HandedState`), so a hook that recorded no change shows.
-- `one-prompt-on-two-devices` (`Activity/PromptAnswerDriver`): one claude terminal whose program the driver plays (it draws a
-  menu, moves its highlight on an arrow, and notes what it was asked and heard on Enter), pressed from a window and a phone.
-- `an-answered-prompt-still-up` (`Activity/PromptAskedAgainDriver`): the same played program, which leaves its question up
-  after the answer. The daemon's look at the screen runs on the test clock.
-- `backlog-one-slot` (`Backlog/BacklogSlotDriver`): a backlog with a running cap of one whose item runs a claude terminal,
-  its hooks sent as `bctl activity hook` sends them, with the service's tick after every step. The items behind it start in
-  fake terminals; handler, terminal and service read one test clock.
-- `claude-turn-hooks` (`Activity/HookOrderDriver`) and `agent-turns` (`Activity/OutcomeSettleDriver`): a claude
-  terminal whose hooks (each stamped with when it fired) and reads land in the order the model says; the order of
-  arrival is the interleaving, so no pause point is needed.
-- `a-question-on-two-terminals` (`Activity/QuestionAskedDriver`): a claude terminal whose hook asks and a shell whose
-  `bctl activity report` does, given the same keys through `process.input`; both must agree on whether the user is needed.
-- `handed-agent-turns` (`Activity/HandoverTurnTimesDriver`): a claude terminal and the daemons that hold it in turn, each a
-  process handler with its own activity tick on one test clock. A hand-over is the donor's manifest entry through its JSON
-  into the next one; an older donor is the same entry without its turn.
-- `a-cleared-ask` (`Activity/WaitClearDriver`): a claude terminal that asks, two windows whose clears name the ask each was
-  shown, and the daemons that hold the terminal in turn (as in `handed-agent-turns`). Every look is a new connection.
-- `claude-chat` (`Activity/ClaudeHandoverDriver`): a `/claude` chat on a real session manager whose spawns return
-  `FeedPty`s. A CLI the daemon kills keeps its last words and the end of its output until the model's `report`
-  (`FeedPty.HoldsItsEnd`), so the time between "gone" and "its exit is reported" lasts as long as the scenario wants; the
-  terminal's start is parked in the driver's own spawn (`terminal.spawn`), and the handover's bound runs on the test clock.
-- `chat-with-a-waiting-message` (`Chat/ChatThreadDriver`): the chat queue over its real files, with the agents and the
-  folders played by the driver. The hand-over to the thread's queue parks between its two saves (`chat.thread.saved`); a
-  restart is a second queue over a copy of the files.
-- `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`): the same queue and judge in a project that moves separate work by itself.
-- `chat-being-judged` (`Chat/ChatJudgeDriver`): the chat queue and the judge, with the model, the agent and the folders played
-  by the driver. The judge's answer parks before the queue hears of it (`chat.judge.answered`).
-- `claude-asks-in-rounds` (`Durable/AnswersDriver`) and `lead-and-mate-over-a-file` (`Durable/MailboxDurableDriver`):
-  messages, surfaces and posts over one `posts.db` (`Durable/DaemonOverFiles`). A crash or a live upgrade is a second set
-  of handlers over the same file; a full disk is a trigger in that file that fails the writes; a lost reply is a
-  connection that breaks when it is written to. What is "on disk" is read from the file, past the daemon.
-- `two-hosts-and-a-courier`, `an-old-host-and-two-couriers`, `two-couriers-one-message`, `two-conversations`,
-  `a-note-about-now`, `a-window-and-the-phone-service` and `a-copied-disk` (`Durable/OutboxDrivers`): two hosts' message handlers, each over its own files, and the driver as the courier
-  (`Durable/OutboxHosts`). Each courier step is one `delivery.*` call, so no pause point is needed. The window's own courier
-  (`DeliveryCourier`) is tested in `MessageRpcTests.Delivery`.
-- `an-answer-for-a-host-that-is-away` and `a-desktop-renamed-while-its-host-is-away` (`Durable/GivenDrivers`): the daemons of the computers the user
-  is at and the one the item is for, each over its own files and clock, with the real `post.answer` and the real layout
-  service behind `delivery.accept`. The driver is the courier here too.
-- `two-daemons-one-file` (`Durable/HandoverRequestsDriver`): both daemons of an upgrade at once, with the gate every
-  request goes through (`HandoverGate`) between the client and the old one; a request parked at `handover.admitted` has
-  been let in and has not started. Passing on is the same request to the second daemon's handlers: the socket
-  between them is `LiveUpgradeRequestTests`'.
-- `claude-under-bash` (`Status/ProgramStatusDriver`): one bash terminal whose process table, as the daemon reads
-  it, has claude under it; the terminal and `process.listActivity` read the test clock
-  (`ManagedProcess.StatusClock`, `ProcessRpcHandler.ActivityClock`).
+A driver is a class in `Driver/` that implements `IScenarioDriver` and names its model's fixture in `public const string Fixture`;
+`Fixtures` finds it by that. What it hosts, what each action sends, what is observed and which pause points it uses are in
+its summary: `git grep -n '"<fixture>"' tests/Statewalk` finds the model and its driver. Nothing lists models or drivers, here or in the
+code, since one list is what every branch that adds a model would edit.
+
+To add a model, add these files and edit no list:
+
+1. the model in `models/` (or in `models/checked/`, with its `Checked only:` line);
+2. its variant without the protection in `unprotected/` beside it;
+3. for a driven model, its driver (for one in `models/window/`, its scenario in `src/test-setup/statewalk/`);
+4. its page, by `tman state-docs`.
+
+`StatewalkModelsTests` (fast gate) fails when a driven model has no driver, a driver no model, a model no variant, or a folder
+of models no tier. Pause points are found in the daemon's source.
 
 Common to all:
 
 - Isolation: every reset is a fresh handler, table, clock and temp directory; the process sets
   `BEAGLETERM_INSTANCE=statewalk`, its own `BEAGLE_SERVER_LOG`, and a `BEAGLE_PATHS_FILE` that does not
-  exist. It opens no socket, so it cannot reach a running daemon, the user's desktops or any machine. A terminal
-  is a `FeedPty`: no program, no OS process; what its program prints is fed, what the daemon types is kept.
+  exist. It opens no socket (`a-server-hands-over` opens its own), so it cannot reach a running daemon, the user's desktops or any machine. A terminal
+  is a `FeedPty` (there: a real `cat`): no program, no OS process; what its program prints is fed, what the daemon types is kept.
 - Identity: each terminal is a process id with a token minted by `ProcessTokens`, exactly as the daemon
   mints one per terminal; the window is a connection that declares `window: true`.
 - Environment actions are the one place a driver reaches past the RPC surface, and each driver's summary
@@ -171,40 +123,6 @@ stopped) until the scenario's next step lets it go. An actor that neither parks 
 (on a lock, a gate, a long poll); in the daemon as the model says it stays blocked however long one looks, so a
 scenario's verdict never depends on the machine's speed. The poll model needs no product seam: its fake tman parks
 the poll inside `FleetMachinePoller.Run`.
-
-| model | fixture (driver) | pause points |
-|---|---|---|
-| `lease-takeover-race` | `hub-restarting-holding-l1` (`Fleet/TakeoverDriver`) | `fleet.own.beforeRestore`, `fleet.route.owned` |
-| `lease-exit-race` | `runner-a-free-t1` (`Fleet/LeaseExitDriver`) | `fleet.lease.proven`, `fleet.lease.inserted` |
-| `lease-waiter-race` | `runner-a-held-l1-queued-on-c1` (`Fleet/WaiterDriver`) | `fleet.waiter.untied` |
-| `overuse-escalation-race` | `runner-a-agent-told` (`Fleet/EscalationDriver`) | `fleet.overuse.escalating`, `fleet.overuse.asked` |
-| `machine-poll-race` | `runner-a-hold-waiting` (`Fleet/PollDriver`) | the fake tman's `poll.started`, `poll.printed` |
-| `follow-answer-race` | `a-question-of-an-ended-agent` (`Follow/FollowAnswerDriver`) | `post.answer.addressed` |
-| `follow-clear-race` | `a-terminal-that-went-on` (`Follow/FollowRaceDrivers`) | none: `ConversationFollow.Settled` holds the pass |
-| `reply-has-a-hearer` | `a-notice-with-a-file` (`Follow/ReplyHearerDriver`) | none: `ConversationFollow.Settled` holds a daemon that has just started |
-| `host-stop-race` | `host-away-answering` (`Hosts/HostStopDriver`) | the manager's own calls out, none in the product: `probe.answering` (the fake host), `probe.published` (is this connection usable?), `probe.announcing` (the tab's event handler), `user.telling` (`OnDisconnectedByUser`), `user.cancelled` (the loop's cancel), `probe.told` (the manager's word that the bridge is back) |
-| `host-overtaken-race` | `host-away-absent` (`Hosts/HostOvertakenDriver`) | the manager's own calls out, none in the product: `loop.speaking` (`OnReconnectAttemptStarting`, between a loop's look for a cancel and its word to the tab), `host.answering` (the fake host) |
-| `host-join-replaced` | `host-away-joined` (`Hosts/HostJoinDriver`) | `terminal.woken`: the manager's `JoinerWokeForTests`, where a connect that waited on a reconnect attempt wakes, before it looks again |
-| `host-drop-race` | `host-link-dropping` (`Hosts/HostDropDriver`) | the manager's own calls out, none in the product: `loop.ending` (`OnReconnectLoopEnded`, the earlier loop), `drop.evicted` (`OnConnectionDropped`), `user.telling` (`OnDisconnectedByUser`) |
-| `host-left-and-back` | `host-connected-leaving` (`Hosts/HostLeftAndBackDriver`) | `user.held` (the manager's `HeldForTests`: the host is marked as left, nothing is cancelled) and the manager's own call out `user.telling` (`OnDisconnectedByUser`, before Disconnect tells the tab); `back.said` in the tab's handler, as the next connect says Connected and before its connection is in the registry |
-| `window-subscription` | `window-subscription` (`Hosts/WindowSubscriptionDriver`) | none: the real `DaemonDesktopBackend`, `HostLinks`, routes and forwarding over two connections without a transport, one host used by two names, with a tab on it or without |
-| `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
-| `answer-is-heard` | `agent-asked-without-waiting` (`Durable/AnswerHeardDriver`) | none (the hooks are its order) |
-| `answer-twice-race` | `one-question-in-two-windows` (`Durable/AnswerTwiceRaceDriver`) | `surface.action.checked`, `post.answer.addressed` |
-| `answer-changed-race` | `a-question-a-program-may-change` (`Follow/AnswerChangedDriver`) | `post.answer.addressed` |
-| `prompt-answer-race` | `one-prompt-on-two-devices` (`Activity/PromptAnswerDriver`) | `prompt.answer.checked` |
-| `prompt-asked-again` | `an-answered-prompt-still-up` (`Activity/PromptAskedAgainDriver`) | none (the test clock is its order) |
-| `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
-| `backlog-folder-race` | `two-items-in-one-project` (`Backlog/BacklogFolderDriver`) | the driver's own source: `Claim` answers when the step says so |
-| `chat-thread-race` | `chat-with-a-waiting-message` (`Chat/ChatThreadDriver`) | `chat.thread.saved` |
-| `chat-auto-move-race` | `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`) | `chat.judge.answered` |
-| `chat-judge-race` | `chat-being-judged` (`Chat/ChatJudgeDriver`) | `chat.judge.answered` |
-| `tile-start-race` | `one-tile-in-two-windows` (`Durable/TileStartRaceDriver`) | `process.spawn.claimed`, `process.spawn.recorded` |
-| `user-consent-race` | `an-agent-asks-the-user` (`Durable/UserConsentDriver`) | `consent.timeUp` |
-| `secret-store-race` | `a-host-asks-to-store-a-secret` (`Secrets/SecretStoreDriver`) | `secret.store.declining` |
-| `powershell-load-race` | `no-session-yet` (`PowerShell/LoadDriver`) | the driver's own load: `load.halfway` |
-| `db-limit-race` | `an-endless-db-query` (`Database/DbLimitDrivers`) | `db.query.stepping` |
-| `db-limit-thread-race` | `no-db-limit-set` (`Database/DbLimitDrivers`) | `db.limits.leaving` |
 
 ## Not covered
 

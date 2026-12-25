@@ -1,0 +1,87 @@
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+using Daemon = BeagleTerm.SessionServer.SessionServer;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// The window an attach leaves holding a terminal is the one that hears of its end, whatever happens while the attach is
+/// under way. The tests act at the moment the displaced window is told, which is after the claim and before the reply.
+/// </summary>
+[Trait("Category", "Integration")]
+public class AttachOwnerTests
+{
+    /// <summary>Two windows take a terminal over, one from the other: the last one has it, and hears its end.</summary>
+    [Fact]
+    public async Task TheWindowThatTookItLast_HearsItsEnd()
+    {
+        await using var daemon = Daemon.CreateIsolatedForTests();
+        await using var last = await DaemonWireClient.ConnectAsync(daemon);
+        ManagedProcess? process = null;
+        await using var first = await DaemonWireClient.ConnectAsync(daemon, beforeLine: OnDisplaced(() =>
+            AttachAsync(last, process!, takeover: process!.AttachedClientId).WaitAsync(TestTimeouts.Hang).GetAwaiter().GetResult()));
+        await using var second = await DaemonWireClient.ConnectAsync(daemon);
+        process = await SpawnAsync(daemon, first);
+
+        await AttachAsync(second, process, takeover: process.AttachedClientId);
+        await second.WaitForNotificationAsync("process.displaced");
+        Assert.Equal(process.AttachedClientId, daemon.ProcessHandlerForTests.HolderClientIdOf(process.Id));
+
+        await AskAsync(last, "process.input", new
+        {
+            processId = process.Id,
+            data = Convert.ToBase64String(OperatingSystem.IsWindows() ? "exit\r"u8 : "\u0004"u8),
+        });
+        await last.WaitForNotificationAsync("process.exited");
+        Assert.DoesNotContain(second.Notifications(), n => DaemonWireClient.MethodOf(n) == "process.exited");
+    }
+
+    /// <summary>The window goes away while its attach is under way, and what it held was released before the claim was there.</summary>
+    [Fact]
+    public async Task AWindowThatIsGoneByTheReply_HoldsNothing()
+    {
+        await using var daemon = Daemon.CreateIsolatedForTests();
+        ServerClient? leaving = null;
+        await using var first = await DaemonWireClient.ConnectAsync(daemon, beforeLine: OnDisplaced(() => leaving!.MarkDisconnectCleanupStarted()));
+        await using var second = await DaemonWireClient.ConnectAsync(daemon, beforeLine: (client, _) => leaving = client);
+        var process = await SpawnAsync(daemon, first);
+
+        await AttachAsync(second, process, takeover: process.AttachedClientId);
+
+        var until = DateTime.UtcNow + TestTimeouts.Hang; // the reply goes out just before
+        while (process.AttachedClientId is not null && DateTime.UtcNow < until) await Task.Delay(10);
+        Assert.Null(process.AttachedClientId);
+        Assert.Null(daemon.ProcessHandlerForTests.HolderClientIdOf(process.Id));
+    }
+
+    private static Action<ServerClient, string> OnDisplaced(Action act) => (_, line) =>
+    {
+        using var message = JsonDocument.Parse(line);
+        if (message.RootElement.TryGetProperty("method", out var method) && method.GetString() == "process.displaced") act();
+    };
+
+    private static Task<JsonElement> AttachAsync(DaemonWireClient window, ManagedProcess process, string? takeover) =>
+        AskAsync(window, "process.attach", new { processId = process.Id, cols = 80, rows = 24, takeover });
+
+    private static async Task<ManagedProcess> SpawnAsync(Daemon daemon, DaemonWireClient window)
+    {
+        var sm = await AskAsync(window, "sm.connect", new { connectionKind = "local" });
+        var (command, args) = OperatingSystem.IsWindows()
+            ? ("cmd.exe", new[] { "/d", "/k", "echo hello" })
+            : ("/bin/sh", ["-c", "echo hello; exec cat"]);
+        var spawned = await AskAsync(window, "process.spawn",
+            new { sessionManagerId = sm.GetProperty("sessionManagerId").GetString(), cols = 80, rows = 24, command, args, usePty = true });
+        Assert.True(daemon.ProcessHandlerForTests.TryGetLiveProcess(spawned.GetProperty("processId").GetString()!, out var process));
+        await window.WaitForNotificationAsync("process.output"); // the spawn is over
+        return process;
+    }
+
+    private static async Task<JsonElement> AskAsync(DaemonWireClient window, string method, object parameters)
+    {
+        var reply = await window.RequestAsync(method, parameters);
+        Assert.False(reply.TryGetProperty("error", out var error), $"{method}: {error}");
+        return reply.GetProperty("result");
+    }
+}

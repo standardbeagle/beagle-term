@@ -117,6 +117,9 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         return false;
     }
 
+    /// <summary>The terminal a surface names as the one it is about (<see cref="TerminalReference"/>).</summary>
+    internal Func<string, TerminalReference.Answer> LocateTerminal { get; set; } = TerminalReference.Answer.Unknown;
+
     /// <summary>The repository a directory is in (the daemon's shared cache when wired). Never throws.</summary>
     internal Func<string?, BeagleTerm.Capabilities.RepoIdentity> ResolveRepo { get; set; } = SafeResolve;
 
@@ -126,16 +129,25 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         _resolve = resolve;
         Store = store ?? new SurfaceStore();
         Delivery = new Posts.AnswerDelivery(Store, posts ?? new Posts.PostStore(null)) { SurfacePostClosed = Archived, QuestionSettled = SettleUserWait };
+        Delivery.CwdOf = CwdOfOwner;
         Consent = new UserConsent(Store);
+        Store.AnsweredOver = () => Delivery.CloseAnswered();
         Store.Changed = r =>
         {
-            Broadcast("surface.changed", new { surface = Wire(r) });
+            // As it stands when it is said: another client may have changed or closed it since.
+            Announcements.Say(() =>
+            {
+                if (Store.Get(r.OwnerProcessId, r.Id) is { } now) Broadcast("surface.changed", new { surface = Wire(now) });
+            });
             // A question redrawn while it waits on the user: its post shows what it shows now.
             if (r.Review is { State: SurfaceReview.Pending }) Delivery?.Refreshed(r);
             // A question its emitter finished without an answer: its open post shows the end and closes, as withdrawn.
             else if (r.Finished) Delivery?.Finished(r);
         };
-        Store.Removed = (owner, id, reason) => Broadcast("surface.removed", new { ownerProcessId = owner, id, reason });
+        Store.Removed = (owner, id, reason) => Announcements.Say(() =>
+        {
+            if (Store.Get(owner, id) is null) Broadcast("surface.removed", new { ownerProcessId = owner, id, reason });
+        });
         Register("surface.post", RpcWork.Plumbing, HandlePost);
         Register("surface.publish", RpcWork.Plumbing, HandlePublish);
         Register("surface.update", RpcWork.Plumbing, HandleUpdate);
@@ -186,7 +198,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     {
         Delivery = new Posts.AnswerDelivery(Store, posts)
         {
-            SurfacePostClosed = Archived, Answered = Delivery.Answered, QuestionSettled = SettleUserWait,
+            SurfacePostClosed = Archived, Answered = Delivery.Answered, QuestionSettled = SettleUserWait, CwdOf = CwdOfOwner,
         };
         return Delivery;
     }
@@ -205,6 +217,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     {
         Consent.ForgetProcess(processId);
         // What it asked can no longer take an answer: its posts are resolved, kept as the record, before the store drops it.
+        Delivery.FileAnswers(processId);
         Delivery.OwnerGone(processId);
         Store.OwnerGone(processId);
     }
@@ -251,6 +264,8 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
 
     /// <summary>Where a terminal is now: its pane's cwd (kept current), else where it was started.</summary>
     private static string? CwdOf(MessageRpcHandler.Peer owner) => owner.Pane?.Cwd ?? owner.Process.LaunchCwd;
+
+    private string? CwdOfOwner(string ownerId) => _resolve(ownerId) is { } owner ? CwdOf(owner) : null;
 
     internal object ArchiveWire(Posts.Post p, bool withData) => new
     {
@@ -302,6 +317,8 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     /// <summary>Clients subscribed to surface changes now (tests).</summary>
     internal int SubscriberCountForTest => _subscribers.Count;
 
+    internal Announcements Announcements { get; } = new("surfaces");
+
     /// <summary>A string's size in UTF-8 bytes — what every surface limit is stated in.</summary>
     private static int Utf8(string? s) => s is null ? 0 : Encoding.UTF8.GetByteCount(s);
 
@@ -329,6 +346,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         kind = r.Kind,
         title = r.Title,
         placement = r.Placement,
+        terminal = r.Terminal?.Wire(),
         data = r.Data,
         actions = r.Actions.Select(a => new
         {
@@ -342,6 +360,8 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             ? new { state = v.State, since = v.Since.ToString("O"), cwd = v.Cwd, repo = v.Repo }
             : null,
         published = r.Published,
+        chosen = r.Chosen is { } c ? new { actionId = c.ActionId, at = c.At.ToString("O") } : null,
+        keep = r.Keep,
     };
 
     private static object EventWire(SurfaceEvent e) => new
@@ -489,6 +509,11 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     private static Task NoSurfaceAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
         RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
 
+    /// <summary>A wait on a page that is not up any more would ask nobody.</summary>
+    private static Task ClosedItselfAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        RefuseAsync(client, request, new("The user answered that page and it has closed: post it again to ask something new",
+            new { reason = "answered-closed" }), ct);
+
     /// <summary>A published widget changes only by being published again, so its document stays the validated one.</summary>
     private static Task PublishedAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
         RefuseAsync(client, request, new("That id is a published widget: publish it again to change it",
@@ -523,18 +548,26 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         }
         var outcome = Build(owner, carrier, request.GetStringParam("id"), request.GetStringParam("kind"),
             request.GetStringParam("title"), request.GetStringParam("placement"), request.GetParam("data"),
-            request.GetParam("actions"), request.GetStringParam("state"), Store.Get(owner.Id, request.GetStringParam("id") ?? ""));
+            request.GetParam("actions"), request.GetStringParam("state"), Store.Get(owner.Id, request.GetStringParam("id") ?? ""),
+            keep: request.GetStringParam("keep"));
         if (outcome.Refusal is { } bad)
         {
             await RefuseAsync(client, request, bad, ct);
             return;
         }
-        var (put, stored) = Store.PutAndGet(outcome.Record!);
+        var about = TerminalReference.Read(request.GetParam("terminal"), LocateTerminal);
+        if (about.Error is not null)
+        {
+            await RefuseAsync(client, request, new(about.Error, new { reason = about.Reason }), ct);
+            return;
+        }
+        var (put, stored) = Store.PutAndGet(outcome.Record! with { Terminal = about.Terminal });
         if (PutRefusal(put) is { } refusal)
         {
             await RefuseAsync(client, request, refusal, ct);
             return;
         }
+        Store.DropValues(owner.Id, stored.Id);
         ServerLog.Log($"surface.post: {owner.Id}/{stored.Id} kind={stored.Kind} placement={stored.Placement} bytes={stored.Bytes}");
         await client.ReplyAsync(request, new { surface = Wire(stored) }, ct);
     }
@@ -621,24 +654,35 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             request.GetParam("actions") is { } a ? a : null,
             request.GetStringParam("state") ?? prior.State,
             prior,
-            keepActions: request.GetParam("actions") is null);
+            keepActions: request.GetParam("actions") is null, keep: request.GetStringParam("keep") ?? prior.Keep);
         if (outcome.Refusal is { } bad)
         {
             await RefuseAsync(client, request, bad, ct);
             return;
         }
-        var (put, stored) = Store.PutAndGet(outcome.Record!);
+        // Not named: it stays about the terminal it was about. A null says it is about the emitter's own again.
+        var terminal = request.GetParam("terminal");
+        var about = TerminalReference.Read(terminal, LocateTerminal);
+        if (about.Error is not null)
+        {
+            await RefuseAsync(client, request, new(about.Error, new { reason = about.Reason }), ct);
+            return;
+        }
+        var (put, stored) = Store.PutAndGet(outcome.Record! with { Terminal = terminal is null ? prior.Terminal : about.Terminal }, update: true);
         if (PutRefusal(put) is { } refusal)
         {
             await RefuseAsync(client, request, refusal, ct);
             return;
         }
+        // New content to act on is a new question; a title or a state ("Signing in...") is not.
+        if (stored.Actions.Count > 0 && (prior.Data.GetRawText() != stored.Data.GetRawText() || !prior.Actions.SequenceEqual(stored.Actions)))
+            Store.DropValues(owner.Id, stored.Id);
         await client.ReplyAsync(request, new { surface = Wire(stored) }, ct);
     }
 
     internal (SurfaceRecord? Record, Refusal? Refusal) Build(MessageRpcHandler.Peer owner, string carrier,
         string? id, string? kind, string? title, string? placement, JsonElement? data, JsonElement? actions,
-        string? state, SurfaceRecord? prior, bool keepActions = false)
+        string? state, SurfaceRecord? prior, bool keepActions = false, string? keep = null)
     {
         if (!IsCleanId(id))
             return (null, new("'id' must be 1-64 letters, digits, '-', '_', '.' or ':'", new { reason = "bad-id" }));
@@ -674,7 +718,8 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         var bytes = Utf8(raw) + Utf8(title) + parsed.Sum(a => Utf8(a.Label) + Utf8(a.Effect.Target)
             + Utf8(a.Effect.Command) + 32);
         var record = new SurfaceRecord(id!, owner.Id, new SurfaceEmitter(owner.Id, owner.Name, owner.PaneId), carrier,
-            kind, CleanText(title, MaxTitleChars), placement, d.Clone(), parsed, state, Store.NextSeq(), DateTime.UtcNow, bytes);
+            kind, CleanText(title, MaxTitleChars), placement, d.Clone(), parsed, state, Store.NextSeq(), DateTime.UtcNow, bytes,
+            Keep: CleanText(keep, MaxTitleChars) is { Length: > 0 } reason ? reason : null);
         return (record, null);
     }
 
@@ -726,6 +771,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             return;
         }
         var closing = IsCleanId(id) ? Store.Get(ownerId, id!) : null;
+        if (closing is not null) Delivery.FileAnswers(ownerId, closing.Id);
         // The user's dismissal goes the one answer path (the surface leaves, the emitter hears it, its post closes);
         // the emitter closing its own surface withdraws its question.
         if (closing is null || !(byUser ? Delivery.Dismiss(ownerId, id!) : Store.Remove(ownerId, id!, reason)))
@@ -847,9 +893,16 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
 #if STATEWALK_SEAMS
         StatewalkSeams.At("surface.action.checked");
 #endif
-        var (result, answered) = Delivery.Deliver(ownerId, id!, actionId!, values, partial: partial, shown: surface);
+        // Another press after one was given is the user changing their mind, and the window says so; without that it is a press too many.
+        var change = request.GetParam("change") is { ValueKind: JsonValueKind.True } && declared is not null;
+        var (result, answered) = Delivery.Deliver(ownerId, id!, actionId!, values, partial: partial, shown: surface, change: change);
         if (result == Posts.AnswerDelivery.Result.Changed)
         {
+            if (Store.Get(ownerId, id!) is null)
+            {
+                await RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
+                return;
+            }
             await RefuseAsync(client, request, new(Posts.PostRpcHandler.SupersededMessage, new { reason = Posts.PostRpcHandler.Superseded }), ct);
             return;
         }
@@ -860,14 +913,26 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         }
         if (result == Posts.AnswerDelivery.Result.Answered)
         {
+            if (Store.Get(ownerId, id!) is { Chosen: { } given, Review: null })
+            {
+                await RefuseAsync(client, request, new("You answered this already",
+                    new { reason = "answer-given", actionId = given.ActionId, at = given.At.ToString("O") }), ct);
+                return;
+            }
             // First answer wins: told where it was given, as post.answer is, until the emitter posts the surface again.
             var first = Posts.PostRpcHandler.AlreadyAnswered(answered);
             await RefuseAsync(client, request, new(first.Message!, first.Data!), ct);
             return;
         }
+        if (result == Posts.AnswerDelivery.Result.OwnerGone)
+        {
+            await RefuseAsync(client, request, new("The terminal that asked has ended, so nobody got this", new { reason = "owner-gone" }), ct);
+            return;
+        }
         if (result != Posts.AnswerDelivery.Result.Delivered)
         {
-            await RefuseAsync(client, request, new("The emitter is not taking events", new { reason = "queue-full" }), ct);
+            await RefuseAsync(client, request, new("The terminal that asked has too many answers it has not read. Try again later",
+                new { reason = "queue-full" }), ct);
             return;
         }
         ServerLog.Log($"surface.action: {ownerId}/{id} action={actionId}");
@@ -961,13 +1026,15 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         // the surface was redrawn since, for something new: then it asks that, and the old act is only handed over.
         var unheard = await Store.OfferEventsAsync(owner.Id, surfaceId, TimeSpan.Zero, claim: false, ct);
         var asksAnew = surfaceId is not null && unheard.Count > 0
-            && Store.Get(owner.Id, surfaceId) is { Review: null } redrawn && redrawn.UpdatedAt >= unheard[^1].At;
+            && Store.Get(owner.Id, surfaceId) is { Review: null, Chosen: null } redrawn && redrawn.UpdatedAt >= unheard[^1].At
+            && !Store.IsHeldValue(owner.Id, unheard[^1].EventId); // its mail was read, and this is the wait for its value
         if (wait <= TimeSpan.Zero || (unheard.Count > 0 && !asksAnew))
         {
             var now = ack is null ? await Store.OfferEventsAsync(owner.Id, surfaceId, TimeSpan.Zero, claim: true, ct) : unheard;
             await GiveAsync(client, request, owner.Id, now, ack is not null, ct);
             return;
         }
+        if (surfaceId is not null && Store.ClosedAnswered(owner.Id, surfaceId)) { await ClosedItselfAsync(client, request, ct); return; }
         // Waiting on a surface it has up is waiting on the user: the terminal says so (needs-input), and
         // the window rings its tab and notifies, as for any prompt (ManagedProcess.BeginUserWait).
         var asks = wait > TimeSpan.Zero && surfaceId is not null && Store.Get(owner.Id, surfaceId) is { State: not "closed" } shown
@@ -979,13 +1046,13 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         // after a timeout) keeps its first moment and its project.
         if (asks is not null && Store.Get(owner.Id, surfaceId!) is { } asked && !UserConsent.IsConsent(asked))
         {
-            Store.SetReview(owner.Id, surfaceId!, r => r.Review is { State: SurfaceReview.Pending } pending
-                ? pending
-                : NewReview(owner));
+            Store.Asks(owner.Id, surfaceId!, () => NewReview(owner));
             // Waiting on it is the daemon's proof it asks: it is a post now, in its project's queue.
             if (Store.Get(owner.Id, surfaceId!) is { Review: { State: SurfaceReview.Pending } review } waited)
                 Delivery.Opened(waited, review.Cwd, review.Repo, owner.Process.LaunchCwd);
         }
+        // It closed since it was looked at above, before this wait could ask anew.
+        if (surfaceId is not null && Store.ClosedAnswered(owner.Id, surfaceId)) { await ClosedItselfAsync(client, request, ct); return; }
         // Keyed by the surface: the answer settles it (Delivery → SettleUserWait) the moment it is recorded, so a
         // long-poll that outlives it (a second wait on this surface, a caller gone mid-poll) no longer counts.
         var userWait = asks is not null ? owner.Process.BeginUserWait(surfaceId!, asks) : null;
@@ -1001,33 +1068,35 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// Writes a wait's reply. For a client that does not acknowledge, the written reply is the acknowledgement: a write
-    /// that failed (the connection is gone) puts the events back for its next wait.
+    /// Writes a wait's reply. For a client that does not acknowledge, the written reply is the acknowledgement. A reply
+    /// nobody reads (the connection is gone) leaves the events for the next wait, and mails them.
     /// </summary>
     private async Task GiveAsync(ServerClient client, JsonRpcRequest request, string ownerId, IReadOnlyList<SurfaceEvent> events,
         bool acknowledges, CancellationToken ct)
     {
         var wire = events.Select(EventWire).ToArray();
-        if (acknowledges)
-        {
-            await client.WriteResponseAsync(request.Id, new { events = wire, needsAck = true }, ct);
-            return;
-        }
+        // Asked before the write: a client that has read its reply may close at once. The wait outlives the connection, and
+        // while it is open what the user does is not mailed (AnswerDelivery.Mailed), so a wait nobody reads says so below.
+        var live = client.IsLiveHolder;
+        var ids = events.Select(e => e.EventId).ToArray();
+        // One that acknowledges is still given them until it does, and claims nothing.
+        var given = acknowledges ? null : Store.Giving(ownerId, ids);
         var written = false;
         try
         {
-            await client.WriteResponseAsync(request.Id, new { events = wire }, ct);
-            written = !client.IsFaulted;
+            if (acknowledges) await client.WriteResponseAsync(request.Id, new { events = wire, needsAck = true }, ct);
+            else await client.WriteResponseAsync(request.Id, new { events = wire }, ct);
+            written = live && !client.IsFaulted;
         }
         finally
         {
             if (events.Count > 0)
             {
-                var ids = events.Select(e => e.EventId).ToArray();
-                if (written) Store.Heard(ownerId, ids);
+                if (written) given?.Heard();
                 else
                 {
-                    Store.Release(ownerId, ids);
+                    if (given is null) Store.Release(ownerId, ids);
+                    else given.Lost();
                     ServerLog.Log($"surface.waitEvent: the reply to {ownerId} was lost; {ids.Length} act(s) kept for its next wait");
                 }
             }

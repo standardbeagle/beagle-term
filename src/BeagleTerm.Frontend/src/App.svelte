@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { startSendRefusals } from '$lib/stores/send-refusals';
-  import { loadSettingsOverlay, loadProjectPanel } from '$lib/components/lazy-components';
+  import { loadSettingsOverlay, loadPlanHost, loadProjectPanel } from '$lib/components/lazy-components';
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import { closeDesktopQuestion } from '$lib/utils/desktop-menu';
   import { startProcessLook } from '$lib/stores/process-look.svelte';
@@ -106,6 +106,7 @@
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import { projectPanel } from '$lib/stores/project-summary.svelte';
+  import { planView } from '$lib/stores/plan-view.svelte';
   import { showTerminal } from '$lib/stores/show-terminal';
   import { unplacedStore } from '$lib/stores/unplaced.svelte';
   import type { FleetAgent } from '$lib/types/fleet';
@@ -171,7 +172,7 @@
   import { startWindowCalls } from '$lib/stores/window-call-wiring';
   import { startDesktopSync } from '$lib/stores/desktop-sync';
   import { hostLinks } from '$lib/stores/host-links.svelte';
-  import { connectionKindFromString } from '$lib/utils/connection';
+  import { connectionKindFromString, hostKeyOfRouteId } from '$lib/utils/connection';
   import type { ConnectionEntry } from '$lib/utils/connection-autocomplete';
   import { connectedShellHosts, openWindowsShell } from '$lib/stores/windows-shells';
 
@@ -254,6 +255,11 @@
     const id = desktopStore.activeDesktopId;
     untrack(() => centerFocus.noteActiveDesktop(id));
   });
+  // A planning page lies over the desktop: going to another one takes it away.
+  $effect(() => {
+    const id = desktopStore.activeDesktopId;
+    untrack(() => planView.noteDesktop(id));
+  });
 
   let isEmptyDesktop = $derived(
     desktopStore.activeDesktop !== undefined && desktopStore.activeDesktop.processes.length === 0
@@ -322,6 +328,7 @@
     if (!agent.processId) return false;
     const pane = desktopStore.locateDaemonProcessPane(agent.processId);
     if (!pane) return false;
+    planView.close();
     desktopStore.setActiveDesktop(pane.desktopId);
     desktopStore.foregroundProcess(pane.desktopId, pane.processId);
     centerFocus.request(pane.desktopId, { executionId: pane.executionId });
@@ -333,6 +340,11 @@
   function focusProjectTerminal(processId: string): boolean {
     if (!showTerminal(processId)) return false;
     projectPanel.close();
+    if (planView.isOpen) {
+      // The panel was opened from a planning page, which hides the desktop: the terminal takes the keyboard once that is gone.
+      planView.close();
+      void tick().then(() => showTerminal(processId));
+    }
     return true;
   }
 
@@ -364,10 +376,17 @@
   let terminalRef = $derived(overlayManager.activeOverlay?.terminalRef);
 
   // --- Connection handling ---
+  /** The Connection picker: a popup, or on an empty desktop the one the desktop itself shows, which a planning page would hide. */
+  function pickConnection() {
+    if (isEmptyDesktop) planView.close();
+    showConnectionPopup = true;
+  }
+
   function handleSelectConnection(connection: ConnectionEntry) {
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
     showConnectionPopup = false;
+    planView.close();
     if (connection.shell) {
       openWindowsShell(desktopId, connection.shell);
       return;
@@ -406,6 +425,7 @@
     }
 
     showConnectionPopup = false;
+    planView.close();
 
     // The tab this command is for, fixed now: the one in front, or — on an empty desktop — a
     // new local one whose id is minted here so the command can be addressed to it before it
@@ -487,7 +507,7 @@
   });
 
   // The target dialog's `Connect to another machine…` is the Connection picker's Host box.
-  consoleUi.setConnectOther(() => { showConnectionPopup = true; });
+  consoleUi.setConnectOther(pickConnection);
 
   /**
    * New process (Shift+Alt+N, the leader's New terminal) with one CLI per desktop (docs/features/cli.md,
@@ -498,6 +518,7 @@
     const desktop = desktopStore.activeDesktop;
     const cli = cliOf(desktop);
     if (!desktop || !cli) return false;
+    planView.close();
     const target = consoleStore.targetOf(cli);
     const smId = consoleStore.sessionManagerOf(target, cli);
     const sm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
@@ -544,7 +565,7 @@
       case 'dock:focus': focusDock(); break;
       case 'process:kill': desktopStore.killForegroundProcess(); break;
       case 'process:picker': showProcessPicker = true; break;
-      case 'process:new': if (!openTerminalPane()) showConnectionPopup = true; break;
+      case 'process:new': if (!openTerminalPane()) pickConnection(); break;
       case 'desktop:overview': showDesktopOverview = true; break;
       case 'goto:open': openGoto([]); break;
       case 'goto:blocked': void jumpToBlocked(); break;
@@ -631,7 +652,7 @@
         if (desktop && confirm(`Kill every process on "${desktop.name}"? This ends what they are running.`)) desktopStore.killAllProcesses();
         break;
       case 'desktop:shutdown': if (desktop) void desktopShutdowns.one(desktop); break;
-      case 'agent:claude': if (!openTerminalPane('claude')) showConnectionPopup = true; break;
+      case 'agent:claude': if (!openTerminalPane('claude')) pickConnection(); break;
       case 'files:tree': showFileTree = !showFileTree; break;
       case 'files:ports': showPorts = !showPorts; break;
       case 'files:env': showEnvVars = !showEnvVars; break;
@@ -744,6 +765,7 @@
    */
   function focusWork(opts: { restore?: boolean; executionId?: string } = {}) {
     railStore.rememberReturn(null);
+    planView.close();
     // The center takes it once the opened desktop's front is mounted (a chat moved into its pane,
     // a docked terminal's block re-attached) — whatever kind of process is in front. A desktop
     // row (rather than one of its processes) goes back to where focus last was on it. A terminal
@@ -929,6 +951,7 @@
       // "Go to source" is the user asking to be shown it: the keyboard goes with them. It used to
       // stay on the toast, which then closed, leaving focus on the body.
       focus: (target) => {
+        planView.close();
         desktopStore.focusNotificationTarget(target);
         centerFocus.request(target.desktopId);
       }
@@ -992,10 +1015,15 @@
     // A program on a host opened a web page (bctl as $BROWSER): forward its localhost port when
     // the host needs it, then open it in the user's browser or a browser panel — the request's own
     // target if it names one, else the user's "Open web pages in" setting (decided in browser-open.ts).
+    // A page, a card or a notice names its host; a port is forwarded by a session on it.
+    const ensureBrowserPort = (sessionManagerId: string, remotePort: number) => {
+      const host = hostKeyOfRouteId(sessionManagerId);
+      return request<EnsuredPort>('forward:ensure',
+        { sessionManagerId: (host && hostLinks.managerOn(host)) ?? sessionManagerId, remotePort }, { timeoutMs: 30_000 });
+    };
     const browserOpen = createBrowserOpen({
       subscribe: (handler) => on('process:urlRequested', (p) => handler(p as UrlRequestedPayload)),
-      ensurePort: (sessionManagerId, remotePort) =>
-        request<EnsuredPort>('forward:ensure', { sessionManagerId, remotePort }, { timeoutMs: 30_000 }),
+      ensurePort: ensureBrowserPort,
       openExternal: async (url) => { await request('browser:openExternal', { url }); },
       // Which panel and beside whom is the daemon's decision; with none (an in-app link), the desktop given.
       openPanel: async (url, where) => {
@@ -1013,8 +1041,6 @@
     // A terminal's `bctl open --panel` / `browser open|navigate` (window.call, its caller proven by
     // token): the panel goes on that terminal's desktop and loads the port this machine can reach,
     // forwarded exactly as a $BROWSER open is (reachUrl).
-    const ensureBrowserPort = (sessionManagerId: string, remotePort: number) =>
-      request<EnsuredPort>('forward:ensure', { sessionManagerId, remotePort }, { timeoutMs: 30_000 });
     const unwireBrowserPlacement = browserPanelStore.setCallerPlacement({
       paneOf: (processId) => desktopStore.locateDaemonProcessPane(processId),
       reach: (url, processId) => reachUrl(url, desktopStore.sessionManagerOfSource(processId), ensureBrowserPort)
@@ -1110,7 +1136,8 @@
         // A pane showing a chat (main or split): a click on the chat's background must not hand
         // the keyboard to the terminal's input.
         o?.anyChatShown ||
-        o?.iframeState != null;
+        o?.iframeState != null ||
+        planView.isOpen;
       if (overlayActive) return;
       const target = event.target as HTMLElement | null;
       if (target === document.body || target === document.documentElement) {
@@ -1208,7 +1235,7 @@
     <DesktopSidebar
       bind:this={sidebarRef}
       onAttachSession={() => { showAttachSessionDialog = true; }}
-      onNewProcess={() => { showConnectionPopup = true; }}
+      onNewProcess={pickConnection}
       onFocusWork={focusWork}
       onLeaveRail={leaveRail}
       onGoto={(q) => openGoto([], q)}
@@ -1227,7 +1254,10 @@
       <ActionBar />
       <!-- The desktop's tiles and its dock side by side: the dock's columns take their width from the
            tiles, like a split, inside the content area (DockSidebar). -->
-      <div class="desktops-row">
+      <div class="work-area">
+      <!-- Hidden, not removed, under a planning page: its terminals keep their size and go on. Inert as well, since a browser
+           panel makes itself visible again (OverlayStack .browser-slot) and would take the keyboard under the page. -->
+      <div class="desktops-row" class:covered={planView.isOpen} inert={planView.isOpen}>
       {#each desktopStore.desktops as desktop (desktop.id)}
         {@const overlay = overlayManager.getOrCreateOverlay(desktop.id)}
         {@const isActive = desktop.id === desktopStore.activeDesktopId}
@@ -1310,6 +1340,23 @@
         </IsolatedRegion>
       {/if}
       </div>
+      {#if planView.isOpen}
+        <!-- The desktop is hidden meanwhile, so a page that fails says so and has a way out. -->
+        {#snippet planFailed()}
+          <div class="plan-failed" role="alert">
+            <p>This page could not be shown.</p>
+            <button type="button" onclick={() => planView.close()}>Back to the desktop</button>
+          </div>
+        {/snippet}
+        {#await loadPlanHost() then { default: PlanHost }}
+          <svelte:boundary onerror={(error) => recordDiagnostic('render', '[projects]', error)} failed={planFailed}>
+            <PlanHost />
+          </svelte:boundary>
+        {:catch}
+          {@render planFailed()}
+        {/await}
+      {/if}
+      </div>
     </main>
     <ProcessDragGhost />
     {#if showEnvVars}
@@ -1390,7 +1437,7 @@
           <div class="power-menu more-menu" role="menu" tabindex="-1" aria-label="More" data-testid="status-more-menu"
             use:menuKeys={{ close: () => { showMoreMenu = false; moreButton?.focus(); } }}>
             <button type="button" role="menuitem" class="new-session-btn" data-testid="status-menu-new"
-              onclick={() => { showMoreMenu = false; showConnectionPopup = true; }}>
+              onclick={() => { showMoreMenu = false; pickConnection(); }}>
               New session… <small>a terminal on this computer, WSL or SSH</small>
             </button>
             <button type="button" role="menuitem" data-testid="status-menu-switch-process"
@@ -1484,7 +1531,7 @@
   {#if showProcessPicker && desktopStore.activeDesktop}
     <ProcessPicker
       desktop={desktopStore.activeDesktop}
-      onSelect={(pid) => { desktopStore.foregroundProcess(desktopStore.activeDesktopId!, pid); showProcessPicker = false; }}
+      onSelect={(pid) => { planView.close(); desktopStore.foregroundProcess(desktopStore.activeDesktopId!, pid); showProcessPicker = false; }}
       onKill={(pid) => desktopStore.killProcess(desktopStore.activeDesktopId!, pid)}
       onClose={() => { showProcessPicker = false; }}
     />
@@ -1518,7 +1565,7 @@
     <DesktopOverview
       desktops={desktopStore.desktops}
       activeDesktopId={desktopStore.activeDesktopId}
-      onSelectDesktop={(did) => { desktopStore.setActiveDesktop(did); centerFocus.request(did); showDesktopOverview = false; }}
+      onSelectDesktop={(did) => { planView.close(); desktopStore.setActiveDesktop(did); centerFocus.request(did); showDesktopOverview = false; }}
       onOpen={(activate) => { openPlace(activate); showDesktopOverview = false; }}
       onNewDesktop={() => desktopStore.createDesktop()}
       onCloseDesktop={(did) => desktopStore.closeDesktop(did)}
@@ -1651,6 +1698,12 @@
     flex-direction: column;
     position: relative;
   }
+
+  .work-area { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
+
+  .desktops-row.covered { visibility: hidden; }
+
+  .plan-failed { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px; background: var(--surface-base); }
 
   .desktops-row {
     flex: 1;

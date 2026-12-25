@@ -105,6 +105,8 @@ internal sealed class WebApi
             case "/api/consent/answer":
             case "/api/prompt/challenge":
             case "/api/prompt/answer":
+            case "/api/scope/challenge":
+            case "/api/scope/grant":
                 await ApprovalsAsync(context, path, root, origin!);
                 break;
             case WebDownloads.BeginPath:
@@ -185,8 +187,7 @@ internal sealed class WebApi
             await ErrorAsync(context, 405, "method-not-allowed");
             return;
         }
-        var site = request.Headers["Sec-Fetch-Site"].ToString();
-        if ((origin is not null && !_policy.OriginAllowed(origin)) || site is not ("" or "same-origin" or "none"))
+        if (!_policy.OriginAllowed(origin))
         {
             await ErrorAsync(context, 403, "bad-origin");
             return;
@@ -354,6 +355,9 @@ internal sealed class WebApi
             "/api/webauthn/forget" => ApprovalResult.Ok(approvals.Forget(session)),
             "/api/consent/challenge" => approvals.ConsentChallenge(session, o, Str(root, "ownerProcessId"), Str(root, "id"),
                 Str(root, "decision"), Str(root, "sessionManagerId")),
+            "/api/scope/challenge" => approvals.ScopeChallenge(session, o, Str(root, "scope")),
+            "/api/scope/grant" => approvals.ScopeGrant(session, o, Str(root, "scope"), Str(root, "credentialId"), Str(root, "clientDataJSON"),
+                Str(root, "authenticatorData"), Str(root, "signature")),
             "/api/prompt/challenge" => approvals.PromptChallenge(session, o, Str(root, "promptId"), Str(root, "sessionManagerId")),
             "/api/prompt/answer" => await approvals.PromptAnswerAsync(session, o, Str(root, "promptId"), Str(root, "sessionManagerId"),
                 root, Str(root, "credentialId"), Str(root, "clientDataJSON"), Str(root, "authenticatorData"), Str(root, "signature"),
@@ -370,8 +374,12 @@ internal sealed class WebApi
         await JsonAsync(context, 200, result.Value!);
     }
 
-    private static object Describe(DeviceSession s) =>
-        new { deviceId = s.DeviceId, label = s.Label, scopes = s.Scopes, expiresAt = s.ExpiresAt.ToString("o") };
+    /// <summary><c>mayMovePlan</c> is whether the gate lets this device send <c>plan:move</c>, so no page has to know which scope that takes.</summary>
+    private static object Describe(DeviceSession s) => new
+    {
+        deviceId = s.DeviceId, label = s.Label, scopes = s.Scopes, expiresAt = s.ExpiresAt.ToString("o"),
+        mayMovePlan = DeviceGate.Lists(s.Scopes, "plan:move"),
+    };
 
     internal static readonly string ClearedCookie = $"{DeviceSessions.CookieName}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict";
 

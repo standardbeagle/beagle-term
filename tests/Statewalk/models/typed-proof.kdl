@@ -1,0 +1,54 @@
+// An Enter typed into Claude Code while it is short of CPU. Until the program has answered it, nobody knows what the next keys go
+// to: "/exit", Enter, "sudo -i", Enter and a password can all be typed before the program has read the first of them, and its box
+// still stands on the screen. So letters may show in the window only while no Enter is unanswered (TypedEcho.ActsPending).
+//
+// Safety: no letter typed behind the Enter may show before the program has answered it (`none-behind-an-enter`).
+// The unprotected variant, for which statewalk check finds the fault: typed-proof-box-stands (the box on the screen is proof enough).
+//
+// The shell's side of the same rule is TypedKeysDaemonTests, with a shell that was stopped. Driven as typed-shown.kdl is.
+model "typed-proof"
+fixture "claude-behind-an-enter"
+
+actor "user" role="user"
+actor "program" role="host"
+
+machine "Enter" {
+    state "NotTyped" initial=#true terminal=#true observe="the box holds an x that was typed"
+    state "Unread" observe="the terminal has the Enter, the program does not"
+    state "Read" observe="the program has read it, and its box is as it was"
+    state "Answered" terminal=#true observe="the box is empty"
+    instance "enter"
+
+    action "typeEnter" environment=#true description="the user presses Enter" {
+        move from="NotTyped" to="Unread"
+        roles "user"
+        effect instance="letters" from="MayShow" to="Counted"
+    }
+    action "readEnter" environment=#true description="the program reads it" {
+        move from="Unread" to="Read"
+        roles "host"
+    }
+    action "answers" environment=#true description="it draws its box again, empty" {
+        move from="Read" to="Answered"
+        roles "host"
+        effect instance="letters" from="Counted" to="MayShow"
+    }
+}
+
+machine "Letters" {
+    state "MayShow" initial=#true terminal=#true observe="letters typed now may show in the window"
+    state "Counted" terminal=#true observe="only how many keys there are shows"
+    instance "letters"
+}
+
+machine "Spinner" {
+    state "Turning" initial=#true terminal=#true observe="the program redraws all it had"
+    instance "spinner"
+
+    action "turn" environment=#true description="the whole picture again, with the box as it was" {
+        move from="Turning" to="Turning"
+        roles "host"
+    }
+}
+
+invariant "none-behind-an-enter" "(enter is Unread or enter is Read) => letters is Counted"

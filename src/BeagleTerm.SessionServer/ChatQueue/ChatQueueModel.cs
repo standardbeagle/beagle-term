@@ -28,8 +28,12 @@ internal static class ChatQueuePauses
     public const string Permission = "The agent asked for permission.";
     public const string Exited = "The agent is not running.";
     public const string InterruptTimedOut = "The turn did not stop in time, so nothing was sent.";
-    public const string Restored = "Restored after a restart — Resume to continue.";
-    public const string FreshSession = "The agent started a fresh conversation — check the queue still makes sense, then Resume.";
+    public const string Restored = "Restored after a restart.";
+    /// <summary>The next daemon cannot tell, so it does not send them again by itself.</summary>
+    public const string MaybeSent = "BeagleTerm can't tell whether one of these prompts was already sent before the restart. Check, then press Continue.";
+    /// <summary>Written by a server that did not record it.</summary>
+    public const string Unknown = "BeagleTerm can't tell whether you had stopped this queue before the restart.";
+    public const string FreshSession = "The agent started a fresh conversation. Check that these prompts still make sense, then press Continue.";
     public const string NotSaved = "The queue could not be saved, so nothing was sent.";
     public const string ThreadFailed = "The thread's folder could not be made, so the prompt is still here.";
     public const string ThreadNotStarted = "The thread did not start, so the prompt is still here.";
@@ -39,9 +43,9 @@ internal static class ChatQueuePauses
     public const string Resting = "Claude is starting again. This is sent as soon as it is ready.";
     /// <summary>The capacity provider gave no room to start it in time; it is asked again.</summary>
     public const string NoRoom = "Waiting for room to start another agent on this computer.";
-    public const string WakeFailed = "Claude could not be started again. Press Resume to try again.";
+    public const string WakeFailed = "Claude could not be started again. Press Continue to try again.";
     /// <summary>Its start was asked for and nobody can tell whether it runs, so it is not started again by itself.</summary>
-    public const string WakeUnsure = "BeagleTerm can't tell whether Claude started again. Check that it isn't running already, then press Resume to try again.";
+    public const string WakeUnsure = "BeagleTerm can't tell whether Claude started again. Check that it isn't running already, then press Continue to try again.";
 }
 
 /// <summary>One prompt waiting for its turn. Mutated only under its queue's gate.</summary>
@@ -138,7 +142,13 @@ internal sealed record ChatQueueSnapshot(
     // A thread's result waits for the user's next message, which must then go through the queue.
     bool Telling,
     // What this chat's project does with messages that look separate, and since when nothing is judged; null: no judge here.
-    Dictionary<string, object?>? Judge = null)
+    Dictionary<string, object?>? Judge = null,
+    // What is listed here is not on disk: a restart now would lose it. It is written again until it is.
+    bool NotSaved = false,
+    // Why the last save failed; null when everything is on disk.
+    string? SaveProblem = null,
+    // A prompt waits only because it cannot be saved: the user may send it all the same.
+    bool CanSendUnsaved = false)
 {
     public static readonly ChatQueueSnapshot Empty = new([], null, false, null, [], false);
 
@@ -151,6 +161,9 @@ internal sealed record ChatQueueSnapshot(
         ["threads"] = Threads,
         ["telling"] = Telling,
         ["judge"] = Judge,
+        ["notSaved"] = NotSaved,
+        ["saveProblem"] = SaveProblem,
+        ["canSendUnsaved"] = CanSendUnsaved,
     };
 }
 

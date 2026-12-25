@@ -56,6 +56,13 @@ describe('readFrameMessage here', () => {
   });
 });
 
+describe('readFrameMessage pressed', () => {
+  it('takes a press only with the time since it was made', () => {
+    expect(readFrameMessage({ beagle: 1, type: 'pressed', age: 12.5 })).toEqual({ type: 'pressed', age: 12.5 });
+    for (const age of [undefined, -1, NaN, '5']) expect(readFrameMessage({ beagle: 1, type: 'pressed', age })).toBeNull();
+  });
+});
+
 describe('readFrameMessage scroll', () => {
   it('takes a finite, non-negative scroll position only', () => {
     expect(readFrameMessage({ beagle: 1, type: 'scroll', top: 120 })).toEqual({ type: 'scroll', top: 120 });
@@ -114,5 +121,15 @@ describe('nextFrameHeight', () => {
 
   it('gives the room back when the content halves', () => {
     expect(nextFrameHeight(300, 140)).toBe(140);
+  });
+});
+
+describe('readFrameMessage link', () => {
+  it('takes a followed link, bounded', () => {
+    const plain = { middle: false, shiftKey: false, ctrlKey: false, metaKey: false };
+    expect(readFrameMessage({ beagle: 1, type: 'link', href: 'https://example.com/' })).toEqual({ type: 'link', href: 'https://example.com/', ...plain });
+    expect(readFrameMessage({ beagle: 1, type: 'link', href: 'x', middle: true, ctrlKey: 1 })).toEqual({ type: 'link', href: 'x', ...plain, middle: true });
+    expect(readFrameMessage({ beagle: 1, type: 'link', href: 5 })).toBeNull();
+    expect(readFrameMessage({ beagle: 1, type: 'link', href: 'x'.repeat(9000) })).toMatchObject({ href: 'x'.repeat(8193) });
   });
 });

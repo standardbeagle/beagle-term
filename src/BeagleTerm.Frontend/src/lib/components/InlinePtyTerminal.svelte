@@ -48,6 +48,7 @@
   import { createGpuVisibility, type GpuVisibility } from '$lib/terminal/gpu-renderer';
   import { createOutputFlow, type OutputFlow } from '$lib/terminal/output-flow';
   import { questionAnswersOf, type AnswerName } from '$lib/terminal/question-answers';
+  import { hasTerminalBox, onFirstBox } from '$lib/terminal/first-box';
   import { createOutputGate, type OutputGate, type OutputGateMode } from '$lib/terminal/output-gate';
   import { isUserTyping } from '$lib/terminal/input-activity';
   import { inputLatency, registerOutputGate } from '$lib/terminal/input-latency-reporter';
@@ -64,6 +65,9 @@
   import DrainHoldStrip from './DrainHoldStrip.svelte';
   import UnreadTypingStrip from './UnreadTypingStrip.svelte';
   import { TYPIST, unreadTyping } from '$lib/stores/unread-typing.svelte';
+  import { listenForTyping, typingQueues, type InputRefusal } from '$lib/stores/typing-queues.svelte';
+  import { saidByTerminal } from '$lib/terminal/typing-queue';
+  import TypingAtCursor from './TypingAtCursor.svelte';
   import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { spawnedLaunch, type SpawnedLaunch } from '$lib/stores/launch';
   import { on } from '$lib/stores/messages';
@@ -78,6 +82,7 @@
   import type { ExecutionRenderState } from '$lib/types';
   import { bufferText, registerCopySource } from '$lib/utils/block-copy';
   import { screenRuns, textPieces, type TextPiece } from '$lib/terminal/screen-text';
+  import { drawPieces, linkAt } from '$lib/terminal/screen-text-dom';
   import { themeStore } from '$lib/theme/theme.svelte';
   import { typographyStore } from '$lib/theme/typography.svelte';
   import { isInlinePtyExitWatched, publishInlinePtyExited } from '$lib/stores/inline-pty-exits';
@@ -172,6 +177,9 @@
   function sendTyped(id: string, data: string, answers?: AnswerName) {
     const manager = routeManager(id);
     unreadTyping.noteTyped({ executionId: _executionId, processId: id, ownerProcessId, sessionManagerId: manager, program: programName });
+    // What the user types goes through the terminal's queue. What the terminal says by itself is never kept.
+    if (!answers && !saidByTerminal(data)) return typingQueues.type(id, data);
+    if (typingQueues.dropsReport(id, data)) return;
     const correlationId = processStore.sendInput(id, data, manager, { typist: TYPIST, answers });
     inputCorrelations.add(correlationId);
     if (inputCorrelations.size > INPUT_CORRELATIONS_MAX) {
@@ -179,6 +187,9 @@
       if (oldest !== undefined) inputCorrelations.delete(oldest);
     }
   }
+  /** Bound to its process: the letters of a late one are drawn over this terminal. */
+  let boundTerminal = $state.raw<PtyInstance['terminal'] | null>(null);
+  let unbindTyping: (() => void) | null = null;
   secretBadges.ensureSubscribed();
   let exited = $state(false);
 
@@ -316,7 +327,9 @@
   let boxObserver: ResizeObserver | null = null;
   let gpuVisibility: GpuVisibility | null = null;
   let resizeTimeoutId: ReturnType<typeof setTimeout> | null = null;
-  let layoutRetryTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  /** Waiting for a first box (first-box.ts), and for the program to start without one. */
+  let stopBoxWait: (() => void) | null = null;
+  let unseenStartTimeoutId: ReturnType<typeof setTimeout> | null = null;
   /** Fallback kick for the first layout pass when rAF is suspended (hidden document). */
   let layoutKickTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let resizeObserverDelayId: ReturnType<typeof setTimeout> | null = null;
@@ -401,11 +414,6 @@
     } else {
       overlayManager.openViewer(overlay, target, { ownerProcessId: owner?.processId ?? null });
     }
-  }
-  function openTextPath(event: MouseEvent, match: PathMatch) {
-    event.preventDefault();
-    event.stopPropagation();
-    void openPath(match);
   }
 
   /** What this terminal can do with a path it printed (link-actions.ts), and doing it. */
@@ -523,16 +531,19 @@
       if (h) desktopStore.updateExecutionRenderState(_executionId, { shrunkHeight: h });
     }
   };
+  /** Fit with the cell size measured afresh, and tell the program if its size changed. */
+  function refitAndTell() {
+    const result = refitMeasured();
+    if (!result || (result.cols === lastCols && result.rows === lastRows)) return;
+    lastCols = result.cols;
+    lastRows = result.rows;
+    if (processId) processStore.resizeProcess(processId, lastCols, lastRows);
+  }
   const onDesktopShow = () => {
     if (!pty || !containerRef || destroyed || exited) return;
-    const result = refitMeasured();
-    if (result && (result.cols !== lastCols || result.rows !== lastRows)) {
-      lastCols = result.cols;
-      lastRows = result.rows;
-      if (processId) {
-        processStore.resizeProcess(processId, lastCols, lastRows);
-      }
-    }
+    // This runs before the browser reports the box, so before the box observer.
+    takeGpuForBox();
+    refitAndTell();
     pty?.terminal.refresh(0, pty.terminal.rows - 1);
   };
   $effect(() => {
@@ -565,18 +576,20 @@
             wrapperRef.style.minHeight = 'auto';
           }
         } else {
-          const result = refitMeasured();
-          if (result && (result.cols !== lastCols || result.rows !== lastRows)) {
-            lastCols = result.cols;
-            lastRows = result.rows;
-            if (processId) {
-              processStore.resizeProcess(processId, lastCols, lastRows);
-            }
-          }
+          refitAndTell();
           pty?.terminal.refresh(0, pty.terminal.rows - 1);
         }
       }, 50);
     }
+  });
+
+  // A new terminal font changes the size of a cell and not the box, so no observer reports it: the terminal kept its
+  // columns and drew past its right edge, or short of it, until its box changed.
+  $effect(() => {
+    void typographyStore.current;
+    untrack(() => {
+      if (pty && processId && lastCols && !exited && !destroyed) refitAndTell();
+    });
   });
 
   /**
@@ -761,14 +774,30 @@
       if (destroyed) return;
       const r = entries[entries.length - 1].contentRect;
       const noBox = r.width === 0 || r.height === 0;
-      if (hadNoBox && !noBox) pty?.remeasure();
+      if (hadNoBox && !noBox) {
+        takeGpuForBox();
+        pty?.remeasure();
+      }
       hadNoBox = noBox;
     });
     boxObserver.observe(containerRef);
   }
 
+  /**
+   * Given a box again, the terminal takes WebGL back before anything measures it: WebGL's cells are whole pixels and
+   * the DOM renderer's are not, so a size measured first was corrected in a later frame. Whether it is really in view
+   * (it may be scrolled out) the IntersectionObserver is asked again: it reports only a change.
+   */
+  function takeGpuForBox() {
+    if (!gpuVisibility || !gpuObserver || !containerRef || !hasTerminalBox(containerRef)) return;
+    gpuVisibility.setVisible(true);
+    gpuObserver.unobserve(containerRef);
+    gpuObserver.observe(containerRef);
+  }
+
   function gateMode(): OutputGateMode {
-    if (!onScreen || !pageVisibility.isVisible()) return 'hidden';
+    if (!onScreen) return 'hidden';
+    if (!pageVisibility.isVisible()) return pageVisibility.onlyLocked() ? 'resting' : 'hidden';
     return focused ? 'live' : 'visible';
   }
 
@@ -1050,7 +1079,9 @@
       estimateRefit?.dispose();
       estimateRefit = null;
       if (resizeTimeoutId !== null) clearTimeout(resizeTimeoutId);
-      if (layoutRetryTimeoutId !== null) clearTimeout(layoutRetryTimeoutId);
+      stopBoxWait?.();
+      stopBoxWait = null;
+      if (unseenStartTimeoutId !== null) clearTimeout(unseenStartTimeoutId);
       if (layoutKickTimeoutId !== null) clearTimeout(layoutKickTimeoutId);
       if (resizeObserverDelayId !== null) clearTimeout(resizeObserverDelayId);
       if (effectRefitTimeoutId !== null) clearTimeout(effectRefitTimeoutId);
@@ -1086,6 +1117,8 @@
       unsubSpawnResent?.();
       unsubProcessOutput?.();
       unsubReattach?.();
+      unbindTyping?.();
+      unbindTyping = null;
       if (unpaintedResyncId !== null) clearTimeout(unpaintedResyncId);
       unpaintedResyncId = null;
       resizeObserver?.disconnect();
@@ -1233,6 +1266,11 @@
         if (newIgnoreUntil > ignoreResizeUntil) ignoreResizeUntil = newIgnoreUntil;
         setupResizeObserver();
         if (processId && !exited) {
+          const id = processId;
+          listenForTyping();
+          unbindTyping?.();
+          unbindTyping = typingQueues.bind(id, { program: programName, manager: () => routeManager(id), refused: inputRefused });
+          boundTerminal = pty?.terminal ?? null;
           const held = pendingInput.take();
           if (held.data) sendTyped(processId, held.data);
           if (held.dropped) writeNotice('\x1b[90m[some input typed before the terminal started was not kept]\x1b[0m');
@@ -1305,6 +1343,7 @@
         // terminal that overflowed has no screen left to resync from, so it says what it skipped.
         if (outputGate?.end()) writeNotice('\x1b[90m[output while hidden was skipped]\x1b[0m');
         exited = true;
+        if (processId) typingQueues.ended(processId);
         // The program is gone: no reader left to free, and nothing more streams in.
         outputFlow?.end(false);
         outputFlow = null;
@@ -1399,6 +1438,7 @@
         attachCorrelationId = reason === 'reattach'
           ? processStore.attachProcess(id, undefined, lastCols, lastRows)
           : processStore.resyncProcess(id, lastCols, lastRows);
+        if (reason === 'reattach') typingQueues.reattached(id);
         softAttachCorrelationId = soft ? attachCorrelationId : null;
       }
 
@@ -1457,31 +1497,29 @@
       /** When the first layout was asked for: how long this terminal has been without a box. */
       const layoutAskedAt = Date.now();
 
-      async function waitForLayoutAndCreate() {
-        if (!pty || !containerRef) return;
-        try { await document.fonts.ready; } catch {}
+      async function sizeAndCreate() {
+        // Awaited only while a font loads: a box is reported before its first paint, and the size belongs in that frame.
+        if (document.fonts?.status === 'loading') {
+          try { await document.fonts.ready; } catch {}
+        }
+        if (!pty || !containerRef || destroyed || exited) return;
+        if (!hasTerminalBox(containerRef)) {
+          waitForBox();
+          return;
+        }
         cellWidth = 0;
         cellHeight = 0;
-        const rect = containerRef.getBoundingClientRect();
-        if (rect.width < 100 || rect.height < 30) {
-          if (destroyed || exited) return;
-          // A pane drawn as a strip or as text, a docked tile, a desktop nobody looks at: no box may ever come, and the
-          // program was asked for all the same. It used to start only when the user went there.
-          if (Date.now() - layoutAskedAt >= UNSEEN_START_MS && !attachSessionId && !spawnCorrelationId) startUnseen();
-          layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
-          return;
-        }
         const result = fitTerminal();
-        if (!result) {
-          if (!destroyed) layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
-          return;
-        }
+        if (!result) return;
+        if (unseenStartTimeoutId !== null) clearTimeout(unseenStartTimeoutId);
+        unseenStartTimeoutId = null;
+        const { height } = containerRef.getBoundingClientRect();
         lastCols = result.cols;
         lastRows = result.rows;
         if (cellsEstimated) refitOnceMeasured();
         // A program that runs already (started unseen) follows every size from here on.
         if (!ourSessionCreated) ignoreResizeUntil = Date.now() + 2000;
-        beginLiveFit(rect.height);
+        beginLiveFit(height);
 
         if (ourSessionCreated || spawnCorrelationId) {
           // Started unseen: the program learns its real size now, or once its spawn is answered (spawnAdopted).
@@ -1511,6 +1549,22 @@
         } else {
           startProgram();
         }
+      }
+
+      /**
+       * A pane drawn as a strip or as text, a docked tile, a desktop nobody looks at: no box may ever come. The browser
+       * says when one does, and the program is asked for all the same (it used to start only when the user went there).
+       */
+      function waitForBox() {
+        if (destroyed || exited || stopBoxWait || !containerRef) return;
+        stopBoxWait = onFirstBox(containerRef, () => {
+          stopBoxWait = null;
+          if (!exited) void sizeAndCreate();
+        });
+        if (unseenStartTimeoutId !== null) return;
+        unseenStartTimeoutId = setTimeout(() => {
+          if (!destroyed && !exited && !attachSessionId && !spawnCorrelationId) startUnseen();
+        }, Math.max(0, layoutAskedAt + UNSEEN_START_MS - Date.now()));
       }
 
       /** Ask for the program at `lastCols` x `lastRows`. */
@@ -1569,7 +1623,7 @@
       function startLayout() {
         if (layoutStarted || destroyed) return;
         layoutStarted = true;
-        void waitForLayoutAndCreate();
+        void sizeAndCreate();
       }
       requestAnimationFrame(startLayout);
       layoutKickTimeoutId = setTimeout(startLayout, 100);
@@ -1624,6 +1678,25 @@
         }
       });
 
+      /** What a refused input says about the program. The keys themselves are the queue's (typing-queues.svelte.ts). */
+      function inputRefused(payload: InputRefusal) {
+        const target = processId ?? attachSessionId;
+        if (!target || exited) return;
+        const verdict = classifyInputError(payload);
+        if (verdict === 'gone') {
+          pty?.terminal.writeln(`\x1b[90m[process no longer running]\x1b[0m`);
+          handleExit(-1);
+          unreadTyping.ended(target, false);
+        } else if (verdict === 'ended') {
+          unreadTyping.ended(target, false);
+        } else if (verdict === 'restarted') {
+          unreadTyping.ended(target, true);
+          desktopStore.reportProcessesLostWithDaemon([target]);
+        } else if (verdict === 'undelivered') {
+          desktopStore.reportInlineAttachFailure(_executionId, target, `Input was not delivered: ${payload.error}`);
+        }
+      }
+
       // Spawn failure. Without this the terminal waits forever for a process:spawned
       // that never arrives, leaving an empty PTY pane with no exit code and no
       // explanation — the same blank block for an unknown command, an unregistered
@@ -1632,23 +1705,7 @@
       unsubProcessError = on<{ error: string; correlationId?: string; code?: string; processId?: string }>('process:error', (payload) => {
         // A refusal of something typed here. Never silent: a pane that takes focus and drops every
         // key reads as a hung program. What it means is decided once (classifyInputError).
-        if (payload.correlationId && inputCorrelations.delete(payload.correlationId)) {
-          const target = processId ?? attachSessionId;
-          if (!target || exited) return;
-          const verdict = classifyInputError(payload);
-          if (verdict === 'gone') {
-            pty?.terminal.writeln(`\x1b[90m[process no longer running]\x1b[0m`);
-            handleExit(-1);
-            unreadTyping.ended(target, false);
-          } else if (verdict === 'ended') {
-            unreadTyping.ended(target, false);
-          } else if (verdict === 'restarted') {
-            desktopStore.reportProcessesLostWithDaemon([target]);
-          } else if (verdict === 'undelivered') {
-            desktopStore.reportInlineAttachFailure(_executionId, target, `Input was not delivered: ${payload.error}`);
-          }
-          return;
-        }
+        if (payload.correlationId && inputCorrelations.delete(payload.correlationId)) return inputRefused(payload);
         // An attach's refusal. It used to be ignored (this handler only knew spawns), so a block
         // re-attaching to a process that died while it was unmounted sat live and empty for good.
         // A spawned block attaches too once a reconnect re-attaches it (listenForReattach).
@@ -1664,6 +1721,8 @@
           if (verdict === 'restarted') {
             // Its daemon was replaced (the backend retired the manager it ran under): a casualty,
             // not an exit — a tombstone with Restart, and the record kept.
+            typingQueues.ended(attachTarget);
+            unreadTyping.ended(attachTarget, true);
             desktopStore.reportProcessesLostWithDaemon([attachTarget]);
           } else if (verdict === 'gone') {
             // The owning host says the process does not exist: end the block, and (through
@@ -1886,21 +1945,22 @@
   });
 
   /** A link in the text view opens the way the canvas's do (linkContext). */
-  function openTextLink(event: MouseEvent, href: string) {
+  function openTextLink(event: MouseEvent) {
+    const link = linkAt(event);
+    if (!link) return;
     event.preventDefault();
     event.stopPropagation();
-    void openLink(href, linkOrigin(), targetFromModifiers(event));
+    if (link.piece.href) void openLink(link.piece.href, linkOrigin(), targetFromModifiers(event));
+    else void openPath(link.piece.path!);
   }
-  function textPathMenu(event: MouseEvent, match: PathMatch) {
+  function textLinkMenu(event: MouseEvent) {
+    const link = linkAt(event);
+    if (!link) return;
     event.preventDefault();
     event.stopPropagation();
-    linkMenu.showPath(menuLinkOf(match), pathMenuContext(), { x: event.clientX, y: event.clientY },
-      event.currentTarget as HTMLElement);
-  }
-  function textLinkMenu(event: MouseEvent, href: string) {
-    event.preventDefault();
-    event.stopPropagation();
-    linkMenu.show(href, linkOrigin(), { x: event.clientX, y: event.clientY });
+    const at = { x: event.clientX, y: event.clientY };
+    if (link.piece.href) linkMenu.show(link.piece.href, linkOrigin(), at);
+    else linkMenu.showPath(menuLinkOf(link.piece.path!), pathMenuContext(), at, link.el);
   }
 
   // A drag in flight when the component goes away would otherwise leave two window
@@ -1921,6 +1981,7 @@
   class:card-glance={cardShown === 'glance'}
   data-card-size={cardShown ?? undefined}
   style:--pty-bg={textTheme.background}
+  style:--pty-fg={textTheme.foreground}
   bind:this={wrapperRef}
   onclick={handleContainerClick}
   onfocusin={handleFocusIn}
@@ -1935,11 +1996,15 @@
     <PaneInterruptionMarker sessionId={processId} {sessionManagerId} />
   {/if}
   <!-- SPEC §8.2: the secrets this process was started with (names only, from the daemon). -->
-  {#if secretBadges.namesFor(processId).length > 0}
+  {#if secretBadges.namesFor(processId).length + secretBadges.withheldFor(processId).length > 0}
     {@const secretNames = secretBadges.namesFor(processId)}
-    <span class="secret-badge" role="img" data-testid="pty-secret-badge"
-      aria-label={`Started with secrets: ${secretNames.join(', ')}`}
-      title={`Started with ${secretNames.join(', ')}`}>🔑</span>
+    {@const withheld = secretBadges.withheldFor(processId)}
+    {@const secretText = [
+      secretNames.length > 0 ? `Started with secrets: ${secretNames.join(', ')}.` : '',
+      withheld.length > 0 ? `Not given to this agent: ${withheld.join(', ')}. It can use one with bctl secret run; to give it to agents always, change its delivery in Settings > Secrets.` : ''
+    ].filter(Boolean).join(' ')}
+    <span class="secret-badge" class:withheld={secretNames.length === 0} role="img" data-testid="pty-secret-badge"
+      aria-label={secretText} title={secretText}>🔑</span>
   {/if}
   <!-- In the flow, above the terminal: the live fit counts what sits above the terminal, so the
        block grows to show it, and it is gone the moment the program draws. -->
@@ -1955,6 +2020,9 @@
   {/if}
   <div class="pty-container" class:behind-text={textShown} class:readonly={!!readonlyState}
     data-readonly={readonlyState} bind:this={containerRef}></div>
+  {#if processId && boundTerminal && !exited}
+    <TypingAtCursor {processId} terminal={boundTerminal} wrapper={wrapperRef} />
+  {/if}
   {#if touchFirst && !isFullscreen && cardShown !== 'glance'}
     <!-- A touch-first display has no hover and no right click: this is its way to the screen's links and their menu.
          A 3-line glance is lower than the button, and its first tap opens it to its full size: the button comes then. -->
@@ -1963,7 +2031,10 @@
   {/if}
   {#if textShown && pieces}
     <!-- One terminal row per line; the breaks are text nodes so a selection's text has them. A break
-         the terminal made by wrapping is marked, so a copy rejoins the line (block-copy.ts). -->
+         the terminal made by wrapping is marked, so a copy rejoins the line (block-copy.ts). Its links are
+         real ones, with their own keys; the handlers here only catch their clicks. -->
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <pre
       class="pty-text"
       data-testid="pty-text"
@@ -1972,21 +2043,10 @@
       style:line-height={textLineHeight > 0 ? `${textLineHeight}px` : null}
       style:background={textTheme.background}
       style:color={textTheme.foreground}
-    >{#each pieces as piece}{#if piece.wrap}<span class="pty-wrap">{'\n'}</span>{:else if piece.href}<a
-      href={piece.href}
-      style={piece.style || null}
-      draggable="false"
-      onclick={(e) => openTextLink(e, piece.href!)}
-      oncontextmenu={(e) => textLinkMenu(e, piece.href!)}
-    >{piece.text}</a>{:else if piece.path}<a
-      href="file://{piece.path.path}"
-      class="pty-path"
-      style={piece.style || null}
-      draggable="false"
-      title="Open {piece.path.path}"
-      onclick={(e) => openTextPath(e, piece.path!)}
-      oncontextmenu={(e) => textPathMenu(e, piece.path!)}
-    >{piece.text}</a>{:else if piece.style}<span style={piece.style}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</pre>
+      onclick={openTextLink}
+      oncontextmenu={textLinkMenu}
+      {@attach (pre) => drawPieces(pre, pieces)}
+    ></pre>
   {/if}
   {#if spawnFailure}
     <div class="spawn-failure" role="alert">{spawnFailure}</div>
@@ -2028,6 +2088,7 @@
     cursor: default;
     user-select: none;
   }
+  .secret-badge.withheld { filter: grayscale(1); }
 
   /* Inside a selection that runs across blocks: the canvas cannot show the highlight, so the block does. */
   .inline-pty:global(.copy-selected)::after {
@@ -2184,13 +2245,13 @@
     font-variant-ligatures: none;
   }
 
-  .pty-text a {
+  .pty-text :global(a) {
     color: inherit;
     text-decoration: underline dotted;
     cursor: pointer;
   }
 
-  .pty-text a:hover {
+  .pty-text :global(a:hover) {
     text-decoration-style: solid;
   }
 

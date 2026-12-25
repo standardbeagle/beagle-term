@@ -25,6 +25,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { ge
 import { mount, unmount, tick } from 'svelte';
 import SurfaceCard from './SurfaceCard.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
+import { processActivity } from '$lib/stores/process-activity.svelte';
 
 // A published widget as the daemon sends it: the typed table it rebuilt (surface.publish).
 const widget = (seq: number, rows: Array<{ id: string; status?: string; message: string }>, extra: Record<string, unknown> = {}) => ({
@@ -113,7 +114,7 @@ describe('SurfaceCard: a published widget', () => {
       state: 'closed', actions: []
     }));
     expect(el.querySelector('.badge')?.textContent).toBe('ended');
-    expect(el.querySelector('.actions')).toBeNull();
+    expect(el.querySelector('.acts')).toBeNull();
   });
 
   it('draws a published list with its item status', async () => {
@@ -148,7 +149,7 @@ describe('SurfaceCard: an open action', () => {
     // The press imports the desktop store and awaits the opener; settle until the button is free again.
     await vi.waitFor(async () => {
       await tick();
-      expect(el.querySelector('.actions button')?.hasAttribute('disabled')).toBe(false);
+      expect(el.querySelector('.acts button')?.hasAttribute('disabled')).toBe(false);
     });
     await new Promise((r) => setTimeout(r, 0));
     await tick();
@@ -194,7 +195,7 @@ describe('an answered question', () => {
     ],
     ...(review ? { review: { state: review, since: '2026-12-01T09:00:00Z' } } : {})
   });
-  const buttons = (el: HTMLElement) => [...el.querySelectorAll('.actions button')].map((b) => b.textContent?.trim());
+  const buttons = (el: HTMLElement) => [...el.querySelectorAll('.acts button')].map((b) => b.textContent?.trim());
   const field = (el: HTMLElement) => el.querySelector<HTMLInputElement>('.fields input')!;
 
   it('takes no second answer, and takes one again once its emitter posts it again', async () => {
@@ -209,5 +210,127 @@ describe('an answered question', () => {
     await update(form(3));
     expect(buttons(el)).toEqual(['Approve', 'Open the plan']);
     expect(field(el).disabled).toBe(false);
+  });
+});
+
+describe('a pressed button', () => {
+  const page = (seq: number, extra: Record<string, unknown> = {}) => ({
+    id: 'pictures', ownerProcessId: 'p1', kind: 'markdown', placement: 'panel', state: 'fresh', seq, title: 'Pictures',
+    updatedAt: '2026-12-01T09:00:00Z', emitter: { name: 'claude' }, data: { markdown: 'Two pictures' },
+    actions: [
+      { id: 'ship', label: 'Looks good', style: 'primary', effect: { type: 'event' } },
+      { id: 'change', label: 'Needs changes', effect: { type: 'event' } }
+    ],
+    ...extra
+  });
+  const button = (el: HTMLElement, label: string) =>
+    [...el.querySelectorAll<HTMLButtonElement>('.acts button')].find((b) => b.textContent?.includes(label))!;
+  const told = (el: HTMLElement) => el.querySelector('[data-testid="surface-told"]')?.textContent?.trim();
+  const settle = async () => { await new Promise((r) => setTimeout(r)); await tick(); };
+
+  it('is marked at once, quiets the others and says who was told', async () => {
+    let reply!: (v: unknown) => void;
+    mockTryRequest.mockReturnValue(new Promise((r) => (reply = r)));
+    const { el } = await render(page(1));
+    button(el, 'Looks good').click();
+    await tick();
+    expect(button(el, 'Looks good').getAttribute('aria-pressed')).toBe('true');
+    expect(button(el, 'Needs changes').disabled).toBe(true);
+    expect(told(el)).toBe('Sending to claude…');
+
+    reply({ ok: true, value: {} });
+    await settle();
+    expect(told(el)).toBe('Sent to claude: “Looks good”.');
+    button(el, 'Looks good').click();
+    button(el, 'Needs changes').click();
+    await settle();
+    expect(mockTryRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('says why the page stays, once it is answered', async () => {
+    mockTryRequest.mockResolvedValue({ ok: true, value: {} });
+    const kept = (el: HTMLElement) => el.querySelector('[data-testid="surface-keep"]')?.textContent;
+    const { el } = await render(page(1, { keep: 'You compare it tomorrow' }));
+    expect(kept(el)).toBeUndefined();
+    button(el, 'Looks good').click();
+    await settle();
+    expect(kept(el)).toBe('Kept open: You compare it tomorrow');
+  });
+
+  it('is still marked in a window opened later, and changing it is a step of its own', async () => {
+    mockTryRequest.mockResolvedValueOnce({ ok: false, error: { message: 'You answered this already', payload: { code: 'answer-given' } } })
+      .mockResolvedValue({ ok: true, value: {} });
+    const { el, update } = await render(page(1, { chosen: { actionId: 'ship', at: '2026-12-01T09:01:00Z' } }));
+    expect(told(el)).toBe('Sent to claude: “Looks good”.');
+
+    button(el, 'Change answer').click();
+    await tick();
+    button(el, 'Looks good').click(); // the same one, not heard yet: the daemon has it
+    await settle();
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    expect(told(el)).toBe('Sent to claude: “Looks good”.');
+
+    button(el, 'Change answer').click();
+    await tick();
+    button(el, 'Needs changes').click();
+    await settle();
+    expect(mockTryRequest).toHaveBeenLastCalledWith('surface:action', expect.objectContaining({ actionId: 'change', change: true }));
+    await update(page(2, { chosen: { actionId: 'change' } }));
+    expect(told(el)).toBe('Sent to claude: “Needs changes”.');
+    expect(button(el, 'Looks good').className, 'the one passed over keeps no colour of its own').not.toMatch(/primary/);
+    button(el, 'Change answer').click();
+    await tick();
+    expect(button(el, 'Looks good').className, 'open again').toMatch(/primary/);
+  });
+
+  it('calls a terminal named by its command line what the lists call it', async () => {
+    const line = 'pwsh -NoLogo -NoProfile -NoExit -Command ./report.ps1';
+    processActivity.apply({ processId: 'p1', state: 'idle', name: line, nameSource: 'command', commandLine: line });
+    try {
+      const { el } = await render(page(1, { emitter: { name: line }, chosen: { actionId: 'ship' } }));
+      expect(told(el)).toBe('Sent to pwsh: “Looks good”.');
+    } finally {
+      processActivity.reset();
+    }
+  });
+
+  it('says when it did not arrive, and can be pressed again', async () => {
+    mockTryRequest.mockResolvedValue({ ok: false, error: { message: 'The terminal that asked has ended, so nobody got this', payload: { code: 'owner-gone' } } });
+    const { el } = await render(page(1));
+    button(el, 'Looks good').click();
+    await settle();
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Not sent to claude. The terminal that asked has ended');
+    expect(button(el, 'Looks good').disabled).toBe(false);
+    expect(told(el)).toBe('');
+  });
+
+  it('says so when it did not arrive, also when the page was posted again meanwhile', async () => {
+    let reply!: (v: unknown) => void;
+    mockTryRequest.mockReturnValue(new Promise((r) => (reply = r)));
+    const { el, update } = await render(page(1));
+    button(el, 'Looks good').click();
+    await tick();
+    await update(page(2, { updatedAt: '2026-12-01T09:05:00Z' }));
+    reply({ ok: false, error: { message: 'It is full', payload: { code: 'queue-full' } } });
+    await settle();
+    expect(el.querySelector('[role="alert"]')?.textContent).toBe('Not sent to claude. It is full');
+    await update(page(3, { updatedAt: '2026-12-01T09:06:00Z' }));
+    expect(el.querySelector('[role="alert"]')?.textContent).toBe('Not sent to claude. It is full');
+  });
+
+  it('stops changing the answer when its terminal asks again', async () => {
+    const { el, update } = await render(page(1, { chosen: { actionId: 'ship' } }));
+    button(el, 'Change answer').click();
+    await tick();
+    await update(page(2));
+    await update(page(3, { chosen: { actionId: 'ship' } }));
+    expect(told(el)).toBe('Sent to claude: “Looks good”.');
+  });
+
+  it('is a new question once its emitter posts a new page', async () => {
+    const { el, update } = await render(page(1, { chosen: { actionId: 'ship' } }));
+    await update(page(2, { updatedAt: '2026-12-01T09:05:00Z', data: { markdown: 'Three pictures' } }));
+    expect(told(el)).toBe('');
+    expect(button(el, 'Looks good').disabled).toBe(false);
   });
 });

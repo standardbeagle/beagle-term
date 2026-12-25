@@ -35,7 +35,7 @@ namespace BeagleTerm.SessionServer;
 /// has ACCEPTED the prompt; <c>acp.idle</c> and <c>acp.error</c> say when it ended.
 /// </para>
 /// </summary>
-internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
+internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipant, IAsyncDisposable
 {
     private readonly AcpService _acp;
 
@@ -417,6 +417,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 Kind = Shutdown.LedgerKinds.Acp,
                 ConversationKey = conversation is null ? null : Shutdown.LedgerKinds.Conversation(Shutdown.LedgerKinds.Acp, conversation),
                 Chat = true,
+                Folder = s.Cwd,
                 // Only an agent that can load its session by id resumes it; any other starts over (session/new).
                 Resumable = conversation is not null && _acp.CanLoadSessionOf(s.SessionId),
             });
@@ -1186,8 +1187,16 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         // The chat's resume record (ProgramResumeStore), what a recovered chat's Resume runs.
         var resume = await ProgramResumeStore.WireForAsync(_journal.Store, sessionId, ct);
+        if (Ledger is { } ledger) await ledger.WhenGoneAsync([Shutdown.LedgerKinds.ChatId(Shutdown.LedgerKinds.Acp, sessionId)], ct);
         await _surface.AttachAsync(client, request, sessionId, AttachResponse, v => AttachedStatement(v, resume), ct);
         RefreshPlaceInBackground(sessionId);
+    }
+
+    /// <summary>Whether a recovered chat comes back by itself, as the server knows it now.</summary>
+    private object? ContinuableOf(string sessionId)
+    {
+        var id = Shutdown.LedgerKinds.ChatId(Shutdown.LedgerKinds.Acp, sessionId);
+        return Ledger?.Wire([id])?.GetValueOrDefault(id);
     }
 
     /// <summary>An attach's (and a watch's) result: what the chat is, as the journal knows it.</summary>
@@ -1234,7 +1243,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 // The level as it stands, after the replay (whose acp.permissionLevel lines are history).
                 permission = _acp.PermissionOf(sessionId) is { } level ? AcpPermissionPolicy.Wire(level) : null,
                 // A recovered chat a replace cut off: whether it comes back by itself (ShutdownLedger).
-                continuable = v.Summary.Recovered ? Ledger?.Peek(Shutdown.LedgerKinds.ChatId(Shutdown.LedgerKinds.Acp, sessionId))?.Wire() : null,
+                continuable = v.Summary.Recovered ? ContinuableOf(sessionId) : null,
                 // B11: the snapshot the page baselines this chat's turns on, after the replay.
                 turnState = _acp.TurnState(sessionId)?.ToWire(),
                 // The prompt queue as it stands (§6.1). Later changes arrive as acp.queue.
@@ -1262,6 +1271,15 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
     /// <summary>Drops sessions whose agent exited longer ago than <paramref name="cutoff"/>.</summary>
     internal int PruneExitedSessions(DateTime cutoff) => _journal.PruneExited(cutoff);
+
+    string? IHandoverParticipant.HoldWrites() => _queue.HoldWrites(ChatQueueService.HandoverSaveTimeout) ? null : ChatQueueService.HandoverNotSaved;
+    string? IHandoverParticipant.NotSaved(TimeSpan tryFor) => _queue.NotSaved(tryFor);
+    void IHandoverParticipant.ResumeWrites() => _queue.ResumeWrites();
+    void IHandoverParticipant.OnProcessesAdopted(IEnumerable<string> processIds) { }
+    void IHandoverParticipant.OnProcessesHandedOver(IEnumerable<string> processIds) { }
+
+    /// <summary>The daemon stops: queued prompts a held file kept off the disk are tried once more.</summary>
+    internal void SaveQueuesBeforeStop(TimeSpan within) => _queue.SaveBeforeStop(within);
 
     public async ValueTask DisposeAsync()
     {

@@ -275,7 +275,13 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                 BeagleTermPaths.WindowKeyDirectoryFor(BeagleTermPaths.InstanceName, PathSettings.Current),
                 BeagleTerm.Secrets.SecretKeyProtectors.ForInstance(BeagleTermPaths.InstanceName, Environment.GetEnvironmentVariable, m => DiagnosticLog.Log(m)));
         _secretConsent = new Secrets.SecretConsentService(_dispatcher.Sender);
-        _secretBroker = new Secrets.SecretBroker(VaultBridgeAsync, _secretConsent);
+        _secretBroker = new Secrets.SecretBroker(VaultBridgeAsync, _secretConsent)
+        {
+            WaitingChanged = waiting => _dispatcher.Sender.Send("secret:waitingChanged", new
+            {
+                waiting = waiting.Select(w => new { connectionKey = w.ConnectionKey, name = w.Name, denied = w.Denied, since = w.Since, ask = w.Ask }),
+            }),
+        };
         // The vault is lent to hosts by the window at the computer. The web host relays the user's other devices and
         // lends nothing: a host it attaches to for a phone learns no secret from it.
         if (!_options.RemoteWindow)
@@ -340,6 +346,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                 : transportResolver.TryParse(host, out var parsed) ? parsed : null),
             Window = _window,
             Links = hostLinks,
+            OfferKey = _windowGrants is { } grants
+                ? new WindowKeyHandOver(grants.PublicKey, (type, payload) => _dispatcher.Sender.Send(type, payload)).OfferAsync : null,
             // A remote window never reaches for a host, so nothing it opens lifts a disconnect either.
             HostOpenedByUser = _options.RemoteWindow ? null : (host, seen) =>
             {
@@ -374,7 +382,11 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                 _smHandler.WireIfNeeded(bridge);
                 _processHandler.WireIfNeeded(bridge);
             },
-            _sessionTransportRegistry.Unregister);
+            _sessionTransportRegistry.Unregister,
+            // Only for the browser tests: anywhere else a stray reset must not end terminals this page never named.
+            !BeagleTermPaths.IsTestInstance(BeagleTermPaths.InstanceName) ? null
+                : () => _sessionTransportRegistry.GetAll().Select(m =>
+                    (m.SessionManagerId, runtimeResolver.ManagerFor(m.Config)?.TryGetConnectedBridge(m.Config))));
 
         var layoutHandler = new LayoutHandler(_dispatcher.Sender, desktopBackend,
             stopDesktop: new DesktopShutdown(_services.LocalBridgeManager, transportResolver,
@@ -392,6 +404,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             new HostResourcesMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             // The project view: every connected host's own project summary (project.summary), merged by the page.
             new ProjectSummaryMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },
+            // The planning pages: projects, work, machines, accounts and the line of work of every connected host.
+            new ProjectPlanMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             _processHandler,
             // W5: a paired phone's terminal view and input (screen:*, msg:send); the web host's gate decides who may send them.
             _screenHandler = new ScreenHandler(_dispatcher.Sender, runtimeResolver, _sessionTransportRegistry,

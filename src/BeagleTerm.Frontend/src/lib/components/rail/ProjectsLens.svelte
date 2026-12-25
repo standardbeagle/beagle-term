@@ -2,6 +2,7 @@
   import { hostLabelOf, hostTitleOf, sameComputer } from '$lib/utils/host-name';
   import type { CheckoutGroup, FolderGroup, ProjectGroup, ProjectMember, ProjectsView, RecentProject } from '$lib/utils/rail-projects';
   import type { RunLine } from '$lib/utils/project-runs';
+  import { CUT_OFF_WORDS } from '$lib/utils/run-outcome';
 
   export type ProjectRow =
     | { kind: 'project'; key: string; level: 1; tree: 'projects'; group: ProjectGroup; open: boolean; parent: null }
@@ -104,7 +105,12 @@
   import { notices } from '$lib/stores/posts.svelte';
   import { runLineSources } from '$lib/stores/run-line-sources.svelte';
   import { projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
+  import { planView } from '$lib/stores/plan-view.svelte';
   import ProjectDockLines from '../project/ProjectDockLines.svelte';
+  import { minuteClock } from '$lib/stores/activity-clock.svelte';
+  import { projectPlanStore } from '$lib/stores/project-plan.svelte';
+  import { railStatus } from '$lib/utils/plan-overview';
+  import PlanNav from './PlanNav.svelte';
   import type { ActionPlace } from '$lib/stores/ui-actions.svelte';
   import { actionRoute, actionsWhenAsked } from '$lib/stores/ui-actions-wiring';
 
@@ -112,9 +118,11 @@
     onFocusWork?: (opts?: { executionId?: string }) => void;
     onLeave?: () => void;
     onMenu?: (x: number, y: number, items: ContextMenuItem[]) => void;
+    /** A planning page was opened from here: a sidebar that lies over the work goes. */
+    onPlanOpen?: () => void;
   }
 
-  let { onFocusWork, onLeave, onMenu }: Props = $props();
+  let { onFocusWork, onLeave, onMenu, onPlanOpen }: Props = $props();
 
   const projects = projectsStore();
   const view = $derived(projects.view);
@@ -314,8 +322,11 @@
     if (ni) items.push(ni);
     if (row.kind === 'project') {
       const g = row.group;
-      // The detail panel the dock's mini view opens, for the same project (its row key is the window's project key).
-      if (!isEmptyPinned(g)) items.push({ label: 'Project summary', action: () => projectPanel.open(g.key) });
+      // Its page, and the earlier detail panel, for the same project (its row key is the window's project key).
+      if (!isEmptyPinned(g)) {
+        items.push({ label: 'Open the project', action: () => openProject(g.key) });
+        items.push({ label: 'Project summary', action: () => projectPanel.open(g.key) });
+      }
       if (isEmptyPinned(g)) items.push({ label: 'New session here', action: () => void newSessionHere(g) });
       if (g.pinned) items.push({ label: 'Unpin', action: () => projects.unpin(g.key) });
       else {
@@ -451,7 +462,9 @@
     const where = g.kind === 'folder' && g.checkouts[0]
       ? `on ${hostLabelOf(g.checkouts[0].hostKey, g.checkouts[0].hostLabel)}, ${g.checkouts[0].root}`
       : g.checkouts.map((c) => c.branch).filter(Boolean)[0];
-    return [g.name, g.owner, g.pinned ? `pinned ${what}` : what, where, `${count} ${count === 1 ? 'item' : 'items'}`, unreadPhrase(g.key), runsPhrase(g)]
+    const plan = planOf(g.key);
+    return [g.name, g.owner, g.pinned ? `pinned ${what}` : what, where, plan?.text.toLowerCase(), plan?.next ? `next done ${plan.next}` : null,
+      `${count} ${count === 1 ? 'item' : 'items'}`, unreadPhrase(g.key), runsPhrase(g)]
       .filter(Boolean).join(', ');
   }
 
@@ -467,7 +480,7 @@
   }
 
   const RUN_STATE_WORD: Record<RunLine['state'], string> = {
-    running: 'running', waiting: 'waiting', passed: 'passed', failed: 'failed', cancelled: 'cancelled'
+    running: 'running', waiting: 'waiting', passed: 'passed', failed: 'failed', cancelled: 'cancelled', 'cut-off': CUT_OFF_WORDS
   };
 
   /** A run line's text after its name: the counts when they say more than the state word. */
@@ -530,6 +543,23 @@
     return `${Math.round(s / 86400)} days ago`;
   }
 
+  // What each project comes to, as the planning pages have it: the same store, so the two never differ.
+  $effect(() => projectPlanStore.start('overview'));
+  $effect(() => minuteClock.acquire());
+  const silentHostKeys = $derived(new Set(projectPlanStore.silent('overview').map((h) => h.hostKey)));
+  /** A project's page, over the desktop. */
+  function openProject(key: string) {
+    planView.open('project', { projectKey: key });
+    onPlanOpen?.();
+  }
+
+  /** A project's status line; null while no host has told of it. */
+  function planOf(key: string) {
+    const o = projectPlanStore.overview;
+    const p = o && projectPlanStore.project(key);
+    return p ? railStatus(p, o, silentHostKeys, minuteClock.now) : null;
+  }
+
   // The live gauges' source: each viewer counts (projectSummaryStore.start), the dock's icons included.
   $effect(() => projectSummaryStore.start());
   const summaryProjects = $derived(projectSummaryStore.projects);
@@ -537,11 +567,12 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions (focusable only while empty, by a command, so Esc can leave it) -->
 <div class="projects" bind:this={rootEl} data-testid="projects-lens" tabindex="-1" onkeydown={handleEmptyKeydown}>
+  <PlanNav onOpen={onPlanOpen} {onLeave} />
   <!-- The live per-project gauges (what used to sit at the foot of the dock): each host's
-       project.summary, merged; a line opens the project's detail panel. -->
+       project.summary, merged; a line opens the project's page. -->
   {#if summaryProjects.length > 0}
     <section class="live" aria-label="Projects at a glance" data-testid="dock-projects-summary">
-      <ProjectDockLines projects={summaryProjects} onOpen={(key) => projectPanel.open(key)} limit={6} />
+      <ProjectDockLines projects={summaryProjects} onOpen={openProject} limit={6} />
     </section>
   {/if}
   {#if empty}
@@ -727,16 +758,16 @@
                       <span class="t">{row.group.name}</span>
                     {:else}
                       {@const key = row.group.key}
-                      <!-- The project's name opens its detail panel (the mini view's); the rest of the row folds it.
-                           The keyboard's way is the row's menu ("Project summary"). -->
+                      <!-- The project's name opens its page; the rest of the row folds it.
+                           The keyboard's way is the row's menu ("Open the project"). -->
                       <button
                         type="button"
                         class="t open-summary"
                         tabindex={-1}
                         aria-hidden="true"
-                        title="Project summary"
+                        title="Open the project"
                         data-testid="project-open-summary"
-                        onclick={(e) => { e.stopPropagation(); projectPanel.open(key); }}
+                        onclick={(e) => { e.stopPropagation(); openProject(key); }}
                       >{row.group.name}</button>
                     {/if}
                     {#if row.group.pinned}<span class="pinned" title="Pinned"><RailIcon name="pin" size={10} /></span>{/if}
@@ -757,6 +788,13 @@
                       {[row.group.owner, row.group.checkouts.length === 1 ? row.group.checkouts[0].branch : `${row.group.checkouts.length} checkouts`].filter(Boolean).join(' · ')}
                     {/if}
                   </span>
+                  {@const plan = planOf(row.group.key)}
+                  {#if plan}
+                    <span class="plan-line" data-tone={plan.tone} data-testid="project-plan-line">
+                      <span class="ps" title={plan.text}>{plan.text}</span>
+                      {#if plan.next}<span class="pn" title="When the next piece of work here is likely done">next {plan.next}</span>{/if}
+                    </span>
+                  {/if}
                 {:else if row.kind === 'checkout'}
                   <span class="l1">
                     {#if row.checkout.hostLabel}<HostTag label={hostLabelOf(row.checkout.hostKey, row.checkout.hostLabel)} title={`on ${hostTitleOf(row.checkout.hostKey, row.checkout.hostLabel)}`} />{/if}
@@ -953,6 +991,33 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+
+  /* What the project comes to. The time gives way first: it is on the page too. */
+  .plan-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    height: 1.35em;
+    overflow: hidden;
+    color: var(--text-muted);
+  }
+
+  .ps {
+    flex: 1 1 auto;
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .plan-line[data-tone='need'] .ps {
+    color: var(--tx-needs);
+  }
+
+  .pn {
+    flex: none;
+    white-space: nowrap;
   }
 
   .err {

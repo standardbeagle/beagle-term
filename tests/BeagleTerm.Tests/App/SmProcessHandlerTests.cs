@@ -720,6 +720,7 @@ public class SmProcessHandlerTests : IAsyncLifetime
         Assert.Contains("process:spawn", _routes.Keys);
         Assert.Contains("process:input", _routes.Keys);
         Assert.Contains("process:take-unread", _routes.Keys);
+        Assert.Contains("process:typing", _routes.Keys);
         Assert.Contains("process:resize", _routes.Keys);
         Assert.Contains("process:kill", _routes.Keys);
         Assert.Contains("process:background", _routes.Keys);

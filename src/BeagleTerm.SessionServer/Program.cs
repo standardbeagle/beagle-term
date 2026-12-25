@@ -31,6 +31,7 @@ return mode switch
     Mode.PsHost => await RunPsHostAsync(args),
     Mode.Version => RunVersion(),
     Mode.HashDir => RunHashDir(args),
+    Mode.WritePsBash => RunWritePsBash(args),
     Mode.Paths => RunPaths(),
     Mode.Help => RunHelp(),
     _ => RunHelp()
@@ -53,10 +54,24 @@ static Mode ParseMode(string[] args)
         BeagleTerm.SessionServer.RunspaceHost.RunspaceHostProtocol.Mode => Mode.PsHost,
         "--version" or "-v" => Mode.Version,
         "--hash-dir" => Mode.HashDir,
+        "--write-psbash" => Mode.WritePsBash,
         "--paths" => Mode.Paths,
         "--help" or "-h" => Mode.Help,
         _ => Mode.Help
     };
+}
+
+// For the release scripts: ps-bash's module as files of the install, where they are signed with it.
+static int RunWritePsBash(string[] args)
+{
+    if (args.Length < 2 || !Directory.Exists(args[1]))
+    {
+        Console.Error.WriteLine("usage: --write-psbash <app folder>");
+        return 2;
+    }
+    var written = BeagleTerm.PowerShell.ShippedPsBashModule.WriteTo(args[1]);
+    Console.WriteLine($"{written} files of the ps-bash module");
+    return 0;
 }
 
 static int RunVersion()
@@ -317,6 +332,7 @@ static async Task<int> RunDaemonAsync(string[] args)
         handover?.Dispose();
         return StartFailed(ex);
     }
+    handover?.Expect(server);
     var runspaceHosts = ConfigureRunspaceHosts();
     if (!runspaceHosts && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     server.EnableIdleMemoryTrim();
@@ -460,7 +476,8 @@ static async Task KeepEndpointAsync(BeagleTerm.SessionServer.SessionServer serve
         while (!ct.IsCancellationRequested)
         {
             await Task.Delay(TimeSpan.FromSeconds(5), ct);
-            if (server.HandedOver || server.Displaced) return;
+            if (server.HandedOver) return;
+            // A displaced one is still looked at: it ends with the last of its terminals.
             await server.CheckEndpointAsync(verify: server.SomeoneElseClaimsEndpoint(), ct);
             if (!publishDiscovery) continue;
             // Between releasing the socket to a successor and knowing it serves (or taking it back), nobody's entry.
@@ -587,6 +604,7 @@ static async Task<int> RunLocalAsync(string[] args)
         handover?.Dispose();
         return StartFailed(ex);
     }
+    handover?.Expect(server);
     // Production only: a nonzero seed is an isolated test daemon (see SessionServer(int)), which
     // should not hold a runspace nobody asked for.
     var runspaceHosts = port == 0 && ConfigureRunspaceHosts();
@@ -742,9 +760,9 @@ static async Task<int> RunLocalAsync(string[] args)
     Console.Error.WriteLine("Shutting down...");
     // Remove the discovery entry so a restarted GUI doesn't try to reconnect to this
     // now-dead port (a stale entry is also guarded by the GUI's connect+health probe).
-    // Not after a live upgrade: the entry is the successor's now. Nor when another daemon serves the path (displaced): the
-    // entry names it, or will in a moment.
-    if (!server.HandedOver && !server.Displaced) BeagleTerm.Utilities.LocalServerDiscovery.Clear();
+    // Not after a live upgrade: the entry is the successor's now. Nor when another daemon serves the path: the entry names it,
+    // before this one has noticed (SomeoneElseClaimsEndpoint), or will in a moment (displaced).
+    if (!server.HandedOver && !server.Displaced && !server.SomeoneElseClaimsEndpoint()) BeagleTerm.Utilities.LocalServerDiscovery.Clear();
     await DisposeDaemonAsync(server);
     handover?.Dispose();
 
@@ -963,6 +981,9 @@ static bool ConfigureRunspaceHosts()
 
 static void WarmPowerShellInBackground(bool runspaceHosts = false)
 {
+    // Whether a run under way at a live upgrade keeps its result here: tried once, now, while nothing waits for it.
+    _ = BeagleTerm.SessionServer.LiveUpgrade.ExitTrial.Answer;
+
     // The user's shell environment first, and alone. Every child this daemon starts is built from
     // the process environment, so the rc files' PATH has to be in it: applied here once, for the
     // daemon's life (UserShellEnvironment). It is asked BEFORE the prewarm, not beside it: on a
@@ -1039,6 +1060,7 @@ static void WarmPowerShellInBackground(bool runspaceHosts = false)
 enum Mode
 {
     PsHost,
+    WritePsBash,
     Upgrade,
     Paths,
     TcpRelay,

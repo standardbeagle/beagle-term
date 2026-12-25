@@ -25,17 +25,20 @@ public sealed class FleetQueueControlTests : IDisposable
         foreach (var pid in _issued) ProcessTokens.Revoke(pid);
     }
 
+    /// <summary>Within its usual length, on any day the test is run.</summary>
+    private static readonly string AnHourAgo = DateTimeOffset.UtcNow.AddHours(-1).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+
     /// <summary>One queue with a running job and two waiters: one a false bottleneck (measuredSince), one a real shortage.</summary>
     internal static string Queue(string mineLabel = "p-nobody") => $$$"""
         {"schema":1,"host":{"cores":8,"memMb":16384},
          "queues":[{"name":"default","budget":{"cores":4,"memMb":8192},"booked":{"cores":4,"memMb":4096},"free":{"cores":0,"memMb":4096},
            "probe":{"cores":1,"memMb":1024,"admitsNow":false,"bookedAdmitsNow":false,"measuredAdmitsNow":true},
            "measured":{"mode":"observe","freeCores":2.5,"freeMemMb":9000,"inUseMb":5000,"busyCores":1.5,"toComeMb":800,"toComeCores":0,"marginMb":1600,"margin":0.1,"closed":null},
-           "admitted":[{"id":"r-run","state":"running","command":"dotnet test --secret=NO","cores":4,"memMb":4096,"queuedAt":"2026-12-19T10:00:00Z","admittedAt":"2026-12-19T10:00:00Z",
-                        "predictedEndAt":"2099-01-01T00:00:00Z","toComeMb":800,"restPeakMb":1200,"labels":{"kind":"test","repo":"proj-a"}}],
+           "admitted":[{"id":"r-run","state":"running","command":"dotnet test --secret=NO","cores":4,"memMb":4096,"queuedAt":"2026-12-19T10:00:00Z","admittedAt":"{{{AnHourAgo}}}",
+                        "predictedEndAt":"2099-01-01T00:00:00Z","predicted":{"memMb":1200,"cores":4,"wallSeconds":604800,"runs":12},"toComeMb":800,"restPeakMb":1200,"labels":{"kind":"test","repo":"proj-a"}}],
            "waiting":[{"id":"w-false","state":"queued","command":"cargo build","cores":2,"memMb":2048,"position":1,"queuedAt":"2026-12-19T10:05:00Z",
                        "waitedSeconds":600,"priority":0,"measuredSince":"2026-12-19T10:06:00Z","startNowAt":null,"startNowBy":null,"waitingOn":null,
-                       "predicted":{"memMb":1500,"cores":1.5,"wallSeconds":420},"predictedStartAt":"2099-01-01T00:10:00Z","predictedWallSeconds":420,
+                       "predicted":{"memMb":1500,"cores":1.5,"wallSeconds":420,"runs":12},"predictedStartAt":"2099-01-01T00:10:00Z","predictedWallSeconds":420,
                        "labels":{"kind":"build","repo":"proj-a","btproc":"{{{mineLabel}}}"}},
                       {"id":"w-short","state":"queued","command":"make","cores":2,"memMb":8192,"position":2,"queuedAt":"2026-12-19T10:07:00Z",
                        "waitedSeconds":480,"priority":-2,"measuredSince":null,"startNowAt":"2026-12-19T10:09:00Z","startNowBy":"user","waitingOn":"memory pressure",
@@ -376,6 +379,30 @@ public sealed class FleetQueueControlTests : IDisposable
         Assert.Equal(2, rig.Sent(calls).Count);
     }
 
+    /// <summary>The same waiter without a project label, started in a folder that has the project's name.</summary>
+    private static string InAFolderOfThatName(int waiting, string btproc = "p-nobody") => QueueAt(waiting, btproc)
+        .Replace("\"labels\":{\"kind\":\"build\",\"repo\":\"proj-a\",", "\"projectRoot\":\"/srv/proj-a\",\"labels\":{\"kind\":\"build\",");
+
+    [Fact]
+    public async Task ARunInAFolderNamedLikeAProject_IsNoRunOfThatProject()
+    {
+        var calls = new List<IReadOnlyList<string>>();
+        var token = Terminal(out var pid);
+        using var rig = await HubRig.New(_live, () => InAFolderOfThatName(-5, pid), () => "", calls);
+        var run = rig.Allocations.Snapshot().Allocations.Single(a => a.Id == "w-false");
+        Assert.Equal(("proj-a", (bool?)true), (run.Repo, run.RepoIsFolder));
+        Assert.Null(rig.Allocations.Snapshot().Allocations.Single(a => a.Id == "r-run").RepoIsFolder);
+        Assert.Contains("\"repoIsFolder\":true", JsonSerializer.Serialize(run, JsonRpcProtocol.SerializerOptions));
+
+        // Its starter has no say over the project ...
+        Assert.Equal("not-your-project", Reason(await Call(rig.Handler, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = -9, callerToken = token })));
+        Assert.Empty(rig.Sent(calls));
+        // ... and its -5, which a change of the project never reaches, does not make 0 a raise for the project.
+        rig.Handler.ProjectOf = p => p == pid ? "proj-a" : null;
+        await Call(rig.Handler, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = -1, callerToken = token });
+        Assert.Equal(2, rig.Sent(calls).Count);
+    }
+
     [Theory]
     [InlineData("proj-a -5", 0, 0, "not-lower")]         // the user set -5: 0 would raise its future runs
     [InlineData("", -5, 0, "not-lower")]                 // a waiting run at -5: 0 would raise that run
@@ -465,6 +492,7 @@ public sealed class FleetQueueControlTests : IDisposable
     {
         private readonly TestTempDir _dir = TestTempDir.Create("queue-hub");
         private FleetAllocations _alloc = null!;
+        internal FleetAllocations Allocations => _alloc;
         internal FleetRpcHandler Handler { get; private set; } = null!;
 
         internal static async Task<HubRig> New(HashSet<string> live, Func<string> queue, Func<string?> priorities, List<IReadOnlyList<string>> calls)

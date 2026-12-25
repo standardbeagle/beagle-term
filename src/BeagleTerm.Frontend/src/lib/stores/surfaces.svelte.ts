@@ -16,6 +16,7 @@ import { tryRequest } from './rpc';
 import { ownActs, surfaceAskedAs } from '$lib/utils/question-hold.svelte';
 import { hostDidNotAnswer, notSentAway } from './given-list.svelte';
 import { surfaceKey } from '$lib/utils/surface-key';
+import { parseAboutTerminal, type AboutTerminal } from './post-model';
 import type { RepoIdentity } from '$lib/types';
 
 export type SurfaceKind = 'markdown' | 'table' | 'chart' | 'form' | 'list' | 'progress' | 'frame' | 'command';
@@ -61,6 +62,12 @@ export interface Surface {
    * publisher exits. Republishing the same name replaces it in place.
    */
   published?: boolean;
+  /** The button the user pressed, kept by the daemon until the surface asks something else: the answer was given. */
+  chosen?: { actionId: string; at?: string };
+  /** The terminal it is about, when its emitter named one. */
+  terminal?: AboutTerminal | null;
+  /** Why its emitter keeps it after the answer; without a reason the daemon closes an answered page by itself. */
+  keep?: string;
   /** Which host's daemon holds it. Stamped here, never by the daemon. */
   sessionManagerId: string;
 }
@@ -84,6 +91,12 @@ function parseReview(raw: unknown): SurfaceReview | undefined {
     cwd: typeof r.cwd === 'string' ? r.cwd : null,
     repo: r.repo && typeof r.repo === 'object' ? (r.repo as RepoIdentity) : null
   };
+}
+
+function parseChosen(raw: unknown): Surface['chosen'] {
+  const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  if (typeof r.actionId !== 'string') return undefined;
+  return { actionId: r.actionId, ...(typeof r.at === 'string' ? { at: r.at } : {}) };
 }
 
 const KINDS = new Set<SurfaceKind>(['markdown', 'table', 'chart', 'form', 'list', 'progress', 'frame']);
@@ -137,7 +150,10 @@ export function parseSurface(raw: unknown, sessionManagerId: string): Surface | 
     seq: typeof r.seq === 'number' ? r.seq : 0,
     updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : undefined,
     review: parseReview(r.review),
+    chosen: parseChosen(r.chosen),
+    ...(typeof r.keep === 'string' && r.keep ? { keep: r.keep } : {}),
     published: r.published === true,
+    terminal: parseAboutTerminal(r.terminal),
     sessionManagerId
   };
 }
@@ -306,7 +322,7 @@ function createSurfacesStore() {
 
     /** The user pressed an event action or submitted a form. Resolves to the refusal text, or null. */
     async act(s: Surface, actionId: string, values?: Record<string, unknown>,
-      opts?: { partial?: boolean }): Promise<string | null> {
+      opts?: { partial?: boolean; change?: boolean }): Promise<string | null> {
       const given = opts?.partial ? null : answerer?.(s, actionId, values);
       if (given) {
         const { refused, settled } = await given;
@@ -318,13 +334,18 @@ function createSurfacesStore() {
         sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id, actionId,
         ...(values ? { values } : {}),
         // Part of an answer still being sent (an interview's upload): it does not complete the review.
-        ...(opts?.partial ? { partial: true } : {})
+        ...(opts?.partial ? { partial: true } : {}),
+        // The user changes the answer they gave here: without it the daemon refuses a second press.
+        ...(opts?.change ? { change: true } : {})
       });
       if (outcome.ok) return null;
       if (settledElsewhere(outcome.error.payload)) {
         settleCopy(s);
         return null;
       }
+      // Pressed already, here or in another window: nothing went out twice, and the card shows what was chosen.
+      if (refusalCode(outcome.error.payload) === 'answer-given'
+        && byKey[surfaceKey(s.sessionManagerId, s.ownerProcessId, s.id)]?.chosen?.actionId === actionId) return null;
       ownActs.undo(surfaceAskedAs(s));
       return hostDidNotAnswer(outcome.error) ? notSentAway('its computer') : outcome.error.message;
     },

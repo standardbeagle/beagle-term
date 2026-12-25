@@ -63,12 +63,12 @@ public sealed class PowerShellHost : IDisposable
         Environment.SetEnvironmentVariable("TEMP", temp.Length == 0 ? "/" : temp);
     }
 
-    // PsBash module path (extracted once per process, shared across all runspaces)
+    // PsBash module path: the install's own files, else extracted once per process. Shared across all runspaces.
     private static readonly Lazy<(string? Path, string? Error)> _psBashModulePath = new(() =>
     {
         try
         {
-            return (ModuleExtractor.ExtractEmbedded(), null);
+            return (ShippedPsBashModule.Find(AppContext.BaseDirectory) ?? ModuleExtractor.ExtractEmbedded(), null);
         }
         catch (Exception ex)
         {
@@ -182,11 +182,14 @@ public sealed class PowerShellHost : IDisposable
             string.Join(Path.PathSeparator, modulePaths),
             "Module search paths"));
 
-        // Inject caller-provided environment variables (PATH, EDITOR, etc.)
+        // Inject caller-provided environment variables (PATH, EDITOR, etc.). They land in the
+        // PROCESS environment, which every runspace here shares. So never PSBASH_HOME: it says
+        // where THIS host's rc file is, SourcePsBashRc reads it from the argument, and written to
+        // the process it would point every later host at the same home.
         if (environmentVariables != null)
         {
             foreach (var (key, value) in environmentVariables)
-                iss.EnvironmentVariables.Add(new SessionStateVariableEntry(key, value, null));
+                if (key != PsBashHomeVariable) iss.EnvironmentVariables.Add(new SessionStateVariableEntry(key, value, null));
         }
 
         // The host owns the registered services from here on: a service that holds a socket or a
@@ -777,7 +780,7 @@ public sealed class PowerShellHost : IDisposable
     /// </summary>
     public static string? TranspileBashStatic(string command)
     {
-        if (PowerShellStage.In(command)) return null;
+        if (PowerShellStage.In(command) || PowerShellAssignment.In(command)) return null;
         try
         {
             var result = BashTranspiler.Transpile(command);
@@ -785,7 +788,8 @@ public sealed class PowerShellHost : IDisposable
             // A line that starts with `NAME=value` has no PowerShell reading at all (it would be a
             // command named "NAME=value"), so its transpilation is taken whatever it contains:
             // `VAR=x` becomes `$env:VAR = "x"`, which names no ps-bash helper.
-            if (result != null && (IsGenuineBashTranspilation(result) || CommandAliasResolver.StartsWithAssignment(command)))
+            if (result != null && (IsGenuineBashTranspilation(result) || CommandAliasResolver.StartsWithAssignment(command))
+                && !PowerShellFunction.Defines(command, result))
                 return SessionFolder.Rebase(KeepObjectsForObjectCmdlets(result));
 
             return null;
@@ -822,6 +826,15 @@ public sealed class PowerShellHost : IDisposable
     /// </summary>
     internal static bool IsGenuineBashTranspilation(string transpiled) =>
         PsBashRuntimeUse.IsMatch(SignalPollTrailer.Replace(transpiled, string.Empty));
+
+    // The two kinds of evidence that hold inside a function as well. The third, the native-stdin plumbing, does not:
+    // ps-bash puts it around every program in a function, however the line was written.
+    internal static bool UsesBashCommand(string transpiled) =>
+        SignalPollTrailer.Replace(transpiled, string.Empty).Contains("Invoke-Bash", StringComparison.Ordinal);
+
+    internal static bool UsesBashShellState(string transpiled) =>
+        transpiled.Contains("[PsBash.Cmdlets.BashVariableStore]", StringComparison.Ordinal)
+        || transpiled.Contains("[PsBash.Cmdlets.BashShellState]", StringComparison.Ordinal);
 
     // A PowerShell line that happens to parse as bash (`$x = "v"` → `& (Resolve-BashCommand …) = "v"`,
     // `Get-ChildItem -Filter *.cs` → `ConvertTo-BashGlob`) uses only the word-expansion helpers,
@@ -1036,6 +1049,9 @@ public sealed class PowerShellHost : IDisposable
         }
     }
 
+    /// <summary>Overrides the home folder <c>.psbashrc</c> is read from, as in ps-bash.</summary>
+    private const string PsBashHomeVariable = "PSBASH_HOME";
+
     /// <summary>
     /// The <c>~/.psbashrc</c> a host constructed with <paramref name="environmentVariables"/>
     /// sources. Public so a caller that keeps a built host for later (the daemon's spare host)
@@ -1049,14 +1065,14 @@ public sealed class PowerShellHost : IDisposable
         // racing on a shared process-level variable.
         string home;
         if (environmentVariables != null
-            && environmentVariables.TryGetValue("PSBASH_HOME", out var injectedHome)
+            && environmentVariables.TryGetValue(PsBashHomeVariable, out var injectedHome)
             && !string.IsNullOrEmpty(injectedHome))
         {
             home = injectedHome;
         }
         else
         {
-            home = Environment.GetEnvironmentVariable("PSBASH_HOME")
+            home = Environment.GetEnvironmentVariable(PsBashHomeVariable)
                 ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         }
         return Path.Combine(home, ".psbashrc");

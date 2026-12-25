@@ -67,6 +67,22 @@ public sealed class ClaudeThreadRestTests : IAsyncLifetime
     };
 
     [Fact]
+    public void AChatThatAsksForRoomAgain_StillSaysWhyItWaits()
+    {
+        Assert.True(_rests.TryBegin(Record()));
+        Assert.True(_rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting));
+        Assert.NotNull(_rests.TryBeginWake(Chat));
+        Assert.True(_rests.TryWaitForRoom(Chat, "no room"));
+
+        // It is said a moment later, when the chat already asks again.
+        Assert.NotNull(_rests.TryBeginWake(Chat));
+        Assert.Equal("no room", _rests.HoldText(Chat));
+
+        Assert.False(_rests.TryWaitForRoom(Chat, "no room")); // no news, so nothing more is said
+        Assert.Equal("no room", _rests.HoldText(Chat));
+    }
+
+    [Fact]
     public void AFailureOfAnEarlierStart_DoesNotEndTheNextOne()
     {
         Assert.True(_rests.TryBegin(Record()));
@@ -250,6 +266,23 @@ public sealed class ClaudeThreadRestTests : IAsyncLifetime
         Assert.Single(q.Items);
         Assert.Empty(_agent.Sent);
 
+        _rests.Remove(Chat);
+        await _svc.RestartedAsync(Chat);
+        Assert.Equal(["a"], _agent.Sent);
+    }
+
+    /// <summary>The words come from whoever counts the agents. Such a wait is nobody's stop, also for the next daemon.</summary>
+    [Fact]
+    public async Task AWaitForRoom_InWordsOfItsOwn_IsNotAStop()
+    {
+        const string full = "1 of 1 agents running (1 in chat threads)";
+        await _svc.TryHoldEmptyAsync(Chat, () => _rests.TryBegin(Record()));
+        await _svc.ApplyAsync(Chat, "add", "a", null);
+        await _svc.HoldAsync(Chat, full);
+        Assert.Equal(full, _svc.Snapshot(Chat).Paused);
+        Assert.Null(Assert.Single(new ChatQueueStore(_store).LoadAll()).Paused);
+
+        await _svc.HoldAsync(Chat, ChatQueuePauses.Resting); // there is room, and it starts
         _rests.Remove(Chat);
         await _svc.RestartedAsync(Chat);
         Assert.Equal(["a"], _agent.Sent);
