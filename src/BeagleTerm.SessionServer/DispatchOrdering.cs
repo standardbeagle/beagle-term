@@ -392,7 +392,7 @@ internal static class DispatchOrdering
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
         Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",
-            "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction", "notice.owner",
+            "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction", "notice.owner", "notice.takeOver",
             "post.post", "post.list", "post.get", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait",
             "post.roundDiff");
         Add(Unordered, "msg.directory", "msg.recv", "msg.waiting", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");

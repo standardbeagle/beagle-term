@@ -148,6 +148,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             Register("notice." + name, RpcWork.Plumbing, handler);
         }
         Register("notice.owner", RpcWork.Plumbing, HandleOwner);
+        Register("notice.takeOver", RpcWork.Plumbing, HandleTakeOver);
         Register("post.wait", RpcWork.Plumbing, HandleWaitAction);
         Register("post.roundDiff", RpcWork.Plumbing, HandleRoundDiff);
         Register("notice.waitAction", RpcWork.Plumbing, HandleWaitAction);
@@ -415,6 +416,32 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     {
         if (request.IsNotification) return;
         await client.ReplyAsync(request, new { secret = NoticeOwner.NewSecret() }, ct);
+    }
+
+    /// <summary>Asks the user whether a process gets what waits for the agent that asked a question: (question id, the process).</summary>
+    internal Func<string, string, ConversationFollow.TakeOverReply>? TakeOver { get; set; }
+
+    internal const string TakeOverHint = "The user decides. If they say yes, what waited for that agent comes to you, and a message in your mailbox lists it; " +
+        "if they say no, a message says so. Do not ask those questions again meanwhile.";
+
+    /// <summary>
+    /// <c>notice.takeOver {id}</c> — a terminal's (its token proves who): it goes on with the work of the ended agent that asked this
+    /// question. It gets nothing for saying so; the user is asked (<see cref="ConversationFollow.AskToTakeOver"/>).
+    /// </summary>
+    private async Task HandleTakeOver(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        if (CallerIdentity.Of(client, request).ProcessId is not { } pid || DescribeProcess(pid) is null)
+        {
+            await RefuseAsync(client, request, CallerIdentity.NoIdentity.Message, new { reason = CallerIdentity.NoIdentity.Reason }, ct);
+            return;
+        }
+        if (request.GetStringParam("id") is not { } id || !IsClean(id, MaxKeyChars)) { await BadAsync(client, request, "id is the id of a question", ct); return; }
+        if (TakeOver is not { } ask) { await RefuseAsync(client, request, "This host cannot hand questions over", new { reason = "unsupported" }, ct); return; }
+        // It waits for a pass that is moving things, which may be writing: not on the thread that reads requests.
+        var said = await Task.Run(() => ask(id, pid), ct);
+        if (said.Card is not { } card) { await RefuseAsync(client, request, said.Message!, new { reason = said.Reason }, ct); return; }
+        await client.ReplyAsync(request, new { asked = true, noticeId = card.Id, title = card.Title, hint = TakeOverHint }, ct);
     }
 
     /// <summary>What the poster is told when it asked the user to act with nothing to choose (no question, no actions).</summary>

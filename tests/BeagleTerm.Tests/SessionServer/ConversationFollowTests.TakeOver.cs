@@ -1,0 +1,209 @@
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Posts;
+using Xunit;
+
+namespace BeagleTerm.Tests.Following;
+
+/// <summary>
+/// Another agent goes on with the work of one that ended (<see cref="ConversationFollow.AskToTakeOver"/>): it gets nothing for
+/// saying so, and everything once the user pressed "Give them". tests/Statewalk/models/checked/questions-taken-over.kdl has the
+/// orders; these walk each of them over the requests the agent and the window send.
+/// </summary>
+public sealed partial class ConversationFollowTests
+{
+    private Task<JsonElement> DeclareAsync(Rig rig, string name, string question) =>
+        rig.CallAsync(rig.Posts, P(name), "notice.takeOver", new { id = question });
+
+    private static Post? Card(Rig rig) => rig.Posts.Store.List(filter: ConversationFollow.IsTakeOver).SingleOrDefault();
+
+    private static async Task PressAsync(Rig rig, string action)
+    {
+        Result(await rig.CallAsync(rig.Posts, null, "notice.action", new { id = Card(rig)!.Id, actionId = action }));
+        await rig.PassAsync();
+    }
+
+    /// <summary>"old" asked two questions and ended; "next" runs a conversation of its own in another folder.</summary>
+    private async Task<(Rig Rig, string First, string Second)> EndedAskerAsync()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var first = await AskAsync(rig, "old", "Which region?");
+        var second = await AskAsync(rig, "old", "Which size?");
+        await SendAsync(rig, "old", "from a peer");
+        await rig.EndAsync(P("old"));
+        await StartInAsync(rig, "next", "/other", "--session-id", OtherUuid);
+        return (rig, first, second);
+    }
+
+    [Fact]
+    public async Task SayingThatItGoesOn_GivesNothing_AndAsksTheUserNamingBoth()
+    {
+        var (rig, first, second) = await EndedAskerAsync();
+        Result(await AnswerAsync(rig, first));
+
+        var reply = Result(await DeclareAsync(rig, "next", second));
+        await rig.PassAsync();
+
+        Assert.Equal(Card(rig)!.Id, reply.GetProperty("noticeId").GetString());
+        var card = Card(rig)!;
+        Assert.StartsWith("Give 1 open question of ", card.Title);
+        Assert.Contains("/src", card.Body);
+        Assert.Contains("/other", card.Body);
+        Assert.Contains("Which size?", card.Body);
+        Assert.DoesNotContain("Which region?", card.Body);
+        Assert.Contains("1 answer and 1 message", card.Body);
+        Assert.Empty(await ReadAllAsync(rig, "next"));
+        Assert.Empty(await HearAsync(rig, "next"));
+        Assert.Equal(P("old"), rig.Posts.Store.Get(second)!.From.ProcessId);
+        // Asked again: the same card.
+        Assert.Equal(card.Id, Result(await DeclareAsync(rig, "next", first)).GetProperty("noticeId").GetString());
+    }
+
+    [Fact]
+    public async Task NoProcessCanPressIt()
+    {
+        var (rig, first, _) = await EndedAskerAsync();
+        Result(await DeclareAsync(rig, "next", first));
+
+        var refused = await rig.CallAsync(rig.Posts, P("next"), "notice.action", new { id = Card(rig)!.Id, actionId = ConversationFollow.ActGive });
+        await rig.PassAsync();
+
+        Assert.True(refused.TryGetProperty("error", out _));
+        Assert.Equal(P("old"), rig.Posts.Store.Get(first)!.From.ProcessId);
+    }
+
+    [Fact]
+    public async Task AfterGiveThem_TheOtherAgentHasTheQuestionsTheAnswersAndTheMail_Once()
+    {
+        var (rig, first, second) = await EndedAskerAsync();
+        Result(await AnswerAsync(rig, first));
+        Result(await DeclareAsync(rig, "next", second));
+
+        await PressAsync(rig, ConversationFollow.ActGive);
+        await rig.PassAsync();
+
+        var mail = await ReadAllAsync(rig, "next");
+        Assert.Equal(2, mail.Length);
+        Assert.Contains("from a peer", mail);
+        var told = Assert.Single(mail, m => m.StartsWith("The user gave you", StringComparison.Ordinal));
+        Assert.Contains($"bctl notice wait {first}", told);
+        Assert.Contains($"\"Which size?\" ({second})", told);
+        Assert.Single(await HearAsync(rig, "next"));
+        Result(await AnswerAsync(rig, second, "no"));
+        Assert.Equal(rig.Posts.Store.Get(second)!.AnswerThread, Assert.Single(await HearAsync(rig, "next")).GetProperty("surfaceId").GetString());
+
+        // The conversation they came from is resumed later: they are the other's.
+        await StartAsync(rig, "again", "--resume", Uuid);
+        Assert.Empty(await ReadAllAsync(rig, "again"));
+        Assert.Empty(await HearAsync(rig, "again"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ANo_OrAClearedCard_MovesNothing_IsTold_AndIsNotAskedAgain(bool pressed)
+    {
+        var (rig, first, _) = await EndedAskerAsync();
+        Result(await DeclareAsync(rig, "next", first));
+
+        if (pressed) await PressAsync(rig, ConversationFollow.ActKeep);
+        else
+        {
+            Result(await rig.CallAsync(rig.Posts, null, "notice.dismiss", new { ids = new[] { Card(rig)!.Id } }));
+            await rig.PassAsync();
+        }
+        await rig.PassAsync();
+
+        Assert.StartsWith("The user does not give you", Assert.Single(await ReadAllAsync(rig, "next")));
+        Assert.Equal(P("old"), rig.Posts.Store.Get(first)!.From.ProcessId);
+        Assert.Equal("asked-before", Reason(await DeclareAsync(rig, "next", first)));
+        await StartAsync(rig, "again", "--resume", Uuid);
+        Assert.Equal(["from a peer"], await ReadAsync(rig, "again"));
+    }
+
+    [Fact]
+    public async Task WhenTheFirstAgentIsResumed_TheCardGoes_AndItHasItsQuestions()
+    {
+        var (rig, first, _) = await EndedAskerAsync();
+        Result(await DeclareAsync(rig, "next", first));
+
+        await StartAsync(rig, "again", "--resume", Uuid);
+
+        Assert.Null(Card(rig));
+        Assert.Equal(P("again"), rig.Posts.Store.Get(first)!.From.ProcessId);
+        Assert.StartsWith("Nothing waits for", Assert.Single(await ReadAllAsync(rig, "next")));
+    }
+
+    [Fact]
+    public async Task AYesThatComesAfterTheFirstAgentWasResumed_GivesNothing_AndSaysSo()
+    {
+        var (rig, first, _) = await EndedAskerAsync();
+        Result(await DeclareAsync(rig, "next", first));
+        // Resumed and pressed before any pass saw either.
+        rig.Follow.Freeze();
+        rig.Follow.Seen(P("again"), ClaudeResumeArgv.ForNamedSession(["claude", "--resume", Uuid], "/src"));
+        rig.Run(P("again"), "again", "claude");
+        await PressAsync(rig, ConversationFollow.ActGive);
+        rig.Follow.Thaw();
+        await rig.PassAsync();
+
+        Assert.Equal(P("again"), rig.Posts.Store.Get(first)!.From.ProcessId);
+        Assert.Equal("The questions were not given", Card(rig)!.Title);
+        Assert.Contains("was resumed before", Assert.Single(await ReadAllAsync(rig, "next")));
+    }
+
+    [Fact]
+    public async Task WhenTheOtherAgentEnds_TheCardGoes_AndTheQuestionsAreStillKept()
+    {
+        var (rig, first, _) = await EndedAskerAsync();
+        Result(await DeclareAsync(rig, "next", first));
+        await rig.EndAsync(P("next"));
+
+        Assert.Null(Card(rig));
+        Assert.True(PostStore.StillWaits(rig.Posts.Store.Get(first)!));
+        Assert.Equal(P("old"), rig.Posts.Store.Get(first)!.From.ProcessId);
+    }
+
+    /// <summary>The next daemon over the same files finds the press and finishes it: the card is the record.</summary>
+    [Fact]
+    public async Task AYesPressedJustBeforeAnotherDaemonTakesOver_IsCarriedOutByIt()
+    {
+        var (rig, first, _) = await EndedAskerAsync();
+        Result(await DeclareAsync(rig, "next", first));
+        rig.Follow.Freeze();
+        await PressAsync(rig, ConversationFollow.ActGive);
+        Assert.Equal(P("old"), rig.Posts.Store.Get(first)!.From.ProcessId);
+
+        var later = Daemon();
+        later.Run(P("next"), "next", "claude");
+        await later.PassAsync();
+
+        Assert.Equal(P("next"), later.Posts.Store.Get(first)!.From.ProcessId);
+    }
+
+    [Fact]
+    public async Task OnlyWhatAnEndedAgentLeftCanBeAskedFor()
+    {
+        var (rig, first, _) = await EndedAskerAsync();
+        await StartInAsync(rig, "live", "/third", "--session-id", "11111111-2222-4333-8444-555555555555");
+        var live = await AskAsync(rig, "live", "Mine?");
+
+        Assert.Equal("still-runs", Reason(await DeclareAsync(rig, "next", live)));
+        Assert.Equal("yours", Reason(await DeclareAsync(rig, "live", live)));
+        Assert.Equal("not-found", Reason(await DeclareAsync(rig, "next", "n-none")));
+        Assert.Equal("no-identity", Reason(await rig.CallAsync(rig.Posts, null, "notice.takeOver", new { id = first })));
+        Assert.Null(Card(rig));
+    }
+
+    /// <summary>A program chooses its own name: it stays a name, on one line, in the words it is put in.</summary>
+    [Theory]
+    [InlineData("a\nb", "a b")]
+    [InlineData("  \u202Eevil\u200B ", "evil")]
+    [InlineData("", "An agent")]
+    public void ANameIsShownPlain(string name, string shown) => Assert.Equal(shown, ConversationFollow.Plain(name));
+
+    [Fact]
+    public void ANameIsNoMarkdown() =>
+        Assert.Equal(@"\[x\]\(http\://y\) \*\*b\*\*", ConversationFollow.Escaped("[x](http://y) **b**"));
+}

@@ -14,7 +14,8 @@ namespace BeagleTerm.SessionServer;
 /// <list type="bullet">
 /// <item><b>Proof.</b> A conversation is known only from the daemon's own records: the id in the command it started the agent
 /// with, or the agent's report over its terminal's secret (<see cref="ConversationOf"/>). <c>continueOf</c> and anything else a
-/// client can name is no proof and gets nothing. A fork is a new conversation: it gets nothing.</item>
+/// client can name is no proof and gets nothing. A fork is a new conversation: it gets nothing. What a process only says, the user
+/// may confirm (<see cref="AskToTakeOver"/>).</item>
 /// <item><b>One holder.</b> Of the live processes running one conversation, the first that took it up holds it. A second gets
 /// nothing, the Inbox says so, and it takes over when the holder ends or leaves the conversation.</item>
 /// <item><b>Once, in order.</b> Rows are re-addressed, never copied: mail in one transaction, questions and answers in another.
@@ -26,7 +27,7 @@ namespace BeagleTerm.SessionServer;
 /// </list>
 /// Passes run one at a time, off the caller's thread (<see cref="Schedule"/>).
 /// </summary>
-internal sealed class ConversationFollow : IDisposable
+internal sealed partial class ConversationFollow : IDisposable
 {
     internal static readonly TimeSpan MaxAge = ProcessMailboxes.MaxHeldAge;
     /// <summary>How long two processes run one conversation before the user is told: closing one to resume in another overlaps.</summary>
@@ -93,6 +94,17 @@ internal sealed class ConversationFollow : IDisposable
             follow.Changed(pid);
         };
         processes.Indexed = follow.Changed;
+        follow.FolderOf = pid => processes.TryGetLiveProcess(pid, out var p) ? p.LaunchCwd : null;
+        posts.TakeOver = follow.AskToTakeOver;
+        var pressed = posts.Pressed;
+        posts.Pressed = post => follow.CardPressed(post) || (pressed?.Invoke(post) ?? false);
+        // A card the user took off the list without a press: the agent that asked is told.
+        var removed = posts.Store.Removed;
+        posts.Store.Removed = (gone, reason) =>
+        {
+            removed?.Invoke(gone, reason);
+            if (reason != Post.Withdrawn && gone.Any(IsTakeOver)) follow.Schedule();
+        };
         return follow;
     }
 
@@ -208,7 +220,11 @@ internal sealed class ConversationFollow : IDisposable
     /// <summary>A process started or ended here.</summary>
     internal void Changed(string processId)
     {
-        if (_rows.Get(processId) is not { } row) return;
+        if (_rows.Get(processId) is not { } row)
+        {
+            if (OnACard(processId)) Schedule();
+            return;
+        }
         if (row.Starting && IsHere(processId)) _rows.Change(processId, r => r with { Starting = false }, save: false);
         Schedule();
     }
@@ -302,6 +318,7 @@ internal sealed class ConversationFollow : IDisposable
                 if (NameOf(r.Process) is { } name && name != r.Name) _rows.Change(r.Process, x => x with { Name = name });
                 if (r.SeenAt < Now - TimeSpan.FromDays(1)) _rows.Change(r.Process, x => x with { SeenAt = Now });
             }
+            SettleCards();
             foreach (var conversation in _rows.All().Select(r => r.Conversation).Distinct().ToList()) Follow(conversation);
             foreach (var over in _shared.Keys.Where(c => _rows.All().All(r => r.Conversation != c)).ToList()) _shared.Remove(over);
             _rows.Save();
@@ -351,32 +368,33 @@ internal sealed class ConversationFollow : IDisposable
     }
 
     /// <summary>Gives what waits for <paramref name="from"/> to <paramref name="to"/>. False: not (all) of it could be; tried again.</summary>
-    private bool Move(AgentConversations.Row from, AgentConversations.Row to)
+    /// <param name="why">What the agent is told first; null: it resumed the conversation.</param>
+    private bool Move(AgentConversations.Row from, AgentConversations.Row to, string? why = null)
     {
         if (AddressOf(to.Process) is not { } address) return false;
         var complete = _mail.Follow(from.Process, to.Process, address, AddressOf, out var mail);
-        try { return MoveAsked(from, to, address, mail) && complete; }
+        try { return MoveAsked(from, to, address, mail, why) && complete; }
         finally { if (mail > 0) MailArrived?.Invoke(to.Process); }
     }
 
-    private bool MoveAsked(AgentConversations.Row from, AgentConversations.Row to, string address, int mail)
+    private bool MoveAsked(AgentConversations.Row from, AgentConversations.Row to, string address, int mail, string? why)
     {
         var waiting = _posts.WaitingOf(from.Process);
         if (waiting is null) return false;
         // Told before the questions move, under an id made from what it tells: a crash in between tells nobody twice.
-        if (!Tell(from, to, address, waiting)) return false;
+        if (!Tell(from, to, address, waiting, why)) return false;
         if (!_surfaces.Follow(from.Process, to.Process, _posts, address.StartsWith('%') ? address : null)) return false;
         if (mail > 0 || waiting.Any)
-            ServerLog.Log($"conversation follow: {to.Process} resumed the conversation of {from.Process}: " +
+            ServerLog.Log($"conversation follow: {to.Process} {(why is null ? "resumed the conversation" : "was given the questions")} of {from.Process}: " +
                 $"{mail} message(s), {waiting.Answers.Count} answer(s) and {waiting.Open.Count} open question(s) are its now");
         return true;
     }
 
-    private bool Tell(AgentConversations.Row from, AgentConversations.Row to, string address, PostStore.Waiting waiting)
+    private bool Tell(AgentConversations.Row from, AgentConversations.Row to, string address, PostStore.Waiting waiting, string? why)
     {
         var answers = Unmailed(from.Process, waiting);
         if (answers.Count + waiting.Open.Count == 0) return true;
-        var text = new StringBuilder($"You resumed the conversation of a terminal that ended{(from.Name is { } n ? $" ({n})" : "")}. What waited for it is yours now.");
+        var text = new StringBuilder(why ?? $"You resumed the conversation of a terminal that ended{(from.Name is { } n ? $" ({n})" : "")}. What waited for it is yours now.");
         foreach (var e in answers)
             text.Append(e.Type == Dismissed
                 ? $"\n- the user dismissed {Asked(e.SurfaceId)} without an answer. Do not wait for one."
@@ -386,12 +404,18 @@ internal sealed class ConversationFollow : IDisposable
         var body = text.Length > ProcessMailboxes.MaxTextChars ? text.ToString(0, ProcessMailboxes.MaxTextChars) : text.ToString();
         var about = string.Join('\n', answers.Select(e => e.EventId).Concat(waiting.Open.Select(p => p.Id)).Prepend(from.Process));
         var id = "follow-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(about)))[..16].ToLowerInvariant();
+        return Mail(id, to.Process, address, body);
+    }
+
+    /// <summary>A message from BeagleTerm itself, once per <paramref name="id"/>. False when it may be taken later.</summary>
+    private bool Mail(string id, string to, string address, string body)
+    {
         var sender = new ProcessMailboxes.Sender("beagleterm", null, null, "BeagleTerm", MessageRpcHandler.DaemonClientId, Verified: true);
         _mail.Remember(id, id, sender);
-        var result = _mail.Enqueue(new(id, id, null, sender, address, to.Process, body, "mailbox", Now));
+        var result = _mail.Enqueue(new(id, id, null, sender, address, to, body, "mailbox", Now));
         if (result is ProcessMailboxes.EnqueueResult.MailboxFull or ProcessMailboxes.EnqueueResult.StoreFull)
-            ServerLog.Log($"conversation follow: {to.Process} could not be told what is waiting ({result}); it is there all the same");
-        if (result is ProcessMailboxes.EnqueueResult.Ok) MailArrived?.Invoke(to.Process);
+            ServerLog.Log($"conversation follow: {to} could not be told what is waiting ({result}); it is there all the same");
+        if (result is ProcessMailboxes.EnqueueResult.Ok) MailArrived?.Invoke(to);
         return result is not (ProcessMailboxes.EnqueueResult.NotSaved or ProcessMailboxes.EnqueueResult.Upgrading);
     }
 

@@ -21,7 +21,7 @@ namespace BeagleTerm.Tests.Following;
 /// these are its edges: what a claim gets, which process a conversation's mail belongs to, what a full disk does, and how
 /// long anything is kept.
 /// </summary>
-public sealed class ConversationFollowTests : IDisposable
+public sealed partial class ConversationFollowTests : IDisposable
 {
     private const string Uuid = "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
     private const string OtherUuid = "7aa1f0c2-5b6d-4c3e-9f10-aabbccddeeff";
