@@ -1291,7 +1291,7 @@ function createDesktopStore() {
       });
     }
 
-    send('desktop:recordAttachment', {
+    sendLayoutCommand('desktop:recordAttachment', {
       desktopId,
       id: sessionId,
       kind: 'pty',

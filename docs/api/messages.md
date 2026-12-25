@@ -178,6 +178,8 @@ commands; each command is optimistic-local on the frontend and persisted here. T
 | `desktop:recordAttachment` | `{ desktopId: string, id: string, kind: string, command?, ownerProcessId?, sourceKind?, sourceUri?, daemonInstanceId?, payload? }` | Record something a desktop displays that is not a process. `kind` is open: session kinds include `pty`, `acp`, `claude`, and `copilot`; other kinds include `widget`, `editor`, `viewer`, `task`, `browser`, `notice`, `panes`, and `agent-detail` |
 | `desktop:forgetAttachment` | `{ id: string }` | Drop an attachment's desktop linkage |
 
+A change sent with a `correlationId` is answered: `{type}:result`, or `{type}:error` with `error`, a sentence that says why it was not saved ("The command line is too long to keep"). A terminal's command line is kept up to 2,097,152 characters in all, the same bound `process:spawn` refuses at.
+
 ### Backend to Frontend
 
 | Type | Payload | Description |
