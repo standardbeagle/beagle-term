@@ -12,6 +12,7 @@ import { replaceChoice } from '$lib/stores/replace-choice.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
+import { secretConsentStore } from '$lib/stores/secret-consent.svelte';
 import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
 import { interviewPopup, isInterview } from '$lib/stores/interview-popup.svelte';
@@ -27,6 +28,7 @@ import { clearAsk, ignoreTerminal } from '$lib/stores/ask-clear';
 import { clearedAsks } from '$lib/stores/cleared-asks.svelte';
 import { pressShowTerminal, showTerminal } from '$lib/stores/show-terminal';
 import { openWait } from '$lib/stores/plan-open';
+import { planView } from '$lib/stores/plan-view.svelte';
 
 export interface InboxActContext {
   chats?: ChatSelector;
@@ -58,9 +60,14 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       return;
     case 'show-terminal': {
       const id = act.daemonProcessId;
-      void pressShowTerminal(id, () => showTerminal(id)).then((refused) => {
-        if (refused) (ctx.notice ?? ctx.say)?.(refused);
-        else if (!ctx.stay) ctx.focusWork?.();
+      void pressShowTerminal(id, () => showTerminal(id, { stay: ctx.stay })).then((refused) => {
+        if (refused) {
+          (ctx.notice ?? ctx.say)?.(refused);
+          return;
+        }
+        // Also where the sidebar keeps the keyboard: a planning page would hide the terminal.
+        planView.close();
+        if (!ctx.stay) ctx.focusWork?.();
       });
       return;
     }
@@ -91,6 +98,11 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
     case 'show-dialog':
       serverReplacePromptStore.showDialog();
       return;
+    case 'ask-secret': {
+      const tell = ctx.notice ?? ctx.say;
+      void secretConsentStore.askAgain(act.hostKey).then((problem) => { if (problem) tell?.(problem); });
+      return;
+    }
     case 'reconnect': {
       // The row only shows the host's state, not this act's outcome, so an outcome that changes
       // nothing must be said: a silent click reads as a dead button.

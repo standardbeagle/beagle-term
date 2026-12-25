@@ -49,6 +49,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
     getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
     getCwd: () => '/work/proj',
     createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
+    managersOn: () => [],
     adoptSessionManager: vi.fn(),
     reconnect: vi.fn(),
   }
@@ -96,6 +97,7 @@ async function answerOpen(processId: string, fields: Record<string, unknown>) {
 }
 
 import { desktopStore } from './desktop.svelte';
+import { RESTART_OWNER_GONE } from './inline-pty-restart';
 import { interruptions, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
 import { onConnectionChange } from '$lib/stores/messages';
 
@@ -576,6 +578,13 @@ describe('inline PTY reattach on restore', () => {
     });
   });
 
+  it('says the tab is gone when a restart has none, without asking what the line runs', async () => {
+    mockResolveLaunch.mockClear();
+    const result = await desktopStore.rerunCheck({ command: 'gs' }, 'proc-closed');
+    expect(result).toEqual({ ok: false, message: RESTART_OWNER_GONE });
+    expect(mockResolveLaunch).not.toHaveBeenCalled();
+  });
+
   // Asked of the pane's own host (sm-wsl), in the recorded directory: the hook this replaced asked
   // with no session at all, so a remote terminal's alias was looked up on the LOCAL machine.
   it('launches a record kept before its argv was through its own host, in its recorded directory', async () => {
@@ -595,7 +604,7 @@ describe('inline PTY reattach on restore', () => {
 
       const result = await interruptions.entryFor('p-claude')?.restart?.('p-claude');
 
-      expect(mockResolveLaunch).toHaveBeenCalledWith('cdsp', { sessionManagerId: 'sm-wsl', cwd: '/home/u/app' });
+      expect(mockResolveLaunch).toHaveBeenCalledWith('cdsp', expect.objectContaining({ sessionManagerId: 'sm-wsl', cwd: '/home/u/app' }));
       expect(result).toMatchObject({ ok: true });
       // Expanded first, so the resume rule sees `claude` and continues its conversation.
       const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);

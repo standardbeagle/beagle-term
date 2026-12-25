@@ -39,8 +39,11 @@ export type MoveEvent =
   | { is: 'apply' }
   | { is: 'applied'; undo: BacklogUndo | null }
   | { is: 'undo' }
-  /** `sure`: the daemon said no. Otherwise nobody knows whether it was done. */
-  | { is: 'refused'; text: string; sure: boolean }
+  /**
+   * `sure`: it was not done. Otherwise nobody knows whether it was. `again`: only because nobody could be asked, or it could not
+   * be saved, so the same may be asked for once more.
+   */
+  | { is: 'refused'; text: string; sure: boolean; again?: boolean }
   | { is: 'forget' };
 
 export type MoveRequest =
@@ -106,9 +109,9 @@ export function step(s: PlanMove, e: MoveEvent): { state: PlanMove; request: Mov
     case 'refused':
       if (!isBusy(s)) return still(s);
       return {
-        // An undo that was refused stays refused. One that nobody answered may be asked for again: the daemon checks that the
-        // item is still where the move put it.
-        state: { ...rest(s), told: e.text, undo: s.phase === 'undoing' && e.sure ? null : s.undo, changes: s.changes + 1 },
+        // An undo that was refused stays refused. One that nobody answered, or that reached nobody, may be asked for again: the
+        // daemon checks that the item is still where the move put it.
+        state: { ...rest(s), told: e.text, undo: s.phase === 'undoing' && e.sure && !e.again ? null : s.undo, changes: s.changes + 1 },
         request: { do: 'read' }
       };
     case 'forget':

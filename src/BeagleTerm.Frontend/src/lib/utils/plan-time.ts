@@ -3,7 +3,7 @@
  * the backlog and an account make. One axis for every row of a page: it begins now and is `spanMs` long.
  */
 import { aheadOfUtc, time, weekday } from './formats.svelte';
-import { emptyRefillsAt, likelyText, spanText, whenText } from './project-plan';
+import { emptyRefillsAt, likelyText, refillOf, spanText, whenText } from './project-plan';
 import type { Account, LikelyRange, Machine, MachineRun, PlannedItem, WorkFinish, WorkStage } from '$lib/types/project-plan';
 
 const MIN = 60_000;
@@ -111,6 +111,8 @@ export function plannedLane(item: PlannedItem, axis: PlanAxis): Lane {
   const bars: LaneBar[] = [];
   const was = item.effect && item.was ? known(item.was.starts) : null;
   if (was && item.was) bars.push({ kind: 'before', from: was.half, to: known(item.was.ends)?.half ?? was.half + HOUR, label: 'Before the change' });
+  // A paused one has no place either.
+  if (item.unknown === 'paused') return { bars, note: { text: 'paused', at: now } };
   if (!starts) return { bars, note: null };
   if (!ends) return { bars, note: { text: running ? 'running, end not known' : 'end not known', at: Math.max(now, starts.half) } };
   if (starts.half >= now + axis.spanMs) return { bars, note: { text: `starts ${whenText(starts.half, now)}`, at: now + axis.spanMs } };
@@ -121,9 +123,15 @@ export function plannedLane(item: PlannedItem, axis: PlanAxis): Lane {
 export function accountLane(a: Account, axis: PlanAxis): Lane {
   const { now } = axis;
   if (a.leftPct === null) return { bars: [], note: { text: 'limit not known', at: now } };
-  if (a.emptyFrom === null && a.refillsAt === null) return { bars: [], note: { text: 'no refill time known', at: now } };
-  if (a.emptyFrom === null && a.refillsAt! <= now) return { bars: [], note: { text: 'was to refill, not read since', at: now } };
-  if (a.emptyFrom === null) return { bars: [{ kind: 'running', from: now, to: a.refillsAt!, label: 'Has room until it refills' }], note: null };
+  if (a.emptyFrom === null && a.refillsAt === null && a.leftPct > 0) return { bars: [], note: { text: 'no refill time known', at: now } };
+  const refillsAt = refillOf(a, now);
+  if (a.emptyFrom === null && refillsAt !== null && refillsAt <= now) return { bars: [], note: { text: 'was to refill, not read since', at: now } };
+  if (a.leftPct <= 0) {
+    return refillsAt === null ? { bars: [], note: { text: 'empty, refill time not known', at: now } }
+      : { bars: [{ kind: 'away', from: now, to: refillsAt, label: `Empty until it refills ${whenText(refillsAt, now)}` }], note: null };
+  }
+  // No time to run out in: it lasts, or its pace is not known. The daemon does not say which.
+  if (a.emptyFrom === null) return { bars: [{ kind: 'running', from: now, to: a.refillsAt!, label: `Has room now, refills ${whenText(a.refillsAt!, now)}` }], note: null };
   const until = Math.max(a.emptyFrom, a.emptyUntil ?? a.emptyFrom);
   // The limit that runs out refills it, not the one with the least left now.
   const refills = emptyRefillsAt(a);

@@ -108,7 +108,18 @@ internal sealed record FleetAllocationWire(
     // Its tman gives the start it stands by, or none: FleetEstimates adds no other.
     [property: System.Text.Json.Serialization.JsonIgnore] bool SaysStart = false,
     // The start it gives is already due: room now. Not a time on the wire, which would be a new one every minute.
-    [property: System.Text.Json.Serialization.JsonIgnore] bool StartsNow = false);
+    [property: System.Text.Json.Serialization.JsonIgnore] bool StartsNow = false,
+    // A lease whose command does nothing while nothing runs on its machine (FleetStuckLeases); absent on anything else.
+    FleetStuckWire? Stuck = null);
+
+/// <summary>
+/// A lease that looks stuck (<see cref="StuckLeaseRule"/>): <c>since</c> when nothing has happened, whether its command is
+/// measured or only the machine's idleness is known (<c>measured</c>), how many wait for the machine, and how far it
+/// has gone — <c>started</c> (its holder could not be told yet), <c>told</c>, <c>replied</c> (<c>reply</c>, <c>replyNote</c>),
+/// <c>asked</c> (the user: <c>escalated</c> says why), <c>left</c>. <c>incident</c> is what the holder's reply names.
+/// </summary>
+internal sealed record FleetStuckWire(long Since, bool Measured, string Stage, string Incident, int? Waiting = null,
+    string? Reply = null, string? ReplyNote = null, string? Escalated = null);
 
 /// <summary>
 /// Where a run or hold came from: how it was traced (<c>label</c> | <c>ancestry</c> | <c>ssh-socket</c> | <c>unknown</c>),

@@ -6,6 +6,13 @@
   animation-play-state: paused !important;
 }
 
+/* A turning mark scrolled or clipped out of view stands still (lib/utils/turn-in-view.ts). Its movement only: colour
+   and shape keep following its state, so it is right the moment it scrolls in. */
+[data-out-of-view],
+[data-out-of-view]::before {
+  animation-play-state: paused !important;
+}
+
 /* The static motion tier (lib/stores/motion.svelte.ts; decided by the host): nothing animates at all — power saver,
    reduced motion, a low battery, a hot or overloaded machine, or the user's "Never animate". Every indicator still says
    its state by colour and shape; the rings and orbs style their own still look. (Svelte's own transitions are

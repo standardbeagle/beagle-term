@@ -18,7 +18,6 @@
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { consentHolds, syncConsentHolds } from '$lib/stores/secret-consent-activity';
 
-  let allowOnceRef: HTMLButtonElement | undefined = $state();
   let refuseRef: HTMLButtonElement | undefined = $state();
   let now = $state(Date.now());
 
@@ -44,13 +43,15 @@
     return () => clearInterval(tick);
   });
 
-  // Focus the middle choice — neither a standing grant nor a refusal — once per question. A store
-  // or a delivery change focuses the refusal: Enter on a question that appeared mid-typing must not write the vault.
+  // Focus the button that allows nothing, once per question ("Not now" for a lend, which is no refusal either): Enter on a
+  // question that appeared mid-typing, or a held Enter on the "Answer now" that brought it, must not give a key away.
   // And only when the user is not typing: an agent asks for a secret on its own schedule, and the
   // next keystroke meant for a terminal would answer it (center-focus claimDialog).
   $effect(() => {
-    const asked = current && current.kind !== 'lend' ? refuseRef : current ? allowOnceRef : undefined;
+    const asked = current ? refuseRef : undefined;
     if (!asked) return;
+    // The clock ticks once a second: a question counts down from its own start, not from the last tick.
+    now = Date.now();
     untrack(() => centerFocus.claimDialog(asked));
     return () => centerFocus.releaseDialog(asked);
   });
@@ -183,14 +184,14 @@
         </ul>
       {/if}
       <p class="note">
-        Not answering lends nothing; you will be asked again on the next connect ({secondsLeft(q)}s).
+        Not answering lends nothing; the question stays in the Inbox ({secondsLeft(q)}s).
         {#if more > 0}{more} more {more === 1 ? 'question' : 'questions'} waiting.{/if}
       </p>
-      <div class="actions">
-        <button type="button" class="quiet" onclick={() => answer(q, 'not-now')} data-testid="secret-consent-not-now">Not now</button>
+      <div class="actions four">
+        <button type="button" class="quiet" bind:this={refuseRef} onclick={() => answer(q, 'not-now')} data-testid="secret-consent-not-now">Not now</button>
         <span class="spacer"></span>
         <button type="button" class="plain" onclick={() => answer(q, 'deny')} data-testid="secret-consent-deny">Deny</button>
-        <button type="button" class="plain" bind:this={allowOnceRef} onclick={() => answer(q, 'allow-once')}
+        <button type="button" class="plain" onclick={() => answer(q, 'allow-once')}
           data-testid="secret-consent-allow-once">Allow once</button>
         <button type="button" class="primary" onclick={() => answer(q, 'allow-host')}
           data-testid="secret-consent-allow-host">Allow on this host</button>
@@ -265,6 +266,13 @@
 
   .spacer {
     flex: 1;
+  }
+
+  /* Too narrow for four in a row: one under the other, in the same order, so the main one is last and none is left on
+     a line of its own. */
+  @media (max-width: 600px) {
+    .four { flex-direction: column; }
+    .four .spacer { display: none; }
   }
 
   button {

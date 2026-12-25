@@ -84,13 +84,23 @@ describe('an edited draft', () => {
     expect(title(edited({ steps: [] }))).toBe('4 commits become none');
   });
 
+  it('shows new messages, and does not call them a new order', () => {
+    const steps = [[a], [b], [c], [d]];
+    const messages = [{ hash: a, text: 'Better\n\nWhy' }, { hash: b, text: 'Not in use' }];
+    expect(title(edited({ steps, messages: messages.slice(0, 1) }))).toBe('4 commits on top of main, 1 with a new message');
+    expect(title(edited({ steps, messages: messages.slice(0, 1), onto: hash('0'), newOnBase: 0 }))).toBe('4 commits, on the base they have now, 1 with a new message');
+    const p = edited({ steps: [[a, b], [c], [d]], messages });
+    expect(layout(p).after.map((r) => [r.subject, r.reworded])).toEqual([[d, false], [c, false], ['Better', true]]);
+    expect(fateText(p, p.plan, p.rows[1])).toBe('folded into Better');
+  });
+
   it('says what happened to each commit', () => {
     const p = edited();
     expect(p.rows.map((r) => fateText(p, p.plan, r))).toEqual([`folded into ${c}`, 'dropped', null, null]);
   });
 
   it('shows no earlier result for a plan the host has not answered yet', () => {
-    const { after } = layout(edited(), { steps: [[a], [b]], dropped: [c, d] });
+    const { after } = layout(edited(), { steps: [[a], [b]], dropped: [c, d], messages: {} });
     expect(after.map((r) => r.outcome)).toEqual(['updating', 'updating']);
   });
 
@@ -98,6 +108,7 @@ describe('an edited draft', () => {
     expect(hasColumns(edited({ newOnBase: 0 }))).toBe(true);
     const old = make({ newOnBase: 0, commitCount: 1, rows: [row(a, 'same')] });
     expect(hasColumns(old)).toBe(false);
-    expect(old.plan).toEqual({ steps: [[a]], dropped: [] });
+    expect(old.plan).toEqual({ steps: [[a]], dropped: [], messages: {} });
+    expect(old.rows[0].message).toBeNull();
   });
 });

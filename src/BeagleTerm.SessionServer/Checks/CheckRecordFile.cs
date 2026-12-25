@@ -31,7 +31,7 @@ internal sealed class CheckRecordFile(string path)
         string? Id, string? Kind, string? Tool, string? Command, List<string>? Argv, string? Cwd, string? RepoRoot,
         string? ProcessId, string? SessionManagerId, DateTime StartedAt, DateTime? EndedAt, string? State, int? ExitCode,
         int Errors, int Warnings, int Passed, int Failed, int Skipped, List<CheckDiagnostic>? Diagnostics,
-        List<CheckFailedTest>? FailedTests, string? Source, bool Truncated, string? AdapterError = null);
+        List<CheckFailedTest>? FailedTests, string? Source, bool Truncated, string? AdapterError = null, bool Stopped = false);
 
     private readonly Lock _writeGate = new();
     private DiskSpaceGuard? _space;
@@ -68,6 +68,7 @@ internal sealed class CheckRecordFile(string path)
                     Source = e.Source ?? CheckSources.Output,
                     Truncated = e.Truncated,
                     AdapterError = CheckLimits.Clip(e.AdapterError, CheckLimits.MaxMessageChars),
+                    Stopped = e.Stopped,
                 });
             }
             return runs;
@@ -127,5 +128,5 @@ internal sealed class CheckRecordFile(string path)
         r.StartedAt, r.EndedAt, r.State, r.ExitCode, r.Counts.Errors, r.Counts.Warnings, r.Counts.Passed, r.Counts.Failed,
         r.Counts.Skipped, r.Diagnostics.Take(MaxPersistedDiagnostics).ToList(), r.FailedTests.Take(MaxPersistedFailedTests).ToList(),
         r.Source, r.Truncated || r.Diagnostics.Count > MaxPersistedDiagnostics || r.FailedTests.Count > MaxPersistedFailedTests,
-        r.AdapterError);
+        r.AdapterError, r.Stopped);
 }

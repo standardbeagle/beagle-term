@@ -14,6 +14,7 @@ import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { openPage } from '$lib/stores/browser-open';
+import { planView } from '$lib/stores/plan-view.svelte';
 import { locateProcess } from '$lib/stores/window-commands';
 
 export interface ServeRunning {
@@ -167,6 +168,7 @@ export function goToServeTerminal(entry: ServeEntry): boolean {
       `${entry.running?.name ?? entry.display} runs on the host, but no desktop in this window shows its terminal.`, 'info');
     return false;
   }
+  planView.close();
   desktopStore.setActiveDesktop(at.desktopId);
   desktopStore.foregroundProcess(at.desktopId, at.processId);
   return true;

@@ -51,8 +51,7 @@ const attentionOld = 10 * time.Minute
 
 func runProjectAttention(c caller, args []string, asJSON bool, out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	refresh := hasFlag(args, "--refresh")
 	args = dropFlag(args, "--refresh")

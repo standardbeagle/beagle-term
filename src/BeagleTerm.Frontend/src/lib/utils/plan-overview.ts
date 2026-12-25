@@ -7,7 +7,7 @@ import { hostInText, hostLabelOf } from './host-name';
 import { capitalized, joined, least, plural } from './plan-words';
 import { compareNames, count, upTo } from './formats.svelte';
 import {
-  ageText, emptyRefillsAt, isLate, likelyText, OLD_AFTER_MS, rangeText, spanText, whenText, type PlanAccount, type PlanAttentionItem, type PlanMachine, type PlanOverview, type PlanPiece,
+  ageText, emptyRefillsAt, isLate, likelyText, OLD_AFTER_MS, rangeText, refillOf, spanText, whenText, type PlanAccount, type PlanAttentionItem, type PlanMachine, type PlanOverview, type PlanPiece,
   type PlanProject, type PlanSource, type PlanTone
 } from './project-plan';
 import { waitingTerminals } from './project-summary';
@@ -234,7 +234,8 @@ export function accountRoom(a: PlanAccount, now: number, withHost = false): Room
   const on = withHost ? `${a.hostLabel}: ` : '';
   const as = a.asOf !== null && now - a.asOf > OLD_AFTER_MS ? ageText(a.asOf, now) : null;
   if (a.leftPct === null) return { name: a.name, pct: null, text: on ? `${on}limit not known` : 'Limit not known', old: false, warn: null };
-  const refills = a.refillsAt !== null && a.refillsAt > now ? `, refills ${whenText(a.refillsAt, now)}` : '';
+  const refillsAt = refillOf(a, now);
+  const refills = refillsAt !== null && refillsAt > now ? `, refills ${whenText(refillsAt, now)}` : '';
   return {
     name: a.name, pct: Math.max(0, Math.min(100, a.leftPct)), text: `${on}${count(Math.round(a.leftPct))}% left${refills}${as ? `, as of ${as}` : ''}`, old: as !== null,
     warn: emptyWords(a, now)

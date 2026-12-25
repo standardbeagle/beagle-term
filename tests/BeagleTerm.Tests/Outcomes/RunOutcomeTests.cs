@@ -97,6 +97,13 @@ public class RunOutcomeTests
     }
 
     [Fact]
+    public void A_check_stopped_on_request_is_cancelled_also_where_it_took_a_kill()
+    {
+        var o = CheckOutcomes.For(CheckStates.Cancelled, 137, "dotnet", stopped: true)!;
+        Assert.Equal((RunOutcome.Cancelled, RunOutcome.ByOwner, false), (o.Outcome, o.CancelledBy, o.Alerts));
+    }
+
+    [Fact]
     public void A_running_check_has_no_outcome_and_a_finished_ones_wire_carries_it()
     {
         Assert.Null(CheckOutcomes.For(CheckStates.Running, null, "dotnet"));
@@ -144,6 +151,20 @@ public class RunOutcomeTests
         Assert.Equal(RunOutcome.Unknown, ProcessRpcHandler.ExitOutcome(-1, exitCodeKnown: false, lostWithHost: false, "bash").Outcome);
         Assert.Equal(RunOutcome.FailedVerdict, ProcessRpcHandler.ExitOutcome(1, true, false, "npm test").Outcome);
         Assert.Equal(RunOutcome.InfraFailed, ProcessRpcHandler.ExitOutcome(2, true, false, "testwalk").Outcome);
+    }
+
+    /// <summary>Closing a terminal that ignores the hang-up ends in a hard kill: somebody's wish, not a fault to alarm over.</summary>
+    [Theory]
+    [InlineData(129, true, RunOutcome.Cancelled, false)]
+    [InlineData(137, true, RunOutcome.Cancelled, false)]
+    [InlineData(137, false, RunOutcome.InfraFailed, true)]
+    [InlineData(2, true, RunOutcome.FailedVerdict, false)]
+    [InlineData(0, true, RunOutcome.Passed, false)]
+    public void A_program_ended_on_request_is_cancelled_and_one_killed_by_another_alerts(int code, bool stopped, string outcome, bool alerts)
+    {
+        var exit = ProcessRpcHandler.ExitOutcome(code, true, false, "npm test", stopped: stopped);
+        Assert.Equal((outcome, alerts), (exit.Outcome, exit.Alerts));
+        Assert.Equal(exit, OperationStore.OutcomeOf(OperationStore.States.Exited, code, "npm test", stopped: stopped));
     }
 
     [Fact]
