@@ -58,6 +58,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `runner-a-one-run` (`Fleet/OveruseDriver`): the over-use check behind `FleetRpcHandler`, over a fake tman
   (`OveruseDriver.Snapshot`): runner-a with one run whose tree burns the cores and holds the memory the scenario
   sets, and the machine's pressure and memory in use, polled every 15 s of test time.
+- `runner-a-long-run` (`Fleet/LongRunDriver`): the real over-use check over a fake tman whose run is inside its booking and
+  over its predicted time; the notes typed into its agent's terminal are counted.
 - `lead-and-claude-mate` (`Mailbox/MailboxDriver`): `MessageRpcHandler` over a `ProcessRpcHandler` holding two
   terminals (a bash lead, a claude mate) and the activity tick (`ActivityPublisher.Poll`) that drives the ping.
 - `host-connected` (`Hosts/HostConnectionDriver`), `host-away-answering` (`Hosts/HostStopDriver`) and
@@ -185,10 +187,11 @@ the poll inside `FleetMachinePoller.Run`.
 | `follow-answer-race` | `a-question-of-an-ended-agent` (`Follow/FollowAnswerDriver`) | `post.answer.addressed` |
 | `follow-clear-race` | `a-terminal-that-went-on` (`Follow/FollowRaceDrivers`) | none: `ConversationFollow.Settled` holds the pass |
 | `reply-has-a-hearer` | `a-notice-with-a-file` (`Follow/ReplyHearerDriver`) | none: `ConversationFollow.Settled` holds a daemon that has just started |
-| `host-stop-race` | `host-away-answering` (`Hosts/HostStopDriver`) | the manager's own calls out, none in the product: `probe.answering` (the fake host), `probe.published` (is this connection usable?), `probe.announcing` and `user.telling` (the tab's event handler), `user.cancelled` (the loop's cancel), `probe.told` (the manager's word that the bridge is back) |
+| `host-stop-race` | `host-away-answering` (`Hosts/HostStopDriver`) | the manager's own calls out, none in the product: `probe.answering` (the fake host), `probe.published` (is this connection usable?), `probe.announcing` (the tab's event handler), `user.telling` (`OnDisconnectedByUser`), `user.cancelled` (the loop's cancel), `probe.told` (the manager's word that the bridge is back) |
 | `host-overtaken-race` | `host-away-absent` (`Hosts/HostOvertakenDriver`) | the manager's own calls out, none in the product: `loop.speaking` (`OnReconnectAttemptStarting`, between a loop's look for a cancel and its word to the tab), `host.answering` (the fake host) |
 | `host-join-replaced` | `host-away-joined` (`Hosts/HostJoinDriver`) | `terminal.woken`: the manager's `JoinerWokeForTests`, where a connect that waited on a reconnect attempt wakes, before it looks again |
-| `host-drop-race` | `host-link-dropping` (`Hosts/HostDropDriver`) | the manager's own calls out, none in the product: `drop.evicted` (`OnConnectionDropped`), `user.telling` (the tab's event handler) |
+| `host-drop-race` | `host-link-dropping` (`Hosts/HostDropDriver`) | the manager's own calls out, none in the product: `loop.ending` (`OnReconnectLoopEnded`, the earlier loop), `drop.evicted` (`OnConnectionDropped`), `user.telling` (`OnDisconnectedByUser`) |
+| `host-left-and-back` | `host-connected-leaving` (`Hosts/HostLeftAndBackDriver`) | `user.held` (the manager's `HeldForTests`: the host is marked as left, nothing is cancelled) and the manager's own call out `user.telling` (`OnDisconnectedByUser`, before Disconnect tells the tab); `back.said` in the tab's handler, as the next connect says Connected and before its connection is in the registry |
 | `window-subscription` | `window-subscription` (`Hosts/WindowSubscriptionDriver`) | none: the real `DaemonDesktopBackend`, `HostLinks`, routes and forwarding over two connections without a transport, one host used by two names, with a tab on it or without |
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
 | `answer-is-heard` | `agent-asked-without-waiting` (`Durable/AnswerHeardDriver`) | none (the hooks are its order) |

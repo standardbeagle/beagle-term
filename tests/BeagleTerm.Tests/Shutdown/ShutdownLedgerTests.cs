@@ -446,7 +446,14 @@ public sealed class ShutdownLedgerTests : IDisposable
     {
         public readonly List<ShutdownTerminal> Live = [];
         public readonly List<LedgerDecision> Continued = [];
-        public IReadOnlyList<ShutdownTerminal> Terminals() => Live.ToList();
+        /// <summary>Runs once, as the terminals have been read.</summary>
+        public Action? OnceRead;
+        public IReadOnlyList<ShutdownTerminal> Terminals()
+        {
+            var read = Live.ToList();
+            if (Interlocked.Exchange(ref OnceRead, null) is { } once) once();
+            return read;
+        }
         public Task<bool> MailAsync(string processId, string text, CancellationToken ct) => Task.FromResult(true);
         public void Emit(string type, object data) { }
         public void NotifyClients(string method, object payload) { }
@@ -505,6 +512,21 @@ public sealed class ShutdownLedgerTests : IDisposable
         Assert.Equal("agent", told.ProcessId);
         Assert.Equal(ShutdownLedger.ActionCancelled, told.Action);
         Assert.False(File.Exists(PathOf));
+    }
+
+    /// <summary>The cancel drops the records before the plan has written its own: they would tell the next daemon of a cut that never came.</summary>
+    [Fact]
+    public async Task APlanCancelledBeforeItIsAnnounced_LeavesNoRecord()
+    {
+        var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-06T00:00:00Z"));
+        var host = new Host();
+        host.Set("agent", ActivityClassifier.Working);
+        using var planner = new ShutdownPlanner(host, time, startTimer: false, Daemon(BeagleTerm.SessionServer.SessionServer.InstanceId, time));
+        host.OnceRead = () => Assert.True(planner.Cancel(null, "window", null).Cancelled);
+        await planner.AnnounceAsync(new ShutdownRequest(ShutdownPlanner.ActionReplace, "update", TimeSpan.FromSeconds(30),
+            WhenIdle: false, Immediately: false, ReplaceWith: null, RequestedBy: "window"));
+        Assert.False(File.Exists(PathOf));
+        Assert.Empty(host.Continued); // it was never told to park
     }
 
     // ---- the continuation the ledger arms --------------------------------------------------------------------

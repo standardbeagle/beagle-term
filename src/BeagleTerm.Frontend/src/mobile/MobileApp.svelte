@@ -199,14 +199,15 @@
     }
     if (transport.name === 'paired') approvals ??= givenApprovals ?? createApprovals();
     store?.stop();
-    const next = createMobileInbox(transport, { approvals });
+    const where = () => [view, project?.id, store?.opened?.processId, chats?.opened?.chatId].join('\u0000');
+    const next = createMobileInbox(transport, { approvals, where });
     next.start();
     store = next;
     chats?.stop();
     chats = createMobileChats(transport, () => [
       null,
       ...next.remoteHosts.filter((h) => h.state === 'online').map((h) => h.sessionManagerId)
-    ]);
+    ], where);
     wireUpdates(transport);
     // A device revoked (or expired) while the page is open: back to the pairing screen, nothing more asked.
     unsubLost ??=
@@ -252,7 +253,11 @@
   // The terminal may be listed a moment after the first listing, so it is tried as the list fills, for a while.
   const resumeUntil = Date.now() + RESUME_WAIT_MS;
   let scrolled = false;
+  // The user going anywhere else first ends it: the old terminal must not come up over what they are typing into.
   $effect(() => {
+    const elsewhere = !!store?.opened || !!store?.messagesFor || !!chats?.opened || !!project || drawerOpen || addonsOpen
+      || whatsNewOpen || view !== resume?.view;
+    if (elsewhere) resume = null;
     if (!resume || !store?.listed || !inbox) return;
     const r = resume;
     if (!scrolled && r.scrollTop && scrollEl) {
@@ -260,7 +265,14 @@
       const el = scrollEl;
       requestAnimationFrame(() => (el.scrollTop = r.scrollTop));
     }
-    if (!r.opened || store.open(r.opened) || Date.now() > resumeUntil) resume = null;
+    const id = r.opened;
+    if (!id) { resume = null; return; }
+    // After this effect, not in it: open() flushes, and a flush inside a running effect breaks the effect's own reads.
+    const from = store;
+    queueMicrotask(() => {
+      if (destroyed || resume !== r || store !== from) return;
+      if (from.open(id) || Date.now() > resumeUntil) resume = null;
+    });
   });
   /** The row the notification points at, once the inbox shows it. */
   const focusKey = $derived(inbox ? rowKeyForRef(focusRef, inbox) : null);

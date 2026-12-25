@@ -184,7 +184,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
         });
 
         // Accumulate output in the background before and after sending input.
-        var accumulated = new StringBuilder();
+        var accumulated = new TextCollector();
         var markerFound = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var readCts = TestTimeouts.HangToken();
 
@@ -197,8 +197,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
                 {
                     var n = await transport.ReaderStream.ReadAsync(buf, readCts.Token);
                     if (n == 0) break;
-                    lock (accumulated)
-                        accumulated.Append(Encoding.UTF8.GetString(buf, 0, n));
+                    accumulated.Append(Encoding.UTF8.GetString(buf, 0, n));
                     if (accumulated.ToString().Contains(marker))
                     {
                         markerFound.TrySetResult();

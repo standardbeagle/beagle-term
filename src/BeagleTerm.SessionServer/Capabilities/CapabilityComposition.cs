@@ -42,12 +42,14 @@ internal sealed class CapabilityComposition : IDisposable
     public CodeIntelRpcHandler CodeIntel { get; }
     public HttpClientRpcHandler Http { get; }
 
-    public static CapabilityComposition Create()
+    /// <param name="stateRoot">Where history drafts are kept; null keeps them in memory (tests).</param>
+    public static CapabilityComposition Create(string? stateRoot = null)
     {
         var catalog = new CapabilityCatalog();
         var fileTree = new FileTreeRpcHandler();
         var git = new GitRpcHandler(new TaskWorktreeRegistry(
-            Path.Combine(BeagleTerm.Utilities.BeagleTermPaths.DataDirectory, "task-worktrees.json")));
+            Path.Combine(BeagleTerm.Utilities.BeagleTermPaths.DataDirectory, "task-worktrees.json")),
+            new HistoryDraftStore(stateRoot is null ? null : Path.Combine(stateRoot, "history-drafts.db")));
         var db = new DbRpcHandler();
         var processInfo = new ProcessInfoRpcHandler();
         var paste = new PasteRpcHandler(

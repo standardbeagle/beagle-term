@@ -136,6 +136,70 @@ public sealed class LiveUpgradeRequestTests
     }
 
     /// <summary>
+    /// The successor has the terminals and the old daemon has not stopped yet, so the window's connection still leads there: what the
+    /// user types reaches the program, and no list says that the terminal has ended (tests/Statewalk/models/checked/terminal-let-go.kdl).
+    /// </summary>
+    [SkippableFact]
+    public async Task WhatIsTypedOnAnOldConnection_OnceTheSuccessorServes_ReachesTheTerminal()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        using var folder = TestTempDir.Create("typed-after-handover");
+        var file = Path.Combine(folder.Path, "typed");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var (agentsOwn, _, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(donor, "typed-session");
+            await using var window = await WindowAsync(donor);
+            Result(await window.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey = "typed-session" }), "sm.connect");
+            var processId = Result(await window.RequestAsync("process.spawn", new
+            {
+                sessionManagerId = smId, command = "bash", args = new[] { "--norc", "--noprofile" }, cols = 80, rows = 24,
+            }), "process.spawn").GetProperty("processId").GetString()!;
+            successor = Daemon.CreateSuccessorForTests(donor);
+            Task? adoption = null;
+            Assert.True((await donor.UpgradeAsync(path => { adoption = LiveUpgradeTests.AdoptAsync(successor, path); return 0; }, CancellationToken.None)).Upgraded);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+
+            Result(await window.RequestAsync("process.input", new { processId, data = Keys($"echo typed > '{file}'\r") }), "process.input");
+            using (var bound = new CancellationTokenSource(TestTimeouts.Hang))
+                while (!File.Exists(file) || !(await File.ReadAllTextAsync(file, bound.Token)).Contains("typed")) await Task.Delay(5, bound.Token);
+            // An agent is refused as before the upgrade, on its old connection and on a new one: no window is attached yet, and it is still the user's
+            // (tests/Statewalk/models/checked/hold-through-upgrade.kdl).
+            foreach (var daemon in new[] { donor, successor })
+            {
+                await using var agent = await DaemonWireClient.ConnectAsync(daemon);
+                Assert.Equal("user-held", Reason(await agent.RequestAsync("process.input", new { processId, data = Keys("x") })));
+                Assert.Equal("user-held", Reason(await agent.RequestAsync("process.kill", new { processId })));
+            }
+            // Nor does it become the holder, in the first request of a connection that says whose it is.
+            await using (var agent = await DaemonWireClient.ConnectAsync(successor))
+                Assert.Equal("user-held", Reason(await agent.RequestAsync("process.attach", new { processId, callerToken = ProcessTokens.TokenOf(agentsOwn) })));
+            Assert.Contains(processId, Result(await window.RequestAsync("process.listActivity", new { }), "process.listActivity").GetRawText());
+            // It would list no terminal: no answer, and the window asks the next daemon when this connection ends.
+            // Nor is one that names the session, which the successor serves only when this daemon has gone.
+            int[] lists = [window.Send("sm.listProcesses", new { sessionManagerId = smId }), window.Send("process.list", new { sessionManagerId = smId })];
+            Result(await window.RequestAsync("health", new { }), "health");
+            Assert.All(lists, id => Assert.Null(window.TryFindReply(id)));
+
+            await donor.DisposeAsync();
+            // The session itself is kept for the window as well, once the successor has rebuilt it.
+            await using (var agent = await DaemonWireClient.ConnectAsync(successor))
+                Assert.Equal("user-held", Reason(await agent.RequestAsync("sm.attach", new { sessionManagerId = smId, callerToken = ProcessTokens.TokenOf(agentsOwn) })));
+            await using var after = await WindowAsync(successor);
+            await after.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    private static string Keys(string text) => Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text));
+
+    /// <summary>
     /// The backlog starts work nobody asks for at that moment, so no request gate holds it. An item running before the
     /// hand-over stays running, and one queued during it is started once, by the daemon that serves afterwards
     /// (tests/Statewalk/models/checked/backlog-handover.kdl).
