@@ -1,0 +1,55 @@
+// Pausing the backlog while an item is getting ready to start (BacklogService.StartNextAsync and SetPaused). Between the moment an item is
+// taken from the queue and the moment its terminal opens it waits for room, for its tracker and for a worktree, which can take minutes.
+//
+// The protection: just before the terminal goes on record the start asks once more whether its project is paused, under the lock that
+// takes a pause. If it is, the item goes back to the queue.
+//
+// Safety: `nothing-starts-after-a-confirmed-pause`. Without the protection (unprotected/backlog-pause.kdl) statewalk check finds:
+// take, pause, startAnyway. An agent that was running when the pause came runs on, on purpose.
+// Checked only: BacklogServiceTests forces the order by pausing while the capacity provider or the tracker holds its answer.
+model "backlog-pause"
+fixture "a-queued-item"
+
+actor "user" role="user"
+actor "daemon" role="daemon"
+
+machine "Pause" {
+    state "Off" initial=#true terminal=#true observe="backlog.list: not paused"
+    state "On" terminal=#true observe="backlog.list: paused"
+    instance "s"
+
+    action "pause" {
+        move from="Off" to="On"
+        roles "user"
+    }
+    action "resume" {
+        move from="On" to="Off"
+        roles "user"
+    }
+}
+
+machine "Item" {
+    state "Queued" initial=#true terminal=#true observe="backlog.list: queued"
+    state "Starting" observe="its room, its tracker and its worktree are being got"
+    state "Running" terminal=#true observe="its agent runs"
+    state "StartedPaused" terminal=#true observe="its agent began after the pause was confirmed"
+    instance "i"
+
+    action "take" {
+        move from="Queued" to="Starting"
+        roles "daemon"
+        requires "s is Off" bound=#true
+    }
+    action "start" {
+        move from="Starting" to="Running"
+        roles "daemon"
+        requires "s is Off" bound=#true
+    }
+    action "putBack" description="paused meanwhile: it is no counted try" {
+        move from="Starting" to="Queued"
+        roles "daemon"
+        requires "s is On" bound=#true
+    }
+}
+
+invariant "nothing-starts-after-a-confirmed-pause" "count(Item, StartedPaused) == 0"

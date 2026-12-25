@@ -112,6 +112,10 @@ public static class GitCapabilityMethods
     public const string RebaseState = "git.rebaseState";
     /// <summary>What a rebase would do, worked out without changing the repository.</summary>
     public const string HistoryPreview = "git.history.preview";
+    /// <summary>Saves an edit to the draft the preview shows. Changes nothing in the repository.</summary>
+    public const string HistoryEdit = "git.history.edit";
+    /// <summary>Goes back or forward to a version of the draft.</summary>
+    public const string HistoryGoTo = "git.history.goto";
     public const string ConflictFile = "git.conflictFile";
     public const string Merge = "git.merge";
     public const string MergeAbort = "git.merge.abort";

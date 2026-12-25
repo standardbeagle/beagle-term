@@ -16,6 +16,7 @@ import { on } from './messages';
 import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { planAccess } from './plan-access.svelte';
 import { tryRequest } from './rpc';
+import { createPushedMeanwhile } from '$lib/utils/pushed-meanwhile';
 import {
   parseBacklogHostState,
   parseBacklogItem,
@@ -74,28 +75,59 @@ interface Stamped { sessionManagerId?: string; sessionId?: string }
 function createBacklogStore() {
   let byHost = $state<Record<string, BacklogHost>>({});
   let unsubs: Array<() => void> = [];
+  type Change = (h: BacklogHost) => BacklogHost;
+  /**
+   * The list and the sources asked for and not answered yet, each with what was heard of (or done to) its host since:
+   * the answer can be from before those, so they are made again on top of it (model `listing-older-than-a-change`).
+   * A newer question, or a dropped connection, ends the older one: its answer changes nothing.
+   */
+  const asking = { list: new Map<string, Change[]>(), sources: new Map<string, Change[]>() };
+
+  /** What the hosts announced about an item while an act on it was out: that word is the newer one, whichever lands first. */
+  const meanwhile = createPushedMeanwhile();
+  const itemKey = (host: string, id: string) => `${host}\n${id}`;
 
   function hostOfStamp(p: Stamped): string | undefined {
     return hostKeyOfRoute(p.sessionId ?? p.sessionManagerId);
   }
 
+  /** Changes what is known of a host now, and again on top of an answer still on its way. */
+  function change(host: string, part: keyof typeof asking, how: Change) {
+    asking.list.get(host)?.push(how);
+    if (part === 'sources') asking.sources.get(host)?.push(how);
+    if (byHost[host]) byHost = { ...byHost, [host]: how(byHost[host]) };
+  }
+
+  /** Asks for `part` of a host. Null: refused, or no longer the question that counts. */
+  async function ask(host: string, part: keyof typeof asking, sessionManagerId: string) {
+    const since: Change[] = [];
+    asking[part].set(host, since);
+    const outcome = await tryRequest<Record<string, unknown>>(
+      part === 'list' ? 'backlog:list' : 'backlog:listSources', { sessionManagerId }, { timeoutMs: LIST_TIMEOUT_MS });
+    if (asking[part].get(host) !== since) return null;
+    asking[part].delete(host);
+    return outcome.ok ? { value: outcome.value, since: (h: BacklogHost) => since.reduce((x, how) => how(x), h) } : null;
+  }
+
   function putItem(host: string, item: BacklogItem) {
-    const h = byHost[host];
-    if (!h) return; // not listed yet: the list will carry it
-    if (!(item.id in h.items) && Object.keys(h.items).length >= MAX_BACKLOG_ITEMS_PER_HOST) return;
-    byHost = { ...byHost, [host]: { ...h, items: { ...h.items, [item.id]: item } } };
+    change(host, 'list', (h) =>
+      !(item.id in h.items) && Object.keys(h.items).length >= MAX_BACKLOG_ITEMS_PER_HOST ? h
+        : { ...h, items: { ...h.items, [item.id]: item } });
   }
 
   function dropItem(host: string, id: string): boolean {
-    const h = byHost[host];
-    if (!h || !(id in h.items)) return false;
-    const { [id]: _gone, ...rest } = h.items;
-    byHost = { ...byHost, [host]: { ...h, items: rest } };
-    return true;
+    const shown = id in (byHost[host]?.items ?? {});
+    change(host, 'list', (h) => {
+      const { [id]: _gone, ...rest } = h.items;
+      return { ...h, items: rest };
+    });
+    return shown;
   }
 
   function dropHost(host: string) {
     reachable.delete(host);
+    asking.list.delete(host);
+    asking.sources.delete(host);
     if (!(host in byHost)) return;
     const { [host]: _gone, ...rest } = byHost;
     byHost = rest;
@@ -106,6 +138,7 @@ function createBacklogStore() {
     const host = hostOfStamp(p);
     const item = parseBacklogItem(p.item);
     if (!host || !item) return;
+    meanwhile.heard(itemKey(host, item.id));
     putItem(host, item);
     flushSync();
   }
@@ -113,14 +146,14 @@ function createBacklogStore() {
   function removed(p: Stamped & { id?: unknown }) {
     const host = hostOfStamp(p);
     if (!host || typeof p.id !== 'string') return;
+    meanwhile.heard(itemKey(host, p.id));
     if (dropItem(host, p.id)) flushSync();
   }
 
   function stateChanged(p: Stamped & Record<string, unknown>) {
     const host = hostOfStamp(p);
-    const h = host ? byHost[host] : undefined;
-    if (!host || !h) return;
-    byHost = { ...byHost, [host]: { ...h, ...parseBacklogHostState(p, h) } };
+    if (!host) return;
+    change(host, 'list', (h) => ({ ...h, ...parseBacklogHostState(p, h) }));
     flushSync();
   }
 
@@ -130,10 +163,10 @@ function createBacklogStore() {
   /** Lists (and subscribes to) a host. */
   async function refresh(sessionManagerId: string, connectionKey?: string | null): Promise<void> {
     const host = hostOf(connectionKey ?? hostKeyOfRoute(sessionManagerId));
-    const outcome = await tryRequest<Record<string, unknown>>('backlog:list', { sessionManagerId }, { timeoutMs: LIST_TIMEOUT_MS });
     // A host whose daemon predates the backlog simply has none.
-    if (!outcome.ok) return;
-    const v = outcome.value;
+    const answer = await ask(host, 'list', sessionManagerId);
+    if (!answer) return;
+    const v = answer.value;
     const items: Record<string, BacklogItem> = {};
     for (const raw of Array.isArray(v.items) ? v.items : []) {
       const item = parseBacklogItem(raw);
@@ -141,7 +174,7 @@ function createBacklogStore() {
     }
     byHost = {
       ...byHost,
-      [host]: {
+      [host]: answer.since({
         hostKey: host,
         items,
         ...parseBacklogHostState(v),
@@ -149,7 +182,7 @@ function createBacklogStore() {
         persistent: v.persistent !== false,
         sources: byHost[host]?.sources ?? [],
         sourceKinds: byHost[host]?.sourceKinds ?? []
-      }
+      })
     };
     flushSync();
     // Its sources come after its items, and never hold the list up.
@@ -162,18 +195,19 @@ function createBacklogStore() {
 
   /** The host's sources and adapters; a daemon that predates them answers nothing, and keeps none. */
   async function listSources(host: string, sessionManagerId: string): Promise<void> {
-    const outcome = await tryRequest<Record<string, unknown>>('backlog:listSources', { sessionManagerId }, { timeoutMs: LIST_TIMEOUT_MS });
+    const answer = await ask(host, 'sources', sessionManagerId);
     const h = byHost[host];
-    if (!outcome.ok || !h) return;
-    byHost = { ...byHost, [host]: { ...h, sources: parseSources(outcome.value.sources), sourceKinds: parseBacklogSourceKinds(outcome.value.kinds) } };
+    if (!answer || !h) return;
+    const { sources, kinds } = answer.value;
+    byHost = { ...byHost, [host]: answer.since({ ...h, sources: parseSources(sources), sourceKinds: parseBacklogSourceKinds(kinds) }) };
     flushSync();
   }
 
   function sourcesChanged(p: Stamped & { sources?: unknown }) {
     const host = hostOfStamp(p);
-    const h = host ? byHost[host] : undefined;
-    if (!host || !h) return;
-    byHost = { ...byHost, [host]: { ...h, sources: parseSources(p.sources) } };
+    if (!host) return;
+    const sources = parseSources(p.sources);
+    change(host, 'sources', (h) => ({ ...h, sources }));
     flushSync();
   }
 
@@ -190,12 +224,14 @@ function createBacklogStore() {
     return outcome.ok ? { value: outcome.value } : { refused: outcome.error.message };
   }
 
-  /** An act whose reply is `{item}`: the item is applied at once, the push confirms it. */
+  /** An act whose reply is `{item}`: the item is applied at once, unless the host has said something of it since we asked. */
   async function itemAct(host: string, method: string, params: Record<string, unknown>): Promise<string | null> {
+    const heardSince = meanwhile.asking();
     const r = await act<{ item?: unknown }>(host, method, params);
+    const newer = heardSince();
     if ('refused' in r) return r.refused;
     const item = parseBacklogItem(r.value.item);
-    if (item) {
+    if (item && !newer.has(itemKey(host, item.id))) {
       putItem(host, item);
       flushSync();
     }
@@ -205,9 +241,9 @@ function createBacklogStore() {
   async function pauseAct(host: string, method: 'backlog:pause' | 'backlog:resume', project?: string): Promise<string | null> {
     const r = await act<{ paused?: unknown }>(host, method, project ? { project } : {});
     if ('refused' in r) return r.refused;
-    const h = byHost[host];
-    if (h && r.value.paused && typeof r.value.paused === 'object') {
-      byHost = { ...byHost, [host]: { ...h, paused: parseBacklogHostState({ paused: r.value.paused }, h).paused } };
+    const { paused } = r.value;
+    if (paused && typeof paused === 'object') {
+      change(host, 'list', (h) => ({ ...h, paused: parseBacklogHostState({ paused }, h).paused }));
       flushSync();
     }
     return null;
@@ -314,9 +350,8 @@ function createBacklogStore() {
       const r = await act<{ source?: unknown }>(host, 'backlog:addSource', params);
       if ('refused' in r) return r.refused;
       const added = parseBacklogSource(r.value.source);
-      const h = byHost[host];
-      if (added && h && !h.sources.some((x) => x.id === added.id)) {
-        byHost = { ...byHost, [host]: { ...h, sources: [...h.sources, added] } };
+      if (added) {
+        change(host, 'sources', (h) => (h.sources.some((x) => x.id === added.id) ? h : { ...h, sources: [...h.sources, added] }));
         flushSync();
       }
       return null;
@@ -325,11 +360,8 @@ function createBacklogStore() {
       const host = hostOf(hostKey);
       const r = await act(host, 'backlog:removeSource', { id });
       if ('refused' in r) return r.refused;
-      const h = byHost[host];
-      if (h) {
-        byHost = { ...byHost, [host]: { ...h, sources: h.sources.filter((x) => x.id !== id) } };
-        flushSync();
-      }
+      change(host, 'sources', (h) => ({ ...h, sources: h.sources.filter((x) => x.id !== id) }));
+      flushSync();
       return null;
     },
     refresh,
@@ -363,6 +395,8 @@ function createBacklogStore() {
     /** Test seam. */
     reset() {
       byHost = {};
+      asking.list.clear();
+      asking.sources.clear();
     }
   };
 }

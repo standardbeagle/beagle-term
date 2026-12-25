@@ -72,10 +72,17 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         Service = service;
         Sources = sources;
         _projects = projects;
-        if (sources is not null) sources.Changed = BroadcastSources;
-        Service.Changed = i => Broadcast("backlog.changed", new { item = Wire(i) });
-        Service.Removed = id => Broadcast("backlog.removed", new { id });
-        Service.StateChanged = () => Broadcast("backlog.state", StateWire());
+        if (sources is not null) sources.Changed = () => Announcements.Say(BroadcastSources);
+        // As it stands when it is said: another thread may have changed or removed it since.
+        Service.Changed = i => Announcements.Say(() =>
+        {
+            if (Service.Store.Get(i.Id) is { } now) Broadcast("backlog.changed", new { item = Wire(now) });
+        });
+        Service.Removed = id => Announcements.Say(() =>
+        {
+            if (Service.Store.Get(id) is null) Broadcast("backlog.removed", new { id });
+        });
+        Service.StateChanged = () => Announcements.Say(() => Broadcast("backlog.state", StateWire()));
         On("backlog.add", HandleAdd);
         On("backlog.list", HandleList);
         On("backlog.plan", HandlePlan);
@@ -112,7 +119,11 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
     /// <summary>Tells subscribers the sources changed, once per actual change (a pull that changed nothing says nothing).</summary>
     private void BroadcastSources()
     {
-        if (_subscribers.IsEmpty) return;
+        if (_subscribers.IsEmpty)
+        {
+            _lastSourcesLine = null; // nobody heard this change: whoever comes next has not heard the last line said
+            return;
+        }
         var line = JsonRpcProtocol.SerializeNotification("backlog.sources", new { sources = SourcesWire() });
         if (Interlocked.Exchange(ref _lastSourcesLine, line) == line) return;
         foreach (var c in _subscribers.Values) _ = c.WriteLineAsync(line, CancellationToken.None);
@@ -121,6 +132,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
     internal void CleanupClient(string clientId) => _subscribers.TryRemove(clientId, out _);
 
     internal int SubscriberCountForTest => _subscribers.Count;
+
+    internal Announcements Announcements { get; } = new("backlog");
 
     private void Broadcast(string method, object payload)
     {
@@ -387,6 +400,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         if (request.GetParam("subscribe") is { ValueKind: JsonValueKind.True })
         {
             _subscribers[client.Id] = client;
+            _lastSourcesLine = null; // it has not heard the last line said, and may be about to read a list that differs from it
             if (LateRegistration.UndoIfClientGone(client, () => _subscribers.TryRemove(client.Id, out _))) return;
         }
         if (request.IsNotification) return;

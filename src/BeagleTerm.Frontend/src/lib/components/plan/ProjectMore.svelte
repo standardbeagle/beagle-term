@@ -4,7 +4,7 @@
    * resources and each check in full. Its hosts are asked for that detail only while this is open.
    */
   import { onMount } from 'svelte';
-  import { whileVisible } from '$lib/stores/page-visibility.svelte';
+  import { whileInUse } from '$lib/stores/page-use';
   import { openTerminalOf } from '$lib/stores/plan-open';
   import { PROJECT_DETAIL_POLL_MS, projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
@@ -39,7 +39,7 @@
 
   onMount(() => {
     void read();
-    const stop = whileVisible(() => void read(), PROJECT_DETAIL_POLL_MS);
+    const stop = whileInUse(() => void read(), PROJECT_DETAIL_POLL_MS);
     return () => { gone = true; stop(); };
   });
 

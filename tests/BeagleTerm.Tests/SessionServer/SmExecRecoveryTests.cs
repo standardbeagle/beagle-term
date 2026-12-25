@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
@@ -373,6 +375,64 @@ public sealed class SmExecRecoveryTests : IAsyncLifetime
         Assert.Equal(ConsolePromptBroker.CancelledMessage, error.GetProperty("error").GetString());
     }
 
+    /// <summary>
+    /// The cleanup ends as the bound does: the command is over and its own report is on its way (held here at the
+    /// repository read it makes first) when the bound's report is made. That one said "has not ended yet".
+    /// </summary>
+    [Fact]
+    public async Task CancelledAtThePrompt_WithACleanupThatEndsAtTheBound_IsNotReportedAsStillRunning()
+    {
+        _handler.CancelGrace = TimeSpan.FromMinutes(10); // the bound is called by hand below
+        using var cleanup = new HeldCleanup();
+        var (client, wire) = NewClient();
+        var id = await ConnectAsync(client, wire, "prompt-ends-at-the-bound");
+        var executionId = await CancelAtThePromptAsync(client, wire, id, cleanup);
+        var record = _handler.ExecutionOf(executionId)!;
+        using var ownReport = new HeldRepoRead();
+        _handler.Repos = ownReport.Cache;
+
+        cleanup.Release();
+        await ownReport.Entered.WaitAsync(Bound);
+        await _handler.GiveUpAsync(_managers[id], record, executionId).WaitAsync(Bound);
+        ownReport.Release();
+
+        var complete = await wire.NotificationAsync("sm.complete", executionId, Bound);
+        Assert.True(complete.GetProperty("cancelled").GetBoolean());
+        Assert.False(complete.GetProperty("abandoned").GetBoolean(), "a command that had ended was reported as still running");
+        var error = await wire.NotificationAsync("sm.error", executionId, Bound);
+        Assert.Equal(ConsolePromptBroker.CancelledMessage, error.GetProperty("error").GetString());
+    }
+
+    /// <summary>The same at a stop: the command ends after the stop gave its runspace up and before it is reported.</summary>
+    [Fact]
+    public async Task Stop_OfACommandThatEndsAsItIsGivenUp_DoesNotReportItAsLeftBehind()
+    {
+        _handler.CancelGrace = TimeSpan.FromMinutes(10);
+        using var cleanup = new HeldCleanup();
+        var (client, wire) = NewClient();
+        var id = await ConnectAsync(client, wire, "stop-ends-at-the-bound");
+        _managers[id].StopExecGateTimeout = TimeSpan.FromSeconds(1);
+        var executionId = await CancelAtThePromptAsync(client, wire, id, cleanup);
+        using var stopsReport = new HeldRepoRead();
+        using var ownReport = new HeldRepoRead();
+        _handler.Repos = stopsReport.Cache;
+
+        var stopping = Call(client, wire, "sm.stop", new { sessionManagerId = id, processIds = new[] { id } });
+        await stopsReport.Entered.WaitAsync(Bound); // the stop is about to report the command as left behind
+        _handler.Repos = ownReport.Cache;
+        cleanup.Release();
+        await ownReport.Entered.WaitAsync(Bound); // and the command has ended
+        stopsReport.Release();
+        await stopping;
+
+        var complete = await wire.NotificationAsync("sm.complete", executionId, Bound);
+        Assert.True(complete.GetProperty("cancelled").GetBoolean());
+        Assert.False(complete.GetProperty("abandoned").GetBoolean(), "a command that had ended was reported as left behind");
+        var error = await wire.NotificationAsync("sm.error", executionId, Bound);
+        Assert.Equal(ConsolePromptBroker.CancelledMessage, error.GetProperty("error").GetString());
+        ownReport.Release();
+    }
+
     /// <summary>A cancel sent while that cleanup hangs reports the command given up; it dropped the prompt's reason.</summary>
     [Fact]
     public async Task CancelRunning_OfACommandItsPromptEnded_KeepsThePromptsReason()
@@ -489,4 +549,28 @@ public sealed class HeldCleanup : IDisposable
         Held.TryRemove(Key, out _);
         _gate.Set();
     }
+}
+
+/// <summary>
+/// The repository read a command's report makes before it claims the report, held at its first call: whoever is there
+/// has decided what to say and has not said it yet. Disposing releases it.
+/// </summary>
+internal sealed class HeldRepoRead : IDisposable
+{
+    private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly ManualResetEventSlim _gate = new();
+    private int _calls;
+
+    public HeldRepoRead() => Cache = new RepoIdentityCache(resolve: _ =>
+    {
+        if (Interlocked.Increment(ref _calls) != 1) return RepoIdentity.NoRepo;
+        _entered.TrySetResult();
+        _gate.Wait(TestTimeouts.Hang * 2);
+        return RepoIdentity.NoRepo;
+    });
+
+    public RepoIdentityCache Cache { get; }
+    public Task Entered => _entered.Task;
+    public void Release() => _gate.Set();
+    public void Dispose() => _gate.Set();
 }

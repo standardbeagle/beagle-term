@@ -128,7 +128,7 @@
   <div class="viewer-header">
     <span class="file-name" title={filePath}>{fileName}</span>
     <span class="meta">
-      {#if natural}{natural.w} × {natural.h}{/if}{#if natural && sizeBytes !== null} · {/if}{#if sizeBytes !== null}{sizeLabel(sizeBytes)}{/if}{#if kind === 'image' && natural} · {zoom === 'fit' ? 'fit' : `${Math.round(zoom * 100)}%`}{/if}
+      {#if natural}{natural.w} × {natural.h}{/if}{#if natural && sizeBytes !== null}{' '}·{' '}{/if}{#if sizeBytes !== null}{sizeLabel(sizeBytes)}{/if}{#if kind === 'image' && natural}{' '}· {zoom === 'fit' ? 'fit' : `${Math.round(zoom * 100)}%`}{/if}
     </span>
     <span class="spacer"></span>
     {#if zoomable}

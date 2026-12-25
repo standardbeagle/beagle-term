@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"time"
 )
 
@@ -263,8 +264,45 @@ func noticeWait(c *Client, id string, seconds float64) (string, error) {
 	return string(r), nil
 }
 
+var noticeQuestionFields = []string{"options", "recommended", "multiple", "free_text", "freeText"}
+
+// noticeQuestionFieldFor names the field meant by some that are often sent instead.
+var noticeQuestionFieldFor = map[string]string{"choices": "options", "items": "options", "recommendation": "recommended",
+	"default": "recommended", "multi": "multiple", "allowOther": "free_text", "allow_other": "free_text", "text": "free_text"}
+
+// checkNoticeQuestionFields refuses a field a notice's question does not have, naming the right one: ignored, it left the
+// agent believing it was honoured.
+func checkNoticeQuestionFields(q map[string]any) error {
+	names := make([]string, 0, len(q))
+	for k := range q {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		switch {
+		case contains(noticeQuestionFields, k):
+			continue
+		case k == "optional" || k == "required" || k == "skippable":
+			return fmt.Errorf("unknown field %q in question: a notice asks one question, and the user may always dismiss it; "+
+				"to ask several with an optional one among them use interview_ask (required: false)", k)
+		case k == "title" || k == "question" || k == "prompt" || k == "body":
+			return fmt.Errorf("unknown field %q in question: the notice's own title is the question, and its body the context", k)
+		}
+		if right := nearestField(k, noticeQuestionFields, noticeQuestionFieldFor); right != "" {
+			return fmt.Errorf("unknown field %q in question: use %q", k, right)
+		}
+		return fmt.Errorf("unknown field %q in question: it takes options, recommended, multiple, free_text", k)
+	}
+	return nil
+}
+
 // questionArg reads an MCP question object ({options, recommended, multiple, free_text}).
 func questionArg(raw any) (*noticeQuestion, error) {
+	if m, ok := raw.(map[string]any); ok {
+		if err := checkNoticeQuestionFields(m); err != nil {
+			return nil, err
+		}
+	}
 	b, _ := json.Marshal(raw)
 	var in struct {
 		Options     []noticeOption  `json:"options"`
