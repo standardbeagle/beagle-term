@@ -219,7 +219,7 @@ export function runNote(r: MachineRun, now: number): string {
   const size = r.cores !== null ? `${upTo(r.cores, 1)} ${upTo(r.cores, 1) === upTo(1, 1) ? 'core' : 'cores'}` : null;
   const doing = r.state === 'running' ? (r.startedAt !== null ? `running for ${spanText(now - r.startedAt)}` : 'running')
     : r.state === 'held' ? 'held, nothing runs in it'
-    : `${r.place !== null ? `${count(r.place)} in line` : 'in line'}${r.waitingOn ? `, waits for ${r.waitingOn}` : ''}`;
+    : `${r.place !== null ? `${count(r.place)} in line` : 'in line'}${r.waitingOn ? `, waiting: ${r.waitingOn}` : ''}`;
   return [r.project, r.project ? doing : capitalized(doing), size].filter(Boolean).join(', ');
 }
 
