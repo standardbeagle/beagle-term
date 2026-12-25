@@ -373,7 +373,7 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
             Assert.Equal("unknown", TypedOf(await TypeAsync(window, id, "hunter2", 4)).GetProperty("shows").GetString());
             var stand = await Ok(window, "process.typing", new { processId = id, typist = "block-1" });
             Assert.Equal("unknown", stand.GetProperty("shows").GetString());
-            Assert.Equal(JsonValueKind.Null, stand.GetProperty("at").ValueKind);
+            Assert.False(stand.TryGetProperty("at", out var at), $"it said where: {at}");
             Assert.Equal(1, stand.GetProperty("shown").GetProperty("through").GetInt64());
             Assert.Equal(5, TypedOf(await TypeAsync(window, id, "\u0003", 5)).GetProperty("through").GetInt64());
         }

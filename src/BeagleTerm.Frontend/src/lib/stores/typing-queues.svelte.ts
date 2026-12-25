@@ -250,7 +250,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
       });
     },
     /** `typist`: whose keys it names. What typing shows now holds for this page too, whoever they are. */
-    shown: (processId: string, shown: TypedShown, typist = TYPIST) =>
+    shown: (processId: string, shown: TypedShown, typist: string = TYPIST) =>
       on(processId, (e) => e.queue.shown(typist === TYPIST ? shown : { ...shown, run: 0, through: 0 })),
     refused(refusal: InputRefusal): void {
       if (!refusal.correlationId) return;
