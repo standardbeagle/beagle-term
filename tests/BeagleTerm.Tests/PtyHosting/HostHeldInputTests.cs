@@ -235,6 +235,7 @@ public sealed class HostHeldInputTests : IAsyncLifetime
     /// <summary>The host answers in order, so it has what was typed before this.</summary>
     private static Task HostHasInputAsync(PtyHostClient client) => client.ListAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
+    /// <summary>On Windows a file just renamed is there before the rename has let go of it: read it with <see cref="SharedFile"/>.</summary>
     private Task SaidAsync(string word) => UntilAsync(() => Task.FromResult(Said(word)), () => $"the program to say '{word}'");
 
     private static async Task UntilAsync(Func<Task<bool>> condition, Func<string> what)
@@ -358,7 +359,7 @@ public sealed class HostHeldInputTests : IAsyncLifetime
         File.WriteAllText(In("read"), "");
         taker.Store();
         await SaidAsync("k");
-        Assert.Equal($"{Paste}", File.ReadAllText(In("k")));
+        Assert.Equal($"{Paste}", SharedFile.ReadAllText(In("k")));
     }
 
     /// <summary>
@@ -381,7 +382,7 @@ public sealed class HostHeldInputTests : IAsyncLifetime
         await StaysAtAsync(taker, Ring);
         taker.Store();
         await SaidAsync("typed");
-        Assert.Equal(typed.TrimEnd('\r'), File.ReadAllText(In("typed")));
+        Assert.Equal(typed.TrimEnd('\r'), SharedFile.ReadAllText(In("typed")));
     }
 
     // ── everything else, with the reserve full and used up ──

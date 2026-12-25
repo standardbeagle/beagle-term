@@ -450,6 +450,8 @@ internal static partial class ActivityClassifier
         };
 
     /// <summary>A row that is only a horizontal rule: the edges of an agent CLI's input box.</summary>
+    internal static bool IsRule(string line) => RuleLine.IsMatch(line);
+
     [GeneratedRegex(@"^\s*[─━]{8,}\s*$", Exact)]
     private static partial Regex RuleLine { get; }
 
@@ -474,11 +476,11 @@ internal static partial class ActivityClassifier
     /// code, token or key, where the program left the cursor to read it. Broader than the password half of
     /// <see cref="GenericPrompt"/> on purpose: this one only ever REFUSES (a paired phone never types into a
     /// terminal showing it, DESIGN.md "Approvals"), so a false match costs a refusal and a missed one could put
-    /// a secret on a phone's screen and keyboard.
+    /// a secret on a phone's screen and keyboard. It is still that prompt once it shows a sign for each letter given.
     /// </summary>
     [GeneratedRegex(
         @"\b(?:password|passphrase|passcode|pin|otp|one[- ]time (?:code|password)|verification code|2fa code|" +
-        @"authenticat(?:ion|or) code|security code|token|secret|api key|private key)\b[^\n]{0,160}?:\s*$",
+        @"authenticat(?:ion|or) code|security code|token|secret|api key|private key)\b[^\n]{0,160}?:[\s*#•●○◦·▪■]*$",
         Exact | RegexOptions.IgnoreCase)]
     private static partial Regex SecretPromptLine { get; }
 
@@ -759,6 +761,30 @@ internal static partial class ActivityClassifier
 
     /// <summary>The most rows an input box may span before two rules are taken for something else.</summary>
     internal const int MaxInputBoxRows = 24;
+
+    /// <summary>
+    /// Words that stand near a field for a secret, in names such as <c>ANTHROPIC_API_KEY</c> too. Not in a path
+    /// (<c>~/code/app</c>), and not "Claude Code" or a count of tokens ("1.2k tokens"), which an agent's own status line shows.
+    /// English only. A match only ever takes letters off the window.
+    /// </summary>
+    [GeneratedRegex(
+        @"pass[ _-]?(?:word|phrase|code|key|wd)|token|secret|credential|(?:api|access)[ _-]?key|(?:^|[^a-z0-9])(?:pin|t?otp|pwd|2fa|mfa|key|code)s?(?:$|[^a-z0-9])",
+        Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex SecretWord { get; }
+
+    [GeneratedRegex(
+        @"\b(?-i:Claude Code)\b|\d[km]? tokens(?:$|[^\w:])|(?:^|[\s(\[:])(?:(?:~|\.{1,2}|[a-z]:)[/\\]|[/\\][^\s/\\]+[/\\])\S*",
+        Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex NoSecretWord { get; }
+
+    internal static bool MentionsSecret(string? text) =>
+        !string.IsNullOrEmpty(text) && SecretWord.IsMatch(text) && SecretWord.IsMatch(NoSecretWord.Replace(text, " "));
+
+    /// <summary>
+    /// The agents whose message box is known well enough to show typed letters in the window before the agent does, with the
+    /// sign in front of it. Any other agent's box gets a count only.
+    /// </summary>
+    internal static bool IsMessageSign(string? agent, string sign) => sign == "❯" && string.Equals(agent, "claude", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>A prompt glyph at the start of an input box's first row.</summary>
     [GeneratedRegex(@"^[❯>›▌]\s?", Exact)]
