@@ -35,6 +35,7 @@ public class ScreenPatternTests
         "Do you want to proceed?", "Would you like to proceed?", "Allow execution of: 'x'?", "│ ❯ 1. Yes", " 1. Yes, and more", "› Yes, proceed (y)", "● Allow once",
         "│ ☐ Which one do you want? │", "Which one?", "Enter to select · ↑/↓ to navigate · Esc to cancel", "↑/↓ to navigate · Esc to cancel",
         "Proceed? [Y/n] ", "password for me: ", "Enter the verification code (6 digits): ", "Press any key to continue . . .",
+        "Password: ●●●●", "ANTHROPIC_API_KEY", "Your PIN", "Welcome to Claude Code", "1.2k tokens used", "see ~/code/app", "in /usr/key/x",
     ];
 
     /// <summary>What the screens below are made of: every word and mark a pattern looks for, and what may stand between them.</summary>
@@ -46,6 +47,7 @@ public class ScreenPatternTests
         "waiting on ", "Do you want to ", "Would you like to ", "Allow execution", "Apply this change", "Allow once", "Allow always", "Yes, proceed", "(y)",
         "Enter to select", "to navigate", "Esc to cancel", "general-purpose", " (+3)",
         "[Y/n]", "(yes/no/[fingerprint])", "y/n", "password", " for me", "Passphrase", "verification code", "token", "Press any key", " to continue", " . . .",
+        "api-key", "Claude Code", "7k tokens", " ~/", "C:\\", "/", "*", "•",
     ];
 
     private static IReadOnlyList<(string Name, Regex Pattern)> Patterns { get; } =

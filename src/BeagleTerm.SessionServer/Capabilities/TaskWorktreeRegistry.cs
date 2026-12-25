@@ -59,8 +59,10 @@ internal sealed class TaskWorktreeRegistry
     /// <summary>Drops every task bound to this worktree, once it has been removed.</summary>
     public void UnbindRoot(string worktreeRoot)
     {
+        var removed = false;
         foreach (var (id, root) in _roots.ToArray())
-            if (SameRoot(root, worktreeRoot)) Unbind(id);
+            if (SameRoot(root, worktreeRoot)) removed |= _roots.TryRemove(id, out _);
+        if (removed) Persist(); // once: each write can wait for a held file
     }
 
     public bool TryGetRoot(string taskId, out string root) => _roots.TryGetValue(taskId, out root!);
@@ -82,7 +84,7 @@ internal sealed class TaskWorktreeRegistry
                 Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
                 var tmp = _path + ".tmp";
                 File.WriteAllText(tmp, JsonSerializer.Serialize(_roots.ToDictionary(kv => kv.Key, kv => kv.Value)));
-                File.Move(tmp, _path, overwrite: true);
+                SharedFile.Replace(tmp, _path);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }

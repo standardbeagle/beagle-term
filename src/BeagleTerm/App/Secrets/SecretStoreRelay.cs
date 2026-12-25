@@ -114,7 +114,7 @@ internal sealed class SecretStoreRelay
         var vault = await _vault(cts.Token);
         // Only what the dialog has words for is asked, and only of a vault that could be read: for the
         // secrets this host may use.
-        if (names.Count == 0 || delivery is not ("auto" or "on-request") || await DeliveriesAsync(vault, connectionKey, cts.Token) is not { } held)
+        if (names.Count == 0 || delivery is not ("auto" or "auto-agents" or "on-request") || await DeliveriesAsync(vault, connectionKey, cts.Token) is not { } held)
         {
             await AnswerAsync(bridge, new { storeId, reason = "failed" });
             return;

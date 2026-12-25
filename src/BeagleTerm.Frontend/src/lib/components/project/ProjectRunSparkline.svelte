@@ -61,6 +61,7 @@
     fill: var(--accent-blue);
   }
 
+  .bar.state-cut-off,
   .bar.state-cancelled {
     fill: var(--text-subtle);
   }

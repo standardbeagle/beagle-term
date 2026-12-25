@@ -483,12 +483,20 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
 - **Nobody has resumed it.** Everything stays on disk for 90 days. The Inbox says what waits and shows the command that
   resumes the conversation. An open question can still be answered (`awaitsResume` on the post), and a reply to a notice is
   kept. A message from another process to the ended one is refused (`exited`), as before.
+- **An agent whose conversation is not known** (it reported no id) leaves its open questions open too, for the same 90 days. The
+  user can answer them; the answer stands on the card, and no other terminal is given it. Mail from others is not kept for it:
+  they are told that it was not read. The process is the terminal: while its shell still runs, the next agent started there reads
+  what the one before it asked and was answered, as it reads its mail.
 - **Who asked decides, not how.** A question with a summary is a notice, and one with only a title and options is a round of the
   open question protocol. Either way it is the agent's when the agent asked it, also through a shell it ran `bctl` in, and it
   waits for the conversation (`Post.OfAgent`).
 - **Dismiss gets rid of one you no longer care about,** on the card in the window and on the phone. The agent that resumes
   the conversation is told that it was dismissed, and `bctl notice wait` says so at once. The Inbox does not ask you to
   resume an agent for a dismissal.
+- **A question never goes without a word.** No bound on the number of notices takes one that still waits; when a host is full
+  of them, the next post is refused (`full`). It ends answered, dismissed, withdrawn, replaced under its key, or `poster-gone`
+  (its terminal ended and it was no agent's, or nobody took it up in 90 days). `bctl notice wait` then exits 3 and says which, also in a terminal that did
+  not ask, and `bctl notice list --closed` lists the ones that ended.
 - **Not before the daemon knows who runs.** Nothing is given away while terminals may still arrive from another daemon: during a
   live upgrade, a crash recovery, or while a terminal's host does not answer.
 - **The resumed agent is told** by a message from BeagleTerm, which lists the answers and the questions that are still open.
@@ -500,10 +508,13 @@ Limits:
   only a Claude started with `--resume` or `--session-id` is followed there.
 - **A session server that runs elevated, or as root, follows no agent.** It keeps no resume records unless
   `BEAGLE_RESUME_ALLOW_ELEVATED=1` ([AI CLI hooks](../guides/ai-cli-hooks.md)), so it knows no conversation.
-- When an agent that is not followed ends, its open questions are closed ("Its terminal ended, so nobody is left to hear
-  an answer") and can no longer be answered. Its unread mail is dropped, and its senders are told ([Exit](#mail-on-disk)). An
-  answer it had not heard stays on disk under its old id, where nobody reads it; the Inbox still shows the question as
-  answered.
+- When an agent that is not followed ends, no other agent is given its open questions: only the user sees the answer, on the
+  card. Its unread mail is dropped, and its senders are told ([Exit](#mail-on-disk)). An answer it had not heard stays on disk
+  under its old id, where nobody reads it; the Inbox still shows the question as answered.
+- What a program that is no agent asked is closed when its terminal ends ("Its terminal ended, so nobody is left to hear an
+  answer").
+- An `action` notice with buttons is no question here: over the bounds, an old one that nobody pressed can make room for a
+  newer one. Whoever waits on it is told (`over-cap`).
 - A question that a script of the agent's asks over the open question protocol, with the script's own pid or its connection,
   ends with that script. The daemon reads from the process table whether the agent or a program it ran is asking. Where there
   is no process table (macOS), a title-only question by `bctl` counts as a program's own.

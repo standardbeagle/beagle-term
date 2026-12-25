@@ -152,14 +152,19 @@ func printProjectAttention(out io.Writer, r attentionReply) {
 		fmt.Fprintln(out, "\n"+text)
 	}
 	switch {
-	case r.ProjectsNotRead == 0:
-	case r.Name != "":
+	case r.ProjectsNotRead > 0 && r.Name != "":
 		fmt.Fprintf(out, "\nThe pull requests of %s could not be read just now; bctl project work says why.\n", stripControl(r.Name))
-	case r.ProjectsNotRead == 1:
-		fmt.Fprintln(out, "\nThe pull requests of 1 project are missing or out of date; bctl project attention PROJECT reads them.")
-	default:
-		fmt.Fprintf(out, "\nThe pull requests of %d projects are missing or out of date; bctl project attention PROJECT reads them.\n", r.ProjectsNotRead)
+	case r.ProjectsNotRead > 0:
+		fmt.Fprintln(out, "\n"+notReadText(r.ProjectsNotRead)+"; bctl project attention PROJECT reads them.")
 	}
+}
+
+// notReadText says of how many projects the pull requests are not known, or only as they were.
+func notReadText(n int) string {
+	if n == 1 {
+		return "The pull requests of 1 project are missing or out of date"
+	}
+	return fmt.Sprintf("The pull requests of %d projects are missing or out of date", n)
 }
 
 func projectAttentionMCPTool() mcpTool {
