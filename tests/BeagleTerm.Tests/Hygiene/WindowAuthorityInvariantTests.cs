@@ -34,8 +34,8 @@ public class WindowAuthorityInvariantTests
     /// <summary><c>&lt;relpath&gt;::&lt;normalized line&gt;</c> → what it needs, and why.</summary>
     private static readonly Dictionary<string, (Needs Needs, string Why)> Sites = new(StringComparer.Ordinal)
     {
-        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else if (Service.Store.Get(id)?.Plan is { Questions.Count: > 0 } && !client.IsWindow)"] =
-            (Needs.Any, "backlog.setPlan: an agent must not take a question to the user away; the user's phone may"),
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else if (!client.IsWindow && Service.Store.Get(id) is { Plan.Questions.Count: > 0 } asks && (!asks.PlanAnswered || Service.PlanWriter is not null))"] =
+            (Needs.Any, "backlog.setPlan: an agent must not take a question to the user away, nor an answer from this host's planner; the user's phone may"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::if (!client.IsWindow)"] =
             (Needs.Any, "backlog.answerPlan: the user's answer to a plan's question, from the desktop or a phone that may start agents"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);"] =
