@@ -79,7 +79,7 @@ public sealed record OverviewCounts(
     [property: JsonPropertyName("tasks")] int? Tasks,
     [property: JsonPropertyName("late")] int? Late = null)
 {
-    /// <summary>The counts above, by their names here, and <c>piecesTotal</c>, that are the least there is: the project has more than one read goes through.</summary>
+    /// <summary>The counts above, by their names here, and <c>piecesTotal</c>, that are the least there is: the project has more than one read goes through, or some of its pieces could not be judged late or not.</summary>
     [JsonPropertyName("atLeast"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? AtLeast { get; init; }
 }
 

@@ -137,7 +137,7 @@
         {#if q.delivery === 'on-request'}
           Hand out {countOf(q)} only when asked for?
         {:else}
-          Put {countOf(q)} into every new terminal?
+          Put {countOf(q)} into every new terminal{q.delivery === 'auto-agents' ? ', agents too' : ''}?
         {/if}
       </h2>
       <p id="secret-consent-body" class="body">
@@ -148,8 +148,10 @@
           {q.names.length === 1 ? 'it' : 'one'} with <code>bctl secret run</code>. A host that isn't connected now follows
           when it next connects, or within 12 hours.
         {:else}
-          Every program in a new terminal can read {q.names.length === 1 ? 'it' : 'them'}, agents included, on each host
-          {q.names.length === 1 ? 'it is' : 'they are'} allowed on.
+          Every program in a new terminal can read {q.names.length === 1 ? 'it' : 'them'}, on each host
+          {q.names.length === 1 ? 'it is' : 'they are'} allowed on. {q.delivery === 'auto-agents'
+            ? 'So can an agent, which can print a key or send it on.'
+            : 'A terminal started as an agent does not get ' + (q.names.length === 1 ? 'it' : 'them') + ', unless its host still runs an older session server.'}
         {/if}
         Only change {q.names.length === 1 ? 'it' : 'them'} if you know about this request.
       </p>

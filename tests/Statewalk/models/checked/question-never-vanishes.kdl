@@ -1,0 +1,103 @@
+// An open question leaves only by an end somebody can see (PostStore.StillWaits; PostRpcHandler.EndOf, CancelWaiters).
+//
+// A project keeps 200 posts and drops the oldest one it has read when another comes. A question the user had seen but not
+// answered was one of those, and nobody was told: the row was gone, and whoever waited for it (`bctl notice wait`) waited out
+// its ten minutes. A question whose terminal had ended was closed without a word to the one who waited, too.
+//
+// A question now ends in one of six ways, and each is on record: answered, dismissed by the user, taken back by its asker,
+// replaced by another run that asked under the same key, closed because the terminal that asked has ended (when it was no agent's,
+// or nobody took the agent's conversation up in 90 days), or forgotten with its project by the user. A bound takes only what has ended. Whoever waits is woken by the
+// end itself, before anything can drop the row.
+//
+// One question, one that waits for it, and a project that fills up. That an agent's question outlives its terminal is
+// follow-resumed-agent.kdl's.
+//
+// Safety: no open question is dropped (`only-ended-ones-go`), and nobody waits for one that is gone (`nobody-waits-for-nothing`).
+// Neither can fail here, where a bound looks at whether the question waits; the unprotected variant, where it goes by age, does.
+// Checked only: NoticeTests fills a project, ends the question each way and waits as its asker and as another terminal.
+model "question-never-vanishes"
+
+actor "asker" role="asker"
+actor "user" role="user"
+actor "daemon" role="daemon"
+
+machine "Question" {
+    state "Open" initial=#true observe="notice list shows it" description="It waits for the user."
+    state "Ended" terminal=#true observe="notice list --closed says how" description="Answered, dismissed, withdrawn, replaced, or its asker is gone."
+    state "Dropped" terminal=#true observe="not found" description="It made room, or went with its project."
+    instance "q"
+
+    action "answer" description="the user answers it" {
+        move from="Open" to="Ended"
+        roles "user"
+        effect instance="e" from="No" to="Yes"
+    }
+    action "dismiss" description="the user dismisses it" {
+        move from="Open" to="Ended"
+        roles "user"
+        effect instance="e" from="No" to="Yes"
+    }
+    action "withdraw" description="its asker takes it back" {
+        move from="Open" to="Ended"
+        roles "asker"
+        effect instance="e" from="No" to="Yes"
+    }
+    action "replace" description="another run asks under the same key" {
+        move from="Open" to="Ended"
+        roles "asker"
+        effect instance="e" from="No" to="Yes"
+    }
+    action "askerGone" environment=#true description="the terminal ends, and no agent could resume it" {
+        move from="Open" to="Ended"
+        roles "daemon"
+        effect instance="e" from="No" to="Yes"
+    }
+    action "makeRoom" environment=#true description="the project is over its bound, and the question has ended" {
+        move from="Ended" to="Dropped"
+        roles "daemon"
+        requires "p is Full and not (w is Waits)"
+    }
+}
+
+machine "OnRecord" {
+    state "No" initial=#true observe="no end in the row or the log" description="Nothing has ended the question."
+    state "Yes" terminal=#true observe="the row and the log say how it ended" description="How it ended was written."
+    instance "e"
+}
+
+machine "Waiter" {
+    state "NotYet" initial=#true terminal=#true observe="nobody waits" description="Nobody has asked for the answer."
+    state "Waits" observe="notice wait has not returned" description="It waits for the answer."
+    state "Told" terminal=#true observe="notice wait returned the answer, or 3 and how it ended" description="It knows there is nothing more to wait for."
+    instance "w"
+
+    action "wait" description="the asker, or another terminal, waits for the answer" {
+        move from="NotYet" to="Waits"
+        roles "asker"
+        requires "q is Open"
+    }
+    action "waitTooLate" description="it asks for a question that has ended or is gone, and is told at once" {
+        move from="NotYet" to="Told"
+        roles "asker"
+        requires "not (q is Open)"
+    }
+    action "told" environment=#true description="the end wakes it" {
+        move from="Waits" to="Told"
+        roles "daemon"
+        requires "q is Ended"
+    }
+}
+
+machine "Project" {
+    state "Room" initial=#true terminal=#true observe="under its bound" description="It holds fewer posts than its bound."
+    state "Full" terminal=#true observe="at its bound" description="The next post makes one go, if one has ended or only informs."
+    instance "p"
+
+    action "fill" environment=#true description="other posts come" {
+        move from="Room" to="Full"
+        roles "daemon"
+    }
+}
+
+invariant "only-ended-ones-go" "q is Dropped => e is Yes"
+invariant "nobody-waits-for-nothing" "q is Dropped => not (w is Waits)"

@@ -52,6 +52,7 @@
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { KIND_WORD, noticeHeadline } from '$lib/utils/notice-acts';
+  import { ACCEPTED_MS, acceptedWord } from '$lib/utils/post-answer';
   import { questionKeys, questionTakingOver } from '$lib/utils/post-placement';
   import { closePanel } from '$lib/utils/panel-close';
 
@@ -100,10 +101,35 @@
   // Asked anew under the same id: the card stays, the question does not.
   let liveAs: { id: string; as: string } | null = null;
   $effect(() => {
-    const now = live && live.answerable ? { id: `${live.hostKey}\u0000${live.id}`, as: askedAs(live) } : null;
+    const now = live && (live.answerable || live.actions.length > 0) ? { id: `${live.hostKey}\u0000${live.id}`, as: askedAs(live) } : null;
     untrack(() => {
       if (now && liveAs && now.id === liveAs.id && now.as !== liveAs.as) hold.replaced(false);
       liveAs = now;
+    });
+  });
+
+  /**
+   * A button of the notice shown was accepted while it was open here: the card says so (`acceptedWord`) for a moment, then
+   * the notice goes by itself. Not for one opened again later, which keeps its line and stays.
+   */
+  let confirming = $state(false);
+  let unpressedAt: string | null = null;
+  let confirmingAt: string | null = null;
+  $effect(() => {
+    const at = ref ? `post:${ref.hostKey}:${ref.noticeId}` : null;
+    const waits = !!live && !live.pressed;
+    // An agent's buttons can be pressed again: its notice says it and stays.
+    const said = live && !live.from.processId ? acceptedWord(live) : null;
+    untrack(() => {
+      if (waits) {
+        unpressedAt = at;
+        confirming = false;
+      } else if (said && at && unpressedAt === at) {
+        unpressedAt = null;
+        confirmingAt = at;
+        confirming = true;
+        announcement = said;
+      } else if (at !== confirmingAt) confirming = false;
     });
   });
 
@@ -116,12 +142,14 @@
     const at = ref ? `${ref.hostKey}\u0000${ref.noticeId}` : null;
     const questions = notices.questions;
     const current = shown;
+    const says = confirming;
     untrack(() => {
       if (at !== knownFor) {
         knownFor = at;
         known = questionKeys(questions);
         return;
       }
+      if (says) return;
       // A question that arrived while the shown one was still live is new to it too: it takes over
       // once the shown one finishes.
       const next = questionTakingOver(current, questions, known);
@@ -193,7 +221,9 @@
     const as = live ? askedAs(live) : '';
     const at = ref ? `post:${ref.hostKey}:${ref.noticeId}` : null;
     const waits = undelivered;
+    const says = confirming;
     untrack(() => {
+      if (says) return;
       if (key) {
         wasAsking = key;
         wasOnItsWay = null;
@@ -226,6 +256,22 @@
         wasAsking = null;
       }
     });
+  });
+
+  // The accepted press was said: the next one, as after an answer or a dismissal, else the column goes.
+  $effect(() => {
+    if (!confirming) return;
+    const from = confirmingAt;
+    const t = setTimeout(() => {
+      confirming = false;
+      // One that asked, too: the effect above opens what is next.
+      if (wasAsking === from) return;
+      const rest = panels.filter((n) => questionKeyOf(n) !== from && inQueue(n));
+      if (!rest.length) return close();
+      hold.replaced(false, false);
+      openPost(rest[0]);
+    }, ACCEPTED_MS);
+    return () => clearTimeout(t);
   });
 
   // Nothing left: say so, briefly, then go. Anything opened meanwhile keeps the column.
@@ -456,6 +502,10 @@
 
   function report(refused: string | null) {
     error = refused;
+    // Refused after all: the reason stays.
+    if (!refused) return;
+    confirming = false;
+    unpressedAt = null;
   }
 
   function close() {

@@ -47,6 +47,7 @@ internal sealed class LiveUpgradeLaunch : IDisposable
     internal async Task CompleteAsync(SessionServer server)
     {
         server.AdoptHandover(_package);
+        server.HandoverAdopted();
         using var cts = new CancellationTokenSource(LiveUpgradeAdopter.StepTimeout);
         try
         {

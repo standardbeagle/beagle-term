@@ -83,6 +83,8 @@ public static class WorkLateGaps
 {
     /// <summary>Fewer than 3 merged pull requests can say what is usual here.</summary>
     public const string TooFewMerged = "too-few-merged";
+    /// <summary>What was merged here was never read, or the project has no GitHub repository.</summary>
+    public const string MergedNotRead = "merged-not-read";
     /// <summary>Its first commit is not known: it has none yet, it is on no branch of its own, or it could not be read.</summary>
     public const string StartUnknown = "start-unknown";
     /// <summary>Its first commit is read behind the answer, so a later ask knows more.</summary>

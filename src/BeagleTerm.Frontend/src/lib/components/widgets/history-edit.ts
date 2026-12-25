@@ -149,6 +149,51 @@ export function edit(action: Action, plan: Plan, hash: string, order: readonly s
   }
 }
 
+const counted = (hashes: readonly string[], texts: Texts): string =>
+  hashes.length === 1 ? `“${short(texts.subject(hashes[0]))}”` : `${hashes.length} commits`;
+
+/**
+ * One action on commits next to each other (`hashes`, oldest first), as one edit: all of them or none.
+ * `textsFor` is asked for every plan on the way, as joining reads the message joined so far.
+ */
+export function editAll(
+  action: Action, plan: Plan, hashes: readonly string[], order: readonly string[], textsFor: (plan: Plan) => Texts,
+): Edit | null {
+  if (hashes.length === 1) return edit(action, plan, hashes[0], order, textsFor(plan));
+  if (!hashes.length || action === 'back') return null;
+  let next = plan;
+  for (const hash of action === 'up' ? [...hashes].reverse() : hashes) {
+    const made = edit(action, next, hash, order, textsFor(next));
+    if (!made) return null;
+    next = made.plan;
+  }
+  const texts = textsFor(plan);
+  const what = counted(hashes, texts);
+  const below = plan.steps[stepOf(plan, hashes[0]) - 1]?.[0];
+  const into = below === undefined ? '' : `“${short(texts.subject(below))}”`;
+  const names = { up: `Moved ${what} up`, down: `Moved ${what} down`, fold: `Folded ${what} into ${into}`, squash: `Joined ${what} with ${into}`, drop: `Dropped ${what}` };
+  return { name: names[action], plan: next };
+}
+
+/** All of `hashes` (oldest first) into one other commit, which is not among them. */
+export function foldAllInto(plan: Plan, hashes: readonly string[], target: string, texts: Texts): Edit | null {
+  let next: Plan | null = hashes.length ? plan : null;
+  for (const hash of hashes) next = next && foldInto(next, hash, target);
+  const into = plan.steps[stepOf(plan, target)]?.[0];
+  return next && into !== undefined ? { name: `Folded ${counted(hashes, texts)} into “${short(texts.subject(into))}”`, plan: next } : null;
+}
+
+/** All of `hashes` (oldest first) right after the commit `below`, or first without one. */
+export function moveAllAfter(plan: Plan, hashes: readonly string[], below: string | null, texts: Texts): Edit | null {
+  let next = plan;
+  let after = below;
+  for (const hash of hashes) {
+    next = moveAfter(next, hash, after) ?? next;
+    after = hash;
+  }
+  return next === plan ? null : { name: `Moved ${counted(hashes, texts)}`, plan: next };
+}
+
 /** The action a key means on a commit, by the key's place: Alt+J types another letter on a Mac. */
 export function actionForKey(e: Pick<KeyboardEvent, 'code' | 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>): Action | null {
   if (e.ctrlKey || e.metaKey || e.shiftKey) return null;

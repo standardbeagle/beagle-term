@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { barCells, extractHistory, fateText, hasColumns, layout, refusalText, title, type HistoryPreview } from './git-history';
+import {
+  asItIs, barCells, extractHistory, fateText, findCommits, foldRuns, hasColumns, isRun, layout, refusalText, textsOf, title, type HistoryPreview,
+} from './git-history';
 
 const row = (hash: string, outcome: string, extra: Record<string, unknown> = {}) =>
   ({ hash, subject: hash, author: 'A', outcome, conflictFiles: [], branches: [], onRemote: false, ...extra });
@@ -110,5 +112,65 @@ describe('an edited draft', () => {
     expect(hasColumns(old)).toBe(false);
     expect(old.plan).toEqual({ steps: [[a]], dropped: [], messages: {} });
     expect(old.rows[0].message).toBeNull();
+  });
+});
+
+describe('long branches', () => {
+  // Oldest first: c1 … c20.
+  const names = Array.from({ length: 20 }, (_, i) => `c${i + 1}`);
+  const long = (outcome = (_: string) => 'replayed', extra = {}) => make({ rows: names.map((n) => row(n, outcome(n))), commitCount: 20, ...extra });
+  const none = () => false;
+  const lines = (items: { hash: string }[]) => items.map((i) => (isRun(i) ? `${i.hash}…${i.hashes.at(-1)}` : i.hash));
+  const newest = ['c20', 'c19', 'c18', 'c17', 'c16', 'c15', 'c14', 'c13'];
+
+  it('keeps the newest commits in view and shows the older run as one line on both sides', () => {
+    const { before, after, joins } = foldRuns(layout(long()), none);
+    expect(lines(before)).toEqual([...newest, 'c12…c1']);
+    expect(lines(after)).toEqual(lines(before));
+    expect(joins.at(-1)).toMatchObject({ hash: 'c12', from: 8, to: 8, outcome: 'replayed' });
+    expect(joins).toHaveLength(9);
+  });
+
+  it('leaves a short branch, and a commit that has to stay, alone', () => {
+    const short = make({ rows: names.slice(0, 16).map((n) => row(n, 'replayed')), commitCount: 16 });
+    expect(foldRuns(layout(short), none).after).toHaveLength(16);
+    // Two halves of at most eight are not long runs any more.
+    expect(foldRuns(layout(long()), (h) => h === 'c6').after).toHaveLength(20);
+    expect(lines(foldRuns(layout(long()), (h) => h === 'c12').after)).toEqual([...newest, 'c12', 'c11…c1']);
+  });
+
+  it('never hides a conflict, a changed commit or a move', () => {
+    expect(foldRuns(layout(long((n) => (n === 'c6' ? 'conflict' : 'same'))), none).after).toHaveLength(20);
+    const steps = names.map((n) => [n]);
+    const moved = long(undefined, { steps: [steps[1], steps[0], ...steps.slice(2)] });
+    expect(lines(foldRuns(layout(moved), none).after)).toEqual([...newest, 'c12…c3', 'c1', 'c2']);
+    const folded = long(undefined, { steps: [['c1', 'c2'], ...steps.slice(2)] });
+    const { before, after, joins } = foldRuns(layout(folded), none);
+    expect(lines(before)).toEqual([...newest, 'c12…c3', 'c2', 'c1']);
+    expect(lines(after)).toEqual([...newest, 'c12…c3', 'c1']);
+    expect(joins.slice(-2).map((j) => [j.hash, j.from, j.to])).toEqual([['c1', 10, 9], ['c2', 9, 9]]);
+  });
+
+  it('says the least certain result of the commits in a line', () => {
+    const last = (p: HistoryPreview) => foldRuns(layout(p), none).after.at(-1);
+    expect(last(long(() => 'same'))).toMatchObject({ outcome: 'same' });
+    expect(last(long((n) => (n === 'c1' ? 'same' : 'replayed')))).toMatchObject({ outcome: 'replayed' });
+    expect(last(long((n) => (n === 'c12' ? 'unknown' : 'replayed')))).toMatchObject({ outcome: 'unknown' });
+  });
+
+  it('shows the branch as it is, whatever the plan and the result are', () => {
+    const p = make({ rows: [row('a', 'already-there'), row('b', 'conflict'), row('c', 'dropped')], steps: [['b', 'a']] });
+    expect(asItIs(p).after.map((r) => [r.hash, r.outcome])).toEqual([['c', 'same'], ['b', 'same'], ['a', 'same']]);
+  });
+
+  it('finds commits by the message they have now, or the start of their hash', () => {
+    const p = make({ rows: [row('abc1', 'replayed', { subject: 'Sort', message: 'Sort\n\nBy name' }), row('def2', 'replayed', { subject: 'Filter' })], messages: [{ hash: 'def2', text: 'Search box' }] });
+    const find = (q: string) => findCommits(p, textsOf(p, p.plan), q);
+    expect(find('BY NAME')).toEqual(['abc1']);
+    expect(find('def')).toEqual(['def2']);
+    expect(find('search')).toEqual(['def2']);
+    expect(find('filter')).toEqual([]);
+    expect(find('s')).toEqual(['def2', 'abc1']);
+    expect(find('  ')).toEqual([]);
   });
 });

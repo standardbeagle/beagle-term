@@ -44,7 +44,7 @@ import { noteDesktopEdit } from './desktop-edits';
 import type { ShutdownFailure, ShutdownOptions, ShutdownResult } from '$lib/utils/desktop-shutdown';
 import { sendToDock, type DockChordTarget } from './dock-chord';
 import { processStore, type SpawnPlacement } from './process.svelte';
-import { CONTINUED_NOTE } from '$lib/utils/replace-flow';
+import { HELD_STARTED_NOTE } from '$lib/utils/replace-flow';
 import { createProcessSessions } from './process-session';
 import { createDesktopMembership } from './desktop-membership';
 import { createProcessRuntime } from './process-runtime';
@@ -153,7 +153,7 @@ function createDesktopStore() {
     activeDesktopId ? desktops.find((d) => d.id === activeDesktopId) : undefined
   );
 
-  let unsubscribes: (() => void)[] = [];
+  const unsubscribes: (() => void)[] = [];
 
   /**
    * Tracks a one-shot subscription so cleanup() can drop it if its reply never comes, and drops
@@ -1576,15 +1576,15 @@ function createDesktopStore() {
     return { desktopId: owner.desktopId, ownerProcessId, executionId };
   }
 
-  /** The note a terminal carries when the server update's Continue brought it back. */
-  function noteContinued(executionId: string): boolean {
+  /** The note a held terminal carries once the server update's Continue has started it. */
+  function noteHeldStarted(executionId: string): boolean {
     const processId = ctx.getExecutionProcess(executionId);
     if (!processId) return false;
     let noted = false;
     updateProcessStateFn(processId, (s) => {
       const e = s.executions.find((x) => x.id === executionId);
-      if (!e || e.outputs.some((o) => o.type === 'info' && o.message === CONTINUED_NOTE)) return;
-      e.outputs = [...e.outputs, { type: 'info', message: CONTINUED_NOTE }];
+      if (!e || e.outputs.some((o) => o.type === 'info' && o.message === HELD_STARTED_NOTE)) return;
+      e.outputs = [...e.outputs, { type: 'info', message: HELD_STARTED_NOTE }];
       noted = true;
     });
     return noted;
@@ -1593,7 +1593,7 @@ function createDesktopStore() {
   /**
    * A held spawn started on the new server (Continue). The block that asked for it — still here — bound it from
    * `process:spawned`; a page that no longer has it (a reload while it was held) renders it in place now, the way restore
-   * renders a terminal it did not spawn. Either way the block says it continued after the update.
+   * renders a terminal it did not spawn. Either way the block says it started after the update.
    */
   function adoptContinuedSpawn(p: {
     processId?: string; sessionManagerId?: string; ownerProcessId?: string; executionId?: string;
@@ -1603,7 +1603,7 @@ function createDesktopStore() {
     const own = processStore.getProcess(p.processId);
     if (own) {
       const executionId = p.executionId && ctx.getExecutionProcess(p.executionId) ? p.executionId : undefined;
-      return executionId ? noteContinued(executionId) : false;
+      return executionId ? noteHeldStarted(executionId) : false;
     }
     if (!membership.ownerOf(p.ownerProcessId) || !p.sessionManagerId) return false;
     processStore.adoptProcess(p.processId, p.sessionManagerId, p.command ?? '');
@@ -1613,7 +1613,7 @@ function createDesktopStore() {
       sessionManagerId: p.sessionManagerId,
       ...(p.cwd ? { cwd: p.cwd } : {})
     });
-    return executionId ? noteContinued(executionId) : false;
+    return executionId ? noteHeldStarted(executionId) : false;
   }
 
   /**
@@ -1930,10 +1930,10 @@ function createDesktopStore() {
     completePtyExecution: (executionId, exitCode) => exec.completePtyExecution(executionId, exitCode, 'lost'),
     dropFromReverify: (sessionId) => restore.dropInlinePty(sessionId),
     forgetRecord: (sessionId) => forgetInlinePtySession(sessionId),
-    spawnInline: (ownerProcessId, commandLine, sessionManagerId, sessionId, choice) => {
+    spawnInline: (ownerProcessId, commandLine, sessionManagerId, sessionId, choice, byItself) => {
       const rec = sessionId ? restore.recordedPty(sessionId) : undefined;
       return restartInline(ownerProcessId, { command: commandLine, argv: rec?.argv, cwd: rec?.cwd,
-        ...(sessionId ? { continueOf: sessionId } : {}) }, sessionManagerId, choice);
+        ...(sessionId ? { continueOf: sessionId } : {}), ...(byItself ? { byItself } : {}) }, sessionManagerId, choice);
     },
     resumeInline: (ownerProcessId, cmd, sessionManagerId, sessionId) => resumeInline(ownerProcessId, cmd, sessionManagerId, sessionId),
     spawnTerminal: (ownerProcessId, label, info) => exec.createPtyExecutionForProcess(ownerProcessId, label, info),
@@ -2517,8 +2517,8 @@ function createDesktopStore() {
   }
 
   function cleanup() {
-    unsubscribes.forEach((unsub) => unsub());
-    unsubscribes = [];
+    // Emptied first: a one-shot subscription takes itself off the list, which made a walk over it skip the next one.
+    for (const unsub of unsubscribes.splice(0)) unsub();
     runtime.reset();
     turnIndex.reset();
     restoreResults.reset();
@@ -2939,8 +2939,6 @@ function createDesktopStore() {
     /** Where an inline block lives, sent with its spawn (a held spawn is brought back there after a reload). */
     inlineSpawnPlacement,
     tileStartOf,
-    /** Marks a block "continued after the server update" (the replace flow's Continue). */
-    noteContinued,
     startAgainAfterSlotWait,
     onInlineSpawnFailed,
     onInlineSpawnResent,

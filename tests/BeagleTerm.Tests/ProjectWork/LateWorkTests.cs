@@ -17,7 +17,7 @@ public sealed class LateWorkTests
     private static long Ms(string at) => DateTimeOffset.Parse(at, System.Globalization.CultureInfo.InvariantCulture).ToUnixTimeMilliseconds();
 
     /// <summary>A repository whose merged pull requests took these hours, with one open that closes these issues.</summary>
-    private static GitHubWork GitHub(long? startedAt, double[] took, params GitHubIssueRef[] closes) => new(GitHubWorkStates.Ok, DefaultBranch: "main")
+    private static GitHubWork GitHub(long? startedAt, double[] took, params GitHubIssueRef[] closes) => new(GitHubWorkStates.Ok, ReadAt: Now, DefaultBranch: "main")
     {
         Merged = took.Select((h, i) => new GitHubMergedPullRequest(i + 1, "m", "old", Now - (long)(h * Hour), Now - (long)(h * Hour), Now, false)).ToList(),
         PullRequests = [new(99, "open", "u", "ann", false, Now, 2, "topic", "abc", false, "yes", null, [], GitHubChecks.None, null, closes, FirstCommitAt: startedAt)],
@@ -79,6 +79,15 @@ public sealed class LateWorkTests
     }
 
     [Fact]
+    public void WhereTheMergedOnesWereNotRead_ThatIsWhatIsMissing_NotTooFew()
+    {
+        var never = new GitHubWork(GitHubWorkStates.NotSignedIn);
+        Assert.Equal(new WorkLate("no-basis", Missing: "merged-not-read"), Late(never, terminals: [Agent("%1")], branchSince: Now - 4000 * Hour));
+        // An older read that is still at hand counts, though the last one failed.
+        Assert.Equal("late", Late(GitHub(Now - 4 * Hour, [1, 2, 3]) with { State = GitHubWorkStates.NotSignedIn })!.State);
+    }
+
+    [Fact]
     public void WithoutAKnownStart_ThereIsNoBasis()
     {
         Assert.Equal(new WorkLate("no-basis", Missing: "start-unknown"), Late(GitHub(null, [1, 2, 3])));
@@ -103,6 +112,7 @@ public sealed class LateWorkTests
         Assert.Equal("in-time", Late(github)!.State);
         Assert.Equal("late", Late(github, Ms("2026-12-24T00:00:00Z"))!.State);
         Assert.Equal("in-time", Late(github, Ms("2026-12-24T05:59:59Z"), Minus6)!.State);
+        Assert.Equal("in-time", Late(GitHub(Now, [], Issue("9999-12-31T08:00:00Z")))!.State);
         Assert.Equal(new WorkLate("late", "date", Ms("2026-12-24T06:00:00Z"), Milestone: "M4"), Late(github, Ms("2026-12-24T06:00:00Z"), Minus6));
     }
 

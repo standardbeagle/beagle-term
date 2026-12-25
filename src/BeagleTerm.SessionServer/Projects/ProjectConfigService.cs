@@ -325,42 +325,63 @@ internal sealed partial class ProjectConfigService
     }
 
     /// <summary>
-    /// The user pressed a button on a notice (<c>notice.action</c>, a window's act). True when it was this
-    /// service's question: the answer is recorded for the hash the question named, and only if the files
-    /// still hash to it — a config that changed after it was asked about is asked about again.
+    /// The user pressed a button on a notice (<c>notice.action</c>, a window's act). Null when it is not this service's question.
+    /// Otherwise the answer is saved for the hash the question named, and only if the files still hash to it — a config that
+    /// changed after it was asked about is asked about again — and the outcome says which, for the user.
     /// </summary>
-    public bool OnPressed(Post n)
+    public PressOutcome? Answer(Post n, string actionId)
     {
-        if (!IsOurs(n) || n.Pressed is not { } pressed) return false;
-        if (n.Body is null || HashMarker().Match(n.Body) is not { Success: true } m) return false;
+        if (!IsOurs(n) || n.Body is null || HashMarker().Match(n.Body) is not { Success: true } m) return null;
         var short16 = m.Groups[1].Value;
-        var decision = pressed.ActionId switch
+        var decision = actionId switch
         {
             TrustAction => ProjectTrustStore.Trusted,
             IgnoreAction => ProjectTrustStore.Declined,
             _ => null,
         };
-        if (decision is null) return false;
+        if (decision is null) return null;
 
         // The roots this project's question can be about: the ones seen under its key, and its checkouts.
         List<string> roots;
         lock (_lock) roots = _cache.Where(kv => kv.Value.ProjectKey == n.ProjectKey).Select(kv => kv.Key).ToList();
         if (_registry?.Get(n.ProjectKey) is { } project) roots.AddRange(project.Checkouts.Select(c => c.Root));
+        roots = roots.Distinct(StringComparer.Ordinal).ToList();
         var answered = false;
-        foreach (var root in roots.Distinct(StringComparer.Ordinal))
+        var saved = true;
+        var recognizes = false;
+        foreach (var root in roots)
         {
             var view = ForRoot(root);
             if (view.Files.Hash is not { } hash || !hash.StartsWith(short16, StringComparison.Ordinal)) continue;
-            _trust.Record(root, hash, decision);
+            saved &= _trust.Record(root, hash, decision);
             ServerLog.Log($"project config: {root} {decision} by the user (hash {short16})");
             answered = true;
+            recognizes |= view.Parsed.Recognizers.Count > 0;
         }
+        var trusted = decision == ProjectTrustStore.Trusted;
         if (!answered)
         {
             // Also when the files could not be read just now: they may turn out to be the bytes asked about.
-            lock (_lock) _asked.RemoveWhere(a => roots.Contains(a.Root));
+            List<string> askedAbout;
+            lock (_lock)
+            {
+                askedAbout = _asked.Where(a => roots.Contains(a.Root) && a.Hash.StartsWith(short16, StringComparison.Ordinal)).Select(a => a.Root).ToList();
+                _asked.RemoveWhere(a => roots.Contains(a.Root));
+            }
             ServerLog.Log($"project config: answer for hash {short16} matched no current config in {n.ProjectKey}; it will be asked again");
+            // Asked about the files as they are now, in the place of this question. Only the checkout it named: the others share its place.
+            // After a restart nothing here remembers asking, and the question itself says which.
+            var named = askedAbout.FirstOrDefault()
+                ?? roots.FirstOrDefault(r => n.Body.Contains("- Repository: `" + Code(r) + "`\n", StringComparison.Ordinal));
+            if (named is not null) ForPath(named);
+            return PressOutcome.Refuse($"Nothing was saved: the config files of {n.ProjectName} changed since this was asked, or could not be read just now. "
+                + "Read the question again, then press again.");
         }
-        return answered;
+        if (!saved)
+            return PressOutcome.Refuse($"{(trusted ? "Trusted" : "Not trusted")} only until the session server restarts: the answer for {n.ProjectName} could not be saved to disk. "
+                + "Make room on the disk, then press again.");
+        return PressOutcome.Done(!trusted ? $"Not trusted: {n.ProjectName}. This is saved, and its config stays ignored until its files change."
+            : recognizes ? $"Trusted: {n.ProjectName}. This is saved, and its results now show in Checks."
+            : $"Trusted: {n.ProjectName}. This is saved.");
     }
 }

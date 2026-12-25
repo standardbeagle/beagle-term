@@ -51,6 +51,8 @@ export interface ItemPlanning {
   since: number | null;
   /** The user asked for a plan, ahead of the others. */
   asked: boolean;
+  /** The user answered every question of this plan. */
+  answered: boolean;
   /** Why the last try gave none. */
   problem: string | null;
   /** It starts as soon as there is a place. */
@@ -126,6 +128,7 @@ export function parsePlanning(raw: unknown): ItemPlanning | null {
     now: r.now === true,
     since: num(r.since),
     asked: r.asked === true,
+    answered: r.answered === true,
     problem: str(r.problem),
     startAsked: r.startAsked === true,
     why: why && code ? { code, itemId: str(why.itemId), about: str(why.about), text: str(why.text) ?? 'Not ready' } : null,

@@ -153,7 +153,7 @@ export function labelsFor(action: ShutdownAction, terminals = 0, live = false): 
     return {
       verb: 'Upgrade',
       now: terminals > 0
-        ? `Upgrade now — restarts ${terminals} ${terminals === 1 ? 'terminal' : 'terminals'} that cannot move`
+        ? `Upgrade now — stops ${terminals} ${terminals === 1 ? 'terminal' : 'terminals'} that cannot move`
         : 'Upgrade now — terminals keep running',
       whenIdle: 'Upgrade when idle',
       cancel: 'Keep older server'
