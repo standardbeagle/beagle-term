@@ -43,6 +43,10 @@ namespace BeagleTerm.SessionServer;
 /// await is ever held across <c>_lock</c>. A send into a dead transport releases the client and
 /// keeps the unsent tail for the next attach (the VPN-blip contract).</para>
 ///
+/// <para><b>Notices that go first.</b> A notice the output must not overtake (a queued prompt was sent,
+/// before its answer) holds delivery from <see cref="HoldForNotice"/> until <see cref="NoticeSent"/>. The
+/// chunks wait in the ring; the read loop does not (docs/states/sent-notice-first.md).</para>
+///
 /// <para><b>Flow control.</b> A holder that acknowledges what it has consumed
 /// (<see cref="AckOutput"/>) gets a credit window: the pump counts the bytes of every confirmed
 /// send, the holder's acks subtract, and while more than <see cref="OutputAckWindow"/> is
@@ -122,7 +126,10 @@ internal sealed class PtyOutputPump
     private bool _ended;
     private bool _repaintLacksLines;
     private bool _repaintLeftUnsaid; // the last repaint built lacks lines and does not say so
-    private TaskCompletionSource? _resumesSettled;
+    private TaskCompletionSource? _resumesSettled; // no resume and no notice is owed any more
+
+    // Notices on their way to the holder that the output must not overtake. Guarded by _lock.
+    private int _noticesOwed;
 
     /// <summary>Unacknowledged bytes past which the reader waits. Settable for tests.</summary>
     internal long OutputAckWindow { get; set; } = 512 * 1024;
@@ -543,6 +550,27 @@ internal sealed class PtyOutputPump
     }
 
     /// <summary>
+    /// Holds delivery for a notice that must reach the holder ahead of whatever is delivered from here on. Every call is
+    /// answered by one <see cref="NoticeSent"/>, whatever became of the notice, or the output stalls.
+    /// </summary>
+    internal void HoldForNotice()
+    {
+        lock (_lock) _noticesOwed++;
+    }
+
+    /// <summary>The notice was written, or never will be: what waited behind the last one goes out.</summary>
+    internal void NoticeSent()
+    {
+        lock (_lock)
+        {
+            if (--_noticesOwed > 0) return;
+            if (_resumesOwed == 0) _resumesSettled?.TrySetResult();
+        }
+        // Not awaited: a program that keeps printing would keep the next notice waiting behind its output.
+        _ = DeliverAsync();
+    }
+
+    /// <summary>
     /// Brings the holder up to date and releases the claim's hold. Screen mode paints the current
     /// screen and drops the ring through what the snapshot covers; then (both modes) the ring is
     /// drained — for a pipe, from the claim's watermark, i.e. from the top. If no snapshot can be
@@ -559,7 +587,7 @@ internal sealed class PtyOutputPump
         {
             _resumesOwed = Math.Max(0, _resumesOwed - 1);
             settles = _resumesOwed == 0;
-            if (settles) _resumesSettled?.TrySetResult(); // before the paint: the end takes the gate after it
+            if (settles && _noticesOwed == 0) _resumesSettled?.TrySetResult(); // before the paint: the end takes the gate after it
         }
         if (!settles)
         {
@@ -640,7 +668,7 @@ internal sealed class PtyOutputPump
         lock (_lock) _programEnded = true;
     }
 
-    /// <summary>How long the end waits for an attach that has claimed the terminal and not been painted yet.</summary>
+    /// <summary>How long the end waits for an attach that has claimed the terminal and not been painted yet, or for a notice.</summary>
     internal TimeSpan EndClaimLimit { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Nothing more will be delivered: the end may be reported. A claim is refused from here on.</summary>
@@ -660,7 +688,7 @@ internal sealed class PtyOutputPump
             lock (_lock)
             {
                 _programEnded = true;
-                if (_resumesOwed == 0)
+                if (_resumesOwed == 0 && _noticesOwed == 0)
                 {
                     _ended = true;
                     if (_client is not null) _forwarding = true;
@@ -672,8 +700,8 @@ internal sealed class PtyOutputPump
             try { await settled.WaitAsync(EndClaimLimit, StallClock).ConfigureAwait(false); }
             catch (TimeoutException)
             {
-                // Its reply is still being written. The resume that follows delivers what is left by itself.
-                ServerLog.Log($"{_label}: an attach was not answered {EndClaimLimit.TotalSeconds:0}s after the end");
+                // Its reply, or the notice, is still being written. What follows it delivers what is left by itself.
+                ServerLog.Log($"{_label}: an attach or a notice was not answered {EndClaimLimit.TotalSeconds:0}s after the end");
                 lock (_lock) { _ended = true; }
                 return;
             }
@@ -1109,7 +1137,7 @@ internal sealed class PtyOutputPump
 
     /// <summary>
     /// Drains the ring to the holder. A no-op while nobody holds it, while forwarding is paused,
-    /// and while a claim's hold is pending. A chunk counts as delivered only once its send is
+    /// while a claim's hold is pending, and while a notice goes first. A chunk counts as delivered only once its send is
     /// confirmed, so a send into a dead transport keeps the tail for the next attach.
     ///
     /// <para>
@@ -1217,6 +1245,8 @@ internal sealed class PtyOutputPump
                 return default; // detached, backgrounded or never attached: the ring keeps it
             if (_paintPending)
                 return default; // claimed but not yet resumed: the paint / reply must land first
+            if (_noticesOwed > 0)
+                return default; // NoticeSent drains
 
             // A truncation marker goes first, where the gap occurred. Only PEEKED here and
             // committed after a confirmed send, so a failed send does not swallow it.

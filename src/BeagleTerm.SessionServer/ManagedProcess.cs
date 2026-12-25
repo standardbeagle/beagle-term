@@ -1668,6 +1668,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private bool _atLineStart = true;
     private readonly object _turnChainLock = new();
     private Task _turnChain = Task.CompletedTask;
+    private Task _onlookerChain = Task.CompletedTask;
     private bool _turnChainClosed;
 
     /// <summary>The daemon's count of this pipes process's turns, or null for a PTY.</summary>
@@ -1809,28 +1810,41 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal ClaudeStreamWatcher? StreamWatcher { get; set; }
 
     /// <summary>
-    /// Sends <paramref name="line"/> to <paramref name="clients"/> on this process's ordered notification chain — the
-    /// one <c>process.turn</c> rides — so it keeps its place among this process's turn announcements. Dropped once
-    /// the process is disposed.
+    /// Sends <paramref name="line"/> to <paramref name="holder"/> on this process's ordered notification chain — the
+    /// one <c>process.turn</c> rides — so it keeps its place among this process's turn announcements. With
+    /// <paramref name="aheadOfOutput"/> it also goes ahead of all output delivered from here on. The
+    /// <paramref name="onlookers"/> (the other windows) are told in the same order on a chain of their own: one that does
+    /// not read keeps neither the holder's notices nor its output waiting. Dropped once the process is disposed.
     /// </summary>
-    internal void SendOrdered(string line, IReadOnlyList<ServerClient> clients)
+    internal void SendOrdered(string line, ServerClient? holder, IReadOnlyList<ServerClient> onlookers, bool aheadOfOutput = false)
     {
-        if (clients.Count == 0) return;
         lock (_turnChainLock)
         {
             if (_turnChainClosed) return;
-            _turnChain = _turnChain.ContinueWith(
-                    async _ =>
-                    {
-                        foreach (var client in clients)
-                        {
-                            try { await client.WriteLineAsync(line, CancellationToken.None).ConfigureAwait(false); }
-                            catch (Exception ex) { ServerLog.Log($"Process {Id} notification not delivered: {ex.Message}"); }
-                        }
-                    },
-                    CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default)
-                .Unwrap();
+            if (holder is not null)
+            {
+                if (aheadOfOutput) _pump.HoldForNotice();
+                _turnChain = Then(_turnChain, async () =>
+                {
+                    try { await SendNoticeAsync(holder, line).ConfigureAwait(false); }
+                    finally { if (aheadOfOutput) _pump.NoticeSent(); }
+                });
+            }
+            if (onlookers.Count > 0)
+                _onlookerChain = Then(_onlookerChain, async () =>
+                {
+                    foreach (var client in onlookers) await SendNoticeAsync(client, line).ConfigureAwait(false);
+                });
         }
+
+        static Task Then(Task chain, Func<Task> link) => chain.ContinueWith(_ => link(),
+            CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
+    }
+
+    private async Task SendNoticeAsync(ServerClient client, string line)
+    {
+        try { await client.WriteLineAsync(line, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) { ServerLog.Log($"Process {Id} notification not delivered: {ex.Message}"); }
     }
 
     // ── What the program says about itself, in-band (see OscSignals) ───────────────────────
