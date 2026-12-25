@@ -511,6 +511,7 @@
     const desktop = desktopStore.activeDesktop;
     const cli = cliOf(desktop);
     if (!desktop || !cli) return false;
+    planView.close();
     const target = consoleStore.targetOf(cli);
     const smId = consoleStore.sessionManagerOf(target, cli);
     const sm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
@@ -943,6 +944,7 @@
       // "Go to source" is the user asking to be shown it: the keyboard goes with them. It used to
       // stay on the toast, which then closed, leaving focus on the body.
       focus: (target) => {
+        planView.close();
         desktopStore.focusNotificationTarget(target);
         centerFocus.request(target.desktopId);
       }
