@@ -4,7 +4,7 @@
   import { BACKLOG_PRIORITIES, canRetry, hasTerminal, leaseText, sourceBadge, worktreeText, type BacklogHostState, type BacklogPriority } from '$lib/utils/backlog';
   import { moveChoices } from '$lib/utils/plan-days';
   import { capitalized } from '$lib/utils/plan-words';
-  import { agentName, needsWords, partOf, placeBeside, rowNote, rowWhen, usageWords, waitsForPlan, type WorkRow } from '$lib/utils/work-list';
+  import { agentName, needsWords, partOf, placeBeside, rowNote, rowWhen, usageWords, type WorkRow } from '$lib/utils/work-list';
   import { backlogStore } from '$lib/stores/backlog.svelte';
   import { planShell } from '$lib/stores/plan-shell';
   import { planAccess } from '$lib/stores/plan-access.svelte';
@@ -33,7 +33,7 @@
   const when = $derived(rowWhen(row, now));
   const busy = $derived(workActs.isBusy(row.key));
   const may = $derived({ start: planAccess.mayMove, manage: planAccess.mayManage });
-  const asked = $derived(planning?.why?.code === 'question' && !waitsForPlan(planning) ? (plan?.questions ?? []) : []);
+  const asked = $derived(planning?.why?.code === 'question' && !planning.waits ? (plan?.questions ?? []) : []);
   /** Its host has an answer to all that is asked: only the plan made from it is missing. */
   const isKept = $derived(asked.length > 0 && !!planning?.answered);
   const canPlan = $derived(may.start && (part === 'entered' || (part === 'ready' && !planning?.startAsked)) && !!planning && !planning.now && !planning.asked && plans?.writer !== false && (planning.why?.code !== 'question' || !!planning.problem));
