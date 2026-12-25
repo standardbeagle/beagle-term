@@ -54,6 +54,41 @@ public class ProcessExitStatusTests
         public bool ExitCodeKnown => known;
     }
 
+    /// <summary>One a signal ended, whose end this daemon has not been told of yet: the library says 0 and the signal apart.</summary>
+    private sealed class KilledPty(bool known) : IPtyConnection, IExitStatusKnowledge
+    {
+        private readonly QuietPty _quiet = new();
+        public Stream ReaderStream => _quiet.ReaderStream;
+        public Stream WriterStream => _quiet.WriterStream;
+        public int Pid => 1;
+        public int ExitCode => 0;
+        public int ExitSignal => 9;
+        public bool ExitCodeKnown => known;
+#pragma warning disable CS0067
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+#pragma warning restore CS0067
+        public bool WaitForExit(int ms) => true;
+        public void Kill() { }
+        public void Resize(int c, int r) { }
+        public void Dispose() { }
+    }
+
+    /// <summary>Ended just as its terminal is packed for a live upgrade, with nothing for the new daemon to ask.</summary>
+    [Theory]
+    [InlineData(true, 137)]
+    [InlineData(false, null)]
+    public void AKilledProgram_IsHandedOverAsKilled_NeverAsZero(bool known, int? handed)
+    {
+        var handler = new ProcessRpcHandler(new(), new());
+        using var proc = new ManagedProcess(new ProcessModel
+        {
+            Id = "packed", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "make", Name = "make",
+            StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24,
+        }, new KilledPty(known), onExited: null) { ProcessTable = () => [] };
+        handler.SeedProcessForTest(proc);
+        Assert.Equal(handed, handler.DescribeForHandover(proc, 0, -1, null).ExitCode);
+    }
+
     private static async Task<JsonElement> ExitNotificationAsync(IPtyConnection pty, Action<ManagedProcess>? before = null)
     {
         var id = "exit-" + Guid.NewGuid().ToString("N");
