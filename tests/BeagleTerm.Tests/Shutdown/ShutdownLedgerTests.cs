@@ -278,6 +278,23 @@ public sealed class ShutdownLedgerTests : IDisposable
         Assert.NotNull(Daemon("third").Peek("moves"));
     }
 
+    /// <summary>It held a line not typed yet when the hand-over cut it off. The stop's record stays, not the one of that line.</summary>
+    [Fact]
+    public void AStopsRecordOfATerminalThatHeldALine_StaysWhenTheHandOverFails()
+    {
+        string[] line = ["claude", "--resume", "s-1"];
+        Daemon("older").Record(ShutdownPlanner.ActionStop, [new LedgerTerminal("lost", ActivityClassifier.Idle, "claude", "bash") { ShellResume = line }]);
+        var old = Daemon("old");
+        Assert.NotNull(old.Take("lost", heldBy: "stays"));
+        Assert.False(Daemon("next").Peek("stays")!.Continue);
+
+        LedgerTerminal[] work = [new LedgerTerminal("stays", ActivityClassifier.Working, "claude", "bash") { ShellResume = line }];
+        old.HandOver(ShutdownPlanner.ActionStop, work, new HashSet<string>(["moves"]));
+        old.Record(ShutdownPlanner.ActionStop, work);
+        old.HandoverFailed();
+        Assert.True(Daemon("next").Peek("stays")!.Continue);
+    }
+
     /// <summary>It ended before the stop was final, while its record was out of the file: nothing brings it back.</summary>
     [Fact]
     public void ATerminalThatEndedAfterTheNextDaemonTookItsRecord_IsNotBroughtBack()
