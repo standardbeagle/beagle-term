@@ -35,7 +35,7 @@ namespace BeagleTerm.SessionServer;
 /// has ACCEPTED the prompt; <c>acp.idle</c> and <c>acp.error</c> say when it ended.
 /// </para>
 /// </summary>
-internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
+internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipant, IAsyncDisposable
 {
     private readonly AcpService _acp;
 
@@ -417,6 +417,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 Kind = Shutdown.LedgerKinds.Acp,
                 ConversationKey = conversation is null ? null : Shutdown.LedgerKinds.Conversation(Shutdown.LedgerKinds.Acp, conversation),
                 Chat = true,
+                Folder = s.Cwd,
                 // Only an agent that can load its session by id resumes it; any other starts over (session/new).
                 Resumable = conversation is not null && _acp.CanLoadSessionOf(s.SessionId),
             });
@@ -1270,6 +1271,15 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
     /// <summary>Drops sessions whose agent exited longer ago than <paramref name="cutoff"/>.</summary>
     internal int PruneExitedSessions(DateTime cutoff) => _journal.PruneExited(cutoff);
+
+    string? IHandoverParticipant.HoldWrites() => _queue.HoldWrites(ChatQueueService.HandoverSaveTimeout) ? null : ChatQueueService.HandoverNotSaved;
+    string? IHandoverParticipant.NotSaved(TimeSpan tryFor) => _queue.NotSaved(tryFor);
+    void IHandoverParticipant.ResumeWrites() => _queue.ResumeWrites();
+    void IHandoverParticipant.OnProcessesAdopted(IEnumerable<string> processIds) { }
+    void IHandoverParticipant.OnProcessesHandedOver(IEnumerable<string> processIds) { }
+
+    /// <summary>The daemon stops: queued prompts a held file kept off the disk are tried once more.</summary>
+    internal void SaveQueuesBeforeStop(TimeSpan within) => _queue.SaveBeforeStop(within);
 
     public async ValueTask DisposeAsync()
     {

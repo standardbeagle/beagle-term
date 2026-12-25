@@ -94,6 +94,13 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
     internal Func<bool>? Overfull { get; set; }
 
     /// <summary>
+    /// Nothing reads now, and nobody knows for how long: a chat waits for its secrets. Past <see cref="MostQueued"/> what waits
+    /// is given up and counts as lost, as a host that knows acknowledgements does itself.
+    /// </summary>
+    internal bool ReadingWaits { get => Volatile.Read(ref _readingWaits); set => Volatile.Write(ref _readingWaits, value); }
+    private bool _readingWaits;
+
+    /// <summary>
     /// Output is here that the screen does not show yet: it waits to be read (behind a slow window, for as long as that takes),
     /// or was read a moment ago. A gap is not output: nothing comes to draw for it.
     /// </summary>
@@ -242,6 +249,11 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
             _queued += data.Length - skip;
             _received = end;
             full = _queued > MostQueued;
+            if (full && ReadingWaits)
+            {
+                GiveUpWaitingLocked();
+                full = false;
+            }
         }
         _signal.Release();
         if (full && Overfull?.Invoke() == true && !_overfullSaid)
@@ -250,6 +262,16 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
             ServerLog.Log($"ptyhost: session {Session} has {MostQueued / (1024 * 1024)} MiB waiting for a window that reads slowly; " +
                 "reading on without it, which may leave a gap there");
         }
+    }
+
+    private void GiveUpWaitingLocked()
+    {
+        var lost = _pending.Sum(p => p.Lost + p.Data.Length) + (_head?.Length - _headAt ?? 0);
+        _pending.Clear();
+        _head = null;
+        _queued = 0;
+        _pending.Enqueue(([], lost));
+        ServerLog.Log($"ptyhost: session {Session} gave up {lost} bytes nobody may read yet");
     }
 
     internal void OnTaken()

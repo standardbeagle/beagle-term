@@ -4,6 +4,9 @@
    * filled or focused, and Enter is wired to none: only a press on a button answers. The session server checks the
    * terminal's screen before it sends; when the question has changed, nothing is sent and the reason stands here.
    *
+   * Where this device may not answer (`mayNot`), the question's text and its choices stay to read, with that sentence in
+   * place of the buttons.
+   *
    * Used by the project panel and the phone. It stays mounted when the question goes, to say what came of the press.
    */
   import { cardAgent } from '$lib/utils/card-identity';
@@ -15,9 +18,11 @@
     prompt: ProjectPrompt | null;
     agent: string | null;
     onAnswer: (promptId: string, choice: PromptChoice) => Promise<PromptAnswerResult>;
+    /** Why nothing can be answered from here. */
+    mayNot?: string | null;
   }
 
-  let { prompt, agent, onAnswer }: Props = $props();
+  let { prompt, agent, onAnswer, mayNot = null }: Props = $props();
 
   const uid = $props.id();
   let settledId = $state<string | null>(null);
@@ -39,7 +44,7 @@
   });
 
   async function press(choice: PromptChoice): Promise<void> {
-    if (!shown || pressed !== null || settledId !== shown.id) return;
+    if (mayNot || !shown || pressed !== null || settledId !== shown.id) return;
     const promptId = shown.id;
     pressed = promptId;
     result = null;
@@ -51,30 +56,41 @@
   }
 </script>
 
+{#snippet words(c: PromptChoice)}
+  <span class="title">{c.title ?? c.label}</span>
+  {#if c.title || c.note}
+    <span class="more" id={`${uid}-${c.index}`}>
+      {#if c.effect}<span>{c.effect}</span>{/if}
+      {#if c.note}<span>{c.note}</span>{/if}
+      {#if c.title}<span class="words">{who === 'the program' ? 'Its' : `${who}'s`} words: “{c.label}”</span>{/if}
+    </span>
+  {/if}
+{/snippet}
+
 {#if shown}
   {#if shown.detail.length > 0}
     <pre class="detail" data-testid="prompt-detail">{shown.detail.join('\n')}</pre>
   {/if}
-  <div class="choices" role="group" aria-label={shown.question} data-testid="prompt-choices" class:busy={pressed !== null}>
-    {#each shown.choices as c (c.index)}
-      <button type="button" class="choice" data-testid="prompt-choice" disabled={pressed !== null || settledId !== shown.id}
-        aria-describedby={c.title || c.note ? `${uid}-${c.index}` : undefined}
-        aria-label={c.title ?? c.label} onclick={() => void press(c)}>
-        <span class="title">{c.title ?? c.label}</span>
-        {#if c.title || c.note}
-          <span class="more" id={`${uid}-${c.index}`}>
-            {#if c.effect}<span>{c.effect}</span>{/if}
-            {#if c.note}<span>{c.note}</span>{/if}
-            {#if c.title}<span class="words">{who === 'the program' ? 'Its' : `${who}'s`} words: “{c.label}”</span>{/if}
-          </span>
-        {/if}
-      </button>
-    {/each}
-  </div>
+  {#if mayNot}
+    <ul class="read" aria-label={`Choices: ${shown.question}`} data-testid="prompt-choices-read">
+      {#each shown.choices as c (c.index)}<li>{@render words(c)}</li>{/each}
+    </ul>
+  {:else}
+    <div class="choices" role="group" aria-label={shown.question} data-testid="prompt-choices" class:busy={pressed !== null}>
+      {#each shown.choices as c (c.index)}
+        <button type="button" class="choice" data-testid="prompt-choice" disabled={pressed !== null || settledId !== shown.id}
+          aria-describedby={c.title || c.note ? `${uid}-${c.index}` : undefined}
+          aria-label={c.title ?? c.label} onclick={() => void press(c)}>
+          {@render words(c)}
+        </button>
+      {/each}
+    </div>
+  {/if}
 {/if}
 <p class="result" role="status" data-testid="prompt-result">
-  {#if pressed !== null}Checking the terminal…{:else if message}{message}{:else if shown}The terminal is checked first. If the question changed, nothing is sent.{/if}
+  {#if pressed !== null}Checking the terminal…{:else if message}{message}{:else if shown && !mayNot}The terminal is checked first. If the question changed, nothing is sent.{/if}
 </p>
+{#if shown && mayNot}<p class="result" data-testid="prompt-may-not">{mayNot}</p>{/if}
 
 <style>
   .detail {
@@ -95,6 +111,15 @@
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 15em), 1fr));
     gap: 8px;
     margin-top: 8px;
+  }
+
+  .read {
+    margin: 8px 0 0;
+    padding-left: 1.4em;
+  }
+
+  .read li + li {
+    margin-top: 6px;
   }
 
   .choice {

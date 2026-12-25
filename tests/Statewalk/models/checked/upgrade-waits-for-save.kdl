@@ -1,0 +1,147 @@
+// Checked only: AutoLiveUpgradeTests drives the cases (WhatIsNotSaved_IsSaidUntilItIs, ARefusalOverASave_IsTriedAgain,
+// TheWaitForASave_EndsWithTheConnection), and LiveUpgradeRequestTests the daemon's side.
+//
+// The app wants a host's older session server upgraded live. The server refuses while it cannot save what the next one reads: a full
+// disk, a held file. The window then says on the host's tag that the upgrade waits and for what, asks the server again every minute
+// (`notSaved` in server.shutdownPreview), and upgrades by itself once it is saved (AutoLiveUpgrade.WaitForSaveAsync). It never offers
+// a restart for this reason, which would lose what is not saved. A lost connection ends the wait; the next connection's own check
+// begins again.
+//
+// An upgrade may first wait for chats in the middle of a turn. The server then holds every chat's queue for it, so the window that
+// announced it says that it does not come (`notComing` in server.cancelShutdown) before it waits for the save.
+// A window that restarted meanwhile finds that plan on the server and does the same.
+//
+// A handover can also fail and take the connection with it. The next connection reaches the same server and does not ask it again, or
+// that would go on without an end; it ends the plan that is left (LocalSessionBridgeManager, AnUpgradeWithoutEffect_IsNotTriedAgainOnThatServer).
+//
+// Left out: whatever else can stand in the way of an upgrade (AutoLiveUpgradeTests), the chats' queues, which go on meanwhile
+// (chat-queue-save.kdl), and time: a file the server only knows to be bad by trying is tried after a minute, then after twice as long
+// each time, up to half an hour.
+// The unprotected variants: unprotected/upgrade-waits-for-save.kdl refuses without a word on the tag, and -once does not try again: an
+// old server then stays although everything is saved. -held.kdl leaves the queues held meanwhile, and
+// -again.kdl tries a failed upgrade on every connection.
+model "upgrade-waits-for-save"
+fixture "an-older-server-with-queued-prompts"
+
+actor "window" role="window"
+
+machine "Save" {
+    state "Fine" initial=#true terminal=#true observe="everything the next server reads is saved"
+    state "Failing" terminal=#true observe="something cannot be saved, and it may stay so for good"
+    state "FineAgain" terminal=#true observe="it is saved now"
+    instance "save"
+
+    action "fails" environment=#true description="the disk is full, or another program holds a file" {
+        move from="Fine" to="Failing"
+        requires "not (upgrade is Done)" bound=#true
+    }
+    action "works-again" environment=#true description="there is room again, and the server has saved it" {
+        move from="Failing" to="FineAgain"
+    }
+}
+
+machine "Upgrade" {
+    state "Wanted" initial=#true observe="the window is connected to an older server and is about to upgrade it"
+    state "Waits" observe="the server could not save something: the window asks again every minute"
+    state "Done" terminal=#true observe="the new server serves; nothing was interrupted"
+    state "Kept" terminal=#true observe="the older server stays, because the upgrade failed on it"
+    state "Unconnected" terminal=#true observe="no window is connected to that server"
+    instance "upgrade"
+
+    action "upgrade" description="the server hands everything to the new one" {
+        move from="Wanted" to="Done"
+        roles "window"
+        requires "not (save is Failing)" bound=#true
+        requires "queues is Go" bound=#true
+        requires "attempt is None" bound=#true
+    }
+    action "wait-for-chats" description="a chat is in the middle of a turn: the window announces the upgrade and waits for the turn to end" {
+        move from="Wanted" to="Wanted"
+        roles "window"
+        requires "attempt is None" bound=#true
+        effect instance="queues" from="Go" to="Held"
+    }
+    action "upgrade-after-the-wait" description="the turns have ended, and the server hands everything to the new one" {
+        move from="Wanted" to="Done"
+        roles "window"
+        requires "not (save is Failing)" bound=#true
+        requires "attempt is None" bound=#true
+        effect instance="queues" from="Held" to="Go"
+    }
+    action "refused-after-the-wait" description="the same, refused: the window says that the upgrade does not come now" {
+        move from="Wanted" to="Waits"
+        roles "window"
+        requires "save is Failing" bound=#true
+        requires "attempt is None" bound=#true
+        effect instance="queues" from="Held" to="Go"
+        effect instance="tag" from="Plain" to="SaysWhy"
+    }
+    action "refused" description="the server refuses, or says beforehand that it would" {
+        move from="Wanted" to="Waits"
+        roles "window"
+        requires "save is Failing" bound=#true
+        requires "queues is Go" bound=#true
+        requires "attempt is None" bound=#true
+        effect instance="tag" from="Plain" to="SaysWhy"
+    }
+    action "handover-fails" environment=#true description="the server is told to hand over; that fails, and the connection is lost" {
+        move from="Wanted" to="Unconnected"
+        requires "not (save is Failing)" bound=#true
+        requires "attempt is None" bound=#true
+        effect instance="attempt" from="None" to="Failed"
+    }
+    action "keep" description="the upgrade failed on this server before: it is left alone" {
+        move from="Wanted" to="Kept"
+        roles "window"
+        requires "attempt is Failed" bound=#true
+        requires "queues is Go" bound=#true
+    }
+    action "keep-and-give-up" description="the same, and the announced upgrade is still there: the window ends it" {
+        move from="Wanted" to="Kept"
+        roles "window"
+        requires "attempt is Failed" bound=#true
+        effect instance="queues" from="Held" to="Go"
+    }
+    action "try-again" description="the server says that everything is saved" {
+        move from="Waits" to="Wanted"
+        roles "window"
+        requires "not (save is Failing)" bound=#true
+        effect instance="tag" from="SaysWhy" to="Plain"
+    }
+    action "connection-lost" environment=#true description="the window is closed, or the host is gone" {
+        move from="Waits" to="Unconnected"
+        requires "save is Failing" bound=#true
+        effect instance="tag" from="SaysWhy" to="Plain"
+    }
+    action "connection-lost-during-the-wait" environment=#true description="the same while the chats are waited for: the server keeps the announced upgrade" {
+        move from="Wanted" to="Unconnected"
+        requires "queues is Held" bound=#true
+    }
+    action "connect" environment=#true description="a window connects and finds the older server" {
+        move from="Unconnected" to="Wanted"
+    }
+}
+
+machine "Tag" {
+    state "Plain" initial=#true terminal=#true observe="the host's tag says nothing about an upgrade that waits"
+    state "SaysWhy" observe="the host's tag says that the upgrade waits, and what could not be saved"
+    instance "tag"
+}
+
+machine "Queues" {
+    state "Go" initial=#true terminal=#true observe="a prompt queued in a chat goes when its turn comes"
+    state "Held" observe="no queued prompt is sent, because an upgrade was announced"
+    instance "queues"
+}
+
+machine "Attempt" {
+    state "None" initial=#true terminal=#true observe="no upgrade has failed on this server"
+    state "Failed" terminal=#true observe="one has failed"
+    state "FailedAgain" terminal=#true observe="another one has failed, and nobody asked for it"
+    instance "attempt"
+}
+
+invariant "a-wait-is-said" "upgrade is Waits => tag is SaysWhy"
+invariant "a-wait-holds-no-queue" "upgrade is Waits => queues is Go"
+invariant "a-server-that-stays-holds-no-queue" "upgrade is Kept => queues is Go"
+invariant "a-failed-upgrade-is-not-repeated" "not (attempt is FailedAgain)"

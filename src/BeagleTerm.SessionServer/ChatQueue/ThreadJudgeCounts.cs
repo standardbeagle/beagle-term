@@ -48,7 +48,7 @@ internal sealed class ThreadJudgeCounts(string? path, Action<string>? log = null
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var next = path + ".tmp";
                 File.WriteAllText(next, JsonSerializer.Serialize(counts));
-                File.Move(next, path, overwrite: true);
+                SharedFile.Replace(next, path);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log?.Invoke($"thread judge: counts not saved ({ex.GetType().Name})"); }
         }

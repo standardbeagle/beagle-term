@@ -256,7 +256,7 @@ describe('NoticeColumn', () => {
 
     button(col, 'Approve')!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('post:action', { sessionManagerId: 'sm1', id: 'n1', actionId: 'ok' });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:action', { sessionManagerId: 'sm1', id: 'n1', actionId: 'ok', seen: '2026-12-01T09:00:00Z' });
 
     // Mark read moves on; with nothing else waiting the column has nothing to show and goes.
     button(col, 'Mark read')!.click();
@@ -272,6 +272,192 @@ describe('NoticeColumn', () => {
     // The user's own dismissal closes the column.
     expect(column()).toBeNull();
     expect(noticeColumn.refOf('dA')).toBeUndefined();
+  });
+
+  describe('a press on a notice of its own answers on screen', () => {
+    const trust = { kind: 'action', title: 'Trust this config?', from: { processId: null, name: 'BeagleTerm', agent: null },
+      actions: [{ id: 'trust', label: 'Trust', effect: 'event' }, { id: 'ignore', label: 'Ignore', effect: 'event' }] };
+    const said = 'Trusted: app. This is saved, and its results now show in Checks.';
+    const acceptedLine = () => column()?.querySelector('[data-testid="post-accepted"]')?.textContent ?? null;
+    const pressed = (id: string, over: Record<string, unknown> = {}) => emit('notice:changed', { sessionManagerId: 'sm1', notice: wire(id, {
+      ...trust, readAt: '2026-12-01T09:05:00Z', pressed: { actionId: 'trust', at: '2026-12-01T09:05:00Z', said },
+      resolved: { reason: 'pressed', at: '2026-12-01T09:05:00Z' }, ...over }) });
+    async function open(...more: unknown[]) {
+      await listed([wire('n1', trust), ...more]);
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'n1')!);
+      await settle();
+    }
+
+    it('at once, then with what was saved, then goes by itself', async () => {
+      await open();
+      vi.useFakeTimers();
+      try {
+        let reply: (v: unknown) => void = () => {};
+        mockTryRequest.mockReturnValueOnce(new Promise((r) => (reply = r)));
+        button(column()!, 'Trust')!.click();
+        await settle();
+        expect(button(column()!, 'Sending…')!.disabled).toBe(true);
+        expect(button(column()!, 'Ignore')!.disabled).toBe(true);
+        expect(acceptedLine()).toBeNull();
+
+        pressed('n1');
+        reply({ ok: true, value: { said } });
+        await settle();
+        expect(acceptedLine()).toContain(said);
+        expect(button(column()!, 'Trust')).toBeUndefined();
+        expect(button(column()!, 'Ignore')).toBeUndefined();
+
+        vi.advanceTimersByTime(3900);
+        await settle();
+        expect(acceptedLine()).toContain(said);
+        vi.advanceTimersByTime(200);
+        await settle();
+        expect(column()).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('needs nobody any more, at once: not in the column, not in the rail, and its question is gone', async () => {
+      const body = 'It is **ignored until you trust it**.';
+      await open();
+      render(ProjectNotices, { windowKey: PROJECT, name: 'app' });
+      pressed('n1', { body, pressed: null, resolved: null });
+      await settle();
+      const row = () => host!.querySelector<HTMLElement>('[data-testid="project-notice"][data-notice="n1"]')!;
+      const verb = () => row().querySelector('[data-testid="notice-open-beside"]')!.textContent;
+      expect(column()!.querySelector('header')!.textContent).toContain('Needs you');
+      expect(column()!.textContent).toContain('ignored until you trust it');
+      expect(row().textContent).toContain('Needs you');
+      expect(verb()).toContain('Act');
+
+      pressed('n1', { body });
+      await settle();
+      expect(acceptedLine()).toContain(said);
+      expect(column()!.textContent).not.toContain('Needs you');
+      expect(column()!.textContent).not.toContain('ignored until you trust it');
+      expect(row().textContent).not.toContain('Needs you');
+      expect(row().classList.contains('action')).toBe(false);
+      expect(verb()).toContain('Read');
+    });
+
+    it('then the next notice opens', async () => {
+      await open(wire('n2', { key: 'k2', title: 'Report n2' }));
+      vi.useFakeTimers();
+      try {
+        pressed('n1');
+        await settle();
+        expect(column()!.dataset.noticeId).toBe('n1');
+        vi.advanceTimersByTime(4100);
+        await settle();
+        expect(column()!.dataset.noticeId).toBe('n2');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a refused press keeps the notice, its buttons and the reason', async () => {
+      await open();
+      vi.useFakeTimers();
+      try {
+        mockTryRequest.mockResolvedValueOnce({ ok: false, error: { message: 'Nothing was saved: the files changed.' } });
+        button(column()!, 'Trust')!.click();
+        await settle();
+        vi.advanceTimersByTime(10_000);
+        await settle();
+        expect(column()!.querySelector('[role="alert"]')?.textContent).toContain('Nothing was saved');
+        expect(button(column()!, 'Trust')!.disabled).toBe(false);
+        expect(acceptedLine()).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('the reason stays, and a second click trusts nothing, when it was asked anew before the refusal came', async () => {
+      await open();
+      vi.useFakeTimers();
+      try {
+        let reply: (v: unknown) => void = () => {};
+        mockTryRequest.mockReturnValueOnce(new Promise((r) => (reply = r)));
+        button(column()!, 'Trust')!.click();
+        await settle();
+        const at = '2026-12-01T09:05:00Z';
+        emit('notice:changed', { sessionManagerId: 'sm1', notice: wire('n1', { ...trust, body: 'Other files.', updatedAt: at, postedAt: at }) });
+        reply({ ok: false, error: { message: 'Nothing was saved: the files changed.' } });
+        await settle();
+        expect(column()!.querySelector('[role="alert"]')?.textContent).toContain('Nothing was saved');
+        const presses = () => mockTryRequest.mock.calls.filter(([m]) => m === 'post:action' || m === 'notice:action').length;
+        expect(presses()).toBe(1);
+        button(column()!, 'Trust')!.click();
+        await settle();
+        expect(presses()).toBe(1);
+        vi.advanceTimersByTime(1000);
+        await settle();
+        button(column()!, 'Trust')!.click();
+        await settle();
+        expect(presses()).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['before', 'after'])('one refused after it was recorded says only the refusal, and stays (its change comes %s the refusal)', async (order) => {
+      await open();
+      vi.useFakeTimers();
+      try {
+        let reply: (v: unknown) => void = () => {};
+        mockTryRequest.mockReturnValueOnce(new Promise((r) => (reply = r)));
+        button(column()!, 'Trust')!.click();
+        await settle();
+        if (order === 'before') pressed('n1');
+        reply({ ok: false, error: { message: 'The terminal that asked has ended' } });
+        await settle();
+        if (order === 'after') pressed('n1');
+        await settle();
+        vi.advanceTimersByTime(10_000);
+        await settle();
+        expect(acceptedLine()).toBeNull();
+        expect(column()!.querySelector('[role="alert"]')?.textContent).toContain('has ended');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("an agent's notice says it and stays: its buttons can be pressed again", async () => {
+      const from = { processId: 'p1', name: 'claude', agent: 'claude' };
+      await listed([wire('n1', { ...trust, from })]);
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'n1')!);
+      await settle();
+      vi.useFakeTimers();
+      try {
+        pressed('n1', { from, pressed: { actionId: 'trust', at: '2026-12-01T09:05:00Z' } });
+        await settle();
+        vi.advanceTimersByTime(10_000);
+        await settle();
+        expect(acceptedLine()).toContain('Sent to claude: Trust.');
+        expect(button(column()!, 'Ignore')!.disabled).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('one that was pressed earlier says so and stays', async () => {
+      await listed([wire('n1', trust)]);
+      pressed('n1');
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'n1')!);
+      await settle();
+      vi.useFakeTimers();
+      try {
+        vi.advanceTimersByTime(10_000);
+        await settle();
+        expect(acceptedLine()).toContain(said);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it('says why an action was refused', async () => {

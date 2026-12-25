@@ -11,13 +11,14 @@ namespace BeagleTerm.Statewalk;
 /// tman: runner-a (12 cores, 32 GB) with one run r1 in its default queue, booked 2 cores and 2 GB, whose
 /// process tree burns the cores and holds the memory the driver sets. Polls are every 15 s of test time and
 /// the check ticks after each, as the daemon does after every poll. The agent is an idle terminal of this
-/// daemon named by r1's btproc label (fleet-run stamps it), so a note lands typed.
+/// daemon, so a note lands typed; it started r1 through an operation (op start), which r1's btproc label names
+/// (fleet-run stamps it) and which reads no notes.
 ///
 /// Bindings (docs/features/fleet-allocation.md, "Over-use"):
 ///   detect*            (environment) r1 runs at 7 cores (threshold 4), polled until the incident starts (60 s across 2+
 ///                      polls) — Slowed: on a machine tman has reported pressure on for over two minutes; Severe: and 9 GB
 ///                      with 31 of the machine's 32 GB in use; NoAgent: no btproc label and no provenance
-///   reply*             fleet.overuseReply {incident, action} from the agent's terminal (its token), through
+///   reply*             fleet.overuseReply {incident, action} from the agent's terminal (its token; as stranger, another terminal's), through
 ///                      FleetRpcHandler, then one poll; with no incident yet, an id nothing issued
 ///   userLetsFinish     the window's answer "leave" to the posted question (the surfaces' daemon-question
 ///   userKills          callback, FleetOveruse.TryAnswer); "cancel" — the fake tman takes the kill and drops
@@ -46,6 +47,12 @@ sealed class OveruseDriver : IScenarioDriver
     private readonly Peer _agentPeer = new();
     private readonly string _agentPid = "sw-agent-" + Guid.NewGuid().ToString("N")[..8];
     private readonly string _agentToken;
+    // What the agent started the run with (op start): the run's btproc names it, and the daemon knows who started it.
+    private readonly string _opPid = "sw-op-" + Guid.NewGuid().ToString("N")[..8];
+    private readonly Peer _otherPeer = new();
+    private readonly string _otherPid = "sw-other-" + Guid.NewGuid().ToString("N")[..8];
+    private readonly string _otherToken;
+    private string _answeredBy = "";               // the role whose answer was let through last
     private DateTimeOffset _polled = T0;
 
     // The fake tman's one run, as its last poll listed it (the snapshot changes only when tman is polled).
@@ -68,11 +75,15 @@ sealed class OveruseDriver : IScenarioDriver
     public OveruseDriver()
     {
         _agentToken = ProcessTokens.Issue(_agentPid);
+        _otherToken = ProcessTokens.Issue(_otherPid);
         _check = new FleetOveruse(new Host(this), _time, startTimer: false);
         _alloc = new FleetAllocations(aggregates: true, inventoryPath: null, transportOf: s => new NoTransport(s.Name), time: _time,
             startPolling: false, localName: "statewalk-hub");
         _alloc.UseOveruse(_check);
-        _handler = new FleetRpcHandler(null, null, new DesktopChangeFeed(), pid => pid == _agentPid, pid => "agent terminal", _time, _alloc);
+        _handler = new FleetRpcHandler(null, null, new DesktopChangeFeed(), pid => pid == _agentPid || pid == _otherPid, pid => "agent terminal", _time, _alloc)
+        {
+            StartersOf = pid => pid == _opPid ? [_agentPid] : [],
+        };
     }
 
     public void Dispose()
@@ -80,6 +91,7 @@ sealed class OveruseDriver : IScenarioDriver
         _handler.Dispose();
         _check.Dispose();
         ProcessTokens.Revoke(_agentPid);
+        ProcessTokens.Revoke(_otherPid);
     }
 
     // ---- the fake tman and the poll ---------------------------------------------------------------
@@ -93,7 +105,7 @@ sealed class OveruseDriver : IScenarioDriver
                 new FleetCostWire(0, 0), false, _listed ? 1 : 0, 0, new FleetQueueMeasuredWire("on", null, 10, 24576, _inUse))], null,
             Pressure: new TmanPressure(_slowed, _slowed));
         var labels = new Dictionary<string, string>(StringComparer.Ordinal) { ["kind"] = "build" };
-        if (_withAgent) labels["btproc"] = _agentPid;
+        if (_withAgent) labels["btproc"] = _opPid;
         var runs = _listed
             ? new List<FleetAllocationWire>
             {
@@ -164,9 +176,11 @@ sealed class OveruseDriver : IScenarioDriver
                     _ => throw new InvalidOperationException(a),
                 };
                 var incident = Open?.Incident ?? _lastIncident ?? "ov-000000000000";
-                var frame = await Rpc.CallAsync(_handler, _agentPeer, "fleet.overuseReply",
-                    new JsonObject { ["incident"] = incident, ["action"] = action, ["callerToken"] = _agentToken });
+                var stranger = r.Role == "stranger";
+                var frame = await Rpc.CallAsync(_handler, stranger ? _otherPeer : _agentPeer, "fleet.overuseReply",
+                    new JsonObject { ["incident"] = incident, ["action"] = action, ["callerToken"] = stranger ? _otherToken : _agentToken });
                 if (Rpc.Refusal(frame) is { } refused) return refused;
+                _answeredBy = stranger ? "stranger" : "agent";
                 // The next poll, so needs-user is acted on; a run tman is killing would be gone from it, and while the machine
                 // is running out of memory the minute before the user is asked is runsOutOfMemory's and fiveMinutes' to pass.
                 if (!_killTaken && (action == "needs-user" || _inUse < 31744)) await PollAsync();
@@ -216,7 +230,7 @@ sealed class OveruseDriver : IScenarioDriver
         var mark = _check.Annotate(Snapshot()).Allocations.FirstOrDefault(a => a.Id == RunId)?.Overuse;
         if (mark is null)
         {
-            if (_lastIncident is { } done && _events.Contains("ended:" + done)) return Task.FromResult(Reply.Ok("Ended"));
+            if (_lastIncident is { } done && _events.Contains("ended:" + done)) return Task.FromResult(Reply.Ok(_withAgent ? "Ended" : "EndedNoAgent"));
             return Task.FromResult(Reply.Ok(_lastIncident is null ? "None" : "Gone(no ended event)"));
         }
         _lastIncident = mark.Incident;
@@ -231,8 +245,8 @@ sealed class OveruseDriver : IScenarioDriver
             "asked" when mark.Reply is not null => handled ? "AskedInHand" : "AskedKilled",
             "asked" when mark.Owner is null => "AskedNoAgent",
             "asked" when _notes > 0 => "AskedUnanswered",
-            "left" => "Left",
-            "cancelling" => "Cancelling",
+            "left" => mark.Owner is null ? "LeftNoAgent" : "Left",
+            "cancelling" => mark.Owner is null ? "CancellingNoAgent" : "Cancelling",
             var s => $"Other({s}, need {mark.Need ?? "none"}, {_notes} note(s))",
         };
         if (_open.Count != (mark.Stage == "asked" ? 1 : 0)) state = $"{state}({_open.Count} question(s) up)";
@@ -241,6 +255,7 @@ sealed class OveruseDriver : IScenarioDriver
             ["need"] = mark.Need ?? "",
             ["escalated"] = mark.Escalated ?? "",
             ["reply"] = mark.Reply ?? "",
+            ["answeredBy"] = _answeredBy,
         }));
     }
 
@@ -256,7 +271,8 @@ sealed class OveruseDriver : IScenarioDriver
     private sealed class Host(OveruseDriver d) : IFleetOveruseHost
     {
         public FleetSnapshotWire Snapshot() => d.Snapshot();
-        public string? ActivityOf(string processId) => processId == d._agentPid ? ActivityClassifier.Idle : null;
+        public string? ActivityOf(string processId) => processId == d._agentPid || processId == d._opPid ? ActivityClassifier.Idle : null;
+        public string AgentOver(string processId) => processId == d._opPid ? d._agentPid : processId;
         public Task<bool> SendAsync(string processId, string text, bool typed, CancellationToken ct)
         {
             if (processId != d._agentPid) return Task.FromResult(false);

@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { startSendRefusals } from '$lib/stores/send-refusals';
-  import { loadSettingsOverlay, loadPlanHost, loadProjectPanel } from '$lib/components/lazy-components';
+  import { loadAddWork, loadSettingsOverlay, loadPlanHost, loadProjectPanel } from '$lib/components/lazy-components';
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import { closeDesktopQuestion } from '$lib/utils/desktop-menu';
   import { startProcessLook } from '$lib/stores/process-look.svelte';
@@ -106,6 +106,7 @@
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import { projectPanel } from '$lib/stores/project-summary.svelte';
+  import { addWork } from '$lib/stores/add-work.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
   import { showTerminal } from '$lib/stores/show-terminal';
   import { unplacedStore } from '$lib/stores/unplaced.svelte';
@@ -340,6 +341,11 @@
   function focusProjectTerminal(processId: string): boolean {
     if (!showTerminal(processId)) return false;
     projectPanel.close();
+    if (planView.isOpen) {
+      // The panel was opened from a planning page, which hides the desktop: the terminal takes the keyboard once that is gone.
+      planView.close();
+      void tick().then(() => showTerminal(processId));
+    }
     return true;
   }
 
@@ -371,6 +377,12 @@
   let terminalRef = $derived(overlayManager.activeOverlay?.terminalRef);
 
   // --- Connection handling ---
+  /** The Connection picker: a popup, or on an empty desktop the one the desktop itself shows, which a planning page would hide. */
+  function pickConnection() {
+    if (isEmptyDesktop) planView.close();
+    showConnectionPopup = true;
+  }
+
   function handleSelectConnection(connection: ConnectionEntry) {
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
@@ -414,6 +426,7 @@
     }
 
     showConnectionPopup = false;
+    planView.close();
 
     // The tab this command is for, fixed now: the one in front, or — on an empty desktop — a
     // new local one whose id is minted here so the command can be addressed to it before it
@@ -495,7 +508,7 @@
   });
 
   // The target dialog's `Connect to another machine…` is the Connection picker's Host box.
-  consoleUi.setConnectOther(() => { showConnectionPopup = true; });
+  consoleUi.setConnectOther(pickConnection);
 
   /**
    * New process (Shift+Alt+N, the leader's New terminal) with one CLI per desktop (docs/features/cli.md,
@@ -506,6 +519,7 @@
     const desktop = desktopStore.activeDesktop;
     const cli = cliOf(desktop);
     if (!desktop || !cli) return false;
+    planView.close();
     const target = consoleStore.targetOf(cli);
     const smId = consoleStore.sessionManagerOf(target, cli);
     const sm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
@@ -552,7 +566,7 @@
       case 'dock:focus': focusDock(); break;
       case 'process:kill': desktopStore.killForegroundProcess(); break;
       case 'process:picker': showProcessPicker = true; break;
-      case 'process:new': if (!openTerminalPane()) showConnectionPopup = true; break;
+      case 'process:new': if (!openTerminalPane()) pickConnection(); break;
       case 'desktop:overview': showDesktopOverview = true; break;
       case 'goto:open': openGoto([]); break;
       case 'goto:blocked': void jumpToBlocked(); break;
@@ -639,7 +653,7 @@
         if (desktop && confirm(`Kill every process on "${desktop.name}"? This ends what they are running.`)) desktopStore.killAllProcesses();
         break;
       case 'desktop:shutdown': if (desktop) void desktopShutdowns.one(desktop); break;
-      case 'agent:claude': if (!openTerminalPane('claude')) showConnectionPopup = true; break;
+      case 'agent:claude': if (!openTerminalPane('claude')) pickConnection(); break;
       case 'files:tree': showFileTree = !showFileTree; break;
       case 'files:ports': showPorts = !showPorts; break;
       case 'files:env': showEnvVars = !showEnvVars; break;
@@ -938,6 +952,7 @@
       // "Go to source" is the user asking to be shown it: the keyboard goes with them. It used to
       // stay on the toast, which then closed, leaving focus on the body.
       focus: (target) => {
+        planView.close();
         desktopStore.focusNotificationTarget(target);
         centerFocus.request(target.desktopId);
       }
@@ -1221,7 +1236,7 @@
     <DesktopSidebar
       bind:this={sidebarRef}
       onAttachSession={() => { showAttachSessionDialog = true; }}
-      onNewProcess={() => { showConnectionPopup = true; }}
+      onNewProcess={pickConnection}
       onFocusWork={focusWork}
       onLeaveRail={leaveRail}
       onGoto={(q) => openGoto([], q)}
@@ -1423,7 +1438,7 @@
           <div class="power-menu more-menu" role="menu" tabindex="-1" aria-label="More" data-testid="status-more-menu"
             use:menuKeys={{ close: () => { showMoreMenu = false; moreButton?.focus(); } }}>
             <button type="button" role="menuitem" class="new-session-btn" data-testid="status-menu-new"
-              onclick={() => { showMoreMenu = false; showConnectionPopup = true; }}>
+              onclick={() => { showMoreMenu = false; pickConnection(); }}>
               New session… <small>a terminal on this computer, WSL or SSH</small>
             </button>
             <button type="button" role="menuitem" data-testid="status-menu-switch-process"
@@ -1517,10 +1532,19 @@
   {#if showProcessPicker && desktopStore.activeDesktop}
     <ProcessPicker
       desktop={desktopStore.activeDesktop}
-      onSelect={(pid) => { desktopStore.foregroundProcess(desktopStore.activeDesktopId!, pid); showProcessPicker = false; }}
+      onSelect={(pid) => { planView.close(); desktopStore.foregroundProcess(desktopStore.activeDesktopId!, pid); showProcessPicker = false; }}
       onKill={(pid) => desktopStore.killProcess(desktopStore.activeDesktopId!, pid)}
       onClose={() => { showProcessPicker = false; }}
     />
+  {/if}
+  {#if addWork.isOpen}
+    {#await loadAddWork() then { default: AddWork }}<AddWork />
+    {:catch}
+      <div class="add-failed" role="alert">
+        <p>The form for adding work could not be shown.</p>
+        <button type="button" data-panel-close onclick={() => addWork.close()}>Close</button>
+      </div>
+    {/await}
   {/if}
   {#if newDesktop.asking}
     <NewDesktopPrompt defaultName={newDesktop.asking.defaultName} startsOn="Starts on this computer · ps-bash. Change it from its console."
@@ -1689,6 +1713,7 @@
 
   .desktops-row.covered { visibility: hidden; }
 
+  .add-failed { position: fixed; inset: 0; z-index: 60; display: grid; place-content: center; justify-items: center; gap: 8px; background: var(--surface-base); }
   .plan-failed { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px; background: var(--surface-base); }
 
   .desktops-row {

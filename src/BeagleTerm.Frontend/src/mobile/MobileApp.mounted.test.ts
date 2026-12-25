@@ -13,6 +13,9 @@ vi.mock('svelte', async () => {
 import { mount, unmount, tick } from 'svelte';
 import { RpcError, type RpcOutcome } from '$lib/stores/rpc';
 import type { MobileTransport, SessionState } from './transport';
+// The app loads this page when an interview is shown. Loaded here first: on a busy machine its first load took over 5 s,
+// which the first test to show one then spent out of its own time.
+import '$lib/components/surfaces/interview/InterviewSurface.svelte';
 import MobileApp from './MobileApp.svelte';
 import { pageIsIdle, type UpdateEnv } from './app-update';
 
@@ -586,7 +589,7 @@ describe('MobileApp', () => {
     const host = await render(transport({ kind: 'ready' }, sent));
     const dock = host.querySelector('[data-testid="mobile-dock"]')!;
     expect([...dock.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(
-      expect.arrayContaining([expect.stringContaining('Inbox'), 'Terminals', 'Settings'])
+      expect.arrayContaining([expect.stringContaining('Inbox'), 'Terminals', 'Projects', 'Settings'])
     );
     (dock.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(host.querySelector('[data-testid="mobile-terminals-by-project"]')).not.toBeNull());

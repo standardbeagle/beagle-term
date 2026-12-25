@@ -185,15 +185,17 @@ function Invoke-Run {
     # nothing. A miss here stops the run (2) and says so; nothing is retried behind the caller's back.
     $pwCli = Join-Path $playwrightDir 'node_modules/@playwright/test/cli.js'
     $browserMin = if ($env:BEAGLE_E2E_BROWSER_INSTALL_MIN) { [int]$env:BEAGLE_E2E_BROWSER_INSTALL_MIN } else { 5 }
+    $dlLog = Join-Path $root 'browser-install.log'
     $dl = Start-Process node -ArgumentList @($pwCli, 'install', 'chromium-headless-shell') -PassThru -NoNewWindow `
-        -RedirectStandardOutput (Join-Path $root 'browser-install.log') -RedirectStandardError (Join-Path $root 'browser-install.err')
+        -RedirectStandardOutput $dlLog -RedirectStandardError "$dlLog.err"
     if (-not $dl.WaitForExit($browserMin * 60000)) {
         & pkill -KILL -P $dl.Id 2>$null; & kill -KILL $dl.Id 2>$null   # its downloader is a child process
         $run.reason = "the Playwright browser download did not finish in $browserMin min (BEAGLE_E2E_BROWSER_INSTALL_MIN)"
         Say $run.reason Red; $script:result = 2; return
     }
     if ($dl.ExitCode -ne 0) {
-        Get-Content (Join-Path $root 'browser-install.err') -Tail 5 -ErrorAction SilentlyContinue | ForEach-Object { "    $_" }
+        # Both: Playwright writes "Failed to install browsers" and its cause to standard output, not to standard error.
+        Get-Content $dlLog, "$dlLog.err" -Tail 20 -ErrorAction SilentlyContinue | ForEach-Object { "    $_" }
         $run.reason = "playwright install chromium-headless-shell failed (exit $($dl.ExitCode))"
         Say $run.reason Red; $script:result = 2; return
     }

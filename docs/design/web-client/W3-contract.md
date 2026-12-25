@@ -101,8 +101,8 @@ private key is a non-extractable `CryptoKey`. To get a session:
   `Set-Cookie: __Host-bt_session=<opaque>; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Strict`.
 - `401 bad-signature` | `401 unknown-device` | `401 bad-nonce` (unknown, used or expired: ask for a new one).
 
-**`GET /api/session`** (the cookie rides along) → `200 { "deviceId", "label", "scopes", "expiresAt" }` or
-`401 no-session`. A cookie is bound to its device: a revoked device's cookie stops working at once.
+**`GET /api/session`** (the cookie rides along) → `200 { "deviceId", "label", "scopes", "expiresAt",
+"mayMovePlan", "mayAnswerPrompt" }` or `401 no-session`. `mayMovePlan` says whether the device gate lets this device send `plan:move` (the `agents` scope), and `mayAnswerPrompt` the same for `project:answerPrompt` (the `respond` scope). A cookie is bound to its device: a revoked device's cookie stops working at once.
 
 **`POST /api/session/end`** → `204`, the session is dropped and the cookie cleared.
 
@@ -279,11 +279,12 @@ refused whatever the device's scopes.
 | `shell:list` `{ sessionManagerId? }` | the Windows shells a WSL host can open (docs/features/windows-shells.md), offered beside "New terminal here" |
 | `process:spawnInProject` `{ project, shell?, sessionManagerId? }` | "New terminal here": the user's shell (or, with `shell`, one of the host's `shell:list` names) started in a project's folder on its host (§3.6). A new shell is as much power as typing into any shell, so it is this scope's and no other's |
 
-**agents** ("Start agents") — start an agent in a project:
+**agents** ("Start agents") — start an agent in a project, and change the order in which waiting work starts:
 
 | Type | Rule |
 | --- | --- |
 | `backlog:add` `{ project, agent?, prompt?, priority?, sessionManagerId? }` | queue a claude or agy session in a project on its host (the host's route id as `sessionManagerId`), which that host's session server starts in a terminal of its own when it has room (docs/design/backlog/DESIGN.md). `project` must be a project KEY (`<kind>:…`, as `project:list` gave it) — never a path, which the session server would record as a new project, nor a name; `cwd`, `desktop`, `estimate` and `source` are refused. No prompt opens the agent at its own prompt. The phone sends `priority: urgent` for "Start now if there's room" and `normal` for "Add to queue". Every other `backlog:*` write is on no list |
+| `plan:move` `{ hostKey, id, beforeId \| position, priority?, order }`, or to undo `{ hostKey, id, priority, rank, from: { priority, rank } }` | move an item of a host's backlog, looked at first with `plan:backlog`, or put it back with what that move answered. Any other field is refused. The host refuses a move whose `order` is no longer the line's, and an undo whose item is no longer where the move put it. `backlog:reorder` itself is on no list |
 
 **files** ("Transfer files") — put a file on a terminal's host, save one from it (DESIGN.md, "Files"). Every reply
 goes to the asking socket only:

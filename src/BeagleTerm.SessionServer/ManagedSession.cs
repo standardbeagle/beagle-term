@@ -125,7 +125,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
     /// </param>
     /// <param name="rows">PTY height, for the same reason.</param>
     public ManagedSession(string id, string name, string command, string cwd,
-        IPtyConnection connection, int cols = 80, int rows = 24)
+        IPtyConnection connection, int cols = 80, int rows = 24, bool agent = false)
     {
         Id = id;
         Name = name;
@@ -140,8 +140,9 @@ internal sealed class ManagedSession : IExitedPtyHolder
             DetachBufferLimits.ProcessMaxBytes, DetachBufferLimits.ProcessMaxChunks,
             new OutputNotificationFrame("output", "sessionId", id));
         _pump.ScreenOwners = PtyScreenOwners.For(_connection);
+        _pump.Answer = new TerminalAnswerWriter($"Session {id}", bytes => { if (IsRunning) WriteToProgram(bytes); }).Write;
         _connection.ProcessExited += OnProcessExited;
-        Secrets.SecretUsage.Process.Track(id, Secrets.SecretUsage.AutoNamesNow(), DateTimeOffset.UtcNow);
+        Secrets.SecretUsage.Process.Track(id, Secrets.SecretUsage.AutoNamesNow(agent: agent), DateTimeOffset.UtcNow);
         _cols = cols;
         _rows = rows;
     }
@@ -272,8 +273,20 @@ internal sealed class ManagedSession : IExitedPtyHolder
             throw new ArgumentException($"Invalid base64 input: {ex.Message}", nameof(data));
         }
         ShelllessSuspend.WatchIfSuspendKey(_connection.Pid, bytes, $"Session {Id}");
-        _connection.WriterStream.Write(bytes);
-        _connection.WriterStream.Flush();
+        _pump.NoteTyped(bytes);
+        WriteToProgram(bytes);
+    }
+
+    private readonly Lock _inputWriteLock = new();
+
+    /// <summary>One write at a time: a key and the daemon's own answer (<see cref="TerminalQuestions"/>) never mix.</summary>
+    private void WriteToProgram(byte[] bytes)
+    {
+        lock (_inputWriteLock)
+        {
+            _connection.WriterStream.Write(bytes);
+            _connection.WriterStream.Flush();
+        }
     }
 
     public void Resize(int cols, int rows, CellPixelSize? cell = null)

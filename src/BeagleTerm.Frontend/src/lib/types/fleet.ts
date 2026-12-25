@@ -74,6 +74,16 @@ export interface FleetCapacity {
   memMb?: number;
 }
 
+/** A run of a machine that does not answer, as its last report had it (FleetAwayRunWire). */
+export interface FleetAwayRun {
+  id: string;
+  state: 'running' | 'waiting';
+  kind: string;
+  name?: string;
+  repo?: string;
+  origin?: FleetOrigin;
+}
+
 export interface FleetMachine {
   name: string;
   role: FleetMachineRole | string;
@@ -123,6 +133,8 @@ export interface FleetMachine {
   alerts?: HostAlert[] | null;
   /** Its tman's "trust real use" switch (on | observe | off), as its queues report it; absent from an older tman. */
   trustMode?: string | null;
+  /** While it does not answer: what was started from here and ran or waited there when it last did. Absent when nothing was. */
+  away?: { lastSeenAt: FleetTime; runs: FleetAwayRun[]; omitted?: number };
 }
 
 /** One set of hardware and the tman surfaces on it (a WSL distro and the Windows beside it). */
@@ -258,8 +270,10 @@ export interface FleetAllocation {
   service?: boolean;
   exclusive?: boolean;
   source?: 'tman' | 'lease' | 'beagleterm' | string;
-  /** The booking's id in tman, when it differs from `id` (a hold BeagleTerm supervises). */
+  /** The booking's id in tman. It differs from `id` on a hold BeagleTerm supervises. */
   tmanId?: string;
+  /** The tman run on the same machine this one runs inside: a part of that run, not another one. */
+  tmanParentId?: string;
   /** Why it was booked, as its booker said (a reservation's reason, a lease's). */
   reason?: string;
   /** What the window may do to it, when the daemon says. See `allocationActions`. */
@@ -273,6 +287,8 @@ export interface FleetAllocation {
   attention?: 'stalled';
   /** The run's repository: its `repo` label, else its project root's last segment. */
   repo?: string;
+  /** `repo` is only the folder it started in: nobody said which project it is, and a project priority does not reach it. */
+  repoIsFolder?: boolean;
   /** Which terminal started it, once the daemon has traced it (docs/features/provenance.md). */
   origin?: FleetOrigin;
   /** Why a waiting run is not admitted yet, in the daemon's words ("memory full", "cores full", "behind earlier runs"). */
@@ -466,6 +482,8 @@ export interface FleetRunDay {
   /** Of `bookedCoreHours`: work whose CPU tman could not see, in how many runs. Not in `cpuHours`, the ratios or `utilisation`. */
   unmeasuredCoreHours?: number;
   unmeasuredRuns?: number;
+  /** `other` runs of hours counted while a container's standing hold was one too: up to that many of `runs` are not work. */
+  otherMayBeHolds?: number;
 }
 
 export interface FleetRunHostStats {
@@ -476,7 +494,7 @@ export interface FleetRunHostStats {
   total: FleetRunDay;
 }
 
-export type FleetRunTrendVerdict = 'more-efficient' | 'less-efficient' | 'mixed' | 'steady' | 'not-enough-data';
+export type FleetRunTrendVerdict = 'more-efficient' | 'less-efficient' | 'mixed' | 'steady' | 'not-comparable' | 'not-enough-data';
 
 export interface FleetRunTrend {
   verdict: FleetRunTrendVerdict | string;

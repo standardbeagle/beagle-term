@@ -106,6 +106,7 @@ internal sealed class FleetLongRuns(IFleetOveruseHost host)
                 owner = note.Trace?.ProcessId ?? owner;
             }
             if (owner is null) return null;
+            owner = host.AgentOver(owner);
             if (host.ActivityOf(owner) == ActivityClassifier.Idle && await host.SendAsync(owner, text, typed: true, ct).ConfigureAwait(false)) return owner;
             return await host.SendAsync(owner, text, typed: false, ct).ConfigureAwait(false) ? owner : null;
         }

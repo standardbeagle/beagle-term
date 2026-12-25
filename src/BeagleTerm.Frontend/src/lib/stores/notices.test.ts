@@ -245,6 +245,7 @@ describe('windowEffectOf', () => {
     expect(windowEffectOf('open-file:/src/a.ts:12')).toEqual({ open: 'file', path: '/src/a.ts', line: 12 });
     expect(windowEffectOf('open-file:/src/a.ts')).toEqual({ open: 'file', path: '/src/a.ts', line: null });
     expect(windowEffectOf('open-file:C:\\w\\a.ts')).toEqual({ open: 'file', path: 'C:\\w\\a.ts', line: null });
+    expect(windowEffectOf('open-terminal:p7')).toEqual({ open: 'terminal', processId: 'p7' });
     expect(windowEffectOf('command:make deploy')).toBeNull();
     expect(windowEffectOf('open-panel:checks')).toBeNull();
     expect(windowEffectOf('event')).toBeNull();

@@ -27,6 +27,7 @@ public sealed class ShutdownLiveUpgradeTests
         public Task FinalStopAsync(string reason, CancellationToken ct) => Task.CompletedTask;
         public IReadOnlyList<LedgerTerminal> OtherWork() => Other.ToList();
         public LiveUpgradeReadiness LiveUpgrade() => Readiness;
+        public (string Key, string Name)? ProjectOf(string folder) => folder.StartsWith("/work/", StringComparison.Ordinal) ? ("repo:" + folder, folder[6..]) : null;
 
         public void Set(string id, string state)
         {
@@ -50,6 +51,27 @@ public sealed class ShutdownLiveUpgradeTests
             UntilIdle: untilIdle, LiveUpgrade: live);
 
     private static string Json(object o) => System.Text.Json.JsonSerializer.Serialize(o);
+
+    /// <summary>
+    /// A live upgrade that was refused after the go-ahead does not come: whoever announced it says so, naming its plan, and the chats'
+    /// queues go on at once. Nobody else ends one that proceeds, and a stop or a restart is under way for good.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AProceedingLiveUpgrade_EndsWhenItsOwnerSaysItDoesNotCome(bool live)
+    {
+        var (planner, host) = Make();
+        host.CanMove();
+        var plan = (await planner.AnnounceAsync(Replace(live))).Plan;
+        Assert.Equal(ShutdownPlanner.StateProceeding, plan.State);
+
+        Assert.Equal("proceeding", planner.Cancel(plan.Id, "window", null).Why);
+        Assert.Equal("proceeding", planner.Cancel(null, "window", null, notComing: true).Why);
+        Assert.Equal("other-plan", planner.Cancel("sd-0", "window", null, notComing: true).Why);
+        Assert.Equal(live, planner.Cancel(plan.Id, "window", null, notComing: true).Cancelled);
+        Assert.Equal(live, planner.Current() is null);
+    }
 
     [Fact]
     public void Preview_OfALiveUpgrade_ListsOnlyWhatIsCutOff_AndCountsWhatMoves()
@@ -96,6 +118,52 @@ public sealed class ShutdownLiveUpgradeTests
         // A running PowerShell command is cut off even by a live upgrade: not quiet.
         host.Other.Add(new LedgerTerminal(LedgerKinds.ExecId("e1"), ActivityClassifier.Working, null, "make") { Kind = LedgerKinds.Exec });
         Assert.False(planner.Preview(liveUpgrade: true).Quiet);
+    }
+
+    /// <summary>What a deploy that runs by itself decides by: whose work it would cut off. What moves is not in it, what is idle is.</summary>
+    [Fact]
+    public void Preview_NamesEveryItemItCutsOff_WithItsFolderAndProject()
+    {
+        var (planner, host) = Make();
+        host.Set("moves", ActivityClassifier.Working);
+        host.Live.Add(new ShutdownTerminal("pipes", null, "claude", ActivityClassifier.Idle, "/work/one", "claude")
+        {
+            Chat = true, Record = new LedgerTerminal("pipes", ActivityClassifier.Idle, "claude", null) { Cwd = "/work/one" },
+        });
+        host.Live.Add(new ShutdownTerminal("shell", null, "bash", ActivityClassifier.Idle, "/srv/x")
+        {
+            Record = new LedgerTerminal("shell", ActivityClassifier.Idle, null, "bash") { Cwd = "/srv/x" },
+        });
+        host.Other.Add(new LedgerTerminal(LedgerKinds.ExecId("e1"), ActivityClassifier.Working, null, "make secret") { Kind = LedgerKinds.Exec, Folder = "/work/two" });
+        host.Other.Add(new LedgerTerminal(LedgerKinds.ChatId(LedgerKinds.Acp, "s1"), ActivityClassifier.Idle, LedgerKinds.Acp, null) { Kind = LedgerKinds.Acp });
+        host.CanMove("moves");
+
+        var live = planner.Preview(liveUpgrade: true);
+        (string, string, string?, string?)[] expected =
+        [
+            ("chat", "pipes", "/work/one", "one"), ("terminal", "shell", "/srv/x", null),
+            ("command", "exec:e1", "/work/two", "two"), ("chat", "acp:s1", null, null),
+        ];
+        Assert.Equal(expected, live.Items.Select(i => (i.Kind, i.Id, i.Cwd, i.Project?.Name)).ToArray());
+        Assert.True(live.ItemsComplete);
+        var json = Json(live.Wire());
+        Assert.Contains("\"project\":{\"key\":\"repo:/work/two\",\"name\":\"two\"}", json);
+        Assert.DoesNotContain("make secret", json);
+
+        Assert.Equal(5, planner.Preview().Items.Count); // a full stop ends the terminal that would have moved, too
+    }
+
+    /// <summary>Said only of a live upgrade, and what the window reads back.</summary>
+    [Fact]
+    public void Preview_SaysWhatIsNotSaved()
+    {
+        var (planner, host) = Make();
+        host.CanMove();
+        host.Readiness = host.Readiness with { NotSaved = "the disk is full" };
+
+        var wire = System.Text.Json.JsonSerializer.SerializeToElement(planner.Preview(liveUpgrade: true).Wire());
+        Assert.Equal("the disk is full", BeagleTerm.Utilities.UpgradeImpact.FromPreview(wire)!.NotSaved);
+        Assert.Null(planner.Preview().NotSaved);
     }
 
     [Fact]

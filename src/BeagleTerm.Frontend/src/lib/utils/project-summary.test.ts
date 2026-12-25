@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  agoText, countBadges, durationText, mergeProjects, parseSummaryHosts, projectActivityState, promptHeadline, runBars, runText,
+  agoText, countBadges, durationText, mergeProjects, onlyHosts, parseSummaryHosts, projectActivityState, promptHeadline, runBars, runText,
   terminalActivityState, timeShares, waitingReason, waitingTerminals, worstState
 } from './project-summary';
 import { fixtureReply, NOW } from '$lib/components/project/project-fixtures';
@@ -42,6 +42,26 @@ describe('project summary: merging hosts', () => {
     expect(web.terminals.map((t) => `${t.hostKey}/${t.processId}`)).toEqual(['local/claude-1', 'local/sh-1', 'wsl:Ubuntu/codex-1']);
     expect(web.checks.recent.map((r) => r.id)).toEqual(['w1', 'r3', 'r2', 'r1']);
     expect(web.features.map((f) => f.branch)).toEqual(['main', 'feat/login']);
+  });
+
+  it('makes a view again from the hosts that are still there', () => {
+    const web = projects[0];
+    expect(onlyHosts(web, ['local', 'wsl:Ubuntu', 'ssh:other'])).toBe(web);
+    const here = onlyHosts(web, ['local'])!;
+    expect(here.terminals.map((t) => `${t.hostKey}/${t.processId}`)).toEqual(['local/claude-1', 'local/sh-1']);
+    expect([here.key, here.counts.terminals]).toEqual([web.key, 2]);
+    expect(onlyHosts(web, ['ssh:other'])).toBeNull();
+  });
+
+  it('a view made again still names only the host that held its prompt text back', () => {
+    const reply = fixtureReply();
+    reply.hosts[0].summary!.promptsShown = true;
+    reply.hosts[1].summary!.promptsShown = false;
+    const web = mergeProjects(parseSummaryHosts(reply))[0];
+    const heldBy = (hostKey: string) => onlyHosts(web, [hostKey])!.promptsHeldBy.map((h) => h.hostKey);
+    expect(web.promptsHeldBy.map((h) => h.hostKey)).toEqual(['wsl:Ubuntu']);
+    expect(heldBy('local')).toEqual([]);
+    expect(heldBy('wsl:Ubuntu')).toEqual(['wsl:Ubuntu']);
   });
 });
 

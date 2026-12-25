@@ -228,7 +228,7 @@ internal sealed partial class SecretVault
     public (IReadOnlyList<string> Changed, IReadOnlyList<string> Unchanged, IReadOnlyList<string> Missing) SetDelivery(
         IReadOnlyList<string> names, string delivery, string? forHost = null)
     {
-        if (!SecretDelivery.IsValid(delivery)) throw new ArgumentException("delivery must be 'auto' or 'on-request'");
+        if (!SecretDelivery.IsValid(delivery)) throw new ArgumentException(SecretDelivery.Choices);
         lock (_gate)
         {
             var missing = names.Where(n => !_entries.TryGetValue(n, out var e)
@@ -325,7 +325,7 @@ internal sealed partial class SecretVault
         if (aliases is not null) SecretVariables.Normalize(name, aliases);
         if (legacyEnvName is not null && !SecretRules.IsValidName(legacyEnvName)) throw new ArgumentException("envName must be a valid environment variable name");
         if (description is { Length: > SecretRules.MaxDescriptionChars }) throw new ArgumentException("description is too long");
-        if (delivery is not null && !SecretDelivery.IsValid(delivery)) throw new ArgumentException("delivery must be 'auto' or 'on-request'");
+        if (delivery is not null && !SecretDelivery.IsValid(delivery)) throw new ArgumentException(SecretDelivery.Choices);
         if (scopes is not null)
         {
             if (scopes.Count > SecretRules.MaxScopes) throw new ArgumentException("too many scopes");
@@ -505,7 +505,22 @@ internal sealed partial class SecretVault
         /// <summary>Format 1's one variable. Read, folded into <see cref="Aliases"/>, and never written again.</summary>
         public string? EnvName { get; set; }
         public string? Description { get; set; }
-        public string Delivery { get; set; } = SecretDelivery.Auto;
+
+        /// <summary>
+        /// Kept as on a lease (<see cref="SecretDelivery.ToWire"/>): a BeagleTerm from before <c>auto-agents</c> that opens
+        /// this file, or a backup of it, reads <c>auto</c>, not a word it refuses.
+        /// </summary>
+        [JsonIgnore]
+        public string Delivery
+        {
+            get => SecretDelivery.FromWire(KeptDelivery, Agents == true);
+            set => (KeptDelivery, Agents) = SecretDelivery.ToWire(value);
+        }
+
+        [JsonPropertyName("delivery")]
+        public string KeptDelivery { get; set; } = SecretDelivery.Auto;
+
+        public bool? Agents { get; set; }
         public List<string> Scopes { get; set; } = [];
         public DateTimeOffset CreatedAt { get; set; }
         public DateTimeOffset UpdatedAt { get; set; }

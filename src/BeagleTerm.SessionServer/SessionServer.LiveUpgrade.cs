@@ -429,7 +429,7 @@ public sealed partial class SessionServer
         // A pipes process the PTY host runs moves too, to a successor of this build (which adopts them).
         foreach (var p in _processHandler.PipeHandoverCandidates()) moving.Add(p.Id);
         var shells = _sessionManagers.Values.Count(sm => sm.ConnectionKind != BeagleTerm.Sessions.ConnectionKind.PsRemote);
-        return new Shutdown.LiveUpgradeReadiness(true, null, moving, shells);
+        return new Shutdown.LiveUpgradeReadiness(true, null, moving, shells) { NotSaved = NotSavedForUpgrade() };
     }
 
     /// <summary>Why the terminals cannot be handed over, or null when they can.</summary>
@@ -576,6 +576,18 @@ public sealed partial class SessionServer
                 var problem = stage == SaveStage ? _backlogHandler.Service.Store.SaveError ?? BacklogNotSaved : "the backlog was still starting or ending an item";
                 ServerLog.Log($"live-upgrade: {problem}");
                 return new UpgradeOutcome(false, stage, problem);
+            }
+            // Here, while the terminals still run: a file known to be behind costs them no pause.
+            foreach (var participant in HandoverParticipants())
+                if (participant.NotSaved(TimeSpan.FromSeconds(1)) is { } behind)
+                {
+                    ServerLog.Log($"live-upgrade: {behind}");
+                    return new UpgradeOutcome(false, SaveStage, behind);
+                }
+            if (_processHandler.Ledger?.NotSaved() is { } unrecorded)
+            {
+                ServerLog.Log($"live-upgrade: {unrecorded}");
+                return new UpgradeOutcome(false, SaveStage, unrecorded);
             }
             closedFor = closing;
             if (WhileRequestsWaitForTests is { } meanwhile) await meanwhile().ConfigureAwait(false);
@@ -734,8 +746,11 @@ public sealed partial class SessionServer
                 lock (_endMarks)
                 {
                     if (IsEnding) throw new OperationCanceledException(Stopping);
-                    _shutdown.RecordForHandover(moved);
+                    notSaved = _shutdown.RecordForHandover(moved);
                 }
+                // What this upgrade ends would be gone without a trace: it does not go on, and is tried again later (RefusedOverSave).
+                if (LiveUpgradeFaults.Is("donor-record-not-saved")) notSaved = Shutdown.ShutdownLedger.NotSavedWords;
+                if (notSaved is not null) throw new IOException(notSaved);
 
                 // The successor reads the file next and writes it from here on, unless this fails.
                 notSaved = BacklogNotSaved;
@@ -1033,6 +1048,8 @@ public sealed partial class SessionServer
         }
         var byManager = new Dictionary<string, List<ManagedProcess>>(StringComparer.Ordinal);
         using var ticks = EnsureActivityPublisher().HoldTicks();
+        // Every token before any output is read: one terminal may print another's.
+        foreach (var handed in manifest.Processes.Concat(manifest.Pipes ?? [])) ProcessTokens.Restore(handed.Id, handed.Token, handed.QuestionToken);
         for (var index = 0; index < manifest.Processes.Count; index++)
         {
             var handed = manifest.Processes[index];
@@ -1062,12 +1079,7 @@ public sealed partial class SessionServer
                 PriorOperationIds = handed.PriorOperationIds ?? [],
             };
             managed.SeedScreen(handed.Screen);
-            if (package.Replays is { } replays)
-            {
-                // Its token first: a replay is raw output, and a token it holds is replaced on the screen as it always was.
-                ProcessTokens.Restore(handed.Id, handed.Token, handed.QuestionToken);
-                managed.SeedReplay(replays[index]);
-            }
+            if (package.Replays is { } replays) managed.SeedReplay(replays[index]);
             // The seeded screen is the stream up to here: a crash note written before the next output must say so.
             if (connection is HostPtyConnection hosted)
             {
@@ -1100,6 +1112,8 @@ public sealed partial class SessionServer
                 PriorOperationIds = handed.PriorOperationIds ?? [],
             };
             if (handed.PipeState is { } state) managed.RestorePipeState(state, _transcripts, ClaudeResumeFor(handed.Id, state));
+            // The restored state is the stream up to here: a crash note written before the next output must say so.
+            if (package.PipeConnection(index) is HostPtyConnection hosted) managed.Pump.StreamResumesAt(hosted.Consumed);
             managed.RestoreProgramState(handed.Program);
             managed.RestoreActivity(handed.Activity, DateTime.UtcNow);
             managed.TypedKeys.Restore(handed.TypedKeys);

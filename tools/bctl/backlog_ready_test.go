@@ -1,0 +1,84 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+const readyListJSON = `{"items":[{"id":"bl_a","title":"Fix login","projectName":"web","state":"entered","priority":"high","planning":{"revision":3,"now":false,` +
+	`"why":{"code":"overlaps","itemId":"bl_b","text":"“Other” changes the same files: src/login"},` +
+	`"plan":{"summary":"Check the token first","touches":["src/login"],"commit":"abc","testedBy":"go test","questions":[],"writtenBy":"sonnet"},` +
+	`"used":{"tries":1,"seconds":42,"inputTokens":100,"cachedTokens":2000,"outputTokens":300,"listCostUsd":0.12}}}],` +
+	`"paused":{"global":false,"projects":[]},"maxRunning":2,"running":0}`
+
+func TestBacklogReadyVerbsSendTheirParams(t *testing.T) {
+	item := `{"item":{"id":"bl_a","state":"ready","priority":"high"}}`
+	for _, tc := range []struct {
+		args   []string
+		method string
+		want   string
+	}{
+		{[]string{"plan-now", "bl_a"}, "backlog.planNow", `{"id":"bl_a"}`},
+		{[]string{"start", "bl_a"}, "backlog.start", `{"id":"bl_a","revision":3}`},
+		{[]string{"hold", "bl_a"}, "backlog.hold", `{"held":true,"id":"bl_a"}`},
+		{[]string{"release", "bl_a"}, "backlog.hold", `{"held":false,"id":"bl_a"}`},
+		{[]string{"done", "bl_a"}, "backlog.finish", `{"id":"bl_a","landed":true}`},
+		{[]string{"done", "bl_a", "--given-up"}, "backlog.finish", `{"id":"bl_a","landed":false}`},
+		{[]string{"set-plan", "bl_a", "--revision", "3", "--file", "p.json"}, "backlog.setPlan", `{"id":"bl_a","plan":{"summary":"x"},"revision":3}`},
+		{[]string{"set-plan", "bl_a"}, "backlog.setPlan", `{"id":"bl_a","plan":{"summary":"piped"},"revision":0}`},
+		{[]string{"plans"}, "backlog.planSettings", `{}`},
+		{[]string{"plans", "--off"}, "backlog.planSettings", `{"onItsOwn":false}`},
+		{[]string{"plans", "--project", "web", "--shared", "docs=Write it again", "--shared", "a.lock=Run it"}, "backlog.planSettings",
+			`{"project":"web","shared":[{"merge":"Write it again","path":"docs"},{"merge":"Run it","path":"a.lock"}]}`},
+	} {
+		c := &fakeCaller{answers: map[string][]string{"backlog.list": {readyListJSON}, "backlog.planNow": {item}, "backlog.start": {item}, "backlog.hold": {item},
+			"backlog.finish": {item}, "backlog.setPlan": {item}, "backlog.planSettings": {`{"plans":{"onItsOwn":true,"writer":true}}`}}}
+		code, _, errOut := runBacklogTest(t, c, backlogTestEnv(`{"summary":"piped"}`, false, map[string]string{"p.json": `{"summary":"x"}`}), tc.args...)
+		got, _ := json.Marshal(c.last(tc.method))
+		if code != 0 || string(got) != tc.want {
+			t.Errorf("%v: exit %d %q sent %s, want %s", tc.args, code, errOut, got, tc.want)
+		}
+	}
+}
+
+func TestBacklogReadyRefusesBadUsageUnsent(t *testing.T) {
+	for _, args := range [][]string{{"show"}, {"plan-now", "a", "b"}, {"start", "--x"}, {"done"}, {"set-plan", "bl_a", "--revision", "x"},
+		{"set-plan", "bl_a"}, {"plans", "--on", "--off"}, {"plans", "--shared", "a=b"}, {"plans", "--project", "p", "--shared", "a"}} {
+		c := &fakeCaller{}
+		if code, _, _ := runBacklogTest(t, c, backlogTestEnv("not json", false, nil), args...); code == 0 || len(c.calls) != 0 {
+			t.Errorf("%v: exit %d calls %v", args, code, c.calls)
+		}
+	}
+}
+
+func TestBacklogShowPrintsThePlanAndWhyItIsNotReady(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {readyListJSON}}}
+	code, out, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), "show", "bl_a")
+	if code != 0 {
+		t.Fatalf("exit %d %q", code, errOut)
+	}
+	for _, want := range []string{"changes the same files: src/login", "Check the token first", "revision 3", "1 try, 42 s", "$0.12"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
+	}
+	if code, _, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "show", "bl_x"); code != exitNotFound {
+		t.Errorf("an unknown item: exit %d", code)
+	}
+	if _, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list"); !strings.Contains(out, "“Other” changes the same files") {
+		t.Errorf("the list must say why it is not ready:\n%s", out)
+	}
+}
+
+func TestBacklogReadyToolsAreListed(t *testing.T) {
+	names := map[string]bool{}
+	for _, tool := range mcpTools() {
+		names[tool.Name] = true
+	}
+	for _, want := range []string{"backlog_set_plan", "backlog_plan_now", "backlog_start", "backlog_hold", "backlog_done"} {
+		if !names[want] {
+			t.Errorf("missing tool %s", want)
+		}
+	}
+}

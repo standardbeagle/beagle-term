@@ -91,6 +91,20 @@ public class ResumeRecordTests
     }
 
     [Fact]
+    public void TheInitScannerThatLostItsPlace_BeginsAtTheNextLine()
+    {
+        var found = new List<string>();
+        var scanner = new ClaudeInitScanner(found.Add);
+        var line = Encoding.UTF8.GetBytes($"{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{Uuid}\"}}\n");
+        scanner.Feed(line.AsSpan(..30));
+        scanner.LosePlace();
+        scanner.Feed(line.AsSpan(30..));
+        Assert.Empty(found);
+        scanner.Feed(line);
+        Assert.Equal([Uuid], found);
+    }
+
+    [Fact]
     public void TheInitScannerIgnoresAnOverlongLine()
     {
         var found = new List<string>();

@@ -32,6 +32,8 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
 
     /// <summary>How long a terminal has waited for the user since this daemon watches it, and which watch that is: a later one has a higher number. Null when it does not. Wired by the daemon.</summary>
     internal Func<string, (long Start, long Ms)?> Waited { get; init; } = _ => null;
+    /// <summary>The user's goals on this host; the daemon opens the kept ones.</summary>
+    internal GoalStore Goals { get; init; } = new(null);
     /// <summary>The threads whose agent is stopped until their next message, and those starting again; wired by the daemon.</summary>
     internal Func<IReadOnlyCollection<string>> Resting { get; init; } = () => [];
     private readonly WorkWaits _waits = new();
@@ -58,10 +60,11 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
     /// <param name="Zone">The reader's.</param>
     /// <param name="Waited">By terminal, how long at least it has waited for the user on the branch it is on now, where that is known.</param>
     /// <param name="Starts">By project key and branch, what is known of when the work on a branch without a pull request began.</param>
+    /// <param name="Goals">What the user put pieces under; nothing where the answer shows no pieces.</param>
     /// <param name="NotRead">How many of the projects have a GitHub repository whose last read did not succeed, or never ran.</param>
     internal sealed record Moment(long At, IReadOnlyList<Project> Projects, IReadOnlyList<AttentionItem> NeedsYou, IReadOnlyList<AttentionItem> ForAgents,
         int NotRead, IReadOnlyList<LiveTerminal> Terminals, TimeZoneInfo Zone, IReadOnlyDictionary<string, long> Waited,
-        IReadOnlyDictionary<(string Project, string Branch), BranchStarts.Start> Starts)
+        IReadOnlyDictionary<(string Project, string Branch), BranchStarts.Start> Starts, GoalStore.Held Goals)
     {
         /// <summary>The start of one of its branches is being read or in line for it, so a later ask may know more.</summary>
         public bool IsReadingStarts(ProjectEntry project) => Starts.Any(s => s.Key.Project == project.Key && s.Value.Coming);
@@ -84,7 +87,7 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
         {
             var github = of.GitHub ?? Unread;
             IReadOnlyList<WorkPiece> pieces = of.Pieces.Count <= max ? of.Pieces : [.. of.Pieces.Take(max)];
-            pieces = LateWork.With(FinishTimes.With(pieces, github, of.Merges, At), github, b => Starts.TryGetValue((of.Entry.Key, b), out var start) ? start : null,
+            pieces = LateWork.With(FinishTimes.With(GoalRules.With(pieces, of.Entry.Key, Goals), github, of.Merges, At), github, b => Starts.TryGetValue((of.Entry.Key, b), out var start) ? start : null,
                 of.Merges, Zone, id => Waited.TryGetValue(id, out var ms) ? ms : null, At);
             return WorkStages.With(pieces, github, of.Items, Terminals, NeedsYou, At);
         }
@@ -128,6 +131,8 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
             foreach (var at in placed.Where(t => !t.Elsewhere && !t.Terminal.PlacedEarlier)) Sightings.Record(at.Terminal, project.Key, at.Repo.Branch);
             works.Add(new(project, github, tasks, mine, WorkPieces.Build(github ?? Unread, tasks ?? NoTasks, placed, mine, Sightings.Of(project.Key), live)) { Merges = merges });
         }
+        var goals = pieces ? Goals.Read() : GoalStore.Held.Nothing;
+        Goals.Moved([.. works.SelectMany(w => GoalRules.Moves(w.Pieces, w.Entry.Key, goals))]);
         // Decided over the whole host, so a wait is one wait whichever project asks.
         var (user, agents) = NeedsYou.Decide(Asking(everywhere),
             [.. works.Where(w => w.GitHub is not null).Select(w => new NeedsYou.Work(w.Entry.Key, w.Entry.Name, w.GitHub!, w.Pieces))]);
@@ -135,7 +140,7 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
         foreach (var (terminal, project, repo) in everywhere)
             if (!terminal.PlacedEarlier && Look(terminal, project, repo) is { } ms) waited[terminal.ProcessId] = ms;
         _waits.Retain(everywhere.Select(t => t.Terminal.ProcessId).Concat(live.Keys).ToHashSet(StringComparer.Ordinal), resting);
-        return new Moment(Time.GetUtcNow().ToUnixTimeMilliseconds(), works, user, agents, notRead, [.. everywhere.Select(t => t.Terminal)], Zone(), waited, starts)
+        return new Moment(Time.GetUtcNow().ToUnixTimeMilliseconds(), works, user, agents, notRead, [.. everywhere.Select(t => t.Terminal)], Zone(), waited, starts, goals)
         {
             NotPlaced = everywhere.Count(t => t.Project is null && t.Repo.State == RepoIdentityStates.Error),
         };

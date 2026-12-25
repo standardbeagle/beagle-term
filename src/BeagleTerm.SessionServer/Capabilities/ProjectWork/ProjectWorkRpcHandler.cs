@@ -35,7 +35,7 @@ internal sealed class ProjectWorkRpcHandler : CapabilityHandler
         if (request.IsNotification) return;
         try
         {
-            if (await NamedAsync(client, request, ct) is not { } entry) return;
+            if (await NamedAsync(client, request, Find, ct) is not { } entry) return;
             var refresh = Refresh(request);
             var github = Host.GitHub.GetAsync(entry.OriginUrl, refresh, ct);
             var tasks = Host.Tasks.GetAsync(entry.OriginUrl, refresh, ct);
@@ -48,6 +48,7 @@ internal sealed class ProjectWorkRpcHandler : CapabilityHandler
             {
                 Pieces = moment.Pieces(project, WorkPieces.MaxPieces),
                 Usual = FinishTimes.Usual(await github),
+                GoalsText = moment.Goals.Text,
                 TerminalsNotPlaced = moment.NotPlaced,
             }, ct);
         }
@@ -66,7 +67,7 @@ internal sealed class ProjectWorkRpcHandler : CapabilityHandler
             ProjectEntry? only = null;
             if (request.GetParam("project") is { ValueKind: not System.Text.Json.JsonValueKind.Null and not System.Text.Json.JsonValueKind.Undefined })
             {
-                only = await NamedAsync(client, request, ct);
+                only = await NamedAsync(client, request, Find, ct);
                 if (only is null) return;
                 await Host.GitHub.GetAsync(only.OriginUrl, Refresh(request), ct);
             }
@@ -83,14 +84,15 @@ internal sealed class ProjectWorkRpcHandler : CapabilityHandler
     private static bool Refresh(JsonRpcRequest request) => request.GetParam("refresh") is { ValueKind: System.Text.Json.JsonValueKind.True };
 
     /// <summary>The project the request names; null when it names none this host knows, and then it has been answered.</summary>
-    private async Task<ProjectEntry?> NamedAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    internal static async Task<ProjectEntry?> NamedAsync(ServerClient client, JsonRpcRequest request,
+        Func<string, (ProjectEntry? Entry, IReadOnlyList<ProjectEntry> Ambiguous)> find, CancellationToken ct)
     {
         if (request.GetStringParam("project") is not { Length: > 0 and <= MaxReferenceChars } reference || reference.Contains('\0'))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Name a project or a folder", new { reason = "bad-request" }, ct);
             return null;
         }
-        var (entry, several) = Find(reference);
+        var (entry, several) = find(reference);
         if (entry is null)
             await (several.Count > 0
                 ? client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Several projects have that name",

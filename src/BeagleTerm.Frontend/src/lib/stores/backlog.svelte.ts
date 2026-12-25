@@ -3,7 +3,7 @@
  * queue — what is in it, its order, when an item starts, why one waits — and this store only holds
  * what each host said, merges its pushes, and is the window's door to the user's acts on it.
  *
- * It asks `backlog:list` of every host the window is connected to (host-links.svelte.ts), which also
+ * It asks `backlog:list` of every host the window is connected to (host-routes.ts), which also
  * subscribes this window to that host's `backlog:changed` / `backlog:removed` / `backlog:state`
  * (each stamped with the id the relay heard it on). A host this window has neither a link to nor a
  * session manager on, or whose connection drops, takes its rows with it: they would be a picture of
@@ -13,11 +13,11 @@
  */
 import { flushSync } from 'svelte';
 import { on } from './messages';
-import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
+import { hostRoutes } from './host-routes';
+import { planAccess } from './plan-access.svelte';
 import { tryRequest } from './rpc';
 import { createPushedMeanwhile } from '$lib/utils/pushed-meanwhile';
 import {
-  isEnded,
   parseBacklogHostState,
   parseBacklogItem,
   parseBacklogSource,
@@ -30,6 +30,7 @@ import {
   type BacklogPriority,
   type ReorderTarget
 } from '$lib/utils/backlog';
+import { parseSharedFiles, type SharedFile } from '$lib/utils/backlog-planning';
 
 export interface BacklogHost extends BacklogHostState {
   /** The window's host key; `local` is this computer. */
@@ -87,7 +88,7 @@ function createBacklogStore() {
   const itemKey = (host: string, id: string) => `${host}\n${id}`;
 
   function hostOfStamp(p: Stamped): string | undefined {
-    return hostKeyOfRoute(p.sessionId ?? p.sessionManagerId);
+    return hostRoutes.keyOf(p.sessionId ?? p.sessionManagerId);
   }
 
   /** Changes what is known of a host now, and again on top of an answer still on its way. */
@@ -98,7 +99,7 @@ function createBacklogStore() {
   }
 
   /** Asks for `part` of a host. Null: refused, or no longer the question that counts. */
-  async function ask(host: string, part: keyof typeof asking, sessionManagerId: string) {
+  async function ask(host: string, part: keyof typeof asking, sessionManagerId: string | undefined) {
     const since: Change[] = [];
     asking[part].set(host, since);
     const outcome = await tryRequest<Record<string, unknown>>(
@@ -124,6 +125,7 @@ function createBacklogStore() {
   }
 
   function dropHost(host: string) {
+    reachable.delete(host);
     asking.list.delete(host);
     asking.sources.delete(host);
     if (!(host in byHost)) return;
@@ -155,9 +157,12 @@ function createBacklogStore() {
     flushSync();
   }
 
+  /** The hosts this page can ask, also one whose last list failed, with the id each is asked by. */
+  const reachable = new Map<string, string | undefined>();
+
   /** Lists (and subscribes to) a host. */
-  async function refresh(sessionManagerId: string, connectionKey?: string | null): Promise<void> {
-    const host = hostOf(connectionKey ?? hostKeyOfRoute(sessionManagerId));
+  async function refresh(sessionManagerId: string | undefined, connectionKey?: string | null): Promise<void> {
+    const host = hostOf(connectionKey ?? hostRoutes.keyOf(sessionManagerId));
     // A host whose daemon predates the backlog simply has none.
     const answer = await ask(host, 'list', sessionManagerId);
     if (!answer) return;
@@ -180,8 +185,8 @@ function createBacklogStore() {
       })
     };
     flushSync();
-    // Its sources come after its items, and never hold the list up.
-    if (host in byHost) void listSources(host, sessionManagerId);
+    // Its sources come after its items, and never hold the list up. Only the window has a use for them.
+    if (host in byHost && planAccess.mayManage) void listSources(host, sessionManagerId);
   }
 
   function parseSources(raw: unknown): BacklogSourceInfo[] {
@@ -189,7 +194,7 @@ function createBacklogStore() {
   }
 
   /** The host's sources and adapters; a daemon that predates them answers nothing, and keeps none. */
-  async function listSources(host: string, sessionManagerId: string): Promise<void> {
+  async function listSources(host: string, sessionManagerId: string | undefined): Promise<void> {
     const answer = await ask(host, 'sources', sessionManagerId);
     const h = byHost[host];
     if (!answer || !h) return;
@@ -213,8 +218,8 @@ function createBacklogStore() {
 
   /** Sends an act to a host's daemon; resolves to the refusal text, or null. */
   async function act<T = Record<string, unknown>>(host: string, method: string, params: Record<string, unknown>): Promise<{ refused: string } | { value: T }> {
-    const sessionManagerId = hostLinks.routeTo(host);
-    if (!sessionManagerId) return { refused: 'That host is not connected' };
+    if (!hostRoutes.reaches(host)) return { refused: 'That host is not connected' };
+    const sessionManagerId = hostRoutes.idOf(host);
     const outcome = await tryRequest<T>(method, { sessionManagerId, ...params }, { timeoutMs: ACT_TIMEOUT_MS });
     return outcome.ok ? { value: outcome.value } : { refused: outcome.error.message };
   }
@@ -261,15 +266,15 @@ function createBacklogStore() {
     },
     /** Whether this window can reach the host's daemon. */
     canReach(hostKey: string | null | undefined): boolean {
-      return !!hostLinks.routeTo(hostOf(hostKey));
+      return hostRoutes.reaches(hostOf(hostKey));
     },
     async add(req: BacklogAddRequest): Promise<string | null> {
       const { hostKey, ...params } = req;
       const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== ''));
       const refused = await itemAct(hostOf(hostKey), 'backlog:add', clean);
       // This computer's daemon keeps which host was added to; the item's own daemon keeps the rest. A daemon from before
-      // this has no such method, and the add stands either way.
-      if (!refused) void act('local', 'backlog:choseHost', { host: hostOf(hostKey) });
+      // this has no such method, and the add stands either way. Another device's choice is not this window's.
+      if (!refused && planAccess.mayManage) void act('local', 'backlog:choseHost', { host: hostOf(hostKey) });
       return refused;
     },
     async remove(hostKey: string, id: string): Promise<string | null> {
@@ -291,19 +296,44 @@ function createBacklogStore() {
     retry(hostKey: string, id: string): Promise<string | null> {
       return itemAct(hostOf(hostKey), 'backlog:retry', { id });
     },
-    /** "Clear finished": forgets the host's ended items (one project's when `project` is given). */
-    async clearEnded(hostKey: string, project?: string): Promise<string | null> {
+    /** Has its plan written now, ahead of every other. */
+    planNow(hostKey: string, id: string): Promise<string | null> {
+      return itemAct(hostOf(hostKey), 'backlog:planNow', { id });
+    },
+    /** Starts it next. `revision`: the plan the user saw; the host refuses another one. */
+    startNow(hostKey: string, id: string, revision: number): Promise<string | null> {
+      return itemAct(hostOf(hostKey), 'backlog:start', { id, revision });
+    },
+    /** Puts a ready item back to entered, where it waits, or lets it go on. */
+    hold(hostKey: string, id: string, held: boolean): Promise<string | null> {
+      return itemAct(hostOf(hostKey), 'backlog:hold', { id, held });
+    },
+    answerPlan(hostKey: string, id: string, revision: number, answers: { question: string; answer: string }[]): Promise<string | null> {
+      return itemAct(hostOf(hostKey), 'backlog:answerPlan', { id, revision, answers });
+    },
+    /** Says what became of a finished item's work: on main, or given up. Either way it holds its files no longer. */
+    settle(hostKey: string, id: string, landed: boolean): Promise<string | null> {
+      return itemAct(hostOf(hostKey), 'backlog:finish', { id, landed });
+    },
+    /** Reads or changes how a host plans; with a project, also the files whose changes are merged without a clash. */
+    async planSettings(hostKey: string, change: { onItsOwn?: boolean; project?: string; shared?: SharedFile[] } = {}): Promise<{ refused: string } | { shared: SharedFile[] | null }> {
       const host = hostOf(hostKey);
-      const r = await act(host, 'backlog:clear', project ? { project } : {});
-      if ('refused' in r) return r.refused;
+      const r = await act<{ plans?: unknown }>(host, 'backlog:planSettings', change);
+      if ('refused' in r) return r;
       const h = byHost[host];
-      if (h) {
-        const ended = Object.values(h.items).filter((i) => isEnded(i) && (!project || i.project === project));
-        let dropped = false;
-        for (const i of ended) dropped = dropItem(host, i.id) || dropped;
-        if (dropped) flushSync();
+      if (h && r.value.plans) {
+        byHost = { ...byHost, [host]: { ...h, ...parseBacklogHostState({ plans: r.value.plans }, h) } };
+        flushSync();
       }
-      return null;
+      return { shared: parseSharedFiles(r.value.plans) };
+    },
+    /**
+     * "Clear finished": forgets the host's ended items (one project's when `project` is given). The host keeps those whose
+     * work is not on main yet, and says of each other one that it is gone (`removed`).
+     */
+    async clearEnded(hostKey: string, project?: string): Promise<string | null> {
+      const r = await act(hostOf(hostKey), 'backlog:clear', project ? { project } : {});
+      return 'refused' in r ? r.refused : null;
     },
     /** Pauses the host's whole backlog, or one project's when `project` is given. */
     pause(hostKey: string, project?: string): Promise<string | null> {
@@ -335,6 +365,10 @@ function createBacklogStore() {
       return null;
     },
     refresh,
+    /** The user's "Read again": every host is listed anew. */
+    async refreshAll(): Promise<void> {
+      await Promise.all([...reachable].map(([host, id]) => refresh(id, host)));
+    },
     changed,
     sourcesChanged,
     removed,
@@ -346,9 +380,12 @@ function createBacklogStore() {
         on<Stamped & { id?: unknown }>('backlog:removed', removed),
         on<Stamped & Record<string, unknown>>('backlog:state', stateChanged),
         on<Stamped & { sources?: unknown }>('backlog:sources', sourcesChanged),
-        hostLinks.onLinked((l) => void refresh(l.sessionManagerId, l.connectionKey)),
+        hostRoutes.onLinked((l) => {
+          reachable.set(hostOf(l.connectionKey), l.sessionManagerId);
+          void refresh(l.sessionManagerId, l.connectionKey);
+        }),
         on<{ connectionKey?: string; state?: string }>('connection:stateChanged', connectionState),
-        hostLinks.onGone(dropHost)
+        hostRoutes.onGone(dropHost)
       ];
     },
     stop() {

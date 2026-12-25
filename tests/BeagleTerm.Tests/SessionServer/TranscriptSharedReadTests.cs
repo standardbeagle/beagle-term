@@ -31,6 +31,22 @@ public sealed class TranscriptSharedReadTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// A buffered handle keeps a write the disk refused, and SetLength writes it again before it cuts: on a full disk the
+    /// half line stayed, and the next one went on in it. So a write must be at the disk when it returns.
+    /// </summary>
+    [Fact]
+    public void AnAppend_IsNotKeptInABuffer_SoARefusedOneCanBeTakenBack()
+    {
+        var path = _temp.File("append.jsonl");
+        File.WriteAllText(path, "one\n");
+        using var file = SharedFile.OpenAppend(path);
+        file.Write("two\n"u8);
+        Assert.Equal("one\ntwo\n", SharedFile.ReadAllText(path));
+        file.SetLength(4);
+        Assert.Equal("one\n", SharedFile.ReadAllText(path));
+    }
+
     [Fact]
     public async Task AReaderHeldOpen_ThroughAppendsAndRotations_LosesNoLine()
     {
@@ -157,6 +173,16 @@ public sealed class TranscriptSharedReadTests : IAsyncLifetime
         var sharing = new IOException("in use", unchecked((int)0x80070020));
         Assert.Throws<IOException>(() => SharedFile.Retry<bool>(() => { attempts++; throw sharing; }, sleep: _ => { }));
         Assert.Equal(SharedFile.MaxAttempts, attempts);
+
+        // A rename also waits while the file is mapped (a scanner reading it). Never long: terminals, commands and
+        // shutdown can be behind the caller.
+        attempts = 0;
+        var waited = 0;
+        var mapped = new IOException("mapped", unchecked((int)0x800704C8));
+        Assert.Throws<IOException>(() =>
+            SharedFile.Retry<bool>(() => { attempts++; throw mapped; }, renameOrDelete: true, sleep: ms => waited += ms));
+        Assert.Equal(SharedFile.MaxAttempts, attempts);
+        Assert.InRange(waited, 1, 400);
 
         // Anything that is not "in use" is not retried at all.
         attempts = 0;
