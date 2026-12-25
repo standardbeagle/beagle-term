@@ -105,6 +105,17 @@ public sealed class ProcessHandlerDeadBridgeTests : IDisposable
         AssertAllowlisted(payload, "process.input");
     }
 
+    /// <summary>The page sends it again under its number: "delivery-uncertain" would ask the user about every key a lost link cut off.</summary>
+    [Fact]
+    public async Task ANumberedKeyNobodyAnswered_IsNoUncertainWrite()
+    {
+        var (type, payload) = await DispatchAndReadSingle("process:input",
+            """{ "processId": "p1", "data": "bA==", "typist": "page-1", "typed": { "run": 1, "seq": 1 } }""");
+
+        Assert.Equal("process:error", type);
+        Assert.Equal("unreachable", payload.GetProperty("code").GetString());
+    }
+
     // -- Stubs ----------------------------------------------------------------
 
     /// <summary>
