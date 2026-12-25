@@ -14,17 +14,23 @@ namespace BeagleTerm.SessionServer;
 /// about who may type into a shell, not who may learn that it ended.
 /// </para>
 /// <para>
-/// In memory, bounded, and reaped on the exited-process TTL. It does not survive a daemon restart:
-/// a restart ends the process too, and "this operation was lost" is an honest answer a client can
-/// act on, where a record that claimed an outcome the daemon never saw would not be.
+/// In memory, bounded, and reaped on the exited-process TTL. It does not survive a daemon restart, which ends the process
+/// too. What the daemon that went recorded of an operation it cut off (<see cref="Shutdown.ShutdownLedger"/>) is said by
+/// the next one: run again under the old id when its starter asked for that, otherwise <see cref="States.CutOff"/>. After a
+/// crash nothing was recorded and the id is not found: a record that claimed an outcome no daemon saw would be a lie.
 /// </para>
 /// </summary>
 internal sealed class OperationStore
 {
-    /// <summary>States an operation moves through. Only <see cref="Running"/> is non-terminal.</summary>
+    /// <summary>States an operation moves through. Only <see cref="Running"/> and <see cref="Pending"/> are non-terminal.</summary>
     internal static class States
     {
         public const string Running = "running";
+        /// <summary>
+        /// The session server before this one stopped while it ran, and what becomes of it is not settled yet: it is about to be
+        /// started again, or it may still run in a terminal that has not answered. A wait on it goes on with the run that follows.
+        /// </summary>
+        public const string Pending = "pending";
         public const string Exited = "exited";
         public const string Cancelled = "cancelled";
         /// <summary>
@@ -33,18 +39,26 @@ internal sealed class OperationStore
         /// it ends. Terminal, so a waiter or subscriber is told that instead of hanging on it.
         /// </summary>
         public const string Lost = "lost";
+        /// <summary>
+        /// The session server before this one stopped while it ran, and it was not run again: nothing runs a second time
+        /// unless its starter asked for it (<see cref="Shutdown.ComesBack"/>). No result of the program and no fault: who
+        /// waits for it decides whether to start it again (<see cref="Cut"/>).
+        /// </summary>
+        public const string CutOff = "cut-off";
     }
 
     /// <summary>
     /// The outcome (<see cref="RunOutcome"/>) of an operation in <paramref name="state"/>: null while it runs; a cancel
-    /// is its owner's; a record evicted while the process may still run is not known; otherwise its exit decides.
+    /// is its owner's; a record evicted while the process may still run is not known, nor is how one a stopped server cut
+    /// off would have ended; otherwise its exit decides.
     /// </summary>
     internal static RunOutcome? OutcomeOf(string state, int? exitCode, string? command, bool neverRan = false,
-        bool stopped = false, string? unknownExit = null) => state switch
+        bool stopped = false, string? unknownExit = null, Cut? cut = null) => state switch
     {
-        States.Running => null,
+        States.Running or States.Pending => null,
         States.Cancelled => new(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner),
         States.Lost => new(RunOutcome.Unknown, "record-evicted"),
+        States.CutOff => new(RunOutcome.Unknown, cut?.Why is Shutdown.OperationRelaunch.StartUnsure or Shutdown.OperationRelaunch.NotReached ? "cut-off-restart-unsure" : "cut-off-not-run-again"),
         _ when neverRan => new(RunOutcome.InfraFailed, ProgramNeverRan.Cause),
         _ when exitCode is null => new(RunOutcome.Unknown, unknownExit ?? RunOutcome.ExitUnknown),
         _ when stopped => RunOutcome.FromStoppedExit(exitCode, command),
@@ -59,6 +73,9 @@ internal sealed class OperationStore
 
     /// <summary>Hard cap on records, so a spawn loop cannot grow the daemon without bound.</summary>
     internal const int MaxRecords = 2000;
+
+    /// <summary>How an operation was cut off (<see cref="States.CutOff"/>): what the server did, why it was not run again, when, and what to do now.</summary>
+    internal sealed record Cut(string Action, string Why, DateTimeOffset At, string Note);
 
     internal sealed class Operation
     {
@@ -86,6 +103,15 @@ internal sealed class OperationStore
         /// <summary>The parent (<c>%3</c>, else its process id) this process was ended with (<c>endWithParent</c>); null otherwise.</summary>
         public string? EndedWithParent { get; internal set; }
 
+        public bool IsDone => State is not (States.Running or States.Pending);
+
+        /// <summary>What a <see cref="States.Pending"/> one waits for, in words.</summary>
+        public string? PendingNote { get; internal set; }
+        /// <summary>The run that took this one's place while it was <see cref="States.Pending"/>: a wait goes on with that one.</summary>
+        internal Operation? Next { get; set; }
+        /// <summary>The ids of the runs before this one: who subscribed under one of them hears of this one.</summary>
+        internal IReadOnlyList<string> PriorIds { get; set; } = [];
+
         /// <summary>Its program never started (<see cref="ProgramNeverRan"/>): the exit code is not a program's.</summary>
         public bool NeverRan { get; internal set; }
 
@@ -95,14 +121,16 @@ internal sealed class OperationStore
         /// <summary>Why it has no <see cref="ExitCode"/> although it is done (<see cref="ManagedProcess.UnknownExitCause"/>); null otherwise.</summary>
         public string? UnknownExit { get; internal set; }
 
-        public bool IsDone => State != States.Running;
-
         /// <summary>
         /// How it ended, in the shared vocabulary (<see cref="RunOutcome"/>), or null while it runs. A program that ran and
         /// exited non-zero delivered its result (failing tests are a finding, not a failed operation); a cancel is its
         /// owner's; a record evicted while the process may still run is not known.
         /// </summary>
-        public RunOutcome? Outcome => OutcomeOf(State, ExitCode, Command, NeverRan, Stopped, UnknownExit);
+        public RunOutcome? Outcome => OutcomeOf(State, ExitCode, Command, NeverRan, Stopped, UnknownExit, Cut);
+
+        /// <summary>Set for <see cref="States.CutOff"/> only.</summary>
+        public Cut? Cut { get; internal set; }
+        internal string? ReportTo { get; set; }
 
         /// <summary>Which run this is: 1, or one more than the run a server replace cut off (<see cref="Shutdown.OperationRelaunch"/>).</summary>
         public int Attempt { get; internal set; } = 1;
@@ -138,7 +166,7 @@ internal sealed class OperationStore
         Operation? lost = null;
         lock (_gate)
         {
-            if (_operations.TryGetValue(id, out var existing) && !existing.IsDone) return existing;
+            if (_operations.TryGetValue(id, out var existing) && existing.State == States.Running) return existing;
 
             // A flood of short-lived processes must not become a leak. Drop the oldest FINISHED
             // records first; a running one only when nothing else is left (see EvictOldestFinished).
@@ -156,6 +184,7 @@ internal sealed class OperationStore
                 Launched = launched,
             };
             _operations[id] = op;
+            if (existing is { State: States.Pending }) Replace(existing, op); // it ran all along
         }
 
         if (lost is not null) Settle(lost);
@@ -184,6 +213,75 @@ internal sealed class OperationStore
         Settle(op);
     }
 
+    /// <summary>
+    /// Records that the server before this one cut the operation off and it was not run again (<see cref="States.CutOff"/>).
+    /// <paramref name="quietly"/>: an earlier server has announced it already. Nothing changes when the id is known, unless it is
+    /// <see cref="States.Pending"/>, which this settles.
+    /// </summary>
+    /// <param name="reportTo">The process its end is reported to, by its id on the server that went.</param>
+    public void CutOff(string resourceId, string? command, string? cwd, Cut cut, bool quietly = false, string? reportTo = null)
+    {
+        var id = IdForProcess(resourceId);
+        Operation op;
+        Operation? lost = null;
+        lock (_gate)
+        {
+            if (_operations.TryGetValue(id, out var had))
+            {
+                if (had.State != States.Pending) return;
+                op = had;
+            }
+            else
+            {
+                if (_redirects.ContainsKey(id)) return; // as in Await
+                if (_operations.Count >= MaxRecords) lost = EvictOldestFinished();
+                op = OfServerBefore(id, resourceId, command, cwd, cut.At);
+            }
+            op.Cut = cut;
+            op.ReportTo = reportTo;
+            op.FinishedAt = _time.GetUtcNow().UtcDateTime;
+            op.State = States.CutOff;
+            _operations[id] = op;
+        }
+        if (lost is not null) Settle(lost);
+        if (quietly) op.Done.TrySetResult();
+        else Settle(op);
+    }
+
+    private static Operation OfServerBefore(string id, string resourceId, string? command, string? cwd, DateTimeOffset at) => new()
+    {
+        Id = id, Kind = "process", ResourceId = resourceId, SessionManagerId = "", Command = command, Cwd = cwd,
+        Launched = true, StartedAt = at.UtcDateTime,
+    };
+
+    /// <summary>
+    /// An operation of the server before this one that is not settled (<see cref="States.Pending"/>), so a client that asks for it
+    /// meanwhile waits for what becomes of it instead of being told that it does not exist. Nothing changes when the id is known.
+    /// </summary>
+    public void Await(string resourceId, string? command, string? cwd, DateTimeOffset at, string note)
+    {
+        var id = IdForProcess(resourceId);
+        Operation? lost = null;
+        lock (_gate)
+        {
+            // A run that took its place answers for it: whoever asks here read the records before that one started.
+            if (_operations.ContainsKey(id) || _redirects.ContainsKey(id)) return;
+            if (_operations.Count >= MaxRecords) lost = EvictOldestFinished();
+            var op = OfServerBefore(id, resourceId, command, cwd, at);
+            op.State = States.Pending;
+            op.PendingNote = note;
+            _operations[id] = op;
+        }
+        if (lost is not null) Settle(lost);
+    }
+
+    /// <summary>Under <see cref="_gate"/>: <paramref name="next"/> is what the pending one became. Its waits go on there; nobody is told that it ended.</summary>
+    private static void Replace(Operation pending, Operation next)
+    {
+        pending.Next = next;
+        pending.Done.TrySetResult();
+    }
+
     /// <summary>Releases waiters and tells subscribers. Outside the gate: the callback writes to clients.</summary>
     private void Settle(Operation op)
     {
@@ -198,7 +296,7 @@ internal sealed class OperationStore
         if (!_operations.TryGetValue(operationId, out var op)) return;
         lock (_gate)
         {
-            if (!op.IsDone) op.CancelRequested = true;
+            if (op.State == States.Running) op.CancelRequested = true;
         }
     }
 
@@ -227,12 +325,17 @@ internal sealed class OperationStore
         {
             op.Attempt = attempt;
             op.RestartedFrom = priorOperationIds[0];
+            op.PriorIds = [.. priorOperationIds];
             foreach (var old in priorOperationIds)
             {
                 if (old == newOperationId) continue;
                 if (_redirects.Count >= MaxRecords && !_redirects.ContainsKey(old))
                     foreach (var k in _redirects.Keys.Take(_redirects.Count - MaxRecords + 1)) _redirects.TryRemove(k, out _);
                 _redirects[old] = newOperationId;
+                // It was said to be cut off, and somebody has started it again since.
+                // Or it was awaited, and this is what it became.
+                if (_operations.TryGetValue(old, out var was) && was.State is States.CutOff or States.Pending && _operations.TryRemove(old, out _)
+                    && was.State == States.Pending) Replace(was, op);
             }
         }
     }
@@ -261,6 +364,23 @@ internal sealed class OperationStore
             return op.IsDone;
         }
     }
+
+    /// <summary>As <see cref="WaitAsync"/>, going on with what a <see cref="States.Pending"/> one became. Returns the one it ended on, done or not.</summary>
+    public async Task<Operation> WaitForEndAsync(Operation op, TimeSpan timeout, CancellationToken ct)
+    {
+        var started = _time.GetTimestamp();
+        while (true)
+        {
+            var left = timeout - _time.GetElapsedTime(started);
+            await WaitAsync(op, left > TimeSpan.Zero ? left : TimeSpan.Zero, ct).ConfigureAwait(false);
+            if (op.Next is not { } next) return op;
+            op = next;
+        }
+    }
+
+    /// <summary>The ids of the processes whose operations are not settled (<see cref="States.Pending"/>).</summary>
+    public IReadOnlyList<string> AwaitedProcesses() =>
+        _operations.Values.Where(o => o.State == States.Pending).Select(o => o.ResourceId).ToList();
 
     /// <summary>Drops finished records older than <paramref name="cutoff"/>. Returns how many.</summary>
     public int Reap(DateTime cutoff)

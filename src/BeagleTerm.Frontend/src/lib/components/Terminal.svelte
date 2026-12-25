@@ -1767,7 +1767,7 @@ import type { Execution } from '$lib/types';
   let commandInputRef: { focus: () => void; runLine: (line: string, enhance: EnhanceKey | null) => void } | undefined;
 
   /**
-   * A finished block's Rerun: its line goes through the command bar as if typed and submitted, so it is routed,
+   * A finished (or cut-off) block's Rerun: its line goes through the command bar as if typed and submitted, so it is routed,
    * recorded in history and run exactly as Enter would. A CLI row from another machine names that machine (`@host`).
    * It runs what the block ran: its enhanced view again, or the standard command, whatever Enter does by now.
    */
@@ -2937,7 +2937,7 @@ import type { Execution } from '$lib/types';
         onPtySessionExited={handlePtySessionExited}
         liveSessionId={desktopStore.getLiveInlinePtySession(execution.id)}
         onStop={() => desktopStore.stopExecution(execution.id)}
-        onRerun={!tile && execution.endTime && execution.command.trim() && !execution.id.startsWith('system-') ? () => rerunBlock(execution) : undefined}
+        onRerun={!tile && (execution.endTime || execution.cutOff) && execution.command.trim() && !execution.id.startsWith('system-') ? () => rerunBlock(execution) : undefined}
         onRunStandard={!tile && execution.enhanced && execution.endTime ? () => rerunBlock(execution, null) : undefined}
         onClear={!tile && ownerId && execution.endTime ? () => desktopStore.clearFinishedOutput(ownerId, execution.id) : undefined}
         onDock={() => dockBlock(execution.id)}

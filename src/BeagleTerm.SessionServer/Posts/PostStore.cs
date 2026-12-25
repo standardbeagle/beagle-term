@@ -396,6 +396,12 @@ internal sealed class PostStore
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
+    /// <summary>
+    /// Posted again in its own place within the last second: a press that does not say which version it was made on
+    /// (a client from before <c>seen</c>) may have been meant for the one before.
+    /// </summary>
+    internal bool JustReplaced(Post p) => p.PostedAt is { } at && at > p.CreatedAt && Now - at < TimeSpan.FromSeconds(1);
+
     private static readonly AsyncLocal<string?> Acting = new();
 
     /// <summary>
@@ -699,17 +705,19 @@ internal sealed class PostStore
     }
 
     /// <summary>Records the user's press of an action. Null when there is no such post or action.</summary>
-    public Post? Press(string id, string actionId)
+    /// <param name="said">What came of it, where the daemon did it itself (<see cref="PostPressed.Said"/>).</param>
+    /// <param name="asked">As in <see cref="SaveAnswer"/>: null too when the post asks something else by now.</param>
+    public Post? Press(string id, string actionId, string? said = null, Post? asked = null)
     {
         Post updated;
         lock (_lock)
         {
             var at = _posts.FindIndex(n => n.Id == id);
-            if (at < 0 || _posts[at].Actions.All(a => a.Id != actionId)) return null;
+            if (at < 0 || _posts[at].Actions.All(a => a.Id != actionId) || ChangedLocked(id, asked)) return null;
             var now = Now;
             updated = _posts[at] with
             {
-                Pressed = new PostPressed(actionId, now),
+                Pressed = new PostPressed(actionId, now, said),
                 ReadAt = _posts[at].ReadAt ?? now,
                 Resolved = _posts[at].Resolved ?? new PostResolved("pressed", now, ActingOn),
             };
@@ -1093,7 +1101,7 @@ internal sealed class PostStore
             Directory.CreateDirectory(_pagesDir);
             var tmp = file + ".tmp";
             File.WriteAllText(tmp, n.Html, new UTF8Encoding(false));
-            File.Move(tmp, file, overwrite: true);
+            SharedFile.Replace(tmp, file);
         }
         catch (Exception ex)
         {
@@ -1136,7 +1144,7 @@ internal sealed class PostStore
         // Changes only when it is posted (again): a client drops what was written for the one before.
         postedAt = n.PostedAt ?? n.CreatedAt,
         readAt = n.ReadAt,
-        pressed = n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At } : null,
+        pressed = n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At, said = p.Said } : null,
         resolved = n.Resolved is { } r ? new { reason = r.Reason, at = r.At, on = r.On } : null,
         routing = n.Routing,
         scope = n.Scope ?? "project",

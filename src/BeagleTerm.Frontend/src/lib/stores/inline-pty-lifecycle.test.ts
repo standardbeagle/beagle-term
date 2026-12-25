@@ -1790,7 +1790,7 @@ describe('a held spawn that continued after the server update', () => {
 
   const blocksOf = (_processId: string) => desktopStore.executionsForDesktop('d1');
 
-  it('a page without the block renders it in place, attached to the new process, with the Continue note', () => {
+  it('a page without the block renders it in place, attached to the new process, with the note that it started', () => {
     restoreTwoDesktops();
     emit('process:drainContinued', continuedPayload());
 
@@ -1800,7 +1800,7 @@ describe('a held spawn that continued after the server update', () => {
     expect(pty.attachSessionId).toBe('process:held');
     expect(pty.sessionManagerId).toBe('sm-d1');
     expect(pty.cwd).toBe('/srv');
-    expect(block!.outputs).toContainEqual({ type: 'info', message: 'Continued after the server update' });
+    expect(block!.outputs).toContainEqual({ type: 'info', message: 'Started after the server update' });
     expect(processStore.getProcess('process:held')?.sessionManagerId).toBe('sm-d1');
     // It was never spawned again by this page.
     expect(sent('process:spawn')).toEqual([]);
@@ -1814,7 +1814,7 @@ describe('a held spawn that continued after the server update', () => {
 
     expect(blocksOf('d1-p0').length).toBe(before);
     expect(blocksOf('d1-p0').find((e) => e.id === executionId)!.outputs)
-      .toContainEqual({ type: 'info', message: 'Continued after the server update' });
+      .toContainEqual({ type: 'info', message: 'Started after the server update' });
   });
 
   it('a page that does not show the owning process leaves it alone', () => {
@@ -1849,7 +1849,8 @@ describe('a replace with a working claude terminal', () => {
     interruptions.expectReplacement(['u@hub:22']);
     emit('process:interrupted', {
       reason: 'daemon-restarted', sessionManagerId: 'sm-1', connectionKey: 'u@hub:22', processIds: ['process:claude-1'],
-      resumable: { 'process:claude-1': { argv: ['claude', '--resume', 'sess-42'], cwd: '/home/u/work' } }
+      resumable: { 'process:claude-1': { argv: ['claude', '--resume', 'sess-42'], cwd: '/home/u/work' } },
+      continuable: { 'process:claude-1': { restart: true, continue: true, why: 'agent-was-working', back: 'conversation' } }
     });
     await new Promise((r) => setTimeout(r, 10));
 
@@ -1863,10 +1864,31 @@ describe('a replace with a working claude terminal', () => {
     const pty = resumed!.outputs.find((o) => o.type === 'pty') as { command?: string; args?: string[]; cwd?: string };
     expect(pty.args).toEqual(['--resume', 'sess-42']);
     expect(pty.cwd).toBe('/home/u/work');
-    expect(resumed!.outputs).toContainEqual({ type: 'info', message: 'Continued after the server update' });
+    expect(resumed!.outputs).toContainEqual({ type: 'info', message: 'Conversation continued after the server restarted' });
     // The lost block is gone and nothing is left to answer.
     expect(blocks.some((e) => e.id === executionId)).toBe(false);
     expect(interruptions.reasonFor('process:claude-1')).toBeUndefined();
+  });
+
+  it('starts nothing for a command, though its program left a resume record: the pane offers it', async () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('deploy --all', { command: 'deploy', args: ['--all'] })!;
+    processStore.adoptProcess('process:deploy-1', 'sm-1', 'deploy');
+    desktopStore.recordInlinePtySession(executionId, 'process:deploy-1');
+    mockSend.mockClear();
+
+    interruptions.expectReplacement(['u@hub:22']);
+    emit('process:interrupted', {
+      reason: 'daemon-restarted', sessionManagerId: 'sm-1', connectionKey: 'u@hub:22', processIds: ['process:deploy-1'],
+      resumable: { 'process:deploy-1': { argv: ['deploy', '--resume', '7'], cwd: '/srv' } },
+      continuable: { 'process:deploy-1': { restart: false, continue: false, why: 'not-run-again', back: 'none' } }
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(sent('process:spawn')).toEqual([]);
+    expect(desktopStore.executionsForDesktop('d1').map((e) => e.id)).toEqual([executionId]);
+    expect(interruptions.reasonFor('process:deploy-1')).toBe('daemon-restarted');
+    expect(interruptions.entryFor('process:deploy-1')?.runsAgain?.('process:deploy-1')).toBe(true);
   });
 });
 

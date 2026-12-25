@@ -69,10 +69,16 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     internal AnswerDelivery Delivery { get; private set; }
 
     /// <summary>
-    /// The user pressed an action on a post (after it is recorded). The daemon's own questions — a project
-    /// config's trust (<see cref="ProjectConfigService"/>) — hear their answer here.
+    /// The user pressed an action on a post (after it is recorded). The daemon's own notices about this host
+    /// (<see cref="HostNotices"/>) hear it here.
     /// </summary>
     internal Func<Post, bool>? Pressed { get; set; }
+
+    /// <summary>
+    /// Carries out a press on a question the daemon asked itself, before it is recorded, and says what came of it — a project config's
+    /// trust (<see cref="ProjectConfigService"/>). Null for any other post.
+    /// </summary>
+    internal Func<Post, string, PressOutcome?>? Carries { get; set; }
 
     /// <summary>A post that came from a surface left the store (over the cap): an older window's review archive hears it.</summary>
     internal Action<IReadOnlyList<string>, string>? SurfacePostsRemoved { get; set; }
@@ -691,7 +697,23 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, refusal.Message!, refusal.Data!, ct);
             return;
         }
-        if (id is null || actionId is null || Store.Press(id, actionId) is not { Pressed: not null } updated)
+        var asked = id is null ? null : Store.Get(id);
+        // Pressed on a version that was posted again since: the user has not read what it asks now (as SettledAs, for an answer).
+        var seen = SeenOf(request);
+        if (asked is not null && (seen is { } at ? asked.UpdatedAt.ToUniversalTime() > at.AddMilliseconds(1)
+            : asked.From.ProcessId is null && Store.JustReplaced(asked)))
+        {
+            await RefuseAsync(client, request, "This notice changed since you saw it. Read it again, then press again.", new { reason = Superseded }, ct);
+            return;
+        }
+        var outcome = asked is null || actionId is null ? null : Carry(asked, actionId);
+        if (outcome?.Refused is { } why)
+        {
+            await RefuseAsync(client, request, why, new { reason = "not-done" }, ct);
+            return;
+        }
+        if (id is null || actionId is null
+            || Store.Press(id, actionId, outcome?.Said, outcome is null && seen is null ? null : asked) is not { Pressed: not null } updated)
         {
             await RefuseAsync(client, request, "No such notice or action", new { reason = "not-found" }, ct);
             return;
@@ -707,8 +729,17 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, unheard.Message!, unheard.Data!, ct);
             return;
         }
-        await client.ReplyAsync(request, new { delivered = true, id, actionId }, ct);
+        await client.ReplyAsync(request, new { delivered = true, id, actionId, said = updated.Pressed.Said }, ct);
 
+        PressOutcome? Carry(Post post, string action)
+        {
+            try { return Carries?.Invoke(post, action); }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"post {post.Id}: press failed ({ex.GetType().Name})");
+                return PressOutcome.Refuse($"This could not be done ({ex.GetType().Name}). The session server's log has the time and the notice.");
+            }
+        }
         bool Unheard(Post n) => !Store.Hears(n) && n.Actions.Any(a => a.Id == actionId && PostStore.TellsPoster(n, a));
     }
 
