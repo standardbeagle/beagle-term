@@ -104,7 +104,7 @@
   .typing-panel[data-tone='ask'] { border-color: var(--state-needs, var(--border-strong)); }
   .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .x { border: none; background: none; color: var(--text-muted); cursor: pointer; font: inherit; min-width: 24px; min-height: 24px; }
-  p { margin: 0; line-height: 1.45; color: var(--text-secondary, var(--text-primary)); }
+  p { margin: 0; line-height: 1.45; color: var(--text-primary); }
   pre, textarea {
     margin: 0;
     padding: 6px 8px;
