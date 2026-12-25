@@ -10,6 +10,12 @@ export interface OwnPrompt {
   template: string;
   /** The terminal's own configuration folder, where PowerShell looks for the user's profile. */
   profileFolder: string;
+  /** What the terminal shows until {@link release}. */
+  waiting: string;
+  /** Before each start: PowerShell waits for {@link release} again. */
+  hold(): void;
+  /** The window shows the terminal: PowerShell may start. */
+  release(): void;
   dispose(): void;
 }
 
@@ -18,6 +24,11 @@ export interface OwnPrompt {
  * folder of its own: what BeagleTerm adds to such a prompt can be tested without waiting for whatever profile the account on
  * the runner has. A template because it is the one way to give a single terminal an environment. Linux and macOS only: there
  * PowerShell finds the user's profile through XDG_CONFIG_HOME.
+ *
+ * PowerShell starts only when the spec says so ({@link OwnPrompt.release}). As it starts it asks the terminal where the cursor
+ * is, and a window that attaches a moment later is given the screen, which holds no question: it goes unanswered, PowerShell
+ * waits ten seconds, and PowerShell 7.7 then has characters at its prompt that nobody typed. The launcher in between is
+ * named pwsh and hands on what BeagleTerm gave it, so BeagleTerm treats it as the shell it becomes.
  *
  * Throws, before anything is started, when a profile would run all the same.
  */
@@ -28,10 +39,13 @@ export function ownPrompt(): OwnPrompt {
   const config = testTempDir('pwsh-config');
   // Its own data folder too: PSReadLine reads the command history of whoever has the account, and adds to it.
   const history = testTempDir('pwsh-data');
-  const dispose = () => { config.dispose(); history.dispose(); };
+  const launcher = testTempDir('pwsh-launcher');
+  const go = join(launcher.path, 'go');
+  const waiting = 'waiting for the window';
+  const dispose = () => { config.dispose(); history.dispose(); launcher.dispose(); };
   const profileFolder = config.path;
   const emptyProfileFolder = () => profileFolder;
-  const text = `command "pwsh" "-NoLogo"\nenv "XDG_CONFIG_HOME" "${emptyProfileFolder()}"\nenv "XDG_DATA_HOME" "${history.path}"\n`;
+  const text = `command "${launcher.path}/pwsh" "-NoLogo"\nenv "XDG_CONFIG_HOME" "${emptyProfileFolder()}"\nenv "XDG_DATA_HOME" "${history.path}"\n`;
 
   const template = `own-prompt-${randomUUID().slice(0, 8)}`;
   const file = join(data, 'templates', `${template}.kdl`);
@@ -39,8 +53,17 @@ export function ownPrompt(): OwnPrompt {
     expectNoProfile(profileFolder);
     mkdirSync(join(data, 'templates'), { recursive: true });
     writeFileSync(file, text);
+    writeFileSync(join(launcher.path, 'pwsh'), `#!/bin/sh
+echo '${waiting}'
+n=0
+until [ -e '${go}' ]; do n=$((n+1)); [ $n -lt 600 ] || exit 9; sleep 0.1; done
+exec pwsh "$@"
+`, { mode: 0o755 });
   } catch (error) { dispose(); throw error; }
-  return { template, profileFolder, dispose() { rmSync(file, { force: true }); dispose(); } };
+  return { template, profileFolder, waiting,
+    hold: () => rmSync(go, { force: true }),
+    release: () => writeFileSync(go, ''),
+    dispose() { rmSync(file, { force: true }); dispose(); } };
 }
 
 /** The four files PowerShell reads at a start with this folder: the user's lie in it, and none of them exists. */
