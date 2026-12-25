@@ -13,10 +13,18 @@ checks every request against it too, and refuses any field, value or string the 
 
 ## Your choices
 
-- **Asked once.** On first run a card in the corner of the window asks *Help improve BeagleTerm?* It lists
-  what is and is not sent. **See exactly what would be sent** shows today's summary, built by the same code
-  that sends it. Then you pick **Allow** or **No thanks**. Until you answer, nothing is stored on disk and
-  nothing is sent.
+- **When BeagleTerm asks.** After you finish your first task, a card in the corner of the window asks *Help
+  improve BeagleTerm?* Your first task is a command you started that finishes without an error, or a
+  terminal you started that ends. Work started by an agent does not count towards it. The card lists what is
+  and is not sent. **See exactly what would be sent** shows today's summary, built by the same code that
+  sends it. Then you pick **Allow** or **No thanks**, or close the card with the **X**. Until then, no usage
+  statistics are sent, and the counts for this preview are held in memory only. Apart from an empty file
+  named `first-task` in the instance's data directory, nothing about usage is stored on disk.
+- **Closing with the X.** The **X** closes the question without an answer. Usage statistics stay off. After
+  you close the question, BeagleTerm does not count or send usage statistics or make an install id unless
+  you turn usage statistics on. In `state.json` it records only that you closed the question. It does not
+  ask again, even after a restart or a later major version. You can still turn usage statistics on in
+  *Settings › Privacy › Usage statistics*.
 - **"No" is remembered.** You are not asked again unless both of these are true: a later *major* version
   is installed, and the set of collected fields has changed since you said no. Even then you are asked
   only once.
@@ -112,9 +120,17 @@ error was about.
 
 ## What is kept on your computer
 
-Everything is kept under the instance's data directory, in `telemetry/` (`BeagleTermPaths.TelemetryDirectory`):
+To know whether you have finished a first task, BeagleTerm keeps one empty file named `first-task` directly
+in the instance's data directory on this computer. It is written before the question appears. It says only
+that a first task has been finished, not which one or when (the file system records the file's own date, as
+for any file). It is never sent. A build without usage statistics does not write it, nor do session servers
+on WSL and SSH hosts.
 
-- `state.json`: your answer, the install id, and earlier ids that "Delete my data" may still need to name.
+Everything else is kept under the instance's data directory, in `telemetry/`
+(`BeagleTermPaths.TelemetryDirectory`):
+
+- `state.json`: your answer, or that you closed the question. Only after you allow usage statistics does it
+  also hold the install id, and earlier ids that "Delete my data" may still need to name.
 - `current.json`: today's counts so far. It is written only after a yes, so a restart does not lose the day.
 - `queue/`: finished days waiting to be sent. At most 14 are kept, and the oldest is dropped first.
 - `sent.jsonl`: the log of every summary sent, refused or dropped, with the payload. It keeps at most 100

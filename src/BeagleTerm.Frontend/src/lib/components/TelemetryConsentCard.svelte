@@ -4,7 +4,7 @@
   import TelemetryFieldList from './TelemetryFieldList.svelte';
 
   /**
-   * The first-run question (docs/privacy/telemetry.md). Shown while the backend says `ask`: once,
+   * The usage-statistics question (docs/privacy/telemetry.md). Shown while the backend says `ask`: once,
    * and again only after a major version that changed what is collected. It does not block the
    * window — it sits in a corner until answered or closed (the X: no answer, and not asked again) — and it shows a real payload, built by the same
    * code that sends, before anyone says yes.

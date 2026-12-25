@@ -126,7 +126,7 @@
       {/if}
     {/snippet}
   </SettingRow>
-  <SettingRow label="What is collected" stacked description="The same list the first-run question showed, and today's summary exactly as it would be sent.">
+  <SettingRow label="What is collected" stacked description={`The same list the "Help improve BeagleTerm?" question shows, and today's summary exactly as it would be sent.`}>
     {#snippet control({ describedBy })}
       <div class="stack">
         <TelemetryFieldList />
