@@ -2022,8 +2022,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 CurrentInferredLocked());
     }
 
-    // The summarizer's last guess (StateSummary). Kept until replaced; shown only while it is the newest word.
-    private StateSummary.InferredStatus? _inferred;
+    // The summarizer's last guess (StateSummary), and AnswersRead before its screen was read. Kept until replaced; shown
+    // only while it is the newest word.
+    private (StateSummary.InferredStatus Guess, long Answers)? _inferred;
 
     /// <summary>
     /// When the program last said what it is doing — its newest program-status record, RPC report or lifecycle hook —
@@ -2044,15 +2045,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return at;
     }
 
-    /// <summary>The guess, while nothing the program said is newer than the screen it was made from.</summary>
+    /// <summary>
+    /// The guess, while nothing the program said is newer than the screen it was made from. A guessed question also ends
+    /// with a key that can answer it, whether that came before the model's answer or after.
+    /// </summary>
     private StateSummary.InferredStatus? CurrentInferredLocked() =>
-        _inferred is { } g && (OwnWordAtLocked() is not { } said || g.At > said) ? g : null;
+        _inferred is not var (guess, answers) || OwnWordAtLocked() is { } said && guess.At <= said
+            || guess.State == StateSummary.InferredStatus.NeedsInput && AnswersReadLocked > answers ? null : guess;
 
     /// <summary>Takes a guess for this terminal. False (and nothing kept) once it has exited.</summary>
-    internal bool SetInferredStatus(StateSummary.InferredStatus guess)
+    /// <param name="guess">What the model made of the screen.</param>
+    /// <param name="answers"><see cref="AnswersRead"/> as it was before that screen was read.</param>
+    internal bool SetInferredStatus(StateSummary.InferredStatus guess, long answers)
     {
         if (Model.State == ProcessModelState.Exited) return false;
-        lock (_activityLock) _inferred = guess;
+        lock (_activityLock) _inferred = (guess, answers);
         NudgeActivity();
         return true;
     }
