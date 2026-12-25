@@ -10,6 +10,7 @@ import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 // The installed Edge, or the run fails: Playwright takes no other browser in its place.
 test.use({ channel: 'msedge', headless: true });
+test.skip(process.platform !== 'win32', 'the engine of the app window is Edge on Windows only');
 
 let temp: TestTempDir | undefined;
 test.afterEach(() => {
@@ -18,7 +19,6 @@ test.afterEach(() => {
 });
 
 test('the first press on a shut page does what is under it, in Edge on Windows', async ({ page, browser }) => {
-  test.skip(process.platform !== 'win32', 'the engine of the app window is Edge on Windows only');
   test.setTimeout(180_000);
   console.log(`Edge ${browser.version()}`);
   await closeAllSessions();
