@@ -3,7 +3,7 @@
  * the backlog and an account make. One axis for every row of a page: it begins now and is `spanMs` long.
  */
 import { aheadOfUtc, time, weekday } from './formats.svelte';
-import { emptyRefillsAt, likelyText, spanText, whenText } from './project-plan';
+import { emptyRefillsAt, likelyText, refillOf, spanText, whenText } from './project-plan';
 import type { Account, LikelyRange, MachineRun, PlannedItem, WorkFinish, WorkStage } from '$lib/types/project-plan';
 
 const MIN = 60_000;
@@ -124,10 +124,11 @@ export function accountLane(a: Account, axis: PlanAxis): Lane {
   const { now } = axis;
   if (a.leftPct === null) return { bars: [], note: { text: 'limit not known', at: now } };
   if (a.emptyFrom === null && a.refillsAt === null && a.leftPct > 0) return { bars: [], note: { text: 'no refill time known', at: now } };
-  if (a.emptyFrom === null && a.refillsAt !== null && a.refillsAt <= now) return { bars: [], note: { text: 'was to refill, not read since', at: now } };
+  const refillsAt = refillOf(a, now);
+  if (a.emptyFrom === null && refillsAt !== null && refillsAt <= now) return { bars: [], note: { text: 'was to refill, not read since', at: now } };
   if (a.leftPct <= 0) {
-    return a.refillsAt === null ? { bars: [], note: { text: 'empty, refill time not known', at: now } }
-      : { bars: [{ kind: 'away', from: now, to: a.refillsAt, label: `Empty until it refills ${whenText(a.refillsAt, now)}` }], note: null };
+    return refillsAt === null ? { bars: [], note: { text: 'empty, refill time not known', at: now } }
+      : { bars: [{ kind: 'away', from: now, to: refillsAt, label: `Empty until it refills ${whenText(refillsAt, now)}` }], note: null };
   }
   // No time to run out in: it lasts, or its pace is not known. The daemon does not say which.
   if (a.emptyFrom === null) return { bars: [{ kind: 'running', from: now, to: a.refillsAt!, label: `Has room now, refills ${whenText(a.refillsAt!, now)}` }], note: null };

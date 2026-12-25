@@ -80,6 +80,15 @@ describe('what is drawn', () => {
     expect(accountLane(account('a', 'claude', 'A', { refillsAt }), axis).bars).toMatchObject([{ kind: 'running', to: refillsAt, label: expect.stringMatching(/^Has room now, refills /) }]);
   });
 
+  it('an account with two used-up limits is empty until the later one refills', () => {
+    const limit = (name: string, refillsAt: number | null, o = {}) => ({ name, leftPct: 0, refillsAt, oneModel: false, ...o });
+    const lane = (...limits: ReturnType<typeof limit>[]) => accountLane(account('a', 'claude', 'A', { leftPct: 0, refillsAt: NOW + HOUR, limits }), axis);
+    expect(lane(limit('5h', NOW + HOUR), limit('week', NOW + 2 * DAY)).bars).toMatchObject([{ kind: 'away', to: NOW + 2 * DAY }]);
+    expect(lane(limit('5h', NOW + HOUR), limit('week', null)).note?.text).toBe('empty, refill time not known');
+    expect(lane(limit('5h', NOW + HOUR), limit('week of one model', NOW + 2 * DAY, { oneModel: true })).bars).toMatchObject([{ to: NOW + HOUR }]);
+    expect(lane(limit('5h', NOW + HOUR), limit('week', NOW + 2 * DAY, { leftPct: 5 })).bars).toMatchObject([{ to: NOW + HOUR }]);
+  });
+
   it('a paused item is not drawn as running', () => {
     expect(plannedLane(planned('a', 'A', { place: null, starts: null, ends: null, unknown: 'paused' }), axis)).toEqual({ bars: [], note: { text: 'paused', at: NOW } });
   });

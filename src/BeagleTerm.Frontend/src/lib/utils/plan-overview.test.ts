@@ -163,6 +163,8 @@ describe('the room', () => {
     expect(a(WEEK_RUNS_OUT)).toMatchObject({ text: '25% left, refills 19:20' });
     expect(a(WEEK_RUNS_OUT).warn).toMatch(/^Empty 17:20 to 20:20 at this pace, until it refills .+15:20$/);
     expect(a({ leftPct: null })).toMatchObject({ pct: null, text: 'Limit not known' });
+    // Both used up: the week's refill is the one that gives room again.
+    expect(a({ ...WEEK_RUNS_OUT, leftPct: 0, emptyFrom: null, emptyUntil: null, emptyLimit: null, limits: WEEK_RUNS_OUT.limits.map((l) => ({ ...l, leftPct: 0 })) }).text).toMatch(/^0% left, refills .+15:20$/);
   });
 
   it('names the host of an account only where another has the same name', () => {

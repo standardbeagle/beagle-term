@@ -377,6 +377,15 @@ export function whenText(at: number, now: number): string {
 /** When the limit that runs out first (`emptyLimit`) refills; null when that is not known. */
 export const emptyRefillsAt = (a: Account): number | null => a.limits.find((l) => l.name === a.emptyLimit)?.refillsAt ?? null;
 
+/** When an account refills. A used-up one has room again with the last of its used-up limits, not with the first of them. */
+export function refillOf(a: Account, now: number): number | null {
+  if (a.leftPct === null || a.leftPct > 0) return a.refillsAt;
+  // As the daemon counts: a limit on one model's share does not stop the account, and one that has started anew says nothing.
+  const spent = a.limits.filter((l) => l.leftPct <= 0 && l.oneModel === false && (l.refillsAt === null || l.refillsAt > now));
+  if (!spent.length) return a.refillsAt;
+  return spent.some((l) => l.refillsAt === null) ? null : Math.max(...spent.map((l) => l.refillsAt!));
+}
+
 /** An estimate is not known to the minute, and is not written as if it were; one still ahead is not rounded into the past. */
 function about(at: number, now: number): number {
   const near = Math.round(at / (10 * MIN)) * 10 * MIN;
