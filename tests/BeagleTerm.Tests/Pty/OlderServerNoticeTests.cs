@@ -350,6 +350,146 @@ public class OlderServerNoticeTests
         await Assert.ThrowsAsync<TimeoutException>(() => announced.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromMilliseconds(500)));
     }
 
+    /// <summary>
+    /// "Keep older server" while the host is reconnecting, on an upgrade that waits there: the server still holds its plan. The next
+    /// connection ends that plan and offers the server, and no upgrade comes.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AServerKeptWhileItsHostIsAway_StaysAfterTheReconnect(bool startedByItself)
+    {
+        using var manager = new FakeHostManager();
+        int connects = 0, upgrades = 0, announced = 0;
+        var held = false; // the server's plan
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var away = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var comesBack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var offered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        FakeHostConnection? first = null;
+        manager.OlderServerAttached += (_, _) => offered.TrySetResult();
+        manager.Host = async c =>
+        {
+            var again = Interlocked.Increment(ref connects) > 1;
+            if (again)
+            {
+                away.TrySetResult();
+                await comesBack.Task;
+            }
+            else first = c;
+            c.Answers(method =>
+            {
+                if (method == "server.shutdownPreview")
+                    return new { total = 0, liveUpgrade = true, noImpact = false, defer = true, chats = 1, chatClasses = new { defers = 1, resumes = 0, asks = 0 } };
+                if (method == "server.announceShutdown")
+                {
+                    Volatile.Write(ref held, true);
+                    Interlocked.Increment(ref announced);
+                    waiting.TrySetResult();
+                }
+                if (method == "server.cancelShutdown")
+                {
+                    Volatile.Write(ref held, false);
+                    ended.TrySetResult();
+                }
+                if (!Volatile.Read(ref held)) return new { pending = false };
+                return new { id = "sd-1", pending = true, plan = new { id = "sd-1", action = "replace", untilIdle = true, liveUpgrade = true,
+                    requestedBy = "window", reason = startedByItself ? ShutdownNegotiation.AutomaticReason : "replaced by a newer build" } };
+            });
+            if (c.ReplacementConfirmer is RefuseServerReplacement)
+                c.ReplacementConfirmer = startedByItself || again ? new UpgradesByItself() : new FixedAnswer(ServerReplacementAnswer.ReplaceWhenIdle);
+            if (await c.ConfirmDeploymentAsync(ServerDeployment.Evaluate("/embedded", Local, Remote, socketRunning: true), Local, Remote, CancellationToken.None))
+                Interlocked.Increment(ref upgrades);
+        };
+
+        await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        await waiting.Task.WaitAsync(TestTimeouts.Hang);
+        first!.Drop();
+        await away.Task.WaitAsync(TestTimeouts.Hang);
+        Assert.True(manager.CancelPendingReplace("box"));
+        comesBack.SetResult();
+
+        await ended.Task.WaitAsync(TestTimeouts.Hang);
+        await offered.Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal((1, 0), (announced, upgrades));
+    }
+
+    /// <summary>
+    /// "Keep older server" just after the server said that the upgrade may go, while it is asked again what would be cut off: nothing is
+    /// replaced, and the server is offered.
+    /// </summary>
+    [Fact]
+    public async Task AServerKeptRightAfterTheGoAhead_IsNotUpgraded()
+    {
+        using var manager = new FakeHostManager();
+        int looks = 0, upgrades = 0;
+        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.LiveUpgradeStatusChanged += (_, e) => { if (e.Phase is LiveUpgradePhase.Failed or LiveUpgradePhase.Upgraded) settled.TrySetResult(); };
+        var offered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.OlderServerAttached += (_, _) => offered.TrySetResult();
+        manager.Host = async c =>
+        {
+            c.Answers(method =>
+            {
+                if (method != "server.shutdownPreview") return new { id = "sd-1", pending = false, proceeding = true };
+                if (Interlocked.Increment(ref looks) == 1)
+                    return new { total = 0, liveUpgrade = true, noImpact = false, defer = true, chats = 1, chatClasses = new { defers = 1, resumes = 0, asks = 0 } };
+                Assert.True(manager.CancelPendingReplace("box"));
+                return new { total = 0, liveUpgrade = true, noImpact = true };
+            });
+            if (c.ReplacementConfirmer is RefuseServerReplacement) c.ReplacementConfirmer = new UpgradesByItself();
+            if (await c.ConfirmDeploymentAsync(ServerDeployment.Evaluate("/embedded", Local, Remote, socketRunning: true), Local, Remote, CancellationToken.None))
+                Interlocked.Increment(ref upgrades);
+        };
+
+        await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+
+        await settled.Task.WaitAsync(TestTimeouts.Hang);
+        await offered.Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal((2, 0), (looks, upgrades));
+    }
+
+    /// <summary>
+    /// The host is back before a "when idle" wait has noticed that its connection is gone: the wait goes on over the new one, and the
+    /// server is replaced when it says so.
+    /// </summary>
+    [Fact]
+    public async Task AWhenIdleReplace_GoesOnAfterAQuickReconnect()
+    {
+        using var manager = new FakeHostManager();
+        int connects = 0;
+        var idle = false;
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var back = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var replaced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        FakeHostConnection? first = null;
+        manager.BridgeReconnected += (_, _) => back.TrySetResult();
+        manager.Host = async c =>
+        {
+            var again = Interlocked.Increment(ref connects) > 1;
+            if (!again) first = c;
+            c.Answers(method =>
+            {
+                if (method == "server.announceShutdown") waiting.TrySetResult();
+                return new { id = "sd-1", pending = !Volatile.Read(ref idle), proceeding = Volatile.Read(ref idle),
+                    plan = new { id = "sd-1", action = "replace", untilIdle = true, reason = "replaced by a newer build" } };
+            });
+            if (c.ReplacementConfirmer is RefuseServerReplacement)
+                c.ReplacementConfirmer = new FixedAnswer(again ? ServerReplacementAnswer.Declined : ServerReplacementAnswer.ReplaceWhenIdle);
+            if (await c.ConfirmDeploymentAsync(ServerDeployment.Evaluate("/embedded", Local, Remote, socketRunning: true), Local, Remote, CancellationToken.None))
+                replaced.TrySetResult();
+        };
+
+        await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        await waiting.Task.WaitAsync(TestTimeouts.Hang);
+        first!.Drop();
+        await back.Task.WaitAsync(TestTimeouts.Hang);
+        Volatile.Write(ref idle, true);
+
+        await replaced.Task.WaitAsync(TestTimeouts.Hang);
+    }
+
     /// <summary>An upgrade the user asked for that loses the connection: the reconnect offers the older server and starts no upgrade of its own.</summary>
     [Fact]
     public async Task AnUpgradeTheUserAskedForThatLostTheConnection_IsOfferedAfterwards_NotRepeated()

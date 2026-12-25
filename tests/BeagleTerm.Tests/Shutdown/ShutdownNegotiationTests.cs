@@ -121,6 +121,27 @@ public sealed class ShutdownNegotiationTests
         Assert.Equal(ended ? "server.shutdownStatus,server.cancelShutdown" : "server.shutdownStatus", string.Join(",", d.Methods));
     }
 
+    /// <summary>
+    /// The user keeps the older server. The window that announced the plan also ends one that proceeds. A choice made before this
+    /// connection ends the replace it meant, and not a stop that somebody asked for since.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false, "replace", "server.cancelShutdown")]
+    [InlineData(true, false, "replace", "server.cancelShutdown,server.cancelShutdown+notComing")]
+    [InlineData(true, true, "replace", "server.shutdownStatus,server.cancelShutdown,server.cancelShutdown+notComing")]
+    [InlineData(false, true, "replace", "server.shutdownStatus,server.cancelShutdown")]
+    [InlineData(false, true, "stop", "server.shutdownStatus")]
+    public async Task KeepingTheServer_EndsThePlanToReplaceIt(bool own, bool late, string action, string expected)
+    {
+        var d = new ByMethod(new()
+        {
+            ["server.shutdownStatus"] = [Ok($$$"""{"pending":true,"plan":{"id":"sd-1","action":"{{{action}}}"}}""")],
+            ["server.cancelShutdown"] = [Ok("""{"cancelled":false,"reason":"proceeding","id":"sd-1"}""")],
+        });
+        await ShutdownNegotiation.KeepServerAsync(d.Send, own ? "sd-1" : null, late, CancellationToken.None);
+        Assert.Equal(expected, string.Join(",", d.Calls.Select(c => c.Method + (c.Args.Contains("\"notComing\":true") ? "+notComing" : ""))));
+    }
+
     // ---- replace when idle -------------------------------------------------------------------------------
 
     /// <summary>A daemon that answers by method, each method's answers in turn (the last repeats).</summary>
