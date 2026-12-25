@@ -13,6 +13,11 @@ export const redirects = {
   '/guide/compare/multiplexers': '/compare/multiplexers/',
   '/guide/compare/shells': '/compare/shells/',
   '/guide/compare/agent-clis': '/compare/agent-clis/',
-  // The command-line tool was renamed from bctl to bctl.
-  '/guide/reference/bctl': '/guide/reference/bctl/',
+  // The command-line tool was renamed from beaglectl to bctl.
+  '/guide/reference/beaglectl': '/guide/reference/bctl/',
 };
+
+// A redirect from a page to itself replaces that page with an endless refresh, and the build stays green.
+for (const [from, to] of Object.entries(redirects)) {
+  if (from.replace(/\/$/, '') === to.replace(/\/$/, '')) throw new Error(`redirects.mjs: ${from} redirects to itself`);
+}

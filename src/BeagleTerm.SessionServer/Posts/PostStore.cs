@@ -396,6 +396,12 @@ internal sealed class PostStore
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
+    /// <summary>
+    /// Posted again in its own place within the last second: a press that does not say which version it was made on
+    /// (a client from before <c>seen</c>) may have been meant for the one before.
+    /// </summary>
+    internal bool JustReplaced(Post p) => p.PostedAt is { } at && at > p.CreatedAt && Now - at < TimeSpan.FromSeconds(1);
+
     private static readonly AsyncLocal<string?> Acting = new();
 
     /// <summary>
@@ -480,7 +486,8 @@ internal sealed class PostStore
     }
 
     /// <summary><see cref="Add(Post)"/>, with the post it replaced as it was; null when it replaced none.</summary>
-    internal Post Add(Post draft, out Post? before)
+    /// <param name="answer">Its answer, when it was given before there was a post: it is added as answered, and never as a question.</param>
+    internal Post Add(Post draft, out Post? before, PostAnswer? answer = null)
     {
         before = null;
         Post stored;
@@ -501,10 +508,12 @@ internal sealed class PostStore
             {
                 stored = draft with { Id = string.IsNullOrEmpty(draft.Id) ? NewId() : draft.Id, CreatedAt = now, UpdatedAt = now, PostedAt = now, ReadAt = null, ClearedAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
             }
+            if (answer is not null)
+                stored = stored with { Answer = answer, State = Post.Answered, ReadAt = now, Resolved = new PostResolved(InboxRule.Answered, answer.At) };
             _posts.Add(stored);
             evicted = EvictLocked(stored);
             // BeagleTerm's own posts are few and keyed; what terminals post is what the bounds are for.
-            full = stored.From.ProcessId is not null && OverBoundsLocked();
+            full = answer is null && stored.From.ProcessId is not null && OverBoundsLocked();
             if (full)
             {
                 _posts.Remove(stored);
@@ -699,17 +708,19 @@ internal sealed class PostStore
     }
 
     /// <summary>Records the user's press of an action. Null when there is no such post or action.</summary>
-    public Post? Press(string id, string actionId)
+    /// <param name="said">What came of it, where the daemon did it itself (<see cref="PostPressed.Said"/>).</param>
+    /// <param name="asked">As in <see cref="SaveAnswer"/>: null too when the post asks something else by now.</param>
+    public Post? Press(string id, string actionId, string? said = null, Post? asked = null)
     {
         Post updated;
         lock (_lock)
         {
             var at = _posts.FindIndex(n => n.Id == id);
-            if (at < 0 || _posts[at].Actions.All(a => a.Id != actionId)) return null;
+            if (at < 0 || _posts[at].Actions.All(a => a.Id != actionId) || ChangedLocked(id, asked)) return null;
             var now = Now;
             updated = _posts[at] with
             {
-                Pressed = new PostPressed(actionId, now),
+                Pressed = new PostPressed(actionId, now, said),
                 ReadAt = _posts[at].ReadAt ?? now,
                 Resolved = _posts[at].Resolved ?? new PostResolved("pressed", now, ActingOn),
             };
@@ -1087,7 +1098,7 @@ internal sealed class PostStore
             Directory.CreateDirectory(_pagesDir);
             var tmp = file + ".tmp";
             File.WriteAllText(tmp, n.Html, new UTF8Encoding(false));
-            File.Move(tmp, file, overwrite: true);
+            SharedFile.Replace(tmp, file);
         }
         catch (Exception ex)
         {
@@ -1130,7 +1141,7 @@ internal sealed class PostStore
         // Changes only when it is posted (again): a client drops what was written for the one before.
         postedAt = n.PostedAt ?? n.CreatedAt,
         readAt = n.ReadAt,
-        pressed = n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At } : null,
+        pressed = n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At, said = p.Said } : null,
         resolved = n.Resolved is { } r ? new { reason = r.Reason, at = r.At, on = r.On } : null,
         routing = n.Routing,
         scope = n.Scope ?? "project",

@@ -304,6 +304,82 @@ public sealed class LocalSessionBridgeManagerReconnectTests
         public Task<bool> ConfirmReplaceAsync(string connectionKey, BeagleTerm.Utilities.ServerReplacementContext context, CancellationToken ct) => Task.FromResult(false);
     }
 
+    /// <summary>An older server that drops the connection when it is asked to hand over.</summary>
+    private sealed class OlderBridge(string instance, string[] before, List<string> asked, bool cutsOff = false) : ISessionBridge
+    {
+        public string Host => "local";
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
+        public bool IsClosed { get; private set; }
+
+        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
+        {
+            lock (asked) asked.Add(method);
+            object? reply = method switch
+            {
+                "server.capabilities" => new { version = "old" },
+                "health" => new { instanceId = instance, predecessorInstanceIds = before },
+                "server.shutdownPreview" => cutsOff
+                    ? (object)new { total = 0, liveUpgrade = true, noImpact = false, chats = 1, chatClasses = new { defers = 0, resumes = 0, asks = 1 } }
+                    : new { total = 0, liveUpgrade = true, noImpact = true },
+                "server.announceShutdown" => new { id = "sd-2", proceeding = true },
+                "server.shutdownStatus" => new { proceeding = true, plan = new { id = "sd-1", action = "replace", requestedBy = "window",
+                    liveUpgrade = true, reason = ShutdownNegotiation.AutomaticReason } },
+                _ => null,
+            };
+            if (method == "server.upgrade")
+            {
+                IsClosed = true;
+                Disconnected?.Invoke(this, new TransportDisconnectedEventArgs("socket closed"));
+                throw new IOException("the connection is gone");
+            }
+            return Task.FromResult(new JsonRpcResponse(1L,
+                reply is null ? null : System.Text.Json.JsonSerializer.SerializeToElement(reply), null));
+        }
+
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default) => Task.CompletedTask;
+        public void Dispose() => _ = NotificationReceived;
+    }
+
+    private sealed class UpgradesByItself : BeagleTerm.Utilities.IServerReplacementConfirmer
+    {
+        public bool AutoUpgradesLive => true;
+        public Task<bool> ConfirmReplaceAsync(string connectionKey, BeagleTerm.Utilities.ServerReplacementContext context, CancellationToken ct) => Task.FromResult(false);
+        public Task<BeagleTerm.Utilities.ServerReplacementAnswer> AskReplaceAsync(string connectionKey, BeagleTerm.Utilities.ServerReplacementContext context, CancellationToken ct)
+            => Task.FromResult(BeagleTerm.Utilities.ServerReplacementAnswer.Approved);
+    }
+
+    /// <summary>
+    /// An upgrade that costs the connection and changes nothing is not tried again on the next connection: not on the same server, nor on
+    /// a successor that runs yet another build. A server that has nothing to do with the first is another matter. It makes no difference that the user agreed to it.
+    /// </summary>
+    [Theory]
+    [InlineData("a", null, 1, false)]
+    [InlineData("a", null, 1, true)]
+    [InlineData("b", "a", 1, false)]
+    [InlineData("c", null, 2, false)]
+    public async Task AnUpgradeWithoutEffect_IsNotTriedAgainOnThatServer(string next, string? tookOverFrom, int tries, bool userAgreed)
+    {
+        var asked = new List<string>();
+        var built = 0;
+        using var manager = NewManager(_ => Task.FromResult<ISessionBridge?>(Interlocked.Increment(ref built) == 1
+            ? new OlderBridge("a", [], asked, userAgreed) : new OlderBridge(next, tookOverFrom is null ? [] : [tookOverFrom], asked, userAgreed)));
+        manager.ExpectedServerVersion = () => "new";
+        manager.SuccessorProgram = () => ["session-server"];
+        manager.ReplacementConfirmer = new UpgradesByItself();
+        var ended = 0;
+        manager.LiveUpgradeStatusChanged += (_, e) => { if (e.Detail == LocalSessionBridgeManager.TriedAlready) Interlocked.Increment(ref ended); };
+
+        Assert.True(await manager.TryInitializeAsync());
+
+        Assert.True(await WaitFor(() => Volatile.Read(ref ended) > 0), "it went on trying");
+        lock (asked)
+        {
+            Assert.Equal(tries, asked.Count(m => m == "server.upgrade"));
+            Assert.Contains("server.cancelShutdown", asked); // nor does its plan hold the queues any longer
+        }
+    }
+
     [Fact]
     public async Task AServerLostTheMomentItIsConnected_IsReconnected()
     {

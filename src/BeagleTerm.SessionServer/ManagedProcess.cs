@@ -1637,7 +1637,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // Which secrets it starts with (SPEC §5.5/§8.2): names only, for the key badge and the
         // "still running with the old value" list. Forgotten on exit and dispose.
         // A read-only terminal has no environment, so it holds no secret.
-        SecretNames = hasScreen && connection is not FeedConnection ? Secrets.SecretUsage.AutoNamesNow() : [];
+        // An agent's terminal says which it was not given, so a missing variable has a reason on the tile.
+        // A command's terminal in the PowerShell runspace has the runspace's environment, `auto` secrets included.
+        var agent = connection is not CommandTerminal && Secrets.AgentStart.Agent(model.Command, model.Args) is not null;
+        SecretNames = hasScreen && connection is not FeedConnection ? Secrets.SecretUsage.AutoNamesNow(agent: agent) : [];
+        SecretsWithheld = agent && hasScreen && connection is not FeedConnection ? Secrets.SecretUsage.WithheldNamesNow() : [];
         Secrets.SecretUsage.Process.Track(id, SecretNames, new DateTimeOffset(DateTime.SpecifyKind(model.StartedAt, DateTimeKind.Utc)));
         if (hasScreen && connection is not FeedConnection) Unread = new UnreadTyping();
         if (hasScreen)
@@ -1815,28 +1819,39 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal ClaudeStreamWatcher? StreamWatcher { get; set; }
 
     /// <summary>
-    /// Sends <paramref name="line"/> to <paramref name="clients"/> on this process's ordered notification chain — the
-    /// one <c>process.turn</c> rides — so it keeps its place among this process's turn announcements. Dropped once
-    /// the process is disposed.
+    /// Sends <paramref name="line"/> to <paramref name="holder"/> on this process's ordered notification chain — the
+    /// one <c>process.turn</c> rides — so it keeps its place among this process's turn announcements. With
+    /// <paramref name="aheadOfOutput"/> it also goes ahead of all output delivered from here on. The
+    /// <paramref name="onlookers"/> (the other windows) are told in the same order, and nobody waits for them: one that does
+    /// not read keeps neither the holder's notices nor its output back. Dropped once the process is disposed.
     /// </summary>
-    internal void SendOrdered(string line, IReadOnlyList<ServerClient> clients)
+    internal void SendOrdered(string line, ServerClient? holder, IReadOnlyList<ServerClient> onlookers, bool aheadOfOutput = false)
     {
-        if (clients.Count == 0) return;
         lock (_turnChainLock)
         {
             if (_turnChainClosed) return;
+            var holds = aheadOfOutput && holder is not null;
+            if (holds) _pump.HoldForNotice();
             _turnChain = _turnChain.ContinueWith(
                     async _ =>
                     {
-                        foreach (var client in clients)
+                        try
                         {
-                            try { await client.WriteLineAsync(line, CancellationToken.None).ConfigureAwait(false); }
-                            catch (Exception ex) { ServerLog.Log($"Process {Id} notification not delivered: {ex.Message}"); }
+                            // Started here, so each client gets its lines in the chain's order, and bounded by its own write budget.
+                            foreach (var client in onlookers) _ = SendNoticeAsync(client, line);
+                            if (holder is not null) await SendNoticeAsync(holder, line).ConfigureAwait(false);
                         }
+                        finally { if (holds) _pump.NoticeSent(); }
                     },
                     CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default)
                 .Unwrap();
         }
+    }
+
+    private async Task SendNoticeAsync(ServerClient client, string line)
+    {
+        try { await client.WriteLineAsync(line, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) { ServerLog.Log($"Process {Id} notification not delivered: {ex.Message}"); }
     }
 
     // ── What the program says about itself, in-band (see OscSignals) ───────────────────────
@@ -3530,6 +3545,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>The secret names this process was started with (empty for none).</summary>
     public IReadOnlyList<string> SecretNames { get; }
+
+    /// <summary>The <c>auto</c> secrets this terminal was started without, because it was started as an agent (names only).</summary>
+    public IReadOnlyList<string> SecretsWithheld { get; init; }
 
     // ── Live upgrade (docs/design/live-upgrade.md) ──────────────────────────────────────────
 

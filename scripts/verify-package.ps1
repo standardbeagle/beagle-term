@@ -18,6 +18,9 @@ param(
     # The builders pass it: the app's own session server must be machine code (Precompile.targets). Not the default,
     # because a package from before that, or one built with BEAGLE_PRECOMPILE=off, is whole without it.
     [switch]$ExpectPrecompiled,
+    # The builders pass it: the payloads for WSL/SSH hosts are machine code ('on') or not ('off',
+    # BEAGLE_PRECOMPILE_PAYLOAD). Unchecked by default, for the same reason as above.
+    [ValidateSet('on', 'off')][string]$PayloadPrecompiled,
     # Only the machine-code checks (scripts/tests/precompiled.test.sh, on a stand-in package).
     [switch]$PrecompiledOnly
 )
@@ -30,8 +33,8 @@ $Path = (Resolve-Path $Path).Path
 $appBin = if ($Rid -like 'win-*') { 'BeagleTerm.exe' } else { 'BeagleTerm' }
 $problems = @()
 
-# Precompile.targets makes our files, PowerShell and ps-bash machine code for the server beside the app only. A payload
-# for a WSL/SSH host is uploaded over the user's own link and must not grow by it, nor change its hash for it.
+# Precompile.targets makes our files, PowerShell and ps-bash machine code, for the server beside the app and for the
+# payloads uploaded to WSL/SSH hosts.
 $precompilable = '^(BeagleTerm|XTerm|PsBash|Microsoft\.PowerShell)\.|^System\.Management\.Automation\.dll$'
 function Test-MachineCode([string]$File) {
     $stream = [System.IO.File]::OpenRead($File)
@@ -40,12 +43,18 @@ function Test-MachineCode([string]$File) {
         return $pe.HasMetadata -and $pe.PEHeaders.CorHeader.ManagedNativeHeaderDirectory.Size -gt 0
     } catch [System.BadImageFormatException] { return $false } finally { $stream.Dispose() }
 }
-foreach ($dir in @(Get-ChildItem (Join-Path $Path 'session-server') -Directory -ErrorAction SilentlyContinue)) {
-    $grown = @(Get-ChildItem $dir.FullName -Recurse -File -Filter *.dll | Where-Object { $_.Name -match $precompilable -and (Test-MachineCode $_.FullName) })
-    if ($grown.Count) { $problems += "session-server/$($dir.Name) carries precompiled files ($(($grown | ForEach-Object Name) -join ', ')): a payload publish was given BeaglePrecompile" }
+$runsFirst = @('BeagleTerm.SessionServer.dll', 'BeagleTerm.Core.dll', 'System.Management.Automation.dll')
+foreach ($dir in @(if ($PayloadPrecompiled) { Get-ChildItem (Join-Path $Path 'session-server') -Directory -ErrorAction SilentlyContinue })) {
+    if ($PayloadPrecompiled -eq 'on') {
+        $plain = @($runsFirst | Where-Object { -not (Test-Path (Join-Path $dir.FullName $_)) -or -not (Test-MachineCode (Join-Path $dir.FullName $_)) })
+        if ($plain.Count) { $problems += "session-server/$($dir.Name): $($plain -join ', ') missing or not precompiled, so a host's first connect would wait for the server to be compiled (Precompile.targets)" }
+    } else {
+        $grown = @(Get-ChildItem $dir.FullName -Recurse -File -Filter *.dll | Where-Object { $_.Name -match $precompilable -and (Test-MachineCode $_.FullName) })
+        if ($grown.Count) { $problems += "session-server/$($dir.Name) carries precompiled files ($(($grown | ForEach-Object Name) -join ', ')), but BEAGLE_PRECOMPILE_PAYLOAD is off" }
+    }
 }
 if ($ExpectPrecompiled) {
-    foreach ($name in @('BeagleTerm.SessionServer.dll', 'BeagleTerm.Core.dll', 'System.Management.Automation.dll')) {
+    foreach ($name in $runsFirst) {
         $file = Join-Path $Path $name
         if (-not (Test-Path $file)) { $problems += "missing $name (looked for as a precompiled file)" }
         elseif (-not (Test-MachineCode $file)) { $problems += "$name is not precompiled: the first shell would wait for it to be compiled (Precompile.targets)" }
