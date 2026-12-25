@@ -63,6 +63,8 @@ export interface Surface {
   published?: boolean;
   /** A program waits for the rows the user ticks in this table (docs/features/tbl.md). The daemon decides the state. */
   pick?: SurfacePick;
+  /** The button the user pressed, kept by the daemon until the surface asks something else: the answer was given. */
+  chosen?: { actionId: string; at?: string };
   /** Which host's daemon holds it. Stamped here, never by the daemon. */
   sessionManagerId: string;
 }
@@ -103,6 +105,12 @@ function parsePick(raw: unknown): SurfacePick | undefined {
   const p = raw as Record<string, unknown>;
   if (typeof p.id !== 'string' || (p.state !== 'waiting' && p.state !== 'returned' && p.state !== 'cancelled')) return undefined;
   return { id: p.id, state: p.state, rows: Array.isArray(p.rows) ? p.rows.filter((r): r is string => typeof r === 'string') : [] };
+}
+
+function parseChosen(raw: unknown): Surface['chosen'] {
+  const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  if (typeof r.actionId !== 'string') return undefined;
+  return { actionId: r.actionId, ...(typeof r.at === 'string' ? { at: r.at } : {}) };
 }
 
 const KINDS = new Set<SurfaceKind>(['markdown', 'table', 'chart', 'form', 'list', 'progress', 'frame']);
@@ -156,6 +164,7 @@ export function parseSurface(raw: unknown, sessionManagerId: string): Surface | 
     seq: typeof r.seq === 'number' ? r.seq : 0,
     updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : undefined,
     review: parseReview(r.review),
+    chosen: parseChosen(r.chosen),
     published: r.published === true,
     pick: parsePick(r.pick),
     sessionManagerId
@@ -326,7 +335,7 @@ function createSurfacesStore() {
 
     /** The user pressed an event action or submitted a form. Resolves to the refusal text, or null. */
     async act(s: Surface, actionId: string, values?: Record<string, unknown>,
-      opts?: { partial?: boolean }): Promise<string | null> {
+      opts?: { partial?: boolean; change?: boolean }): Promise<string | null> {
       const given = opts?.partial ? null : answerer?.(s, actionId, values);
       if (given) {
         const { refused, settled } = await given;
@@ -338,13 +347,18 @@ function createSurfacesStore() {
         sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id, actionId,
         ...(values ? { values } : {}),
         // Part of an answer still being sent (an interview's upload): it does not complete the review.
-        ...(opts?.partial ? { partial: true } : {})
+        ...(opts?.partial ? { partial: true } : {}),
+        // The user changes the answer they gave here: without it the daemon refuses a second press.
+        ...(opts?.change ? { change: true } : {})
       });
       if (outcome.ok) return null;
       if (settledElsewhere(outcome.error.payload)) {
         settleCopy(s);
         return null;
       }
+      // Pressed already, here or in another window: nothing went out twice, and the card shows what was chosen.
+      if (refusalCode(outcome.error.payload) === 'answer-given'
+        && byKey[surfaceKey(s.sessionManagerId, s.ownerProcessId, s.id)]?.chosen?.actionId === actionId) return null;
       ownActs.undo(surfaceAskedAs(s));
       return hostDidNotAnswer(outcome.error) ? notSentAway('its computer') : outcome.error.message;
     },

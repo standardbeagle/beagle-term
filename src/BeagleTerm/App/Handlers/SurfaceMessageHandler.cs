@@ -142,6 +142,9 @@ internal sealed class SurfaceMessageHandler : IMessageHandler
         // A part of an answer still coming (an interview sketch's upload): delivered, completes nothing.
         if (payload.TryGetProperty("partial", out var partial) && partial.ValueKind == JsonValueKind.True)
             rpcParams["partial"] = true;
+        // The user changes the answer they gave: without this a second press is refused.
+        if (payload.TryGetProperty("change", out var change) && change.ValueKind == JsonValueKind.True)
+            rpcParams["change"] = true;
         var reply = await _pipeline.SendAsync(sessionManagerId, "surface.action", rpcParams, scope);
         if (Finish(reply, scope, "surface.action") is null) return;
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)

@@ -48,13 +48,9 @@ Discovery: processes find the socket path via `BEAGLE_CONTROL_SOCKET` and `BEAGL
 
 Built-in PowerShell cmdlets for extending the terminal from within scripts:
 
+Only `Send-BeaglePluginMessage` is defined, and it is available only inside the GUI's plugin PowerShell session.
+
 ```powershell
-# Register a custom output type with a widget renderer
-Register-BeagleOutputType -Type "MyCustomType" -Widget "MyWidget"
-
-# Create a watch rule for notifications
-New-BeagleWatchRule -Name "my-rule" -Pattern "pattern" -Action "notify"
-
 # Send a message to a frontend plugin
 Send-BeaglePluginMessage -PluginName "my-plugin" -Type "data" -Payload @{ key = "value" }
 ```

@@ -34,6 +34,9 @@ Never edit a page. After a change to a model run `tman state-docs` (statewalk on
 `StateDocsTests` (fast gate) fails when a model and its page are out of step, and `tman state-docs -Check`
 compares the whole text, where statewalk is installed.
 
+The models under `models/window/` are the window's own lifecycles, driven against its TypeScript by a driver of their own (see
+"The window driver" below).
+
 Some models are checked only, because their cases are driven by .NET tests, by the page's own tests, or need two
 processes. They live in `models/checked/`, and each one's header says so in a line that begins `Checked only:` or `Check and TLC
 only:` and names what drives its cases, so its page says it too. `testwalk.kdl` names each directory once, with a glob
@@ -44,6 +47,21 @@ their headers.
 
 A model under `unprotected/` (beside its model, in either directory) is the model it names without its protection. It is evidence that the rule needs the
 protection, so it must fail `statewalk check`: generating the pages stops when one passes.
+
+## The window driver
+
+`src/BeagleTerm.Frontend/scripts/statewalk-driver.mjs` speaks the same protocol on node. Vite loads the window's modules
+with its server build (`$state` is a plain variable and effects do not run, so no component is driven), happy-dom stands in for the page, and the real message bus talks to the scenario, which plays the
+backend. Timers are node's mock timers, so a deadline passes at once. The scenarios are in
+`src/BeagleTerm.Frontend/src/test-setup/statewalk/`, one per fixture, listed in `scenarios.ts`; the type check covers them. It
+draws nothing: what is on screen, focus and typing stay with the mounted tests.
+
+- `a-chat-asking-for-its-agent` (`agent-chat-start.ts`): the start and end of an agent chat
+  (`stores/agent-chat-lifecycle.ts`), with the scenario as the host and as the component's calls to it.
+- `a-chat-taking-up-its-agent` (`agent-chat-attach.ts`): the same lifecycle for a chat that attaches to an agent which already
+  runs, with what the agent says before, during and after.
+- `a-terminal-tile-to-bring-back` (`terminal-tile-restore.ts`): one terminal tile after a reload (`stores/desktop-restore.ts`),
+  through the whole desktop store: its connects, the host's word on its terminal, and a tab or tile closed meanwhile.
 
 ## The driver
 
@@ -113,6 +131,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
   folders played by the driver. The hand-over to the thread's queue parks between its two saves (`chat.thread.saved`); a
   restart is a second queue over a copy of the files.
 - `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`): the same queue and judge in a project that moves separate work by itself.
+- `an-agent-chat` (`Chat/AgentChatJournalDriver`): the journal behind every agent chat over its real files; the driver plays the
+  agent. A restart is a second store and journal over the same files.
 - `chat-being-judged` (`Chat/ChatJudgeDriver`): the chat queue and the judge, with the model, the agent and the folders played
   by the driver. The judge's answer parks before the queue hears of it (`chat.judge.answered`).
 - `claude-asks-in-rounds` (`Durable/AnswersDriver`) and `lead-and-mate-over-a-file` (`Durable/MailboxDurableDriver`):
@@ -185,6 +205,8 @@ the poll inside `FleetMachinePoller.Run`.
 |---|---|---|
 | `lease-takeover-race` | `hub-restarting-holding-l1` (`Fleet/TakeoverDriver`) | `fleet.own.beforeRestore`, `fleet.route.owned` |
 | `lease-exit-race` | `runner-a-free-t1` (`Fleet/LeaseExitDriver`) | `fleet.lease.proven`, `fleet.lease.inserted` |
+| `reservation-exit-race` | `a-terminal-that-reserves-here` (`Fleet/ReservationExitDriver`) | `fleet.reserve.proven`, `fleet.reserve.started` |
+| `reservation-forward-race` | `a-terminal-that-reserves-on-hub` (`Fleet/ReservationForwardDriver`) | none: the real window backend runs between the two handlers, and the driver holds its request and its answer |
 | `lease-waiter-race` | `runner-a-held-l1-queued-on-c1` (`Fleet/WaiterDriver`) | `fleet.waiter.untied` |
 | `overuse-escalation-race` | `runner-a-agent-told` (`Fleet/EscalationDriver`) | `fleet.overuse.escalating`, `fleet.overuse.asked` |
 | `machine-poll-race` | `runner-a-hold-waiting` (`Fleet/PollDriver`) | the fake tman's `poll.started`, `poll.printed` |
@@ -199,6 +221,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `window-subscription` | `window-subscription` (`Hosts/WindowSubscriptionDriver`) | none: the real `DaemonDesktopBackend`, `HostLinks`, routes and forwarding over two connections without a transport, one host used by two names, with a tab on it or without |
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
 | `answer-is-heard` | `agent-asked-without-waiting` (`Durable/AnswerHeardDriver`) | none (the hooks are its order) |
+| `pressed-button` | `a-page-with-buttons` (`Durable/PressedButtonDriver`) | none (its two overlaps are in `SurfaceRpcTests.UnheardAnswers`) |
 | `answer-twice-race` | `one-question-in-two-windows` (`Durable/AnswerTwiceRaceDriver`) | `surface.action.checked`, `post.answer.addressed` |
 | `answer-changed-race` | `a-question-a-program-may-change` (`Follow/AnswerChangedDriver`) | `post.answer.addressed` |
 | `prompt-answer-race` | `one-prompt-on-two-devices` (`Activity/PromptAnswerDriver`) | `prompt.answer.checked` |

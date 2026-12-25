@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.App.Handlers;
 
@@ -288,6 +289,7 @@ internal sealed partial class DaemonDesktopBackend
         bool ok = false;
         JsonElement? result = null;
         string? reason = "failed";
+        Func<JsonElement?, Task>? giveBack = null;
         try
         {
             var method = Str(p, "method");
@@ -345,7 +347,19 @@ internal sealed partial class DaemonDesktopBackend
                 if (home is not null && ReferenceEquals(home, from)) { home = null; reason = "unreachable"; }
                 if (home is not null)
                 {
-                    var r = await home.SendRequestAsync(method, args, cts.Token).ConfigureAwait(false);
+                    // A reservation is waited for past the budget: the owner can still grant it, and nothing else would end it then.
+                    var reserves = method == "fleet.reserve";
+                    var answering = home.SendRequestAsync(method, args, reserves ? CancellationToken.None : cts.Token);
+                    if (reserves)
+                    {
+                        giveBack = granted => GiveReservationBackAsync(home, granted, args);
+                        if (await Task.WhenAny(answering, Task.Delay(Timeout.Infinite, cts.Token)).ConfigureAwait(false) != answering)
+                        {
+                            _ = GiveBackLateAsync(answering, giveBack);
+                            throw new TimeoutException();
+                        }
+                    }
+                    var r = await answering.ConfigureAwait(false);
                     if (r.Error is { } error)
                     {
                         var why = error.Data is { ValueKind: JsonValueKind.Object } d && d.TryGetProperty("reason", out var w)
@@ -365,16 +379,65 @@ internal sealed partial class DaemonDesktopBackend
         {
             DiagnosticLog.Log($"[DaemonDesktopBackend] fleet forward failed: {ex.GetType().Name}");
             ok = false;
-            reason = "failed";
+            reason = ex is TimeoutException ? "timeout" : "failed";
+        }
+        // Its link is down, so its terminal has been told that the window is gone, and nobody will use what was granted.
+        if (ok && giveBack is not null && !IsLive(from))
+        {
+            await giveBack(result).ConfigureAwait(false);
+            return;
         }
         try
         {
-            await from.SendRequestAsync("fleet.forwardResult", new { forwardId, ok, result = ok ? result : null, reason = ok ? null : reason })
+            var told = await from.SendRequestAsync("fleet.forwardResult", new { forwardId, ok, result = ok ? result : null, reason = ok ? null : reason })
                 .ConfigureAwait(false);
+            // Nobody waited for it any more. An answer that never came proves nothing: the terminal may have its reservation.
+            if (ok && giveBack is not null && told.Result is { ValueKind: JsonValueKind.Object } t
+                && t.TryGetProperty("settled", out var settled) && settled.ValueKind == JsonValueKind.False)
+                await giveBack(result).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[DaemonDesktopBackend] fleet.forwardResult not delivered: {ex.GetType().Name}");
+        }
+    }
+
+    private bool IsLive(ISessionBridge bridge)
+    {
+        lock (_liveGate) return _live.Values.Any(s => ReferenceEquals(s.Bridge, bridge));
+    }
+
+    /// <summary>The owner's answer to a reservation whose terminal was already told that it timed out.</summary>
+    private static async Task GiveBackLateAsync(Task<JsonRpcResponse> answering, Func<JsonElement?, Task> giveBack)
+    {
+        try
+        {
+            var r = await answering.ConfigureAwait(false);
+            if (r.Error is null) await giveBack(r.Result).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[DaemonDesktopBackend] fleet forward: a reservation's late answer never came: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>
+    /// Ends a reservation the owner granted and its terminal was never told of. If this fails, the terminal's exit ends it
+    /// (FleetRpcHandler.ForwardExit). Model: tests/Statewalk/models/reservation-forward-race.kdl.
+    /// </summary>
+    private async Task GiveReservationBackAsync(ISessionBridge home, JsonElement? granted, IReadOnlyDictionary<string, object?> reserved)
+    {
+        if (granted is not { ValueKind: JsonValueKind.Object } g || !g.TryGetProperty("allocation", out var a)
+            || a.ValueKind != JsonValueKind.Object || Str(a, "id") is not { } id) return;
+        try
+        {
+            var args = new Dictionary<string, object?>(StringComparer.Ordinal) { ["allocationId"] = id, ["onBehalfOf"] = reserved["onBehalfOf"] };
+            var r = await home.SendRequestAsync("fleet.unreserve", Window.Into(args)).ConfigureAwait(false);
+            if (r.Error is { } error) DiagnosticLog.Log($"[DaemonDesktopBackend] fleet forward: an unused reservation was not given back: {error.Message}");
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[DaemonDesktopBackend] fleet forward: an unused reservation was not given back: {ex.GetType().Name}");
         }
     }
 }

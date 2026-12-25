@@ -42,9 +42,12 @@ survive GUI reloads and reconnects but not a daemon restart.
   (BEAGLE_PROCESS_ID, `%N`) and never taken from the caller. `emitter` is filled in from the same
   resolution.
 - `kind` is fixed once posted. A different kind needs a new id.
-- `placement`: `panel` (the default), `pinned`, `overlay`, `inline`. The strip above a terminal's
-  output draws `pinned` (collapsed to a line) and `panel`. Overlay and inline placements are not
-  drawn yet. An interview (`app: "beagle-interview/1"`) is the exception, whatever its placement:
+- `placement`: `panel` (the default), `pinned`, `overlay`, `inline`. In a terminal pane, the strip above
+  the output shows `pinned` notes collapsed to a line. `panel` surfaces appear as pane tabs
+  (`PaneTabs`). On hosts that support posts, interviews and other surfaces awaiting an answer appear
+  in the post column regardless of placement; the terminal shows a marker that opens the post. On
+  hosts without post support, the strip shows interview chips. The strip draws `panel` surfaces only where there is no pane around it.
+  Overlay and inline placements are not drawn yet. An interview (`app: "beagle-interview/1"`) is the exception, whatever its placement:
   see Apps below.
 - `state`: `fresh`, `stale` (the emitter is recomputing), `closed` (the owner exited; see below).
 
@@ -78,6 +81,24 @@ survive GUI reloads and reconnects but not a daemon restart.
 `surface.action` refuses a non-event action, because the daemon never runs anything. A frame may raise
 an action id it never declared, so a page can define its own buttons. When the user dismisses a
 surface, the owner receives a `dismissed` event.
+
+### A press is kept on the surface
+
+The daemon records the declared `event` button the user pressed on the surface (`chosen: {actionId, at}`), in the step that queues the
+event. Every window marks that button, quiets the others and says who was told, also after a reload. A press that did
+not arrive is said on the card, and the buttons stay usable.
+
+- Another press is refused (`answer-given`) and tells the emitter nothing. **Change answer** sends `change: true`: one new
+  event, and the message about it names the button it replaces. The latest event is the answer. The same button can be sent again that way
+  once the emitter heard the first press.
+- A post or update that asks something else (kind, title, data or buttons) is a new question: nothing is chosen. So is posting
+  the same page after the press was heard, and a new wait. The same page posted before that keeps the press, and so does a
+  `surface.update` that changes none of these (`state`, `placement`).
+- A button meant to be pressed often (Refresh, Next) works again each time its emitter posts the page in reply, or can be an
+  action the frame raises itself.
+- An action a frame raises without declaring it is not kept: each one is an event (a page with its own controls).
+
+Modelled in [pressed-button](../states/pressed-button.md).
 
 Events are kept until they are heard. An event is written to `posts.db` (`unheard_answers`), with the answer on its
 post, before the waiting terminal is woken, so a lost reply, a daemon crash or a live upgrade does not lose it. The states
@@ -197,6 +218,13 @@ ended-record bounds and the renderer, and the two would drift. The CLI keeps the
 looks for (`bctl widget publish`), and `bctl widget <id>` still reads a drawn widget's data
 from the window.
 
+**Links.** The page cannot open anything itself. When the user follows a link in it (click, middle click, Enter), the frame hands the address
+to the window: `http(s)` opens in the user's browser or a browser panel as their setting says (a middle click: always their browser), with the
+host's localhost port forwarded, and `mailto:` and `tel:` in the app for it. A localhost page that cannot be brought here is not opened. The page stays where it is, and a line under it
+says which address was opened. Any other address, a relative one included, is not opened, and the line says why. `#part` scrolls, a
+`javascript:` link does not run and the line says so (give the page a button), and a link whose click the page cancels stays the page's. A
+click made by the page's script opens nothing (`page-links.ts`).
+
 ## Lifetime
 
 - When the owner exits, its unpinned surfaces are removed (`surface.removed {reason:"owner-exited"}`).
@@ -238,7 +266,7 @@ post (`post.answer`) and an answer that was kept while the host was away: whethe
 and recorded, under the lock that queues the answer. The later one is refused with `reason: "answered"` and
 where the first was given, and the program hears nothing of it. The window and the phone then show the answer
 that was given. Each order of two answers is in `tests/Statewalk/models/answer-twice-race.kdl`. A surface
-nobody waits on takes every press, as before.
+nobody waits on keeps its press too ([below](#a-press-is-kept-on-the-surface)).
 
 **Dismissing archives.** A user's dismiss of a pending review is filed as `dismissed`, so the
 archive shows that a question was put and turned down. Closing a surface that was never pending
@@ -400,6 +428,5 @@ simulated, not yet in the window.
 - OSC and terminal-socket carriers, including the socket's token and `beagle-terminal.kdl` entries.
 - Overlay and inline placements, and moving a surface between placements.
 - A `surface` keymap context (action `key`s are shown in tooltips but not bound).
-- Surfaces in agent chats (`/claude`): the strip is drawn for terminals only.
 - E2E on WSL and SSH. A local daemon + `bctl mcp` round trip (post, pin, refuse, ask → press →
   answer) has been run by hand. The frontend is covered by unit tests only.

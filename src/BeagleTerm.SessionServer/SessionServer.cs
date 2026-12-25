@@ -352,7 +352,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     public string AuthKey { get; }
 
-    public SessionServer() : this(isolatedStateRoot: null)
+    /// <summary>The remote daemon. <paramref name="desktops"/> is the user's, opened by <see cref="DesktopStoreStart"/>, and this server's from here on.</summary>
+    public SessionServer(SessionStore desktops) : this(isolatedStateRoot: null, desktops: desktops)
     {
     }
 
@@ -609,6 +610,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
 
+    internal System.Collections.Concurrent.ConcurrentDictionary<string, SessionManagerInstance> SessionManagersForTests => _sessionManagers;
+
     /// <summary>Test seam: the queue this daemon works off.</summary>
     internal Backlog.BacklogService BacklogForTests => _backlogHandler.Service;
 
@@ -635,7 +638,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal static SessionServer CreateSuccessorForTests(SessionServer donor) =>
         new(donor._isolatedStateRoot ?? throw new InvalidOperationException("only an isolated test daemon has a test successor"), donor._hubForTests) { AdoptsFromDonor = true };
 
-    private SessionServer(string? isolatedStateRoot, bool hubForTests = false)
+    private SessionServer(string? isolatedStateRoot, bool hubForTests = false, SessionStore? desktops = null)
     {
         _isolatedStateRoot = isolatedStateRoot;
         _hubForTests = hubForTests;
@@ -662,7 +665,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // An /acp agent's commands run as terminals of this daemon (ACP client terminals: AcpTerminalHost).
         _acpHandler.UseProcesses(_processHandler);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
-        _desktopStore = new SessionStore(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
+        _desktopStore = desktops ?? new SessionStore(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
         _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess, OpenMailboxes(isolatedStateRoot));
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
@@ -689,6 +692,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Where a process came from (docs/features/provenance.md): this host's terminals, and the window for the rest.
         _provenanceHandler = new Provenance.ProvenanceRpcHandler(_processHandler, _messageHandler, _desktopHandler.DesktopsByDaemonProcess)
         {
+            HoldsShell = tab => _smHandler!.Holds(SmStopSelector.Key(tab)),
             Feed = _desktopHandler.Feed,
         };
         // A real daemon's engine only (Program): a test daemon answers smartcd.lookup with nothing.
@@ -765,7 +769,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// Nothing in production passes a nonzero seed (<c>LocalSessionBridge</c> spawns a bare
     /// <c>--local</c>), and discovery records whatever path was bound, so the pid costs it nothing.
     /// </param>
-    public SessionServer(int port)
+    /// <param name="desktops">The user's desktops, opened by <see cref="DesktopStoreStart"/>; null opens this server's own file.</param>
+    public SessionServer(int port, SessionStore? desktops = null)
     {
         _localMode = true;
         _socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build(
@@ -800,7 +805,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // An /acp agent's commands run as terminals of this daemon (ACP client terminals: AcpTerminalHost).
         _acpHandler.UseProcesses(_processHandler);
         _operationHandler = new OperationRpcHandler(_operations, _processHandler, _clients);
-        _desktopStore = new SessionStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
+        _desktopStore = desktops ?? new SessionStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "desktops.db"));
         _desktopHandler = new DesktopRpcHandler(new LayoutService(_desktopStore, msg => ServerLog.Log(msg), keepsAWindowTab: false));
         _messageHandler = new MessageRpcHandler(_processHandler, _desktopHandler.DesktopsByDaemonProcess, OpenMailboxes(_isolatedStateRoot));
         _surfaceHandler = new Surfaces.SurfaceRpcHandler(_messageHandler.Resolve);
@@ -827,6 +832,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Where a process came from (docs/features/provenance.md): this host's terminals, and the window for the rest.
         _provenanceHandler = new Provenance.ProvenanceRpcHandler(_processHandler, _messageHandler, _desktopHandler.DesktopsByDaemonProcess)
         {
+            HoldsShell = tab => _smHandler!.Holds(SmStopSelector.Key(tab)),
             Feed = _desktopHandler.Feed,
         };
         // A real daemon's engine only (Program): a test daemon answers smartcd.lookup with nothing.
@@ -1581,6 +1587,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Summarizer = _stateSummarizer,
         };
         _processHandler.TurnStartedAt = publisher.TurnStartedAt;
+        _processHandler.StateSince = publisher.StateSince;
         return publisher;
     }
 
@@ -1795,6 +1802,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     public void RecordAndSaveOnSignal()
     {
+        // First: a hand-over that has not told the successor yet stops here, and does not take away what is recorded next.
+        lock (_endMarks) _goingDown = true;
         if (!HandedOver)
         {
             try { _shutdown?.RecordAtFinalStop(); }
@@ -2489,8 +2498,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("operation", () => _operationHandler.CleanupClient(client.Id));
         RunCleanupStep("check", () => _checkHandler.CleanupClient(client.Id));
         RunCleanupStep("events", () => _eventHandler.CleanupClient(client.Id));
-        RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));
         RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
+        // After "desktop", which takes a window off the list of those that can be asked: what this gives back goes to another.
+        RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));
         RunCleanupStep("msg", () => _messageHandler.CleanupClient(client.Id));
         RunCleanupStep("provenance", () => _provenanceHandler.CleanupClient(client.Id));
         RunCleanupStep("smartcd", () => _smartCdHandler.CleanupClient(client.Id));
@@ -2946,6 +2956,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             _follow.Dispose();
             _messageHandler.Mailboxes.Freeze();
         }
+        // Before anything is taken down: a hand-over under way decides whose the terminals are.
+        await HandoverDecidedAsync().ConfigureAwait(false);
         _messageHandler.StopDeliveries();
 
         _acceptCts?.Cancel();
@@ -3066,6 +3078,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             try { await _transcripts.DisposeAsync(); } catch { }
         }
         // After every handler: the desktop handler's last writes go through this connection.
+        RunDisposeStep("desktop-copies", () => _desktopCopies?.Dispose());
         RunDisposeStep("desktop-store", _desktopStore.Dispose);
         // A test daemon that handed over shares its root with its successor (CreateSuccessorForTests).
         if (_isolatedStateRoot is not null && !HandedOver && !KeepStateRootOnDisposeForTests)

@@ -179,4 +179,5 @@
 
   <Import Project="..\BeagleTerm.Core\PowerShell\PowerShellLogging.props" />
 
+  <Import Project="..\..\Precompile.targets" />
 </Project>
