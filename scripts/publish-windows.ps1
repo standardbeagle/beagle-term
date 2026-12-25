@@ -167,7 +167,9 @@ if (-not $env:BEAGLE_COMMIT_DATE) {
 }
 # The app and its local server load the same copies of the shared files, so both publishes precompile them
 # (Precompile.targets). The payload publishes the app runs through Exec do not get the property.
-$precompile = '-p:BeaglePrecompile=true'
+# BEAGLE_PRECOMPILE=off builds a package without it.
+$precompiled = $env:BEAGLE_PRECOMPILE -ne 'off'
+$precompile = "-p:BeaglePrecompile=$("$precompiled".ToLowerInvariant())"
 dotnet publish $project -c $Configuration -r $rid -o $publishDir $precompile @versionArgs @(Get-FleetMsBuildArgs)
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
 
@@ -321,7 +323,7 @@ Copy-Notice -Destination $publishDir
 # Delegated to scripts/verify-package.ps1 so the "is this shippable" rules live in one
 # place and can be run (and tested) against any package directory independently.
 Write-Host "==> Verifying package" -ForegroundColor Cyan
-& (Join-Path $PSScriptRoot 'verify-package.ps1') -Path $publishDir -Rid $rid
+& (Join-Path $PSScriptRoot 'verify-package.ps1') -Path $publishDir -Rid $rid -ExpectPrecompiled:$precompiled
 if ($LASTEXITCODE -ne 0) { throw "Package verification failed — refusing to ship a broken build." }
 
 $size = '{0:N0} MB' -f ((Get-ChildItem $publishDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)

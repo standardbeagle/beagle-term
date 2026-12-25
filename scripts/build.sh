@@ -198,10 +198,17 @@ lane_join() { # <name>: wait for it, print what it said, fail the build if it fa
     done
 }
 
-# Restore once for all RIDs, before anything runs side by side: every later step is --no-restore.
+# The app and the session server beside it ship as machine code (Precompile.targets), so the first shell does not
+# wait for them to be compiled. BEAGLE_PRECOMPILE=off builds without it. Never passed to a payload publish.
+PRECOMPILE_ARG="-p:BeaglePrecompile=true"
+VERIFY_ARGS=(-ExpectPrecompiled)
+if [ "${BEAGLE_PRECOMPILE:-}" = off ]; then PRECOMPILE_ARG="-p:BeaglePrecompile=false"; VERIFY_ARGS=(); fi
+
+# Restore once for all RIDs, before anything runs side by side: every later step is --no-restore. The restore is what
+# fetches the compiler that precompiling needs.
 step "Restoring packages..."
-dotnet restore "$PROJECT"
-dotnet restore "$SESSION_SERVER"
+dotnet restore "$PROJECT" "$PRECOMPILE_ARG"
+dotnet restore "$SESSION_SERVER" "$PRECOMPILE_ARG"
 [ "${BEAGLE_NO_WEB:-}" = "1" ] || dotnet restore "$WEB_HOST"
 
 # Build frontend once upfront, then skip per-RID with SkipFrontend.
@@ -237,6 +244,7 @@ publish_local_server() { # <rid> <stage>
     dotnet publish "$SESSION_SERVER" \
         -c "$CONFIGURATION" \
         -r "$1" \
+        "$PRECOMPILE_ARG" \
         -p:SkipSessionServer=true \
         -p:SkipFrontend=true \
         -o "$2" \
@@ -263,6 +271,7 @@ publish_app() { # <rid>; publish_local_server has already filled "$LANE_LOGS/ser
         -c "$CONFIGURATION" \
         -r "$rid" \
         -o "$outdir" \
+        "$PRECOMPILE_ARG" \
         -p:SkipFrontend=true \
         -p:SkipSessionServer=true \
         --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
@@ -537,7 +546,7 @@ step "Verifying packages"
 verify_failed=0
 for rid in "${RIDS[@]}"; do
     outdir="$PUBLISH_DIR/$rid"
-    if pwsh -NoProfile -File "$REPO_ROOT/scripts/verify-package.ps1" -Path "$outdir" -Rid "$rid"; then
+    if pwsh -NoProfile -File "$REPO_ROOT/scripts/verify-package.ps1" -Path "$outdir" -Rid "$rid" ${VERIFY_ARGS[@]+"${VERIFY_ARGS[@]}"}; then
         echo "  $rid: ok"
     else
         verify_failed=1
