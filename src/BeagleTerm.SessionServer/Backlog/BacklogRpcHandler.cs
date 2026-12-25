@@ -21,6 +21,8 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <item><c>backlog.remove {id}</c>, <c>backlog.reorder {id, beforeId? | position?, priority? | priority, rank, from, order?}</c> → <c>{item, undo}</c>,
 /// <c>backlog.update {id, priority?, title?, prompt?}</c>, <c>backlog.retry {id}</c>,
 /// <c>backlog.clear {project?}</c> (forgets ended items: "Clear finished").</item>
+/// <item><c>backlog.choseHost {host}</c>: the host the user last added to from a window here (<see cref="BacklogChoices"/>);
+/// <c>choices</c> in <c>backlog.list</c> and <c>backlog.state</c> says it, and each project's last agent and priority.</item>
 /// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
 /// <item><c>backlog.sources {}</c> → <c>{sources, kinds}</c>; <c>backlog.addSource {project, kind, settings, agent?}</c> →
 /// <c>{source}</c>; <c>backlog.removeSource {id}</c> → <c>{id, removed, dropped}</c> (DESIGN.md §8). A subscriber hears
@@ -46,6 +48,9 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
 
     internal BacklogService Service { get; }
 
+    /// <summary>What the user last chose when adding from a window; in memory unless the daemon gives it a file.</summary>
+    internal BacklogChoices Choices { get; init; } = new(null);
+
     /// <summary>The configured sources and their adapters; null on a daemon wired without them (tests).</summary>
     internal BacklogSources? Sources { get; }
 
@@ -64,10 +69,17 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         Service = service;
         Sources = sources;
         _projects = projects;
-        if (sources is not null) sources.Changed = BroadcastSources;
-        Service.Changed = i => Broadcast("backlog.changed", new { item = Wire(i) });
-        Service.Removed = id => Broadcast("backlog.removed", new { id });
-        Service.StateChanged = () => Broadcast("backlog.state", StateWire());
+        if (sources is not null) sources.Changed = () => Announcements.Say(BroadcastSources);
+        // As it stands when it is said: another thread may have changed or removed it since.
+        Service.Changed = i => Announcements.Say(() =>
+        {
+            if (Service.Store.Get(i.Id) is { } now) Broadcast("backlog.changed", new { item = Wire(now) });
+        });
+        Service.Removed = id => Announcements.Say(() =>
+        {
+            if (Service.Store.Get(id) is null) Broadcast("backlog.removed", new { id });
+        });
+        Service.StateChanged = () => Announcements.Say(() => Broadcast("backlog.state", StateWire()));
         On("backlog.add", HandleAdd);
         On("backlog.list", HandleList);
         On("backlog.plan", HandlePlan);
@@ -78,6 +90,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         On("backlog.resume", (c, r, ct) => HandlePause(c, r, false, ct));
         On("backlog.retry", HandleRetry);
         On("backlog.clear", HandleClear);
+        On("backlog.choseHost", HandleChoseHost);
         On("backlog.sources", HandleSources);
         On("backlog.addSource", HandleAddSource);
         On("backlog.removeSource", HandleRemoveSource);
@@ -96,7 +109,11 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
     /// <summary>Tells subscribers the sources changed, once per actual change (a pull that changed nothing says nothing).</summary>
     private void BroadcastSources()
     {
-        if (_subscribers.IsEmpty) return;
+        if (_subscribers.IsEmpty)
+        {
+            _lastSourcesLine = null; // nobody heard this change: whoever comes next has not heard the last line said
+            return;
+        }
         var line = JsonRpcProtocol.SerializeNotification("backlog.sources", new { sources = SourcesWire() });
         if (Interlocked.Exchange(ref _lastSourcesLine, line) == line) return;
         foreach (var c in _subscribers.Values) _ = c.WriteLineAsync(line, CancellationToken.None);
@@ -105,6 +122,8 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
     internal void CleanupClient(string clientId) => _subscribers.TryRemove(clientId, out _);
 
     internal int SubscriberCountForTest => _subscribers.Count;
+
+    internal Announcements Announcements { get; } = new("backlog");
 
     private void Broadcast(string method, object payload)
     {
@@ -176,7 +195,37 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             threads = Service.ThreadCount,
             finishedWaiting = Service.FinishedWaitingCount,
             capacity = new { provider, state, text },
+            choices = ChoicesWire(),
         };
+    }
+
+    private object ChoicesWire()
+    {
+        var host = Choices.Host;
+        return new
+        {
+            projects = Choices.Projects.Select(c => new { project = c.Project, agent = c.Agent, priority = c.Priority, at = c.At }).ToArray(),
+            host = host is null ? null : new { host = host.Host, at = host.At },
+        };
+    }
+
+    /// <summary>What the Add form opens with next time: the user added to that host's backlog from a window of this computer.</summary>
+    private async Task HandleChoseHost(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        if (!client.IsWindow)
+        {
+            await RefuseAsync(client, request, "Only the user's window can do that", "window-only", ct);
+            return;
+        }
+        if (Clean(request.GetStringParam("host"), BacklogChoices.MaxHostChars) is not { } host || host.Any(char.IsControl))
+        {
+            await RefuseAsync(client, request, "A host is required", "bad-request", ct);
+            return;
+        }
+        await Choices.ChoseHostAsync(host);
+        Broadcast("backlog.state", StateWire());
+        await client.ReplyAsync(request, new { host }, ct);
     }
 
     // ---- handlers --------------------------------------------------------------------------------------------
@@ -265,6 +314,12 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             return;
         }
         ServerLog.Log($"backlog: queued {item.Id} ({item.Agent}, {item.Priority}) in {item.ProjectName} from {item.Source?.Kind}");
+        // What an agent queues is not the user's choice, whatever it says the item came from.
+        if (client.IsWindow)
+        {
+            await Choices.ChoseAsync(item.Project, item.Agent, item.Priority);
+            Broadcast("backlog.state", StateWire());
+        }
         await client.ReplyAsync(request, new { item = Wire(item) }, ct);
     }
 
@@ -272,6 +327,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
     private (ProjectEntry? Entry, IReadOnlyList<ProjectEntry> Ambiguous) ResolveProject(string reference)
     {
         var (entry, ambiguous) = _projects.Find(reference);
+        if (entry is not null) entry = _projects.Use(entry.Key);
         if (entry is not null || ambiguous.Count > 0 || !Path.IsPathRooted(reference) || !Directory.Exists(reference))
             return (entry, ambiguous);
         var identity = ResolveRepo(reference);
@@ -281,7 +337,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             if (Opened is { } opened) opened(reference, identity);
             else _projects.Record(reference, identity, opened: true);
         }
-        return (_projects.Get(key), []);
+        return (_projects.Use(key), []);
     }
 
     private static bool TryReadEstimate(JsonRpcRequest request, out BacklogEstimate? estimate)
@@ -332,6 +388,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         if (request.GetParam("subscribe") is { ValueKind: JsonValueKind.True })
         {
             _subscribers[client.Id] = client;
+            _lastSourcesLine = null; // it has not heard the last line said, and may be about to read a list that differs from it
             if (LateRegistration.UndoIfClientGone(client, () => _subscribers.TryRemove(client.Id, out _))) return;
         }
         if (request.IsNotification) return;
@@ -354,6 +411,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             threads = Service.ThreadCount,
             finishedWaiting,
             capacity = new { provider, state, text },
+            choices = ChoicesWire(),
             host = Service.Host,
             persistent = Service.Store.IsPersistent,
             daemonInstanceId = SessionServer.InstanceId,

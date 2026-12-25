@@ -272,6 +272,24 @@ internal sealed class EventBridge : IDisposable
                 () => manager.OlderServerAttached += onOlder,
                 () => manager.OlderServerAttached -= onOlder);
 
+            // A host that keeps an early build for now: a STATUS for its tag (which build, until when), never a message.
+            EventHandler<EarlyBuildAttachedEventArgs> onEarly = (_, e) =>
+            {
+                try
+                {
+                    _sender.Send("connection:earlyBuildAttached", new
+                    {
+                        connectionKey = e.ConnectionKey,
+                        build = e.Mark.Build,
+                        until = e.Mark.Until.ToUnixTimeMilliseconds(),
+                    });
+                }
+                catch (Exception ex) { DiagnosticLog.Log($"Failed to send connection:earlyBuildAttached for {e.ConnectionKey}: {ex.Message}"); }
+            };
+            _tracker.Track(
+                () => manager.EarlyBuildAttached += onEarly,
+                () => manager.EarlyBuildAttached -= onEarly);
+
             // A replace stopped waiting and started (the daemon's grace ran out, every terminal went idle, or the
             // user said now): the window turns "replaces when idle" into progress.
             EventHandler<OlderServerAttachedEventArgs> onReplacing = (_, e) =>
@@ -312,11 +330,22 @@ internal sealed class EventBridge : IDisposable
             // records the new daemon in the same ledger — read after the health round trip, the
             // "before" could already be the "after".
             EventHandler<SessionBridgeReconnectedEventArgs> onReconnected = (_, e) =>
-                _ = ReportDaemonOnReconnectAsync(e.Key, e.NewBridge, _registry?.Daemons.For(e.Key),
-                    _registry?.BridgeClients.For(e.Key));
+                _ = ReportDaemonOnReconnectAsync(e.Key, e.NewBridge, _registry?.Daemons.For(e.Key));
             _tracker.Track(
                 () => manager.BridgeReconnected += onReconnected,
                 () => manager.BridgeReconnected -= onReconnected);
+
+            // However it was made: a reconnect, or a connect after the user disconnected a host whose link had
+            // dropped. The host may still hold the connection before it. Which one that was is read now, for the
+            // same reason as the daemon above.
+            EventHandler<SessionBridgeConnectedEventArgs> onConnected = (_, e) =>
+            {
+                if (e.Config.ConnectionKey is { } key)
+                    _ = EndPreviousConnectionAsync(key, e.Bridge, _registry?.BridgeClients.For(key));
+            };
+            _tracker.Track(
+                () => manager.BridgeConnected += onConnected,
+                () => manager.BridgeConnected -= onConnected);
         }
     }
 
@@ -325,8 +354,7 @@ internal sealed class EventBridge : IDisposable
     /// answered for this host, sends <c>connection:daemonRestarted</c>. Best effort: a health
     /// call that fails proves nothing, and the per-session verdicts still decide every pane.
     /// </summary>
-    private async Task ReportDaemonOnReconnectAsync(string connectionKey, ISessionBridge bridge, string? before,
-        string? previousClient = null)
+    private async Task ReportDaemonOnReconnectAsync(string connectionKey, ISessionBridge bridge, string? before)
     {
         if (_registry is null || _disposed) return;
         try
@@ -334,10 +362,6 @@ internal sealed class EventBridge : IDisposable
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var response = await bridge.SendRequestAsync("health", null, cts.Token).ConfigureAwait(false);
             if (response.IsError || response.Result is not { ValueKind: System.Text.Json.JsonValueKind.Object } result) return;
-            var currentClient = result.TryGetProperty("clientId", out var clientEl)
-                && clientEl.ValueKind == System.Text.Json.JsonValueKind.String ? clientEl.GetString() : bridge.ClientId;
-            await SupersedePreviousConnectionAsync(connectionKey, bridge, previousClient, currentClient, cts.Token)
-                .ConfigureAwait(false);
             if (!result.TryGetProperty("instanceId", out var idEl)
                 || idEl.ValueKind != System.Text.Json.JsonValueKind.String) return;
             var instanceId = idEl.GetString();
@@ -379,6 +403,14 @@ internal sealed class EventBridge : IDisposable
 
     /// <summary>How this backend declares itself a window to a session server (local, or the web host's remote).</summary>
     public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
+
+    private async Task EndPreviousConnectionAsync(string connectionKey, ISessionBridge bridge, string? previousClient)
+    {
+        if (string.IsNullOrEmpty(previousClient) || _disposed) return;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try { await SupersedePreviousConnectionAsync(connectionKey, bridge, previousClient, bridge.ClientId, cts.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { DiagnosticLog.Log($"[EventBridge] {connectionKey} did not answer about our earlier connection"); }
+    }
 
     /// <summary>
     /// Tells a host whose link came back that this window's PREVIOUS connection to it is dead

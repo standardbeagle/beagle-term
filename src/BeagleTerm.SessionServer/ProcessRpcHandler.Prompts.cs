@@ -20,6 +20,23 @@ internal sealed class AnsweredPrompt(string promptId, string fingerprint)
     public long AwaySince { get => Volatile.Read(ref _awaySince); set => Volatile.Write(ref _awaySince, value); }
 }
 
+/// <summary>
+/// An arrow a press typed, until the program's highlight shows that it was read. Until then an Enter would be read after it and
+/// take another choice than the screen shows.
+/// </summary>
+/// <param name="from">The highlighted choice when it was typed.</param>
+/// <param name="outputAt">When the program had last printed by then.</param>
+internal sealed class UnseenArrow(string fingerprint, int from, DateTime? outputAt)
+{
+    private int _watched;
+
+    public string Fingerprint => fingerprint;
+    public int From => from;
+    public DateTime? OutputAt => outputAt;
+    /// <summary>True for the first caller, who starts its watch.</summary>
+    public bool TakeWatch() => Interlocked.Exchange(ref _watched, 1) == 0;
+}
+
 /// <summary>One choice for a button: the program's exact words, and for a question BeagleTerm knows, what it does.</summary>
 internal sealed record PromptChoiceView(
     [property: JsonPropertyName("index")] int Index,
@@ -45,6 +62,9 @@ internal sealed record PromptView(
 /// <item>A press names the id and the choice's exact words. The daemon reads the screen again under the terminal's lock for
 /// typed input and right before each key. Anything but that same question ends the press; nothing is chosen.</item>
 /// <item>The highlight is moved one arrow at a time and read back; Enter is pressed once, on the choice that was pressed.</item>
+/// <item>An arrow the program has not shown an effect of may still be waiting for it. Until the highlight has moved, or the
+/// question has been away for <see cref="PromptAwayFor"/> by the program's own doing, no press types anything: the program would read the arrow first and
+/// the Enter would take another choice.</item>
 /// <item>Only the user's window may press (the phone goes through one). An agent or <c>bctl</c> is refused.</item>
 /// <item>An answered question is not offered again while it stays up, not even when the screen is blank for a moment as the
 /// program redraws. Once it has been away for <see cref="PromptAwayFor"/>, the same words are a new question. The daemon
@@ -52,8 +72,10 @@ internal sealed record PromptView(
 /// answered in its terminal.</item>
 /// </list>
 ///
-/// The model is <c>tests/Statewalk/models/prompt-answer-race.kdl</c>. One gap stays: the program could change its question in
-/// the moment between the last read and the Enter key.
+/// The models are <c>tests/Statewalk/models/prompt-answer-race.kdl</c>, <c>prompt-asked-again.kdl</c> and
+/// <c>prompt-late-arrow.kdl</c>. Three gaps stay: the program could change its question in the moment between the last read and
+/// the Enter key; an arrow the user typed in the terminal may be unread too; and a program that prints for a second, without
+/// its question and without reading its keys, still has the arrow before it.
 /// </summary>
 internal sealed partial class ProcessRpcHandler
 {
@@ -106,6 +128,49 @@ internal sealed partial class ProcessRpcHandler
         }
     }
 
+    /// <summary>
+    /// Looks at the screen until the highlight has left the place the arrow was typed at. The arrow was the first key after that
+    /// place was read, so any move shows that it was read. Or until the arrow's question has been away for
+    /// <see cref="PromptAwayFor"/> and the program has printed since it was last seen: a resize alone takes a question off the
+    /// screen too. Nor is it away while the terminal's agent is not known, as at first after a live upgrade: no question is read then.
+    /// </summary>
+    private async Task WatchUnseenArrowAsync(ManagedProcess process, UnseenArrow arrow)
+    {
+        try
+        {
+            var awaySince = 0L;
+            var seenAt = arrow.OutputAt;
+            while (ReferenceEquals(process.UnseenArrow, arrow) && TryGetLiveProcess(process.Id, out var live) && ReferenceEquals(live, process))
+            {
+                // Before the look: output that lands after it then counts as printed since.
+                var printed = process.LastOutputAt;
+                var agent = process.DetectedAgent;
+                var read = agent is not null && process.WatchFrame(styles: false) is { } screen ? PromptReader.Read(agent, screen.Frame) : null;
+                var up = read?.Fingerprint == arrow.Fingerprint;
+                var now = ActivityClock.GetUtcNow().UtcTicks;
+                if (up) seenAt = printed;
+                if (up || printed == seenAt || agent is null) awaySince = 0;
+                else if (awaySince == 0) awaySince = now;
+                if (up ? read!.Highlighted != arrow.From : awaySince != 0 && now - awaySince >= PromptAwayFor.Ticks)
+                {
+                    process.ForgetArrow(arrow);
+                    return;
+                }
+                await Task.Delay(up ? PromptStillUpPoll : PromptPoll, ActivityClock);
+            }
+        }
+        catch (Exception ex)
+        {
+            // Still unseen, so presses stay refused: the user answers in the terminal.
+            ServerLog.Log($"process.answerPrompt: {process.Id} watching for an arrow's effect failed: {ex}");
+        }
+    }
+
+    private void StartArrowWatch(ManagedProcess process, UnseenArrow arrow)
+    {
+        if (arrow.TakeWatch()) _ = Task.Run(() => WatchUnseenArrowAsync(process, arrow), CancellationToken.None);
+    }
+
     private static bool IsUp(ManagedProcess process, AnsweredPrompt answered) =>
         process.WatchFrame(styles: false) is { } screen
         && PromptReader.Read(process.DetectedAgent, screen.Frame)?.Fingerprint == answered.Fingerprint;
@@ -152,7 +217,7 @@ internal sealed partial class ProcessRpcHandler
     /// <c>process.answerPrompt {processId, promptId, choice, label}</c> → <c>{sent: true, confirmed}</c>: the user pressed the
     /// choice <c>choice</c> (its index, with its exact words in <c>label</c>) of the question <c>promptId</c>.
     /// <c>confirmed</c>: the question has left the screen. Refused with nothing chosen: <c>changed</c>, <c>answered</c>,
-    /// <c>exited</c>, <c>not-moved</c>, <c>draft-present</c>, <c>not-window</c>, <c>bad-request</c>.
+    /// <c>exited</c>, <c>not-moved</c>, <c>upgrading</c>, <c>draft-present</c>, <c>not-window</c>, <c>bad-request</c>.
     /// </summary>
     private async Task HandleAnswerPrompt(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
@@ -190,7 +255,8 @@ internal sealed partial class ProcessRpcHandler
     {
         "changed" => "Nothing was sent. The question changed.",
         "answered" => "Nothing was sent. This question was already answered.",
-        "not-moved" => "Nothing was sent. The program did not move to that choice. Answer it in its terminal.",
+        "not-moved" => "Nothing was chosen. The program did not react to the arrow key. Answer it in its terminal.",
+        "upgrading" => "Nothing was sent. This host's session server is being upgraded. Try again in a few seconds.",
         InputOutcome.Exited => "Nothing was sent. This terminal has ended.",
         InputOutcome.DraftPresent => "Nothing was sent. There is unsent text in this terminal. Answer it there.",
         InputOutcome.DeliveryUncertain or InputOutcome.Failed => "BeagleTerm can't tell whether the answer arrived. Look at the terminal.",
@@ -218,10 +284,17 @@ internal sealed partial class ProcessRpcHandler
 #endif
         var typing = TerminalInputWriter.InjectionLock(process);
         await typing.WaitAsync(ct);
+        UnseenArrow? unseen = null;
         try
         {
             // Another device's press, or a program that moved on, while this one stood outside: ask again.
             if (CheckPress(process, promptId, choice, label, out var asked) is { } late) return late;
+            if (process.UnseenArrow is { } before)
+            {
+                if (asked.Read.Fingerprint != before.Fingerprint || asked.Read.Highlighted == before.From)
+                    return "not-moved";
+                process.ForgetArrow(before);
+            }
             var typed = 0;
             bool StillAsked(int highlighted) => LookAtPrompt(process) is { } now && now.Read.Fingerprint == asked.Read.Fingerprint
                 && now.Read.Highlighted == highlighted && now.Users == asked.Users && now.Others == asked.Others + typed;
@@ -232,24 +305,37 @@ internal sealed partial class ProcessRpcHandler
                 var (key, next) = choice > at ? ('B', at + 1) : ('A', at - 1);
                 var from = at;
                 var arrow = InputPayload.Raw(Convert.ToBase64String(Encoding.ASCII.GetBytes($"\u001b{(asked.AppCursor ? 'O' : '[')}{key}")));
-                var moved = await Input.WriteAsync(process, () => StillAsked(from) ? arrow : null, InputPolicy.PromptAnswer, caller, ct);
+                var moved = await Input.WriteAsync(process, () =>
+                {
+                    if (!StillAsked(from)) return null;
+                    // Before the key, as with the Enter: a write that fails half-way may still have delivered it.
+                    process.UnseenArrow = unseen = new UnseenArrow(asked.Read.Fingerprint, from, process.LastOutputAt);
+                    // Recorded first, then looked: a live upgrade that freezes the terminal hands the record over, or is seen here.
+                    if (!process.IsFrozen) return arrow;
+                    process.UnseenArrow = unseen = null;
+                    return null;
+                }, InputPolicy.PromptAnswer, caller, ct);
                 if (!moved.Written) return ReasonOf(moved);
                 typed++;
-                while (!StillAsked(next))
+                while (true)
                 {
+                    // The time before the look: only a look made after the deadline may say that nothing moved.
+                    var overdue = ActivityClock.GetUtcNow() >= deadline;
+                    if (StillAsked(next)) break;
                     if (LookAtPrompt(process) is { } other && other.Read.Fingerprint != asked.Read.Fingerprint) return "changed";
-                    if (ActivityClock.GetUtcNow() >= deadline) return "not-moved";
+                    if (overdue) return "not-moved";
                     await Task.Delay(PromptPoll, ActivityClock, ct);
                 }
+                process.UnseenArrow = unseen = null;
                 at = next;
             }
 
             var enter = InputPayload.Raw(Convert.ToBase64String("\r"u8));
-            var before = process.AnsweredPrompt;
+            var answeredBefore = process.AnsweredPrompt;
             var answered = new AnsweredPrompt(promptId, asked.Read.Fingerprint);
             var sent = await Input.WriteAsync(process, () =>
             {
-                if (!StillAsked(choice)) return null;
+                if (process.IsFrozen || !StillAsked(choice)) return null;
                 // Before the key, not after: no read in between may offer this question again.
                 process.AnsweredPrompt = answered;
                 return enter;
@@ -257,15 +343,17 @@ internal sealed partial class ProcessRpcHandler
             // A key that may have arrived counts as an answer: it is never pressed again.
             if (sent.Written || sent.Reason is InputOutcome.DeliveryUncertain or InputOutcome.Failed)
                 _ = Task.Run(() => WatchAnsweredPromptAsync(process, answered), CancellationToken.None);
-            else process.AnsweredPrompt = before;
+            else process.AnsweredPrompt = answeredBefore;
             return sent.Written ? null : ReasonOf(sent);
         }
         finally
         {
+            if (unseen is { } left) StartArrowWatch(process, left);
             typing.Release();
         }
 
-        static string ReasonOf(InputOutcome o) => o.Reason is null or InputOutcome.NothingToWrite ? "changed" : o.Reason;
+        string ReasonOf(InputOutcome o) => o.Reason is not (null or InputOutcome.NothingToWrite) ? o.Reason
+            : process.IsFrozen ? "upgrading" : "changed";
     }
 
     /// <summary>Waits (bounded) until the answered question has left the screen; false when it has not.</summary>

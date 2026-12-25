@@ -1,0 +1,128 @@
+using BeagleTerm.PowerShell.Git;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Capabilities;
+
+public sealed class HistoryDraftStoreTests : IDisposable
+{
+    private readonly TestTempDir _temp = TestTempDir.Create("history-drafts");
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
+    private string File => Path.Combine(_temp.Path, "history-drafts.db");
+
+    public void Dispose() => _temp.Dispose();
+
+    [Fact]
+    public void ADraft_IsPerWorktreeAndBranch_AndIsThereAfterARestart()
+    {
+        using (var store = new HistoryDraftStore(File, _time)) Assert.True(store.Edit("/r", "f", 0, Named("one")).Accepted);
+
+        using var again = new HistoryDraftStore(File, _time);
+        var draft = again.Get("/r", "f");
+        Assert.True(again.IsPersistent);
+        Assert.Equal(["one"], draft.State.Versions);
+        Assert.Equal(["one"], draft.Plan!.Steps[0]);
+        Assert.Equal(HistoryDraft.None, again.Get("/r", "g"));
+        Assert.Equal(HistoryDraft.None, again.Get("/r", null));
+        Assert.Equal(HistoryDraft.None, again.Get("/other", "f"));
+    }
+
+    [Fact]
+    public void Messages_AreThereAfterARestart_AndADraftFromBeforeThemStillOpens()
+    {
+        var message = new HistoryMessage("one", "Größe\n\nWhy.");
+        using (var store = new HistoryDraftStore(File, _time))
+        {
+            store.Edit("/r", "f", 0, new HistoryVersion("x", new HistoryPlan([["one"]], [], [message])));
+            store.Edit("/r", "old", 0, Named("one"));
+        }
+        using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={File};Pooling=False"))
+        {
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = "UPDATE drafts SET versions = replace(versions, ',\"Messages\":[]', '') WHERE branch = 'old' AND versions LIKE '%\"Messages\":[]%'";
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+
+        using var again = new HistoryDraftStore(File, _time);
+        Assert.Equal([message], again.Get("/r", "f").Plan!.Messages);
+        Assert.Empty(again.Get("/r", "old").Plan!.Messages);
+        Assert.Equal(["one"], again.Get("/r", "old").Plan!.Steps[0]);
+    }
+
+    [Fact]
+    public void AnEditOnAnOlderState_IsRefused_AndTheDraftStays()
+    {
+        using var store = new HistoryDraftStore(File, _time);
+        var first = store.Edit("/r", "f", 0, Named("mine")).Draft;
+
+        // A window that never saw it, and one that did but was overtaken by an edit in the same millisecond.
+        var late = store.Edit("/r", "f", 0, Named("theirs"));
+        var second = store.Edit("/r", "f", first.Version, Named("mine too"));
+        var stale = store.GoTo("/r", "f", first.Version, 0);
+
+        Assert.False(late.Accepted);
+        Assert.Equal(["mine"], late.Draft.State.Versions);
+        Assert.True(second.Accepted);
+        Assert.False(stale.Accepted);
+        Assert.Equal(second.Draft.Version, stale.Draft.Version);
+        Assert.Equal(2, store.Get("/r", "f").At);
+    }
+
+    [Fact]
+    public void GoingBack_KeepsWhatWasUndone_UntilTheNextEdit()
+    {
+        using var store = new HistoryDraftStore(null, _time);
+        var d = store.Edit("/r", "f", 0, Named("one")).Draft;
+        d = store.Edit("/r", "f", d.Version, Named("two")).Draft;
+
+        d = store.GoTo("/r", "f", d.Version, 0).Draft;
+        Assert.Null(d.Plan);
+        Assert.Equal(["one", "two"], d.State.Versions);
+        Assert.False(store.GoTo("/r", "f", d.Version, 3).Accepted);
+        Assert.False(store.GoTo("/r", "f", d.Version, -1).Accepted);
+
+        d = store.GoTo("/r", "f", d.Version, 1).Draft;
+        d = store.Edit("/r", "f", d.Version, Named("three")).Draft;
+        Assert.Equal(["one", "three"], d.State.Versions);
+        Assert.Equal(2, d.At);
+    }
+
+    [Fact]
+    public void PastTheLimits_TheOldestGoes()
+    {
+        using var store = new HistoryDraftStore(File, _time, maxDrafts: 2);
+        var d = HistoryDraft.None;
+        for (var i = 0; i <= HistoryDraftStore.MaxVersions; i++) d = store.Edit("/r", "f", d.Version, Named($"v{i}")).Draft;
+        Assert.Equal(HistoryDraftStore.MaxVersions, d.At);
+        Assert.Equal("v1", d.State.Versions[0]);
+
+        foreach (var branch in new[] { "g", "h" })
+        {
+            _time.Advance(TimeSpan.FromHours(1));
+            store.Edit("/r", branch, 0, Named(branch));
+        }
+        Assert.Equal(0, store.Get("/r", "f").Version);
+        Assert.Equal(1, store.Get("/r", "g").At);
+
+        // Made again, it does not repeat a version an open window may still hold.
+        Assert.True(store.Edit("/r", "f", 0, Named("again")).Draft.Version > d.Version);
+    }
+
+    [Fact]
+    public void AFileThatIsNoDatabase_IsLeftAlone()
+    {
+        System.IO.File.WriteAllText(File, "not a database, but somebody's file");
+
+        using var store = new HistoryDraftStore(File, _time);
+
+        Assert.False(store.IsPersistent);
+        Assert.True(store.Edit("/r", "f", 0, Named("one")).Accepted);
+        Assert.Equal(1, store.Get("/r", "f").At);
+        Assert.Equal("not a database, but somebody's file", System.IO.File.ReadAllText(File));
+    }
+
+    private static HistoryVersion Named(string name) => new(name, new HistoryPlan([[name]], []));
+}

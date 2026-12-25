@@ -11,6 +11,7 @@ import { tick } from 'svelte';
 import { posts, type Post } from '$lib/stores/posts.svelte';
 import { surfaces, type Surface } from '$lib/stores/surfaces.svelte';
 import { noticeColumn } from '$lib/stores/notice-column.svelte';
+import { planView } from '$lib/stores/plan-view.svelte';
 import { hostKeyOfRoute } from '$lib/stores/host-links.svelte';
 import { postOfSurface, routeSurface, type SurfaceRoute } from './post-placement';
 
@@ -32,6 +33,8 @@ export async function openPostInColumn(p: Post, opts: { focus?: boolean } = {}):
   const { desktopStore } = await import('$lib/stores/desktop.svelte');
   const desktopId = desktopStore.activeDesktopId;
   if (!desktopId) return false;
+  // The column stands on the desktop, which a planning page hides.
+  planView.close();
   noticeColumn.open(desktopId, p);
   if (!p.readAt) void posts.markRead([p]);
   if (opts.focus !== false) {

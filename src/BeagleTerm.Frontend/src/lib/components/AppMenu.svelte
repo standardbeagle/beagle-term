@@ -208,7 +208,7 @@
             onclick={() => choose(item)}
           >
             <span class="app-menu-text">
-              <span class="app-menu-label">{item.id === 'update' && copied ? 'Copied: paste it in a terminal' : item.label}{#if item.external}<span aria-hidden="true"> ↗</span>{/if}</span>
+              <span class="app-menu-label">{item.id === 'update' && copied ? 'Copied: paste it in a terminal' : item.label}{#if item.external}<span aria-hidden="true">{' '}↗</span>{/if}</span>
               {#if item.detail}<small>{item.detail}</small>{/if}
             </span>
             {#if item.keys}<kbd>{item.keys}</kbd>{/if}

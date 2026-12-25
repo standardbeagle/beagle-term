@@ -76,7 +76,7 @@ public sealed class HeldWork
     public DateTimeOffset Since { get; }
     internal TaskCompletionSource<HoldOutcome> Released { get; private set; } = NewTcs();
 
-    /// <summary>A fresh wait after a retry found the host still draining: the hold (its id, its age) is kept.</summary>
+    /// <summary>A fresh wait once an outcome was taken: the hold (its id, its age) is kept.</summary>
     internal void Rearm() => Released = NewTcs();
 
     private static TaskCompletionSource<HoldOutcome> NewTcs() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -151,6 +151,9 @@ public sealed class ReplaceFlows
     /// <summary>How often a held request looks again while its host drains: a drain ended by someone else (bctl shutdown cancel) is noticed.</summary>
     public static readonly TimeSpan RetryEvery = TimeSpan.FromSeconds(15);
 
+    /// <summary>How soon a request refused for a drain that is already over looks again: the refusal crossed the end on the wire.</summary>
+    public static readonly TimeSpan RetryAfterEnd = TimeSpan.FromSeconds(2);
+
     /// <summary>How long an ended flow (continued, cancelled, failed) stays listed, so the window can say how it ended.</summary>
     public static readonly TimeSpan EndedKeep = TimeSpan.FromMinutes(2);
 
@@ -192,7 +195,9 @@ public sealed class ReplaceFlows
         lock (_gate)
         {
             var now = _time.GetUtcNow();
-            if (!_flows.TryGetValue(key, out var flow) || flow.Phase != ReplaceFlowPhase.Drain)
+            var known = _flows.TryGetValue(key, out var flow);
+            if (known && PastDrain(flow!, planId)) return;
+            if (!known || flow!.Phase != ReplaceFlowPhase.Drain)
             {
                 flow = new Flow { Key = key, Phase = ReplaceFlowPhase.Drain, StartedAt = now, PhaseAt = now, Instance = InstanceOf(key) };
                 _flows[key] = flow;
@@ -207,6 +212,16 @@ public sealed class ReplaceFlows
         }
         Raise(new ReplaceFlowChange(view, null, null));
     }
+
+    /// <summary>
+    /// The flow has moved past the drain of this very plan, so what still says "draining" is older than that: a refusal
+    /// or a status that was on its way. Taken as news it opened the drain again, and nothing would ever end that one: the
+    /// window went on saying the host waits to be updated after the user had kept the server. A failed replace is not
+    /// past it, since that daemon may go on draining.
+    /// </summary>
+    private static bool PastDrain(Flow flow, string? planId)
+        => planId is not null && flow.PlanId == planId
+           && flow.Phase is ReplaceFlowPhase.Replace or ReplaceFlowPhase.Continue or ReplaceFlowPhase.Cancelled;
 
     /// <summary>The old daemon is going: held work waits for the new one (no periodic retry against a daemon being torn down).</summary>
     public void Replace(string key) => Move(key, ReplaceFlowPhase.Replace, null, release: null, createIfMissing: true);
@@ -305,12 +320,13 @@ public sealed class ReplaceFlows
             _held[held.Id] = held;
             // A refusal from a daemon this backend did not start the replace on (bctl shutdown announce --until-idle,
             // another window, a restarted backend) still has a flow: the daemon says it drains, so it does.
-            if (!_flows.TryGetValue(key, out var flow) || flow.Phase != ReplaceFlowPhase.Drain)
+            var known = _flows.TryGetValue(key, out var flow);
+            if (!known || (flow!.Phase != ReplaceFlowPhase.Drain && !PastDrain(flow, planId)))
             {
                 var now = _time.GetUtcNow();
                 _flows[key] = new Flow { Key = key, PlanId = planId, Phase = ReplaceFlowPhase.Drain, StartedAt = now, PhaseAt = now, Instance = InstanceOf(key) };
             }
-            else flow.PlanId ??= planId;
+            else flow!.PlanId ??= planId;
         }
         Raise(new ReplaceFlowChange(FlowView(key), held, null));
         return held;
@@ -324,11 +340,21 @@ public sealed class ReplaceFlows
     {
         var age = held.Since + MaxHeldAge - _time.GetUtcNow();
         if (age <= TimeSpan.Zero) return HoldOutcome.Expired;
-        var draining = PhaseOf(held.Key) is null or ReplaceFlowPhase.Drain;
-        var wait = draining && RetryEvery < age ? RetryEvery : age;
+        // Only a server being torn down is waited for without looking. A flow already over releases nobody a second time.
+        var look = PhaseOf(held.Key) switch
+        {
+            ReplaceFlowPhase.Replace => age,
+            null or ReplaceFlowPhase.Drain => RetryEvery,
+            _ => RetryAfterEnd,
+        };
+        var wait = look < age ? look : age;
         try
         {
-            return await held.Released.Task.WaitAsync(wait, _time, ct).ConfigureAwait(false);
+            var outcome = await held.Released.Task.WaitAsync(wait, _time, ct).ConfigureAwait(false);
+            // Taken, so the next one can come. Not when the request is refused again: an outcome that arrives while it is
+            // out (Start now, the end of the drain) belongs to the wait that follows.
+            held.Rearm();
+            return outcome;
         }
         catch (TimeoutException)
         {
@@ -337,11 +363,7 @@ public sealed class ReplaceFlows
     }
 
     /// <summary>A retry found the host still draining: the hold stays (same id and age), now under this plan.</summary>
-    public void StillHeld(HeldWork held, string planId)
-    {
-        held.PlanId = planId;
-        held.Rearm();
-    }
+    public void StillHeld(HeldWork held, string planId) => held.PlanId = planId;
 
     /// <summary>The user's "Start now on the current server" for one held request (by hold id or the request's correlation id).</summary>
     public bool StartNow(string idOrCorrelation)

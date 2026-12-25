@@ -1092,8 +1092,8 @@
     opacity: 0.75;
     font-size: 12px;
     padding: 1px 4px;
-    min-width: 22px;
-    min-height: 22px;
+    min-width: max(22px, var(--tap));
+    min-height: max(22px, var(--tap));
     line-height: 1;
   }
 

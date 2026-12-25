@@ -69,7 +69,10 @@ internal static class InboxRule
     /// — an agent that wrote its decisions into the body and gave the user nothing to press. Only its answer
     /// resolves it.
     /// </summary>
-    internal static bool IsQuestion(Post n) => n.Asks || (AsksToAct(n) && n.Actions.Count == 0 && PostAsks.IsReplyable(n));
+    internal static bool IsQuestion(Post n) => n.Asks || (WasQuestion(n) && PostAsks.IsReplyable(n));
+
+    /// <summary>Whether a notice is, or was before it was closed, such a question: what is kept as its record, and told to whoever waits.</summary>
+    internal static bool WasQuestion(Post n) => n.Asks || (AsksToAct(n) && n.Actions.Count == 0 && PostAsks.TookReply(n));
 
     /// <summary>Whether a notice still asks something of the user: an action one until resolved, any other until read.</summary>
     internal static bool IsOpen(Post n) =>

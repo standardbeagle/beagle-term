@@ -18,6 +18,8 @@ sealed class PlayedPrompt : IDisposable
     private readonly List<(string File, string Choice)> _heard = [];
     private string? _file;
     private int _highlighted;
+    private readonly List<string> _unread = [];
+    private bool _busy;
 
     public PlayedPrompt(ProcessRpcHandler processes, Peer window)
     {
@@ -37,6 +39,8 @@ sealed class PlayedPrompt : IDisposable
     /// <summary>The program leaves its question up after Enter, until it is told to go on.</summary>
     public bool StaysUp { get; init; }
     public bool Ended => _pty.Ended;
+    /// <summary>What it drew last is on the daemon's screen.</summary>
+    public bool DrawnIsRead => _pty.IsRead;
     /// <summary>The file it asks about now; null while it shows no question.</summary>
     public string? Asking { get { lock (_lock) return _file; } }
     public IReadOnlyList<(string File, string Choice)> Heard { get { lock (_lock) return [.. _heard]; } }
@@ -46,6 +50,17 @@ sealed class PlayedPrompt : IDisposable
     public bool OnScreen => Terminal.WatchFrame(styles: false) is { } screen && PromptReader.Read("claude", screen.Frame) is not null;
 
     public void Ask(string file) { lock (_lock) { (_file, _highlighted) = (file, 0); Draw(); } }
+    /// <summary>From now on it leaves its keys unread.</summary>
+    public void Stall() { lock (_lock) _busy = true; }
+    /// <summary>It reads the keys that waited for it, in their order.</summary>
+    public void ReadsItsKeys()
+    {
+        string[] keys;
+        lock (_lock) { _busy = false; keys = [.. _unread]; _unread.Clear(); }
+        foreach (var key in keys) Hears(key);
+    }
+    /// <summary>It throws away the keys that waited for it and goes on without its question.</summary>
+    public void DropsItsKeys() { lock (_lock) { _busy = false; _unread.Clear(); } Work(); }
     public void Work() { lock (_lock) { _file = null; Draw(); } }
     public void End() => _pty.Kill();
 
@@ -65,6 +80,7 @@ sealed class PlayedPrompt : IDisposable
     {
         lock (_lock)
         {
+            if (_busy) { _unread.Add(keys); return; }
             if (_file is null) return;
             switch (keys)
             {

@@ -156,6 +156,42 @@ public sealed class ShutdownRecordsLedgerTests
         }
     }
 
+    /// <summary>
+    /// A program that is no window and runs another command may not go on as a cut-off terminal. It starts as itself, and the
+    /// window's Run again then starts the terminal's own command instead of being given that program.
+    /// </summary>
+    [SkippableFact]
+    public async Task ARefusedClient_DoesNotStandInTheWayOfRunAgain()
+    {
+        SkipUnlessUnixShell();
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            new ShutdownLedger(Path.Combine(server.IsolatedStateRootForTests!, ShutdownLedger.FileName), "old").Record(ShutdownPlanner.ActionStop,
+                [new LedgerTerminal("p-lost", "working", null, "make")]);
+            var ledger = server.ProcessHandlerForTests.Ledger = NextDaemonsView(server.IsolatedStateRootForTests!);
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var smId = (await client.RequestAsync("sm.connect", new { connectionKind = "local" })).GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+            async Task<string> StartAsync(bool window)
+            {
+                var reply = await client.RequestAsync("process.spawn", new
+                {
+                    sessionManagerId = smId, command = "bash", args = new[] { "--norc", "--noprofile" }, cols = 80, rows = 24, continueOf = "p-lost", window,
+                });
+                Assert.False(reply.TryGetProperty("error", out var e), $"process.spawn: {e}");
+                return reply.GetProperty("result").GetProperty("processId").GetString()!;
+            }
+
+            var other = await StartAsync(window: false);
+            Assert.NotNull(ledger.Peek("p-lost"));
+            var again = await StartAsync(window: true);
+            Assert.NotEqual(other, again);
+            Assert.Null(ledger.Peek("p-lost"));
+            foreach (var id in new[] { other, again }) await client.RequestAsync("process.kill", new { processId = id });
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
     /// <summary>The ledger as the NEXT daemon reads it (records cut by another instance than its own).</summary>
     private static ShutdownLedger NextDaemonsView(string root) =>
         new(Path.Combine(root, ShutdownLedger.FileName), instanceId: "the-next-daemon");

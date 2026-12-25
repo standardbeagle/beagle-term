@@ -5,6 +5,7 @@
    * apply as you change them and carry a reset-to-default; lists of things use the collection
    * editor. This file only frames the pages and guards unsaved item edits.
    */
+  import { secretConsentStore } from '$lib/stores/secret-consent.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { settingsDialog, type SettingsCategory } from '$lib/stores/settings-dialog.svelte';
   import { unsaved } from './settings/kit/unsaved.svelte';
@@ -118,6 +119,8 @@
   onMount(() => {
     function onKey(event: KeyboardEvent) {
       if (event.key !== 'Escape') return;
+      // A secret question lies above Settings ("Answer now" brings it): Escape is its "Not now".
+      if (secretConsentStore.current) return;
       // An open item editor or delete confirmation answers Escape itself (cancel / keep), and
       // asks before dropping typed changes; Settings must not close out from under it.
       const target = event.target as Element | null;

@@ -21,6 +21,8 @@ public sealed class RemoteBootstrapSequenceTests
         string? remoteHash = Local, bool socket = true, bool binary = true) =>
         new(Rid, "10.0.100", remoteHash, null, socket, binary, socket);
 
+    private static readonly BeagleTerm.Utilities.EarlyBuildMark Early = new("early", DateTimeOffset.UnixEpoch.AddDays(1));
+
     /// <summary>A host whose probe answers come from a queue and whose scripts are recorded.</summary>
     private sealed class ScriptedHost : RemoteConnectionBase
     {
@@ -272,6 +274,121 @@ public sealed class RemoteBootstrapSequenceTests
         Assert.True(Assert.Single(host.Deploys).Decision.ReplacesRunningServer);
         Assert.Equal(1, confirmer.Asked);
         Assert.Equal(ServerReplacementQuestion.VersionMismatch, Assert.Single(confirmer.Performed));
+    }
+
+    [Fact]
+    public async Task AHostKeepingAnEarlyBuild_IsAttachedTo_WithNoQuestionAndNoUpgrade()
+    {
+        var confirmer = new RecordingConfirmer();
+        var host = new ScriptedHost { ReplacementConfirmer = confirmer };
+        host.Probes.Enqueue(Probe(remoteHash: "early") with { EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Equal(1, host.ProbeCount);
+        Assert.Equal(0, confirmer.Asked);
+        Assert.Empty(host.LockScripts);
+        Assert.Empty(host.Deploys);
+        Assert.Null(host.OlderServer); // what the manager starts its automatic upgrade from
+        Assert.Equal(Early, host.EarlyBuild); // what the window shows on the host's tag
+    }
+
+    [Fact]
+    public async Task AnEarlyBuildInstalledWhileTheUserWasAsked_IsNotReplacedOnThatAnswer()
+    {
+        var host = new ScriptedHost { ReplacementConfirmer = new RecordingConfirmer() };
+        host.Probes.Enqueue(Probe(remoteHash: "older"));
+        host.Probes.Enqueue(Probe(remoteHash: "early") with { EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Empty(host.Deploys);
+        Assert.Equal(Early, host.EarlyBuild);
+    }
+
+    /// <summary>The window was updated to the very build the host tries out: still a marked host, and still nothing to do.</summary>
+    [Fact]
+    public async Task AWindowOnTheEarlyBuildItself_AttachesAndStillSaysSo()
+    {
+        var host = new ScriptedHost();
+        var mark = Early with { Build = Local };
+        host.Probes.Enqueue(Probe() with { EarlyBuild = mark });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Empty(host.LockScripts);
+        Assert.Equal(mark, host.EarlyBuild);
+    }
+
+    /// <summary>The early build was installed as the other flavor than this window would pick now: still that server, attached with its own flavor.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEarlyBuildOfTheOtherFlavor_IsKeptToo(bool attachOnly)
+    {
+        var host = attachOnly ? AttachOnlyHost() : new ScriptedHost();
+        host.Probes.Enqueue(Probe(remoteHash: "older") with { VersionFd = "early", EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.True(host.Flavor);
+        Assert.Empty(host.LockScripts);
+        Assert.Null(host.OlderServer);
+        Assert.Equal(Early, host.EarlyBuild);
+    }
+
+    /// <summary>Installed while the user was asked, or while the deploy lock was waited for; the approval was about no known build.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task AnEarlyBuildOfTheOtherFlavor_ThatArrivesDuringTheConnect_IsNotReplaced(int probesBefore)
+    {
+        var host = new ScriptedHost { ReplacementConfirmer = new RecordingConfirmer() };
+        for (var i = 0; i < probesBefore; i++) host.Probes.Enqueue(Probe(remoteHash: null));
+        host.Probes.Enqueue(Probe(remoteHash: null) with { VersionFd = "early", EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Empty(host.Deploys);
+        Assert.True(host.Flavor);
+        Assert.Equal(Early, host.EarlyBuild);
+    }
+
+    /// <summary>.NET was removed under it: attaching with that flavor cannot start, so the window's own build goes there as before.</summary>
+    [Fact]
+    public async Task AnEarlyBuildThatTheHostsDotnetCannotRun_IsNotKept()
+    {
+        var host = new ScriptedHost { ReplacementConfirmer = new RecordingConfirmer() };
+        host.Probes.Enqueue(Probe(remoteHash: null) with { DotnetVersion = "MISSING", VersionFd = "early", EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.False(host.Flavor);
+        Assert.Single(host.Deploys);
+        Assert.Null(host.EarlyBuild);
+    }
+
+    [Fact]
+    public async Task AnAttachOnlyConnect_SaysThatTheHostRunsAnEarlyBuild()
+    {
+        var host = AttachOnlyHost();
+        host.Probes.Enqueue(Probe(remoteHash: "early") with { EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Equal(Early, host.EarlyBuild);
+    }
+
+    [Fact]
+    public async Task AnEarlyBuildThatIsDown_IsDeployedOver()
+    {
+        var host = new ScriptedHost();
+        host.Probes.Enqueue(Probe(remoteHash: "early", socket: false) with { EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.True(Assert.Single(host.Deploys).Decision.NeedsDeploy);
+        Assert.Null(host.EarlyBuild);
     }
 
     [Fact]

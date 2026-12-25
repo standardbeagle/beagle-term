@@ -1,0 +1,170 @@
+// The line that resumes an agent, while this session server stops or hands its terminals to its successor
+// (ShutdownLedger, docs/design/live-upgrade.md). After a restart a shell holds such a line until it is at its prompt. The ledger
+// keeps it on disk meanwhile, under the terminal that holds it. A line given up goes back under the terminal it came from. A stop
+// records the terminal as cut off, with its line; a hand-over takes that record away, because the terminal moves, and puts it
+// back when it fails.
+//
+// So one line can pass through several records, and two servers write the file. A line in two of them resumes one conversation
+// twice; a line in none is lost. What counts is what a server that starts afterwards finds: the machine "Found", read once the
+// hand-over is decided. A stop looks at the terminals first and writes its record later, and one that was asked for at once
+// counts as final while its plan still waits: a shell can end, or a line be given up, in between.
+//
+// The protection: a line that is given back leaves the terminal's own record, wherever that is (the file, or what a failed
+// hand-over puts back), and does not enter a record written later from an older look; a line kept back for a final stop's record
+// goes to the lost terminal when that record is dropped; and a failed hand-over puts back a stop's record as it was last written.
+//
+// Not in here: a hand-over that succeeds after the line was given up or typed during it. The successor then has a copy of the
+// line that only the user can have typed (HeldShellResume), which the ledger does not decide.
+// The unprotected variants: unprotected/resume-line-handover.kdl puts a stop's record from before back (look, announce,
+// handOver, giveBackLate, failsTwice); unprotected/resume-line-handover-dropped.kdl drops the line with the record of the ended shell (look, ask,
+// shellEnds, settle, handOver, failsLost).
+model "resume-line-handover"
+fixture "a-shell-holding-a-line"
+
+actor "daemon" role="daemon"
+
+machine "Line" {
+    state "Waiting" initial=#true terminal=#true observe="the shell holds the line, not typed yet"
+    state "Back" terminal=#true observe="given up: it belongs to the lost terminal again"
+    state "Typed" terminal=#true observe="typed: the agent runs in the shell"
+    state "BackLate" terminal=#true observe="given up while the terminal was being handed on"
+    state "TypedLate" terminal=#true observe="typed while the terminal was being handed on"
+    instance "line"
+
+    action "giveBack" environment=#true description="typing it failed, and the shell lives on" {
+        move from="Waiting" to="Back"
+        roles "daemon"
+        requires "handover is NotYet" bound=#true
+    }
+    action "type" environment=#true description="the line is typed whole" {
+        move from="Waiting" to="Typed"
+        roles "daemon"
+        requires "handover is NotYet" bound=#true
+    }
+    action "giveBackLate" environment=#true description="the same, of a write that began before the hand-over" {
+        move from="Waiting" to="BackLate"
+        roles "daemon"
+        requires "handover is UnderWay" bound=#true
+    }
+    action "typeLate" environment=#true description="the same, of a write that began before the hand-over" {
+        move from="Waiting" to="TypedLate"
+        roles "daemon"
+        requires "handover is UnderWay" bound=#true
+    }
+}
+
+machine "Shell" {
+    state "Runs" initial=#true terminal=#true observe="the shell runs"
+    state "Gone" terminal=#true observe="it ended with the line not typed"
+    instance "shell"
+
+    action "shellEnds" environment=#true description="the shell ends; the line it held is given up" {
+        move from="Runs" to="Gone"
+        roles "daemon"
+        requires "line is Waiting and handover is NotYet" bound=#true
+        effect instance="line" from="Waiting" to="Back"
+    }
+}
+
+machine "Stop" {
+    state "None" initial=#true terminal=#true observe="no stop"
+    state "Looked" terminal=#true observe="a stop has looked at the terminals, and has not written its record"
+    state "Announced" terminal=#true observe="a stop is announced and on record"
+    state "Asked" terminal=#true observe="on record as final, while its plan still waits"
+    state "Final" terminal=#true observe="the wait is over: what runs now is the next server's"
+    instance "stop"
+
+    action "look" environment=#true description="a stop looks at what runs" {
+        move from="None" to="Looked"
+        roles "daemon"
+        requires "found is Open and shell is Runs" bound=#true
+    }
+    action "announce" environment=#true description="it writes down what it saw" {
+        move from="Looked" to="Announced"
+        roles "daemon"
+        requires "found is Open" bound=#true
+    }
+    action "ask" environment=#true description="server.shutdown: it writes down what it saw, as final" {
+        move from="Looked" to="Asked"
+        roles "daemon"
+        requires "found is Open" bound=#true
+    }
+    action "settle" environment=#true description="the stop is carried out" {
+        move from="Announced" to="Final"
+        move from="Asked" to="Final"
+        roles "daemon"
+        requires "found is Open" bound=#true
+    }
+    action "cancel" environment=#true description="the stop is cancelled" {
+        move from="Announced" to="None"
+        move from="Asked" to="None"
+        move from="Final" to="None"
+        roles "daemon"
+        requires "found is Open" bound=#true
+    }
+}
+
+machine "Handover" {
+    state "NotYet" initial=#true observe="this server holds its terminals"
+    state "UnderWay" observe="the terminal moves, and a stop's record of it is out of the file"
+    state "Failed" terminal=#true observe="this server carries on"
+    state "Succeeded" terminal=#true observe="the successor serves"
+    instance "handover"
+
+    action "handOver" environment=#true description="the hand-over begins" {
+        move from="NotYet" to="UnderWay"
+        roles "daemon"
+    }
+    action "fails" environment=#true description="it fails with no record of a stop, and the line is still to be resumed after a restart" {
+        move from="UnderWay" to="Failed"
+        roles "daemon"
+        requires "not (line is Typed or line is TypedLate) and (stop is None or stop is Looked)" bound=#true
+        effect instance="found" from="Open" to="Once"
+    }
+    action "failsRecorded" environment=#true description="it fails, and a stop's record of the terminal comes back" {
+        move from="UnderWay" to="Failed"
+        roles "daemon"
+        requires "(stop is Announced or stop is Asked or stop is Final)" bound=#true
+        effect instance="found" from="Open" to="Once"
+    }
+    action "failsTyped" environment=#true description="it fails, the line was typed, and no stop has the agent on record" {
+        move from="UnderWay" to="Failed"
+        roles "daemon"
+        requires "(line is Typed or line is TypedLate) and (stop is None or stop is Looked)" bound=#true
+        effect instance="found" from="Open" to="Nowhere"
+    }
+    action "succeeds" environment=#true description="the successor serves, and holds the line or finds it on record" {
+        move from="UnderWay" to="Succeeded"
+        roles "daemon"
+        requires "line is Waiting or line is Back" bound=#true
+        effect instance="found" from="Open" to="Once"
+    }
+    action "succeedsTyped" environment=#true description="the successor serves the shell in which the agent runs" {
+        move from="UnderWay" to="Succeeded"
+        roles "daemon"
+        requires "line is Typed" bound=#true
+        effect instance="found" from="Open" to="Nowhere"
+    }
+}
+
+machine "Next" {
+    state "Nothing" initial=#true terminal=#true observe="the successor has not touched the file"
+    state "Adopted" terminal=#true observe="it has taken the terminal over and dropped the record of it"
+    instance "next"
+
+    action "adopt" environment=#true description="the successor takes the terminal over; the hand-over can still fail" {
+        move from="Nothing" to="Adopted"
+        roles "daemon"
+        requires "handover is UnderWay and shell is Runs" bound=#true
+    }
+}
+
+machine "Found" {
+    state "Open" initial=#true observe="the hand-over is not decided"
+    state "Once" terminal=#true observe="a server that starts now finds the line in one record"
+    state "Nowhere" terminal=#true observe="it finds the line in no record"
+    instance "found"
+}
+
+invariant "one-line-one-record" "(handover is Failed or handover is Succeeded) => (found is Once or found is Nowhere)"
+invariant "no-line-is-lost" "found is Nowhere => (line is Typed or line is TypedLate)"

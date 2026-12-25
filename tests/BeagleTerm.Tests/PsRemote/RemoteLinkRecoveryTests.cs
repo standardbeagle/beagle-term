@@ -1,0 +1,187 @@
+using BeagleTerm.SessionServer.PsRemote;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.PsRemote;
+
+/// <summary>When a dropped remoting link is tried again, and when it no longer is (model psremote-recovery).</summary>
+public sealed class RemoteLinkRecoveryTests
+{
+    private readonly FakeTimeProvider _clock = new();
+    private readonly List<RemoteLinkReport> _said = [];
+    private volatile bool _down;
+    private int _tries;
+    private Func<RemoteLinkAnswer> _host = () => new(RemoteLinkResult.Retry, "no answer");
+    private readonly RemoteLinkRecovery _recovery;
+
+    public RemoteLinkRecoveryTests() => _recovery = new RemoteLinkRecovery("srv01", _ =>
+    {
+        Interlocked.Increment(ref _tries);
+        return Task.FromResult(_host());
+    }, () => _down, said => { lock (_said) _said.Add(said); }, _clock);
+
+    private RemoteLinkReport Last { get { lock (_said) return _said[^1]; } }
+
+    private RemoteLinkAnswer ComesBack()
+    {
+        _down = false;
+        return new(RemoteLinkResult.Up);
+    }
+
+    private void Drop(TimeSpan kept)
+    {
+        _down = true;
+        _recovery.Dropped(kept);
+    }
+
+    private async Task UntilAsync(params RemoteLinkPhase[] phases)
+    {
+        using var bound = TestTimeouts.HangToken();
+        while (!phases.Contains(_recovery.Phase))
+        {
+            Assert.False(bound.IsCancellationRequested, $"never {string.Join("/", phases)}, but {_recovery.Phase}");
+            await Task.Delay(1);
+        }
+    }
+
+    /// <summary>Lets <paramref name="time"/> go by in steps, each once the tries before it have ended.</summary>
+    private async Task PassAsync(TimeSpan time)
+    {
+        for (var end = _clock.GetUtcNow() + time; _clock.GetUtcNow() < end;)
+        {
+            _clock.Advance(TimeSpan.FromSeconds(30));
+            await Task.Delay(1);
+            await UntilAsync(RemoteLinkPhase.Waiting, RemoteLinkPhase.Ended, RemoteLinkPhase.Idle);
+        }
+    }
+
+    /// <summary>Lets time go by until it is <paramref name="phase"/>.</summary>
+    private async Task PassUntilAsync(RemoteLinkPhase phase)
+    {
+        using var bound = TestTimeouts.HangToken();
+        while (_recovery.Phase != phase)
+        {
+            Assert.False(bound.IsCancellationRequested, $"never {phase}, but {_recovery.Phase}");
+            _clock.Advance(TimeSpan.FromSeconds(30));
+            await Task.Delay(1);
+        }
+    }
+
+    /// <summary>The host keeps the session for a day. Thirty tries were over after 13 minutes, and nothing followed them.</summary>
+    [Fact]
+    public async Task AHostThatIsAwayForHours_IsPickedUpWhenItIsBack()
+    {
+        Drop(TimeSpan.FromHours(24));
+        await PassAsync(TimeSpan.FromHours(6));
+        Assert.True(_tries > RemoteLinkRecovery.FastAttempts, $"only {_tries} tries in six hours");
+        Assert.Equal("reconnecting", Last.State);
+
+        _host = ComesBack;
+        await PassUntilAsync(RemoteLinkPhase.Idle);
+        Assert.Equal("connected", Last.State);
+    }
+
+    [Fact]
+    public async Task WhenTheHostHasDroppedTheSession_ItGivesUp_AndTriesAgainWhenAsked()
+    {
+        var dropped = _clock.GetUtcNow();
+        Drop(TimeSpan.FromHours(2));
+        await PassUntilAsync(RemoteLinkPhase.Ended);
+        Assert.True(_clock.GetUtcNow() - dropped >= TimeSpan.FromHours(2), "gave up while the host kept the session");
+        Assert.Equal(new RemoteLinkReport("failed", "Gave up reconnecting to srv01"), Last);
+
+        _host = ComesBack;
+        Assert.Equal("reconnecting", _recovery.TryNow().State);
+        await UntilAsync(RemoteLinkPhase.Idle);
+        Assert.Equal("connected", Last.State);
+    }
+
+    /// <summary>No session is kept over SSH, so there is nothing to go on for: the quick tries, and an end.</summary>
+    [Fact]
+    public async Task AHostThatKeepsNothing_GetsTheQuickTriesOnly()
+    {
+        Drop(TimeSpan.Zero);
+        await PassUntilAsync(RemoteLinkPhase.Ended);
+        Assert.Equal(RemoteLinkRecovery.FastAttempts, _tries);
+    }
+
+    /// <summary>The user is back and connects: no waiting for the next slow try. The clock stands still here.</summary>
+    [Fact]
+    public async Task AskedWhileItWaits_ItTriesAtOnce()
+    {
+        Drop(TimeSpan.FromHours(24));
+        await PassAsync(TimeSpan.FromHours(1));
+        _host = ComesBack;
+
+        Assert.Equal("reconnecting", _recovery.TryNow().State);
+
+        await UntilAsync(RemoteLinkPhase.Idle);
+        Assert.Equal("connected", Last.State);
+    }
+
+    /// <summary>Every further try with a refused password counts towards locking the account out, whoever asks for it.</summary>
+    [Fact]
+    public async Task ARefusedCredential_IsNeverSentAgain()
+    {
+        _host = () => new(RemoteLinkResult.Refused, "refused");
+        Drop(TimeSpan.FromHours(24));
+        await UntilAsync(RemoteLinkPhase.Refused);
+        Assert.Equal(new RemoteLinkReport("failed", "refused"), Last);
+
+        for (var press = 0; press < 3; press++)
+            Assert.Equal(new RemoteLinkReport("failed", "refused", Again: true), _recovery.TryNow());
+        _recovery.Dropped(TimeSpan.FromHours(24));
+        _clock.Advance(TimeSpan.FromHours(1));
+
+        Assert.Equal(RemoteLinkPhase.Refused, _recovery.Phase);
+        Assert.Equal(1, _tries);
+    }
+
+    /// <summary>The link is back and drops again before the try that brought it back has ended: that drop is not lost.</summary>
+    [Fact]
+    public async Task ADropWhileATryEnds_IsRecoveredToo()
+    {
+        var dropsAgain = true;
+        _host = () =>
+        {
+            var up = ComesBack();
+            if (dropsAgain) Drop(TimeSpan.FromHours(24));
+            dropsAgain = false;
+            return up;
+        };
+        Drop(TimeSpan.FromHours(24));
+        await UntilAsync(RemoteLinkPhase.Waiting);
+        Assert.True(_down);
+
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        await UntilAsync(RemoteLinkPhase.Idle);
+
+        Assert.False(_down);
+        Assert.Equal(2, _tries);
+        Assert.Equal("connected", Last.State);
+    }
+
+    [Fact]
+    public async Task ALinkThatIsUp_IsLeftAlone_AndSaidToBeUp()
+    {
+        Assert.Equal("connected", _recovery.TryNow().State);
+        await Task.Yield();
+        Assert.Equal(RemoteLinkPhase.Idle, _recovery.Phase);
+        Assert.Equal(0, _tries);
+    }
+
+    [Fact]
+    public async Task ASessionBeingEnded_IsNotTriedAgain()
+    {
+        Drop(TimeSpan.FromHours(24));
+        await UntilAsync(RemoteLinkPhase.Waiting);
+        _recovery.Cancel();
+        var tries = _tries;
+
+        _clock.Advance(TimeSpan.FromHours(1));
+
+        Assert.Equal(RemoteLinkPhase.Idle, _recovery.Phase);
+        Assert.Equal(tries, _tries);
+    }
+}

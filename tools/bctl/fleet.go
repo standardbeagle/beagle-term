@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const fleetUsage = `Usage: bctl fleet <lease|renew|release|status|resources|top|stats|reserve|unreserve|cancel|start-now|prio|overuse> ...
+const fleetUsage = `Usage: bctl fleet <lease|renew|release|status|resources|top|stats|reserve|unreserve|cancel|prio|overuse> ...
 
 Take turns on shared machines (the Windows E2E boxes, a mac, ...). The lease table lives in the
 session server beside the BeagleTerm window; from a WSL/SSH terminal the request goes through the
@@ -51,16 +51,13 @@ Allocation - what every machine's tman runs, and the holds BeagleTerm takes for 
   bctl fleet unreserve [allocation-id]       End this terminal's reservations (or one)
   bctl fleet cancel <allocation-id> [--machine m]
       End an allocation this terminal (or its agent session) owns: a hold, a tman run, a lease.
-  bctl fleet start-now <allocation-id> [--machine m] [--reason r] [--json]
-      Start a waiting tman run of yours now, past the line and the bookings - for a false bottleneck
-      (fleet top marks it: it fits the room the machine really has). tman still checks the real free
-      memory and cores with its pressure guard; if they do not fit yet it keeps waiting and says on what.
   bctl fleet prio <allocation-id> <n> [--machine m] [--json]
   bctl fleet prio --project <repo> <n> [--json]
-      Move a waiting run of yours up (n > 0) or down the line, -9..9 (each step is 5 minutes). --project
+      Move a waiting run up (n > 0) or down the line, -9..9 (each step is 5 minutes). --project
       moves every waiting run of the project on every machine, and its runs from now on where the hub
-      keeps project priorities; an agent may only lower its own project
-      (yield): never above what the project or any waiting run of it has now. Anything else is the user's.
+      keeps project priorities. An agent may only lower its own runs and its own project (yield):
+      never above what the run, the project or any waiting run of it has now. Anything else, and starting a
+      waiting run past the line, is the user's (the window's Fleet panel).
   bctl fleet overuse reply <incident> --action killed|finishing|fixed-future|restarting|needs-user [--note text]
       Answer BeagleTerm's message that a run you started uses more than it booked (the incident id is in
       the message). needs-user puts it to the user now; any other answer stands the question down unless
@@ -125,15 +122,20 @@ type fleetCLI struct {
 	now       func() time.Time
 	runChild  func(argv []string, env []string) int
 	heartbeat time.Duration
+	// worked says whether this command's own process tree did anything since it was last asked, and whether that can be
+	// told at all; nil where it cannot (treeActivity).
+	worked func() (active, known bool)
+	// Work the daemon has not been told of: a renewal that failed keeps it for the next.
+	unsaid bool
 	// sleep waits between attempts at a window that did not answer; nil means time.Sleep.
 	sleep func(time.Duration)
 }
 
 // windowBlipReasons are refusals that say nothing about the lease, only that the window it lives with
-// was out of reach for a moment: its computer slept, its connection to this host dropped, or it was busy
-// past the relay budget. A wait that hits one keeps waiting (until --wait runs out) instead of failing
+// was out of reach for a moment: its computer slept, its connection to this host dropped, it was busy
+// past the relay budget, or a session server that has just taken over has no place for another waiter. A wait that hits one keeps waiting (until --wait runs out) instead of failing
 // the lease and leaving its place in the queue to expire.
-var windowBlipReasons = map[string]bool{"no-window": true, "timeout": true, "window-gone": true, "unreachable": true}
+var windowBlipReasons = map[string]bool{"no-window": true, "timeout": true, "window-gone": true, "unreachable": true, serverFullReason: true}
 
 // windowBlip reports whether err is a refusal from windowBlipReasons.
 func windowBlip(err error) bool {
@@ -247,8 +249,7 @@ func (r *redialConn) Close() error {
 // runs. A SIGKILL cannot be caught, so on Linux the child is also told to end when this process dies
 // (childEndsWithParent); the lease then expires on its TTL with nothing running under it.
 func runFleetChild(argv []string, env []string) int {
-	signal.Ignore(os.Interrupt)
-	defer signal.Reset(os.Interrupt)
+	defer leaveInterruptToChild()()
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = append(os.Environ(), env...)
@@ -278,7 +279,7 @@ func runFleetChild(argv []string, env []string) int {
 			if err != nil {
 				var exitErr *exec.ExitError
 				if errors.As(err, &exitErr) {
-					return exitErr.ExitCode()
+					return childExitCode(exitErr)
 				}
 				fmt.Fprintf(os.Stderr, "bctl: fleet: %v\n", err)
 				return 127
@@ -289,8 +290,7 @@ func runFleetChild(argv []string, env []string) int {
 }
 
 func (f *fleetCLI) fail(format string, a ...any) int {
-	fmt.Fprintf(f.errOut, "bctl: fleet: "+format+"\n", a...)
-	return 1
+	return failSaid(f.errOut, "bctl: fleet: ", format, a...)
 }
 
 // failRPC words a daemon refusal; the daemon's message is already a sentence for a person.
@@ -325,8 +325,6 @@ func (f *fleetCLI) run(args []string) int {
 		return f.unreserve(rest)
 	case "cancel":
 		return f.cancel(rest)
-	case "start-now":
-		return f.startNow(rest)
 	case "prio":
 		return f.prio(rest)
 	case "overuse":
@@ -449,6 +447,9 @@ func (f *fleetCLI) lease(args []string) int {
 	}
 
 	fmt.Fprintf(f.errOut, "bctl: fleet: %s is yours (lease %s); running %s\n", l.Resource, l.ID, cmd[0])
+	if f.worked == nil {
+		f.worked = (&treeActivity{root: "/proc", pid: os.Getpid()}).worked
+	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -469,6 +470,8 @@ func (f *fleetCLI) lease(args []string) int {
 			}
 		}
 	}()
+	// Until the lease is given back, not only while the child runs: a second Ctrl+C would leave the machine held.
+	defer leaveInterruptToChild()()
 	code := f.runChild(cmd, []string{"BEAGLE_FLEET_RESOURCE=" + l.Resource, "BEAGLE_FLEET_LEASE=" + l.ID})
 	close(stop)
 	wg.Wait()
@@ -480,8 +483,16 @@ func (f *fleetCLI) lease(args []string) int {
 // expired) is asked for again by its machine's name, so the command keeps the machine it is using
 // when nobody else took it in between; it says so either way.
 func (f *fleetCLI) keepAlive(l fleetLease) fleetLease {
-	_, err := f.c.Call("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "whileConnected": true})
+	params := map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "whileConnected": true}
+	if f.worked != nil {
+		if active, known := f.worked(); known {
+			f.unsaid = f.unsaid || active
+			params["active"] = f.unsaid
+		}
+	}
+	_, err := f.c.Call("fleet.renew", params)
 	if err == nil {
+		f.unsaid = false
 		return l
 	}
 	var rpcErr *RPCError
@@ -710,6 +721,7 @@ func (f *fleetCLI) statusMachines() {
 		fmt.Fprintf(f.out, "%-20s %-13s %s\n", m.Name, stateCell(m, now), disk)
 	}
 	renderSilentMachines(f.out, s.Machines, now)
+	renderStuckLeases(f.out, s.Allocations, now)
 	renderMachineAlerts(f.out, s.Machines)
 }
 

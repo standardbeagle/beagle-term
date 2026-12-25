@@ -16,6 +16,10 @@ public static class HistoryRowOutcome
     public const string Conflict = "conflict";
     /// <summary>Comes after a conflict, so its result depends on the answer.</summary>
     public const string Unknown = "unknown";
+    /// <summary>The user took it out.</summary>
+    public const string Dropped = "dropped";
+    /// <summary>The user's edits left nothing of it to change, so there is no commit.</summary>
+    public const string Empty = "empty";
 }
 
 /// <summary>Why there is no preview. The view owns the words.</summary>
@@ -31,8 +35,9 @@ public static class HistoryPreviewRefusal
     public const string Failed = "failed";
 }
 
+/// <summary><c>Message</c>: the whole message, title included, without the empty lines at its end.</summary>
 public sealed record HistoryPreviewRow(
-    string Hash, string Subject, string Author, string Outcome,
+    string Hash, string Subject, string Message, string Author, string Outcome,
     IReadOnlyList<string> ConflictFiles, IReadOnlyList<string> Branches, bool OnRemote);
 
 public sealed record HistoryPreviewFile(string Status, string Path);
@@ -48,12 +53,19 @@ public sealed record HistoryPreview
     public string? Head { get; init; }
     public string? Onto { get; init; }
     public string? OntoHash { get; init; }
+    /// <summary>Where the branch leaves <see cref="Onto"/>: replaying onto it keeps the branch where it is.</summary>
+    public string? MergeBase { get; init; }
     /// <summary>Commits on the new base that the branch does not have yet.</summary>
     public int NewOnBase { get; init; }
     public int CommitCount { get; init; }
     public int MergeCount { get; init; }
-    /// <summary>Oldest first.</summary>
+    /// <summary>The commits as they are now, oldest first.</summary>
     public IReadOnlyList<HistoryPreviewRow> Rows { get; init; } = [];
+    /// <summary>The commits as they would be, oldest first, each as the hashes of <see cref="Rows"/> it is made of.</summary>
+    public IReadOnlyList<IReadOnlyList<string>> Steps { get; init; } = [];
+    /// <summary>The messages the user wrote for some of <see cref="Rows"/>.</summary>
+    public IReadOnlyList<HistoryMessage> Messages { get; init; } = [];
+    public HistoryDraftState? Draft { get; init; }
     public IReadOnlyList<HistoryPreviewFile>? Files { get; init; }
     public int FileCount { get; init; }
     public int ChangedFiles { get; init; }
@@ -68,15 +80,15 @@ public sealed record HistoryPreview
 public sealed partial class GitHistoryPreviewService : GitServiceBase
 {
     /// <summary>A bound on how long one request can keep a host busy.</summary>
-    internal const int MaxCommits = 200;
+    public const int MaxCommits = 200;
     internal const int MaxFiles = 500;
 
-    private static readonly Version MinimumGit = new(2, 38);
+    internal static readonly Version MinimumGit = new(2, 38);
     /// <summary>From here <c>merge-tree --merge-base</c> takes plain trees, so nothing has to be committed.</summary>
     private static readonly Version MergesTreesGit = new(2, 45);
 
-    /// <summary>Test seam: replay the way this version would, whichever git is installed.</summary>
-    internal Version? ReplayAs { get; init; }
+    /// <summary>Test seam: answer the way this version would, whichever git is installed.</summary>
+    internal Version? AnswerAs { get; init; }
 
     /// <summary>
     /// <c>GIT_OPTIONAL_LOCKS=0</c> because <c>git status</c> otherwise rewrites the index. The identity is for the
@@ -89,9 +101,11 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         ["GIT_COMMITTER_NAME"] = "preview", ["GIT_COMMITTER_EMAIL"] = "preview@localhost",
     };
 
-    public async Task<HistoryPreview> PreviewAsync(string cwd, string? onto, CancellationToken ct = default)
+    /// <param name="draftOf">The user's edits to a branch, by its name; null for a detached HEAD.</param>
+    public async Task<HistoryPreview> PreviewAsync(
+        string cwd, string? onto, CancellationToken ct = default, Func<string?, HistoryDraft>? draftOf = null)
     {
-        var version = ParseVersion((await Git(cwd, ct, "--version").ConfigureAwait(false)).Stdout);
+        var version = AnswerAs ?? ParseVersion((await Git(cwd, ct, "--version").ConfigureAwait(false)).Stdout);
         if (version is null || version < MinimumGit) return Refused(HistoryPreviewRefusal.GitTooOld);
 
         if (await Resolve(cwd, "HEAD", ct).ConfigureAwait(false) is not { } head)
@@ -111,6 +125,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         var range = $"{ontoHash}..{head}";
         preview = preview with
         {
+            MergeBase = mergeBase,
             NewOnBase = await Count(cwd, ct, $"{head}..{ontoHash}").ConfigureAwait(false),
             CommitCount = await Count(cwd, ct, range).ConfigureAwait(false),
             MergeCount = await Count(cwd, ct, "--merges", range).ConfigureAwait(false),
@@ -135,18 +150,43 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         var toReplay = kept.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
 
         HistoryPreviewRow Row(Commit c, string outcome, IReadOnlyList<string>? conflicts = null) => new(
-            c.Hash, c.Subject, c.Author, outcome, conflicts ?? [],
+            c.Hash, Subject(c.Message), c.Message, c.Author, outcome, conflicts ?? [],
             branches.TryGetValue(c.Hash, out var names) ? names : [], !unpushed.Contains(c.Hash));
 
-        if (mergeBase == ontoHash)
+        List<string> hashes = [.. commits.Select(c => c.Hash)];
+        var draft = draftOf?.Invoke(branch) ?? HistoryDraft.None;
+        var plan = draft.Plan?.For(hashes) ?? HistoryPlan.Unedited(hashes);
+        preview = preview with
+        {
+            Steps = plan.Steps,
+            Messages = plan.Messages,
+            Draft = draft.State with { Gone = await Gone(cwd, draft.Plan, hashes, head, ct).ConfigureAwait(false) },
+        };
+        var edited = !plan.ChangesNothing(hashes);
+        if (mergeBase == ontoHash && !edited)
             return preview with { Rows = [.. commits.Select(c => Row(c, HistoryRowOutcome.Same))], Files = [] };
 
-        return await Replay(cwd, preview, commits, toReplay, Row, ReplayAs ?? version, ct)
+        return await Replay(cwd, preview, commits, plan, edited, toReplay, Row, version, ct)
             .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// How many commits of the plan the branch no longer has. One that is in the base by now is not gone, it arrived.
+    /// </summary>
+    private async Task<int> Gone(string cwd, HistoryPlan? plan, List<string> range, string head, CancellationToken ct)
+    {
+        string[] others = [.. (plan?.Commits ?? []).Except(range, StringComparer.Ordinal)];
+        if (others.Length == 0) return 0;
+        async Task<IEnumerable<string>> Listed(params string[] not) =>
+            (await Git(cwd, ct, ["rev-list", "--no-walk", "--ignore-missing", .. others, .. not]).ConfigureAwait(false))
+                .Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Intersect(others, StringComparer.Ordinal);
+        var existing = (await Listed().ConfigureAwait(false)).Count();
+        var elsewhere = (await Listed("--not", head).ConfigureAwait(false)).Count();
+        return others.Length - (existing - elsewhere);
+    }
+
     private async Task<HistoryPreview> Replay(
-        string cwd, HistoryPreview preview, List<Commit> commits, HashSet<string> toReplay,
+        string cwd, HistoryPreview preview, List<Commit> commits, HistoryPlan plan, bool edited, HashSet<string> toReplay,
         Func<Commit, string, IReadOnlyList<string>?, HistoryPreviewRow> row, Version git, CancellationToken ct)
     {
         var objects = await Line(cwd, ct, "rev-parse", "--path-format=absolute", "--git-path", "objects").ConfigureAwait(false);
@@ -165,46 +205,72 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
                 ["GIT_OBJECT_DIRECTORY"] = folder.FullName,
             };
 
-            var rows = new List<HistoryPreviewRow>(commits.Count);
+            var byHash = commits.ToDictionary(c => c.Hash, StringComparer.Ordinal);
+            var outcomes = plan.Dropped.ToDictionary(
+                h => h, _ => (Outcome: HistoryRowOutcome.Dropped, Conflicts: (IReadOnlyList<string>?)null), StringComparer.Ordinal);
+            HistoryPreview Done() => preview with
+            {
+                Rows = [.. commits.Select(c => row(c, outcomes[c.Hash].Outcome, outcomes[c.Hash].Conflicts))],
+            };
+
             if (await Line(cwd, ct, "rev-parse", preview.OntoHash + "^{tree}").ConfigureAwait(false) is not { } tip)
                 return preview with { Refusal = HistoryPreviewRefusal.Failed };
+            // On its own base the branch keeps every commit below the first edit, as git does.
+            // A new message makes a new commit, and so new commits of all above it.
+            var kept = 0;
+            var reworded = plan.Messages.Select(m => m.Hash).ToHashSet(StringComparer.Ordinal);
+            if (preview.MergeBase == preview.OntoHash)
+            {
+                while (kept < plan.Steps.Count && plan.Steps[kept] is [var only] && only == commits[kept].Hash && !reworded.Contains(only))
+                {
+                    outcomes[only] = (HistoryRowOutcome.Same, null);
+                    tip = commits[kept++].Tree;
+                }
+            }
+
             using var stream = git >= GitMergeStream.MinimumGit
                 ? new GitMergeStream(cwd, WithGitEnvironment(env), LocalTimeout) : null;
-            foreach (var commit in commits)
+            var stopped = false;
+            foreach (var step in plan.Steps.Skip(kept))
             {
-                if (!toReplay.Contains(commit.Hash))
+                var before = tip;
+                var replayed = new List<Commit>();
+                foreach (var hash in step)
                 {
-                    rows.Add(row(commit, HistoryRowOutcome.AlreadyThere, null));
-                    continue;
+                    var commit = byHash[hash];
+                    if (!toReplay.Contains(hash) || stopped)
+                    {
+                        outcomes[hash] = (toReplay.Contains(hash) ? HistoryRowOutcome.Unknown : HistoryRowOutcome.AlreadyThere, null);
+                        continue;
+                    }
+                    // One cherry-pick: base = the commit's parent, ours = the files so far, theirs = the commit.
+                    var answer = stream is not null
+                        ? await stream.MergeAsync(commit.Parent, tip, hash, ct).ConfigureAwait(false)
+                        : await MergeOne(cwd, tip, commit, git < MergesTreesGit, env, ct).ConfigureAwait(false);
+                    if (answer is not { } merged) return preview with { Refusal = HistoryPreviewRefusal.Failed };
+                    if (merged.Conflicts.Count > 0)
+                    {
+                        outcomes[hash] = (HistoryRowOutcome.Conflict, merged.Conflicts);
+                        stopped = true;
+                        continue;
+                    }
+                    tip = merged.Tree;
+                    replayed.Add(commit);
+                    outcomes[hash] = (HistoryRowOutcome.Replayed, null);
                 }
-                // One cherry-pick: base = the commit's parent, ours = the files so far, theirs = the commit.
-                var answer = stream is not null
-                    ? await stream.MergeAsync(commit.Parent, tip, commit.Hash, ct).ConfigureAwait(false)
-                    : await MergeOne(cwd, tip, commit, git < MergesTreesGit, env, ct).ConfigureAwait(false);
-                if (answer is not { } merged) return preview with { Refusal = HistoryPreviewRefusal.Failed };
-                if (merged.Conflicts.Count > 0)
-                {
-                    rows.Add(row(commit, HistoryRowOutcome.Conflict, merged.Conflicts));
-                    rows.AddRange(commits.Skip(rows.Count).Select(c => row(
-                        c, toReplay.Contains(c.Hash) ? HistoryRowOutcome.Unknown : HistoryRowOutcome.AlreadyThere, null)));
-                    return preview with { Rows = rows };
-                }
-                // A commit that was empty to begin with is kept by git; one that became empty is dropped.
-                if (merged.Tree == tip && !commit.WasEmpty)
-                {
-                    rows.Add(row(commit, HistoryRowOutcome.AlreadyThere, null));
-                    continue;
-                }
-                tip = merged.Tree;
-                rows.Add(row(commit, HistoryRowOutcome.Replayed, null));
+                // A commit that was empty to begin with is kept by git; one that became empty is left out.
+                if (!stopped && tip == before && replayed.Exists(c => !c.WasEmpty))
+                    foreach (var commit in replayed)
+                        outcomes[commit.Hash] = (edited ? HistoryRowOutcome.Empty : HistoryRowOutcome.AlreadyThere, null);
             }
+            if (stopped) return Done();
 
             var diff = await RunGitAsync(
                 ["diff-tree", "-r", "-z", "--name-status", "--no-renames", preview.Head!, tip], cwd, env, ct).ConfigureAwait(false);
             if (diff.ExitCode != 0 || diff.StdoutTruncated) return preview with { Refusal = HistoryPreviewRefusal.Failed };
             var parts = diff.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
             var files = parts.Chunk(2).Where(p => p.Length == 2).Select(p => new HistoryPreviewFile(p[0], p[1])).ToList();
-            return preview with { Rows = rows, FileCount = files.Count, Files = [.. files.Take(MaxFiles)] };
+            return Done() with { FileCount = files.Count, Files = [.. files.Take(MaxFiles)] };
         }
         finally
         {
@@ -250,12 +316,14 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         return result.ExitCode == 0 ? NullIfEmpty(result.Stdout) : null;
     }
 
-    private sealed record Commit(string Hash, string Parent, string Author, string Subject, bool WasEmpty);
+    private sealed record Commit(string Hash, string Parent, string Tree, string Author, string Message, bool WasEmpty);
 
     private async Task<List<Commit>> Commits(string cwd, string range, CancellationToken ct)
     {
         var log = await Git(cwd, ct, "log", "--reverse", "--topo-order", "-z", "--no-show-signature",
-            $"--format=%H{FieldSep}%P{FieldSep}%T{FieldSep}%an{FieldSep}%s", range).ConfigureAwait(false);
+            $"--format=%H{FieldSep}%P{FieldSep}%T{FieldSep}%an{FieldSep}%B", range).ConfigureAwait(false);
+        // Cut short, the last message would be half a message that the user could then edit and keep.
+        if (log.StdoutTruncated) return [];
         var commits = new List<Commit>();
         string? previousTree = null;
         foreach (var record in log.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
@@ -263,11 +331,15 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             var f = record.Trim('\n').Split(FieldSep[0], 5);
             if (f.Length != 5) continue;
             previousTree ??= await Line(cwd, ct, "rev-parse", f[1] + "^{tree}").ConfigureAwait(false);
-            commits.Add(new Commit(f[0], f[1], f[3], f[4], WasEmpty: f[2] == previousTree));
+            commits.Add(new Commit(f[0], f[1], f[2], f[3], f[4].TrimEnd(), WasEmpty: f[2] == previousTree));
             previousTree = f[2];
         }
         return commits;
     }
+
+    /// <summary>The title as git shows it (<c>%s</c>): the first paragraph on one line.</summary>
+    internal static string Subject(string message) => string.Join(' ', message.Split('\n')
+        .Select(l => l.TrimEnd()).SkipWhile(l => l.Length == 0).TakeWhile(l => l.Length > 0));
 
     private async Task<Dictionary<string, IReadOnlyList<string>>> BranchesByCommit(string cwd, string? current, CancellationToken ct)
     {

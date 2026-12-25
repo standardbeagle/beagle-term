@@ -3,7 +3,7 @@ id: messages
 title: Message Protocol
 sidebar_label: Message Protocol
 sidebar_position: 2
-description: Complete reference of all frontend/backend message types exchanged over the WebSocket transport.
+description: Reference of the main frontend/backend message types exchanged over the WebSocket transport.
 ---
 
 # Message Protocol
@@ -69,8 +69,8 @@ the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts eithe
 | `sm:children` | `{ path: string, requestId?: string, sessionManagerId: string }` | Child items at a filesystem path |
 | `sm:get-history` | `{ sessionManagerId: string }` | Execution history recorded by the daemon (restore uses it to rebuild transcripts) |
 | `sm:list-processes` | `{ sessionManagerId: string }` | Live `process.*` entries for a session manager |
-| `sm:disconnect` | `{ sessionManagerId: string }` | Release the session manager (needed alongside `closeSession` to free its runspace). The id is required: an unnamed disconnect is refused on `sm:error`, never applied to the default |
-| `sm:reconnect` | `{ sessionManagerId: string }` | Re-establish a dropped bridge. Answered `sm:reconnect:result { sessionManagerId, state: "reconnecting" }` once started, `sm:reconnect:error` for an unknown or local manager |
+| `sm:disconnect` | `{ sessionManagerId: string, ending?, keepTerminal? }` | Release the session manager. Ends only what `ending` names; a caller that names nothing does not free a shell or processes it did not name, so the runspace can be kept and `sm:disconnected` may report `retained: true`. The id is required: an unnamed disconnect is refused on `sm:error`, never applied to the default |
+| `sm:reconnect` | `{ sessionManagerId: string }` | Re-establish a dropped bridge. Answered `sm:reconnect:result { sessionManagerId, state: "reconnecting" }` once started, `sm:reconnect:error` for an unknown manager or one with no connection key |
 | `sm:cancel-reconnect` | `{ sessionManagerId: string }` | Stop a reconnect or connect in progress. Answered `sm:cancel-reconnect:result { sessionManagerId, cancelled: boolean }` |
 | `sm:list-active` | *(none)* | Session managers this GUI currently knows |
 | `getEnvironment` | `{ sessionId?: string, correlationId?: string }` | Environment info (cwd, git branch, …) for a session; the local one when unnamed |
@@ -96,8 +96,8 @@ the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts eithe
 | `sm:cancel:result` | `{ sessionManagerId: string, executionId: string \| null, cancelled: boolean, state: "queued"\|"running"\|"completed"\|"not-found"\|"idle", exitCode?: number \| null, daemonInstanceId?: string, correlationId?: string }` | The daemon's whole answer to `sm.cancel`, plus every id the request carried. `queued`: removed, its `sm:complete` already sent; `running`: stop requested, `sm:complete` follows (with `cancelled`/`abandoned`); `completed`: had finished; `not-found`: unknown execution or manager (carries `daemonInstanceId`); `idle`: nothing was running. Replaces `sm:cancelled`, which nothing subscribed to |
 | `sm:cancel:error` | `{ error: string, sessionManagerId?: string, executionId?: string, correlationId?: string }` | `sm:cancel` could not be delivered or was refused: host unreachable, bridge died, daemon refusal, or no result |
 | `sm:history` | `{ sessionManagerId: string, entries: [...], recovered?: { previousDaemonInstanceId?: string, lastActivity: string, at: string, throughSeq: number, entries: number } }` | Recorded execution history. `recovered` is present only when the daemon seeded this timeline from a transcript a **previous** daemon persisted; entries with `seq <= throughSeq` ran before the restart, and the frontend badges their executions (`Execution.recovered`) |
-| `sm:processes` | `{ sessionManagerId: string, processes: [...], daemonInstanceId?: string }` | Live processes. `daemonInstanceId` is forwarded verbatim from the host and **absent** when it reported none: a recorded attachment missing from the list is forgotten only when the id matches the recorded one; a different id is a daemon-restart casualty, and an unknown id on either side keeps the pre-migration behaviour |
-| `sm:disconnected` | `{ sessionManagerId: string }` | Released |
+| `sm:processes` | `{ sessionManagerId: string, processes: [...], daemonInstanceId?: string, verdicts }` | Live processes and the `verdicts` the frontend acts on. `daemonInstanceId` is forwarded verbatim from the host and **absent** when it reported none: a recorded attachment missing from the list is forgotten only when the id matches the recorded one; a different id is a daemon-restart casualty, and an unknown id on either side yields verdict `unverified` (the record is kept and reported) |
+| `sm:disconnected` | `{ sessionManagerId: string, retained?: boolean, shellKept?, keptProcessIds?, ... }` | Released unless `retained: true`, which means the manager was not released (`shellKept`, `keptProcessIds` and other fields report what was kept) |
 | `sm:state-changed` | `{ sessionManagerId: string, state: string, failureReason?: string }` | Bridge state (reconnecting / failed / …) |
 | `sm:daemon-stopped` | `{ sessionId: string, reason: string, instanceId: string, pid: number }` | The daemon on that host answered `server.shutdown` and broadcast `server.shuttingDown` before tearing down — a `tman stop-daemon`, an install, an explicit replace. Relayed verbatim through `SmHandler`'s notification map, so `sessionId` is the bridge's **session manager id** injected by `CorrelationTuple` (read `sessionManagerId` first, then `sessionId`; the two names are interchanged on this path, see `RequestIds.RoutingSessionId`). Distinct from a crash or a dropped link on purpose: the sessions are gone and a retry cannot bring them back, so `lib/stores/interruptions.svelte.ts` records it as a daemon-wide `daemon-stopped` notice — attributed, deduplicated on `instanceId`, and never deleting layout state |
 | `sm:active-list` | `{ sessionManagers: { sessionManagerId, connectionKind, connectionUri }[] }` | Reply to `sm:list-active` |
@@ -153,11 +153,9 @@ Local PowerShell session lifecycle (GUI-side registration of a session manager).
 
 ## Desktop Layout
 
-Desktops (tabs), their processes and attachments are owned by the backend `LayoutService` and
-persisted in `sessions.db`. The frontend renders `desktop:restored` on boot and issues granular
-commands; each command is optimistic-local on the frontend and persisted here. The
-`desktop:layout` broadcast after every mutation is not consumed by the frontend — a mutation that
-needs the backend's contents gets an explicit reply (`desktop:reattached`). The bulk
+Desktops (tabs), their processes and attachments are owned by the session server of the host they
+run on and persisted in `desktops.db`; the GUI backend relays to it. The frontend renders `desktop:restored` on boot and issues granular
+commands; each command is optimistic-local on the frontend and persisted here. The bulk
 `desktop:layout-changed` replace has been removed.
 
 ### Frontend to Backend
@@ -177,7 +175,7 @@ needs the backend's contents gets an explicit reply (`desktop:reattached`). The 
 | `desktop:removeProcess` | `{ processId: string }` | Remove a process |
 | `desktop:setForeground` | `{ desktopId: string, processId: string }` | Set the foreground process |
 | `desktop:updateProcess` | `{ processId: string, state?: string, pid?: number, cwd?: string }` | Update mutable process fields |
-| `desktop:recordAttachment` | `{ desktopId: string, id: string, kind: "pty"\|"acp"\|"claude"\|"widget"\|"editor"\|"viewer", command?, ownerProcessId?, sourceKind?, sourceUri?, daemonInstanceId?, payload? }` | Record something a desktop displays that is not a process |
+| `desktop:recordAttachment` | `{ desktopId: string, id: string, kind: string, command?, ownerProcessId?, sourceKind?, sourceUri?, daemonInstanceId?, payload? }` | Record something a desktop displays that is not a process. `kind` is open: session kinds include `pty`, `acp`, `claude`, and `copilot`; other kinds include `widget`, `editor`, `viewer`, `task`, `browser`, `notice`, `panes`, and `agent-detail` |
 | `desktop:forgetAttachment` | `{ id: string, reason?: "continued" }` | Drop an attachment's desktop linkage. `reason: "continued"`: its terminal was reopened, so what is kept for reopening it stays |
 
 ### Backend to Frontend
@@ -185,10 +183,9 @@ needs the backend's contents gets an explicit reply (`desktop:reattached`). The 
 | Type | Payload | Description |
 |------|---------|-------------|
 | `desktop:restored` | `{ desktops: Desktop[], correlationId?: string }` | Reply to `desktop:restore`, echoing the request's ids |
-| `desktop:restore:error` | `{ error: "Could not load the saved desktop layout", correlationId?: string }` | The layout could not be read (a `SQLITE_BUSY` from two processes sharing one `sessions.db` is the routine cause). Retryable: nothing was changed. `BEAGLE_E2E_FAIL_RESTORE=1` on the backend forces this branch, so the error + Retry UI is testable — the real cause cannot be provoked on demand |
-| `desktop:layout` | `{ desktops: Desktop[], activeDesktopId: string }` | Broadcast after every mutation. **Nothing in the frontend consumes it** — a mutation needing the backend's contents gets an explicit reply (`desktop:reattached`) |
+| `desktop:restore:error` | `{ error: "Could not load the saved desktop layout", correlationId?: string }` | The layout could not be read. Retryable: nothing was changed. `BEAGLE_E2E_FAIL_RESTORE=3` on the backend sets the number of restore requests to fail (the frontend makes 3 attempts, so `1` is absorbed and `3` surfaces the error + Retry UI) — the real cause cannot be provoked on demand |
 | `desktop:reattached` | `{ id: string, desktops: [Desktop], correlationId?: string }` | Reply to a `desktop:reattach` that actually re-attached; the one desktop in the restored shape |
-| `desktop:reattach:error` | `{ error: "Unknown desktop" \| "Desktop is already attached" \| "desktop:reattach requires an id", correlationId?: string }` | The reattach did not happen; no tab is rebuilt |
+| `desktop:reattach:error` | `{ error: "Unknown desktop" \| "Desktop is already attached" \| "desktop:reattach requires an id" \| "That host could not be reached", correlationId?: string }` | The reattach did not happen; no tab is rebuilt |
 
 ## Background Processes
 
@@ -228,9 +225,9 @@ Native PowerShell job management.
 |------|---------|-------------|
 | `listJobs` | *(none)* | List all PowerShell jobs |
 | `getJobOutput` | `{ instanceId: string, sessionManagerId: string, after?: { output, errors, warnings }, keep?: boolean, correlationId }` | Read a job's output. With `after` (a cursor) the reply holds only what is past it and nothing is consumed; without it, `keep` peeks at everything retained and its absence consumes. Answered by `job:output`, or `getJobOutput:error`, both echoing `correlationId` |
-| `stopJob` | `{ instanceId: string }` | Stop a running job |
+| `stopJob` | `{ instanceId: string, sessionManagerId?: string }` | Stop a running job. Without `sessionManagerId`, targets the default session |
 | `job:markSeen` | `{ instanceId: string, sessionManagerId: string }` | The user has seen how the job ended. Kept with the job and listed as `seen`; ignored while it runs |
-| `removeJob` | `{ instanceId: string }` | Remove a completed job |
+| `removeJob` | `{ instanceId: string, sessionManagerId?: string, force? }` | Remove a completed job. Without `sessionManagerId`, targets the default session |
 
 ### Backend to Frontend
 
@@ -263,7 +260,7 @@ its own process when several spawn at once.
 | `process:kill` | `{ processId: string }` | Kill |
 | `process:background` | `{ processId: string }` | Stop delivering output to this client |
 | `process:foreground` | `{ processId: string }` | Resume delivery (repaints the current screen) |
-| `process:attach` | `{ processId: string, sessionManagerId?: string, cols?: number, rows?: number, takeover?: string }` | Attach to a running process (screen snapshot for a PTY, ring replay for pipes). A live holder other than this client is **refused** — the reply is `process:error` with `code: 'held-elsewhere'` and `holderClientId`. `takeover` is that holder's daemon-side client id, and the daemon displaces exactly that holder (the displaced side receives `process:displaced`); a boolean `true` is ignored. The frontend never sends it — a reload re-attaches through the same bridge client — only the transport does, naming its own dead bridge after a reconnect |
+| `process:attach` | `{ processId: string, sessionManagerId?: string, cols?: number, rows?: number, takeover?: string }` | Attach to a running process (screen snapshot for a PTY, ring replay for pipes). A live holder other than this client is **refused** — the reply is `process:error` with `code: 'held-elsewhere'` and `holderClientId`. `takeover` is that holder's daemon-side client id, and the daemon displaces exactly that holder (the displaced side receives `process:displaced`); a boolean `true` is ignored. The frontend sends it only when the user presses "Take over" on the pane marker (a reload re-attaches through the same bridge client); the transport sends it after a reconnect, naming its own dead bridge |
 | `transfer:uploadTree` | `{ localPaths: string[], targetDir: string, sessionManagerId?: string, sessionId?: string, correlationId? }` | Places dropped files and FOLDERS from the GUI machine inside `targetDir` on the session's host. `localPaths` are the real OS paths WebView2 attaches to dropped items (a dropped folder is one path; the host walks it). The transport decides the mechanism — local copy; `rsync -a` inside the WSL distro from its `wslpath` view of the folder (`cp -a` without rsync); a gzip tar streamed into `tar xzf -` over the SSH connection — and reports it as `method` on `transfer:complete`. Progress rides `transfer:started` / `transfer:progress` / `transfer:complete` / `transfer:error` like the single-file paths; `transfer:cancel` with the `transferId` aborts it. Sent by a drop on a directory listing (the listed directory) or on the terminal (the session's cwd) |
 | `process:transcript` | `{ processId: string, sessionManagerId?: string, forget?: boolean, correlationId }` | The persisted stream of a pipes process the daemon **no longer runs** (a `/claude` chat that died with a previous daemon). A request/reply pair through `rpc.ts`: answered with `process:transcript:result` `{ sessionManagerId, result: { processId, found: boolean, command?, cwd?, created?, lastActivity?, recoveredFromDaemonInstanceId?, daemonInstanceId, chunks?: string[] } }` — `chunks` are the ring's own base64 lines, in order — or `process:transcript:error`. A live process is refused (attach to it instead). `forget: true` deletes the stream instead (the user closed the recovered chat) and answers `{ result: { processId, forgotten: true } }` |
 
@@ -273,7 +270,7 @@ its own process when several spawn at once.
 |------|---------|-------------|
 | `process:spawned` | `{ correlationId: string, processId: string, pid: number, sessionManagerId: string, existing?: boolean, ended?: { exitCode?: number, lostWith?: string } }` | Spawn succeeded. `existing`: the tile was already started, and this is its process (attach to it); with `ended`, it is over, and with `lostWith` it went with that daemon before anybody saw it end |
 | `process:resized` / `process:killed` / `process:backgrounded` / `process:foregrounded` / `process:attached` | `{ processId: string, ... }` | Acknowledgements |
-| `process:error` | `{ error: string, processId?: string, correlationId?: string, sessionManagerId?: string, code?: 'held-elsewhere', holderClientId?: string }` | A `process:*` request failed. `code: 'held-elsewhere'` is a refused `process:attach`: the process is alive and another client holds it |
+| `process:error` | `{ error: string, processId?: string, correlationId?: string, sessionManagerId?: string, code?: 'held-elsewhere' \| 'not-found' \| 'daemon-restarted' \| 'resting', holderClientId?: string }` | A `process:*` request failed. `code: 'held-elsewhere'` is a refused `process:attach`: the process is alive and another client holds it |
 | `process:displaced` | `{ processId: string, sessionManagerId: string, reason: 'takeover', byClientId: string }` | Another client named this one in a `takeover` and now holds the process. Detached from this client, not exited |
 
 ## PTY Sessions (legacy id-space)
@@ -380,8 +377,8 @@ Git staging, stash, tags, blame, bisect, and more.
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `git:stage` | `{ paths?: string[], path?: string }` | Stage files |
-| `git:unstage` | `{ paths?: string[], path?: string }` | Unstage files |
+| `git:stage` | `{ paths: string[] }` | Stage one or more files |
+| `git:unstage` | `{ paths: string[] }` | Unstage one or more files |
 | `git:stageHunk` | `{ patch: string }` | Stage a specific diff hunk |
 | `git:commit` | `{ message: string, amend?: boolean }` | Create a commit |
 | `git:statusRefresh` | `{}` | Refresh git status |
@@ -413,9 +410,9 @@ Git staging, stash, tags, blame, bisect, and more.
 | `git:unstage:result` | `{ success: boolean, error?: string }` | Unstage operation result |
 | `git:stageHunk:result` | `{ success: boolean, error?: string }` | Stage hunk result |
 | `git:commit:result` | `{ success: boolean, output?: string, error?: string }` | Commit result |
-| `git:statusRefresh:result` | `{ branch: string, trackingBranch?: string, ahead: number, behind: number, staged: FileStatus[], unstaged: FileStatus[], untracked: string[], hasConflicts: boolean }` | Git status |
+| `git:statusRefresh:result` | `{ branch: string, trackingBranch?: string, ahead: number, behind: number, staged: FileStatus[], unstaged: FileStatus[], untracked: FileStatus[], hasConflicts: boolean }` | Git status |
 | `git:diff:result` | `{ files: DiffFile[], stats: DiffStats }` | Diff result |
-| `git:blame:result` | `{ path: string, lines: BlameLine[], authors: string[] }` | Blame result |
+| `git:blame:result` | `{ path: string, lines: BlameLine[], authors: Record<string, number> }` | Blame result |
 | `git:stash:list:result` | `{ entries: StashEntry[] }` | Stash entries |
 | `git:stash:show:result` | `{ files: DiffFile[], stats: DiffStats }` | Stash diff |
 | `git:stash:push:result` | `{ success: boolean, error?: string }` | Stash push result |
@@ -426,8 +423,8 @@ Git staging, stash, tags, blame, bisect, and more.
 | `git:tag:list:result` | `{ tags: Tag[] }` | Tag list |
 | `git:tag:create:result` | `{ success: boolean, error?: string }` | Tag create result |
 | `git:tag:delete:result` | `{ success: boolean, error?: string }` | Tag delete result |
-| `git:commitDetailData` | `{ hash: string, author: string, date: string, message: string, diff: DiffResult, error?: string }` | Commit detail |
-| `git:bisect:result` | `{ state?: string, log?: string, success?: boolean, error?: string }` | Bisect operation result |
+| `git:commitDetailData` | `{ hash: string, shortHash: string, author: string, authorEmail: string, authorDate: string, subject: string, body: string, parents: string[], refs: string[], tags: string[], branches: string[], files: { path: string, insertions: number, deletions: number, isBinary: boolean }[], totalInsertions: number, totalDeletions: number, filesChanged: number, error?: string }` | Commit detail |
+| `git:bisect:result` | `{ state?: BisectState, log?: BisectLogEntry[], success?: boolean, error?: string }` | Bisect operation result (`state` has `isActive`, `current`, `good[]`, `bad`, `stepsRemaining`, `status`, `firstBad`; reset returns `success`/`error` only) |
 
 ## File Operations
 
@@ -437,9 +434,6 @@ File system actions and editor integration.
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `file:openInExplorer` | `{ path: string, openParent?: boolean }` | Open path in system file explorer |
-| `file:open` | `{ path: string }` | Open file with system default application |
-| `file:openTerminal` | `{ path: string }` | Open a terminal at path |
 | `file:read` | `{ path: string, requestId: string }` | Read file contents |
 | `file:write` | `{ path: string, content: string, requestId: string }` | Write file contents |
 
@@ -447,9 +441,6 @@ File system actions and editor integration.
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `file:openInExplorer:result` | `{ path: string, success: boolean }` | Explorer open result |
-| `file:open:result` | `{ path: string, success: boolean }` | File open result |
-| `file:openTerminal:result` | `{ path: string, success: boolean }` | Terminal open result |
 | `file:read:result` | `{ requestId: string, content?: string, isNew?: boolean, error?: string }` | File content |
 | `file:write:result` | `{ requestId: string, success?: boolean, path?: string, error?: string }` | Write result |
 
@@ -526,8 +517,8 @@ Module management (install, import, update, remove, search).
 
 One request/response channel (`CredentialPromptService`, keyed by `requestId`), used both for SSH
 credentials and for the one question a connect must not answer on the user's behalf. Every
-non-answer is a refusal: the backend budgets 60s of silence, then a dismissal and a timeout are
-treated identically.
+non-answer is a refusal: the backend budgets 180s of silence for a credential and 60s for a replace
+question; a dismissal and a timeout are treated identically.
 
 ### Backend to Frontend
 
@@ -535,7 +526,7 @@ treated identically.
 |------|---------|-------------|
 | `auth:required` | `{ requestId: string, prompt: string, connectionKey: string \| null, hostLabel: string \| null }` | Password / key passphrase needed for an SSH or workspace connect. Each request gets its own dialog and an empty field; the answer goes back under this `requestId` only |
 | `auth:expired` | `{ requestId: string }` | The backend stopped waiting for that `auth:required` (the connect's budget fired, or it was cancelled); the dialog is taken down with whatever was typed in it, and a later answer for that `requestId` is never sent |
-| `auth:confirm-required` | `{ requestId: string, connectionKey: string, localVersion: string, remoteVersion: string, question: string, timeoutMs: number, prompt: string }` | The remote session server on `connectionKey` is a different build and is currently serving; replacing it restarts the daemon and ends every terminal and agent chat it holds. Answered with `auth:response` — `credential` `"yes"` (also `"true"` / `"1"`) to replace, anything else to keep. An unanswered question keeps the running daemon; an explicit answer is remembered per (connection key, question, remote build) — a "no" for 10 minutes, a "yes" until the host moves to another build — so a reconnect storm asks once but two windows cannot replace each other's daemon under one cached approval; a timeout or dismissal is not remembered. `connectionKey` names the port for SSH. `timeoutMs` is the backend's own budget, which the dialog counts down from |
+| `auth:confirm-required` | `{ requestId: string, connectionKey: string, localVersion: string, remoteVersion: string, question: string, timeoutMs: number, prompt: string }` | The remote session server on `connectionKey` is a different build and is currently serving; replacing it restarts the daemon and ends every terminal and agent chat it holds. Answered with `auth:response` — `credential` `"yes"` (also `"true"` / `"1"`), `"when-idle"`, or `"after-warning"` to replace, anything else to keep. An unanswered question keeps the running daemon; an explicit answer is remembered per (connection key, question, remote build) for up to 10 minutes, and a "yes" is also dropped earlier if the host's build changes, so a reconnect storm asks once but two windows cannot replace each other's daemon under one cached approval. An approval of the upgrade-impact question is never remembered, and neither is a timeout or dismissal. `connectionKey` names the port for SSH. `timeoutMs` is the backend's own budget, which the dialog counts down from |
 | `auth:confirm-expired` | `{ requestId: string, connectionKey: string }` | The backend stopped waiting for `auth:confirm-required` (timeout or cancel) and went ahead with the running server; the dialog is taken down and a later answer for that `requestId` is ignored |
 
 ### Frontend to Backend
@@ -600,7 +591,7 @@ Plugin lifecycle management. See also [Plugin API](plugin-api.md) for the fronte
 Plugin messages use the format `plugin:<pluginName>:<messageType>`. When the backend receives such a message, it:
 
 1. Validates the plugin exists and is enabled
-2. Sets variables in the PowerShell session (`$__PluginName`, `$__PluginMessageType`, `$__PluginPayload`)
+2. Sets variables in a separate, plugin-only PowerShell session inside the GUI process, not in any tab or terminal (`$__PluginName`, `$__PluginMessageType`, `$__PluginPayload`)
 3. Fires `BeaglePluginMessage` and `BeaglePluginMessage:<pluginName>` engine events
 4. PowerShell scripts respond via `Send-BeaglePluginMessage`
 

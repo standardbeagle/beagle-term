@@ -17,7 +17,7 @@ import (
 // questionOnly: the post asks a question and uses nothing the protocol lacks.
 func (p noticePost) questionOnly() bool {
 	return p.Question != nil && !p.Question.hasPreviews() && p.Title != "" && p.Project == "" && p.Severity == "" && p.Category == "" &&
-		p.Summary == "" && p.HTML == "" && p.Scope == "" && p.Demand == "" && len(p.Actions) == 0 && (p.Kind == "" || p.Kind == "action")
+		p.Summary == "" && p.HTML == "" && p.Scope == "" && p.Demand == "" && p.Owner == "" && len(p.Actions) == 0 && (p.Kind == "" || p.Kind == "action")
 }
 
 // noticeRoundParams turns a notice question into question.ask params: one question, id "answer".
@@ -132,12 +132,16 @@ func askNoticeQuestion(p noticePost, getenv func(string) string, out, errOut io.
 	return r.ID, 0, true
 }
 
-// waitNoticeQuestion waits on a round and prints its answer as `notice wait` does (printNoticeAnswer).
-func waitNoticeQuestion(id string, d time.Duration, getenv func(string) string, out, errOut io.Writer, asJSON, wantsWords bool) int {
+// waitNoticeQuestion waits on a round and prints its answer as `notice wait` does (printNoticeAnswer). known is false, and nothing
+// printed, when the round is not this terminal's (roundUnknown).
+func waitNoticeQuestion(id string, d time.Duration, getenv func(string) string, out, errOut io.Writer, asJSON, wantsWords bool) (code int, known bool) {
 	raw, r, err := pqWaitRound(id, d, getenv)
+	if roundUnknown(err) {
+		return 0, false
+	}
 	if err != nil {
 		fmt.Fprintf(errOut, "bctl: notice wait: %v\n", err)
-		return 1
+		return 1, true
 	}
 	if asJSON {
 		fmt.Fprintln(out, string(raw))
@@ -148,18 +152,25 @@ func waitNoticeQuestion(id string, d time.Duration, getenv func(string) string, 
 			a := r.Answer.Questions[askQuestionID]
 			printNoticeAnswer(out, errOut, a.Choices, a.Text, wantsWords)
 		}
-		return 0
+		return 0, true
 	case "open":
 		if !asJSON {
 			fmt.Fprintln(errOut, "bctl: no answer before the timeout")
 		}
-		return exitTimedOut
+		return exitTimedOut, true
 	default:
 		if !asJSON {
 			fmt.Fprintf(errOut, "bctl: the question was %s\n", r.State)
 		}
-		return 1
+		return noticeExitEnded, true
 	}
+}
+
+// roundUnknown: the protocol knows no such round of this terminal's. It answers the same for another terminal's, on purpose;
+// how that one ended is asked of the daemon (notice.waitAction).
+func roundUnknown(err error) bool {
+	var refused *pqError
+	return errors.As(err, &refused) && refused.Reason == "not-found"
 }
 
 // roundWaitWire is what notice_wait returns for a round, in notice.waitAction's shape: {actionId, answer: {choices,
