@@ -26,7 +26,7 @@ Yes. BeagleTerm is licensed under the **Apache License 2.0**. Its vendored termi
 
 ## Does BeagleTerm replace tmux?
 
-For keeping local, WSL, and Linux x64 SSH sessions alive when you close the window, yes. BeagleTerm runs its own session server on each host and deploys it for you on `/wsl` and `/workspace` connections, so you install nothing on the remote host. A raw `/ssh` terminal has no session server, and for macOS or ARM remote hosts you still need tmux.
+For keeping local, WSL, and Linux x64 SSH sessions alive when you close the window, yes. BeagleTerm runs its own session server on each host and deploys it for you on `/wsl` and `/workspace` connections, so you install nothing on the remote host. A raw `/ssh` terminal runs an SSH client on the current tab's host and survives window close. It deploys no session server at the destination. For macOS or ARM remote hosts, use tmux if you need remote programs to survive an SSH disconnect.
 
 You can still use tmux alongside BeagleTerm. `/ssh user@host` opens a raw SSH terminal where you can attach to an existing tmux session as usual. Inside BeagleTerm terminals, `TMUX` and `TMUX_PANE` are also set and a built-in tmux compatibility layer answers commands such as `split-window`, `send-keys`, and `capture-pane` so tools like Claude Code agent teams open real BeagleTerm tiles. See [tmux for Windows](../../use/tmux-for-windows/), [Persistence](../features/persistence/), and [Compare multiplexers](../../compare/multiplexers/).
 
@@ -38,10 +38,10 @@ BeagleTerm hosts them in chats owned by the session server (`/claude`, and `/acp
 
 ## What survives closing the window or a restart?
 
-- **Closing the window or detaching a tab (`Ctrl+W`):** Every shell, build, and agent chat the session server owns keeps running. Reopening BeagleTerm or reattaching from the **Detached** list repaints the live screen.
+- **Closing the window or detaching a tab (`Ctrl+W`):** Every shell, build, and agent chat the session server owns keeps running. Reopening BeagleTerm or reattaching from the **Closed here** list repaints the live screen.
 - **Restarting the session server or rebooting the host:** Running processes stop. Applying an in-app update on Windows restarts the local session server, so it has the same effect. Command history, desktop layout, and agent chat transcripts stay on disk on the host that ran them. Chats reopen read-only. **Resume** continues the conversation where the provider supports it (Claude Code, ACP agents that advertise `loadSession`); otherwise **Start over** opens a new conversation.
 - **Transcript retention:** Transcripts are not deleted by age or size. Once a live transcript file reaches 8 MB (`BEAGLE_TRANSCRIPT_FILE_BYTES`), older lines move into a `.archive` file.
-- **What does not persist:** Port forwards end when the window closes, and raw `/ssh` or `/docker` terminals have no session server.
+- **What does not persist:** Port forwards end when the window closes. Raw `/ssh` and `/docker` clients survive window close in the current tab's session server, but BeagleTerm does not keep a session running at their destination after the client disconnects.
 
 See [Persistence](../features/persistence/).
 

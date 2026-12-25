@@ -88,6 +88,10 @@ internal sealed class ScreenStateSummarizer
     private readonly Dictionary<string, (string Hash, DateTime At, DateTime Output)> _last = new(StringComparer.Ordinal);
     private readonly Queue<DateTime> _calls = new();
     private int _inFlight;
+    private long _screensRead;
+
+    /// <summary>How many screens were read and redacted, for a guess or not: the costly part of <see cref="Observe"/>.</summary>
+    internal long ScreensRead => Volatile.Read(ref _screensRead);
 
     public ScreenStateSummarizer(IStateModel model) => _model = model;
 
@@ -135,10 +139,15 @@ internal sealed class ScreenStateSummarizer
         var id = process.Model.Id;
         // Cheap checks first: this runs on every tick, and a quiet terminal stays quiet for hours.
         lock (_lock)
+        {
             if (_last.TryGetValue(id, out var seen) && (seen.Output == last.Value || now - seen.At < PerTerminalInterval)) return;
+            // A spent budget refuses every due terminal on every tick, for up to an hour: it must cost no screen.
+            if (!MayAsk(now)) return;
+        }
         // Before the screen is read: a question answered in between must not outlive its answer.
         var answers = process.AnswersRead;
         if (process.ScreenTextForSummary(ScreenLines) is not { Length: > 0 } screen) return;
+        Interlocked.Increment(ref _screensRead);
         var redacted = ScreenRedactor.Redact(screen);
         if (string.IsNullOrWhiteSpace(redacted)) return;
         var hash = Hash(redacted);
@@ -150,8 +159,7 @@ internal sealed class ScreenStateSummarizer
                 // Output that redrew the same screen (a clock, a cursor blink) is not a change worth a call.
                 if (prev.Hash == hash) { _last[id] = prev with { Output = last.Value }; return; }
             }
-            while (_calls.Count > 0 && now - _calls.Peek() > TimeSpan.FromHours(1)) _calls.Dequeue();
-            if (_calls.Count >= PerHour || _inFlight > 0) return;
+            if (!MayAsk(now)) return;
             _calls.Enqueue(now);
             _last[id] = (hash, now, last.Value);
             _inFlight++;
@@ -159,6 +167,13 @@ internal sealed class ScreenStateSummarizer
         // The guess is of the screen as the last output left it: a statement the program makes after that is newer
         // than anything the guess could say, and hides it (ManagedProcess.CurrentSurface).
         _ = RunAsync(process, redacted, last.Value, answers);
+    }
+
+    /// <summary>Whether the budget allows a call now: none in flight, and fewer than <see cref="PerHour"/> in the last hour. Under <see cref="_lock"/>.</summary>
+    private bool MayAsk(DateTime now)
+    {
+        while (_calls.Count > 0 && now - _calls.Peek() > TimeSpan.FromHours(1)) _calls.Dequeue();
+        return _calls.Count < PerHour && _inFlight == 0;
     }
 
     /// <summary>Forgets a terminal that is gone.</summary>

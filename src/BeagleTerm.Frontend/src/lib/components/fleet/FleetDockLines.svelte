@@ -28,7 +28,7 @@
   import { onMount } from 'svelte';
   import type { FleetSnapshot } from '$lib/types/fleet';
   import {
-    dockHostLines, dockHostLineLabel, dockStateText, dockSideLineLabel, percentText, usageIncomplete, runningGroups, waitingTotal, workText,
+    dockHostLines, dockHostLineLabel, dockStateText, dockSideLineLabel, useText, usageIncomplete, runningGroups, waitingTotal, workText,
     RUN_GROUP_LETTER, type DockHostState, type DockRunRow, type DockHostLine, type DockSideLine
   } from '$lib/utils/fleet-dock-lines';
   import type { FleetHostRuns, FleetUsageSeries } from '$lib/types/fleet';
@@ -219,21 +219,21 @@
     <!-- It says nothing of its use: its name and how long it has been gone take these columns. -->
   {:else if c.cpuText !== undefined}
     <span class="col cpu" data-col="cpu">
-      {#if c.usage}<FleetSparkline values={c.usage.cpu} label="CPU" now={c.usage.cpuNow} partial={c.partial} />{/if}
+      {#if c.usage}<FleetSparkline values={c.usage.cpu} label="CPU" now={c.usage.cpuNow} partial={c.partial} bookedOnly={c.usage.bookedOnly} />{/if}
       <span class="pct" class:over={c.over.includes('cores')} data-testid="dock-fleet-cpu">{c.cpuText}</span>
     </span>
     <span class="col mem" data-col="mem">
-      {#if c.usage}<FleetSparkline values={c.usage.mem} label="Memory" now={c.usage.memNow} partial={c.partial} />{/if}
+      {#if c.usage}<FleetSparkline values={c.usage.mem} label="Memory" now={c.usage.memNow} partial={c.partial} bookedOnly={c.usage.bookedOnly} />{/if}
       <span class="pct" class:over={c.over.includes('mem')} data-testid="dock-fleet-mem">{c.memText}</span>
     </span>
   {:else if c.usage}
     <span class="col cpu" data-col="cpu">
-      <FleetSparkline values={c.usage.cpu} label="CPU" now={c.usage.cpuNow} partial={c.partial} />
-      <span class="pct" class:partial={c.partial} class:over={c.over.includes('cores')}>{percentText(c.usage.cpuNow)}{#if c.partial}<span class="star" data-testid="dock-fleet-partial">*</span>{/if}</span>
+      <FleetSparkline values={c.usage.cpu} label="CPU" now={c.usage.cpuNow} partial={c.partial} bookedOnly={c.usage.bookedOnly} />
+      <span class="pct" class:partial={c.partial} class:over={c.over.includes('cores')}>{useText(c.usage.cpuNow, c.usage.bookedOnly)}{#if c.partial}<span class="star" data-testid="dock-fleet-partial">*</span>{/if}</span>
     </span>
     <span class="col mem" data-col="mem">
-      <FleetSparkline values={c.usage.mem} label="Memory" now={c.usage.memNow} partial={c.partial} />
-      <span class="pct" class:partial={c.partial} class:over={c.over.includes('mem')}>{percentText(c.usage.memNow)}{#if c.partial}<span class="star">*</span>{/if}</span>
+      <FleetSparkline values={c.usage.mem} label="Memory" now={c.usage.memNow} partial={c.partial} bookedOnly={c.usage.bookedOnly} />
+      <span class="pct" class:partial={c.partial} class:over={c.over.includes('mem')}>{useText(c.usage.memNow, c.usage.bookedOnly)}{#if c.partial}<span class="star">*</span>{/if}</span>
     </span>
   {:else}
     <span class="col cpu nodata" data-col="cpu"></span>

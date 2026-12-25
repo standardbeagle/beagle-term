@@ -311,6 +311,11 @@ export interface Execution {
    */
   recovered?: boolean;
   /**
+   * The session server went while this command ran, so it never finished. It was not run again and won't be by itself:
+   * the block says so and offers Rerun. Ended, and not a failure.
+   */
+  cutOff?: boolean;
+  /**
    * The user pressed Stop on this block and it has not settled yet. The cancel went to the
    * block's OWN session manager; nothing about it depends on a reply (see execution-actions
    * `stopExecution`).
@@ -346,6 +351,11 @@ export interface Execution {
 export interface TileStart {
   startOf: string;
   replaces?: string;
+  /**
+   * The user asked for this program to be kept running (a server started from Serve): the daemon may run it again
+   * after a stop or update cut it off. Sent for nothing else; no other command ever runs a second time by itself.
+   */
+  rerun?: true;
 }
 
 /** A console machine whose connect failed, as its entry in the output names it (stores/console-add.ts). */

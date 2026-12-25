@@ -105,6 +105,9 @@
     }
   }
 
+  /** The press runs a command a second time, rather than opening a shell or going on with a conversation. */
+  const runsAgain = $derived(entry?.runsAgain?.(sessionId) ?? false);
+
   /** Whether Restart will have to ask: said on the button, so it never promises a plain restart. */
   const needsCwd = $derived(entry?.restartNeedsCwd?.(sessionId) ?? false);
 
@@ -146,7 +149,7 @@
 
 {#if reason}
   <div class="pane-interruption" data-testid="pane-interruption" data-reason={reason}>
-    <span class="text">{describeLostSession(reason, entry?.detail, entry?.lostWith)}</span>
+    <span class="text">{describeLostSession(reason, entry?.detail, entry?.lostWith, runsAgain)}</span>
     {#if choosing}
       <div class="choose-cwd" data-testid="restart-cwd">
         <span class="choose-note">{RESTART_CHOOSE_CWD}</span>
@@ -185,7 +188,7 @@
         </button>
       {:else if lostAction === 'restart' && !choosing}
         <button type="button" class="marker-btn" data-testid="restart-interruption" onclick={() => restart()} disabled={busy}>
-          {busy ? 'Restarting…' : needsCwd ? 'Restart in…' : 'Restart'}
+          {busy ? 'Restarting…' : needsCwd ? 'Restart in…' : runsAgain ? 'Run again' : 'Restart'}
         </button>
       {/if}
       {#if reason === 'held-elsewhere' || reason === 'unverified'}

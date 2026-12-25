@@ -16,6 +16,7 @@ namespace BeagleTerm.Statewalk;
 ///   coldRestart              another daemon over the same files, with none of the terminals
 ///   crashRecovery            the same, which takes the running ones back before it is settled
 ///   liveUpgrade              the same in SessionServer.AdoptHandover's order, the donor frozen first
+///   liveUpgradeFromOlder     the same over files without a record of conversations, as an older donor leaves them
 ///   send / readMail          msg.send from the peer to the holder; msg.recv as the holder
 ///   ask / askRound           notice.post {question} as the holder; question.ask bound to the holder's own pid
 ///   answer / dismiss         post.answer and post.dismiss from the window
@@ -105,6 +106,7 @@ sealed class FollowDriver : IScenarioDriver
             case "coldRestart":
             case "crashRecovery":
             case "liveUpgrade":
+            case "liveUpgradeFromOlder":
             {
                 var before = _daemon;
                 var running = Running;
@@ -116,12 +118,17 @@ sealed class FollowDriver : IScenarioDriver
                     before.Messages.Mailboxes.Freeze();
                 }
                 if (r.Action == "coldRestart") _pids.Clear();
+                if (r.Action == "liveUpgradeFromOlder")
+                {
+                    await before.FlushRecordsAsync();
+                    before.ForgetConversations();
+                }
                 var next = new ResumableDaemon(_directory, _time, settled: false, _pids);
                 // Its sweep runs before it knows which terminals it will have: nothing may be closed on that.
                 next.Questions.Sweep();
                 Neighbours(next);
                 if (r.Action != "coldRestart") foreach (var a in running) next.Run(Id(a), a, "claude");
-                if (r.Action == "liveUpgrade") exported.AddRange(running.Select(a => before.Surfaces.Store.ExportOwner(Id(a))).OfType<BeagleTerm.SessionServer.LiveUpgrade.HandedSurfaceOwner>());
+                if (r.Action.StartsWith("liveUpgrade", StringComparison.Ordinal)) exported.AddRange(running.Select(a => before.Surfaces.Store.ExportOwner(Id(a))).OfType<BeagleTerm.SessionServer.LiveUpgrade.HandedSurfaceOwner>());
                 _ended.Add(before);
                 _daemon = next;
                 foreach (var owner in exported) next.Surfaces.Store.ImportOwner(owner);
