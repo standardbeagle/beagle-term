@@ -352,6 +352,7 @@ describe('the Inbox from the keyboard', () => {
 
   it('a message under To review that opening does not settle has an X as well', async () => {
     needsYou.provide({ list: () => ({ waits: [], total: 0 }), refresh: async () => {} });
+    sessionManagerStore.adoptSessionManager({ id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected' } as never);
     emit('post:changed', { sessionManagerId: 'sm1', post: {
       id: 'n1', projectKey: 'repo:/w/web', projectName: 'web', kind: 'action', severity: 'error', title: 'The nightly crashed', body: null, actions: [],
       from: { processId: 'p1', name: 'claude', agent: 'claude' }, createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z',

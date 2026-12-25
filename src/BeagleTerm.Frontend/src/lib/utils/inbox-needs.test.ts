@@ -33,7 +33,7 @@ const row = (key: string, section: InboxSection, item: Partial<InboxItem> & { ki
   ({ key, section, title: `row ${key}`, orb: section === 'needs' ? 'needs' : 'working', phrases: ['as it was'], where: ['Alpha'], since: AT, act: null, open: null,
     item: { key, ...item } as InboxItem, ...over });
 const terminal = (id: string, section: InboxSection, over: Partial<InboxEntry> = {}) =>
-  row(`thread:${id}`, section, { kind: 'thread', node: { kind: 'process', activityId: id, hostKey: 'local', facts: {} } as never }, { open: { act: 'open', ref: id } as never, ...over });
+  row(`thread:${id}`, section, { kind: 'thread', node: { kind: 'process', activityId: id, hostKey: 'local', facts: section === 'needs' ? { activity: 'needs-input' } : {} } as never }, { open: { act: 'open', ref: id } as never, ...over });
 const ended = (id: string, outcome: 'asked' | 'finished') =>
   row(`outcome:${id}`, 'review', { kind: 'outcome', daemonProcessId: id, outcome }, { orb: outcome === 'asked' ? 'needs' : 'done' });
 const notice = (id: string, section: InboxSection = 'needs') =>
@@ -201,12 +201,14 @@ describe('a message', () => {
     expect(now.review[0].phrases).toEqual(['something to do', 'claude']);
   });
 
-  it('that asks nothing stays on the side panel\'s list of messages, read or not, until it is put away', () => {
+  it('that asks nothing stays on the side panel\'s list of messages, read or not, until it is dismissed', () => {
     const crashed = post('n1', { question: null, title: 'The nightly crashed', from: by('t1') });
     expect(asksUser(crashed)).toBe(false);
     expect(isCurrent(crashed)).toBe(true);
     expect(isCurrent({ ...crashed, readAt: iso(AT) })).toBe(true);
-    expect(isCurrent({ ...crashed, readAt: iso(AT), cleared: true })).toBe(false);
+    // Clear takes it off the Inbox, not off its project's messages.
+    expect(isCurrent({ ...crashed, readAt: iso(AT), cleared: true })).toBe(true);
+    expect(isCurrent({ ...crashed, readAt: iso(AT), dismissedAt: iso(AT) })).toBe(false);
   });
 
   it('of BeagleTerm\'s own, or whose poster leaves the choice to the user, counts on a host without a list', () => {
