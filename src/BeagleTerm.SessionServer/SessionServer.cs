@@ -437,7 +437,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         handler.Config = config;
         processes.DockLinesFor = config.DockLinesFor;
         processes.RecognizersFor = cwd => config.RecognizersFor(cwd, ask: false);
-        notices.Pressed = config.OnPressed;
+        notices.Carries = config.Answer;
         return (handler, notices);
     }
 
@@ -661,6 +661,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (_transcripts is { } t) await t.FlushAsync().ConfigureAwait(false);
     }
 
+    /// <summary>Test seam: the store whose one writer puts every transcript and queue on disk.</summary>
     internal TranscriptStore? TranscriptsForTests => _transcripts;
 
     /// <summary>Test seam: a program that ends now keeps its resume record, as in a stop.</summary>
@@ -1095,8 +1096,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _hostNotices.NewId = _messageHandler.TakeNewHostId;
         // One window acts on it: the page must open once. NotifyOneWindow finds the local one, never a phone's.
         _hostNotices.ClaudeSwitch = () => _desktopHandler.Feed.NotifyOneWindow(BeagleTerm.Capabilities.ClaudeAccountMethods.SwitchRequested, new { }) is not null;
-        var pressedBefore = _noticeHandler.Pressed;
-        _noticeHandler.Pressed = post => _hostNotices.OnPressed(post) || (pressedBefore?.Invoke(post) ?? false);
+        _noticeHandler.Pressed = _hostNotices.OnPressed;
         _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,
             () => _clients.Values.ToArray(), FinalStopAsync,
             // Not terminals, cut off all the same: PowerShell commands still running, and agent chats.
@@ -1476,6 +1476,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             Bus = _events,
             HolderOf = _processHandler.HolderClientIdOf,
+            StartersOf = _processHandler.StartersOf,
             ProjectOf = pid => _processHandler.TryGetLiveProcess(pid, out var p) ? _processHandler.ProjectOf(p)?.Name : null,
             ProgramOf = pid => _processHandler.TryGetLiveProcess(pid, out var p) ? CommandLog.Program(p.Model.Command) : null,
         };
@@ -1828,6 +1829,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private readonly Lock _endMarks = new();
 
+    private int _queuesSavedForStop;
+
     /// <param name="handingOver">The terminals are paused for a successor: nothing it does not read is waited for.</param>
     private void SaveState(bool handingOver)
     {
@@ -1844,6 +1847,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (!HandedOver)
             try { _registry.Save(_sessionHandler.GetSessionInfos()); }
         catch (Exception ex) { ServerLog.Log($"SaveState: registry save failed: {ex.GetType().Name}: {ex.Message}"); }
+        if (!handingOver)
+        {
+            // Once, though a stop comes by here twice, and both at a time: whoever stops this server waits only a few seconds.
+            if (Interlocked.Exchange(ref _queuesSavedForStop, 1) == 0)
+                Parallel.Invoke(() => _processHandler.SaveQueuesBeforeStop(TimeSpan.FromSeconds(1)),
+                    () => _acpHandler.SaveQueuesBeforeStop(TimeSpan.FromSeconds(1)));
+        }
         // The transcripts are written continuously; this only drains what is still queued, so a
         // signal-driven exit does not lose the last few seconds of every session.
         try { _transcripts?.FlushBlocking(TimeSpan.FromSeconds(3)); }

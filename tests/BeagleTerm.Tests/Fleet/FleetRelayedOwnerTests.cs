@@ -58,6 +58,31 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         Assert.Contains("w-mine", Assert.Single(net.Sent(command)));
     }
 
+    /// <summary>A lane on another host: its run names the operation it started, and its own daemon says who started that.</summary>
+    [Theory]
+    [InlineData("fleet.prio", "prio")]
+    [InlineData("fleet.cancel", "kill")]
+    public async Task ATerminalOnAnotherHost_ControlsTheRunItsOperationStarted_AsItsDaemonSays(string method, string command)
+    {
+        var (lane, token) = Terminal();
+        var (operation, _) = Terminal();
+        var (_, neighbour) = Terminal();
+        await using var net = await Net.New(operation);
+        net.Hub.Terminals.Add(operation);
+        net.Hub.Terminals.Add(lane);
+        net.Hub.StartedBy[operation] = [lane];
+
+        Assert.Equal("not-yours", Reason(await net.Hub.Ask(method, "w-mine", neighbour)));
+        // The same token on a host that did not start it.
+        Assert.Equal("not-yours", Reason(await net.Other.Ask(method, "w-mine", token)));
+        Assert.Empty(net.Sent(command));
+
+        var own = await net.Hub.Ask(method, "w-mine", token);
+        if (method == "fleet.cancel") Assert.NotEqual("not-yours", Reason(own));
+        else Assert.True(own.TryGetProperty("result", out _));
+        Assert.Contains("w-mine", Assert.Single(net.Sent(command)));
+    }
+
     [Fact]
     public async Task TheSameProcessId_OnAnotherHost_IsNotTheOwner()
     {
@@ -123,6 +148,38 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         // Its host is found by the next trace (a window was not there for the first): the owner's own request looks again.
         net.Hub.Terminals.Add(mine);
         Assert.True((await net.Hub.Ask("fleet.prio", "w-mine", token)).TryGetProperty("result", out _));
+    }
+
+    [Fact]
+    public async Task ALanesRun_FirstTracedWithNoWindowThere_IsLookedUpAgainWhenTheLaneAsks()
+    {
+        var (lane, token) = Terminal();
+        var (operation, _) = Terminal();
+        await using var net = await Net.New(operation);
+        // The first trace finds the operation's name on the run, and no host that has it.
+        Assert.Equal("not-yours", Reason(await net.Hub.Ask("fleet.prio", "w-mine", token)));
+
+        net.Hub.Terminals.Add(operation);
+        net.Hub.StartedBy[operation] = [lane];
+        Assert.True((await net.Hub.Ask("fleet.prio", "w-mine", token)).TryGetProperty("result", out _));
+        Assert.Single(net.Sent("prio"));
+    }
+
+    [Theory]
+    [InlineData("fleet.prio")]
+    [InlineData("fleet.cancel")]
+    [InlineData("fleet.startNow")]
+    [InlineData("fleet.overuseReply")]
+    public async Task ARequestWithoutAProvenTerminal_IsRefusedOnItsOwnHost(string method)
+    {
+        var (mine, _) = Terminal();
+        await using var net = await Net.New(mine);
+        net.Hub.Terminals.Add(mine);
+        Assert.Equal("no-identity", Reason(await net.Hub.Ask(method, "w-mine", "no-such-token")));
+        Assert.Equal("no-identity", Reason(await Call(net.Hub.Fleet, NewPeer(), method,
+            new { machine = "testbox", allocationId = "w-mine", priority = -3, incident = "ou-1", action = "finishing" })));
+        Assert.Empty(net.Sent("prio"));
+        Assert.Empty(net.Sent("kill"));
     }
 
     // ---- which host it is ---------------------------------------------------------------------------
@@ -303,6 +360,8 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         public FleetRpcHandler Fleet { get; }
         /// <summary>The terminals its <c>provenance.describe</c> finds.</summary>
         public HashSet<string> Terminals { get; } = [];
+        /// <summary>Who it says started one of them.</summary>
+        public Dictionary<string, string[]> StartedBy { get; } = [];
         public string CallsItself { get; set; } = "hub";
         /// <summary>Done once it has answered a <c>provenance.describe</c>.</summary>
         public Task Answered => _answered.Task;
@@ -327,7 +386,7 @@ public sealed class FleetRelayedOwnerTests : IDisposable
                 Raise(frame.GetProperty("method").GetString()!, frame.GetProperty("params"));
                 return Task.CompletedTask;
             }));
-            Fleet = new FleetRpcHandler(aggregating is null ? null : new FleetLeaseTable(), null, feed, _ => true, pid => "name of " + pid, allocations: _alloc);
+            Fleet = new FleetRpcHandler(aggregating is null ? null : new FleetLeaseTable(), null, feed, pid => aggregating is null || Terminals.Contains(pid), pid => "name of " + pid, allocations: _alloc);
         }
 
         /// <summary>A terminal here asks its own daemon, as <c>bctl</c> does.</summary>
@@ -368,7 +427,7 @@ public sealed class FleetRelayedOwnerTests : IDisposable
                     await Before.WaitAsync(Bound, ct);
                     _answered.TrySetResult();
                     // A host that says it is another one is not believed.
-                    return Ok(Terminals.Contains(pid) ? new { found = true, host = CallsItself, processId = pid, hostKey = "me@x:22", hostId = OtherId } : new { found = false });
+                    return Ok(Terminals.Contains(pid) ? new { found = true, host = CallsItself, processId = pid, hostKey = "me@x:22", hostId = OtherId, startedBy = StartedBy.GetValueOrDefault(pid) } : new { found = false });
                 case "provenance.forwardResult":
                     lock (_traces) _traces[args.GetProperty("forwardId").GetString()!].TrySetResult(args.GetProperty("result"));
                     return Ok(new { settled = true });

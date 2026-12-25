@@ -28,7 +28,11 @@ namespace BeagleTerm.SessionServer;
 /// </summary>
 internal static class SharedFile
 {
-    /// <summary>Waits between attempts: about a third of a second in all, then the failure stands.</summary>
+    /// <summary>
+    /// Waits between attempts: about a third of a second in all, then the failure stands. Kept short because callers hold
+    /// a lock, a client's requests or the daemon's shutdown meanwhile, and the transcripts' one writer answers their readers
+    /// too. A record that must reach the disk is written again later (<c>ChatQueueService.ArmSaveRetry</c>), not waited for here.
+    /// </summary>
     private static readonly int[] RetryDelaysMs = [10, 25, 50, 100, 200];
 
     /// <summary>A read that admits a concurrent writer, appender, rename-over or delete.</summary>
@@ -157,14 +161,16 @@ internal static class SharedFile
 
     /// <summary>
     /// ERROR_SHARING_VIOLATION (32) or ERROR_LOCK_VIOLATION (33); and, for a rename or delete on
-    /// Windows, the access denial it meets while the target is still open or pending delete. Opens do
-    /// not retry a denial: a file that really is read-only would cost every append the whole wait.
+    /// Windows, ERROR_USER_MAPPED_FILE (1224: a scanner reads the file through a mapping) and the access
+    /// denial it meets while the target is still open or pending delete. Opens do not retry a denial: a
+    /// file that really is read-only would cost every append the whole wait.
     /// </summary>
     internal static bool IsTransientlyInUse(Exception ex, bool renameOrDelete = false) => ex switch
     {
         FileNotFoundException or DirectoryNotFoundException or PathTooLongException => false,
         // The full Windows HRESULTs: on Unix an IOException's HResult is a raw errno, and 32 there is EPIPE.
-        IOException io => io.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021),
+        IOException io => io.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021)
+            || (renameOrDelete && io.HResult == unchecked((int)0x800704C8)),
         UnauthorizedAccessException => renameOrDelete && OperatingSystem.IsWindows(),
         _ => false,
     };

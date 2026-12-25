@@ -104,7 +104,7 @@ async function answer(request) {
         : { result: 'fault', message: `this driver speaks protocol 1, not ${request.protocol}` };
     case 'reset': {
       const start = scenarios[request.fixture];
-      if (!start) return { result: 'unsupported', message: `no fixture '${request.fixture}'` };
+      if (!start) return { result: 'fault', message: `no scenario names the fixture '${request.fixture}'` };
       newClock();
       scenario = start({ link, passTime: (ms) => mock.timers.tick(ms) });
       return { result: 'ok' };

@@ -1967,6 +1967,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // while that process's stdin write is blocked. Absent for a PTY.
                 turnState = managed.Turns?.Snapshot().ToWire(),
                 secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                secretsWithheld = managed.SecretsWithheld.Count > 0 ? managed.SecretsWithheld : null,
                 // OSC 1337 SetUserVar as the daemon keeps it (UserVarMap); absent when none.
                 userVars = managed.UserVars(),
             });
