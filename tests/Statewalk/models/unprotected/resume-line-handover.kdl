@@ -6,7 +6,7 @@ fixture "a-shell-holding-a-line"
 actor "daemon" role="daemon"
 
 machine "Line" {
-    state "Waiting" initial=#true observe="the shell holds the line, not typed yet"
+    state "Waiting" initial=#true terminal=#true observe="the shell holds the line, not typed yet"
     state "Back" terminal=#true observe="given up: it belongs to the lost terminal again"
     state "Typed" terminal=#true observe="typed: the agent runs in the shell"
     instance "line"
