@@ -140,13 +140,21 @@ const upgradeWindow = 30 * time.Second
 
 // Call sends a JSON-RPC 2.0 request and waits for the response. A daemon that is handing over to a newer one
 // refuses what only the newer one can do, having done nothing: Call asks that one, so nobody sees the upgrade.
+// One with no place for another program has done nothing either: Call asks again for a moment (server_full.go).
 func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 	res, err := c.callOnce(method, params)
-	if c.redial == nil || !notDoneForUpgrade(err) {
+	if c.redial == nil || !notDone(err) {
 		return res, err
 	}
-	deadline := time.Now().Add(upgradeWindow)
-	for pause := 100 * time.Millisecond; notDoneForUpgrade(err) && time.Now().Before(deadline); pause = min(2*pause, 2*time.Second) {
+	start := time.Now()
+	// Which of the two it is can change on the way: the newer server can be full.
+	window := func() time.Duration {
+		if serverFull(err) {
+			return serverFullWindow
+		}
+		return upgradeWindow
+	}
+	for pause := 100 * time.Millisecond; notDone(err) && time.Since(start) < window(); pause = min(2*pause, 2*time.Second) {
 		time.Sleep(pause)
 		next, dialErr := c.redial()
 		if dialErr != nil {
@@ -158,6 +166,9 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 	}
 	return res, err
 }
+
+// notDone is a refusal by a daemon that did nothing, where asking again can work.
+func notDone(err error) bool { return notDoneForUpgrade(err) || serverFull(err) }
 
 // notDoneForUpgrade is a refusal by a daemon that is handing over: nothing was done, and the newer daemon can do it.
 func notDoneForUpgrade(err error) bool {
@@ -240,6 +251,9 @@ func (c *Client) callOnce(method string, params any) (json.RawMessage, error) {
 				return nil, fmt.Errorf("malformed reply to %s from the session server (%d bytes): %v", method, len(line), err)
 			}
 			continue
+		}
+		if resp.Method == clientLimitNotice {
+			return nil, clientLimitError(line)
 		}
 		if resp.Method != "" || resp.ID == nil {
 			c.hold(line, resp.Method)

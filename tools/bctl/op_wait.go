@@ -13,6 +13,8 @@ import (
 const (
 	// How long a dropped wait keeps trying to reach the next daemon: a replace is seconds, a cold start a few more.
 	replaceReconnectWindow = 3 * time.Minute
+	// How often a wait asks a full server for a place.
+	fullServerPause = 5 * time.Second
 	// How many times one wait follows the daemon going away: each replace is one.
 	maxReplaceFollows = 5
 )
@@ -34,17 +36,35 @@ func waitAcrossReplace(c opCaller, connect func() (opCaller, error), params map[
 // callAcrossReplace is the long-poll half of every wait that must outlive a server replace: it sends method, and
 // when the connection (not the daemon) fails, reconnects with connect and asks again with whatever is left of the
 // wait named by budgetKey (milliseconds). A daemon's own answer, error or not, ends it. It returns the client it
-// ended on, for the caller to close; the one it was given is closed if it had to leave it.
+// ended on, for the caller to close; the one it was given is closed if it had to leave it. A full server is asked again
+// until the wait's own time is over.
 func callAcrossReplace(c opCaller, connect func() (opCaller, error), method string, params map[string]any,
 	budgetKey string, sleep func(time.Duration)) (json.RawMessage, opCaller, error) {
 	var deadline time.Time
 	if ms, ok := params[budgetKey].(int); ok && ms >= 0 {
 		deadline = time.Now().Add(time.Duration(ms) * time.Millisecond)
 	}
+	said := false
 	for follows := 0; ; follows++ {
 		res, err := c.Call(method, params)
 		var rpc *RPCError
-		if err == nil || errors.As(err, &rpc) || follows >= maxReplaceFollows {
+		if serverFull(err) {
+			// Not an answer about what is waited for. The wait holds no place meanwhile, and asks for as long as it may.
+			pause := fullServerPause
+			if !deadline.IsZero() {
+				left := time.Until(deadline)
+				if left <= 0 {
+					return nil, c, err
+				}
+				pause = min(pause, left)
+			}
+			if !said {
+				said = true
+				saysWaitingForPlace(err)
+			}
+			sleep(pause)
+			follows--
+		} else if err == nil || errors.As(err, &rpc) || follows >= maxReplaceFollows {
 			return res, c, err
 		}
 		_ = c.Close()
