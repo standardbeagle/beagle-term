@@ -79,7 +79,7 @@ public sealed class TerminalQuestionsTests
 
         pump.Release();
         Assert.Equal([$"{Esc}[1;4R"], _written);
-        Assert.False(pump.TakesReply(new AnswerName(asked.Seq, $"{Esc}[1;4R", 0)));
+        Assert.Null(pump.ReplyTo(new AnswerName(asked.Seq, $"{Esc}[1;4R", 0)));
     }
 
     /// <summary>The connection is dead and nobody has noticed: the question itself cannot be sent, or what is printed after it.</summary>
@@ -135,10 +135,48 @@ public sealed class TerminalQuestionsTests
         await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
         var asked = Assert.Single(Frames(sink));
 
-        Assert.True(pump.TakesReply(new AnswerName(asked.Seq, $"{Esc}[9;9R", 0))); // another width: its own place for the cursor
-        Assert.True(pump.TakesReply(new AnswerName(asked.Seq, $"{Esc}[?62;4;22c", 0)));
+        Assert.NotNull(pump.ReplyTo(new AnswerName(asked.Seq, $"{Esc}[9;9R", 0))); // another width: its own place for the cursor
+        Assert.NotNull(pump.ReplyTo(new AnswerName(asked.Seq, $"{Esc}[?62;4;22c", 0)));
         pump.Release();
         Assert.Equal([$"{Esc}[1;4R"], _written); // the second cursor question
+    }
+
+    /// <summary>The panel beside it makes one window's terminal narrower: its lines break elsewhere, and its cursor is on another row.</summary>
+    [Theory]
+    [InlineData(80, 24, "[9;9R")] // the program's size: the window's own word, as ever
+    [InlineData(0, 0, "[9;9R")] // a window that does not say
+    [InlineData(60, 24, "[1;4R")]
+    [InlineData(80, 20, "[1;4R")]
+    public async Task WhereTheCursorIs_IsSaidInTheProgramsSize(int cols, int rows, string told)
+    {
+        var pump = Pump();
+        var (window, sink) = Window();
+        await using var _ = window;
+        pump.BindInitial(window);
+        Say(pump, $"abc{AskCursor}{Esc}[c");
+        await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
+        var asked = Assert.Single(Frames(sink));
+
+        Assert.Equal(Esc + told, pump.ReplyTo(new AnswerName(asked.Seq, $"{Esc}[9;9R", 0, $"{Esc}[R", cols, rows)));
+        // What a terminal is does not depend on its size.
+        Assert.Equal($"{Esc}[?62;4;22c", pump.ReplyTo(new AnswerName(asked.Seq, $"{Esc}[?62;4;22c", 0, null, cols, rows)));
+        pump.Release();
+        Assert.Empty(_written);
+    }
+
+    /// <summary>A question nobody replied to must not lend its place to a later one.</summary>
+    [Fact]
+    public async Task APlaceFromLongAgo_IsNotTold()
+    {
+        var pump = Pump();
+        var (window, sink) = Window();
+        await using var _ = window;
+        pump.BindInitial(window);
+        Say(pump, "abc" + AskCursor);
+        await pump.DeliverAsync().WaitAsync(TestTimeouts.Hang);
+        _clock.Advance(TerminalQuestions.StillWaits);
+        var asked = Assert.Single(Frames(sink));
+        Assert.Equal($"{Esc}[9;9R", pump.ReplyTo(new AnswerName(asked.Seq, $"{Esc}[9;9R", 0, $"{Esc}[R", 60, 24)));
     }
 
     /// <summary>A client that names no question: its reply goes through, and counts.</summary>
@@ -190,8 +228,8 @@ public sealed class TerminalQuestionsTests
 
         var asked = Frames(sink.Kept).Where(f => f.Text.Contains(AskCursor)).ToList();
         Assert.Equal(2, asked.Count);
-        Assert.False(pump.TakesReply(new AnswerName(asked[0].Seq, $"{Esc}[1;4R", 0)));
-        Assert.True(pump.TakesReply(new AnswerName(asked[1].Seq, $"{Esc}[1;4R", 0)));
+        Assert.Null(pump.ReplyTo(new AnswerName(asked[0].Seq, $"{Esc}[1;4R", 0)));
+        Assert.NotNull(pump.ReplyTo(new AnswerName(asked[1].Seq, $"{Esc}[1;4R", 0)));
         pump.Release();
         Assert.Single(_written);
     }

@@ -199,7 +199,7 @@ internal sealed class PtyOutputPump
         {
             _answer = value;
             // Of live output alone: what a screen is seeded with asked its questions long ago.
-            _screen.AnswerObserver = value is null ? null : reply => { if (_live) _questions.Asked(_ring.NewestSeq, reply); };
+            _screen.AnswerObserver = value is null ? null : reply => { if (_live) _questions.Asked(_ring.NewestSeq, reply, _screen.Cols, _screen.Rows); };
         }
     }
 
@@ -215,12 +215,15 @@ internal sealed class PtyOutputPump
         foreach (var reply in _questions.Settle(seq)) write(reply);
     }
 
-    /// <summary>A window's automatic reply is about to be written. False: its question is settled, and the reply would be typed.</summary>
-    internal bool TakesReply(AnswerName name)
+    /// <summary>
+    /// A window's automatic reply is about to be written: what the program is told (<see cref="TerminalQuestions.Replied"/>).
+    /// Null: its question is settled, and the reply would be typed.
+    /// </summary>
+    internal string? ReplyTo(AnswerName name)
     {
         // Numbered by an earlier pump of this terminal: not a question of this one.
-        if (_answer is null || name.Seq < _firstFrameNumber) return true;
-        lock (_lock) return _questions.Replied(name.Seq - _firstFrameNumber, name.Text);
+        if (_answer is null || name.Seq < _firstFrameNumber) return name.Text;
+        lock (_lock) return _questions.Replied(name.Seq - _firstFrameNumber, name.Text, name.Cols, name.Rows);
     }
 
     /// <summary>Input that names no question is about to be written (<see cref="TerminalQuestions.Typed"/>).</summary>
