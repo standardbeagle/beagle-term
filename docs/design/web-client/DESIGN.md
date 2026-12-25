@@ -450,7 +450,7 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
 
 - **Its own listener**, 127.0.0.1:5291 by default, for a second `tailscale serve` port. A dev server's page is somebody's
   code, so it never shares the app's origin. Cookies ignore ports, though, and a browser sends the app's cookie along: the
-  relay takes both of our cookies out of what the dev server receives, and drops them from what it sets. The app refuses
+  relay takes both of our cookies, and those of other programs, out of what the dev server receives, and drops them from what it sets. The app refuses
   requests that a page of another origin started.
 - **Who**: a signed-in device with Full terminal, which reaches the same ports by typing. That is looked up for every
   request. Sign-out, removal and turning Full terminal off end the page and what is on its way.
@@ -461,10 +461,17 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
 - **One page at a time.** The next one gets the same address, so opening B ends A at once: its ticket, its
   answers and its live connections. Before B loads the browser clears the cache and storage of the address, no page can install a
   service worker, and the phone says that A was closed. A port of its own for each page is the next step.
-- **Cookies of A** are expired by name when B opens: all the browser sends except our two, and those A's server set for one path.
-  `Clear-Site-Data: "cookies"` would be shorter, and would sign the user out of the app and of every other computer of the tailnet.
-  What it costs instead: another program on this computer's name has its cookies expired too, because a cookie does not say which port
-  it is from. What it leaves: cookies for a path that a script set, that were set before the web host last started, or after the first 64.
+- **Whose a cookie is** (`PageCookies`, `docs/states/page-cookies.md`): a cookie does not say which port set it, so those of every other
+  program on this computer's name come along. The page's own are the ones its server set, and those whose name first came with one of
+  its requests. Only these go to its server, and only these are expired when B opens. A name that was there when the page opened is
+  another program's: it is not passed on and not expired. `Clear-Site-Data: "cookies"` would take all of them, the app's sign-in included.
+  - Taken for the page's though it is not: a cookie of another program that is for one path only, that is set while the page is open, or
+    that takes a name the page used before.
+  - Left behind, and not passed on to B: a cookie a script of A set that no request of A carried. For a path of its own it is not seen
+    when B opens; then B gets it.
+  - After a restart of the web host nothing is known of what A stored, so it counts as another program's. A dev server that finds its
+    cookie missing sets a new one; one that only a script sets does not reach the server until it is removed in the browser.
+  - A page's scripts can read and overwrite any cookie of this name that is not `HttpOnly`. No server in between can prevent that.
 - **Not covered: a tab of the page before that is still open.** For the browser it is the same origin as the new page, so its
   scripts can read the new page and send it requests. On the computer two ports are two origins. Close the old tab before
   opening a page with something to protect.
@@ -473,7 +480,7 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   another localhost port, or a sign-in that returns to localhost, does not work.
 - **Too many cookies** (`CookieJar`): a page can fill the jar the app is sent as well. Both listeners read up to 1 MB of
   headers. Over 16 KB of cookies they answer only with the removal of all cookies, and the page loads again; the phone signs
-  in with its key. The dev servers' own cookies are lost.
+  in with its key. The dev servers' cookies, and those of other programs on this computer's name, are lost: this is the one case.
 - **On the phone** (`phone-page.svelte.ts`): the link sheet offers "Open on this phone" for a plain-HTTP address whose terminal is
   known. The page opens in a new tab that cannot reach the app. The app shows "localhost:5173 on <computer>" with Close for as
   long as the page is open. A browser may refuse the tab without saying so, so the link stays there until it runs out.

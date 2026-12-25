@@ -40,42 +40,45 @@ internal static class CookieJar
         var headers = context.Response.Headers;
         // Never "storage": the phone's key is there.
         headers["Clear-Site-Data"] = "\"cookies\"";
-        headers.SetCookie = Expired(context.Request.Headers.Cookie, context.Request.Host.Host,
-            context.Features.Get<IHttpRequestFeature>()?.RawTarget ?? "/").ToArray();
+        var names = context.Request.Headers.Cookie.SelectMany(h => (h ?? "").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            .Select(c => c.IndexOf('=') is var at and > 0 ? c[..at] : "");
+        headers.SetCookie = Fitting(Expired(names, context.Request.Host.Host,
+            context.Features.Get<IHttpRequestFeature>()?.RawTarget ?? "/")).ToArray();
         return WebPageRelay.SayAsync(context, 431, "Too many cookies",
             "A page opened from your computer stored more cookies than fit. They are being removed, and this page loads again by itself. "
             + "If you still see this in a minute, remove this address's website data in the browser's settings.", null, LoadAgainSeconds);
     }
 
     /// <summary>
-    /// For a browser that does not know <c>Clear-Site-Data</c>. A request does not say which path or domain a cookie was set for, so each
-    /// name is expired for every one that reaches this address; the likeliest first, as an answer has a size.
+    /// What expires the cookies of these names, for a browser that does not know <c>Clear-Site-Data</c> or must not be told it. A request
+    /// does not say which path or domain a cookie was set for, so each name is expired for every one that reaches <paramref name="target"/>;
+    /// the likeliest first, as an answer has a size (<see cref="Fitting"/>).
     /// </summary>
-    internal static IEnumerable<string> Expired(StringValues cookies, string host, string target)
+    /// <param name="cookieNames">Empty for the cookie without a name.</param>
+    internal static IEnumerable<string> Expired(IEnumerable<string> cookieNames, string host, string target)
     {
-        var names = cookies.SelectMany(h => (h ?? "").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-            // A cookie without a name is only replaced by another without one, and that needs a value.
-            .Select(c => c.IndexOf('=') is var at and > 0 ? c[..at] + "=" : "=x")
-            .Where(n => !n.Any(char.IsControl))
-            .Distinct(StringComparer.Ordinal).ToArray();
+        // A cookie without a name is only replaced by another without one, and that needs a value.
+        var names = cookieNames.Where(n => !n.Any(char.IsControl)).Distinct(StringComparer.Ordinal).Select(n => n.Length == 0 ? "=x" : n + "=").ToArray();
         // Such a name is only taken for the whole address, without a domain: the first round has them, and the others do not look at them.
         var elsewhere = names.Where(n => !n.StartsWith("__Host-", StringComparison.OrdinalIgnoreCase)).ToArray();
-        var left = MaxAnswerChars;
         foreach (var path in Paths(target).Take(MaxPaths))
             foreach (var domain in Domains(host))
                 foreach (var name in path == "/" && domain.Length == 0 ? names : elsewhere)
-                {
-                    var line = $"{name}; Path={path}{domain}; Max-Age=0; Secure";
-                    if ((left -= line.Length + "Set-Cookie: \r\n".Length) < 0) yield break;
-                    yield return line;
-                }
+                    yield return $"{name}; Path={path}{domain}; Max-Age=0; Secure";
+    }
+
+    /// <summary>As many as one answer may say.</summary>
+    internal static IEnumerable<string> Fitting(IEnumerable<string> setCookies)
+    {
+        var left = MaxAnswerChars;
+        return setCookies.TakeWhile(line => (left -= line.Length + "Set-Cookie: \r\n".Length) >= 0);
     }
 
     /// <summary>
-    /// What expires a cookie that an answer to <paramref name="target"/> sets for less than the whole address; null for any other, and
-    /// for one whose name, path or domain is too long or cannot be said. Without a path it has the directory of what was asked for (RFC 6265, 5.1.4).
+    /// What expires a cookie that an answer to <paramref name="target"/> sets, and no other; null for one without a
+    /// name, and for one whose name, path or domain is too long or cannot be said. Without a path it has the directory of what was asked for (RFC 6265, 5.1.4).
     /// </summary>
-    internal static string? ExpiryOnPath(string setCookie, string target)
+    internal static string? ExpiryOf(string setCookie, string target)
     {
         var parts = setCookie.Split(';', StringSplitOptions.TrimEntries);
         var at = parts[0].IndexOf('=');
@@ -89,7 +92,7 @@ internal static class CookieJar
         }
         var name = parts[0][..at].Trim();
         var domain = Said("domain=") is { Length: > 0 } d ? d : null;
-        if (path == "/" || path.Length > 256 || path.Any(c => c is <= ' ' or > '~') || name.Length is 0 or > 128 || name.Any(char.IsControl)
+        if (path.Length > 256 || path.Any(c => c is <= ' ' or > '~') || name.Length is 0 or > PageCookies.MaxNameChars || name.Any(char.IsControl)
             || domain is { Length: > 253 } || domain?.Any(c => c is <= ' ' or > '~') == true) return null;
         return $"{name}=; Path={path}{(domain is null ? "" : "; Domain=" + domain)}; Max-Age=0; Secure";
     }

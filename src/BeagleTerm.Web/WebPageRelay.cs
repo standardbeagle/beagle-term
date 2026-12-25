@@ -22,7 +22,8 @@ namespace BeagleTerm.Web;
 /// <para><b>Who gets in:</b> the browser that swapped a ticket for the page's cookie, for as long as <see cref="WebPages"/> finds the
 /// page by it. Everything else gets a page that says it is closed, and no server is contacted.</para>
 /// <para><b>Cookies ignore ports</b>, so the app's sign-in cookie arrives here. It and the page's own are taken out of every request, and
-/// a dev server's answer cannot set either (<see cref="IsOurs"/>).</para>
+/// a dev server's answer cannot set either (<see cref="IsOurs"/>). So do those of other programs: only the page's own are passed on
+/// (<see cref="PageCookies"/>).</para>
 /// <para><b>Told and shown:</b> the dev server is told <c>localhost:port</c>, as on the computer; a redirect to that address leads to
 /// this one. What is in a page is not rewritten. Bodies go through one buffer each and have no size limit.</para>
 /// </summary>
@@ -60,9 +61,8 @@ internal sealed class WebPageRelay : IAsyncDisposable
     private readonly string _host, _origin;
     private WebApplication? _app;
     private int _connections, _sockets;
-    /// <summary>Cookies the dev server at this address set for one path only: no other request names them (<see cref="ForgetCookies"/>).</summary>
-    private readonly HashSet<(string DeviceId, string? Host, int Port, string Expiry)> _onPaths = [];
-    private const int MaxOnPaths = 64;
+    /// <summary>By device, the page it last asked something of: its cookies are the ones that device still has.</summary>
+    private readonly Dictionary<string, WebPages.Page> _shown = [];
 
     /// <param name="host">The one name this address has, <c>name:port</c>, exactly as the browser sends Host.</param>
     public WebPageRelay(WebPages pages, int port, string host, TimeProvider? time = null)
@@ -179,6 +179,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
             await SayAsync(context, 403, "This page is closed", "Open it again from BeagleTerm.", _pages.Closed(cookie)).ConfigureAwait(false);
             return;
         }
+        Shows(page);
         if (upgrade) await RelaySocketAsync(context, page, target).ConfigureAwait(false);
         else await RelayAsync(context, page, target).ConfigureAwait(false);
     }
@@ -195,42 +196,44 @@ internal sealed class WebPageRelay : IAsyncDisposable
         // Lax, not Strict: a sign-in elsewhere that leads back here is a navigation from another site. The caller check does the rest.
         headers.SetCookie = $"{WebPages.CookieName}={opened.Cookie}; Path=/; Max-Age={(int)WebPages.LongestLife.TotalSeconds}; HttpOnly; Secure; SameSite=Lax";
         // Another dev server had this address: what its page stored, its workers, cached files and cookies are not this one's. Never
-        // "cookies", which would take the app's sign-in along, and those of every other computer of the tailnet.
-        if (opened.Changed)
+        // "cookies", which would take the app's sign-in along, and those of every other program and computer of the tailnet.
+        if (TakeCookies(opened.Page, opened.Changed, context.Request) is { } expiries)
         {
             headers["Clear-Site-Data"] = "\"cache\", \"storage\"";
-            headers.SetCookie = new StringValues([.. headers.SetCookie, .. ForgetCookies(context.Request, opened.Path)]);
+            headers.SetCookie = new StringValues([.. headers.SetCookie, .. expiries]);
         }
         headers.CacheControl = "no-store";
         headers["Referrer-Policy"] = "no-referrer";
-        headers.Location = _origin + opened.Path;
+        headers.Location = _origin + opened.Page.Target.Path;
         context.Response.StatusCode = 302;
     }
 
     // --- Cookies ------------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Expires the cookies of the page before by name: all the browser sent along but ours, and the ones for a path that were seen being
-    /// set since this web host started. One that a script set for a path of its own is not known here and stays.
+    /// Says whose the cookies are that the browser has as this page opens, and gives what expires those of the page this device had
+    /// before; null when that was the same server's, which keeps what it has. After a web host restart nothing is known of the page
+    /// before: what it left is taken for another program's.
     /// </summary>
-    private IEnumerable<string> ForgetCookies(HttpRequest request, string path)
+    private string[]? TakeCookies(WebPages.Page page, bool changed, HttpRequest request)
     {
-        var seen = CookieJar.Expired(TheirCookies(request.Headers.Cookie), request.Host.Host, path);
-        lock (_onPaths)
+        WebPages.Page? before;
+        lock (_shown) before = _shown.GetValueOrDefault(page.DeviceId);
+        if (!changed && before is not null && (before.Target.Host, before.Target.Port) == (page.Target.Host, page.Target.Port))
         {
-            return _onPaths.Select(c => c.Expiry).ToArray().Concat(seen);
+            page.Cookies = before.Cookies;
+            page.Cookies.OpenedAgain(request.Headers.Cookie);
+            return null;
         }
+        page.Cookies = new PageCookies(request.Headers.Cookie, before?.Cookies);
+        return before?.Cookies.Expiries(request.Host.Host) ?? [];
     }
 
-    private void Remember(string setCookie, string target, WebPages.Page page)
+    /// <summary>Only now: the page's cookie came back, so the browser did what the same answer said about the page before.</summary>
+    private void Shows(WebPages.Page page)
     {
-        if (CookieJar.ExpiryOnPath(setCookie, target) is not { } expiry) return;
-        lock (_onPaths)
-        {
-            // This page is loaded, so this device has expired those of the one before.
-            _onPaths.RemoveWhere(c => c.DeviceId == page.DeviceId && (c.Host, c.Port) != (page.Target.Host, page.Target.Port));
-            if (_onPaths.Count < MaxOnPaths) _onPaths.Add((page.DeviceId, page.Target.Host, page.Target.Port, expiry));
-        }
+        // A page ends before the next one gets its ticket, so a late request of this one cannot take the next one's place.
+        lock (_shown) if (!page.Ended.IsCancellationRequested) _shown[page.DeviceId] = page;
     }
 
     /// <summary>The app's sign-in cookie and the page's own, in any spelling: no dev server gets or sets one.</summary>
@@ -257,21 +260,13 @@ internal sealed class WebPageRelay : IAsyncDisposable
         return found;
     }
 
-    /// <summary>The cookies that are the dev server's, or null when there are none.</summary>
-    internal static string? TheirCookies(StringValues headers)
-    {
-        var theirs = headers.SelectMany(h => (h ?? "").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)).Where(c => !IsOurs(c));
-        var joined = string.Join("; ", theirs);
-        return joined.Length == 0 ? null : joined;
-    }
-
     // --- Requests -----------------------------------------------------------------------------------------------------------------
 
     private static Uri AddressOf(WebPages.Page page, string scheme, string target) => new($"{scheme}://localhost:{page.Target.Port}{target}",
         new UriCreationOptions { DangerousDisablePathAndQueryCanonicalization = true });
 
     /// <summary>The headers the dev server gets, as if its page were open on the computer itself.</summary>
-    private IEnumerable<(string Name, string Value)> HeadersFor(HttpRequest request, WebPages.Page page)
+    private IEnumerable<(string Name, string Value)> HeadersFor(HttpRequest request, WebPages.Page page, string target)
     {
         var named = Named(request.Headers.Connection);
         foreach (var (name, values) in request.Headers)
@@ -281,7 +276,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
                 || name.StartsWith("Tailscale-", StringComparison.OrdinalIgnoreCase)) continue;
             if (name.Equals("Cookie", StringComparison.OrdinalIgnoreCase))
             {
-                if (TheirCookies(values) is { } theirs) yield return (name, theirs);
+                if (page.Cookies.Own(values, target) is { } theirs) yield return (name, theirs);
                 continue;
             }
             var ours = name.Equals("Origin", StringComparison.OrdinalIgnoreCase) || name.Equals("Referer", StringComparison.OrdinalIgnoreCase);
@@ -308,7 +303,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
         };
         if (context.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true)
             request.Content = new Upload(context.Request, () => { silence.CancelAfter(Silence); _pages.Touch(page); }, () => silence.CancelAfter(FirstByte));
-        foreach (var (name, value) in HeadersFor(context.Request, page))
+        foreach (var (name, value) in HeadersFor(context.Request, page, target))
             if (!request.Headers.TryAddWithoutValidation(name, value)) request.Content?.Headers.TryAddWithoutValidation(name, value);
         request.Headers.Host = $"localhost:{page.Target.Port}";
 
@@ -358,11 +353,11 @@ internal sealed class WebPageRelay : IAsyncDisposable
                 if (NotPassedOn.Contains(name) || NotAnswered.Contains(name) || named.Contains(name)) continue;
                 if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) && response.StatusCode == 204) continue;
                 var kept = values.AsEnumerable();
-                if (name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)) kept = kept.Where(c => !IsOurs(c.Split(';')[0])).Select(HereNotLocalhost);
+                if (name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)) kept = kept.Where(c => !IsOurs(c.Split(';')[0])).Select(HereNotLocalhost)
+                    .Where(c => page.Cookies.Sets(c, target, page.Ended));
                 else if (name.Equals("Location", StringComparison.OrdinalIgnoreCase)) kept = kept.Select(l => Shown(l, page.Target.Port));
                 var copied = kept.ToArray();
                 if (copied.Length > 0) response.Headers[name] = copied;
-                if (name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)) foreach (var cookie in copied) Remember(cookie, target, page);
             }
     }
 
@@ -424,7 +419,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, page.Ended);
             using var server = new ClientWebSocket();
             server.Options.CollectHttpResponseDetails = true;
-            foreach (var (name, value) in HeadersFor(context.Request, page))
+            foreach (var (name, value) in HeadersFor(context.Request, page, target))
                 if (!name.StartsWith("Sec-WebSocket-", StringComparison.OrdinalIgnoreCase)) server.Options.SetRequestHeader(name, value);
             server.Options.SetRequestHeader("Host", $"localhost:{page.Target.Port}");
             foreach (var protocol in context.WebSockets.WebSocketRequestedProtocols) server.Options.AddSubProtocol(protocol);

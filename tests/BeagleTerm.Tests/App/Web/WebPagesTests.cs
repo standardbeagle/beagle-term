@@ -128,12 +128,12 @@ public sealed class WebPagesTests : IAsyncLifetime
     private Task<HttpResponseMessage> Get(string path, string? cookie, params (string Name, string Value)[] headers) =>
         _http.SendAsync(Request(HttpMethod.Get, path, cookie, headers), HttpCompletionOption.ResponseHeadersRead, TestTimeouts.HangToken().Token);
 
-    private async Task<string> Swap(OpenedPage opened)
+    private async Task<string> Swap(OpenedPage opened, string? sent = null)
     {
         Assert.Null(opened.Error);
-        using var response = await Get(WebPageRelay.TicketPath + opened.Ticket, null);
+        using var response = await Get(WebPageRelay.TicketPath + opened.Ticket, sent);
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
-        var set = Assert.Single(response.Headers.GetValues("Set-Cookie"));
+        var set = response.Headers.GetValues("Set-Cookie").First();
         Assert.StartsWith(WebPages.CookieName + "=", set);
         Assert.EndsWith("Path=/; Max-Age=28800; HttpOnly; Secure; SameSite=Lax", set);
         return set.Split(';')[0];
@@ -499,13 +499,13 @@ public sealed class WebPagesTests : IAsyncLifetime
             return Task.CompletedTask;
         };
         var (session, token) = SignIn();
-        var cookie = await Swap(Open(session));
-        using (await Get("/shop/cart?x=/y", cookie)) { }
+        var cookie = await Swap(Open(session), "theme=dark");
+        using (await Get("/shop/cart?x=/y", cookie + "; theme=dark; script=1")) { }
 
         async Task<string[]> Opened(string host)
         {
             var opened = Open(session, "/a/b", host: host);
-            using var response = await Get(WebPageRelay.TicketPath + opened.Ticket, $"theme=dark; {DeviceSessions.CookieName}={token}; {cookie}");
+            using var response = await Get(WebPageRelay.TicketPath + opened.Ticket, $"theme=dark; script=1; {DeviceSessions.CookieName}={token}; {cookie}");
             Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
             var all = response.Headers.GetValues("Set-Cookie").ToArray();
             (await Get("/", all[0].Split(';')[0])).Dispose();
@@ -513,14 +513,86 @@ public sealed class WebPagesTests : IAsyncLifetime
         }
         var set = await Opened("ssh:two");
         Assert.StartsWith(WebPages.CookieName + "=", set[0]);
-        Assert.Contains("theme=; Path=/; Max-Age=0; Secure", set);
-        Assert.Contains("theme=; Path=/a; Max-Age=0; Secure", set);
+        Assert.Contains("everywhere=; Path=/; Max-Age=0; Secure", set);
+        Assert.Contains("script=; Path=/; Max-Age=0; Secure", set);
+        Assert.Contains("script=; Path=/shop; Max-Age=0; Secure", set);
+        // Another program's, there before the first page opened.
+        Assert.DoesNotContain(set, c => c.StartsWith("theme="));
         Assert.Contains("admin=; Path=/admin; Max-Age=0; Secure", set);
         Assert.Contains("deep=; Path=/shop; Max-Age=0; Secure", set);
         Assert.Contains("wide=; Path=/w; Domain=mybox.tail1234.ts.net; Max-Age=0; Secure", set);
         Assert.DoesNotContain(set[1..], c => WebPageRelay.IsOurs(c));
         // The same server again: it keeps what it has.
         Assert.Single(await Opened("ssh:two"));
+    }
+
+    /// <summary>Cookies ignore ports: what other programs on this computer's name stored comes along, and is not the page's to have.</summary>
+    [Fact]
+    public async Task ACookieThatWasThereBefore_ReachesNoServer_AndTheOnesThePageSetsDo()
+    {
+        const string Others = "session=secret; theme=dark";
+        var (session, _) = SignIn();
+        var cookie = await Swap(Open(session), Others);
+        async Task<string?> Told(string sent)
+        {
+            (await Get("/", cookie + "; " + sent)).Dispose();
+            return _seen.Last().Headers.GetValueOrDefault("Cookie");
+        }
+        Assert.Null(await Told(Others));
+        Assert.Equal("mine=1", await Told(Others + "; mine=1"));
+
+        // The server takes the same name: the one it set goes back to it, and still not the other.
+        _answer = c =>
+        {
+            c.Response.Headers.Append("Set-Cookie", "session=own; Path=/x");
+            return Task.CompletedTask;
+        };
+        Assert.Null(await Told(Others));
+        Assert.Equal("session=own", await Told("session=own; " + Others));
+        Assert.Null(await Told("session=refreshed"));
+
+        // Opened again, the page has its own and no more than that.
+        cookie = await Swap(Open(session), "new=1; mine=1; session=own; " + Others);
+        Assert.Equal("mine=1; session=own", await Told("new=1; mine=1; session=own; " + Others));
+
+        // The next server's page: the others' stay, by name and by value.
+        using var next = await Get(WebPageRelay.TicketPath + Open(session, host: "ssh:two").Ticket, "new=1; mine=1; session=own; " + Others);
+        var set = next.Headers.GetValues("Set-Cookie").ToArray();
+        Assert.Contains("mine=; Path=/; Max-Age=0; Secure", set);
+        Assert.Equal("session=; Path=/x; Max-Age=0; Secure", Assert.Single(set, c => c.StartsWith("session=")));
+        Assert.DoesNotContain(set, c => c.StartsWith("theme=") || c.StartsWith("new="));
+        cookie = set[0].Split(';')[0];
+        // One that was not removed all the same is not passed on; the name is free for this page.
+        Assert.Equal("mine=2", await Told("mine=1; mine=2; new=1; " + Others));
+    }
+
+    [Fact]
+    public void ACookieThatCouldNotBeTakenBack_IsNotSet()
+    {
+        var cookies = new PageCookies(default);
+        using var ended = new CancellationTokenSource();
+        for (var i = 0; i < PageCookies.MaxCookies; i++) Assert.True(cookies.Sets($"c{i}=1; Path=/", "/", ended.Token));
+        Assert.False(cookies.Sets("more=1; Path=/", "/", ended.Token));
+        Assert.True(cookies.Sets("c1=2; Path=/", "/", ended.Token));
+        Assert.False(cookies.Sets("c1=3; Path=/a b", "/", ended.Token));
+        ended.Cancel();
+        // The next page's answer has its list already.
+        Assert.False(cookies.Sets("c1=4; Path=/", "/", ended.Token));
+        for (var i = 0; i < PageCookies.MaxCookies; i++) Assert.NotNull(cookies.Own($"s{i}=1", "/"));
+        Assert.Null(cookies.Own("more=1", "/"));
+        Assert.Equal("c1=2", cookies.Own("c1=2; more=1", "/"));
+    }
+
+    /// <summary>An answer the browser never followed did not expire anything, as far as is known.</summary>
+    [Fact]
+    public async Task CookiesOfAPage_AreStillKnown_WhenTheNextOneNeverArrived()
+    {
+        var (session, _) = SignIn();
+        var cookie = await Swap(Open(session));
+        (await Get("/", cookie + "; mine=1")).Dispose();
+        await Swap(Open(session, host: "ssh:two"), "mine=1");
+        using var third = await Get(WebPageRelay.TicketPath + Open(session, host: "ssh:three").Ticket, "mine=1");
+        Assert.Contains("mine=; Path=/; Max-Age=0; Secure", third.Headers.GetValues("Set-Cookie"));
     }
 
     /// <summary>What one phone saw says nothing about what another still has stored.</summary>
@@ -553,13 +625,13 @@ public sealed class WebPagesTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("a=1; Path=/", "/x/y", null)]
-    [InlineData("a=1", "/x", null)]
+    [InlineData("a=1; Path=/", "/x/y", "a=; Path=/; Max-Age=0; Secure")]
+    [InlineData("a=1", "/x", "a=; Path=/; Max-Age=0; Secure")]
     [InlineData("a=1; path=/x/; Secure", "/", "a=; Path=/x/; Max-Age=0; Secure")]
     [InlineData("a=1; Path=x", "/p/q/r?s", "a=; Path=/p/q; Max-Age=0; Secure")]
     [InlineData("a; Path=/x", "/", null)]
     [InlineData("a=1; Path=/x y", "/", null)]
-    public void ACookieForOnePath_IsExpiredThere(string cookie, string target, string? expiry) => Assert.Equal(expiry, CookieJar.ExpiryOnPath(cookie, target));
+    public void ACookie_IsExpiredWhereItWasSet(string cookie, string target, string? expiry) => Assert.Equal(expiry, CookieJar.ExpiryOf(cookie, target));
 
     [Fact]
     public async Task ThePageThatClosedForThisOne_IsNamed_WhenThisPhoneHadItOpen()

@@ -188,20 +188,20 @@ public sealed class WebHostHttpTests : IAsyncLifetime
     [Fact]
     public void ACookie_IsExpiredForEveryPathAndDomainThatReachesTheAddress()
     {
-        var all = CookieJar.Expired(new[] { "a=1; __Host-b=2", "a=3; alone" }, "box.tail.ts.net", "/m/x;y/z?q=/r").ToArray();
+        var all = CookieJar.Expired(["a", "__Host-b", "a", ""], "box.tail.ts.net", "/m/x;y/z?q=/r").ToArray();
         string[] domains = ["", "; Domain=box.tail.ts.net", "; Domain=tail.ts.net", "; Domain=ts.net"];
         var expected = new[] { "/", "/m", "/m/" }
             .SelectMany(p => domains.SelectMany(d => new[] { "a=", "=x" }.Select(n => $"{n}; Path={p}{d}; Max-Age=0; Secure")))
             .Append("__Host-b=; Path=/; Max-Age=0; Secure");
         Assert.Equal(expected.Order(StringComparer.Ordinal), all.Order(StringComparer.Ordinal));
         // An answer has a size, and what is likeliest to help comes first.
-        var many = CookieJar.Expired(string.Join("; ", Enumerable.Range(0, 180).Select(i => new string('n', 3000) + i + "=")), "box.tail.ts.net", "/a/b").ToArray();
+        var many = CookieJar.Fitting(CookieJar.Expired(Enumerable.Range(0, 180).Select(i => new string('n', 3000) + i), "box.tail.ts.net", "/a/b")).ToArray();
         Assert.InRange(many.Sum(l => l.Length), 1, CookieJar.MaxAnswerChars);
         Assert.All(many, l => Assert.Contains("; Path=/; Max-Age", l));
         // Whoever reaches the port chooses the path and the names, before any sign-in: neither makes the work grow without end.
         var deep = string.Concat(Enumerable.Repeat("/a", 4000));
-        Assert.Equal(CookieJar.MaxPaths * domains.Length, CookieJar.Expired("a=1", "box.tail.ts.net", deep).Count());
-        Assert.Equal(2000, CookieJar.Expired(string.Join("; ", Enumerable.Range(0, 2000).Select(i => $"__Host-{i}=")), "box.tail.ts.net", deep).Count());
+        Assert.Equal(CookieJar.MaxPaths * domains.Length, CookieJar.Expired(["a"], "box.tail.ts.net", deep).Count());
+        Assert.Equal(2000, CookieJar.Fitting(CookieJar.Expired(Enumerable.Range(0, 2000).Select(i => $"__Host-{i}"), "box.tail.ts.net", deep)).Count());
     }
 
     [Fact]

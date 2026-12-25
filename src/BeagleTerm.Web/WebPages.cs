@@ -58,6 +58,8 @@ internal sealed class WebPages : IDisposable
         internal readonly DateTimeOffset Created;
         internal DateTimeOffset Used;
         internal byte[]? TicketHash, CookieHash;
+        /// <summary>Whose the cookies are that come with its requests; there from the ticket's swap on (<see cref="WebPageRelay"/>).</summary>
+        internal PageCookies Cookies = new(default);
         internal HttpMessageInvoker? _server;
         internal Phase Phase = Phase.Opening;
 
@@ -141,8 +143,8 @@ internal sealed class WebPages : IDisposable
         return new(page.Id, ticket, null, found.Computer, closed);
     }
 
-    /// <summary>The ticket, once: the page's cookie, where it starts, and whether another dev server had this address before.</summary>
-    public (string Cookie, string Path, bool Changed)? Redeem(string ticket)
+    /// <summary>The ticket, once: the page, its cookie, and whether another dev server had this address before.</summary>
+    public (Page Page, string Cookie, bool Changed)? Redeem(string ticket)
     {
         Sweep();
         var cookie = WebDownloads.Random(32);
@@ -151,7 +153,7 @@ internal sealed class WebPages : IDisposable
             if (_page is not { Phase: Phase.Waiting, TicketHash: { } hash } page
                 || !CryptographicOperations.FixedTimeEquals(hash, WebDownloads.Hash(ticket))) return null;
             (page.TicketHash, page.CookieHash, page.Phase, page.Used) = (null, WebDownloads.Hash(cookie), Phase.Open, _auth.Time.GetUtcNow());
-            return (cookie, page.Target.Path, _shownLast != (page.DeviceId, page.Target.Host, page.Target.Port));
+            return (page, cookie, _shownLast != (page.DeviceId, page.Target.Host, page.Target.Port));
         }
     }
 
