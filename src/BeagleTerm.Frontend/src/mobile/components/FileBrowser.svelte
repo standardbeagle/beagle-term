@@ -443,6 +443,9 @@
   .empty {
     padding: 24px 16px;
   }
+  .empty .actions {
+    margin-top: 16px;
+  }
   .image-body {
     display: flex;
     align-items: flex-start;
