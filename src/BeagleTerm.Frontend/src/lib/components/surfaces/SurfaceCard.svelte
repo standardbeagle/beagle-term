@@ -438,6 +438,7 @@
         {:else if chosen !== null}Sent to {sentTo}: &ldquo;{chosenLabel}&rdquo;.{/if}
       </div>
     {/if}
+    {#if surface.keep && !readOnly && (answered || chosen !== null)}<div class="told" data-testid="surface-keep">Kept open: {surface.keep}</div>{/if}
     {#if error}<div class="error" role="alert">{error}</div>{/if}
   {/if}
 </section>
