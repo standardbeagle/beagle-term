@@ -5,7 +5,9 @@
 
        Only for the server that ships beside the app. A payload for a WSL/SSH host is uploaded over the user's own
        link and would grow by two thirds, so no payload publish may pass it: scripts/verify-package.ps1 refuses such a package, and
-       scripts/tests/precompiled.test.sh checks that a payload is the same with and without this beside it.
+       scripts/tests/precompiled.test.sh checks that a payload is the same with and without this beside it. The one
+       exception is a trial on hosts of one's own: BEAGLE_PRECOMPILE_PAYLOAD=on for scripts/build.sh builds such payloads
+       alone, into a folder no package is made from.
 
        The way back: BEAGLE_PRECOMPILE=off for scripts/publish-windows.ps1 and scripts/build.sh. -->
   <!-- Not for the session server the app's publish builds from inside itself (BuildLocalSessionServer): that one has no

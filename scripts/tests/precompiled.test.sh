@@ -5,7 +5,9 @@
 #     in between. Another hash makes every host ask for, and upload, a server that did not change;
 #   - the session server that the app's publish builds from inside itself stays in the folder without a RID, where
 #     scripts/publish-windows.ps1 looks for the tool that computes those hashes.
-# Publishes the session server eight times (a few minutes).
+#   - BEAGLE_PRECOMPILE_PAYLOAD=on (scripts/build.sh) builds whole, precompiled payloads for a trial, which a package
+#     refuses, and leaves nothing behind that changes the next ordinary payload.
+# Publishes the session server twelve times (some minutes).
 #
 #   bash scripts/tests/precompiled.test.sh
 set -euo pipefail
@@ -67,6 +69,33 @@ if out="$(verify)"; then bad "a precompiled file in a payload passed"; elif grep
 cp -f "$work/core.dll" "$payloads/linux-x64-fd/BeagleTerm.Core.dll"
 cp -f "$work/core.dll" "$pkg/BeagleTerm.Core.dll"
 if out="$(verify)"; then bad "a server that is not precompiled passed"; elif grep -q 'BeagleTerm.Core.dll is not precompiled' <<<"$out"; then ok "a server that is not precompiled is refused"; else bad "refused for another reason: $out"; fi
+
+# The trial payloads, as scripts/build.sh makes them, and an ordinary one after them. build.sh restores with the
+# precompiling property, as it does for a release, so this is also the order of a trial followed by a release.
+trial="$repo/publish/session-server-precompiled"
+trap 'rm -rf "$work" "$repo/publish/session-server-precompiled"' EXIT
+if BEAGLE_PRECOMPILE_PAYLOAD=on BEAGLE_RIDS=linux-x64 bash "$repo/scripts/build.sh" >"$work/refused.log" 2>&1; then bad "a build that names an app ran as a trial"; elif grep -q 'builds no app' "$work/refused.log"; then ok "a build that names an app is refused as a trial"; else bad "refused for another reason: $(cat "$work/refused.log")"; fi
+# From scratch, so that the trial makes every file itself instead of taking an ordinary build's.
+rm -rf "$repo/src/BeagleTerm.SessionServer/obj/Release/net10.0/linux-x64" "$repo/src/BeagleTerm.SessionServer/bin/Release/net10.0/linux-x64" \
+    "$repo/src/BeagleTerm.SessionServer/obj/Release/net10.0/linux-x64-fd" "$repo/src/BeagleTerm.SessionServer/bin/Release/net10.0/linux-x64-fd"
+if BEAGLE_PRECOMPILE_PAYLOAD=on BEAGLE_SERVER_RIDS=linux-x64 bash "$repo/scripts/build.sh" >"$work/trial.log" 2>&1; then ok "build.sh builds the trial payloads"; else bad "build.sh failed on the trial payloads"; tail -40 "$work/trial.log"; fi
+cp -f "$work/server/BeagleTerm.Core.dll" "$pkg/BeagleTerm.Core.dll"
+rm -rf "$payloads"
+mkdir -p "$payloads"
+cp -a "$trial/linux-x64" "$trial/linux-x64-fd" "$payloads/"
+out="$(verify)" || true
+for v in linux-x64 linux-x64-fd; do
+    if grep "session-server/$v carries precompiled files" <<<"$out" | grep 'BeagleTerm.SessionServer.dll' | grep -q 'System.Management.Automation.dll'; then ok "the trial's $v is precompiled, and a package refuses it"; else bad "the trial's $v: $out"; fi
+    missing=""
+    for f in bctl beaglectl program-ask tmux-shim/tmux agent-plugin NOTICE; do [ -e "$trial/$v/$f" ] || missing="$missing $f"; done
+    if [ -z "$missing" ] && [ -s "$trial/$v.tar.gz" ]; then ok "the trial's $v is whole ($(du -m "$trial/$v.tar.gz" | cut -f1) MB to upload)"; else bad "the trial's $v lacks:$missing (or its archive)"; fi
+    if [ "$(cat "$trial/$v.hash")" = "$(hashes | sed -n "s/^$v //p")" ]; then ok "the trial's $v carries its own hash"; else bad "the trial's $v.hash does not match its files"; fi
+done
+if [ "$("$trial/linux-x64/BeagleTerm.SessionServer" --hash-dir "$trial/linux-x64")" = "$(cat "$trial/linux-x64.hash")" ]; then ok "the trial's self-contained server starts"; else bad "the trial's self-contained server does not start"; fi
+rm -rf "$payloads"
+publish_payloads
+fourth="$(hashes)"
+if [ "$first" = "$fourth" ]; then ok "the next ordinary payload is what it was before the trial"; else bad "the trial changed the next ordinary payload: $first -> $fourth"; fi
 
 if [ "$fails" -ne 0 ]; then echo "$fails failed"; exit 1; fi
 echo "all passed"
