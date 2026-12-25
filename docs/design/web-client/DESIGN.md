@@ -462,6 +462,9 @@ own (`WebPages`, `WebPageRelay`; off unless `--pages-host` names that address).
   cookies stay, as they do between dev servers on localhost.
 - The dev server is told `localhost:<port>`, and redirects to itself are turned into the page's address. A page that calls
   another localhost port, or a sign-in that returns to localhost, does not work.
+- **Too many cookies** (`CookieJar`): a page can fill the jar the app is sent as well. Both listeners read up to 1 MB of
+  headers. Over 16 KB of cookies they answer only with the removal of all cookies, and the page loads again; the phone signs
+  in with its key. The dev servers' own cookies are lost.
 - States: `docs/states/phone-page.md`. The page is listed before the access is looked at, so an access that ends in between
   finds it.
 

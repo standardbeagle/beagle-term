@@ -92,7 +92,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
             kestrel.Limits.MaxConcurrentConnections = MaxConnections + 16;
             kestrel.Limits.MaxConcurrentUpgradedConnections = MaxSockets + 4;
             kestrel.Limits.MaxRequestBodySize = null;
-            kestrel.Limits.MaxRequestHeadersTotalSize = 1024 * 1024;
+            kestrel.Limits.MaxRequestHeadersTotalSize = CookieJar.MaxHeaderBytes;
             kestrel.Limits.MaxRequestLineSize = 64 * 1024;
             kestrel.Limits.MaxRequestHeaderCount = 200;
             // Slow is allowed; standing still is not (Silence).
@@ -150,6 +150,12 @@ internal sealed class WebPageRelay : IAsyncDisposable
             || (origin.Count > 0 ? !string.Equals(origin.ToString(), _origin, StringComparison.OrdinalIgnoreCase) : upgrade))
         {
             await SayAsync(context, 403, "Not allowed", "Another page asked for this one.", null).ConfigureAwait(false);
+            return;
+        }
+        // Before the ticket: it is still good when the page loads again.
+        if (CookieJar.IsTooFull(request.Headers.Cookie))
+        {
+            await CookieJar.EmptyAsync(context).ConfigureAwait(false);
             return;
         }
         var target = context.Features.Get<IHttpRequestFeature>()?.RawTarget ?? "";
@@ -438,11 +444,13 @@ internal sealed class WebPageRelay : IAsyncDisposable
 
     // --- Our own words ------------------------------------------------------------------------------------------------------------
 
-    private static async Task SayAsync(HttpContext context, int status, string title, string text, PageTarget? page)
+    /// <param name="loadAgain">Seconds until the browser loads the same address again; 0 is never.</param>
+    internal static async Task SayAsync(HttpContext context, int status, string title, string text, PageTarget? page, int loadAgain = 0)
     {
+        var again = loadAgain == 0 ? "" : $"<meta http-equiv=\"refresh\" content=\"{loadAgain}\">";
         var where = page is null ? "" : $"<p><b>localhost:{page.Port}</b> on {WebUtility.HtmlEncode(page.Computer)}</p>";
         var body = Encoding.UTF8.GetBytes($$"""
-            <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+            <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">{{again}}
             <title>{{title}}</title><style>body{font:16px/1.5 system-ui;margin:3rem 1.5rem;color-scheme:light dark}</style>
             <h1>{{title}}</h1>{{where}}<p>{{text}}</p></html>
             """);

@@ -160,7 +160,11 @@ internal sealed class WebHost : IAsyncDisposable
             // Loopback only, and this explicit endpoint overrides ASPNETCORE_URLS / URLS from the environment.
             kestrel.Listen(IPAddress.Loopback, _options.Port);
             kestrel.Limits.MaxRequestBodySize = 64 * 1024;
-            kestrel.Limits.MaxRequestHeadersTotalSize = 32 * 1024;
+            // So that too many cookies reach CookieJar and not Kestrel's own refusal, which no phone gets out of.
+            kestrel.Limits.MaxRequestHeadersTotalSize = CookieJar.MaxHeaderBytes;
+            // A page on another port sets cookies this host is sent. Any byte in one is read, or Kestrel answers 400 for good.
+            kestrel.RequestHeaderEncodingSelector = name => name.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ? System.Text.Encoding.Latin1 : null;
+            kestrel.ResponseHeaderEncodingSelector = name => name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase) ? System.Text.Encoding.Latin1 : null;
             // Beyond what 20 devices need: 3 sockets each (DeviceSocketHub), and a few downloads and requests.
             kestrel.Limits.MaxConcurrentConnections = 256;
             kestrel.Limits.MaxConcurrentUpgradedConnections = 128;
@@ -215,6 +219,11 @@ internal sealed class WebHost : IAsyncDisposable
             request.Headers["Sec-Fetch-Mode"], request.Headers["Sec-Fetch-Dest"]))
         {
             await WriteAsync(context, ServedContent.Error(403, "Bad origin"), upgrade).ConfigureAwait(false);
+            return;
+        }
+        if (CookieJar.IsTooFull(request.Headers.Cookie))
+        {
+            await CookieJar.EmptyAsync(context).ConfigureAwait(false);
             return;
         }
         if (path.StartsWith("/api/", StringComparison.Ordinal) && !upgrade)

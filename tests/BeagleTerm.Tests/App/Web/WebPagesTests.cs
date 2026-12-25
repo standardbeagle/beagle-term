@@ -163,6 +163,20 @@ public sealed class WebPagesTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AFullCookieJar_IsEmptied_AndTheTicketStillWorks()
+    {
+        var opened = Open(SignIn().Session);
+        using (var full = await Get(WebPageRelay.TicketPath + opened.Ticket, "a=" + new string('x', CookieJar.MaxCookieChars)))
+        {
+            Assert.Equal(431, (int)full.StatusCode);
+            Assert.Equal("\"cookies\"", Assert.Single(full.Headers.GetValues("Clear-Site-Data")));
+            Assert.Contains("a=; Path=/; Max-Age=0; Secure", full.Headers.GetValues("Set-Cookie"));
+        }
+        await Swap(opened);
+        Assert.Empty(_seen);
+    }
+
+    [Fact]
     public async Task Ticket_IsDeadAfterAMinute()
     {
         var opened = Open(SignIn().Session);
