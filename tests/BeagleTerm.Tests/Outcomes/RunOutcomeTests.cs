@@ -97,6 +97,13 @@ public class RunOutcomeTests
     }
 
     [Fact]
+    public void A_check_stopped_on_request_is_cancelled_also_where_it_took_a_kill()
+    {
+        var o = CheckOutcomes.For(CheckStates.Cancelled, 137, "dotnet", stopped: true)!;
+        Assert.Equal((RunOutcome.Cancelled, RunOutcome.ByOwner, false), (o.Outcome, o.CancelledBy, o.Alerts));
+    }
+
+    [Fact]
     public void A_running_check_has_no_outcome_and_a_finished_ones_wire_carries_it()
     {
         Assert.Null(CheckOutcomes.For(CheckStates.Running, null, "dotnet"));
