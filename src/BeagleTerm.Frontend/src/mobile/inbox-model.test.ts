@@ -100,21 +100,25 @@ describe('buildMobileInbox', () => {
   });
 
   it('lists a question once: the asking terminal’s own needs-input is the same fact', () => {
-    const inbox = build([asked()], [act({ processId: 'p-claude', state: 'needs-input', evidence: 'waiting on a surface' })]);
+    const inbox = build([asked()], [act({ processId: 'p-claude', state: 'needs-input', evidence: 'Waiting for your answer: Ship the migration?' })]);
     expect(inbox.needs.map((r) => r.key)).toEqual(['post:n-1']);
   });
 
-  it('a cleared question hides nothing its terminal asks later', () => {
-    const waiting = act({ processId: 'p-claude', state: 'needs-input', evidence: 'Overwrite it?', attention: { ask: 6, cleared: false, ignored: false } });
-    expect(build([asked({ readAt: iso(1) })], [waiting]).needs.map((r) => r.key)).toEqual(['term:p-claude']);
+  it('a question, new, opened or put away, stands for its own wait and for nothing else its terminal asks', () => {
+    const waiting = (evidence: string) => act({ processId: 'p-claude', state: 'needs-input', evidence });
+    const keys = (over: Record<string, unknown>, evidence: string) =>
+      build([asked({ waits: 'new', ...over })], [waiting(evidence)]).needs.map((r) => r.key).sort();
+    for (const over of [{ cleared: false }, { cleared: false, readAt: iso(1) }]) {
+      expect(keys(over, 'Waiting for your answer: Ship the migration?')).toEqual(['post:n-1']);
+      expect(keys(over, 'Overwrite it?')).toEqual(['post:n-1', 'term:p-claude']);
+    }
+    expect(keys({ cleared: true, readAt: iso(1) }, 'Waiting for your answer: Ship the migration?')).toEqual([]);
+    expect(keys({ cleared: true, readAt: iso(1) }, 'Overwrite it?')).toEqual(['term:p-claude']);
   });
 
-  it('an opened question hides its own wait, and not what its terminal asks since', () => {
-    const opened = asked({ readAt: iso(1), cleared: false });
-    const waiting = (evidence: string) => act({ processId: 'p-claude', state: 'needs-input', evidence });
-    const keys = (evidence: string) => build([opened], [waiting(evidence)]).needs.map((r) => r.key).sort();
-    expect(keys('Waiting for your answer: Ship the migration?')).toEqual(['post:n-1']);
-    expect(keys('Overwrite it?')).toEqual(['post:n-1', 'term:p-claude']);
+  it('lists what the daemon says needs the user, whatever kind of post it is', () => {
+    expect(build([post({ kind: 'update', needsYou: true })]).needs).toHaveLength(1);
+    expect(build([post({ kind: 'action', needsYou: false })]).needs).toEqual([]);
   });
 
   it('knows its terminal\'s wait for a question from another one', () => {
@@ -226,7 +230,7 @@ describe('postNeedsYou / postIsDone', () => {
 
   it("a console command's prompt needs you until it is answered (its host notice is an update, but blocked)", () => {
     const prompt = {
-      kind: 'update', category: 'beagleterm.server', key: `beagleterm.server.prompt.${'a'.repeat(32)}`,
+      kind: 'update', demand: 'blocked', category: 'beagleterm.server', key: `beagleterm.server.prompt.${'a'.repeat(32)}`,
       from: { processId: null, name: 'BeagleTerm', agent: null }
     };
     expect(postNeedsYou(post(prompt))).toBe(true);

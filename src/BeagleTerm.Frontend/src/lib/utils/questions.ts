@@ -1,30 +1,22 @@
 /**
- * The questions waiting on the user, from every source, in one list: the highest-priority class of
- * everything the window tells the user. A question outranks any status or notice, stays until it is
- * answered (never auto-dismissed, never only in a list), and the window says how many there are
- * across every terminal and host (`QuestionsPill`, `QuestionQueueDialog`).
+ * What needs the user, in one list: the Inbox's "Needs you", as items that can be opened, answered and stepped through
+ * (`QuestionsPill`, `NoticeColumn`). An item stays until it is answered, dismissed or put away, and there is one of these
+ * for every row of that list, so the status bar, the panel and the Inbox say the same number.
  *
- * Pure: the store (`questions.svelte.ts`) hands it what the posts, surfaces and Inbox stores hold.
  * This is what the WINDOW sees asking; which of it counts is its daemon's list (`needs-you-list.ts`).
- * Nothing here decides whether something asks — the daemon did (`answerable`, a surface's pending
- * review, a terminal's needs-input), the prompt stores hold what the backend is asking. This only
- * collects them, drops the second copy of one question, and orders them oldest first (the one that
- * has waited longest is the one to answer first).
+ * Pure: the store (`questions.svelte.ts`) hands it what the Inbox, posts and surfaces stores hold. Nothing here decides
+ * whether something needs the user: a post's daemon did (`needsYou`), and the Inbox lists it. This only finds what each row
+ * is, and orders them oldest first (the one that has waited longest is the one to answer first).
  *
- * Sources, one row each:
- *   - post: a post the daemon will take an answer to (`notices.questions`) — an option question, a
- *     reply box, an interview round or a form (a surface its emitter waits on is a post too);
- *   - surface: a surface waiting on an answer from a host that predates posts (on a host that keeps
- *     posts the same surface is a post, and that row wins);
+ *   - post: a post, drawn and answered as its card (an option question, a reply box, an interview round, a form);
+ *   - surface: a panel waiting on an answer, on a host from before posts;
  *   - request: a credential or replace-the-server question the backend is asking (it has its dialog);
- *   - thread: an agent or terminal blocked on the user — a permission prompt, an AskUserQuestion, a
- *     prompt read at a terminal's cursor. Answered where it is; the row goes there.
+ *   - thread: what is dealt with where it is (a permission prompt, a terminal's own prompt, a host that is down).
  */
 import type { Post } from '$lib/stores/post-model';
 import type { Surface } from '$lib/stores/surfaces.svelte';
 import type { InboxEntry } from './inbox-items';
 import type { PlanAttentionItem } from './project-plan';
-import type { RailNode } from './rail-nodes';
 import { withLocalTimes } from './time-link';
 
 interface QuestionBase {
@@ -45,12 +37,10 @@ export type QuestionItem =
   | (QuestionBase & { kind: 'listed'; item: PlanAttentionItem });
 
 export interface QuestionSources {
-  /** Posts the daemon will take an answer to now. */
-  posts: readonly Post[];
-  /** Surfaces waiting on an answer (`reviews.pending`), with when they asked. */
-  surfaces: readonly { surface: Surface; since: string }[];
-  /** The Inbox's Needs you entries: its requests and blocked threads are questions. */
+  /** The Inbox's "Needs you". */
   needs: readonly InboxEntry[];
+  posts: readonly Post[];
+  surfaces: readonly Surface[];
   now: number;
 }
 
@@ -65,65 +55,40 @@ function postTitle(p: Post): string {
     || 'Question';
 }
 
-/** Whether an Inbox Needs-you entry is something asking the user, rather than a host outage or a notice. */
-export function isQuestionEntry(e: InboxEntry): boolean {
-  if (e.item.kind === 'request' || e.item.kind === 'unplaced') return true;
-  return e.item.kind === 'thread' && e.orb === 'needs';
-}
-
-function askedBy(node: RailNode, askers: Set<string>): boolean {
-  const ids = [
-    'activityId' in node ? node.activityId : null,
-    'ownerProcessId' in node ? node.ownerProcessId : null
-  ];
-  return ids.some((id) => !!id && askers.has(id));
-}
-
 export function questionsFrom(src: QuestionSources): QuestionItem[] {
-  const out: QuestionItem[] = [];
+  const postAt = (at: { windowKey: string; noticeId: string } | undefined) =>
+    at && src.posts.find((p) => p.id === at.noticeId && p.windowKey === at.windowKey);
 
-  // Surface ids are minted by the daemon (unique per host, and in practice globally): a surface that
-  // is also a post is the post's row.
-  const postSurfaces = new Set<string>();
-  // The terminals whose question is a post: their needs-input row is the same question, asked once.
-  const askers = new Set<string>();
-  for (const p of src.posts) {
-    if (p.surface) postSurfaces.add(p.surface.id);
-    if (p.from.processId) askers.add(p.from.processId);
-    out.push({
-      kind: 'post',
-      key: `post:${p.hostKey}:${p.id}`,
-      since: sinceOf(p.updatedAt, src.now),
-      title: postTitle(p),
-      asker: p.from.name ?? p.from.agent ?? null,
-      where: p.projectName || null,
-      group: p.windowKey || null,
-      post: p
-    });
-  }
-
-  for (const r of src.surfaces) {
-    const s = r.surface;
-    if (postSurfaces.has(s.id)) continue;
-    askers.add(s.ownerProcessId);
-    out.push({
-      kind: 'surface',
-      key: `surface:${s.ownerProcessId}:${s.id}`,
-      since: sinceOf(r.since, src.now),
-      title: s.title ?? 'Question',
-      asker: s.emitter?.name ?? null,
-      where: null,
-      group: null,
-      surface: s
-    });
-  }
-
-  for (const e of src.needs) {
-    if (!isQuestionEntry(e)) continue;
-    if (e.item.kind === 'thread' && askedBy(e.item.node, askers)) continue;
-    if (e.item.kind === 'unplaced' && askers.has(e.item.daemonProcessId)) continue;
-    out.push({
-      kind: e.item.kind === 'request' ? 'request' : 'thread',
+  const itemOf = (e: InboxEntry): QuestionItem => {
+    const it = e.item;
+    const post = it.kind === 'project-notice' ? postAt({ windowKey: it.windowKey, noticeId: it.noticeId }) : it.kind === 'surface' ? postAt(it.notice) : undefined;
+    if (post) {
+      return {
+        kind: 'post',
+        key: `post:${post.hostKey}:${post.id}`,
+        since: sinceOf(post.updatedAt, src.now),
+        title: postTitle(post),
+        asker: post.from.name ?? post.from.agent ?? null,
+        where: post.projectName || null,
+        group: post.windowKey || null,
+        post
+      };
+    }
+    const surface = it.kind === 'surface' ? src.surfaces.find((s) => s.id === it.surfaceId && s.ownerProcessId === it.ownerProcessId) : undefined;
+    if (surface) {
+      return {
+        kind: 'surface',
+        key: `surface:${surface.ownerProcessId}:${surface.id}`,
+        since: e.since ?? src.now,
+        title: surface.title ?? 'Question',
+        asker: surface.emitter?.name ?? null,
+        where: null,
+        group: null,
+        surface
+      };
+    }
+    return {
+      kind: it.kind === 'request' ? 'request' : 'thread',
       key: e.key,
       since: e.since ?? src.now,
       title: e.title,
@@ -131,13 +96,8 @@ export function questionsFrom(src: QuestionSources): QuestionItem[] {
       where: e.where.join(' · ') || null,
       group: null,
       entry: e
-    });
-  }
+    };
+  };
 
-  return out.sort((a, b) => a.since - b.since || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-}
-
-/** "3 questions" — the pill's words. */
-export function questionCountText(n: number): string {
-  return `${n} ${n === 1 ? 'question' : 'questions'}`;
+  return src.needs.map(itemOf).sort((a, b) => a.since - b.since || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }

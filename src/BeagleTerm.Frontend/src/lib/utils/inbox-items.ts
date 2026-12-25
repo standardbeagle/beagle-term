@@ -39,7 +39,8 @@ export type InboxItem =
   | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere' }
   | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null; hostKeys?: string[]; interruptionIds?: string[] }
   | { kind: 'outcome'; key: string; daemonProcessId: string; outcome: 'finished' | 'asked'; node: RailNode }
-  | { kind: 'surface'; key: string; ownerProcessId: string; surfaceId: string }
+  /** A panel its program waits on; `notice` is the post it is, on a host that keeps posts. */
+  | { kind: 'surface'; key: string; ownerProcessId: string; surfaceId: string; notice?: { windowKey: string; noticeId: string } }
   /** A notice an agent posted, unread or still asking, to a project's queue (`posts.svelte.ts`). */
   | { kind: 'project-notice'; key: string; noticeId: string; windowKey: string; action: boolean };
 
@@ -53,7 +54,7 @@ export type InboxAct =
   | { act: 'show-terminal'; daemonProcessId: string }
   /** A review panel: bring its terminal forward (when it is on a desktop) and its card into view. */
   | { act: 'open-review'; ref: ActivateRef | null; ownerProcessId: string; surfaceId: string }
-  /** An interview's questions: open the interview popup over the window, wherever its terminal is. */
+  /** An interview's questions: open them in the window's panel, wherever its terminal is. */
   | { act: 'answer-interview'; ownerProcessId: string; surfaceId: string }
   | { act: 'answer-in-chat'; ref: ActivateRef }
   | { act: 'show-dialog'; requestId: string }
@@ -81,7 +82,9 @@ export type InboxAct =
   /** Hide an ask only this window holds. */
   | { act: 'clear-local'; askKey: string }
   /** Mark a notice read. A question in it stays unanswered, in its queue and the history. */
-  | { act: 'read-notice'; windowKey: string; noticeId: string };
+  | { act: 'read-notice'; windowKey: string; noticeId: string }
+  /** Mark an ended turn read: the question it ended on stays in its terminal, unanswered. */
+  | { act: 'read-outcome'; daemonProcessId: string };
 
 export type InboxOrb = 'needs' | 'working' | 'background' | 'running' | 'pending' | 'off' | 'unv' | 'fail' | 'exit' | 'done';
 
@@ -243,8 +246,10 @@ export interface InboxReview {
   /** Its terminal, to bring forward; null when no open desktop shows it. */
   ref: ActivateRef | null;
   since: number;
-  /** An interview (`beagle-interview/1`): answered in the popup, so its button is Answer. */
+  /** An interview (`beagle-interview/1`): answered in the panel, so its button is Answer. */
   interview?: boolean;
+  /** The post it is, on a host that keeps posts: what "Clear" marks read. */
+  notice?: { windowKey: string; noticeId: string };
 }
 
 /** A notice in a project's queue that is unread or still asks something, as the Inbox lists it. */
@@ -256,6 +261,8 @@ export interface InboxProjectNotice {
   kind: 'update' | 'answer' | 'action';
   /** Where the poster's demand files it (`postSection`); null: not in the Inbox (ambient). Absent: from kind. */
   section?: 'needs' | 'review' | null;
+  /** The terminal that posted it, by its daemon id. */
+  processId?: string | null;
   title: string;
   /** How bad its poster says it is; an `error` is drawn as a failure, never with the done tick. */
   severity?: 'info' | 'warning' | 'error';
@@ -286,6 +293,8 @@ export interface InboxSources {
   askOf?(activityId: string): number | null;
   /** Why a terminal waits, in its daemon's words, by its daemon id: what tells its own question's wait from another. */
   whyWaits?(activityId: string): string | undefined;
+  /** The questions this terminal still waits on, listed or put away, by what it says it waits for (`waitedForAs`). */
+  questionsOf?(activityId: string): readonly string[];
   /** The user ignores this terminal's asks (its daemon says so): a question it ended on is not raised either. */
   isIgnored?(activityId: string): boolean;
   /** An ask only this window holds was cleared here. */
@@ -440,11 +449,15 @@ function needsRank(e: InboxEntry): number {
     if (it.node.facts.interruption === 'held-elsewhere' || it.node.interruption === 'held-elsewhere') return 3;
     return 1;
   }
-  if (it.kind === 'unplaced' || it.kind === 'surface') return 0;
+  if (it.kind === 'unplaced' || it.kind === 'surface' || it.kind === 'outcome') return 0;
   if (it.kind === 'request') return it.request === 'credential' ? 2 : 3;
   if (it.kind === 'host') return 2;
   return 4;
 }
+
+/** Where a notice is listed: its poster's demand, else its kind. */
+const sectionOf = (n: InboxProjectNotice): 'needs' | 'review' | null =>
+  n.section === undefined ? (n.kind === 'action' ? 'needs' : 'review') : n.section;
 
 // --- The projection -----------------------------------------------------------------------------
 
@@ -511,9 +524,18 @@ export function buildInbox(src: InboxSources): InboxLists {
     return { card, title: card.headline, where: printDesktop ? [desktopName] : [], whereTitle: desktopName };
   };
 
-  /** A terminal that waits only for the answer to a question listed below: the question's row stands for both, counted once. */
-  const waitsOnListed = (id: string | null): boolean => !!id
-    && (src.reviews ?? []).some((r) => r.ownerProcessId === id && waitsForAnswerTo(src.whyWaits?.(id), r.title));
+  /** A terminal that waits only for the answer to its own question: the question's row stands for both, and put away it puts both away. */
+  const waitsOnListed = (id: string | null): boolean => {
+    if (!id) return false;
+    const why = src.whyWaits?.(id);
+    return (src.reviews ?? []).some((r) => r.ownerProcessId === id && waitsForAnswerTo(why, r.title))
+      || (src.questionsOf?.(id) ?? []).some((q) => waitsForAnswerTo(why, q));
+  };
+  /** Terminals with a question listed below: one that ended its turn on a question too asked the same thing twice. */
+  const askers = new Set<string>([
+    ...(src.reviews ?? []).map((r) => r.ownerProcessId),
+    ...(src.projectNotices ?? []).flatMap((n) => (sectionOf(n) === 'needs' && n.processId ? [n.processId] : []))
+  ]);
 
   for (const d of src.desktops) {
     const nodes = src.nodesOf(d.id);
@@ -607,7 +629,7 @@ export function buildInbox(src: InboxSources): InboxLists {
 
   const desktopById = new Map(src.desktops.map((d) => [d.id, d]));
   for (const o of src.outcomes ?? []) {
-    if (o.kind === 'asked' && src.isIgnored?.(o.daemonProcessId)) continue;
+    if (o.kind === 'asked' && (src.isIgnored?.(o.daemonProcessId) || askers.has(o.daemonProcessId))) continue;
     const d = desktopById.get(o.desktopId);
     if (!d) continue;
     const node = src.nodesOf(d.id).find(
@@ -622,19 +644,21 @@ export function buildInbox(src: InboxSources): InboxLists {
     const still = backgroundPhrase(src.backgroundOf?.(o.daemonProcessId));
     const described = cardOf(node, d.name, o.kind === 'asked' ? 'asked' : 'finished', o.at);
     const named = described.title ?? node.title;
-    review.push({
+    // Ended on a question: the user's move, so it is listed and counted with the rest that is.
+    const asked = o.kind === 'asked';
+    (asked ? needs : review).push({
       key,
       item: { kind: 'outcome', key, daemonProcessId: o.daemonProcessId, outcome: o.kind, node },
-      section: 'review',
+      section: asked ? 'needs' : 'review',
       ...described,
       title: o.about ? `${named} (${o.about})` : named,
-      // A question is the user's move even though nothing blocks: it takes the needs orb.
-      orb: o.kind === 'asked' ? 'needs' : 'done',
-      phrases: [o.kind === 'asked' ? 'asked' : 'finished', ...(said ? [said] : []), ...(still ? [`${still} still running`] : [])],
+      orb: asked ? 'needs' : 'done',
+      phrases: [asked ? 'asked' : 'finished', ...(said ? [said] : []), ...(still ? [`${still} still running`] : [])],
       where: described.where ?? [d.name, ...(host ? [host] : [])],
       since: o.at,
       act: open,
       open,
+      ...(asked ? { clear: { act: 'read-outcome', daemonProcessId: o.daemonProcessId } as InboxAct } : {}),
       ...subagentsOf(o.daemonProcessId)
     });
   }
@@ -648,7 +672,7 @@ export function buildInbox(src: InboxSources): InboxLists {
     const open: InboxAct = { act: 'open-review', ref: r.ref, ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId };
     needs.push({
       key,
-      item: { kind: 'surface', key, ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId },
+      item: { kind: 'surface', key, ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId, ...(r.notice ? { notice: r.notice } : {}) },
       // Something asks the user and nothing else moves until they answer. It was listed under To review, where
       // nothing counts it and Ctrl+Alt+J does not go.
       section: 'needs',
@@ -658,14 +682,15 @@ export function buildInbox(src: InboxSources): InboxLists {
       where: [...(r.desktopName ? [r.desktopName] : []), ...(r.project ? [r.project] : [])],
       since: r.since,
       act: r.interview ? { act: 'answer-interview', ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId } : open,
-      open
+      open,
+      ...(r.notice ? { clear: { act: 'read-notice', ...r.notice } as InboxAct } : {})
     });
   }
 
   // --- Project notices: unread, or still asking something --------------------------------
 
   for (const n of src.projectNotices ?? []) {
-    const section = n.section === undefined ? (n.kind === 'action' ? 'needs' : 'review') : n.section;
+    const section = sectionOf(n);
     // Ambient: only in its queue and the history, never asks for the Inbox.
     if (section === null) continue;
     const key = `project-notice:${n.id}`;
@@ -1091,6 +1116,8 @@ export function isBlocked(item: InboxItem): boolean {
       return item.reason === 'held-elsewhere';
     case 'project-notice':
       return item.action;
+    case 'outcome':
+      return item.outcome === 'asked';
     default:
       return false;
   }

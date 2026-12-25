@@ -881,7 +881,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // whichever process on the desktop happens to have a session: that was another host's.
       taskStore.restore(d.id, attachments, ctx.getDesktops().find((x) => x.id === d.id)?.processes ?? []);
 
-      // The notice column is a binding too (a host and a notice id): restored at once, the notice
+      // The panel is a binding too (a host and a notice id): restored at once, the notice
       // re-read from the notices store, and one no longer posted comes back marked gone.
       noticeColumn.restore(d.id, attachments);
 

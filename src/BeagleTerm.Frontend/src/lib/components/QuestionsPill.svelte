@@ -10,8 +10,8 @@
    * A press goes to the oldest waiting; the next press to the next oldest, round and round (`nextNeedsYou`). A question
    * CARD (a post or a surface: options, an interview) opens as its card, where it is answered: sending the user to the
    * asker's terminal left them to find the card themselves. A terminal waiting at its own prompt is answered there, so
-   * the press brings its TILE forward. Anything with no tile opens in the queue. The oldest card's words stand beside
-   * the count, so a question is read without a press. The `≡` opens the queue on the oldest. Only this count announces, politely: the newest question's asker and words.
+   * the press brings its TILE forward. Anything with no tile opens in the panel. The oldest card's words stand beside
+   * the count, so a question is read without a press. The `≡` opens the panel on the oldest. Only this count announces, politely: the newest question's asker and words.
    *
    * Amber, bold, the only amber in the bar. Nothing is shown while nothing asks.
    */

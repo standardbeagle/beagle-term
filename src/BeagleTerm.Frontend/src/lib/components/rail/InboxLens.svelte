@@ -24,6 +24,7 @@
       case 'dismiss-held': return 'Dismiss';
       case 'clear-ask':
       case 'clear-local':
+      case 'read-outcome':
       case 'read-notice': return 'Clear';
       case 'ignore': return act.ignored ? 'Ignore' : 'Stop ignoring';
     }

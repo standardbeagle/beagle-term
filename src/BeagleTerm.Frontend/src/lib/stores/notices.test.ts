@@ -33,6 +33,7 @@ import { surfaces, type Surface } from './surfaces.svelte';
 import { hostLinks } from './host-links.svelte';
 import { windowEffectOf } from '$lib/components/rail/ProjectNotices.svelte';
 import { noticeHeadline, noticeTldr } from '$lib/utils/notice-acts';
+import { askedAs, ownActs } from '$lib/utils/question-hold.svelte';
 
 const wire = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -96,14 +97,14 @@ describe('notices', () => {
       noticeColumn.reset();
       await listed('sm', null, [wire('a'), wire('b')]);
       const a = notices.find('local', 'a')!;
-      noticeColumn.open('desk-1', a);
+      noticeColumn.open(a);
       mockTryRequest.mockResolvedValueOnce({ ok: true, value: {} });
       await notices.markRead([a]);
       expect(ids(notices.listsFor(key).current)).toEqual(['a', 'b']);
-      noticeColumn.open('desk-1', notices.find('local', 'b')!);
+      noticeColumn.open(notices.find('local', 'b')!);
       expect(ids(notices.listsFor(key).current)).toEqual(['b']);
-      noticeColumn.open('desk-1', notices.find('local', 'a')!);
-      noticeColumn.close('desk-1');
+      noticeColumn.open(notices.find('local', 'a')!);
+      noticeColumn.close();
       expect(ids(notices.listsFor(key).earlier)).toEqual(['a']);
     });
   });
@@ -296,7 +297,8 @@ describe('a notice in a narrow place: headline and TL;DR, never the body', () =>
       const posts = [
         wire('q', { kind: 'action', question, answerable: true }),
         wire('r', { kind: 'action', answerable: true, round: { protocol: 'question', id: 'round-1', state: 'open', questions: [{ id: 'a', kind: 'text', prompt: 'A?' }] } }),
-        wire('s', { kind: 'action', answerable: true, surface: { id: 'form', kind: 'form', placement: 'inline', actions: [{ id: 'send', label: 'Send', effect: { type: 'event' } }] } })
+        wire('s', { kind: 'action', answerable: true, surface: { id: 'form', kind: 'form', placement: 'inline', actions: [{ id: 'send', label: 'Send', effect: { type: 'event' } }] } }),
+        wire('v', { kind: 'action', answerable: true, surface: { id: 'page', kind: 'frame', placement: 'inline', actions: [{ id: 'send', label: 'Send', effect: { type: 'event' } }] } })
       ];
       // By method: other stores list a linked host too, in no order this test may lean on.
       const replies: Record<string, unknown> = { 'host:links': { links: [{ sessionManagerId: ROUTE, connectionKey: HOST, epoch: 1 }] }, 'post:list': { posts } };
@@ -373,6 +375,29 @@ describe('a notice in a narrow place: headline and TL;DR, never the body', () =>
       expect(mockTryRequest).not.toHaveBeenCalled();
     });
 
+    it('to a program’s own question that was tried and got no reply is not called unsent, and not kept', async () => {
+      mockTryRequest.mockResolvedValueOnce(refuse('unreachable'));
+      expect(await notices.answer(notices.find(HOST, 'r')!, { answers: {} })).toMatch(/has not confirmed it, so it may or may not have arrived$/);
+      expect(mockTryRequest.mock.calls.map((c) => c[0])).toEqual(['post:answer']);
+    });
+
+    it('that was tried and got no reply is not called unsent, here or on a host whose answer could not be kept either', async () => {
+      const q = notices.find(HOST, 'q')!;
+      const silent = { ok: false, error: { code: 'timeout', message: 'no reply', payload: undefined } };
+      mockTryRequest.mockResolvedValueOnce(silent);
+      expect(await notices.answer({ ...q, hostKey: 'local' }, { choices: ['pg'] })).toMatch(/has not confirmed it, so it may or may not have arrived$/);
+      expect(mockTryRequest).toHaveBeenCalledTimes(1);
+      mockTryRequest.mockClear();
+      mockTryRequest.mockResolvedValueOnce(silent).mockResolvedValueOnce(refuse('looks-secret', 'This looks like it holds a key'));
+      expect(await notices.answer(q, { choices: ['pg'] })).toMatch(/has not confirmed it, so it may or may not have arrived$/);
+      expect(mockTryRequest.mock.calls.map((c) => c[0])).toEqual(['post:answer', 'delivery:give']);
+      // This page's own link dropped: after the answer went, and while it was still held here.
+      mockTryRequest.mockResolvedValueOnce({ ok: false, error: { code: 'disconnected', message: 'dropped', payload: undefined } });
+      expect(await notices.answer(q, { choices: ['pg'] })).toMatch(/has not confirmed it, so it may or may not have arrived$/);
+      mockTryRequest.mockResolvedValueOnce({ ok: false, error: { code: 'timeout', message: 'it never went', payload: { code: 'link-down' } } });
+      expect(await notices.answer(q, { choices: ['pg'] })).toBe('it never went');
+    });
+
     it('shows why nothing was kept, and the question still asks', async () => {
       leaves();
       mockTryRequest.mockResolvedValueOnce(refuse('looks-secret', 'This looks like it holds a key'));
@@ -386,9 +411,38 @@ describe('a notice in a narrow place: headline and TL;DR, never the body', () =>
       mockTryRequest.mockImplementationOnce(async (_m, p) => ({ ok: true, value: { item: { ...item(p.id), to: 's' } } }));
       expect(await surfaces.act(form, 'send', { size: 'l' })).toBeNull();
       expect(mockTryRequest.mock.calls[0]).toEqual(['delivery:give', expect.objectContaining({ to: 's', data: expect.objectContaining({ actionId: 'send', values: { size: 'l' } }) })]);
-      mockTryRequest.mockResolvedValueOnce(refuse('unreachable'));
       expect(await surfaces.act(form, 'upload', { part: 1 }, { partial: true })).toMatch(/^Not sent: /);
-      expect(mockTryRequest.mock.calls[1][0]).toBe('surface:action');
+      expect(mockTryRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('to a card that is no post is called unsent while its host is away, and tried once it is back', async () => {
+      const card = { sessionManagerId: ROUTE, ownerProcessId: 'p-agent', id: 'no-post', kind: 'frame' } as Surface;
+      mockTryRequest.mockResolvedValue(refuse('unreachable'));
+      expect(await surfaces.act(card, 'send')).toMatch(/has not confirmed it, so it may or may not have arrived$/);
+      expect(mockTryRequest.mock.calls.map((c) => c[0])).toEqual(['surface:action']);
+      leaves();
+      mockTryRequest.mockClear();
+      expect(await surfaces.act(card, 'send')).toMatch(/^Not sent: /);
+      expect(mockTryRequest).not.toHaveBeenCalled();
+      mockTryRequest.mockResolvedValue({ ok: true, value: {} });
+      emit('host:linked', { sessionManagerId: ROUTE, connectionKey: HOST, epoch: 2 });
+      expect(await surfaces.act(card, 'send')).toBeNull();
+      expect(mockTryRequest).toHaveBeenCalledWith('surface:action', expect.objectContaining({ id: 'no-post' }));
+    });
+
+    it('on the page of a post is the user’s own press only when it was not refused', async () => {
+      const page = { sessionManagerId: ROUTE, ownerProcessId: 'p-agent', id: 'page', kind: 'frame' } as Surface;
+      const as = askedAs(notices.find(HOST, 'v')!);
+      mockTryRequest.mockResolvedValue(refuse('queue-full', 'It is full'));
+      expect(await surfaces.act(page, 'send')).toBe('It is full');
+      expect(ownActs.has(as)).toBe(false);
+      leaves();
+      expect(await surfaces.act(page, 'send')).toMatch(/^Not sent: /);
+      expect(ownActs.has(as)).toBe(false);
+      mockTryRequest.mockResolvedValue({ ok: true, value: {} });
+      emit('host:linked', { sessionManagerId: ROUTE, connectionKey: HOST, epoch: 2 });
+      expect(await surfaces.act(page, 'send')).toBeNull();
+      expect(ownActs.has(as)).toBe(true);
     });
   });
 

@@ -104,7 +104,7 @@ function terminalOf(q: QuestionItem): string | null {
   if (q.kind === 'surface') return q.surface.ownerProcessId;
   if (q.kind !== 'thread') return null;
   const it = q.entry.item;
-  if (it.kind === 'unplaced') return it.daemonProcessId;
+  if (it.kind === 'unplaced' || it.kind === 'outcome') return it.daemonProcessId;
   if (it.kind !== 'thread') return null;
   const n = it.node;
   return n.kind === 'process' || n.kind === 'terminal' ? n.activityId : n.kind === 'task' ? (n.workerActivityId ?? null) : null;

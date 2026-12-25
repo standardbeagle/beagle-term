@@ -11,16 +11,17 @@
 import { createPushedMeanwhile } from '$lib/utils/pushed-meanwhile';
 import { flushSync } from 'svelte';
 import { on } from './messages';
-import { hostLinks } from './host-links.svelte';
+import { hostKeyOfRoute, hostLinks } from './host-links.svelte';
 import { tryRequest } from './rpc';
 import { ownActs, surfaceAskedAs } from '$lib/utils/question-hold.svelte';
-import { hostDidNotAnswer, notSentAway } from './given-list.svelte';
+import { gotNoReply, notConfirmed, notSentAway, partNotSent } from './given-list.svelte';
 import { surfaceKey } from '$lib/utils/surface-key';
 import { parseAboutTerminal, type AboutTerminal } from './post-model';
 import type { RepoIdentity } from '$lib/types';
 
 export type SurfaceKind = 'markdown' | 'table' | 'chart' | 'form' | 'list' | 'progress' | 'frame' | 'command';
-export type SurfacePlacement = 'inline' | 'pinned' | 'panel' | 'overlay';
+/** A program may also ask for `overlay`, from when questions opened over the window: it lands in the panel. */
+export type SurfacePlacement = 'inline' | 'pinned' | 'panel';
 export type SurfaceState = 'fresh' | 'stale' | 'closed';
 
 export interface SurfaceEffect {
@@ -100,7 +101,7 @@ function parseChosen(raw: unknown): Surface['chosen'] {
 }
 
 const KINDS = new Set<SurfaceKind>(['markdown', 'table', 'chart', 'form', 'list', 'progress', 'frame']);
-const PLACEMENTS = new Set<SurfacePlacement>(['inline', 'pinned', 'panel', 'overlay']);
+const PLACEMENTS = new Set<SurfacePlacement>(['inline', 'pinned', 'panel']);
 
 /** A page open for days could hear many hosts; this bounds what one window holds. */
 export const MAX_SURFACES = 256;
@@ -191,12 +192,15 @@ function distinct(list: Surface[]): Surface[] {
   return [...seen.values()];
 }
 
-/** Answers a surface that is a post's question; null for any other. `settled`: the question had ended before. */
-export type SurfaceAnswerer = (s: Surface, actionId: string, values?: Record<string, unknown>) => Promise<{ refused: string | null; settled?: boolean }> | null;
+/**
+ * Answers a surface that is a post's question; null for any other. `settled`: the question had ended before. `shownAs`: it is
+ * answered as its surface and shown as its post, which is what the user's own press is known by.
+ */
+export type SurfaceAnswerer = (s: Surface, actionId: string, values?: Record<string, unknown>) =>
+  Promise<{ refused: string | null; settled?: boolean }> | { shownAs: string } | null;
 
 function createSurfacesStore() {
   let byKey = $state<Record<string, Surface>>({});
-  let focusRequest = $state<{ key: string; at: number } | null>(null);
   let answerer: SurfaceAnswerer | null = null;
   let unsubs: Array<() => void> = [];
 
@@ -298,21 +302,6 @@ function createSurfacesStore() {
           && (opts?.includeAnswered || s.review?.state !== 'submitted')))
         .sort((a, b) => a.seq - b.seq);
     },
-    /**
-     * A request to bring one surface into view (from the Inbox): its card expands, scrolls
-     * into view and flashes. `at` makes a repeat click a new request. Held here, not in the DOM, so a
-     * card mounted AFTER the request (its desktop was not in front) still answers it.
-     */
-    get focusRequest(): { key: string; at: number } | null {
-      return focusRequest;
-    },
-    requestFocus(s: Pick<Surface, 'ownerProcessId' | 'id'>): void {
-      focusRequest = { key: `${s.ownerProcessId}\u001f${s.id}`, at: Date.now() };
-    },
-    /** The card answered the request: done, so a later remount does not scroll again. */
-    clearFocus(at: number): void {
-      if (focusRequest?.at === at) focusRequest = null;
-    },
     get all(): Surface[] {
       return distinct(Object.values(byKey)).sort((a, b) => a.seq - b.seq);
     },
@@ -324,12 +313,16 @@ function createSurfacesStore() {
     async act(s: Surface, actionId: string, values?: Record<string, unknown>,
       opts?: { partial?: boolean; change?: boolean }): Promise<string | null> {
       const given = opts?.partial ? null : answerer?.(s, actionId, values);
-      if (given) {
+      if (given && !('shownAs' in given)) {
         const { refused, settled } = await given;
         if (settled) settleCopy(s);
         return refused;
       }
-      if (!opts?.partial) ownActs.mark(surfaceAskedAs(s));
+      // A tab on the host keeps its cards here while the connection is gone: nothing is tried, so nothing can have arrived.
+      const host = hostKeyOfRoute(s.sessionManagerId);
+      if (host && hostLinks.isAway(host)) return notSentAway('its computer');
+      const pressed = opts?.partial ? [] : [surfaceAskedAs(s), ...(given ? [given.shownAs] : [])];
+      for (const as of pressed) ownActs.mark(as);
       const outcome = await tryRequest('surface:action', {
         sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id, actionId,
         ...(values ? { values } : {}),
@@ -346,8 +339,9 @@ function createSurfacesStore() {
       // Pressed already, here or in another window: nothing went out twice, and the card shows what was chosen.
       if (refusalCode(outcome.error.payload) === 'answer-given'
         && byKey[surfaceKey(s.sessionManagerId, s.ownerProcessId, s.id)]?.chosen?.actionId === actionId) return null;
-      ownActs.undo(surfaceAskedAs(s));
-      return hostDidNotAnswer(outcome.error) ? notSentAway('its computer') : outcome.error.message;
+      for (const as of pressed) ownActs.undo(as);
+      if (!gotNoReply(outcome.error)) return outcome.error.message;
+      return opts?.partial ? partNotSent('its computer') : notConfirmed('Its computer');
     },
     /** The user closed it. The emitter is told (a "dismissed" event). */
     async dismiss(s: Surface): Promise<string | null> {
@@ -399,7 +393,6 @@ function createSurfacesStore() {
     /** Test seam. */
     reset() {
       byKey = {};
-      focusRequest = null;
     }
   };
 }

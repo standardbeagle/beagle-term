@@ -1,15 +1,7 @@
 /**
- * The interview popup: which interview (bctl's `beagle-interview/1` frame surface) the window is
- * showing in its modal dialog, if any. An interview is never drawn inside a pane any more — it had a
- * fixed-height block across the top of the agent's terminal, its own scrollbar, and questions cut
- * off under the terminal. The pane, the chat, the dock card and the Inbox carry a button instead
- * (`InterviewChip`), and every one of them opens the one popup through here.
- *
- * Closing the popup is "not now": nothing is sent and the interview stays waiting, with its drafts
- * in `interviewState`. Ending or dismissing an interview stays an explicit act inside it.
- *
- * Held by the surface's owner and id (the same pair the Inbox uses), so the popup follows
- * the surface across reconnects and re-lists; it closes itself when the surface is gone.
+ * What an interview (bctl's `beagle-interview/1` frame surface) says on its terminal, and whether a surface still waits. Its
+ * questions are never drawn inside a pane: the pane, the chat, the dock card and the Inbox carry a button (`InterviewChip`) that
+ * opens them in the window's one panel.
  */
 import { surfaceKey, type Surface } from './surfaces.svelte';
 import { INTERVIEW_APP, progress, readInterview, type InterviewStatus } from '$lib/components/surfaces/interview/interview-model';
@@ -77,50 +69,3 @@ export function surfaceWaits(s: Surface): boolean {
   if (s.state === 'closed' || s.review?.state === 'submitted') return false;
   return isInterview(s) ? chipOf(s).tone === 'needs' : s.review?.state === 'pending';
 }
-
-export interface InterviewTarget {
-  ownerProcessId: string;
-  id: string;
-}
-
-function createInterviewPopup() {
-  let target = $state<InterviewTarget | null>(null);
-  /** What had focus when it opened, for the popup to hand back. Plain: an element, never rendered. */
-  let opener: HTMLElement | null = null;
-
-  return {
-    get target(): InterviewTarget | null {
-      return target;
-    },
-    /** Whether `s` is the interview the popup shows. */
-    showing(s: Pick<Surface, 'ownerProcessId' | 'id'>): boolean {
-      return !!target && target.ownerProcessId === s.ownerProcessId && target.id === s.id;
-    },
-    /**
-     * Opens the popup on one interview. `from` is the control the user pressed (focus returns to it,
-     * or its rebuilt twin, on close); without one, whatever has focus now.
-     */
-    open(s: InterviewTarget, from?: HTMLElement | null): void {
-      const active = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      opener = from ?? active;
-      target = { ownerProcessId: s.ownerProcessId, id: s.id };
-    },
-    /** Takes the opener (once): the popup reads it as it mounts. */
-    takeOpener(): HTMLElement | null {
-      const el = opener;
-      opener = null;
-      return el;
-    },
-    /** "Not now": the popup goes, the interview stays exactly as it was. */
-    close(): void {
-      target = null;
-    },
-    /** Test seam. */
-    reset(): void {
-      target = null;
-      opener = null;
-    }
-  };
-}
-
-export const interviewPopup = createInterviewPopup();

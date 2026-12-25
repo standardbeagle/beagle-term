@@ -18,6 +18,7 @@ import type { MobileTransport, SessionState } from './transport';
 import '$lib/components/surfaces/interview/InterviewSurface.svelte';
 import MobileApp from './MobileApp.svelte';
 import { pageIsIdle, type UpdateEnv } from './app-update';
+import { shownIn } from '../test-setup/program-page';
 
 /** The update check with nothing newer behind it (the browser's would fetch `/m/version`). */
 const noUpdates: UpdateEnv = {
@@ -184,6 +185,79 @@ describe('MobileApp', () => {
     expect(host.querySelector('[data-testid="mobile-section-needs"] [data-surface-id="rv-1"]')).toBeNull();
     expect(host.querySelector('[data-testid="mobile-answered"]')?.textContent).toContain('Approve');
     expect(sent.find(([m]) => m === 'post:answer')?.[1]).toEqual({ sessionManagerId: 'sm-1', id: 'n-ask', actionId: 'approve', seen: expect.any(String), answerId: expect.stringMatching(/^d-[0-9a-f]{32}$/) });
+  });
+
+  it('shows the page a question is about in the whole screen with the question under it, and going back keeps what was chosen', async () => {
+    const html = '<!doctype html><title>Backlog</title><h1>Two layouts</h1>';
+    const page = { hash: 'f'.repeat(64), bytes: html.length };
+    const about = { ...asked, id: 'n-page', title: 'Which layout?', surface: undefined, hasHtml: true, page,
+      question: { options: [{ id: 'board', label: 'Board' }, { id: 'list', label: 'List' }], recommended: ['board'], multiple: false, freeText: true } };
+    const other = { ...asked, id: 'n-other', title: 'Ship it?' };
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const heard = new Map<string, (payload: unknown) => void>();
+    const t = transport({ kind: 'ready' }, sent, {
+      'post:list': () => ({ sessionManagerId: 'sm-1', posts: [about, other] }),
+      'page:read': () => ({ hash: page.hash, offset: 0, bytes: page.bytes, data: btoa(html) })
+    });
+    t.on = ((type: string, h: (payload: unknown) => void) => { heard.set(type, h); return () => {}; }) as typeof t.on;
+    const host = await render(t);
+    const read = await vi.waitFor(async () => {
+      await tick();
+      const el = host.querySelector<HTMLButtonElement>('[data-testid="mobile-open-page"]');
+      if (!el) throw new Error('not yet');
+      return el;
+    });
+    expect(sent.some(([m]) => m === 'page:read')).toBe(false); // fetched when it is read, not with the list
+    read.click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(shownIn(host.querySelector('[data-testid="page-reader"] iframe'))).toContain('Two layouts');
+    }, { timeout: 10_000 });
+    const list = () => [...host.querySelectorAll<HTMLButtonElement>('[data-testid="mobile-section-needs"] [role="radio"]')].filter((b) => b.textContent?.includes('List'));
+    expect(list()).toHaveLength(1); // asked in one place at a time
+    expect(list()[0].closest('[data-testid="page-below"]')).not.toBeNull();
+    // Another question goes by itself: nothing moved under the finger, over the whole screen.
+    heard.get('post:changed')!({ sessionManagerId: 'sm-1', post: { ...other, state: 'answered', answerable: false, answer: { actionId: 'approve', label: 'Approve', via: 'event', at: now } } });
+    await tick();
+    expect(host.querySelector('[data-testid="question-changed"]')!.textContent).toContain('just changed');
+    list()[0].click();
+    await tick();
+    expect(list()[0].getAttribute('aria-checked')).toBe('true');
+    // Its own question is asked anew: a tap on its way was meant for the one before, and the page can still be left.
+    heard.get('post:changed')!({ sessionManagerId: 'sm-1', post: { ...about, postedAt: new Date().toISOString(), updatedAt: new Date().toISOString() } });
+    await tick();
+    list()[0].click();
+    await tick();
+    expect(list()[0].getAttribute('aria-checked')).toBe('false');
+    const back = () => host.querySelector<HTMLButtonElement>('[data-testid="page-full"]')!;
+    const enterOn = (el: HTMLElement) => {
+      el.focus();
+      return el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    };
+    expect(enterOn(list()[0])).toBe(false);
+    expect(enterOn(back())).toBe(true);
+    back().click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="page-reader"]')).toBeNull();
+    });
+    await new Promise((r) => setTimeout(r, 750));
+    host.querySelector<HTMLButtonElement>('[data-testid="mobile-open-page"]')!.click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="page-reader"] iframe')).not.toBeNull();
+    });
+    list()[0].click();
+    await tick();
+    expect(list()[0].getAttribute('aria-checked')).toBe('true');
+    back().click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="page-reader"]')).toBeNull();
+    });
+    expect(list().map((b) => b.getAttribute('aria-checked'))).toEqual(['true']);
+    expect(sent.some(([m]) => /answer|dismiss/.test(m))).toBe(false);
+    expect(host.querySelector('[data-testid="mobile-section-needs"]')!.textContent).toContain('Board');
   });
 
   it('answers a program’s questions with their own fields, sends nothing the user did not choose, and shows the answers after', async () => {

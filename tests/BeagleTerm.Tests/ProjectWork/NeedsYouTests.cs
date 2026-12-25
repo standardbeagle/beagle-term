@@ -60,6 +60,8 @@ public sealed class NeedsYouTests
         Assert.Equal(("question", ""), Decide([Note(ask: Choice)]));
         // Having read a question does not answer it.
         Assert.Equal(("question", ""), Decide([Note(ask: Choice) with { ReadAt = Now }]));
+        // Put away unanswered, it is not raised again, and neither is its terminal's wait for the answer.
+        Assert.Equal(("", ""), Decide([Note(ask: Choice) with { ClearedAt = Now }], [At(state: "needs-input")]));
         Assert.Equal(("decision", ""), Decide([Note(kind: "action", title: "Deploy it now?", actions: [Button])]));
         Assert.Equal(("decision", ""), Decide([Note(kind: "action", title: "Deploy", actions: [Button], demand: "decide")]));
         Assert.Equal(("", "notice"), Decide([Note(kind: "action", title: "The nightly crashed", actions: [Button])]));

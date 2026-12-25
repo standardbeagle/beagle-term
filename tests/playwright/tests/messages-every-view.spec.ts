@@ -149,11 +149,11 @@ test.describe('messages in every view', () => {
       await expect(notice(`News ${token}`), 'the read notice stayed after the reader moved on').toHaveCount(0);
       const column = page.getByTestId('notice-column');
       await expect(column).toContainText(`Which ${token}`);
-      // The column's J walks what waits and what was looked at since the column opened, so the read one is a step away.
+      // The panel's J and K walk what waits and what was looked at since it opened, so the read one is a step away.
       await column.focus();
       await page.keyboard.press('j');
       await expect(column).toContainText(`News ${token}`);
-      await page.keyboard.press('j');
+      await page.keyboard.press('k');
       await expect(column).toContainText(`Which ${token}`);
       await expect(notice(`News ${token}`), 'stepping past the read notice brought it back').toHaveCount(0);
       await column.getByTestId('notice-column-close').click();

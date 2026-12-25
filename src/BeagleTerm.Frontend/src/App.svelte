@@ -99,9 +99,7 @@
   import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
   import CommandFormOverlay from '$lib/components/forms/CommandFormOverlay.svelte';
   import MessagesPopover from '$lib/components/marks/MessagesPopover.svelte';
-  import InterviewPopup from '$lib/components/surfaces/interview/InterviewPopup.svelte';
   import QuestionsPill from '$lib/components/QuestionsPill.svelte';
-  import QuestionQueueDialog from '$lib/components/QuestionQueueDialog.svelte';
   import { questionsStore } from '$lib/stores/questions.svelte';
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
@@ -224,10 +222,10 @@
   $effect(() => () => endedLeave.stop());
 
   const overlayManager = createOverlayManager(() => { dockStore.reveal(); });
-  /** Every question waiting on the user, from every source: the pill and the queue read it. */
+  /** Every question waiting on the user, from every source: the status bar's count and the panel read it. */
   const questions = questionsStore();
   // A question asked by a UI action this window ran a moment ago opens at once: the user just chose the action, and its
-  // form is the next step (docs/features/ui-actions.md). Once per question; one the user closes stays in the queue.
+  // form is the next step (docs/features/ui-actions.md). Once per question; one the user closes stays in the panel's list.
   const openedForRun = new Set<string>();
   $effect(() => {
     const key = questionFromRun(questions.items, uiActionsStore.runs, Date.now(), openedForRun);
@@ -610,7 +608,7 @@
       case 'help:toggle': showKeybindingsHelp = !showKeybindingsHelp; break;
       case 'questions:open': {
         if (questions.count > 0) { questions.show(); break; }
-        // No question: the notice column, when one is open, takes the keyboard (its panel keys).
+        // No question: the panel, when it is open, takes the keyboard (its panel keys).
         const column = document.querySelector<HTMLElement>('[data-testid="notice-column"]');
         if (column) column.focus();
         else notificationStore.showToast('All caught up', 'Nothing is waiting on you.', 'info');
@@ -1258,6 +1256,9 @@
       <!-- Hidden, not removed, under a planning page: its terminals keep their size and go on. Inert as well, since a browser
            panel makes itself visible again (OverlayStack .browser-slot) and would take the keyboard under the page. -->
       <div class="desktops-row" class:covered={planView.isOpen} inert={planView.isOpen}>
+      <!-- The desktops and the window's one panel for questions and pages: beside them, a sheet over them when the
+           room is narrow, or popped out over the window. -->
+      <NoticeFrame onFocusWork={focusWork} taken={(showFileTree ? 280 : 0) + (showPorts ? 300 : 0)}>
       {#each desktopStore.desktops as desktop (desktop.id)}
         {@const overlay = overlayManager.getOrCreateOverlay(desktop.id)}
         {@const isActive = desktop.id === desktopStore.activeDesktopId}
@@ -1301,26 +1302,22 @@
               {/if}
             </div>
           {/if}
-          <!-- The tiles and the desktop's question panel: beside them, or above them when the room is
-               narrow or portrait. -->
-          <NoticeFrame desktopId={desktop.id}>
-            <div class="desktop-main">
-              <svelte:boundary onerror={(error) => recordDiagnostic('render', '[desktop]', error)}>
-                <OverlayStack
-                  {overlay}
-                  isEmptyDesktop={desktop.processes.length === 0}
-                  {isActive}
-                  desktopId={desktop.id}
-                  onSelectConnection={handleSelectConnection}
-                  onRunCommand={handleRunCommand}
-                  onInsertCommand={handleInsertCommand}
-                />
-                {#snippet failed(error: unknown, reset)}
-                  <ErrorFallback error={error instanceof Error ? error : new Error(String(error))} {reset} />
-                {/snippet}
-              </svelte:boundary>
-            </div>
-          </NoticeFrame>
+          <div class="desktop-main">
+            <svelte:boundary onerror={(error) => recordDiagnostic('render', '[desktop]', error)}>
+              <OverlayStack
+                {overlay}
+                isEmptyDesktop={desktop.processes.length === 0}
+                {isActive}
+                desktopId={desktop.id}
+                onSelectConnection={handleSelectConnection}
+                onRunCommand={handleRunCommand}
+                onInsertCommand={handleInsertCommand}
+              />
+              {#snippet failed(error: unknown, reset)}
+                <ErrorFallback error={error instanceof Error ? error : new Error(String(error))} {reset} />
+              {/snippet}
+            </svelte:boundary>
+          </div>
           {#if showPorts}
             <!-- Right-edge sibling of .filetree-panel: one drawer per desktop, scoped to that
                  desktop's foreground session, so a port always names a host you are attached to. -->
@@ -1330,6 +1327,7 @@
           {/if}
         </div>
       {/each}
+      </NoticeFrame>
       {#if desktopStore.activeDesktop}
         <IsolatedRegion name="dock">
         <DockSidebar
@@ -1616,13 +1614,8 @@
       onClose={() => { showAttachSessionDialog = false; }}
     />
   {/if}
-  <!-- An interview's questions, over the window (opened from its pane's button, its dock card or the Inbox). -->
-  <InterviewPopup />
   <!-- A terminal's unread messages, from any view's mark. -->
   <MessagesPopover />
-  {#if questions.open}
-    <IsolatedRegion name="questions queue"><QuestionQueueDialog onFocusWork={focusWork} /></IsolatedRegion>
-  {/if}
   <!-- A command as a form (Ctrl+Shift+F, a block's Form action, the help popup, an agent's command surface). -->
   <CommandFormOverlay />
   <!-- The first-run tour (Settings → Help & assist). -->

@@ -160,6 +160,8 @@ internal static class HandoverPolicy
         "desktop.subscribe", "desktop.directory", "browser.watch", "browser.unwatch", "browser.telemetry", "filetree.watch", "filetree.unwatch",
         "net.watch", "net.unwatch", "notice.waitAction", "post.wait", "process.waitActivity", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock",
         "status.configure",
+        // A page on its way in is its connection's, and is sent again on the next one; a page read is a read.
+        "page.begin", "page.part", "page.read",
         // Read from the outbox's file on every call. Who carries mail and who watches the list is known by connection, and a window
         // says so again on the next one; a claim is its connection's, and none is granted once the mailboxes are frozen.
         "delivery.courier", "delivery.pending", "delivery.claim", "delivery.given",

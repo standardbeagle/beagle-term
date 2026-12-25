@@ -531,6 +531,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         // One answer path: the surface handler and the post handler share one delivery over one post store.
         _noticeHandler.UseDelivery(_surfaceHandler.UsePosts(_noticeHandler.Store));
+        _noticeHandler.Pages = _surfaceHandler.Pages;
         // A terminal, or an /acp chat while it runs (AgentChatCallers): a question either posted is still waiting on it.
         _noticeHandler.Delivery.IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _) || AgentChatCallers.IsLive(pid);
         _noticeHandler.SurfacePostsRemoved = _surfaceHandler.ArchiveRemoved;

@@ -27,9 +27,11 @@
     tabindex?: number;
     /** No native tooltip: the host shows the words itself (a hover card). */
     quiet?: boolean;
+    /** More facts for whoever looks at it from outside. */
+    data?: Record<`data-${string}`, string | undefined>;
   }
 
-  let { kind, count, label, onopen, inert = false, size = 'normal', testid, quiet = false, tabindex }: Props = $props();
+  let { kind, count, label, onopen, inert = false, size = 'normal', testid, quiet = false, tabindex, data }: Props = $props();
 
   function open(e: Event) {
     e.stopPropagation();
@@ -45,10 +47,10 @@
   {#if inert}
     <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events (inert: the host owns the keys and offers this act) -->
     <span class="count-mark" data-kind={kind} data-size={size} data-count={count} data-testid={testid ?? `${kind}-mark`}
-      title={quiet ? undefined : label} aria-hidden="true" onclick={open} onpointerdown={stop} ondblclick={stop}>{@render face()}</span>
+      title={quiet ? undefined : label} {...data} aria-hidden="true" onclick={open} onpointerdown={stop} ondblclick={stop}>{@render face()}</span>
   {:else}
     <button type="button" class="count-mark" data-kind={kind} data-size={size} data-count={count} data-testid={testid ?? `${kind}-mark`}
-      title={quiet ? undefined : label} aria-label={label} {tabindex} aria-haspopup="dialog"
+      title={quiet ? undefined : label} {...data} aria-label={label} {tabindex} aria-haspopup="dialog"
       onclick={open} onpointerdown={stop} ondblclick={stop}
       onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}>{@render face()}</button>
   {/if}

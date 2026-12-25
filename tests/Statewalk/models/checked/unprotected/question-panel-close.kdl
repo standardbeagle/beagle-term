@@ -12,7 +12,8 @@
 // and never moves to another item (panel-close.ts). Moving between items has its own controls (‹ 1 of 3 ›, Mark read).
 //
 // An answer for a computer that is away is kept here until that computer is back. Until it has arrived the question is
-// not dealt with: with nothing else waiting the panel stays on it, says where the answer stands and offers Take back;
+// not dealt with: with no other question waiting the panel stays on it, says where the answer stands and offers Take back,
+// also when a notice waits to be read (that one opens once the answer has arrived);
 // when it came too late (the agent took the question back meanwhile), it says that and stays until the user closes it.
 // It used to say "All caught up" and close over both (`Lost` below, which the protected panel never reaches), so nobody
 // read that the answer had not arrived.
@@ -37,7 +38,7 @@ machine "Panel" {
     state "Stale" terminal=#true observe="open on a finished item with nothing to act on, waiting for a click on ×"
     state "OnItsWay" terminal=#true observe="the answered question: the answer waits for its computer, Take back"
     state "TooLate" terminal=#true observe="the answered question: the answer came too late, or may not have arrived"
-    state "Lost" terminal=#true observe="All caught up, or no panel, over an answer that has not arrived"
+    state "Lost" terminal=#true observe="All caught up, no panel, or a notice in its place, over an answer that has not arrived"
     instance "p"
 
     action "opensAQuestion" description="a question is opened beside the tiles" {
@@ -63,10 +64,9 @@ machine "Panel" {
         roles "user"
         requires "w is None" bound=#true
     }
-    action "answersTheLastForAComputerThatIsAway" description="the last question is answered while its computer is away" {
+    action "answersTheLastForAComputerThatIsAway" description="the last question is answered while its computer is away; a notice may wait to be read" {
         move from="Asking" to="OnItsWay"
         roles "user"
-        requires "w is None" bound=#true
     }
     action "opensAnAnsweredOne" description="a question whose answer has not arrived is opened again, from the Inbox" {
         move from="Closed" to="OnItsWay"
@@ -98,9 +98,15 @@ machine "Panel" {
         roles "user"
         requires "w is None" bound=#true
     }
-    action "closesItself" environment=#true description="All caught up has been said" {
+    action "closesItself" environment=#true description="All caught up has been said, and nothing is left to read" {
         move from="CaughtUp" to="Closed"
         roles "user"
+        requires "w is None" bound=#true
+    }
+    action "movesOnToANotice" environment=#true description="the answer that was waited for has arrived, and a notice is still to be read: it opens" {
+        move from="CaughtUp" to="Showing"
+        roles "user"
+        requires "w is Some" bound=#true
     }
     action "newQuestionTakesOver" environment=#true description="a question arrives while the panel is on a finished or answered item" {
         move from="CaughtUp" to="Asking"

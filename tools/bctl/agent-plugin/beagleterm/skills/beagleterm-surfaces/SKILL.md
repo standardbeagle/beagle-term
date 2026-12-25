@@ -23,7 +23,8 @@ cannot answer your question for the user, or post, update or close your surfaces
 | "Step 3/5 done..." every few minutes | `note_pin {markdown: "**3/5** suites green"}`, called again to update |
 | timings or sizes over several runs | `surface_post {id: "timings", kind: "chart", data: {type: "line", series: [...]}}` |
 | "Here's the plan - OK to go ahead?" | `surface_ask {title: "Ship the migration?", markdown: plan}` (Approve / Request changes) |
-| a long HTML-worthy report or dashboard | `surface_post {id: "report", kind: "frame", data: {html}}`, or `notice_post` with `html` (beagleterm-notices) |
+| a report or design page you wrote as HTML | `notice_post {title, html_file, question?}` (beagleterm-notices): it stays in the Inbox |
+| a dashboard page you keep updating | `surface_post {id: "dash", html_file: "dash.html"}`, then `surface_update {id, data}` |
 | a written report or findings (sections, tables, lists) | `surface_post {id: "report", kind: "markdown", data: {markdown}}`; see "Write a report" below |
 
 A one-off "done" or a single decision is a notice (beagleterm-notices); several decisions are an
@@ -78,11 +79,11 @@ never wait on - a pinned note, progress, a widget, a plain table - are displays,
 ## Show results
 
 `surface_post {id, kind, data, title?, placement?, actions?}`. `placement` is `panel` (the default,
-above your output), `pinned`, `overlay` or `inline`. Placement applies to displays only: a surface
+above your output; `overlay` is the same), `pinned` or `inline`. Placement applies to displays only: a surface
 you wait on is a question, and a question is never drawn among the terminals, whatever placement it
-asks for. It opens in the window's post column, with your terminal and project named on it; your
-terminal shows only a small "Asks you something" marker that opens it there. The call is the same and
-the answer reaches you the same way. The `data` shape depends on the kind:
+asks for. It is listed in the window's one panel, which opens for it without taking the keyboard, with
+your terminal and project named on it; a small "Asks you something" marker on your terminal opens it
+too. The call is the same and the answer reaches you the same way. The `data` shape depends on the kind:
 
 | kind | data |
 |---|---|
@@ -170,7 +171,15 @@ fonts) and no access to the window. Inline `<script>` and `<style>` work, as do 
     window.beagle.data                                 // the latest data now
 
 Everything in `data` except `html` reaches the page. To change the page without reloading it, update
-the other fields; a new `html` reloads it. Pages are capped at 512 KiB and every other kind at 64 KiB.
+the other fields; a new page reloads it and keeps the reader's place.
+
+The page is drawn as high as its content, and the user can drag its panel to any width. So no fixed widths, no scroll
+boxes of your own, no `100vh`, no `position: fixed`: let columns wrap, and let the panel scroll.
+
+Give a page you have as a file by path: `html_file` on `surface_post`, `surface_update` and `surface_ask`
+(`--html-file` in the CLI), up to 16 MB with its pictures. `data: {html}` in the call itself is capped at
+512 KiB, and every other kind at 64 KiB. `surface_ask {title, html_file}` shows the page with your choices
+and a box for the user's own words under it.
 
 ## From a shell, or an agent without MCP
 

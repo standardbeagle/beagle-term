@@ -75,6 +75,12 @@ describe('needsYouFrom: the daemon decides', () => {
     expect(keys({ hosts, posts: [p], held }).sort()).toEqual(['post:local:a', 'surface:t2:s1', 'thread:t1']);
   });
 
+  it('an ended turn that asks is its daemon\'s entry, not a second one', () => {
+    const ended = { ...thread('t1'), key: 'outcome:t1', entry: { key: 'outcome:t1', item: { kind: 'outcome', key: 'outcome:t1', daemonProcessId: 't1', outcome: 'asked' } } } as unknown as QuestionItem;
+    const hosts = [at('local', [item({ kind: 'question', owner: { processId: 't1', name: 'x', agent: 'claude' } })])];
+    expect(keys({ hosts, held: [ended] })).toEqual(['outcome:t1']);
+  });
+
   it('counts a prompt beside the card of the same terminal, as the daemon does', () => {
     const p = post('a', { from: { processId: 't1', name: 'x', agent: null } });
     const hosts = [at('local', [item({ noticeId: 'a' }), item({ kind: 'permission', owner: { processId: 't1', name: 'x', agent: null } })])];

@@ -17,7 +17,8 @@ as attention. Post there whatever the user must not miss; keep writing your norm
 | "Done - all 412 tests pass." | `notice_post {key: "gate", title: "Gate green", summary: "412 passed in 3m."}` |
 | "Should I also update the docs? (y/n)" | `notice_post {title: "Update the docs too?", question: {options: [{id: "yes", label: "Yes"}, {id: "no", label: "No"}], recommended: "yes"}, wait_seconds: 600}` |
 | "I'm blocked: please run `gh auth login`." | `notice_post {kind: "action", title: "Sign in to GitHub", actions: [{id: "done", label: "Done"}]}` |
-| a 60-line summary of what changed | an `update` with a one-line `summary` and the details in `body` (or `html`) |
+| a 60-line summary of what changed | an `update` with a one-line `summary` and the details in `body` |
+| a report or design page you wrote as HTML | `notice_post {title, html_file}`, with `question` if it needs a decision |
 | "Decide: 1. ... 2. ... 3. ..." | `interview_ask`, one card per decision (beagleterm-interview) |
 
 Tables, charts and progress you keep updating go to a surface (beagleterm-surfaces); a file to
@@ -105,7 +106,7 @@ Kind `update` (the default) is news, `answer` a direct reply to something the us
 something the user must do (add buttons or a `question`, never only words). Severity is `info`
 (default), `warning` or `error`; a category names the source, `<tool>.<kind>` lowercase (`ci.e2e`).
 The queue and the Inbox show only a row - kind, `title`, who, when - and the `summary` under it (one
-line, up to 200 characters); the user clicks it to read the body in a column beside the terminals.
+line, up to 200 characters); the user clicks it to read the body in the panel beside the terminals.
 A notice the user has read leaves the list (it is kept, under "Earlier"); a question, or an `action`
 not yet acted on, stays there until it is answered, dismissed or withdrawn.
 
@@ -184,10 +185,25 @@ folder), or paste `tree` output as it is - fenced or not:
     README.md
     ```
 
-For a whole report page - your own layout, scripts, a diff viewer - write an HTML page and pass it
-as `html` (or `html_file`, or `--html report.html`); it opens in the viewer.
+## A report or design page, and what you ask about it
 
-    bctl notice post --title "Coverage report" --html out/coverage.html
+A page of your own layout (a report, a design, mockups with pictures) is an HTML file named by path. The
+user reads it in the panel and on the phone, beside the question it needs, from any host: no address, no
+server. Never open it in the viewer or a browser, and never serve it yourself.
+
+    notice_post {title: "Which backlog layout?", html_file: "out/backlog.html",
+                 question: {options: [{id: "board", label: "Board"}, {id: "list", label: "List"}],
+                            recommended: "board"}, wait_seconds: 600}
+    bctl notice post --title "Coverage report" --html-file out/coverage.html
+
+- Up to 16 MB, pictures at full size. Pictures the page names by relative path are put into it; the reply
+  says which were not found. Scripts and styles must be inline; the page has no network and no browser storage.
+- It is read light or dark. Set `color-scheme: light dark` with colours for both, or one background and one
+  text colour of your own; never only one of the two.
+- The panel gives the page its width, from a phone's 360 px up, and is the only thing that scrolls: no fixed widths
+  (`max-width`, `%`, grids that wrap), no scroll boxes of your own, no `100vh`, no `position: fixed`.
+- Several decisions about one page: `interview_ask` with `html_file` (beagleterm-interview).
+- Closing the page answers nothing: the question stays in the Inbox, and the page opens again from there.
 
 ## Ask the user to act
 
@@ -303,7 +319,7 @@ question takes back its unanswered answer too.
 
 ## Limits
 
-Title 200 characters, summary 200 (one line), body 64 KB, html 1 MB, one of body or html, key 128, category 64, 8 actions,
+Title 200 characters, summary 200 (one line), body 64 KB, a page 16 MB as `html_file` (1 MB as `html`), one of body or page, key 128, category 64, 8 actions,
 8 options (label 80, detail 300), an answer's text 4000.
 A refusal names its reason (`too-large`, `bad-request`, `no-project`, `ambiguous` with the candidate
 projects, `no-identity`): fix the request rather than retrying it unchanged.

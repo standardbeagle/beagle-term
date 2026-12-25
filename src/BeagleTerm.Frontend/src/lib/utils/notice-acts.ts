@@ -76,17 +76,6 @@ export async function pressNoticeAction(n: Notice, actionId: string, effect: str
   return null;
 }
 
-/**
- * A notice's HTML page: in the viewer when its host's terminal is on screen (resolves to `viewer`),
- * otherwise fetched to be shown sandboxed in place (resolves to the HTML), or null when it could not
- * be loaded.
- */
-export async function openNoticePage(n: Notice, overlays: NoticeViewerHost | undefined): Promise<{ viewer: true } | { html: string } | null> {
-  if (n.htmlPath && openOnNoticeHost(n, n.htmlPath, overlays)) return { viewer: true };
-  const got = await notices.get(n);
-  return got?.html ? { html: got.html } : null;
-}
-
 /** The word a notice's meta line says about its state: `handled` once resolved, `read` once read, else nothing. */
 export function noticeStateWord(n: Pick<Notice, 'readAt' | 'resolved'>): 'handled' | 'read' | null {
   if (n.resolved) return 'handled';

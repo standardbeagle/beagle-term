@@ -28,15 +28,16 @@ When more than one state applies to an agent chat, docked terminal, or recognise
 
 ## Where notifications and attention show
 
-The same session-server state drives five places:
+The same session-server state drives six places:
 
 - **The dock.** Backgrounded cards show their state ring, status line, progress bar when reported, and a marker button when the process has an open question or interview.
 - **Messages.** An envelope with a count marks a terminal whose agent has messages it has not read, from another agent or from BeagleTerm itself. It shows wherever the terminal does: its dock card or icon, its sidebar row, its pane title, and its card on the phone. Select it to see who sent each message and what it says. Looking does not mark them read; the mark goes when the agent reads them.
 - **Desktop tabs and OS notifications.** A process that needs you lights its desktop tab when another tab is active or the window lacks focus. If the window lacks focus, you also get an OS notification, and on Windows the taskbar button flashes. To hear a chime whenever a tab lights, turn on **Sound when something needs you** in Settings (off by default).
-- **The Questions bar.** While any question, interview, permission prompt, host request, or terminal waiting at a prompt is open on any host, a pill at the top of the window shows how many are open and the first one's title. Click it to open the Questions dialog (oldest first, with previous/next controls).
+- **The count of what needs you.** While any question, interview, permission prompt, host request, or terminal waiting at a prompt is open on any host, the status bar shows how many are open. Hover over it to see each one; click it to go to the next one waiting, oldest first.
+- **The question panel.** A new question opens the panel by itself. It never takes the keyboard, so you can go on typing. While the panel is closed and something waits, a tab on the window's edge says how many (**2 need you**); click it to open the panel.
 - **The Inbox.** The Inbox in the left sidebar groups live work into these sections:
-  - **Needs you:** questions, permission prompts, consent requests, and host issues. A chat permission prompt is listed with **Open**, which takes you to the chat panel to answer it.
-  - **To review:** finished turns and unread notices.
+  - **Needs you:** questions, agents that ended their turn on a question, permission prompts, consent requests, and host issues. The status bar and the question panel show the same number. A chat permission prompt is listed with **Open**, which takes you to the chat panel to answer it.
+  - **To review:** other finished turns and unread notices.
   - **Working:** work in flight.
   - **No status:** agents that have not said whether they are working or done.
   - **Ignored:** terminals whose requests for attention you have muted. You can turn notifications for them back on here.
@@ -51,11 +52,14 @@ The same session-server state drives five places:
 
 An agent running with the [agent plugin](../agents/plugin/) can post directly to the window instead of printing questions into scrollback:
 
-- **Notices and option cards.** An agent posts a status update, a finished report, or a single decision with options. The card opens in the question panel next to your terminals (or inside the Questions dialog) and marks the agent's recommended choice. Your selection goes back to the owning terminal, whichever tab has focus.
+- **Notices and option cards.** An agent posts a status update, a finished report, or a single decision with options. The card opens in the question panel and marks the agent's recommended choice. Your selection goes back to the owning terminal, whichever tab has focus.
+- **Pages.** An agent can attach a report or a design page to a notice or a question. You read it in the panel, with the question beside or below it, and on the phone it opens over the whole screen.
+- **One panel, one list.** Questions, interviews, and pages from every terminal and host are in the same panel: the list on top, the one you chose below it.
 - **Interviews.** When an agent needs several decisions before starting, it opens a thread with one card per decision (choices, yes/no, sliders, rankings, side-by-side mockups, or a sketch) and finishes with a summary you confirm or correct.
 - **The panel fits the window.** With enough width, the question panel sits to the right of your terminals. In a narrow or portrait window it sits above them at full width, so the terminals stay readable. Drag the edge it shares with the terminals to resize it, or use the arrow keys when that edge has focus; double-click the edge to go back to the default size. BeagleTerm remembers the width and the height separately. If you resize the window while answering, the panel moves and keeps what you typed.
+- **Pop it out.** **Pop out** puts the panel over the window. Drag it by its top, or resize it at any edge or corner, with the mouse, by touch, or with the arrow keys. It remembers its place and always stays inside the window. **Put back** returns it beside the terminals.
 - **Read notices leave the list.** A project's notices list shows what is unread and anything still waiting for your answer. Notices you have read are under **Earlier** at the bottom of the list.
-- **Hiding is not dismissing.** Pressing `Esc`, the close button, or clicking outside the Questions dialog hides it. Nothing is sent, the questions stay open, and the agent keeps waiting.
+- **Hiding is not dismissing.** Pressing `Esc` or the close button hides the panel. Nothing is sent, the questions stay open, and the agent keeps waiting.
 - **Dismiss ends the request.** The **Dismiss** button on a card closes the request, and an agent waiting on it is told you dismissed it.
 - **One click puts the panel away.** When you answer or dismiss the last item in the question panel, it shows **All caught up** and closes by itself. If something else is waiting, the panel opens that item instead. The close button (×) and `Esc` always close the whole panel in one press, whatever else is waiting, and send nothing: no notice is dismissed and the rest stay in your Inbox. To move between messages use the **‹ 1 of 3 ›** arrows (or `J` / `K`). **✓ Mark read** in the panel's header, or **Mark read** at the bottom of a notice, marks it read and opens the next one. **Dismiss** (or `D`) removes a notice.
 

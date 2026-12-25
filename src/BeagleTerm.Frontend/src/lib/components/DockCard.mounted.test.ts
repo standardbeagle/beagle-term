@@ -46,7 +46,7 @@ vi.mock('$lib/stores/interruptions.svelte', () => ({ interruptions: { forOwner: 
 import { mount, unmount, tick } from 'svelte';
 import DockCard from './DockCard.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
-import { interviewPopup } from '$lib/stores/interview-popup.svelte';
+import { noticeColumn, surfaceItemKey } from '$lib/stores/notice-column.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -109,7 +109,7 @@ describe('DockCard interview button', () => {
 
   beforeEach(() => {
     surfaces.reset();
-    interviewPopup.reset();
+    noticeColumn.reset();
   });
 
   it("shows the docked agent's interview as a button in the card's row, outside the miniature, and opens the popup", async () => {
@@ -125,7 +125,7 @@ describe('DockCard interview button', () => {
     expect(chip!.closest('[data-testid="dock-interviews"]')).not.toBeNull();
     chip!.click();
     chip!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    expect(interviewPopup.target).toEqual({ ownerProcessId: 'd1', id: 'iv-1' });
+    expect(noticeColumn.otherKey).toBe(surfaceItemKey({ ownerProcessId: 'd1', id: 'iv-1' }));
     expect(onUndock).not.toHaveBeenCalled();
   });
 

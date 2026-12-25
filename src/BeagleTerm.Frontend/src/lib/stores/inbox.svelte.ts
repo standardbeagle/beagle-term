@@ -10,6 +10,7 @@
 import { clearedAsks } from './cleared-asks.svelte';
 import { readAttention } from '$lib/utils/ask-attention';
 import { isInterview } from './interview-popup.svelte';
+import type { SurfaceKind } from './surfaces.svelte';
 import { untrack } from 'svelte';
 import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
@@ -34,7 +35,8 @@ import { unplacedLabel } from '$lib/utils/unplaced';
 import { readWhy } from '$lib/utils/activity-why';
 import { notices } from './posts.svelte';
 import { processRef } from '$lib/utils/needs-you';
-import { postSection } from './post-model';
+import { needsYou, postSection, waitedForAs } from './post-model';
+import { surfaceRoute } from '$lib/utils/post-open';
 import { reviewPlaceName } from '$lib/utils/review-list';
 import { titleWorthShowing } from '$lib/utils/terminal-context';
 import {
@@ -109,6 +111,45 @@ export function waitingUnplaced(): InboxUnplaced[] {
   return out;
 }
 
+/**
+ * The panels a program waits on the user to answer. On a host that keeps posts each is a post, and the post says whether it still
+ * needs the user; only a host from before posts is read by its surfaces.
+ */
+function reviewsNow(desktops: readonly { id: string; name: string }[]): InboxReview[] {
+  const placed = (ownerProcessId: string) => {
+    const pane = desktopStore.locateDaemonProcessPane(ownerProcessId);
+    return {
+      desktopName: pane ? desktops.find((d) => d.id === pane.desktopId)?.name ?? null : null,
+      ref: pane ? processRef(pane) : null
+    };
+  };
+  const asPosts = notices.all.flatMap((p): InboxReview[] => (p.surface && p.from.processId && needsYou(p) ? [{
+    ownerProcessId: p.from.processId,
+    surfaceId: p.surface.id,
+    title: waitedForAs(p),
+    asker: p.from.name ?? p.from.agent,
+    project: p.projectName || null,
+    ...placed(p.from.processId),
+    since: Date.parse(p.createdAt) || railClock.now,
+    interview: isInterview({ kind: p.surface.kind as SurfaceKind, data: p.surface.data ?? {} }),
+    notice: { windowKey: p.windowKey, noticeId: p.id }
+  }] : []));
+  const fromBefore = reviews.pending.filter((r) => surfaceRoute(r.surface) !== 'post').map((r): InboxReview => {
+    const s = r.surface;
+    return {
+      ownerProcessId: s.ownerProcessId,
+      surfaceId: s.id,
+      title: s.title ?? s.id,
+      asker: s.emitter?.name ?? null,
+      project: reviewPlaceName(r.repo, r.cwd),
+      ...placed(s.ownerProcessId),
+      since: Date.parse(r.since) || railClock.now,
+      interview: isInterview(s)
+    };
+  });
+  return [...asPosts, ...fromBefore];
+}
+
 /** The app's stores, as the Inbox reads them. */
 export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSources {
   const graph = railGraph();
@@ -151,6 +192,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
     unplaced: waitingUnplaced(),
     askOf: (id) => processActivity.attentionOf(id)?.ask ?? null,
     whyWaits: (id) => processActivity.telemetryCell(id)?.evidence,
+    questionsOf: (id) => notices.all.filter((p) => p.waits !== 'none' && p.from.processId === id).map(waitedForAs),
     isIgnored: (id) => processActivity.attentionOf(id)?.ignored ?? false,
     isCleared: (key) => clearedAsks.has(key),
     credentials: authPromptStore.credentials,
@@ -169,28 +211,15 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       const about = titleWorthShowing(processActivity.telemetryCell(o.daemonProcessId)?.title, where.label);
       return [{ daemonProcessId: o.daemonProcessId, desktopId: where.desktopId, kind: o.kind, about, said: o.said, at: o.at }];
     }),
-    reviews: reviews.pending.map((r): InboxReview => {
-      const s = r.surface;
-      const pane = desktopStore.locateDaemonProcessPane(s.ownerProcessId);
-      return {
-        ownerProcessId: s.ownerProcessId,
-        surfaceId: s.id,
-        title: s.title ?? s.id,
-        asker: s.emitter?.name ?? null,
-        project: reviewPlaceName(r.repo, r.cwd),
-        desktopName: pane ? desktops.find((d) => d.id === pane.desktopId)?.name ?? null : null,
-        ref: pane ? processRef(pane) : null,
-        since: Date.parse(r.since) || railClock.now,
-        interview: isInterview(s)
-      };
-    }),
-    // A surface its terminal waits on is a post too, but its row is the review above (it opens the live card).
+    reviews: reviewsNow(desktops),
+    // A post that is a panel its terminal waits on is a review above.
     projectNotices: notices.inInbox.filter((n) => n.surface === null).map((n) => ({
       id: n.id,
       windowKey: n.windowKey,
       projectName: n.projectName,
       kind: n.kind,
-      section: postSection(n),
+      processId: n.from.processId,
+      section: needsYou(n) ? 'needs' : postSection(n) && 'review',
       severity: n.severity,
       title: n.title ?? (n.body && withLocalTimes(n.body))?.replace(/\s+/g, ' ').trim().slice(0, 80) ?? (n.hasHtml ? 'Page' : 'Notice'),
       from: n.from.name ?? n.from.agent,

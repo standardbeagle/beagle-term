@@ -46,6 +46,7 @@ import { railGraph } from './rail.svelte';
 import { on, send } from './messages';
 import { loadUiPrefs } from './ui-prefs';
 import { notificationStore } from './notifications.svelte';
+import { isUnconfirmed } from './given-list.svelte';
 import { projectRegistry } from './project-registry.svelte';
 import { runLineSources } from './run-line-sources.svelte';
 // Core's own sources of info lines: the check runs, and finished program-status records (OSC 7501).
@@ -441,7 +442,7 @@ function createProjectsStore() {
       for (const entry of projectRegistry.all)
         if (entry.key === projectKey && entry.pinned)
           void projectRegistry.setPinned(entry, false).then((refused) => {
-            if (refused) notificationStore.showToast('Project not unpinned', refused, 'warning');
+            if (refused) notificationStore.showToast(isUnconfirmed(refused) ? 'Unpin not confirmed' : 'Project not unpinned', refused, 'warning');
           });
       const next = pins.filter((p) => p.projectKey !== projectKey);
       if (next.length === pins.length) return;

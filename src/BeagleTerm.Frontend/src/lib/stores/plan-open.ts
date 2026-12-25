@@ -50,6 +50,6 @@ export async function openAttention(i: PlanAttentionItem): Promise<string | null
   if (!post) return i.owner ? openTerminalOf(i.owner.processId) : 'This window does not have it any more. It may have been answered already.';
   if (!desktopStore.activeDesktopId) return 'There is no open desktop to show it on. Open a new tab, then press again.';
   await toDesktop();
-  await openPostInColumn(post);
+  openPostInColumn(post);
   return null;
 }

@@ -697,11 +697,11 @@
 >
   {#if !dropOnly && !noneDrawn}
     <!-- The dock's own controls, over all of it: each column's head speaks only for that column. -->
-    <div class="dock-bar" class:strip={narrow} class:tight={sole?.column.type === 'compact'} data-testid="dock-bar" data-sole={sole ? '' : undefined}>
+    <div class="dock-bar" class:strip={narrow} class:tight={sole?.column.type === 'compact'} data-testid="dock-bar" data-sole={sole ? '' : undefined}
+      title={sole?.column.type === 'compact' ? `${columnName(sole.column, 0)}: ${countWords(sole)}` : undefined}>
       {#if !narrow}
         {#if sole?.column.type === 'compact'}
-          <!-- An icon wide: the count alone; what it is, is in the tooltip and the menu. -->
-          <span class="dock-count bar-fill" title="{columnName(sole.column, 0)}: {countWords(sole)}">{sole.processes.length + sole.work.length}</span>
+          <!-- An icon wide: the three buttons have all of it. How many there are is in the tooltip; the icons are below. -->
         {:else if sole}
           <span class="dock-title">{columnName(sole.column, 0)}</span>
           <span class="dock-count" title={countWords(sole)}>{sole.processes.length + sole.work.length}</span>
@@ -968,9 +968,8 @@
     border-bottom: 1px solid var(--border-color);
   }
   .dock-bar .dock-title { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dock-bar .bar-fill { flex: 1 1 0; min-width: 0; overflow: hidden; }
-  /* An icon column may be no wider than its three buttons. */
-  .dock-bar.tight { padding: 2px; }
+  /* An icon column may be little wider than its three buttons: spread over it, off its edges. */
+  .dock-bar.tight { justify-content: space-evenly; gap: 0; padding: 2px 4px; }
   .dock-bar.strip { justify-content: center; padding: 2px; }
 
   .dock-columns {

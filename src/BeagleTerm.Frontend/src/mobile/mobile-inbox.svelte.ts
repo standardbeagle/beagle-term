@@ -26,7 +26,8 @@ import { asks, asRead, parsePost, type Post, type PostAnswerInput } from '$lib/s
 import { ACCEPTED_MS, acceptedWord } from '$lib/utils/post-answer';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
-import { answerToGive, createGivenList, hostDidNotAnswer, keepsAnswerTo, mintGivenId, notSentAway, withGiven } from '$lib/stores/given-list.svelte';
+import { loadPostPage, type PageProgress, type PageResult } from '$lib/stores/pages';
+import { answerToGive, createGivenList, gotNoReply, hostDidNotAnswer, keepsAnswerTo, mintGivenId, neverLeft, notConfirmed, notSentAway, partNotSent, withGiven } from '$lib/stores/given-list.svelte';
 import { createPushedMeanwhile } from '$lib/utils/pushed-meanwhile';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import type { Approvals } from './approvals';
@@ -774,13 +775,13 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     if (rowStatus[key]?.busy) return null;
     setRow(key, { busy: true, error: null });
     // Kept on the user's computer while the host is away, under the id the live answer has: one that arrived all the same is given once.
-    const keep = async (): Promise<string | null> => {
-      const refused = answer && keepsAnswerTo(p)
-        ? await given.give(answerToGive(p, answer.input, answer.id, postHeadline(p)))
-        : notSentAway(hostLabelOf(p.hostKey));
-      return settleInput(key, refused);
+    const keep = async (tried: boolean): Promise<string | null> => {
+      const unsaid = (!tried ? notSentAway : answer?.input.partial ? partNotSent : notConfirmed)(hostLabelOf(p.hostKey));
+      const notKept = answer && keepsAnswerTo(p) ? await given.give(answerToGive(p, answer.input, answer.id, postHeadline(p))) : unsaid;
+      // Not kept, but tried before: that try may have arrived.
+      return settleInput(key, notKept && tried ? unsaid : notKept);
     };
-    if (isOffline(p.hostKey)) return keep();
+    if (isOffline(p.hostKey)) return keep(false);
     const outcome = await transport.request<{ post?: unknown; notice?: unknown; said?: unknown }>(method, {
       ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
       ...payload
@@ -788,7 +789,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     if (stoppedStore) return null;
     if (!outcome.ok) {
       // Not its host's word: the host did not answer, or it went meanwhile and the computer's own daemon spoke for it.
-      if (p.hostKey !== LOCAL && answer && (hostDidNotAnswer(outcome.error) || isOffline(p.hostKey))) return keep();
+      if (p.hostKey !== LOCAL && answer && (hostDidNotAnswer(outcome.error) || isOffline(p.hostKey))) return keep(!neverLeft(outcome.error));
       const p2 = outcome.error.payload && typeof outcome.error.payload === 'object' ? (outcome.error.payload as Record<string, unknown>) : null;
       if (typeof p2?.code === 'string' && (SETTLED_ELSEWHERE.has(p2.code) || p2.code === POSTER_GONE)) {
         // First answer wins: it was settled elsewhere. Show the post as it now stands — no error on the row.
@@ -805,9 +806,11 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         flushSync();
         return refused;
       }
-      setRow(key, { busy: false, error: outcome.error.message });
+      const said = answer && gotNoReply(outcome.error)
+        ? (answer.input.partial ? partNotSent : notConfirmed)(hostLabelOf(p.hostKey)) : outcome.error.message;
+      setRow(key, { busy: false, error: said });
       flushSync();
-      return outcome.error.message;
+      return said;
     }
     // The daemon answers with the post as it now stands; post:changed brings the same, whichever lands first.
     const updated = outcome.value.post ?? outcome.value.notice;
@@ -1113,6 +1116,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     /** A post as it stands now, by its id. */
     postOf(id: string): Post | undefined {
       return posts[id];
+    },
+    /** A post's page, from its host (`pages.ts`). */
+    page(p: Post, onProgress?: PageProgress): Promise<PageResult> {
+      return loadPostPage(p, p.sessionManagerId || null, 'post:get', (method, payload) => transport.request(method, payload), onProgress);
     },
     /** Answer a question: its options, its text, one of its surface's actions, or a program's round. Resolves to a refusal, or null. */
     answer(p: Post, input: PostAnswerInput): Promise<string | null> {

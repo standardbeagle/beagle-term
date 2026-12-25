@@ -384,7 +384,20 @@ describe('review panels in the Inbox', () => {
       .needs.map((e) => e.item.kind)).toEqual(['surface']);
   });
 
-  it("an interview's button is Answer (the popup); its row still opens its terminal", () => {
+  it('a question put away takes its terminal\'s wait for the answer with it, and no other wait', () => {
+    const terminal = node({ key: 'terminal:t1', kind: 'terminal', status: 'needs', activityId: 'dp-1', facts: { activity: 'needs-input' } } as never);
+    const rows = (why: string) => buildInbox(sources({ nodes: { d1: [terminal] }, questionsOf: () => ['Ship the migration?'], whyWaits: () => why })).needs.length;
+    expect(rows('Waiting for your answer: Ship the migration?')).toBe(0);
+    expect(rows('Do you want to proceed?')).toBe(1);
+  });
+
+  it('one that is a post is put away as the post', () => {
+    const notice = { windowKey: 'w', noticeId: 'n1' };
+    expect(buildInbox(sources({ reviews: [review({ notice })] })).needs[0].clear).toEqual({ act: 'read-notice', ...notice });
+    expect(buildInbox(sources({ reviews: [review()] })).needs[0].clear).toBeUndefined();
+  });
+
+  it("an interview's button is Answer (the panel); its row still opens its terminal", () => {
     const [row] = buildInbox(sources({ reviews: [review({ interview: true, title: 'Questions' })] })).needs;
     expect(row.act).toEqual({ act: 'answer-interview', ownerProcessId: 'dp-1', surfaceId: 'plan' });
     expect(row.open).toEqual({ act: 'open-review', ref, ownerProcessId: 'dp-1', surfaceId: 'plan' });
@@ -626,7 +639,7 @@ describe('eligibility and the cursor', () => {
   });
 });
 
-describe('ended turns in To review', () => {
+describe('ended turns', () => {
   const claude = (over: Partial<RailNode> = {}) =>
     node({ key: 'process:p1', kind: 'process', title: 'claude', activityId: 'dp-1', ...over } as Partial<RailNode> & { key: string; kind: 'process' });
   const outcome = (over: Partial<NonNullable<InboxSources['outcomes']>[number]> = {}) => ({
@@ -659,9 +672,20 @@ describe('ended turns in To review', () => {
       nodes: { d1: [claude()] },
       outcomes: [outcome({ kind: 'asked', said: 'Want me to push it?', about: 'Inbox views' })]
     }));
-    expect(lists.review[0].title).toBe('claude (Inbox views)');
-    expect(lists.review[0].orb).toBe('needs');
-    expect(lists.review[0].phrases).toEqual(['asked', 'Want me to push it?']);
+    // As on the phone: the user's move, so it is listed and counted with the rest that is, and can be put away unanswered.
+    expect(lists.review).toEqual([]);
+    expect(eligibleOf(lists)).toHaveLength(1);
+    expect(lists.needs[0]).toMatchObject({
+      title: 'claude (Inbox views)', orb: 'needs', phrases: ['asked', 'Want me to push it?'], clear: { act: 'read-outcome', daemonProcessId: 'dp-1' }
+    });
+  });
+
+  it('a turn that ended on the question its agent also posted is one row, the post', () => {
+    const lists = buildInbox(sources({
+      nodes: { d1: [claude()] }, outcomes: [outcome({ kind: 'asked', said: 'Which one?' })],
+      projectNotices: [{ id: 'n1', windowKey: 'w', projectName: 'app', kind: 'action', section: 'needs', processId: 'dp-1', title: 'Which one?', from: null, since: NOW }]
+    }));
+    expect(lists.needs.map((e) => e.key)).toEqual(['project-notice:n1']);
   });
 
   it('says what still runs behind a finished turn', () => {

@@ -23,6 +23,7 @@
   import { startPendingAttempt } from '$lib/stores/agent-attempt';
   import type { Snippet } from 'svelte';
   import AgentCarousel from './surfaces/AgentCarousel.svelte';
+  import PostMarker from './posts/PostMarker.svelte';
   import { composerSendAction } from '$lib/stores/chat-queue';
   import TurnFold from './ai/TurnFold.svelte';
   import { layoutTranscript, type FoldRowDetail } from '$lib/stores/chat-turn-fold';
@@ -780,6 +781,7 @@
     <div class="header-left">
       <span class="provider-icon">{provider.icon}</span>
       <span class="title">{provider.title}</span>
+      {#if surfaceOwner}<PostMarker owners={[surfaceOwner]} inTitle />{/if}
       {#if queuedCount > 0}
         <span class="queued-count" data-testid="chat-queued-count"
           title="{queuedCount} prompt{queuedCount === 1 ? '' : 's'} queued">{queuedCount} queued</span>

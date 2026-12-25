@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 /** The one list of what waits for the user, over the real stores it reads: when the daemons are asked, and what ends a wait. */
 
-// Force Svelte's client build (see QuestionQueueDialog.mounted.test.ts).
+// Force Svelte's client build (see NoticeColumn.mounted.test.ts).
 vi.mock('svelte', async () => {
   const { default: pkg } = await import('svelte/package.json');
   const { createRequire } = await import('node:module');

@@ -36,13 +36,13 @@ export const OWN_WORDS = 'comment';
 /** The answer the user's words are all of, by its own id: an asker's choice may be called `comment` (bctl's `ownWordsAlone`). */
 export const OWN_WORDS_ALONE = 'own-words';
 
-/** What goes with a press on a form: every field, or the words and nothing the user did not say when those are all of it. */
+/** What goes with a press on a form, or on a page with fields under it: every field, or the words and nothing the user did not say when those are all of it. */
 export const formAnswer = (s: Parameters<typeof takesOwnWords>[0], actionId: string, values: Record<string, unknown>): Record<string, unknown> =>
   actionId === OWN_WORDS_ALONE && takesOwnWords(s) ? { [OWN_WORDS]: values[OWN_WORDS] } : { ...values };
 
 /** Whether a surface ends with the field for the user's own words. */
 export function takesOwnWords(s: { kind: string; data: Record<string, unknown> | null } | null | undefined): boolean {
-  return s?.kind === 'form' && Array.isArray(s.data?.fields) && (s.data?.fields as Array<{ name?: unknown } | null>).some((f) => f?.name === OWN_WORDS);
+  return (s?.kind === 'form' || s?.kind === 'frame') && Array.isArray(s.data?.fields) && (s.data?.fields as Array<{ name?: unknown } | null>).some((f) => f?.name === OWN_WORDS);
 }
 
 /** One line for how the user answered, or null while unanswered. */

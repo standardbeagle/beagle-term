@@ -56,6 +56,12 @@ internal static class NeedsYou
         foreach (var n in facts.Posts)
         {
             if (Of(n) is not { } kind) continue;
+            // Put away unanswered (PostStore.NeedsYou): neither it nor its terminal's wait for the answer is raised again.
+            if (n.ClearedAt is not null && kind != AttentionKinds.Notice)
+            {
+                if (n.From.ProcessId is { } putAway) asking.Add(putAway);
+                continue;
+            }
             var poster = n.From.ProcessId is { } id ? terminals.GetValueOrDefault(id) : null;
             var ours = n.ProjectKey == Post.HostProjectKey;
             var item = new AttentionItem(kind, Short(n.Title ?? n.Summary) ?? "A notice", Ms(n.CreatedAt), ours ? null : n.ProjectKey,

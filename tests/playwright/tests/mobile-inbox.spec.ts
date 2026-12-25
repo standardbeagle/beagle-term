@@ -105,7 +105,7 @@ test.describe('mobile inbox', () => {
       const listed = desktopSidebar(page).locator(`[data-testid="inbox-needs"] [data-inbox-key$=":${id}"]`);
       await expect(listed).toBeVisible({ timeout: 15_000 });
       await listed.click();
-      const column = page.locator(`${active} [data-testid="notice-column"]`);
+      const column = page.getByTestId('notice-column');
       await expect(column).toBeVisible({ timeout: 10_000 });
       await column.getByTestId('notice-column-close').click();
       await expect(column).toHaveCount(0);
