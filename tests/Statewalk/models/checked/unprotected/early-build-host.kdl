@@ -2,7 +2,8 @@
 // `statewalk check` on it must report the invariant violation; testwalk does not run it.
 // A host that tries out an early build while windows on another build connect to it. A window puts its own build on every host
 // whose build differs, live and without asking when nothing would be cut off, so an early build was gone at the next connect.
-// A mark beside the installed server names the build to keep and when that ends.
+// A mark beside the installed server names the build to keep and when that ends. The window may be updated meanwhile: the builds then differ
+// from each other in the other direction, and nothing changes.
 //
 // Safety: a window never replaces a marked server that is running (`a-marked-server-is-kept`). A host whose server is down is
 // no place to stay: `Down` cannot be the end, and the window's build is the way out of it, marked or not, so a build that
@@ -51,6 +52,17 @@ machine "Mark" {
     action "end" environment=#true description="the time comes, by the host's clock" {
         move from="Holds" to="Ended"
         roles "host"
+    }
+}
+
+machine "Window" {
+    state "Older" initial=#true terminal=#true observe="the window's build is older than the early build"
+    state "Newer" terminal=#true observe="the window was updated to a build newer than the early build"
+    instance "window"
+
+    action "update" environment=#true description="the window is updated and started again" {
+        move from="Older" to="Newer"
+        roles "window"
     }
 }
 

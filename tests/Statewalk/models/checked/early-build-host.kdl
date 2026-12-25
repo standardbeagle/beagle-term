@@ -1,6 +1,7 @@
 // A host that tries out an early build while windows on another build connect to it. A window puts its own build on every host
 // whose build differs, live and without asking when nothing would be cut off, so an early build was gone at the next connect.
-// A mark beside the installed server names the build to keep and when that ends.
+// A mark beside the installed server names the build to keep and when that ends. The window may be updated meanwhile: the builds then differ
+// from each other in the other direction, and nothing changes.
 //
 // Safety: a window never replaces a marked server that is running (`a-marked-server-is-kept`). A host whose server is down is
 // no place to stay: `Down` cannot be the end, and the window's build is the way out of it, marked or not, so a build that
@@ -46,6 +47,17 @@ machine "Mark" {
     }
 }
 
+machine "Window" {
+    state "Older" initial=#true terminal=#true observe="the window's build is older than the early build"
+    state "Newer" terminal=#true observe="the window was updated to a build newer than the early build"
+    instance "window"
+
+    action "update" environment=#true description="the window is updated and started again" {
+        move from="Older" to="Newer"
+        roles "window"
+    }
+}
+
 machine "Replaced" {
     state "No" initial=#true terminal=#true observe="no marked server was replaced while it ran"
     state "Yes" terminal=#true observe="a window replaced a marked server that was running"
@@ -54,12 +66,22 @@ machine "Replaced" {
 
 machine "Connect" {
     state "NotYet" initial=#true terminal=#true observe="no window has attached to the early build"
-    state "Attached" terminal=#true observe="a window on another build is attached to the early build"
+    state "Attached" terminal=#true observe="a window on an older build is attached to the early build"
+    state "AttachedNewer" terminal=#true observe="the updated window is attached to the early build"
     instance "connect"
 
-    action "attach" environment=#true description="a window on another build connects while the mark holds: it attaches to the server as it is" {
+    action "attachNewer" environment=#true description="the updated window connects while the mark holds: it too attaches to the server as it is" {
+        move from="NotYet" to="AttachedNewer"
+        move from="Attached" to="AttachedNewer"
+        roles "window"
+        requires "window is Newer" bound=#true
+        requires "server is Early" bound=#true
+        requires "mark is Holds" bound=#true
+    }
+    action "attach" environment=#true description="a window on an older build connects while the mark holds: it attaches to the server as it is" {
         move from="NotYet" to="Attached"
         roles "window"
+        requires "window is Older" bound=#true
         requires "server is Early" bound=#true
         requires "mark is Holds" bound=#true
     }
