@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using BeagleTerm.App.Updates;
 using BeagleTerm.Networking;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.Networking;
@@ -151,7 +152,7 @@ public class SystemProxyTests
     {
         using var proxy = new FakeProxy("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
         var downloader = new SystemProxyDownloader(() => new SystemProxyHandler(Configured(), new WebProxy(proxy.Address)));
-        var ex = await Record.ExceptionAsync(() => downloader.DownloadString(Feed + "/Feed.json", null, 30)).WaitAsync(TimeSpan.FromSeconds(30));
+        var ex = await Record.ExceptionAsync(() => downloader.DownloadString(Feed + "/Feed.json", null, 30)).WaitAsync(TestTimeouts.Hang);
         Assert.IsType<OutboundRequestException>(ex);
         Assert.Single(proxy.Requests);
     }
@@ -159,7 +160,7 @@ public class SystemProxyTests
     private static async Task<OutboundRequestException> Refused(ConfiguredProxy configured, FakeProxy proxy, string url = Feed, string? address = null)
     {
         using var client = new HttpClient(new SystemProxyHandler(configured, new WebProxy(address ?? proxy.Address)));
-        return await Assert.ThrowsAsync<OutboundRequestException>(() => client.GetAsync(url)).WaitAsync(TimeSpan.FromSeconds(30));
+        return await Assert.ThrowsAsync<OutboundRequestException>(() => client.GetAsync(url)).WaitAsync(TestTimeouts.Hang);
     }
 
     /// <summary>A proxy that gives every request the same answer and keeps what it was sent.</summary>
