@@ -399,7 +399,7 @@
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}
                         onchange={(e) => setOtherScope(h, w, d, 'approve', e.currentTarget)} data-testid="remote-other-approve" />
-                      Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time
+                      Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time. The phone can also turn on Agent chats itself, with Face ID once; they stay on until you turn them off here, also when Approve is off
                     </label>
                   </div>
                   <button class="sk-btn sk-btn-danger" disabled={busy !== null} onclick={() => revokeOther(h, w, d)}
@@ -453,7 +453,7 @@
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}
                 onchange={(e) => setScope(d, 'approve', e.currentTarget)} data-testid="remote-approve" />
-              Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time
+              Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time. The phone can also turn on Agent chats itself, with Face ID once; they stay on until you turn them off here, also when Approve is off
             </label>
             {#if d.scopes?.includes('approve')}
               <span class="ra-note" data-testid="remote-webauthn-state">

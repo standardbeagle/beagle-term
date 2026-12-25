@@ -63,8 +63,12 @@ internal readonly record struct ApprovalResult(int Status, string? Error, object
 /// refused by the gate whatever the scope, and the store's secret approvals need the LOCAL window).
 /// </para>
 /// <para>
+/// <b>Turning on agent chats.</b> <see cref="ScopeGrant"/>: the same fresh assertion turns on <see cref="GrantableScopes"/>
+/// for the device it came from, if the computer gave that device <c>approve</c>.
+/// </para>
+/// <para>
 /// Bounded and in memory: <see cref="MaxOpenPerDevice"/> open challenges per device, <see cref="MaxOpenTotal"/> in all,
-/// <see cref="PerDevicePerMinute"/> challenges (of either kind) a minute per device. Challenges, credential ids,
+/// <see cref="PerDevicePerMinute"/> challenges (of any kind) a minute per device. Challenges, credential ids,
 /// assertions and signatures are never logged; logs carry the device id, the consent id and the decision.
 /// </para>
 /// </summary>
@@ -73,6 +77,10 @@ internal sealed class WebApprovals
     public const string ConsentDomain = "beagleterm-consent-v1";
     /// <summary>The domain a console prompt's challenge is bound under (<see cref="PromptChallengeBytes"/>).</summary>
     public const string PromptDomain = "beagleterm-prompt-v1";
+    /// <summary>The domain a scope's challenge is bound under (<see cref="ScopeChallengeBytes"/>).</summary>
+    public const string ScopeDomain = "beagleterm-scope-v1";
+    /// <summary>The scopes a device may turn on for itself, with the user verified: agent chats, and nothing else.</summary>
+    internal static readonly string[] GrantableScopes = [DeviceGate.Chats];
     /// <summary>The fields one secret prompt answer carries at most, and the characters one value may hold.</summary>
     public const int MaxPromptFields = 32;
     public const int MaxPromptValueChars = 64 * 1024;
@@ -95,7 +103,7 @@ internal sealed class WebApprovals
     private readonly Dictionary<string, Open> _open = new(StringComparer.Ordinal);
 
     private sealed record Open(string Kind, string DeviceId, string RpId, DateTimeOffset ExpiresAt,
-        string? Owner = null, string? ConsentId = null, string? Decision = null, byte[]? Challenge = null);
+        byte[]? Challenge = null);
 
     public WebApprovals(SessionStore store, TimeProvider time, IConsentRelay? relay = null)
     {
@@ -107,6 +115,12 @@ internal sealed class WebApprovals
 
     /// <summary>Where a verified answer goes; null (no session server reachable) answers <c>unavailable</c>.</summary>
     public IConsentRelay? Relay { get; set; }
+
+    /// <summary>
+    /// Turns a scope on for a device that has <c>approve</c> as the row is written, and gives its open sockets the new
+    /// scopes; false when it has not (or is gone).
+    /// </summary>
+    public Func<string, string, bool>? Grant { get; set; }
 
     /// <summary>The RP ID for an origin the policy already allowed: its host, without the port.</summary>
     internal static string? RpIdOf(string origin) =>
@@ -192,23 +206,7 @@ internal sealed class WebApprovals
         string? sessionManagerId)
     {
         if (Refusal(session, owner, consentId, decision, sessionManagerId) is { } refused) return refused;
-        if (RpIdOf(origin) is not { } rpId) return ApprovalResult.Fail(400, "bad-request");
-        if (_store.GetWebDeviceCredential(session.DeviceId) is not { } credential || credential.RpId != rpId)
-            return ApprovalResult.Fail(409, "not-registered");
-        if (!_rate.TryTake(session.DeviceId, out var wait)) return ApprovalResult.Fail(429, "rate-limited", wait);
-
-        var nonce = RandomNumberGenerator.GetBytes(NonceBytes);
-        var challenge = ConsentChallengeBytes(nonce, session.DeviceId, owner!, consentId!, decision!);
-        if (!TryOpen(nonce, new Open("consent", session.DeviceId, rpId, _time.GetUtcNow() + ChallengeLifetime, owner, consentId, decision)))
-            return ApprovalResult.Fail(429, "rate-limited", ChallengeLifetime);
-        return ApprovalResult.Ok(new
-        {
-            challenge = Base64Url.Encode(challenge),
-            rpId,
-            allowCredentials = new[] { new { type = "public-key", id = credential.CredentialId } },
-            userVerification = "required",
-            timeout = (int)ChallengeLifetime.TotalMilliseconds,
-        });
+        return NewChallenge(session, origin, "consent", nonce => ConsentChallengeBytes(nonce, session.DeviceId, owner!, consentId!, decision!));
     }
 
     /// <summary>
@@ -219,27 +217,9 @@ internal sealed class WebApprovals
         string? sessionManagerId, string? credentialId, string? clientDataJson, string? authenticatorData, string? signature, CancellationToken ct)
     {
         if (Refusal(session, owner, consentId, decision, sessionManagerId) is { } refused) return refused;
-        var clientData = Base64Url.Decode(clientDataJson, 4096);
-        var authData = Base64Url.Decode(authenticatorData, 4096);
-        var sig = Base64Url.Decode(signature, 2048);
-        if (clientData is null || authData is null || sig is null || RpIdOf(origin) is not { } rpId) return ApprovalResult.Fail(400, "bad-request");
-
-        var open = Take(clientData, "consent", session.DeviceId);
-        if (open is null) return Refused("bad-challenge");
-        if (open.ExpiresAt <= _time.GetUtcNow()) return Refused("expired");
-        if (open.Owner != owner || open.ConsentId != consentId || open.Decision != decision || open.RpId != rpId) return Refused("bad-challenge");
-        if (_store.GetWebDeviceCredential(session.DeviceId) is not { } stored || stored.CredentialId != credentialId
-            || Base64Url.Decode(stored.PublicKeyCose, 8192) is not { } cose || CoseKey.FromCose(cose) is not { } key)
-            return Refused("bad-credential");
-
-        // Recomputed from what the request says it answers: an assertion for another question or decision fails here.
-        var nonce = open.Challenge!.AsSpan(0, NonceBytes).ToArray();
-        var expected = ConsentChallengeBytes(nonce, session.DeviceId, owner!, consentId!, decision!);
-        var credential = new WebAuthnCredential(Base64Url.Decode(stored.CredentialId, 4096)!, key, (uint)Math.Clamp(stored.SignCount, 0, uint.MaxValue), stored.RpId);
-        var verdict = WebAuthnVerifier.VerifyAssertion(credential, clientData, authData, sig, expected, origin, rpId);
-        if (verdict.Error is not null) return Refused(verdict.Error);
-        if (!_store.AdvanceWebDeviceCredential(session.DeviceId, stored.CredentialId, stored.SignCount, verdict.SignCount, _time.GetUtcNow().UtcDateTime))
-            return Refused("sign-count");
+        if (Verify(session, origin, "consent", nonce => ConsentChallengeBytes(nonce, session.DeviceId, owner!, consentId!, decision!),
+                credentialId, clientDataJson, authenticatorData, signature) is { } no)
+            return no == "bad-request" ? ApprovalResult.Fail(400, no) : Refused(no);
 
         if (Relay is not { } relay) return Refused("unavailable", 503);
         ConsentRelayResult relayed;
@@ -273,23 +253,7 @@ internal sealed class WebApprovals
     public ApprovalResult PromptChallenge(DeviceSession session, string origin, string? promptId, string? sessionManagerId)
     {
         if (PromptRefusal(session, promptId, sessionManagerId) is { } refused) return refused;
-        if (RpIdOf(origin) is not { } rpId) return ApprovalResult.Fail(400, "bad-request");
-        if (_store.GetWebDeviceCredential(session.DeviceId) is not { } credential || credential.RpId != rpId)
-            return ApprovalResult.Fail(409, "not-registered");
-        if (!_rate.TryTake(session.DeviceId, out var wait)) return ApprovalResult.Fail(429, "rate-limited", wait);
-
-        var nonce = RandomNumberGenerator.GetBytes(NonceBytes);
-        var challenge = PromptChallengeBytes(nonce, session.DeviceId, promptId!);
-        if (!TryOpen(nonce, new Open("prompt", session.DeviceId, rpId, _time.GetUtcNow() + ChallengeLifetime, ConsentId: promptId)))
-            return ApprovalResult.Fail(429, "rate-limited", ChallengeLifetime);
-        return ApprovalResult.Ok(new
-        {
-            challenge = Base64Url.Encode(challenge),
-            rpId,
-            allowCredentials = new[] { new { type = "public-key", id = credential.CredentialId } },
-            userVerification = "required",
-            timeout = (int)ChallengeLifetime.TotalMilliseconds,
-        });
+        return NewChallenge(session, origin, "prompt", nonce => PromptChallengeBytes(nonce, session.DeviceId, promptId!));
     }
 
     /// <summary>
@@ -303,26 +267,9 @@ internal sealed class WebApprovals
     {
         if (PromptRefusal(session, promptId, sessionManagerId) is { } refused) return refused;
         if (PromptAnswerOf(body) is not { } answer) return ApprovalResult.Fail(400, "bad-request");
-        var clientData = Base64Url.Decode(clientDataJson, 4096);
-        var authData = Base64Url.Decode(authenticatorData, 4096);
-        var sig = Base64Url.Decode(signature, 2048);
-        if (clientData is null || authData is null || sig is null || RpIdOf(origin) is not { } rpId) return ApprovalResult.Fail(400, "bad-request");
-
-        var open = Take(clientData, "prompt", session.DeviceId);
-        if (open is null) return Refused("bad-challenge");
-        if (open.ExpiresAt <= _time.GetUtcNow()) return Refused("expired");
-        if (open.ConsentId != promptId || open.RpId != rpId) return Refused("bad-challenge");
-        if (_store.GetWebDeviceCredential(session.DeviceId) is not { } stored || stored.CredentialId != credentialId
-            || Base64Url.Decode(stored.PublicKeyCose, 8192) is not { } cose || CoseKey.FromCose(cose) is not { } key)
-            return Refused("bad-credential");
-
-        var nonce = open.Challenge!.AsSpan(0, NonceBytes).ToArray();
-        var expected = PromptChallengeBytes(nonce, session.DeviceId, promptId!);
-        var credential = new WebAuthnCredential(Base64Url.Decode(stored.CredentialId, 4096)!, key, (uint)Math.Clamp(stored.SignCount, 0, uint.MaxValue), stored.RpId);
-        var verdict = WebAuthnVerifier.VerifyAssertion(credential, clientData, authData, sig, expected, origin, rpId);
-        if (verdict.Error is not null) return Refused(verdict.Error);
-        if (!_store.AdvanceWebDeviceCredential(session.DeviceId, stored.CredentialId, stored.SignCount, verdict.SignCount, _time.GetUtcNow().UtcDateTime))
-            return Refused("sign-count");
+        if (Verify(session, origin, "prompt", nonce => PromptChallengeBytes(nonce, session.DeviceId, promptId!),
+                credentialId, clientDataJson, authenticatorData, signature) is { } no)
+            return no == "bad-request" ? ApprovalResult.Fail(400, no) : Refused(no);
 
         if (Relay is not { } relay) return Refused("unavailable", 503);
         ConsentRelayResult relayed;
@@ -353,15 +300,102 @@ internal sealed class WebApprovals
         }
     }
 
-    /// <summary>The bytes the authenticator signs over (as its challenge) for one console prompt answer.</summary>
-    internal static byte[] PromptChallengeBytes(byte[] nonce, string deviceId, string promptId)
+    /// <summary>
+    /// A fresh challenge for one act of this device, whose bytes <paramref name="bind"/> makes from the random part, with
+    /// the credential the assertion must come from.
+    /// </summary>
+    private ApprovalResult NewChallenge(DeviceSession session, string origin, string kind, Func<byte[], byte[]> bind)
     {
-        var binding = SHA256.HashData(Encoding.UTF8.GetBytes($"{PromptDomain}\n{deviceId}\n{promptId}"));
-        var challenge = new byte[nonce.Length + binding.Length];
-        nonce.CopyTo(challenge, 0);
-        binding.CopyTo(challenge, nonce.Length);
-        return challenge;
+        if (RpIdOf(origin) is not { } rpId) return ApprovalResult.Fail(400, "bad-request");
+        if (_store.GetWebDeviceCredential(session.DeviceId) is not { } credential || credential.RpId != rpId)
+            return ApprovalResult.Fail(409, "not-registered");
+        if (!_rate.TryTake(session.DeviceId, out var wait)) return ApprovalResult.Fail(429, "rate-limited", wait);
+
+        var nonce = RandomNumberGenerator.GetBytes(NonceBytes);
+        if (!TryOpen(nonce, new Open(kind, session.DeviceId, rpId, _time.GetUtcNow() + ChallengeLifetime)))
+            return ApprovalResult.Fail(429, "rate-limited", ChallengeLifetime);
+        return ApprovalResult.Ok(new
+        {
+            challenge = Base64Url.Encode(bind(nonce)),
+            rpId,
+            allowCredentials = new[] { new { type = "public-key", id = credential.CredentialId } },
+            userVerification = "required",
+            timeout = (int)ChallengeLifetime.TotalMilliseconds,
+        });
     }
+
+    /// <summary>
+    /// Verifies one assertion and uses up its challenge, whatever the outcome; null when the user was verified, else the
+    /// refusal's word. <paramref name="bind"/> recomputes the challenge from what the request says it is for, so an
+    /// assertion made for anything else fails here.
+    /// </summary>
+    private string? Verify(DeviceSession session, string origin, string kind, Func<byte[], byte[]> bind,
+        string? credentialId, string? clientDataJson, string? authenticatorData, string? signature)
+    {
+        var clientData = Base64Url.Decode(clientDataJson, 4096);
+        var authData = Base64Url.Decode(authenticatorData, 4096);
+        var sig = Base64Url.Decode(signature, 2048);
+        if (clientData is null || authData is null || sig is null || RpIdOf(origin) is not { } rpId) return "bad-request";
+
+        if (Take(clientData, kind, session.DeviceId) is not { } open) return "bad-challenge";
+        if (open.ExpiresAt <= _time.GetUtcNow()) return "expired";
+        var expected = bind(open.Challenge!.AsSpan(0, NonceBytes).ToArray());
+        if (open.RpId != rpId || !CryptographicOperations.FixedTimeEquals(expected, open.Challenge)) return "bad-challenge";
+        if (_store.GetWebDeviceCredential(session.DeviceId) is not { } stored || stored.CredentialId != credentialId
+            || Base64Url.Decode(stored.PublicKeyCose, 8192) is not { } cose || CoseKey.FromCose(cose) is not { } key)
+            return "bad-credential";
+
+        var credential = new WebAuthnCredential(Base64Url.Decode(stored.CredentialId, 4096)!, key, (uint)Math.Clamp(stored.SignCount, 0, uint.MaxValue), stored.RpId);
+        var verdict = WebAuthnVerifier.VerifyAssertion(credential, clientData, authData, sig, expected, origin, rpId);
+        if (verdict.Error is not null) return verdict.Error;
+        return _store.AdvanceWebDeviceCredential(session.DeviceId, stored.CredentialId, stored.SignCount, verdict.SignCount, _time.GetUtcNow().UtcDateTime)
+            ? null : "sign-count";
+    }
+
+    /// <summary>
+    /// <c>POST /api/scope/challenge</c>: a fresh challenge for turning ONE scope on for this device, from the device.
+    /// Only <see cref="GrantableScopes"/>, and only a device the computer gave <c>approve</c>: that is the user having
+    /// said this phone may approve things with their Face ID. Every other scope is turned on at the computer only.
+    /// </summary>
+    public ApprovalResult ScopeChallenge(DeviceSession session, string origin, string? scope) =>
+        ScopeRefusal(session, scope) ?? NewChallenge(session, origin, "scope", nonce => ScopeChallengeBytes(nonce, session.DeviceId, scope!));
+
+    /// <summary>
+    /// <c>POST /api/scope/grant</c>: verifies the assertion against the challenge the request's own scope implies, then
+    /// turns that scope on. <c>approve</c> is read again as the row is written, so one taken away at the computer in
+    /// between grants nothing, and a scope the computer turns off later is not turned on again by an old answer.
+    /// </summary>
+    public ApprovalResult ScopeGrant(DeviceSession session, string origin, string? scope, string? credentialId, string? clientDataJson,
+        string? authenticatorData, string? signature)
+    {
+        if (ScopeRefusal(session, scope) is { } refused) return refused;
+        var no = Verify(session, origin, "scope", nonce => ScopeChallengeBytes(nonce, session.DeviceId, scope!),
+            credentialId, clientDataJson, authenticatorData, signature);
+        if (no is null && Grant?.Invoke(session.DeviceId, scope!) != true) no = "forbidden";
+        if (no is not null)
+        {
+            DiagnosticLog.Log($"[WebApprovals] {session.DeviceId} turning on {scope} refused ({no})");
+            return ApprovalResult.Fail(no switch { "bad-request" => 400, "forbidden" => 403, _ => 401 }, no);
+        }
+        DiagnosticLog.Log($"[WebApprovals] {session.DeviceId} turned on {scope} for itself (user verified)");
+        return ApprovalResult.Ok(new { granted = true, scope });
+    }
+
+    /// <summary>The bytes the authenticator signs over (as its challenge) for turning on one scope.</summary>
+    internal static byte[] ScopeChallengeBytes(byte[] nonce, string deviceId, string scope) =>
+        Bound(nonce, $"{ScopeDomain}\n{deviceId}\n{scope}");
+
+    private static ApprovalResult? ScopeRefusal(DeviceSession session, string? scope)
+    {
+        if (!session.Scopes.Contains(DeviceGate.Approve)) return ApprovalResult.Fail(403, "forbidden");
+        return GrantableScopes.Contains(scope, StringComparer.Ordinal) ? null : ApprovalResult.Fail(403, "not-grantable");
+    }
+
+    private static byte[] Bound(byte[] nonce, string what) => [.. nonce, .. SHA256.HashData(Encoding.UTF8.GetBytes(what))];
+
+    /// <summary>The bytes the authenticator signs over (as its challenge) for one console prompt answer.</summary>
+    internal static byte[] PromptChallengeBytes(byte[] nonce, string deviceId, string promptId) =>
+        Bound(nonce, $"{PromptDomain}\n{deviceId}\n{promptId}");
 
     /// <summary>
     /// The checks every console prompt request makes first: the Full terminal scope, this computer's session server
@@ -406,14 +440,8 @@ internal sealed class WebApprovals
     }
 
     /// <summary>The bytes the authenticator signs over (as its challenge) for one answer.</summary>
-    internal static byte[] ConsentChallengeBytes(byte[] nonce, string deviceId, string owner, string consentId, string decision)
-    {
-        var binding = SHA256.HashData(Encoding.UTF8.GetBytes($"{ConsentDomain}\n{deviceId}\n{owner}\n{consentId}\n{decision}"));
-        var challenge = new byte[nonce.Length + binding.Length];
-        nonce.CopyTo(challenge, 0);
-        binding.CopyTo(challenge, nonce.Length);
-        return challenge;
-    }
+    internal static byte[] ConsentChallengeBytes(byte[] nonce, string deviceId, string owner, string consentId, string decision) =>
+        Bound(nonce, $"{ConsentDomain}\n{deviceId}\n{owner}\n{consentId}\n{decision}");
 
     /// <summary>The checks every consent request makes before anything else: scope, question, decision, host.</summary>
     private static ApprovalResult? Refusal(DeviceSession session, string? owner, string? consentId, string? decision, string? sessionManagerId)
@@ -465,7 +493,7 @@ internal sealed class WebApprovals
             return null;
         }
         if (challenge is null) return null;
-        var bound = kind is "consent" or "prompt";
+        var bound = kind is "consent" or "prompt" or "scope";
         var keyMaterial = bound ? (challenge.Length == NonceBytes + 32 ? challenge[..NonceBytes] : null) : challenge;
         if (keyMaterial is null) return null;
         lock (_lock)
