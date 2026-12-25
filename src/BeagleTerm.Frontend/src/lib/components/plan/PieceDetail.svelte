@@ -94,6 +94,8 @@
   .squares { display: flex; align-items: baseline; gap: 9px; font-size: 0.88em; color: var(--text-muted); }
   /* A label stands on the first line of what it names, whatever is on that line. */
   dl { display: grid; grid-template-columns: 7.6em minmax(0, 1fr); align-items: baseline; gap: 6px 10px; margin: 0; }
+  /* A plain button that wraps passes on the baseline of its last line, a flex one that of its first. */
+  dl :global(.plan-link) { display: inline-flex; align-items: center; }
   /* As tall as a finger needs, and no taller in the text than its words: the rows stay evenly apart. */
   :global([data-input-mode='touch'] .plan-parts.plan-parts) dl :global(.plan-link) { padding-block: 11px; margin-block: -11px; }
   /* Buttons under such a link, or above one, keep out of its reach. */
