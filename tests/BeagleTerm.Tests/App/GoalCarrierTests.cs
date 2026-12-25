@@ -166,7 +166,10 @@ public sealed class GoalCarrierTests : IDisposable
         Connect(_here);
         var older = Connect(_cellar, b => b.IsOlder = true);
         await Until(() => older.Asked.Length == 1, "the one question");
-        Connect(_attic);
+        // One comparison at a time: when the next host is read, the older one's refusal has arrived. Were the time moved before that, the
+        // question would run late and rightly be asked again.
+        var attic = Connect(_attic);
+        await Until(() => attic.Count("goal.records") > 0, "the next comparison");
         for (var i = 0; i < 3; i++)
         {
             _carrier.Changed(_here, _here.Goals.Create("Goal " + i, null));
@@ -176,6 +179,37 @@ public sealed class GoalCarrierTests : IDisposable
         older.Drop();
         _carrier.Changed(_here, _here.Goals.Create("One more", null));
         Assert.Empty(_carrier.Behind());
+        Assert.Single(older.Asked);
+    }
+
+    /// <summary>It waits for its own comparison while another host's comparison turns to it and is refused.</summary>
+    [Fact]
+    public async Task AnOlderHostThatAnotherOneAsked_IsNotAskedAgainByItsOwnComparison()
+    {
+        var here = Connect(_here);
+        var cellar = Connect(_cellar);
+        await Until(() => cellar.Count("goal.records") > 0, "the comparison");
+        _carrier.Changed(_here, _here.Goals.Create("Autumn harvest", null));
+        await Until(() => Titles(_cellar).Length == 1, "both to be level");
+
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var goOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        here.OnAsked = _ =>
+        {
+            asked.TrySetResult();
+            return goOn.Task;
+        };
+        // This computer is compared with the cellar, which goes meanwhile: the next it turns to is the older host.
+        _carrier.Unsure(_here.Key);
+        await asked.Task.WaitAsync(TestTimeouts.Hang);
+        var older = Connect(_attic, b => b.IsOlder = true);
+        cellar.Drop();
+        goOn.SetResult();
+        await Until(() => older.Asked.Length > 0, "the older host to be asked");
+
+        // Compared after the older one had its turn.
+        var back = Connect(_cellar);
+        await Until(() => back.Count("goal.records") > 0, "the comparison after it");
         Assert.Single(older.Asked);
     }
 

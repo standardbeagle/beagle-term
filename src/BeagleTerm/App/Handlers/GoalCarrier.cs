@@ -351,7 +351,8 @@ internal sealed class GoalCarrier : IDisposable
                 int doubts, otherDoubts;
                 lock (_gate)
                 {
-                    if (gone.IsCancellationRequested || lane.Level) return;
+                    // While this one waited for its turn, another's comparison may have found that it takes no goals: it is not asked again.
+                    if (gone.IsCancellationRequested || lane.Level || lane.Unable) return;
                     var others = _lanes.Values.Where(l => l != lane && l is { Bridge: not null, Unable: false }).ToList();
                     if (others.Exists(l => l.Level)) others.RemoveAll(l => !l.Level);
                     other = others.Where(l => !silent.Contains(l)).OrderBy(l => l.Pausing).ThenByDescending(l => l.HostKey == TransportConfig.LocalConnectionKey)
@@ -408,6 +409,12 @@ internal sealed class GoalCarrier : IDisposable
                     return;
                 }
             }
+        }
+        catch (UnableException)
+        {
+            // Before the next comparison begins, or that one could choose this host and ask it once more.
+            lock (_gate) if (!gone.IsCancellationRequested) LeaveAlone(lane);
+            throw;
         }
         finally
         {
