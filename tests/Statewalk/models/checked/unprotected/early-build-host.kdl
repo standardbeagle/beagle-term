@@ -1,0 +1,69 @@
+// UNPROTECTED VARIANT of ../early-build-host.kdl, for evidence only: the window compares the builds and knows no mark.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A host that tries out an early build while windows on another build connect to it. A window puts its own build on every host
+// whose build differs, live and without asking when nothing would be cut off, so an early build was gone at the next connect.
+// A mark beside the installed server names the build to keep and when that ends.
+//
+// Safety: a window never replaces a marked server that is running (`a-marked-server-is-kept`). A host whose server is down is
+// no place to stay: `Down` cannot be the end, and the window's build is the way out of it, marked or not, so a build that
+// crashes does not keep the host unreachable. Unprotected, the window compares the builds only, and statewalk check finds: the host runs the marked build,
+// a window connects, and its own build is put back.
+//
+// Checked only: the decision is one function over one probe of the host. RemoteBootstrapSequenceTests and
+// ServerDeploymentDecisionTests drive its cases, and StagedDeployShellTests runs the probe's reading of the mark in a real shell.
+model "unprotected-early-build-host"
+
+actor "host" role="host"
+actor "window" role="window"
+
+machine "Server" {
+    state "Early" initial=#true terminal=#true observe="the early build is running"
+    state "Down" observe="the early build is installed and not running"
+    state "Windows" terminal=#true observe="the window's build is running"
+    instance "server"
+
+    action "crash" environment=#true description="the early build stops" {
+        move from="Early" to="Down"
+        roles "host"
+    }
+    action "connect" environment=#true description="a window on another build connects: the builds differ, so it puts its own back" {
+        move from="Early" to="Windows"
+        roles "window"
+        requires "mark is Holds" bound=#true
+        effect instance="replaced" from="No" to="Yes"
+    }
+    action "connectAfterTheEnd" environment=#true description="a window connects after the mark has ended: it upgrades the server to its own build" {
+        move from="Early" to="Windows"
+        roles "window"
+        requires "mark is Ended" bound=#true
+    }
+    action "connectWhileDown" environment=#true description="a window connects to a host whose server is down: it installs and starts its own build, marked or not" {
+        move from="Down" to="Windows"
+        roles "window"
+    }
+}
+
+machine "Mark" {
+    state "Holds" initial=#true terminal=#true observe="the host's mark names the early build and its time has not come"
+    state "Ended" terminal=#true observe="its time has come, or it was removed"
+    instance "mark"
+
+    action "end" environment=#true description="the time comes, by the host's clock" {
+        move from="Holds" to="Ended"
+        roles "host"
+    }
+}
+
+machine "Replaced" {
+    state "No" initial=#true terminal=#true observe="no marked server was replaced while it ran"
+    state "Yes" terminal=#true observe="a window replaced a marked server that was running"
+    instance "replaced"
+}
+
+machine "Connect" {
+    state "NotYet" initial=#true terminal=#true observe="no window has attached to the early build"
+    state "Attached" terminal=#true observe="a window on another build is attached to the early build"
+    instance "connect"
+}
+
+invariant "a-marked-server-is-kept" "replaced is No"
