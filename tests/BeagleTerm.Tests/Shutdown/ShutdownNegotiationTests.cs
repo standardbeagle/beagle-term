@@ -123,19 +123,20 @@ public sealed class ShutdownNegotiationTests
 
     /// <summary>
     /// The user keeps the older server. The window that announced the plan also ends one that proceeds. A choice made before this
-    /// connection ends the replace it meant, and not a stop that somebody asked for since.
+    /// connection ends the replace it meant, and not a stop or a replace that somebody else asked for since.
     /// </summary>
     [Theory]
-    [InlineData(false, false, "replace", "server.cancelShutdown")]
-    [InlineData(true, false, "replace", "server.cancelShutdown,server.cancelShutdown+notComing")]
-    [InlineData(true, true, "replace", "server.shutdownStatus,server.cancelShutdown,server.cancelShutdown+notComing")]
-    [InlineData(false, true, "replace", "server.shutdownStatus,server.cancelShutdown")]
-    [InlineData(false, true, "stop", "server.shutdownStatus")]
-    public async Task KeepingTheServer_EndsThePlanToReplaceIt(bool own, bool late, string action, string expected)
+    [InlineData(false, false, "replace", "window", "server.cancelShutdown")]
+    [InlineData(true, false, "replace", "window", "server.cancelShutdown,server.cancelShutdown+notComing")]
+    [InlineData(true, true, "replace", "window", "server.shutdownStatus,server.cancelShutdown,server.cancelShutdown+notComing")]
+    [InlineData(false, true, "replace", "window", "server.shutdownStatus,server.cancelShutdown")]
+    [InlineData(false, true, "replace", "operator", "server.shutdownStatus")]
+    [InlineData(false, true, "stop", "window", "server.shutdownStatus")]
+    public async Task KeepingTheServer_EndsThePlanToReplaceIt(bool own, bool late, string action, string by, string expected)
     {
         var d = new ByMethod(new()
         {
-            ["server.shutdownStatus"] = [Ok($$$"""{"pending":true,"plan":{"id":"sd-1","action":"{{{action}}}"}}""")],
+            ["server.shutdownStatus"] = [Ok($$$"""{"pending":true,"plan":{"id":"sd-1","action":"{{{action}}}","requestedBy":"{{{by}}}"}}""")],
             ["server.cancelShutdown"] = [Ok("""{"cancelled":false,"reason":"proceeding","id":"sd-1"}""")],
         });
         await ShutdownNegotiation.KeepServerAsync(d.Send, own ? "sd-1" : null, late, CancellationToken.None);

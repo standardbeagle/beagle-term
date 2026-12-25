@@ -265,10 +265,11 @@ The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transpo
   back to stop-and-restart. A refusal then asks, naming what a restart would stop. An upgrade that takes the
   connection with it and leaves the old build on the host is not started again by the reconnect that follows:
   the tab says so and offers the replace. It runs by itself again once either build is another, or the app
-  has started again. "Keep older server" holds the same way, until the user asks for the upgrade
+  has started again. "Keep older server" on the host's own row (`connection:cancelReplace`) holds the same way, until the user asks for the upgrade
   ([kept-older-server](../states/kept-older-server.md)). Chosen while the host is reconnecting, it is told to
   the server on the next connection, which ends the plan that waits there; chosen just after the go-ahead, it
-  stops the upgrade as long as nothing was replaced.
+  stops the upgrade as long as nothing was replaced. The button on the shutdown alert only cancels the server's
+  plan (`shutdown:cancel`): the next connection starts the upgrade again.
 - **Local.** `LocalSessionBridgeManager` compares the daemon's `server.capabilities` version with the
   server binary the app would start; a different build runs the same sequence, upgrading with
   `server.upgrade {program}` (no stop fallback exists there). A handover that fails and takes the connection

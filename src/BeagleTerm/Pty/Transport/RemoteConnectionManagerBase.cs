@@ -375,7 +375,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             {
                 decided = false; // a refusal before this settled nothing: it waits again
                 if (Connections.TryGetValue(key, out var current)) followed = current;
-                return WaitForChatsAsync(key, askAfter, () => decided = true, ct);
+                return WaitForChatsAsync(key, notice, askAfter, () => decided = true, ct);
             },
             CancelPlan = async ct =>
             {
@@ -385,6 +385,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     .ConfigureAwait(false);
                 if (plan is not null) _ownPlans.TryRemove(new KeyValuePair<string, string>(key, plan)); // only now: one that failed is told again
             },
+            Kept = () => _kept.IsKept(key, notice),
             StillOlder = () => !_kept.IsKept(key, notice)
                 && !(gone |= !Connections.TryGetValue(key, out var current) || current.OlderServer is null),
         };
@@ -401,8 +402,10 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             // Reconnected just as this ended: that connect found this one still registered and left the upgrade to it.
             // The same when it lost the connection while it waited for the chats: the server still holds their queues for it.
             // And when its attempt failed: that connect offers the older server now.
-            // A Cancel offers it too, unless it was quicker than the end of this.
-            if (Connections.TryGetValue(key, out var now) && (gone || failed || _kept.IsKept(key, notice) || (!decided && !ReferenceEquals(now, followed)))
+            // Kept by the user: a plan that this announced just then is ended too, and the server is offered.
+            if (!Connections.TryGetValue(key, out var now)) return;
+            if (_kept.IsKept(key, notice)) TellServerIsKept(key, now, late: true);
+            else if ((gone || failed || (!decided && !ReferenceEquals(now, followed)))
                 && now.OlderServer is { Answer: Utilities.ServerReplacementAnswer.UpgradeLiveIfNoImpact })
                 ReportOlderServer(key, now);
         });
@@ -415,7 +418,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// It replaces nothing itself: the automatic upgrade does, after checking again what it would cut.
     /// </summary>
     /// <param name="cancelled">Called when the window's Cancel ended the wait.</param>
-    private async Task<ShutdownNegotiation.IdleWaitOutcome> WaitForChatsAsync(string key, TimeSpan askAfter, Action cancelled, CancellationToken ct)
+    private async Task<ShutdownNegotiation.IdleWaitOutcome> WaitForChatsAsync(string key, Utilities.OlderServerNotice notice, TimeSpan askAfter, Action cancelled, CancellationToken ct)
     {
         if (!Connections.TryGetValue(key, out var attached)) return ShutdownNegotiation.IdleWaitOutcome.Abandoned;
         var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
@@ -423,6 +426,8 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         if (!_idleWaits.TryAdd(key, cts)) { cts.Dispose(); return ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
         try
         {
+            // Kept while it was asked what would be cut off: there was no wait to end yet. A choice made from here on ends this one.
+            if (_kept.IsKept(key, notice)) return ShutdownNegotiation.IdleWaitOutcome.Abandoned;
             return await ShutdownNegotiation.WaitUntilIdleAsync((m, a, t) => attached.SendRequestAsync(m, a, t),
                 ShutdownNegotiation.AutomaticReason, null,
                 m => Console.Error.WriteLine($"[{LogPrefix}] {key}: {m}"), cts.Token,

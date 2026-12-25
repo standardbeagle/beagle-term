@@ -57,6 +57,9 @@ internal sealed record AutoLiveUpgradeSteps(
     /// </summary>
     public Func<bool> StillOlder { get; init; } = static () => true;
 
+    /// <summary>Whether the user has chosen to keep the older server since this began: nothing is asked then, it is offered.</summary>
+    public Func<bool> Kept { get; init; } = static () => false;
+
     /// <summary>The wait between two looks at a server that could not save. A test makes it immediate.</summary>
     public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
 }
@@ -306,6 +309,11 @@ internal static class AutoLiveUpgrade
 
     private static async Task AskAsync(AutoLiveUpgradeSteps s, UpgradeImpact? impact, string? detail, bool liveOnly, CancellationToken ct)
     {
+        if (s.Kept())
+        {
+            s.Later();
+            return;
+        }
         var context = new ServerReplacementContext(s.ToVersion, s.FromVersion, ServerReplacementQuestion.UpgradeImpact, s.HostLabel,
             ImpactLines(impact), RecommendLater: impact?.RecommendLater ?? true, Detail: detail);
         ServerReplacementAnswer answer;
