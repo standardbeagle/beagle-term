@@ -447,7 +447,7 @@ function lateUnread(): PlanScene {
     [LOADTEST.id]: { late: late({ state: 'no-basis', by: null, limitAt: null, samples: null, missing: 'start-not-read' }), finish: finish({ state: 'no-basis', startedAt: null, longer: 0, halfBy: null, mostBy: null }), stage: stage('branch', 'working') }
   };
   const judge = <T extends { pieces: WorkPiece[] }>(p: T): T => ({ ...p, pieces: p.pieces.map((x) => ({ ...x, ...judged[x.id] })) });
-  for (const h of s.overview) h.result!.projects = h.result!.projects.map(judge).map((p) => ({ ...p, counts: { ...p.counts, atLeast: p.counts.late === null ? [] : ['late'] } }));
+  for (const h of s.overview) h.result!.projects = h.result!.projects.map(judge).map((p) => ({ ...p, counts: { ...p.counts, ...(p.pieces.some((x) => x.id === LOADTEST.id) ? { running: 2, queued: 0 } : {}), atLeast: p.counts.late === null ? [] : ['late'] } }));
   for (const [at, w] of Object.entries(s.work)) s.work[at] = judge(w);
   return s;
 }

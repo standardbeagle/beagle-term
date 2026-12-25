@@ -214,7 +214,7 @@ describe('the sidebar\'s line', () => {
 
   it('says what is late after what waits', () => {
     expect(line('lateWork', ORCHARD).text).toMatch(/^Needs you, 52 min, 2 late, 1 running/);
-    expect(line('lateUnread', ORCHARD).text).toMatch(/^Needs you, 52 min, at least 2 late, 1 running/);
+    expect(line('lateUnread', ORCHARD).text).toMatch(/^Needs you, 52 min, at least 2 late, 2 running/);
   });
 
   it('says of what it could not count in full that it is the least', () => {
