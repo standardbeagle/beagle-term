@@ -81,7 +81,7 @@ internal sealed class PageUploads(TimeProvider? time = null)
                 return (u.Received, false, new($"The next part starts at {u.Received}", "bad-offset"));
             if (!Convert.TryFromBase64String(data, u.Data.AsSpan(u.Received), out var written) || written == 0)
                 return (u.Received, false, new("The part is not base64, or runs past the size declared", "bad-part"));
-            u.Received = offset + written;
+            u.Received = u.Received + written;
             u.Touched = _time.GetTimestamp();
             if (u.Received < u.Data.Length) return (u.Received, false, null);
             if (HashOf(u.Data) != u.Sha256)
