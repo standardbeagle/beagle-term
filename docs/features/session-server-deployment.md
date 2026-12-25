@@ -126,6 +126,28 @@ completes with a single SSH probe call — no upload, no restart.
 The two stamp files are independent.  Switching a host from SC to FD (or vice versa) results in
 a mismatch on the newly selected stamp file, triggering a redeploy.
 
+### A host that keeps an early build
+
+A window puts its own build on every host it connects to: when a host's stamp differs, the server there is upgraded live, or
+the user is asked. A build tried out on one host would be replaced at the next connect. The file
+`~/.beagle-term/.early-build` prevents that:
+
+```
+<the hash in the host's stamp file> <unix time at which this ends>
+```
+
+While it holds, a window on another build attaches to the running server as it is: no question, no upgrade, no "older server"
+notice. The mark holds only while all of this is true:
+
+- it names the installed build;
+- that server is running. One that is down is replaced by the window's build, so an early build that crashes cannot keep a
+  host unreachable;
+- its time, by the host's clock, has not come. A mark without a time is ignored.
+
+It lies in the install directory, so any deploy removes it. Removing it by hand ends it at the next connect. Windows built
+before this mark existed do not know it and replace the build as before. The rule is `ServerDeployment.Evaluate`; the state
+model is [early-build-host](../states/early-build-host.md).
+
 ## Daemon Invocation
 
 Both paths use `nohup ... --daemon` to start the daemon and wait for the Unix socket to appear:

@@ -118,6 +118,34 @@ public class ServerDeploymentDecisionTests
     }
 
     [Fact]
+    public void AServingEarlyBuildIsLeftAsItIs()
+    {
+        var d = ServerDeployment.Evaluate(Dir, "local-abc", "early", socketRunning: true,
+            daemonProcessAlive: true, earlyBuild: "early");
+
+        Assert.True(d.IsNoOp);
+        Assert.False(d.ReplacesRunningServer);
+    }
+
+    [Theory]
+    [InlineData("early", false)] // it is down: a build that does not start must not keep the host unreachable
+    [InlineData("another", true)] // the mark is about a build that is no longer the installed one
+    [InlineData(null, true)] // no mark, or one that has ended
+    public void AMarkKeepsOnlyTheBuildItNamesAndOnlyWhileItServes(string? mark, bool serving)
+    {
+        var d = ServerDeployment.Evaluate(Dir, "local-abc", "early", socketRunning: serving, earlyBuild: mark);
+
+        Assert.True(d.NeedsDeploy);
+        Assert.True(d.NeedsDaemonStart);
+    }
+
+    [Fact]
+    public void AMarkOnAHostWithNoRecordedBuildKeepsNothing()
+    {
+        Assert.True(ServerDeployment.Evaluate(Dir, "local-abc", remoteHash: null, socketRunning: true).NeedsDeploy);
+    }
+
+    [Fact]
     public void NothingEmbeddedDoesNotDeployButStillStartsADeadDaemon()
     {
         // No payload to send — but if the remote already has a server installed and its socket

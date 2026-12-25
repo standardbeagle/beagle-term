@@ -197,15 +197,23 @@ public static class ServerDeployment
     /// <see cref="DeploymentDecision.ReplacesRunningServer"/> and the kill goes through the
     /// confirmer like every other one.
     /// </param>
+    /// <param name="earlyBuild">
+    /// The build the host is marked to keep for now (<c>RemoteConnectionBase.EarlyBuildProbeScript</c>), or null.
+    /// It holds only while that very build is installed AND serving. A marked server that is down is deployed over
+    /// like any other: an early build that does not start or that crashed must never keep a host unreachable.
+    /// </param>
     public static DeploymentDecision Evaluate(
         string? embeddedDir, string? localHash, string? remoteHash, bool socketRunning,
-        bool daemonProcessAlive = false)
+        bool daemonProcessAlive = false, string? earlyBuild = null)
     {
+        var keepsEarlyBuild = socketRunning && remoteHash is not null && earlyBuild == remoteHash;
+
         // Never redeploy on a null local hash: "cannot tell" is not "is stale". Doing so would
         // reinstall on every connect for any build that failed to produce a hash.
         var needsDeploy = embeddedDir is not null
             && localHash is not null
-            && remoteHash != localHash;
+            && remoteHash != localHash
+            && !keepsEarlyBuild;
 
         // A redeploy replaces the binary the running daemon was started from, so the daemon has
         // to come back on the new one. Deploying without restarting is the failure that looks

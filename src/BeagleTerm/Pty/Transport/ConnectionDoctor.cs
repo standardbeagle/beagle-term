@@ -522,6 +522,13 @@ internal sealed class ConnectionDoctor
                     $"Server deployed and up to date ({(useFd ? "framework-dependent" : "self-contained")})");
             }
 
+            // What a connect decides (ServerDeployment.Evaluate): a marked host keeps its own build, so nothing is wrong here.
+            if ((await shell(RemoteConnectionBase.EarlyBuildProbeScript + "true", ct)).Trim() == $"EARLY_BUILD={remoteHash}")
+            {
+                return new DiagnosticResult("deploy", DiagnosticStatus.Ok,
+                    "Server runs an early build this host is marked to keep for now");
+            }
+
             return new DiagnosticResult("deploy", DiagnosticStatus.Warning,
                 remoteHash == "MISSING"
                     ? $"Server not deployed {where}"

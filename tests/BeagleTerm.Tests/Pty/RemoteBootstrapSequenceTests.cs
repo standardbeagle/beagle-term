@@ -275,6 +275,45 @@ public sealed class RemoteBootstrapSequenceTests
     }
 
     [Fact]
+    public async Task AHostKeepingAnEarlyBuild_IsAttachedTo_WithNoQuestionAndNoUpgrade()
+    {
+        var confirmer = new RecordingConfirmer();
+        var host = new ScriptedHost { ReplacementConfirmer = confirmer };
+        host.Probes.Enqueue(Probe(remoteHash: "early") with { EarlyBuild = "early" });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Equal(1, host.ProbeCount);
+        Assert.Equal(0, confirmer.Asked);
+        Assert.Empty(host.LockScripts);
+        Assert.Empty(host.Deploys);
+        Assert.Null(host.OlderServer); // what the manager starts its automatic upgrade from
+    }
+
+    [Fact]
+    public async Task AnEarlyBuildInstalledWhileTheUserWasAsked_IsNotReplacedOnThatAnswer()
+    {
+        var host = new ScriptedHost { ReplacementConfirmer = new RecordingConfirmer() };
+        host.Probes.Enqueue(Probe(remoteHash: "older"));
+        host.Probes.Enqueue(Probe(remoteHash: "early") with { EarlyBuild = "early" });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Empty(host.Deploys);
+    }
+
+    [Fact]
+    public async Task AnEarlyBuildThatIsDown_IsDeployedOver()
+    {
+        var host = new ScriptedHost();
+        host.Probes.Enqueue(Probe(remoteHash: "early", socket: false) with { EarlyBuild = "early" });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.True(Assert.Single(host.Deploys).Decision.NeedsDeploy);
+    }
+
+    [Fact]
     public async Task ADeployThatReplacedNothing_OrFailed_SpendsNoApproval()
     {
         // A stopped host replaces nothing; a failed deploy replaced nothing yet. In both the

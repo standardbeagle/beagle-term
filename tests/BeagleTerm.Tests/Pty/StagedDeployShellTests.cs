@@ -55,6 +55,37 @@ public sealed class StagedDeployShellTests : IDisposable
         _homeTmp.Dispose();
     }
 
+    // ---- the mark of an early build ---------------------------------------------------------
+
+    [SkippableTheory]
+    [InlineData("early-hash {later}\n", "early-hash")]
+    [InlineData("early-hash {later}", "early-hash")] // no newline at the end
+    [InlineData("early-hash {earlier}\n", null)]
+    [InlineData("early-hash\n", null)] // no end is no mark
+    [InlineData("early-hash never\n", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public async Task EarlyBuildMark_IsReportedByBothProbes_UntilItEnds(string? mark, string? expected)
+    {
+        var sh = RequireShell();
+        Directory.CreateDirectory(Install);
+        if (mark is not null)
+        {
+            var now = DateTimeOffset.UtcNow;
+            await File.WriteAllTextAsync(Path.Combine(Install, RemoteConnectionBase.EarlyBuildFileName),
+                mark.Replace("{later}", now.AddHours(1).ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture))
+                    .Replace("{earlier}", now.AddHours(-1).ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        }
+
+        var report = Run(sh, RemoteConnectionBase.EarlyBuildProbeScript + "echo SOCKET=RUNNING");
+
+        Assert.Equal(expected, WslConnection.ParseProbeResult(report).EarlyBuild);
+        Assert.Equal(expected, WorkspaceConnection.ParseSshProbeResult(report).EarlyBuild);
+        Assert.True(WslConnection.ParseProbeResult(report).SocketRunning, "the probe stopped at the mark: " + report);
+        Assert.Contains(RemoteConnectionBase.EarlyBuildProbeScript, WslConnection.ProbeScript);
+        Assert.Contains(RemoteConnectionBase.EarlyBuildProbeScript, WorkspaceConnection.ProbeScript);
+    }
+
     // ---- the happy path -------------------------------------------------------------------
 
     [SkippableFact]

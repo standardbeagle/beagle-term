@@ -447,7 +447,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// whether a session-server PROCESS is alive regardless of the socket.
     /// </summary>
     internal readonly record struct RemoteServerState(
-        string? RemoteHash, bool SocketRunning, bool DaemonProcessAlive);
+        string? RemoteHash, bool SocketRunning, bool DaemonProcessAlive, string? EarlyBuild = null);
 
     /// <summary>
     /// Asks the deploy question and then CHECKS THE ANSWER IS STILL ABOUT THE HOST IT WAS ASKED
@@ -496,7 +496,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
         LastKnownRemoteVersion = fresh.RemoteHash;
 
         var revised = Utilities.ServerDeployment.Evaluate(
-            embeddedDir, localHash, fresh.RemoteHash, fresh.SocketRunning, fresh.DaemonProcessAlive);
+            embeddedDir, localHash, fresh.RemoteHash, fresh.SocketRunning, fresh.DaemonProcessAlive, fresh.EarlyBuild);
 
         if (revised.IsNoOp)
         {
@@ -565,7 +565,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
         LastKnownRemoteVersion = fresh.RemoteHash;
 
         var revised = Utilities.ServerDeployment.Evaluate(
-            embeddedDir, localHash, fresh.RemoteHash, fresh.SocketRunning, fresh.DaemonProcessAlive);
+            embeddedDir, localHash, fresh.RemoteHash, fresh.SocketRunning, fresh.DaemonProcessAlive, fresh.EarlyBuild);
 
         if (revised.IsNoOp)
         {
@@ -594,13 +594,13 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// </summary>
     internal readonly record struct BootstrapProbe(
         string Rid, string DotnetVersion, string? VersionSc, string? VersionFd,
-        bool SocketRunning, bool BinaryExists, bool DaemonProcessAlive)
+        bool SocketRunning, bool BinaryExists, bool DaemonProcessAlive, string? EarlyBuild = null)
     {
         /// <summary>The hash recorded for the flavor that will run.</summary>
         public string? RemoteHashFor(bool useFd) => useFd ? VersionFd : VersionSc;
 
         public RemoteServerState StateFor(bool useFd) =>
-            new(RemoteHashFor(useFd), SocketRunning, DaemonProcessAlive);
+            new(RemoteHashFor(useFd), SocketRunning, DaemonProcessAlive, EarlyBuild);
     }
 
     /// <summary>The payload the sequence chose: which flavor, from where, and its hash.</summary>
@@ -724,10 +724,10 @@ public abstract class RemoteConnectionBase : ISessionBridge
         // One judge for both transports — see ServerDeployment.Evaluate.
         var remoteHash = probe.RemoteHashFor(server.UseFd);
         var decision = Utilities.ServerDeployment.Evaluate(
-            server.EmbeddedDir, server.LocalHash, remoteHash, probe.SocketRunning, probe.DaemonProcessAlive);
+            server.EmbeddedDir, server.LocalHash, remoteHash, probe.SocketRunning, probe.DaemonProcessAlive, probe.EarlyBuild);
         LogBridge($"{Host}: deploy decision — needsDeploy={decision.NeedsDeploy} " +
                   $"needsDaemonStart={decision.NeedsDaemonStart} " +
-                  $"local={Short(server.LocalHash)} remote={Short(remoteHash)}");
+                  $"local={Short(server.LocalHash)} remote={Short(remoteHash)} early={Short(probe.EarlyBuild)}");
 
         if (server.EmbeddedDir is null && !probe.BinaryExists && !probe.SocketRunning && probe.Rid == "linux-arm64")
             throw SetupNeeded(HostSetup.Architecture("aarch64"),
@@ -873,7 +873,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
         var again = await ReprobeForBootstrapAsync(ct).ConfigureAwait(false);
         var revised = Utilities.ServerDeployment.Evaluate(
             server.EmbeddedDir, server.LocalHash, again.RemoteHashFor(server.UseFd),
-            again.SocketRunning, again.DaemonProcessAlive);
+            again.SocketRunning, again.DaemonProcessAlive, again.EarlyBuild);
 
         if (revised.IsNoOp || again.SocketRunning)
         {
@@ -1557,6 +1557,23 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// ran at all (bad distro, wsl.exe itself failing) still exits non-zero and still fails loudly.
     /// </summary>
     internal const string RemoteProbeEpilogue = "; exit 0";
+
+    /// <summary>
+    /// The file, in the install directory, that marks a host as trying a build of its own:
+    /// <c>&lt;version hash&gt; &lt;unix time it ends&gt;</c>. A window on another build then attaches to that server as it
+    /// is, without a question and without putting its own build back (<see cref="Utilities.ServerDeployment.Evaluate"/>).
+    /// It lies in the install directory on purpose: the next deploy swaps the directory and the mark goes with it.
+    /// </summary>
+    internal const string EarlyBuildFileName = ".early-build";
+
+    /// <summary>
+    /// Shell for the bootstrap probe: prints <c>EARLY_BUILD=&lt;hash&gt;</c> while the host's mark has not ended, by the
+    /// host's own clock, and nothing otherwise. A mark without a valid end is no mark: nothing keeps a host on an old
+    /// build for good.
+    /// </summary>
+    internal static string EarlyBuildProbeScript =>
+        $"_EB=; _EU=; {{ read -r _EB _EU < ~/{RemoteServerDirName}/{EarlyBuildFileName}; }} 2>/dev/null; " +
+        "[ -n \"$_EB\" ] && [ \"$_EU\" -gt \"$(date +%s)\" ] 2>/dev/null && echo \"EARLY_BUILD=$_EB\"; ";
 
     /// <summary>
     /// The bootstrap probe's report on the daemon: an OBSERVATION, and only that. Emits

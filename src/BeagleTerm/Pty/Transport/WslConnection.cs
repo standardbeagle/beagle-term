@@ -432,7 +432,8 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
         bool BinaryExists,
         // A daemon process the probe found alive WITHOUT a socket. Not attachable, not dead, and
         // not the probe's to resolve — see RemoteConnectionBase.RemoteSocketStateScript.
-        bool DaemonProcessAlive = false);
+        bool DaemonProcessAlive = false,
+        string? EarlyBuild = null);
 
     // --- The bootstrap: RemoteConnectionBase.RunBootstrapSequenceAsync, with WSL's hooks ---
 
@@ -445,7 +446,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
 
     private static BootstrapProbe ToBootstrapProbe(ProbeResult probe) => new(
         TargetRid, probe.DotnetVersion, probe.VersionSc, probe.VersionFd,
-        probe.SocketRunning, probe.BinaryExists, probe.DaemonProcessAlive);
+        probe.SocketRunning, probe.BinaryExists, probe.DaemonProcessAlive, probe.EarlyBuild);
 
     private protected override string DeployStage => "wsl:deploy";
 
@@ -754,6 +755,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
         "echo \"SHELL=$SHELL\"; " +
         $"echo \"VERSION_SC=$(cat ~/{ServerDirName}/.version 2>/dev/null || echo MISSING)\"; " +
         $"echo \"VERSION_FD=$(cat ~/{ServerDirName}/.version-fd 2>/dev/null || echo MISSING)\"; " +
+        EarlyBuildProbeScript +
         // The binary names come from $_SRV/$_DLL (RemoteProbePrologue) rather than being
         // spelled here: written out, they put "BeagleTerm.SessionServer.dll" in this probe's
         // own /proc cmdline, and any `pkill -f BeagleTerm.SessionServer` — the E2E suite's
@@ -770,7 +772,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
     internal static ProbeResult ParseProbeResult(string output)
     {
         string dotnetVersion = "MISSING", shell = "bash";
-        string? dotnetPath = null, setsidPath = null, versionSc = null, versionFd = null;
+        string? dotnetPath = null, setsidPath = null, versionSc = null, versionFd = null, earlyBuild = null;
         bool socketRunning = false, binaryExists = false, daemonProcessAlive = false;
 
         foreach (var rawLine in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
@@ -802,6 +804,9 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
                 case "VERSION_FD":
                     versionFd = val == "MISSING" ? null : val;
                     break;
+                case "EARLY_BUILD":
+                    earlyBuild = val;
+                    break;
                 case "SOCKET":
                     socketRunning = val == "RUNNING";
                     // ORPHANED: a live session-server process with no socket. Attaching is
@@ -816,7 +821,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
         }
 
         return new ProbeResult(dotnetVersion, dotnetPath, shell, setsidPath, versionSc, versionFd,
-            socketRunning, binaryExists, daemonProcessAlive);
+            socketRunning, binaryExists, daemonProcessAlive, earlyBuild);
     }
 
     /// <summary>
