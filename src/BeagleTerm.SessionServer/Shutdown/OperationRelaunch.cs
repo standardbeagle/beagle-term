@@ -84,11 +84,11 @@ internal static class OperationRelaunch
     /// <paramref name="mayRun"/> says which of them may still run in a terminal that has not answered yet.
     /// </summary>
     internal static IReadOnlyList<Step> Plan(IReadOnlyList<LedgerDecision> recorded, IReadOnlySet<string>? recordedOnDesktops,
-        Func<string, bool>? mayRun = null) =>
+        Func<LedgerDecision, bool>? mayRun = null) =>
         recorded.Select(d =>
         {
             var shown = recordedOnDesktops is null || recordedOnDesktops.Contains(d.ProcessId);
-            if (mayRun?.Invoke(d.ProcessId) == true) return new Step(d, false, shown, d.Why, Unsettled: true);
+            if (mayRun?.Invoke(d) == true) return new Step(d, false, shown, d.Why, Unsettled: true);
             if (!d.Restart) return new Step(d, false, shown, d.Why);
             if (recordedOnDesktops is null) return new Step(d, false, true, DesktopsUnreadable);
             // Whoever waited has been told that nothing brought it back: only its window, or the user, starts it now.
@@ -157,7 +157,7 @@ internal static class OperationRelaunch
     /// <summary>
     /// <see cref="ShutdownLedger.UntakenReportAfter"/> is over: whoever still waits for an operation that nothing is about to
     /// bring back is told so. No window came for it, its tile was closed before one did, its start never came about, or nobody
-    /// could look whether it runs. One known to run (<paramref name="runs"/>) is waited for: it ends, or answers. A record a
+    /// could look whether it runs. One known to run, or being started (<paramref name="runs"/>), is waited for. A record a
     /// desktop shows stays, for the window that opens later. Returns the awaited ones that no record is left of.
     /// </summary>
     internal static IReadOnlyList<string> GiveUp(ShutdownLedger ledger, IReadOnlyList<Step> steps, OperationStore operations, Func<string, bool> runs)
@@ -166,7 +166,7 @@ internal static class OperationRelaunch
         var waiting = operations.AwaitedProcesses();
         SayCutOff(ledger, [.. waiting.Where(id => !runs(id)).Select(id => recorded.GetValueOrDefault(id)).OfType<Step>()
             .Select(s => s with { Back = false, Unsettled = false, Why = s.Unsettled ? NotReached : s.Shown ? NoWindow : NotRunAgain })], operations);
-        return [.. waiting.Where(id => !recorded.ContainsKey(id))];
+        return [.. waiting.Where(id => !recorded.ContainsKey(id) && !runs(id))];
     }
 
     /// <summary>An awaited operation whose record is gone without anything having come of it (the user dismissed it, or the ledger was full).</summary>
@@ -196,6 +196,7 @@ internal static class OperationRelaunch
         foreach (var d in steps.Where(s => s.ByServer).Select(s => s.Decision))
         {
             string failed;
+            if (ledger.Peek(d.ProcessId) is null) continue; // taken since: a window started it, or its terminal answered
             try
             {
                 ResumeCommand? conversation = null;

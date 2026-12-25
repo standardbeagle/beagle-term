@@ -1020,6 +1020,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // What a stop or replace cuts off, kept for the daemon that comes next (and read from the one before).
         var ledger = Shutdown.ShutdownLedger.In(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory);
         _processHandler.Ledger = ledger;
+        ledger.MayStillRun = MayStillRun;
         _smHandler.Ledger = ledger;
         _processHandler.LeftRunning = _smHandler.LeftRunning = () => LeftRunning;
         _processHandler.RetryLeft = _smHandler.RetryLeft = RetryLeftAsync;

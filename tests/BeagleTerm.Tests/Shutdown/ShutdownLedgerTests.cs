@@ -222,6 +222,19 @@ public sealed class ShutdownLedgerTests : IDisposable
         Assert.True(next.Peek("p-2")!.Restart);
     }
 
+    /// <summary>A window is not told to start one that may still run where this server does not hold it.</summary>
+    [Fact]
+    public void AWindow_StartsNothingThatMayStillRun()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionStop, [Command("p-1", "npm run dev", rerun: true), Command("p-2", "npm run dev", rerun: true)]);
+        var next = Daemon("new");
+        next.MayStillRun = () => d => d.ProcessId == "p-1";
+        var wire = System.Text.Json.JsonSerializer.SerializeToElement(next.Wire(["p-1", "p-2"]));
+        Assert.False(wire.GetProperty("p-1").GetProperty("restart").GetBoolean());
+        Assert.True(wire.GetProperty("p-2").GetProperty("restart").GetBoolean());
+        Assert.NotNull(next.Peek("p-1")); // the user can still press Run again
+    }
+
     /// <summary>
     /// Who may go on as a cut-off terminal: a window, the server itself, or the very same command. Another program would
     /// otherwise answer for an operation somebody waits for.

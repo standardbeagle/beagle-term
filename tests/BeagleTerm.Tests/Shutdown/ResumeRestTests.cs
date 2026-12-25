@@ -89,7 +89,7 @@ public sealed class ResumeRestTests : IDisposable
 
     /// <summary>What a daemon does at its start: says what was cut off, then starts what comes back. Returns the spawns it made.</summary>
     private static async Task<List<JsonElement>> StartUp(ShutdownLedger ledger, OperationStore operations, IReadOnlySet<string>? shown,
-        ResumeCommand? conversation = null, Func<JsonElement>? spawned = null, Func<string, bool>? mayRun = null)
+        ResumeCommand? conversation = null, Func<JsonElement>? spawned = null, Func<LedgerDecision, bool>? mayRun = null)
     {
         var spawns = new List<JsonElement>();
         var steps = OperationRelaunch.Plan(ledger.PendingRelaunches(), shown, mayRun);

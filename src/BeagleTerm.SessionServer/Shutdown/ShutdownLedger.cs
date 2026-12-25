@@ -448,13 +448,22 @@ internal sealed class ShutdownLedger
         }
     }
 
+    /// <summary>
+    /// Set by the server: what is known now of terminals that may still run where it does not hold them. A window starts none
+    /// of those by itself either: it is told that nothing comes back, and the user can still press Run again.
+    /// </summary>
+    internal Func<Func<LedgerDecision, bool>>? MayStillRun { get; set; }
+
     /// <summary>The <c>continuable</c> answer for the ids a client asks about: only those a previous daemon recorded.</summary>
     public Dictionary<string, object>? Wire(IEnumerable<string>? ids)
     {
         if (ids is null) return null;
         Dictionary<string, object>? wire = null;
+        var mayRun = MayStillRun?.Invoke(); // before the records are read, as the server's own look does
         foreach (var id in ids.Take(ProgramResumeStore.MaxAsked))
-            if (Peek(id) is { } decision) (wire ??= new(StringComparer.Ordinal))[id] = decision.Wire();
+            if (Peek(id) is { } decision)
+                (wire ??= new(StringComparer.Ordinal))[id] = (mayRun?.Invoke(decision) != true ? decision
+                    : decision with { Restart = false, Continue = false, Ready = false, Why = "may-still-run" }).Wire();
         return wire;
     }
 

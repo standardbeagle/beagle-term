@@ -782,6 +782,7 @@ public sealed partial class SessionServer
     internal void AdoptHandover(AdoptionPackage package)
     {
         var manifest = package.Manifest;
+        if (AdoptsFromDonor && !_hasHandedTerminals) _donorInstanceId = manifest.DonorInstanceId;
         PredecessorInstanceIds = LineageOf(manifest.DonorInstanceId, manifest.DonorLineage);
         var byManager = new Dictionary<string, List<ManagedProcess>>(StringComparer.Ordinal);
         using var ticks = EnsureActivityPublisher().HoldTicks();
