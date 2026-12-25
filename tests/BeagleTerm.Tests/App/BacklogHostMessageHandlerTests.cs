@@ -189,18 +189,35 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         Assert.Empty(_there.Items);
     }
 
-    /// <summary>It would have an agent on both hosts.</summary>
-    [Fact]
-    public async Task ARemovalThatIsNotSaved_LeavesItHeldBack_WhenTheCopyHasBegun()
+    /// <summary>It would have an agent on both hosts. One that was let go on is the user's choice, and may be the last there is.</summary>
+    [Theory]
+    [InlineData(BacklogStates.Running)]
+    [InlineData(BacklogStates.Entered)]
+    public async Task ARemovalThatIsNotSaved_LeavesItHeldBack_WhenTheCopyGoesOn(string copy)
     {
         var id = await _here.AddAsync("Fix the login");
         (_here.Refuse, _here.RefuseReason) = ("backlog.remove", "not-saved");
-        _there.After = ("backlog.add", () => _there.Backlog.Service.Store.Put(Assert.Single(_there.Items) with { State = BacklogStates.Running, HeldAt = null }));
+        _there.After = ("backlog.add", () => _there.Backlog.Service.Store.Put(Assert.Single(_there.Items) with { State = copy, HeldAt = null }));
         var (type, said) = await RehostAsync(id);
-        Assert.Equal(("plan:rehost:error", "The other host has begun with it, and it is still listed on its own host too: remove it there."),
+        Assert.Equal(("plan:rehost:error", "It goes on at the other host, and it is still listed on its own host too: remove it there."),
             (type, said.GetProperty("error").GetString()));
         Assert.NotNull(Assert.Single(_here.Items).HeldAt);
-        Assert.Equal(BacklogStates.Running, Assert.Single(_there.Items).State);
+        Assert.Equal(copy, Assert.Single(_there.Items).State);
+    }
+
+    /// <summary>What was told first is done first: one copy goes on, then the other is taken out. The first move must not take the last one.</summary>
+    [Fact]
+    public async Task AMoveThatLostIt_LeavesTheCopyTheUserLetGoOn()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        _there.After = ("backlog.add", () =>
+        {
+            _here.Backlog.Service.Remove(id);
+            _there.Backlog.Service.SetHeld(Assert.Single(_there.Items).Id, false, byUser: true);
+        });
+        Assert.Equal("plan:rehost:result", (await RehostAsync(id)).Type);
+        Assert.Empty(_here.Items);
+        Assert.Null(Assert.Single(_there.Items).HeldAt);
     }
 
     /// <summary>The second one to hold it moves it; its hold is not taken for the user's.</summary>

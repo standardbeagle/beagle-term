@@ -1,0 +1,280 @@
+// UNPROTECTED VARIANT of ../backlog-rehost.kdl, for evidence only: a move takes its copy back although the user let it go on.
+// The model check must report the invariant violation; testwalk does not run it.
+model "unprotected-backlog-rehost-last-copy"
+fixture "one-item-two-hosts"
+
+actor "window" role="window"
+actor "daemon" role="daemon"
+
+machine "Item" {
+    state "Waiting" initial=#true observe="listed on its host; it may start"
+    state "HeldForM" observe="listed there as held back, for the first move"
+    state "HeldForN" observe="listed there as held back, for the second move"
+    state "Started" terminal=#true observe="its agent runs there"
+    state "Gone" terminal=#true observe="not listed there"
+    instance "h"
+
+    action "start" environment=#true description="its turn comes" {
+        move from="Waiting" to="Started"
+        roles "daemon"
+    }
+    action "let-go" environment=#true description="another window lets it go on" {
+        move from="HeldForM" to="Waiting"
+        move from="HeldForN" to="Waiting"
+        roles "daemon"
+        requires "c in (Absent, Held) and d in (Absent, Held)" bound=#true
+    }
+    action "take-out" environment=#true description="its copy has begun: the user removes it here" {
+        move from="HeldForM" to="Gone"
+        move from="HeldForN" to="Gone"
+        roles "daemon"
+        requires "m in (Idle, Done, TakenBack, Cut) and n in (Idle, Done, TakenBack, Cut)" bound=#true
+        requires "c is Started or d is Started" bound=#true
+        effect instance="e" from="Edited" to="Same"
+    }
+}
+
+machine "Task" {
+    state "Same" initial=#true terminal=#true observe="what the last move read"
+    state "Edited" terminal=#true observe="another prompt, title or priority since"
+    instance "e"
+
+    action "edit" environment=#true description="another window or an agent changes the task while it is held back for a move" {
+        move from="Same" to="Edited"
+        roles "daemon"
+        requires "h in (HeldForM, HeldForN)" bound=#true
+    }
+}
+
+machine "Copy" {
+    state "Absent" initial=#true terminal=#true observe="not listed on the other host"
+    state "Held" observe="listed there as held back"
+    state "Waiting" observe="listed there; it may start"
+    state "Started" terminal=#true observe="its agent runs there"
+    instance "c"
+
+    action "let-go-c" environment=#true description="the user lets it go on there, also while the move is under way" {
+        move from="Held" to="Waiting"
+        roles "daemon"
+        requires "h in (HeldForM, Gone) and d in (Absent, Held) and not (n is Removed)" bound=#true
+    }
+    action "remove-c" environment=#true description="cut short: the user removes the copy, the item is still on its host or goes on as the other copy" {
+        move from="Held" to="Absent"
+        roles "daemon"
+        requires "m is Cut" bound=#true
+        requires "not (h is Gone) or d in (Waiting, Started)" bound=#true
+    }
+    action "start-c" environment=#true description="its turn comes on the other host" {
+        move from="Waiting" to="Started"
+        roles "daemon"
+    }
+}
+
+machine "SecondCopy" {
+    state "Absent" initial=#true terminal=#true observe="not listed on the other host"
+    state "Held" observe="listed there as held back"
+    state "Waiting" observe="listed there; it may start"
+    state "Started" terminal=#true observe="its agent runs there"
+    instance "d"
+
+    action "let-go-d" environment=#true description="the user lets it go on there, also while the move is under way" {
+        move from="Held" to="Waiting"
+        roles "daemon"
+        requires "h in (HeldForN, Gone) and c in (Absent, Held) and not (m is Removed)" bound=#true
+    }
+    action "remove-d" environment=#true description="cut short: the user removes the copy, the item is still on its host or goes on as the other copy" {
+        move from="Held" to="Absent"
+        roles "daemon"
+        requires "n is Cut" bound=#true
+        requires "not (h is Gone) or c in (Waiting, Started)" bound=#true
+    }
+    action "start-d" environment=#true description="its turn comes on the other host" {
+        move from="Waiting" to="Started"
+        roles "daemon"
+    }
+}
+
+machine "HandOver" {
+    state "Idle" initial=#true terminal=#true observe="not asked for"
+    state "HeldHere" observe="its host has said that it is held back for this move"
+    state "Added" observe="the other host has said that it has it"
+    state "Refused" observe="its host has said that it is not this move's any more"
+    state "NotSaved" observe="its host has said that it could not save the removal, or that the task was changed"
+    state "CopyGone" observe="the other host has said that the copy is gone"
+    state "Removed" observe="its host has said that it is gone there"
+    state "Done" terminal=#true observe="plan:rehost:result"
+    state "TakenBack" terminal=#true observe="plan:rehost:error; the item stays on its host"
+    state "Cut" terminal=#true observe="the window is gone, a host gave no word, or the copy goes on: the user is told"
+    instance "m"
+
+    action "hold-m" description="backlog.hold {held: true, move} on its host" {
+        move from="Idle" to="HeldHere"
+        roles "window"
+        requires "h in (Waiting, HeldForN) and d in (Absent, Held)" bound=#true
+        effect instance="h" from="Waiting" to="HeldForM"
+        effect instance="e" from="Edited" to="Same"
+        effect instance="h" from="HeldForN" to="HeldForM"
+    }
+    action "put-back-m" description="the other host refuses it: backlog.hold {held: false, move}, which changes only what this move holds" {
+        move from="HeldHere" to="TakenBack"
+        roles "window"
+        effect instance="h" from="HeldForM" to="Waiting"
+    }
+    action "add-m" description="backlog.add {held: true} on the other host" {
+        move from="HeldHere" to="Added"
+        roles "window"
+        effect instance="c" from="Absent" to="Held"
+    }
+    action "remove-here-m" description="backlog.remove {move} on its host" {
+        move from="Added" to="Removed"
+        roles "window"
+        requires "h is HeldForM" bound=#true
+        requires "e is Same" bound=#true
+        effect instance="h" from="HeldForM" to="Gone"
+    }
+    action "refuse-m" description="the same, of one that was let go on, has begun, is gone or is another move's" {
+        move from="Added" to="Refused"
+        roles "window"
+        requires "not (h is HeldForM)" bound=#true
+    }
+    action "drop-copy-m" description="backlog.remove {ifHeld} of the copy" {
+        move from="Refused" to="TakenBack"
+        roles "window"
+        requires "c is Held" bound=#true
+        effect instance="c" from="Held" to="Absent"
+    }
+    action "not-saved-m" description="its host can't write the removal down, or says that the task was changed" {
+        move from="Added" to="NotSaved"
+        roles "window"
+        requires "h is HeldForM" bound=#true
+    }
+    action "drop-first-m" description="the copy goes before the item may go on" {
+        move from="NotSaved" to="CopyGone"
+        roles "window"
+        requires "c in (Held, Waiting)" bound=#true
+        effect instance="c" from="Held" to="Absent"
+        effect instance="c" from="Waiting" to="Absent"
+    }
+    action "goes-on-there-m" description="the user let the copy go on: it stays, the item is left as it is, and the user is told" {
+        move from="NotSaved" to="Cut"
+        move from="Refused" to="Cut"
+        roles "window"
+        requires "c in (Waiting, Started)" bound=#true
+    }
+    action "go-on-here-m" description="backlog.hold {held: false, move} on its host" {
+        move from="CopyGone" to="TakenBack"
+        roles "window"
+        effect instance="h" from="HeldForM" to="Waiting"
+    }
+    action "let-go-there-m" description="backlog.hold {held: false} on the other host" {
+        move from="Removed" to="Done"
+        roles "window"
+        effect instance="c" from="Held" to="Waiting"
+    }
+    action "cut-m" environment=#true description="the window goes, or no word comes" {
+        move from="HeldHere" to="Cut"
+        move from="Added" to="Cut"
+        move from="Refused" to="Cut"
+        move from="NotSaved" to="Cut"
+        move from="CopyGone" to="Cut"
+        move from="Removed" to="Cut"
+        roles "daemon"
+    }
+}
+
+machine "SecondHandOver" {
+    state "Idle" initial=#true terminal=#true observe="not asked for"
+    state "HeldHere" observe="its host has said that it is held back for this move"
+    state "Added" observe="the other host has said that it has it"
+    state "Refused" observe="its host has said that it is not this move's any more"
+    state "NotSaved" observe="its host has said that it could not save the removal, or that the task was changed"
+    state "CopyGone" observe="the other host has said that the copy is gone"
+    state "Removed" observe="its host has said that it is gone there"
+    state "Done" terminal=#true observe="plan:rehost:result"
+    state "TakenBack" terminal=#true observe="plan:rehost:error; the item stays on its host"
+    state "Cut" terminal=#true observe="the window is gone, a host gave no word, or the copy goes on: the user is told"
+    instance "n"
+
+    action "hold-n" description="backlog.hold {held: true, move} on its host" {
+        move from="Idle" to="HeldHere"
+        roles "window"
+        requires "h in (Waiting, HeldForM) and c in (Absent, Held)" bound=#true
+        effect instance="h" from="Waiting" to="HeldForN"
+        effect instance="e" from="Edited" to="Same"
+        effect instance="h" from="HeldForM" to="HeldForN"
+    }
+    action "put-back-n" description="the other host refuses it: backlog.hold {held: false, move}, which changes only what this move holds" {
+        move from="HeldHere" to="TakenBack"
+        roles "window"
+        effect instance="h" from="HeldForN" to="Waiting"
+    }
+    action "add-n" description="backlog.add {held: true} on the other host" {
+        move from="HeldHere" to="Added"
+        roles "window"
+        effect instance="d" from="Absent" to="Held"
+    }
+    action "remove-here-n" description="backlog.remove {move} on its host" {
+        move from="Added" to="Removed"
+        roles "window"
+        requires "h is HeldForN" bound=#true
+        requires "e is Same" bound=#true
+        effect instance="h" from="HeldForN" to="Gone"
+    }
+    action "refuse-n" description="the same, of one that was let go on, has begun, is gone or is another move's" {
+        move from="Added" to="Refused"
+        roles "window"
+        requires "not (h is HeldForN)" bound=#true
+    }
+    action "drop-copy-n" description="backlog.remove {ifHeld} of the copy" {
+        move from="Refused" to="TakenBack"
+        roles "window"
+        requires "d is Held" bound=#true
+        effect instance="d" from="Held" to="Absent"
+    }
+    action "not-saved-n" description="its host can't write the removal down, or says that the task was changed" {
+        move from="Added" to="NotSaved"
+        roles "window"
+        requires "h is HeldForN" bound=#true
+    }
+    action "drop-first-n" description="the copy goes before the item may go on" {
+        move from="NotSaved" to="CopyGone"
+        roles "window"
+        requires "d is Held" bound=#true
+        effect instance="d" from="Held" to="Absent"
+    }
+    action "goes-on-there-n" description="the user let the copy go on: it stays, the item is left as it is, and the user is told" {
+        move from="NotSaved" to="Cut"
+        move from="Refused" to="Cut"
+        roles "window"
+        requires "d in (Waiting, Started)" bound=#true
+    }
+    action "go-on-here-n" description="backlog.hold {held: false, move} on its host" {
+        move from="CopyGone" to="TakenBack"
+        roles "window"
+        effect instance="h" from="HeldForN" to="Waiting"
+    }
+    action "let-go-there-n" description="backlog.hold {held: false} on the other host" {
+        move from="Removed" to="Done"
+        roles "window"
+        effect instance="d" from="Held" to="Waiting"
+    }
+    action "cut-n" environment=#true description="the window goes, or no word comes" {
+        move from="HeldHere" to="Cut"
+        move from="Added" to="Cut"
+        move from="Refused" to="Cut"
+        move from="NotSaved" to="Cut"
+        move from="CopyGone" to="Cut"
+        move from="Removed" to="Cut"
+        roles "daemon"
+    }
+}
+
+invariant "one-agent-first" "not (h is Started and c in (Waiting, Started))"
+invariant "one-agent-second" "not (h is Started and d in (Waiting, Started))"
+invariant "one-agent-there" "not (c in (Waiting, Started) and d in (Waiting, Started))"
+invariant "never-lost" "not (h is Gone and c is Absent and d is Absent)"
+invariant "not-left-held-first" "not (m is TakenBack and h is HeldForM)"
+invariant "not-left-held-second" "not (n is TakenBack and h is HeldForN)"
+invariant "edit-not-lost" "not (h is Gone and e is Edited)"
+invariant "goes-on-first" "not (m is Done and c is Held)"
+invariant "goes-on-second" "not (n is Done and d is Held)"
