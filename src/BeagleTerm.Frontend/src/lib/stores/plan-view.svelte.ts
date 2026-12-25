@@ -15,6 +15,8 @@ const MAX_BACK = 20;
 let place = $state.raw<PlanPlace | null>(null);
 let cameFrom: HTMLElement | null = null;
 let earlier = $state.raw<PlanPlace[]>([]);
+/** The desktop that was last in front. */
+let desktopBefore: string | null = null;
 
 /** The planning page over the desktop: which one, and what of it is picked. */
 export const planView = {
@@ -47,5 +49,14 @@ export const planView = {
   close() {
     place = null;
     earlier = [];
+  },
+  /**
+   * The desktop in front. Another one than before takes the page away; the first to arrive does not, nor the same one again
+   * after a time with none: a page opened while the desktops load stays open.
+   */
+  noteDesktop(id: string | null) {
+    if (!id) return;
+    if (desktopBefore !== null && desktopBefore !== id) this.close();
+    desktopBefore = id;
   }
 };

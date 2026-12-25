@@ -18,10 +18,13 @@ vi.mock('$lib/stores/desktop.svelte', () => ({
 }));
 vi.mock('$lib/stores/attention.svelte', () => ({ attentionStore: { clearDesktop: vi.fn() } }));
 vi.mock('./reveal-latest', () => ({ requestRevealLatest }));
+vi.mock('$lib/stores/code-intel.svelte', () => ({ projectPath: (root: string, path: string) => `${root}/${path}` }));
+vi.mock('$lib/stores/widget-panels.svelte', () => ({ widgetPanelStore: { open: vi.fn() } }));
 
 import { openNode } from './rail-open';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
+import { activateSearchHit } from './search-activate';
 
 beforeEach(() => { vi.clearAllMocks(); });
 
@@ -62,5 +65,27 @@ describe('openNode reveals a CLI at its latest output', () => {
     openNode({ to: 'chat', desktopId: 'd1', provider: 'claude', slotId: 's', ownerProcessId: 'ps' });
     openNode({ to: 'task', desktopId: 'd1', taskId: 't', ownerProcessId: 'ps' });
     expect(requestRevealLatest).not.toHaveBeenCalled();
+  });
+});
+
+describe('what goes over a planning page', () => {
+  it('a found file opens where it can be seen, on the desktop that was in front already too', () => {
+    const openEditor = vi.fn();
+    planView.open('overview');
+    activateSearchHit({ to: 'file', path: 'src/a.ts', line: 3 } as never, { desktopId: 'd1', root: '/w/app', ownerProcessId: null, sessionManagerId: 'sm1' } as never,
+      { getOrCreateOverlay: () => ({}), openEditor } as never);
+    expect(openEditor).toHaveBeenCalledOnce();
+    expect(planView.isOpen).toBe(false);
+  });
+
+  it('another desktop takes the page away; the first to arrive, or the same one again, does not', () => {
+    planView.open('days');
+    planView.noteDesktop(null);
+    planView.noteDesktop('d1');
+    planView.noteDesktop(null);
+    planView.noteDesktop('d1');
+    expect(planView.isOpen).toBe(true);
+    planView.noteDesktop('d2');
+    expect(planView.isOpen).toBe(false);
   });
 });
