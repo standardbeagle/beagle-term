@@ -19,7 +19,7 @@ internal sealed class GoalHost
 
     public GoalHost(string directory, string uri, TimeProvider? time = null)
     {
-        Config = TransportConfig.Parse(uri)!;
+        Config = uri == TransportConfig.LocalConnectionKey ? new LocalTransportConfig() : TransportConfig.Parse(uri)!;
         Goals = new GoalStore(Path.Combine(directory, Guid.NewGuid().ToString("N") + ".db"), time);
         _handler = new ProjectGoalRpcHandler(new HostWork(new GitHubReposTests.Gh(), time, new WorktrackTasksTests.Worktrack { Installed = false }) { Goals = Goals });
     }
