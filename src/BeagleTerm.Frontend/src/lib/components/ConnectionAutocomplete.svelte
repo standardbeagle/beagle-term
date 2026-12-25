@@ -262,7 +262,7 @@
 {#if mode === 'empty-desktop'}
 <div class="empty-desktop">
   <div class="empty-page">
-    <StartPage bind:this={startPage} onTake={take} onLeave={() => inputRef?.focus()} />
+    <StartPage noTerminal bind:this={startPage} onTake={take} onLeave={() => inputRef?.focus()} />
   </div>
   <!-- The command bar's place. Its list lies over the page, as the bar's completions do, so nothing moves. -->
   <div class="empty-bar">

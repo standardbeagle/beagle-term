@@ -74,6 +74,7 @@ describe('the start page', () => {
   it('follows the look: asks for its next change until nothing more can change', async () => {
     show(StartPage, { onTake: vi.fn(), onLeave: vi.fn() });
     await settle();
+    expect(host.querySelector('h2')?.textContent).toBe('Your terminal is ready');
     expect(asked()).toHaveLength(1);
     expect(asked()[0].runId).toBeUndefined();
     await answer(look({ revision: 3, sources: [{ id: 'wsl', state: 'pending' }], entries: [row('agents', 'Claude')] }));
@@ -204,7 +205,7 @@ describe('a desktop with no terminal yet', () => {
     const props = open();
     await settle();
     await connections();
-    expect(host.textContent).toContain('Your terminal is ready');
+    expect(host.querySelector('h2')?.textContent).toBe('Start a terminal');
     expect(document.activeElement).toBe(input());
     expect(host.querySelector('.autocomplete-item')).toBeNull();
     await key('Enter');

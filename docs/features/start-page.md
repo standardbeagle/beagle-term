@@ -1,7 +1,7 @@
 # The start page
 
-Until something has been run in a desktop, it shows the start page. The page shows that the terminal is ready and lists
-what was found on this computer to start with. Nothing starts or connects until the person chooses it.
+Until something has been run in a desktop, it shows the start page. The heading is "Your terminal is ready", or
+"Start a terminal" on a desktop that has none. Below it the page lists what was found on this computer to start with. Nothing starts or connects until the person chooses it.
 
 | Part | Where |
 | --- | --- |

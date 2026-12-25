@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
-   * What an empty desktop shows above its command bar (docs/features/start-page.md): that the terminal is ready, and what
-   * the session server found on this computer to start with. It never takes the focus by itself: Tab in an empty command
+   * What an empty desktop shows above its command bar (docs/features/start-page.md): that the terminal is ready,
+   * or that there is none to start in yet, and what the session server found on this computer to start with. It never takes the focus by itself: Tab in an empty command
    * bar comes here (`enter`), Esc goes back, and Tab goes on.
    */
   import { onDestroy } from 'svelte';
@@ -9,11 +9,13 @@
   import { detailOf, markOf, noteFor, type StartEntry, type StartNote } from '$lib/utils/start-found';
 
   interface Props {
+    /** The desktop has no terminal: the page then says to start one. */
+    noTerminal?: boolean;
     onTake: (entry: StartEntry) => void;
     /** Back to the command bar. */
     onLeave: () => void;
   }
-  let { onTake, onLeave }: Props = $props();
+  let { noTerminal = false, onTake, onLeave }: Props = $props();
 
   const look = startLook();
   onDestroy(() => look.stop());
@@ -71,7 +73,7 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section class="start-page" data-testid="start-page" aria-labelledby="start-title" bind:this={page} onkeydown={onKeydown}>
-  <h2 id="start-title">Your terminal is ready</h2>
+  <h2 id="start-title">{noTerminal ? 'Start a terminal' : 'Your terminal is ready'}</h2>
   <p class="lead">Type a command, or start with something found on this computer.</p>
   {#if entries.length > 0}
     <h3>Found on this computer</h3>

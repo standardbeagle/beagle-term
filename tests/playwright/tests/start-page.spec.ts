@@ -233,6 +233,7 @@ test('a desktop whose last terminal ended has the page over a bar that opens the
   const bar = page.locator(`${active} .autocomplete-input`);
   await expect(bar).toBeVisible({ timeout: 10_000 });
   await expect(bar).toBeFocused();
+  await expect(startPage(page).getByRole('heading', { name: 'Start a terminal', exact: true })).toBeVisible();
   await expect(rows(page)).toHaveCount(6);
   await expect(page.locator(`${active} .autocomplete-item`)).toHaveCount(0);
   await bar.press('ArrowDown');
