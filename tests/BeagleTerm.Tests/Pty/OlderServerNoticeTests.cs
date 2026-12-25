@@ -256,7 +256,7 @@ public class OlderServerNoticeTests
             if (c.ReplacementConfirmer is RefuseServerReplacement) c.ReplacementConfirmer = new UpgradesByItself();
             if (!await c.ConfirmDeploymentAsync(ServerDeployment.Evaluate("/embedded", Local, Remote, socketRunning: true), Local, Remote, CancellationToken.None))
                 return;
-            // A second one would be the fault: let it through, so that the test ends and says so.
+            // A second one would be the fault. It comes up, and nothing is ever offered.
             if (Interlocked.Increment(ref upgrades) == 1) throw new IOException("the swap did not answer");
         };
 
@@ -266,6 +266,48 @@ public class OlderServerNoticeTests
         Assert.Equal(ServerReplacementAnswer.Declined, notice.Answer);
         Assert.NotNull(notice.UpgradeFailure);
         Assert.Equal(1, upgrades);
+    }
+
+    /// <summary>
+    /// The server refuses the upgrade over a save, saves, and then waits for a chat's turn when the connection is lost: that the upgrade
+    /// was tried before does not end it, and it goes on over the next connection.
+    /// </summary>
+    [Fact]
+    public async Task ARefusedUpgradeThatThenWaitsForChats_GoesOnOverTheNextConnection()
+    {
+        using var manager = new FakeHostManager();
+        var announced = System.Threading.Channels.Channel.CreateUnbounded<FakeHostConnection>();
+        var refused = 0; // looks at the server since it refused
+        manager.Host = async c =>
+        {
+            object Answer(string method)
+            {
+                if (method == "server.announceShutdown") announced.Writer.TryWrite(c);
+                if (method != "server.shutdownPreview")
+                    return new { id = "sd-1", pending = true, plan = new { id = "sd-1", action = "replace", untilIdle = true } };
+                return (Volatile.Read(ref refused) == 0 ? 0 : Interlocked.Increment(ref refused)) switch
+                {
+                    0 => new { total = 0, liveUpgrade = true, noImpact = true },
+                    2 => new { total = 0, liveUpgrade = true, noImpact = true, notSaved = "the disk is full" },
+                    _ => new { total = 0, liveUpgrade = true, noImpact = false, defer = true, chats = 1,
+                        chatClasses = new { defers = 1, resumes = 0, asks = 0 } },
+                };
+            }
+            c.Answers(Answer);
+            if (c.ReplacementConfirmer is RefuseServerReplacement) c.ReplacementConfirmer = new UpgradesByItself();
+            if (!await c.ConfirmDeploymentAsync(ServerDeployment.Evaluate("/embedded", Local, Remote, socketRunning: true), Local, Remote, CancellationToken.None))
+                return;
+            Volatile.Write(ref refused, 1);
+            c.RefusesTheUpgrade(Answer);
+        };
+
+        await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        var first = await announced.Reader.ReadAsync().AsTask().WaitAsync(TestTimeouts.Hang);
+        first.Drop();
+
+        FakeHostConnection next;
+        do next = await announced.Reader.ReadAsync().AsTask().WaitAsync(TestTimeouts.Hang);
+        while (ReferenceEquals(first, next));
     }
 
     [Fact]
