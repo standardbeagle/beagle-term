@@ -6,6 +6,8 @@
  * Protocol (window.postMessage, every message carries __bt: 1):
  *   parent -> page   { id, cmd, args }
  *   page   -> parent { id, ok: true, result } | { id, ok: false, error }     (the reply)
+ *   page   -> parent { got: id, doc }                                        (this document has the command)
+ *   page   -> parent { event: 'start', doc }                                 (a new document takes commands)
  *   page   -> parent { event: 'ready' | 'url' | 'navigate', ... }            (unsolicited)
  *   page   -> parent { event: 'telemetry', events: [...], dropped }        (batched, at most every 100ms)
  * Telemetry (console, uncaught errors, network, navigations) is what `bctl browser watch` streams; the
@@ -23,6 +25,9 @@
     msg.__bt = 1;
     try { parentWin.postMessage(msg, '*'); } catch (e) { /* parent gone */ }
   }
+
+  /** Names this document: a command an earlier one had is not answered here. */
+  var doc = Math.random().toString(36).slice(2) + Date.now().toString(36);
 
   // ---- serialising --------------------------------------------------------------------------
   var MAX_RESULT = 100000;
@@ -480,12 +485,14 @@
     },
     back: function () { setTimeout(function () { history.back(); }, 0); return { ok: true }; },
     forward: function () { setTimeout(function () { history.forward(); }, 0); return { ok: true }; },
+    hello: function () { return { ok: true }; },
     reload: function () { setTimeout(function () { location.reload(); }, 0); return { ok: true }; }
   };
 
   window.addEventListener('message', function (e) {
     var m = e.data;
     if (e.source !== parentWin || !m || m.__bt !== 1 || m.id === undefined || !m.cmd) return;
+    post({ got: m.id, doc: doc });
     var fn = commands[m.cmd];
     if (!fn) { post({ id: m.id, ok: false, error: 'unknown command ' + m.cmd }); return; }
     try {
@@ -496,6 +503,8 @@
       post({ id: m.id, ok: false, error: String(err && err.message || err) });
     }
   });
+
+  post({ event: 'start', doc: doc });
 
   // ---- keeping the panel's address bar honest and leaving the proxied origin ------------------
   function announce(event) { post({ event: event, url: location.href, title: document.title }); }

@@ -38,6 +38,7 @@ import FleetPanel from './FleetPanel.svelte';
 import FleetHostCard from './FleetHostCard.svelte';
 import FleetDockLines from './FleetDockLines.svelte';
 import FleetStats from './FleetStats.svelte';
+import { calendarDay } from '$lib/utils/formats.svelte';
 import { fixtureSnapshot, NOW } from './fleet-fixtures';
 import { fleetAllocationStore } from '$lib/stores/fleet-allocation.svelte';
 import { fleetLeaseStore } from '$lib/stores/fleet-leases.svelte';
@@ -378,7 +379,8 @@ describe('FleetDockLines (the dock\'s fleet section)', () => {
 
   it('draws ONE line per physical host with its state, cpu and memory sparklines, agents and runs', async () => {
     const onOpen = vi.fn();
-    render(FleetDockLines, { snapshot: fixtureSnapshot({ usage }), onOpen });
+    const allocations = fixtureSnapshot().allocations.map((a) => (a.id === 'r1' || a.id === 'r2' ? { ...a, group: 'test' as const } : a));
+    render(FleetDockLines, { snapshot: fixtureSnapshot({ usage, allocations }), onOpen });
     await settle();
     const lines = [...host!.querySelectorAll<HTMLElement>('[data-testid="dock-fleet-host"]')];
     expect(lines.map((l) => [l.dataset.host, l.dataset.state])).toEqual([
@@ -393,8 +395,8 @@ describe('FleetDockLines (the dock\'s fleet section)', () => {
     expect(path.split('M').filter(Boolean)).toHaveLength(1);
     expect(hub.querySelectorAll('[data-testid="fleet-sparkline"]')[0].querySelectorAll('circle.lone')).toHaveLength(1);
     expect(hub.querySelector('[data-testid="dock-fleet-agents"]')!.textContent).toBe('3');
-    expect(hub.querySelector('[data-testid="dock-fleet-runs"]')!.textContent).toBe('2·1');
-    expect(hub.getAttribute('aria-label')).toBe('hub, ok, CPU 40%, memory 50%, agents 3 of 4, 2 running, 1 waiting. Open the Fleet panel at hub');
+    expect(hub.querySelector('[data-testid="dock-fleet-runs"]')!.textContent).toBe('1·1');
+    expect(hub.getAttribute('aria-label')).toBe('hub, ok, CPU 40%, memory 50%, agents 3 of 4, 1 running, 1 waiting. Open the Fleet panel at hub');
 
     // Over capacity: the scale widens, a dashed 100% line is drawn and the name says so.
     const ab = lines[1].querySelector('[data-testid="fleet-sparkline"]')!;
@@ -524,6 +526,9 @@ describe('FleetStats (the efficiency view)', () => {
     expect(asked.find((a) => a.type === 'fleet:stats')!.payload).toEqual({ days: 2 });
     expect(q('[data-testid="fleet-stats-trend"]').dataset.verdict).toBe('not-enough-data');
     expect(q('[data-testid="fleet-stats-chart"]').querySelectorAll('rect.bar')).toHaveLength(2);
+    // Days are the reader's to read: never the wire's "2026-12-03".
+    expect(q('[data-testid="fleet-stats"]').textContent).not.toContain('2026-12-0');
+    expect(q('[data-testid="fleet-stats-chart"]').querySelector('title')!.textContent).toBe(`${calendarDay('2026-12-03')}: 10 runs`);
     const rows = [...host!.querySelectorAll<HTMLElement>('[data-testid="fleet-stats-host"]')];
     expect(rows.map((r) => [...r.querySelectorAll('td')].map((td) => td.textContent))).toEqual([
       ['buildhost3', '15', '30', '0s', '10m', '25%', '2x', '1+2? (5%)', '6', '4'],

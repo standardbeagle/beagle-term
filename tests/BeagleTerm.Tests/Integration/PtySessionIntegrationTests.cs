@@ -219,7 +219,7 @@ public class PtySessionIntegrationTests : IAsyncLifetime
 
         // Subscribe for echo output
         var echoReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var collectedData = new StringBuilder();
+        var collectedData = new TextCollector();
 
         bool MarkerFound() =>
             AnsiCsi.Replace(collectedData.ToString(), string.Empty)
@@ -395,7 +395,7 @@ public class PtySessionIntegrationTests : IAsyncLifetime
         // Subscribe BEFORE attach: the attach handler writes its reply and then paints the screen,
         // so a handler registered only after the reply can miss the very paint it needs as its
         // readiness signal.
-        var collectedData = new StringBuilder();
+        var collectedData = new TextCollector();
 
         string Stripped() => AnsiCsi.Replace(collectedData.ToString(), string.Empty);
         // Control characters escaped: a raw ESC hides exactly the sequence that defeated the
@@ -602,7 +602,7 @@ public class PtySessionIntegrationTests : IAsyncLifetime
 
         // Subscribe BEFORE creating the session — for a fast-exiting command,
         // output and exit notifications may arrive before session.create returns.
-        var outputData = new StringBuilder();
+        var outputData = new TextCollector();
         var exitReceivedAt = DateTime.MinValue;
         var lastOutputAt = DateTime.MinValue;
         var sessionIdHolder = new string[1]; // mutable ref for closure

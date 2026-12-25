@@ -146,6 +146,7 @@
     refreshing = true;
     try {
       const check = updater.check({ manual: true }).catch(() => 'current' as const);
+      readScopes();
       if (store) await store.refresh();
       else if (session.kind !== 'ready' && session.kind !== 'starting') await begin();
       await check;
@@ -178,11 +179,18 @@
 
   async function begin(): Promise<void> {
     session = { kind: 'starting' };
-    transport ??= given ?? (await chooseTransport());
-    const state = await transport.start();
+    let state: SessionState;
+    try {
+      transport ??= given ?? (await chooseTransport());
+      state = await transport.start();
+    } catch (error) {
+      // Its parts are loaded on the way. Left to throw, the page said "Connecting" for good, with nothing to press.
+      console.error('[mobile] could not start', error);
+      state = { kind: 'error', message: 'This page did not load completely. Check the connection, then try again.' };
+    }
     if (destroyed) return;
     session = state;
-    if (state.kind !== 'ready') return;
+    if (state.kind !== 'ready' || !transport) return;
     if (transport.name === 'paired' && !pushClient) {
       const client = givenPush ?? createPushClient();
       pushClient = client;
@@ -192,14 +200,15 @@
     }
     if (transport.name === 'paired') approvals ??= givenApprovals ?? createApprovals();
     store?.stop();
-    const next = createMobileInbox(transport, { approvals });
+    const where = () => [view, project?.id, store?.opened?.processId, chats?.opened?.chatId].join('\u0000');
+    const next = createMobileInbox(transport, { approvals, where });
     next.start();
     store = next;
     chats?.stop();
     chats = createMobileChats(transport, () => [
       null,
       ...next.remoteHosts.filter((h) => h.state === 'online').map((h) => h.sessionManagerId)
-    ]);
+    ], where);
     wireUpdates(transport);
     // A device revoked (or expired) while the page is open: back to the pairing screen, nothing more asked.
     unsubLost ??=
@@ -223,7 +232,9 @@
     const onHash = () => (focusRef = refFromHash(location.hash));
     // Back on screen: what the notifications said is in front of the user, so they (and the badge) go.
     const onVisible = () => {
-      if (document.visibilityState === 'visible') void pushClient?.clearShown().catch(() => {});
+      if (document.visibilityState !== 'visible') return;
+      void pushClient?.clearShown().catch(() => {});
+      readScopes(); // turned on at the computer meanwhile
     };
     window.addEventListener('hashchange', onHash);
     document.addEventListener('visibilitychange', onVisible);
@@ -245,7 +256,11 @@
   // The terminal may be listed a moment after the first listing, so it is tried as the list fills, for a while.
   const resumeUntil = Date.now() + RESUME_WAIT_MS;
   let scrolled = false;
+  // The user going anywhere else first ends it: the old terminal must not come up over what they are typing into.
   $effect(() => {
+    const elsewhere = !!store?.opened || !!store?.messagesFor || !!chats?.opened || !!project || drawerOpen || addonsOpen
+      || whatsNewOpen || view !== resume?.view;
+    if (elsewhere) resume = null;
     if (!resume || !store?.listed || !inbox) return;
     const r = resume;
     if (!scrolled && r.scrollTop && scrollEl) {
@@ -253,7 +268,14 @@
       const el = scrollEl;
       requestAnimationFrame(() => (el.scrollTop = r.scrollTop));
     }
-    if (!r.opened || store.open(r.opened) || Date.now() > resumeUntil) resume = null;
+    const id = r.opened;
+    if (!id) { resume = null; return; }
+    // After this effect, not in it: open() flushes, and a flush inside a running effect breaks the effect's own reads.
+    const from = store;
+    queueMicrotask(() => {
+      if (destroyed || resume !== r || store !== from) return;
+      if (from.open(id) || Date.now() > resumeUntil) resume = null;
+    });
   });
   /** The row the notification points at, once the inbox shows it. */
   const focusKey = $derived(inbox ? rowKeyForRef(focusRef, inbox) : null);
@@ -269,9 +291,13 @@
   let scopes = $state<readonly string[]>(['observe', 'respond']);
   const openedChat = $derived(chats?.opened ?? null);
   $effect(() => {
-    if ((!opened && !project && !openedChat && !addonsOpen && view !== 'chats') || !transport) return;
-    void transport.scopes().then((s) => (scopes = s)).catch(() => {});
+    if ((!opened && !project && !openedChat && !addonsOpen && view !== 'chats' && view !== 'terminals') || !transport) return;
+    readScopes();
   });
+  /** What the phone may do is known; until then nothing says that it may not. */
+  let scopesRead = $state(false);
+  const canRun = $derived(scopesRead ? scopes.includes('terminal') : null);
+  const readScopes = (): void => void transport?.scopes().then((s) => { scopes = s; scopesRead = true; }).catch(() => {});
   /** Chats that wait on the user, for the dock's count. */
   const chatsWaiting = $derived(chats ? chats.chats.filter((c) => !c.exited && c.waiting > 0).length : 0);
   /** A chat's project, for the open chat's title. */
@@ -336,12 +362,12 @@
         <button type="button" class="primary" onclick={() => void begin()}>Try again</button>
       </section>
     {:else if store && chats && view === 'chats'}
-      <ChatsView {chats} {scopes} hostName={chatHostName} />
+      <ChatsView {chats} {scopes} {approvals} onscopes={readScopes} hostName={chatHostName} />
     {:else if store && inbox && view === 'terminals'}
       {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}
         <p class="banner" role="alert" data-testid="mobile-unreachable"><strong>{hostName(h)}</strong> {h.reason}</p>
       {/each}
-      <TerminalsView {store} onproject={(g) => (project = g)} />
+      <TerminalsView {store} {canRun} onscopes={readScopes} onproject={(g) => (project = g)} />
     {:else if store && inbox}
       {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}
         <p class="banner" role="alert" data-testid="mobile-unreachable"><strong>{hostName(h)}</strong> {h.reason}</p>
@@ -424,7 +450,7 @@
   {#if store && project && !opened && !openedChat}
     {#key project.id}
       <ProjectScreen {store} transport={transport ?? undefined} {scopes} group={project} onclose={() => (project = null)}
-        chats={chats ?? undefined} />
+        {canRun} chats={chats ?? undefined} {approvals} onscopes={readScopes} />
     {/key}
   {/if}
 
@@ -448,6 +474,7 @@
     {#key opened.processId}
       <TerminalView {transport} {scopes} name={terminalName(opened)} onclose={() => store?.close()}
         target={{ processId: opened.processId, sessionManagerId: opened.via, agent: opened.agent }}
+        takeLine={() => store?.run.takeLine(opened!.processId) ?? null} onunrun={(line) => store?.run.giveBack(line)}
         when={store.openedListed ? knownTime(opened) : null} now={store.now}
         unread={opened.unread ?? 0} onmessages={() => store?.showMessages(opened!.processId)} />
     {/key}

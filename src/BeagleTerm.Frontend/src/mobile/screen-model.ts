@@ -212,14 +212,47 @@ export function quickAnswers(screen: ScreenState | null): QuickAnswer[] {
   return [];
 }
 
+/** The row the selection stands on is marked, and the mark moves without the question changing. */
+const SELECTION_MARK = /[❯>›●▶]/g;
+
+/**
+ * The question {@link quickAnswers} offers answers to, as text to compare with later: what is drawn above and in its
+ * choice, without the selection mark. Menus reuse their entries ("1. Yes"), so two questions differ only in what stands
+ * above. Null when the screen offers no choice.
+ */
+export function questionAsked(screen: ScreenState | null): string | null {
+  const answers = quickAnswers(screen);
+  if (!screen || !answers.length) return null;
+  let bottom = screen.rows;
+  while (bottom > 0 && !(screen.lines[bottom - 1] ?? '').trim()) bottom--;
+  const from = Math.max(0, bottom - MENU_REACH);
+  let end = screen.cursor.row;
+  if (answers[0].keys === '1') {
+    // Below the last entry is the menu's footer, which may tick while the question stands.
+    const last = answers[answers.length - 1].keys;
+    end = bottom - 1;
+    while (end > from && MENU_ROW.exec(screen.lines[end] ?? '')?.[1] !== last) end--;
+  }
+  return screen.lines.slice(from, end + 1).map((l) => l.replace(SELECTION_MARK, '').trim()).filter(Boolean).join('\n');
+}
+
 /**
  * The same answers, read from a terminal's prompt PREVIEW (the redacted bottom lines the inbox shows for a terminal
  * that waits): what lets the inbox card answer in one tap without opening the screen. The cursor is taken to be on
  * the last line, where a yes/no prompt waits.
  */
 export function quickAnswersFromLines(lines: readonly string[] | undefined): QuickAnswer[] {
-  if (!lines?.length) return [];
-  return quickAnswers({
+  return quickAnswers(screenOfLines(lines));
+}
+
+/** {@link questionAsked}, read from a prompt preview. */
+export function questionInLines(lines: readonly string[] | undefined): string | null {
+  return questionAsked(screenOfLines(lines));
+}
+
+function screenOfLines(lines: readonly string[] | undefined): ScreenState | null {
+  if (!lines?.length) return null;
+  return {
     cols: Math.max(1, ...lines.map((l) => l.length)),
     rows: lines.length,
     lines: [...lines],
@@ -232,7 +265,7 @@ export function quickAnswersFromLines(lines: readonly string[] | undefined): Qui
     exited: false,
     exitCode: null,
     seq: 0
-  });
+  };
 }
 
 // ---- the key bar -----------------------------------------------------------------------------------
@@ -288,6 +321,12 @@ export function refusalText(code: string | null | undefined, message?: string): 
       return 'This terminal has ended.';
     case 'timed-out':
       return 'It did not come back to its prompt in time. Nothing was typed.';
+    case 'question':
+      return 'It is asking something. Nothing was typed.';
+    case 'not-at-prompt':
+      return 'It is not at its prompt. Nothing was typed.';
+    case 'cannot-check':
+      return 'BeagleTerm on that computer is too old to wait for the prompt. Tap Send when you see it.';
     case 'busy':
       return 'It is busy. Nothing was typed.';
     case 'queue-full':

@@ -68,6 +68,28 @@ public sealed class BacklogRpcTests : IDisposable
         reply.TryGetProperty("error", out var e) ? e.GetProperty("data").GetProperty("reason").GetString() : null;
 
     [Fact]
+    public async Task An_add_from_a_window_is_remembered_and_one_from_an_agent_is_not()
+    {
+        var window = NewPeer(window: true);
+        await CallAsync(window, "backlog.list", new { });
+        await CallAsync(window, "backlog.add",
+            new { project = "beagle-term", prompt = "y", agent = "agy", priority = "high", source = new { kind = "window" } });
+        await CallAsync(window, "backlog.choseHost", new { host = "dev@build:22" });
+        // Whatever an agent says its item came from, and whichever host it names.
+        var agent = NewPeer();
+        await CallAsync(agent, "backlog.add",
+            new { project = "beagle-term", prompt = "x", agent = "claude", priority = "low", source = new { kind = "window" } });
+        Assert.Equal("window-only", Reason(await CallAsync(agent, "backlog.choseHost", new { host = "local" })));
+
+        var choices = (await CallAsync(window, "backlog.list", new { })).GetProperty("result").GetProperty("choices");
+
+        var one = Assert.Single(choices.GetProperty("projects").EnumerateArray());
+        Assert.Equal(("agy", "high"), (one.GetProperty("agent").GetString(), one.GetProperty("priority").GetString()));
+        Assert.Equal("dev@build:22", choices.GetProperty("host").GetProperty("host").GetString());
+        Assert.Equal("bad-request", Reason(await CallAsync(window, "backlog.choseHost", new { host = "a\nb" })));
+    }
+
+    [Fact]
     public async Task Add_resolves_a_project_by_name_and_queues_a_claude_session_by_default()
     {
         var reply = await CallAsync(NewPeer(), "backlog.add", new { project = "beagle-term", prompt = "Fix the login bug\nDetails…" });
@@ -81,6 +103,28 @@ public sealed class BacklogRpcTests : IDisposable
         Assert.Equal("Fix the login bug", item.GetProperty("title").GetString());
         Assert.Equal("client", item.GetProperty("source").GetProperty("kind").GetString());
         Assert.StartsWith("bl_", item.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task An_item_removed_as_another_change_to_it_is_announced_is_last_said_gone()
+    {
+        var window = NewPeer();
+        await CallAsync(window, "backlog.list", new { subscribe = true });
+        var added = await CallAsync(NewPeer(), "backlog.add", new { project = "beagle-term", prompt = "x" });
+        var id = added.GetProperty("result").GetProperty("item").GetProperty("id").GetString()!;
+        window.Sink.SetLength(0);
+        var say = _handler.Service.Changed!;
+        _handler.Service.Changed = i =>
+        {
+            _handler.Service.Changed = say;
+            Assert.Equal(BacklogService.Outcome.Done, _handler.Service.Remove(id));
+            say(i);
+        };
+
+        await CallAsync(NewPeer(), "backlog.update", new { id, prompt = "y" });
+
+        var last = Frames(window).Last(f => f.GetProperty("method").GetString() is "backlog.changed" or "backlog.removed");
+        Assert.Equal("backlog.removed", last.GetProperty("method").GetString());
     }
 
     [Fact]

@@ -371,6 +371,31 @@ public sealed class FleetRpcHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task ADaemonThatHandsOver_DoesNotWriteItsLeasesOverTheNextOnes_AndSavesThemWhenItCarriesOn()
+    {
+        var file = Path.Combine(_dir, "fleet-resources.json");
+        var (_, a) = Terminal();
+        var (_, b) = Terminal();
+        using var old = new Rig(this, owner: true, file);
+        await Call(old, old.NewPeer(), "fleet.lease", new { target = "basebox-win", callerToken = a });
+        var waiter = old.NewPeer();
+        await Call(old, waiter, "fleet.lease", new { target = "basebox-win", callerToken = b, whileConnected = true });
+
+        Assert.True(old.Handler.HoldWrites());
+        using var next = new Rig(this, owner: true, file);
+        var added = Lease(await Call(next, next.NewPeer(), "fleet.lease", new { target = "basebox2-win", callerToken = a })).GetProperty("id").GetString();
+        // The connection ends with the old daemon, which shortens the lease it waited for in its own table.
+        old.Handler.CleanupClient(waiter.Client.Id);
+
+        IReadOnlyList<FleetLeaseRecord> Saved() => FleetLeaseFile.Beside(new FleetResourceFile(file)).Load();
+        Assert.Contains(Saved(), l => l.Id == added);
+
+        old.Handler.ResumeWrites();
+        Assert.DoesNotContain(Saved(), l => l.Id == added);
+        Assert.Equal(2, Saved().Count);
+    }
+
+    [Fact]
     public async Task AnUnrenewedLease_IsSweptOnTheTimer()
     {
         var time = new FakeTimeProvider();
@@ -383,6 +408,38 @@ public sealed class FleetRpcHandlerTests : IDisposable
         Assert.Empty(rig.Table!.Leases());
         Assert.Contains("expired", JsonSerializer.Serialize(
             Assert.Single(rig.Bus.Recent(EventFilter.Everything), e => e.Type == EventTypes.FleetReleased).Data));
+    }
+
+    [Fact]
+    public async Task ACommandsSilence_ReachesTheDaemonThatJudgesIt_WithAnAddressForItsHolder_AndNotFromAnOldCopy()
+    {
+        var time = new FakeTimeProvider();
+        using var hub = new Rig(this, owner: true, time: time);
+        using var home = new Rig(this, owner: false, time: time);
+        var (pid, token) = Terminal();
+        var lease = Lease(await Call(hub, hub.NewPeer(), "fleet.lease", new { target = "basebox-win", callerToken = token, ttlMs = 3_600_000 })).GetProperty("id").GetString();
+        async Task<JsonElement> Row()
+        {
+            var status = (await Call(hub, hub.NewPeer(), "fleet.status", new { })).GetProperty("result");
+            Assert.True((await Call(home, home.NewWindow(), "fleet.leaseRows", new { hub = "basehub", hubAddress = "me@basehub:22", status })).GetProperty("result").GetProperty("used").GetBoolean());
+            return Assert.Single(status.GetProperty("leases").EnumerateArray());
+        }
+        // An older bctl reports nothing of its command.
+        await Call(hub, hub.NewPeer(), "fleet.renew", new { leaseId = lease, callerToken = token });
+        Assert.False((await Row()).GetProperty("measured").GetBoolean());
+
+        await Call(hub, hub.NewPeer(), "fleet.renew", new { leaseId = lease, active = true, callerToken = token });
+        var worked = time.GetUtcNow();
+        time.Advance(FleetLeaseTable.QuietAfter);
+        await Call(hub, hub.NewPeer(), "fleet.renew", new { leaseId = lease, active = false, callerToken = token });
+        Assert.Equal(worked.ToUnixTimeMilliseconds(), (await Row()).GetProperty("quietSince").GetInt64());
+
+        var seen = Assert.Single(home.Handler.CurrentLeases());
+        Assert.Equal((true, worked, "basehub", "me@basehub:22", pid), (seen.Measured, seen.QuietSince!.Value, seen.Holder.Host, seen.Holder.Address, seen.Holder.ProcessId));
+        // A window that stopped bringing it: still shown, no longer judged.
+        time.Advance(FleetRpcHandler.MirrorFor + TimeSpan.FromSeconds(1));
+        Assert.Empty(home.Handler.CurrentLeases());
+        Assert.Single(home.Handler.PanelLeases());
     }
 
     // ---- a daemon that does not own the table ---------------------------------------------------
@@ -689,6 +746,183 @@ public sealed class FleetRpcHandlerTests : IDisposable
         Assert.Equal("fleet.release", release.GetProperty("method").GetString());
         Assert.Equal(pid, release.GetProperty("processId").GetString());
         Assert.Equal("lease-9", release.GetProperty("params").GetProperty("leaseId").GetString());
+    }
+
+    private async Task<Rig> ElsewhereAsync(FakeTimeProvider? time = null, Func<string, bool>? isLive = null) => new(this, owner: false, time: time, isLive: isLive,
+        allocations: await FleetAllocationRpcTests.NewAllocations(new FleetAllocationRpcTests.FakeLauncher(), aggregates: false));
+
+    private static void AssertGivesUpAll(JsonElement asked, string pid)
+    {
+        Assert.Equal("fleet.unreserve", asked.GetProperty("method").GetString());
+        Assert.Equal(pid, asked.GetProperty("processId").GetString());
+        Assert.True(asked.GetProperty("params").GetProperty("all").GetBoolean());
+    }
+
+    /// <summary>
+    /// The window that was asked closed before it answered, and the owner had granted the reservation: it has no TTL, and nothing
+    /// here knew of it. The terminal's exit gives it back.
+    /// </summary>
+    [Fact]
+    public async Task Elsewhere_AReservationThatGotNoAnswer_EndsWithItsTerminal()
+    {
+        using var rig = await ElsewhereAsync();
+        var (pid, token) = Terminal();
+        var first = rig.NewWindow();
+        var reserving = Call(rig, rig.NewPeer(), "fleet.reserve", new { machine = "another", kind = "build", callerToken = token });
+        await Requested(first, 0, reserving);
+        var second = rig.NewWindow();
+        rig.Feed.Unsubscribe(first.Client.Id);
+        rig.Handler.CleanupClient(first.Client.Id);
+        Assert.Equal("window-gone", Reason(await reserving.WaitAsync(Bound)));
+
+        _live.Remove(pid);
+        rig.Handler.OnProcessGone(pid);
+
+        AssertGivesUpAll(await Requested(second, 0), pid);
+    }
+
+    /// <summary>
+    /// No window was there when the terminal ended, or the one that was could not reach the owner. The give-back is kept, and
+    /// every window that appears is asked once: each knows its own owner. The terminal came from the daemon before a live
+    /// upgrade, so this one never saw it reserve.
+    /// </summary>
+    [Fact]
+    public async Task Elsewhere_AGiveBackNoWindowCarried_IsAskedAgain_UntilEachHas()
+    {
+        var time = new FakeTimeProvider();
+        using var rig = await ElsewhereAsync(time);
+        const string pid = "p-adopted";
+        rig.Handler.OnProcessesAdopted([pid]);
+        rig.Handler.OnProcessGone(pid);
+        await rig.Handler.GivenBack.WaitAsync(Bound);
+
+        var window = rig.NewWindow();
+        time.Advance(FleetRpcHandler.OwedRetryEvery);
+        var asked = await Requested(window, 0);
+        AssertGivesUpAll(asked, pid);
+        await Answer(rig, window, asked.GetProperty("forwardId").GetString()!, new { ok = false, reason = "unreachable" });
+        await rig.Handler.GivenBack.WaitAsync(Bound);
+
+        time.Advance(FleetRpcHandler.OwedRetryEvery);
+        asked = await Requested(window, 1);
+        AssertGivesUpAll(asked, pid);
+        await Answer(rig, window, asked.GetProperty("forwardId").GetString()!, new { ok = true, result = new { released = Array.Empty<object>() } });
+        await rig.Handler.GivenBack.WaitAsync(Bound);
+
+        var another = rig.NewWindow();
+        time.Advance(FleetRpcHandler.OwedRetryEvery);
+        AssertGivesUpAll(await Requested(another, 0), pid);
+        Assert.Equal(2, window.Frames().Count(f => f.TryGetProperty("method", out var m) && m.GetString() == "fleet.forwardRequested"));
+    }
+
+    private static int Forwards(Peer window, string method) => window.Frames().Count(f =>
+        f.TryGetProperty("method", out var m) && m.GetString() == "fleet.forwardRequested" && f.GetProperty("params").GetProperty("method").GetString() == method);
+
+    private static readonly object Reserved = new { ok = true, result = new { allocation = new { id = "fa-2", state = "running" } } };
+
+    /// <summary>
+    /// A chat that rested runs again under its id. A give-back of what it had before names everything the id holds: the one
+    /// still owed must not end what it reserved since, through this window or one that appears later.
+    /// </summary>
+    [Fact]
+    public async Task Elsewhere_ATerminalThatRunsAgainAndReserves_IsNotGivenBack()
+    {
+        var time = new FakeTimeProvider();
+        using var rig = await ElsewhereAsync(time);
+        var (pid, token) = Terminal();
+        rig.Handler.OnProcessesAdopted([pid]);
+        _live.Remove(pid);
+        rig.Handler.OnProcessGone(pid);
+        await rig.Handler.GivenBack.WaitAsync(Bound);
+
+        _live.Add(pid);
+        var window = rig.NewWindow();
+        var reserving = Call(rig, rig.NewPeer(), "fleet.reserve", new { machine = "another", kind = "build", callerToken = token });
+        var asked = await Requested(window, 0, reserving);
+        Assert.Equal("fleet.reserve", asked.GetProperty("method").GetString());
+        await Answer(rig, window, asked.GetProperty("forwardId").GetString()!, Reserved);
+        await reserving.WaitAsync(Bound);
+
+        var another = rig.NewWindow();
+        rig.Handler.RetryOwed();
+        await rig.Handler.GivenBack.WaitAsync(Bound);
+        Assert.Equal(0, Forwards(window, "fleet.unreserve") + Forwards(another, "fleet.unreserve"));
+
+        // Its next exit gives back both.
+        _live.Remove(pid);
+        rig.Handler.OnProcessGone(pid);
+        AssertGivesUpAll(await Requested(another, 0), pid);
+    }
+
+    /// <summary>It runs again and exits just as its give-back is taken for no longer needed: the exit found no record, so the give-back stands.</summary>
+    [Fact]
+    public async Task Elsewhere_ATerminalThatExitsAgainAsItsGiveBackIsDropped_IsStillGivenBack()
+    {
+        var (pid, _) = Terminal();
+        Rig? rig = null;
+        var exitsNow = false;
+        bool Live(string id)
+        {
+            if (!exitsNow || id != pid) return _live.Contains(id);
+            exitsNow = false;
+            _live.Remove(pid);
+            rig!.Handler.OnProcessGone(pid);
+            return true; // what was true when it was asked
+        }
+        using var elsewhere = rig = await ElsewhereAsync(isLive: Live);
+        rig.Handler.OnProcessesAdopted([pid]);
+        _live.Remove(pid);
+        rig.Handler.OnProcessGone(pid);
+        await rig.Handler.GivenBack.WaitAsync(Bound);
+
+        _live.Add(pid);
+        var window = rig.NewWindow();
+        exitsNow = true;
+        rig.Handler.RetryOwed();
+        AssertGivesUpAll(await Requested(window, 0), pid);
+    }
+
+    /// <summary>A give-back that a window already has is over before the new reservation is asked for, so it cannot end that one.</summary>
+    [Fact]
+    public async Task Elsewhere_AReservationWaitsForTheGiveBackOnItsWay()
+    {
+        using var rig = await ElsewhereAsync();
+        var (pid, token) = Terminal();
+        var window = rig.NewWindow();
+        rig.Handler.OnProcessesAdopted([pid]);
+        _live.Remove(pid);
+        rig.Handler.OnProcessGone(pid);
+        var givingBack = await Requested(window, 0);
+        AssertGivesUpAll(givingBack, pid);
+
+        _live.Add(pid);
+        var reserving = Call(rig, rig.NewPeer(), "fleet.reserve", new { machine = "another", kind = "build", callerToken = token });
+        Assert.Equal(0, Forwards(window, "fleet.reserve"));
+        await Answer(rig, window, givingBack.GetProperty("forwardId").GetString()!, new { ok = true, result = new { released = Array.Empty<object>() } });
+
+        var asked = await Requested(window, 1, reserving);
+        Assert.Equal("fleet.reserve", asked.GetProperty("method").GetString());
+        await Answer(rig, window, asked.GetProperty("forwardId").GetString()!, Reserved);
+        await reserving.WaitAsync(Bound);
+    }
+
+    /// <summary>A live upgrade takes a terminal out of the index while its request is with a window. It runs on, with what it reserved.</summary>
+    [Fact]
+    public async Task Elsewhere_ATerminalHandedOverWhileItReserves_KeepsItsReservation()
+    {
+        using var rig = await ElsewhereAsync();
+        var (pid, token) = Terminal();
+        var window = rig.NewWindow();
+        var reserving = Call(rig, rig.NewPeer(), "fleet.reserve", new { machine = "another", kind = "build", callerToken = token });
+        var asked = await Requested(window, 0, reserving);
+        rig.Handler.OnProcessesHandedOver([pid]);
+        _live.Remove(pid);
+        await Answer(rig, window, asked.GetProperty("forwardId").GetString()!, Reserved);
+        await reserving.WaitAsync(Bound);
+
+        rig.Handler.RetryOwed();
+        await rig.Handler.GivenBack.WaitAsync(Bound);
+        Assert.Equal(0, Forwards(window, "fleet.unreserve"));
     }
 
     [Fact]

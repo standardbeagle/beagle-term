@@ -136,7 +136,8 @@ public sealed partial class SessionServer
 
     private async Task WriteCrashNoteAsync(ManagedProcess p, HostPtyConnection host, PtyHostClient client)
     {
-        var manager = ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault();
+        var manager = ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault() is { } handed
+            ? handed with { WindowHeld = false } : null; // as the terminal's (NoteOf)
         // Its runspace is on another machine: nothing here can give the terminal its session back.
         if (manager?.ConnectionKind == nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote)) return;
 
@@ -233,6 +234,7 @@ public sealed partial class SessionServer
     {
         Activity = p.Activity is { Draft: not null } activity ? activity with { Draft = null } : p.Activity,
         HeldResume = p.HeldResume is { } held ? held.LeftToUser() : null,
+        WindowHeld = false, // who held it when the note was written says little about when it is read
     };
 
     /// <summary>
@@ -362,8 +364,9 @@ public sealed partial class SessionServer
         get
         {
             ReadingLeftForTests?.Invoke();
+            var unread = _hostUnread; // first: a pass names what is left before it clears this
             var ids = _left.Values.ToList();
-            return ([.. ids.OfType<string>()], _hostUnread || ids.Any(i => i is null));
+            return ([.. ids.OfType<string>()], unread || ids.Any(i => i is null));
         }
     }
 
@@ -419,6 +422,7 @@ public sealed partial class SessionServer
                     {
                         var all = _left.ToArray(); // gone, with all it held
                         _hostUnread = false;
+                        if (scan) HostScanned();
                         NoteLeft([], [.. all.Select(l => l.Key)]);
                         await _messageHandler.OnNeverTakenOverAsync([.. all.Select(l => l.Value).OfType<string>()]).ConfigureAwait(false);
                     }
@@ -462,7 +466,7 @@ public sealed partial class SessionServer
                 foreach (var l in tried.OfType<Left>()) _left[l.Session] = l.ProcessId ?? _left.GetValueOrDefault(l.Session);
                 NoteHeldElsewhere(client, listed);
                 if (unread) _hostUnread = false;
-                if (scan) _scanHost = false;
+                if (scan) HostScanned();
                 // One another server holds now has not ended.
                 var ended = gone.Except(listed.Select(s => s.Session)).Concat(tried.OfType<Ended>().Select(t => t.Session))
                     .Select(s => _left.GetValueOrDefault(s)).OfType<string>().ToList();
@@ -487,6 +491,8 @@ public sealed partial class SessionServer
     private Timer? _heldTimer;
     private Timer? _scanTimer;
     private volatile bool _scanHost;
+    /// <summary>That look is still to come: terminals nobody named may run in the host until then.</summary>
+    private volatile bool _hostScanDue;
 
     /// <summary>How often the host is asked whether another server let its terminals go.</summary>
     internal TimeSpan HeldElsewhereRetryEvery { get; set; } = TimeSpan.FromSeconds(30);
@@ -516,7 +522,21 @@ public sealed partial class SessionServer
     private void ScheduleHostScan()
     {
         lock (_leftLock)
-            _scanTimer ??= new Timer(_ => { _scanHost = true; _ = TakeOverLeftAsync(); }, null, HostScanDelay, Timeout.InfiniteTimeSpan);
+        {
+            // Again until one look came about: a host may not answer, and another pass may be under way.
+            _scanTimer ??= new Timer(_ => { _scanHost = true; _ = TakeOverLeftAsync(); }, null, HostScanDelay, HostScanDelay);
+            _hostScanDue = true;
+        }
+    }
+
+    private void HostScanned()
+    {
+        lock (_leftLock)
+        {
+            _scanHost = _hostScanDue = false;
+            _scanTimer?.Dispose();
+            _scanTimer = null;
+        }
     }
 
     private void StopHostWatches()
@@ -531,7 +551,7 @@ public sealed partial class SessionServer
     }
 
     private abstract record TakeOver(uint Session);
-    private sealed record Recovered(uint Session, CrashNote Note, HostPtyConnection Connection, IReadOnlyList<ReplayPiece> Replay) : TakeOver(Session);
+    private sealed record Recovered(uint Session, CrashNote Note, HostPtyConnection Connection, IReadOnlyList<ReplayPiece> Replay, bool Exited) : TakeOver(Session);
     /// <summary>Cannot be taken over, now or later: its terminal is ended.</summary>
     private sealed record Ended(uint Session) : TakeOver(Session);
     /// <summary>Did not answer in time: left running, and tried again (<see cref="TakeOverLeftAsync"/>).</summary>
@@ -589,7 +609,7 @@ public sealed partial class SessionServer
             if (pipe is not null)
             {
                 // Nothing of a pipe is replayed on the side: what the transcript lacks is read as live output, into the ring and the file.
-                return new Recovered(session.Session, note with { Process = note.Process with { PipeState = pipe } }, connection, []);
+                return new Recovered(session.Session, note with { Process = note.Process with { PipeState = pipe } }, connection, [], session.Exited);
             }
 
             // What the last server had put into its screen is replayed onto the screen here, silently, before anything observes the
@@ -624,7 +644,7 @@ public sealed partial class SessionServer
                 output.SetLength(0);
                 missing = 0;
             }
-            return new Recovered(session.Session, note, connection, replay);
+            return new Recovered(session.Session, note, connection, replay, session.Exited);
         }
         catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or PtyHostRequestException or InvalidDataException)
         {
@@ -735,6 +755,7 @@ public sealed partial class SessionServer
         return new AdoptionPackage(manifest, [.. terminals.Select(r => r.Connection)], [], [], [.. pipes.Select(r => r.Connection)])
         {
             Replays = [.. terminals.Select(r => r.Replay)],
+            Ended = taken.Where(r => r.Exited).Select(r => r.Note.Process!.Id).ToHashSet(StringComparer.Ordinal),
         };
     }
 

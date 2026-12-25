@@ -179,7 +179,8 @@ export interface DesktopOverlayState {
    * The closing teardown discards nothing, for all three providers: the stored transcript and
    * the desktop record of the chat being replaced survive the restart, and the reopened chat
    * retires them (by `restartOf`) once its own agent exists — `acp:created`, or the CLI's init
-   * for /claude. A replacement that never starts (agent binary missing, bridge
+   * for /claude. An agent that refused to go on with the old conversation retires nothing: that
+   * chat stays the only copy until the user closes it. A replacement that never starts (agent binary missing, bridge
    * down) therefore costs nothing; closing it is what finally discards the old conversation.
    *
    * `quiet`: nobody pressed Restart. The same chat is only read again from its host, so what the

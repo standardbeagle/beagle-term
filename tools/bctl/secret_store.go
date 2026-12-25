@@ -98,8 +98,7 @@ func (o storeOptions) item(name string, aliases []string, value string) map[stri
 
 func runSecretStore(c caller, sub string, args []string, in storeInput, out, errOut io.Writer) int {
 	fail := func(code int, format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return code
+		return failSaidWith(code, errOut, "bctl: ", format, a...)
 	}
 	opts, args, err := takeStoreOptions(args)
 	if err != nil {

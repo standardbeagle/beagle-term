@@ -1,3 +1,6 @@
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Remoting;
 using BeagleTerm.PowerShell.Types;
@@ -5,6 +8,8 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Services;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.PsRemote;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.App;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
 using Xunit.Abstractions;
@@ -36,6 +41,9 @@ public sealed class PsRemoteWsmanIntegrationTests
 {
     /// <summary>The restricted endpoint the CI setup registers: only Get-Date and Get-Command are visible.</summary>
     internal const string JeaEndpoint = "BeagleTerm.Jea";
+
+    /// <summary>The endpoint the setup registers with a one-hour maximum.</summary>
+    internal const string CappedEndpoint = "BeagleTerm.OneHour";
 
     private readonly ITestOutputHelper _output;
 
@@ -259,6 +267,39 @@ public sealed class PsRemoteWsmanIntegrationTests
         Assert.Contains("still here", string.Join("\n", said));
     }
 
+    /// <summary>What the host granted is what a connection reports, and what the listing shows after a disconnect.</summary>
+    [SkippableFact]
+    public async Task TheSessionIsKeptForADay_OrForAsLongAsTheHostAllows()
+    {
+        RequireWsman();
+        using var hang = TestTimeouts.HangToken();
+        using (var channel = await PsRemoteChannel.OpenAsync(Config(), Cred, "wsman-idle", null, hang.Token))
+            Assert.Equal(86_400, channel.IdleLimit!.GrantedSeconds);
+
+        var capped = Config($"&configuration={CappedEndpoint}");
+        var limited = await PsRemoteChannel.OpenAsync(capped, Cred, "wsman-idle-capped", null, hang.Token);
+        var id = limited.InstanceId;
+        _output.WriteLine(limited.IdleLimit!.Sentence("the host"));
+        Assert.Equal(3600, limited.IdleLimit.GrantedSeconds);
+        Assert.True(limited.IdleLimit.Capped);
+        Assert.True(limited.ReleaseForReattach());
+
+        var listed = await PsRemoteConnector.ListDisconnectedAsync(capped, Cred, hang.Token);
+        Assert.Equal(3600, Assert.Single(listed, s => s.InstanceId == id).KeptForSeconds);
+        (await PsRemoteChannel.OpenAsync(capped, Cred, "wsman-idle-end", id, hang.Token)).Dispose();
+    }
+
+    /// <summary>A recorded session that is gone comes back as a new one that says so.</summary>
+    [SkippableFact]
+    public async Task ARecordedSessionThatIsGone_IsReplaced_AndSaysSo()
+    {
+        RequireWsman();
+        using var hang = TestTimeouts.HangToken();
+        using var channel = await PsRemoteChannel.OpenAsync(Config(), Cred, "wsman-gone", Guid.NewGuid(), hang.Token);
+        Assert.True(channel.ReplacedLostSession);
+        Assert.False(channel.Reattached);
+    }
+
     [SkippableFact]
     public async Task Https_SelfSignedCertificate_IsRefusedByDefault_AndAcceptedOnlyWithTheOptIn()
     {
@@ -277,5 +318,128 @@ public sealed class PsRemoteWsmanIntegrationTests
         var objects = new List<ObjectData>();
         await sm.ExecuteAsync("Get-Process | Select-Object -First 1", _ => { }, objects.Add, _ => { }, cts.Token);
         Assert.Single(objects);
+    }
+
+    /// <summary>
+    /// A tab over real WinRM: its commands run on the server, and the session server that carries them is this
+    /// computer's. A file, Git or upload request for the tab must be refused by name in the window AND in the daemon
+    /// (which is asked directly here, as a window that lost track of the host would), must leave the file of that path
+    /// on this disk alone, and must leave the tab working. The server is this same machine, which is what makes a
+    /// request served from the local disk visible: the file is really there.
+    /// </summary>
+    [SkippableFact]
+    public async Task FilesGitAndUploads_AreRefusedNamingTheServer_AndTheTabGoesOnWorking()
+    {
+        RequireWsman();
+        Skip.If(Cred is not null, "sm.connect signs in as the user running the tests; BEAGLE_WSMAN_CREDENTIAL names another");
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(180));
+        var ct = cts.Token;
+        var config = Config();
+        var refusal = config.HostWorkRefusal!;
+        Assert.Contains("reaches localhost through PowerShell remoting", refusal);
+
+        using var tmp = TestTempDir.Create("wsman-refusals");
+        var file = Path.Combine(tmp.Path, "web.config");
+        var upload = Path.Combine(tmp.Path, "upload.txt");
+        var target = Directory.CreateDirectory(Path.Combine(tmp.Path, "target")).FullName;
+        await File.WriteAllTextAsync(file, "mine", ct);
+        await File.WriteAllTextAsync(upload, "to send", ct);
+
+        var (server, bridge) = await InProcessSessionServer.CreateAsync();
+        await using var daemon = server;
+        var opened = await bridge.SendRequestAsync("sm.connect",
+            new { connectionKind = "psremote", connectionUri = config.Uri, sessionKey = "wsman-refusals" }, ct);
+        Assert.False(opened.IsError, $"sm.connect: {opened.Error?.Message}");
+        var sm = opened.Result!.Value.GetProperty("sessionManagerId").GetString()!;
+
+        var manager = new TestSessionBridgeManager(bridge);
+        var bridges = new BridgeManagerSet(manager, manager, manager);
+        using var contexts = new SessionContextManager(bridges, null);
+        contexts.RegisterBridgeSession(sm, config);
+        var registry = new SessionTransportRegistry();
+        registry.Register(sm, config);
+        var resolver = new SessionManagerBridgeResolver(manager, new TransportResolver(bridges), registry);
+        var tab = contexts.GetContext(sm);
+
+        // The tab is a live WinRM session: its commands run in WinRM's own host process.
+        Assert.Equal("wsmprovhost", await MultiSessionTestHelpers.RunAsync(tab, "$global:kept = 'still here'; (Get-Process -Id $PID).ProcessName"));
+
+        var transport = new CreateSessionDispatchTests.RecordingTransport();
+        var sender = new MessageSender(transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        void Route(string type, Func<JsonElement, Task> handler) => routes[type] = handler;
+        new FileMessageHandler(sender, contexts).Register(Route);
+        new FileTreeMessageHandler(sender, contexts, resolver).Register(Route);
+        new GitMessageHandler(sender, contexts).Register(Route);
+        new TransferMessageHandler(sender, contexts).Register(Route);
+        new FileTransferHandler(sender, resolver, () => null, () => "unused").Register(Route);
+
+        foreach (var (type, fields) in new (string, object)[]
+                 {
+                     ("file:read", new { path = file }),
+                     ("file:write", new { path = file, content = "theirs" }),
+                     ("filetree:list", new { path = tmp.Path, depth = 1 }),
+                     ("files:write", new { path = file, content = "theirs", expectedVersion = "v1" }),
+                     ("git:statusRefresh", new { cwd = tmp.Path }),
+                     ("files:uploadBegin", new { name = "upload.txt", size = 7 }),
+                     ("transfer:uploadTree", new { localPaths = new[] { upload }, targetDir = target }),
+                 })
+        {
+            var before = transport.Snapshot().Length;
+            await routes[type](Merge(fields, new { sessionManagerId = sm, correlationId = "c-" + type })).WaitAsync(ct);
+            var replies = transport.Snapshot()[before..];
+            _output.WriteLine($"window {type}: {string.Join(" | ", replies)}");
+            Assert.Contains(replies, r => Strings(r).Contains(refusal));
+            Assert.Contains(replies, r => Strings(r).Contains("c-" + type));
+        }
+
+        foreach (var (method, parameters) in new (string, object)[]
+                 {
+                     ("file.read", new { path = file, sessionManagerId = sm }),
+                     ("file.write", new { path = file, content = "theirs", sessionManagerId = sm }),
+                     ("filetree.list", new { path = tmp.Path, depth = 1, throughSessionManagerId = sm }),
+                     ("git.status", new { cwd = tmp.Path, throughSessionManagerId = sm }),
+                     ("paste.fileBegin", new { name = "upload.txt", size = 7, throughSessionManagerId = sm }),
+                 })
+        {
+            var answer = await bridge.SendRequestAsync(method, parameters, ct);
+            _output.WriteLine($"daemon {method}: {answer.Error?.Message ?? "served"}");
+            Assert.Equal(refusal, answer.Error?.Message);
+        }
+
+        Assert.Equal("mine", await File.ReadAllTextAsync(file, ct));
+        Assert.Equal("to send", await File.ReadAllTextAsync(upload, ct));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(target));
+        Assert.Equal(3, Directory.EnumerateFileSystemEntries(tmp.Path).Count());
+
+        // Same tab, same session, still in WinRM's process.
+        Assert.Equal("still here wsmprovhost", await MultiSessionTestHelpers.RunAsync(tab, "\"$global:kept $((Get-Process -Id $PID).ProcessName)\""));
+
+        // The write that was refused is one this daemon makes when no remoting tab is named: the file was within its reach.
+        var own = await bridge.SendRequestAsync("file.write", new { path = file, content = "ours" }, ct);
+        Assert.False(own.IsError, own.Error?.Message);
+        Assert.Equal("ours", await File.ReadAllTextAsync(file, ct));
+    }
+
+    private static JsonElement Merge(object fields, object ids)
+    {
+        var all = new Dictionary<string, JsonElement>();
+        foreach (var part in new[] { fields, ids })
+            foreach (var p in JsonSerializer.SerializeToElement(part).EnumerateObject()) all[p.Name] = p.Value;
+        return JsonSerializer.SerializeToElement(all);
+    }
+
+    /// <summary>Every string in a message, unescaped: the refusal has an apostrophe, which the wire writes as an escape.</summary>
+    private static List<string> Strings(string json)
+    {
+        var found = new List<string>();
+        void Walk(JsonElement e)
+        {
+            if (e.ValueKind == JsonValueKind.String) found.Add(e.GetString()!);
+            else if (e.ValueKind == JsonValueKind.Array) foreach (var i in e.EnumerateArray()) Walk(i);
+            else if (e.ValueKind == JsonValueKind.Object) foreach (var p in e.EnumerateObject()) Walk(p.Value);
+        }
+        Walk(JsonDocument.Parse(json).RootElement);
+        return found;
     }
 }

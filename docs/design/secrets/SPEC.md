@@ -447,6 +447,23 @@ policy has no answer for becomes a consent prompt (§6.2); the caller blocks und
 human-budget rules `CredentialPrompter` already uses (three minutes, the machine deadline
 suspended while a person is answering), and `$/progress` keeps the RPC alive across the wait.
 
+**Changing it.** Settings > Secrets, or `bctl secret delivery on-request NAME...` for several at once
+(`secret.setDelivery {names, delivery}`). The value is neither read nor sent, and all of the names
+change or none. On a host without a vault it is a request to the user over the exchange `secret set`
+uses: the windows are told `secret.deliveryRequested`, one dialog lists every name that would change,
+and the window it is approved in changes the vault (`SecretRpcHandler.Delivery.cs`, `SecretStoreRelay`,
+model `secret-delivery-request`). A caller told "nothing was changed" can rely on it; when the window
+that took the request could not say whether it was done, the caller is told to check instead.
+
+- A host changes, and is told about, only secrets it may use (`forHost` on `secret.list` and
+  `secret.setDelivery`).
+- A host can have windows of two computers, each with its own vault. A window that has nothing to ask
+  its user (no such name, delivered that way already) passes; the request ends that way only when
+  every window passed. A user's refusal ends it for all.
+- Every vault change is announced to the windows on that computer (`secret.vaultChanged`), which lend
+  the new answer to their hosts at once. A host no window is connected to keeps the old one until its
+  next connect or its lease's end (12 h).
+
 **Never via env tickets, never via the process environment.** How a session runspace reads and
 hands on a secret — through ps-bash's child-environment filter, not `$env:` — is §5.4.
 
@@ -527,7 +544,14 @@ it — an `auto` secret on a new host's first terminal, or an `on-request` fetch
 "Allow on this host" adds a `host:` scope; "Allow once" grants that one lease without changing
 policy; "Deny" is remembered for the session so a loop does not re-ask every second.
 
-The question is an Inbox request — a new `InboxRequestKind`, `'secret'`, beside `credential` and
+The dialog closes after three minutes, and a refusal lasts until the app exits; what is held back
+stays visible. The broker keeps, per connected host, the names it withheld and since when
+(`SecretBroker.Waiting`), until the connection ends, and sends the whole list as `secret:waitingChanged`. Settings > Secrets
+names each host still waiting ("Not on buildhost3 yet: it waits for your answer") with a button, and
+the Inbox lists an unanswered one under Needs you. Both buttons send `secret:askAgain`, which puts
+the dialog back and allows nothing by itself.
+
+The question is an Inbox request — an `InboxRequestKind`, `'secret'`, beside `credential` and
 `replace`, with the same "answered in its dialog, never by Enter on the row" rule. While it is
 unanswered the asking terminal shows `needs-input` in the shared activity vocabulary, because that
 is exactly what it is.
@@ -590,6 +614,8 @@ it comes, it re-prompts the OS (Windows Hello / the login password) first.
 | `secret:allow` / `secret:revoke` | name, connectionKey | metadata |
 | `secret:delete` | name | — |
 | `secret:consent` | requestId, allow-host / once / deny | — |
+| `secret:askAgain` | connectionKey, name? | — (or why it could not ask) |
+| `secret:waitingChanged` (GUI → frontend) | every `{connectionKey, name, denied, since, ask}` held back | — |
 | `secret:request` (GUI → frontend) | requestId, name, connectionKey, program?, process | — |
 
 All go through `lib/stores/rpc.ts` with correlation ids. The daemon methods mirror them as

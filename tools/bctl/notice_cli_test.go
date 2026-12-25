@@ -257,6 +257,31 @@ func TestNoticeWithdrawNeedsExactlyOneOfIDOrKey(t *testing.T) {
 	}
 }
 
+func TestNoticeWithdrawOfNothingFailsAndSaysWhy(t *testing.T) {
+	nothing := func(reply string) *fakeCaller {
+		return &fakeCaller{answers: map[string][]string{"notice.withdraw": {reply}}}
+	}
+	for reply, says := range map[string]string{
+		`{"withdrawn":0,"reason":"none"}`:           "no such notice",
+		`{"withdrawn":0,"reason":"not-yours"}`:      "another process posted it",
+		`{"withdrawn":0,"reason":"already-closed"}`: "closed already",
+		`{"withdrawn":0,"reason":"surface"}`:        "surface close",
+		`{"withdrawn":0}`:                           "nothing withdrawn", // an older server
+	} {
+		code, out, errOut := runNoticeTest(t, nothing(reply), noticeTestEnv("", nil), "withdraw", "--key", "build")
+		if code != 3 || out != "withdrew 0\n" || !strings.Contains(errOut, says) {
+			t.Errorf("%s: exit %d out %q err %q", reply, code, out, errOut)
+		}
+	}
+	reply := `{"withdrawn":0,"reason":"none"}`
+	if code, out, _ := runNoticeTest(t, nothing(reply), noticeTestEnv("", nil), "withdraw", "--key", "build", "--json"); code != 3 || out != reply+"\n" {
+		t.Errorf("--json: exit %d out %q", code, out)
+	}
+	if code, out, errOut := runNoticeTest(t, nothing(reply), noticeTestEnv("", nil), "withdraw", "--key", "build", "--if-any"); code != 0 || out != "withdrew 0\n" || errOut != "" {
+		t.Errorf("--if-any: exit %d out %q err %q", code, out, errOut)
+	}
+}
+
 func TestNoticeWaitPrintsThePressedActionOrTimesOut(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {`{"actionId":"done","at":"2026-12-04T12:00:00Z"}`, `{"timedOut":true}`}}}
 	code, out, _ := runNoticeTest(t, c, noticeTestEnv("", nil), "wait", "n-1", "--timeout", "90s")

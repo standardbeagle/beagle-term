@@ -100,6 +100,40 @@ describe('SecretConsentDialog (SPEC §6.2)', () => {
     expect(host!.querySelector('[data-testid="secret-consent-dialog"]')).toBeNull();
   });
 
+  it('counts down from the question, however long the window has been open', async () => {
+    const later = Date.now() + 600_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      emit('secret:consentRequested', { correlationId: 'late', connectionKey: 'beagle@buildhost3:22', names: ['OPENAI_API_KEY'], timeoutMs: 60_000 });
+      await tick();
+      expect(host!.textContent).toContain('(60s)');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('starts on the button that allows nothing', async () => {
+    ask();
+    await tick();
+    expect((document.activeElement as HTMLElement | null)?.dataset.testid).toBe('secret-consent-not-now');
+  });
+
+  it('what a host still waits for outlives the question', async () => {
+    ask();
+    emit('secret:waitingChanged', { waiting: [
+      { connectionKey: 'beagle@buildhost3:22', name: 'OPENAI_API_KEY', denied: false, since: '2026-12-08T10:00:00Z', ask: 'a1' },
+      { connectionKey: 7 }
+    ] });
+    emit('secret:consentClosed', { correlationId: 'q1' });
+    await tick();
+    expect(secretConsentStore.pending).toEqual([]);
+    expect(secretConsentStore.waiting).toEqual([
+      { connectionKey: 'beagle@buildhost3:22', name: 'OPENAI_API_KEY', denied: false, since: Date.parse('2026-12-08T10:00:00Z'), ask: 'a1' }
+    ]);
+    emit('secret:waitingChanged', { waiting: [] });
+    expect(secretConsentStore.waiting).toEqual([]);
+  });
+
   it('Escape is not now, never deny', async () => {
     ask();
     await tick();
@@ -157,6 +191,44 @@ describe('a host asking to STORE secrets (bctl secret set / import)', () => {
     (host!.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement).click();
     await tick();
     expect(h.sent.find((m) => m.type === 'secret:consent')?.payload).toEqual({ correlationId: 's1', answer });
+  });
+});
+
+describe('a host asking to change how secrets are handed out (bctl secret delivery)', () => {
+  const names = Array.from({ length: 19 }, (_, i) => `KEY_${i}`);
+  const askDelivery = (delivery: string, which = names) =>
+    emit('secret:consentRequested', { correlationId: 'd1', connectionKey: 'beagle@buildhost3:22', names: which,
+      kind: 'delivery', delivery, timeoutMs: 60_000 });
+
+  it('lists every name, says what changes, and focuses the refusal', async () => {
+    askDelivery('on-request');
+    await tick();
+    const text = host!.textContent ?? '';
+    expect(text).toContain('Hand out 19 secrets only when asked for?');
+    expect(text).toContain('beagle@buildhost3');
+    const listed = [...host!.querySelectorAll('[data-testid="secret-delivery-names"] li')].map((li) => li.textContent);
+    expect(listed).toEqual(names);
+    expect(host!.querySelector('[data-testid="secret-consent-allow-host"]')).toBeNull();
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('secret-delivery-deny');
+  });
+
+  it('says that agents can read them when they go into every terminal', async () => {
+    askDelivery('auto', ['A_KEY']);
+    await tick();
+    expect(host!.textContent).toContain('Put A_KEY into every new terminal?');
+    expect(host!.textContent).toContain('agents included');
+    expect(host!.textContent).toContain('Only change it if you know about this request.');
+  });
+
+  it.each([
+    ['secret-delivery-accept', 'change'],
+    ['secret-delivery-deny', 'deny']
+  ])('%s answers %s', async (testId, answer) => {
+    askDelivery('on-request');
+    await tick();
+    (host!.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement).click();
+    await tick();
+    expect(h.sent.find((m) => m.type === 'secret:consent')?.payload).toEqual({ correlationId: 'd1', answer });
   });
 });
 

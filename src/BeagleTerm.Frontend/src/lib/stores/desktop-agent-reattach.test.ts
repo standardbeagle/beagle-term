@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /**
  * Agent chat (/acp) reattach across a reload.
@@ -69,6 +69,9 @@ function sent(type: string) {
 import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
 import { restoreStatus } from './restore-status.svelte';
+
+// Ends the requests a test leaves open, which would otherwise run out during a later test or file.
+afterEach(() => desktopStore.cleanup());
 
 /**
  * Answers the `copilot:transcript` request restore sent for `sessionId` (a legacy Copilot SDK chat):

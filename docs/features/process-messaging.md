@@ -82,9 +82,12 @@ Returns `{messageId, thread, from, results: [{address, processId, delivered, mod
 after the user's unsent text.
 
 - `mode`: `mailbox` (default) or `typed`.
-- `from`: the sender's own process id or pane id. It must name a live process of this daemon, or the
-  send is refused with `reason: "no-sender"`. Leave it out and the sender is anonymous
-  (`client:<clientId>`), which cannot be replied to.
+- `from`: the sender's own process id or pane id. A caller in a terminal proves which terminal it is
+  with a token BeagleTerm gives that terminal; `bctl` and the MCP server send it. With a token,
+  leaving `from` out sends as that terminal. Except for the user's local window, a `from` that names
+  another terminal is refused with `reason: "not-you"`, and a `from` with no token is refused with
+  `reason: "no-identity"`. Without a
+  token or `from`, the sender is anonymous (`client:<clientId>`) and cannot be replied to.
 - `replyTo`: a message id. The reply joins that message's thread. If `to` is left out, the reply goes
   to the original sender.
 - `thread`: an explicit thread id. It defaults to the replied-to message's thread, else to the new
@@ -95,10 +98,12 @@ after the user's unsent text.
   Not with `interrupt` (`bad-mode`); a `timeoutMs` that is not a positive number is `bad-timeout`.
 - `retryOf`: a message id this same client, or this same terminal, sent earlier. The retry reuses that message's id
   and thread. A recipient whose mailbox already had that id is not sent it twice: `delivered: true, duplicate: true`.
-  This is how the CLI re-sends to recipients that refused on ownership without minting a second id.
+  The CLI and the MCP tools do not re-send by themselves when a recipient is held by another client:
+  the caller names the holder with `--force` (MCP `force`).
 
 Whole-request errors use `InvalidParams` with a `reason`: `bad-text`, `too-large`, `bad-mode`,
-`no-sender`, `no-recipient`, `ambiguous` (`candidates`), `remote-address`, `too-many-recipients`, `starting`.
+`not-you`, `no-identity`, `no-recipient`, `ambiguous` (`candidates`), `remote-address`,
+`too-many-recipients`, `starting`.
 
 **While the daemon takes over the terminals of one that crashed**, some may not have answered yet. They run, so:
 
@@ -150,7 +155,9 @@ then exactly the ones in `context`, which is what the plugin's hooks ack.
 ### `msg.ack {as, ids? | all?, via?}`
 
 Returns `{acked, remaining}`. It removes the named messages, or all of them. `via` (`ack` by default,
-or `recv` / `hook` / `socket`) says how they were taken, for `msg.status`.
+or `recv` / `hook` / `socket`) says how they were taken, for `msg.status`. For an answer of the user's it decides more: without
+`via` the agent itself says it has the answer, so a reader that only hands mail over must send `recv` or `hook`. `all` leaves
+answers the agent was not shown yet ("Answers reach the asker" below).
 
 ### `msg.waiting {processId, max?}`
 
@@ -226,10 +233,13 @@ Rules for typed delivery:
   a running command. `interrupt: true` overrides this.
 - It is meant for agent TUIs (Claude Code's input box). In a plain shell the line runs as a command,
   and an unrecognised shell reads as `unknown`, so it is refused without `interrupt`.
-- It respects `OwnershipGuard`: a terminal held by another window refuses with `holderClientId`.
-  `force` takes a holder id or an array of them, so naming the holder overrides. The CLI and the MCP
-  tools retry once with `force` set to the refusing holders and `retryOf` set, the same rule
-  `tmux send-keys` follows. The sender named the target, and that is the intent the guard asks for.
+- It respects `OwnershipGuard`: a terminal held by another non-window client refuses with
+  `reason: "held"` and `holderClientId`. A terminal held by the user's window refuses with
+  `reason: "user-held"` and no holder ID.
+  `force` takes a holder id or an array of them, and there is no automatic retry with it: the
+  terminal stays refused until the caller names the holder (`--force <clientId>`, MCP `force`). When
+  the user's window holds it, `force` is `user`, and the user is asked. A sender in the same tmux
+  session as the target, or connected to it by a proven report-to link, can type without `force`.
 - It waits for the user's unfinished line (below), `interrupt` or not.
 - "Delivered" means the bytes reached the PTY, not that anything read them.
 
@@ -286,11 +296,12 @@ With `whenReady` the daemon holds the line instead and types it when the target 
 - **Every guard runs again when it is typed**: the holder rule (the sender's token re-proven, so a sender
   that has exited is related to nothing), the user's Allow for a window-held terminal (asked then, not
   when queued), the draft. A holder that refuses without `force` refuses at once, as it would later.
-- **Its Enter is confirmed.** The line goes in, then Enter on its own 150 ms later (an agent CLI takes a
-  line and Enter in one burst as a paste, and the Enter becomes a newline in its box). After 1.5 s the
-  daemon reads the agent's input box (`ActivityClassifier.InputBoxText`: the rows between the last two
-  horizontal rules). Still holding the line (or a `[Pasted text` placeholder): Enter again, up to 3 more
-  times, then `not-submitted`. Empty, or the agent's busy marker up: `submitted: true`. No box on screen
+- **Its Enter is confirmed.** The line goes in, then Enter on its own once the input box shows the line,
+  at most 300 ms later (an agent CLI takes a line and Enter in one burst as a paste, and the Enter
+  becomes a newline in its box). 1.1 s after that Enter, the daemon reads the agent's input box again
+  (`ActivityClassifier.InputBoxText`: the rows between the last two horizontal rules). Still holding the
+  line (or a `[Pasted text` placeholder): Enter again, up to 3 more times, waiting 1.5, 2 and 3 s,
+  then `not-submitted`. Empty, or the agent's busy marker up: `submitted: true`. No box on screen
   (a shell, a question dialog): typed, `submitted` absent — and no further Enter, since an Enter into
   something the daemon cannot read may answer a question.
 - **Bounded, and never silent.** `timeoutMs` (default 30 min, at most 24 h), 16 held per target, 256 per
@@ -420,7 +431,8 @@ Now every act — an answer, a pressed action, a dismissal — that no wait is o
 (`AnswerMail`), signed `user (answer)`, with the id `a-<eventId>`. It arrives as mail does: the plugin's hooks put it in the
 agent's context, `message_read` reads it, and the idle ping wakes an idle agent. Its text names the question and the post's
 id, the labels chosen and the user's own words; a value of a masked field is never in it, only the field's name, with the
-wait that returns it. An act given more than two minutes before it is read says when ("answered 3 h ago (…)"), and when the
+wait that returns it (`bctl surface wait <id>`; the post keeps no masked value, so `notice_wait` has none). An act given
+more than two minutes before it is read says when ("answered 3 h ago (…)"), and when the
 card was since asked again under the same key or taken back, it says that too, so the agent does not act on a stale
 question. A panel that asked nothing, or a card put away after its answer, is named and said to be closed: never a question
 dismissed without an answer.
@@ -431,10 +443,15 @@ act is not mailed at all, so the normal case adds nothing anyone sees; an act wh
 mailed then. A reply to a notice that asked for free text only was already mail (`via: "mailbox"`) and is not mailed again.
 
 **Heard when the turn ends.** An agent whose hooks report its turns (the beagleterm plugin in Claude Code: `bctl msg hook`
-sends `hook` on every read) has not heard an answer when it was shown it: a turn that is interrupted, crashes or is
-compacted away has not acted on it. Such a read makes the message `Shown` — no longer unread, not yet read. The `Stop`
-hook ends the turn and makes what was shown heard; the next `SessionStart` or `UserPromptSubmit` shows anything still `Shown`
-again. Shown twice is fine; lost is not. `Shown` is held in memory: a new daemon shows it again. Agents without such hooks
+sends `hook` on every read) has not heard an answer when it was shown it: a turn that crashes or is
+compacted away has not acted on it. Such a read makes the message `Shown` — no longer unread, not yet read; `msg.status` says
+`delivered`. The `Stop` hook ends the turn and makes what was shown heard. A `SessionStart` (a crash, a resume, a compaction) shows anything
+still `Shown` again, because the conversation may have lost it. A prompt does not: Claude Code sends that hook for every prompt queued in a
+running turn, and an interrupted turn keeps what it was shown. Until it is heard, a wait still returns it. An agent that acks the answer itself (`bctl msg ack <id>`, `message_ack`) says it has it: heard at once. `--all` settles only
+what was already shown; an answer the agent has not seen stays unread.
+An answer with a masked field is heard with its mail like any other. Its value stays in the daemon's memory for
+`bctl surface wait <id>`, because the mail only names the field: until a wait on that surface returns it, the surface asks
+something new (posted again, or updated with other data or actions), the terminal ends, or an hour after the mail was read. It is never on disk. `Shown` is held in memory: a new daemon shows it again. Agents without such hooks
 (Codex, OpenCode, Gemini CLI, Copilot CLI, and Claude Code without the plugin) keep the plain rule: what they read is heard.
 
 **When the asker is gone for good.** The answer stays on its card and the card says the asker never received it (`answer.
@@ -526,20 +543,18 @@ The JSON frame itself is already bounded by `ServerClient.MaxFrameChars`.
 
 ## Trust model
 
-The daemon's socket is per-user (owner-only permissions), so any process of that user can call any
-`msg.*` method. The daemon cannot tell which of its terminals a socket connection came from.
-Consequences:
+The daemon's socket is per-user (owner-only permissions). Each terminal is started with a secret
+token; `bctl` and the MCP server send it, and the daemon maps it to that terminal.
 
-- `from` is a **claim**. The daemon checks that it names a live process and records the true
-  connection beside it (`fromClientId`), but a hostile local process can claim any pane.
-- The CLI never lets a caller choose `from` when it runs inside a BeagleTerm terminal. It always sends
-  `BEAGLE_PROCESS_ID`, else `$TMUX_PANE`, and refuses `--from` there. `--from` and `--as` exist only for
-  a caller outside any terminal. So an honest agent cannot spoof by accident, and the CLI does not offer
-  a way to do it on purpose.
-- Likewise, any process of the user can read any mailbox over raw RPC. Mailboxes are for coordination
-  between your own agents, not a confidentiality boundary.
-- Possible hardening, not built: on Linux, take the connecting pid from `SO_PEERCRED` and walk its
-  parents to the PTY child the daemon spawned. That would turn `from` from a claim into a fact.
+- For callers other than the user's local window, `from` and `as` must match the terminal identified by
+  the caller's token. Naming another terminal returns `not-you`; naming a terminal without a token
+  returns `no-identity`. The user's local window may act for any terminal. The daemon also records the true
+  connection as `fromClientId`.
+- `bctl` passes `--from` and `--as` through, and the daemon decides.
+- Reading a mailbox needs that terminal's token too; the user's window may read any mailbox.
+- Limits: the token is in the process environment, so another process of the same user can read it.
+  Mailboxes are for coordination between your own agents, not a confidentiality boundary against
+  programs of the same user.
 
 ## tmux extension (fake tmux)
 
@@ -565,8 +580,8 @@ The tools are `process_list` (`all_hosts`), `message_send` (`mode`, `to`, `text`
 and `message_ack`. Broadcast is `message_send` with
 `to: "@N"` or `"*"`, not a separate tool. The descriptions tell the agent when to choose `typed`
 (the target reads only its TUI) and when to choose `mailbox` (the default: it does not interrupt and
-survives until read). The MCP server finds its identity from its own environment
-(`BEAGLE_PROCESS_ID` / `TMUX_PANE`), like the CLI.
+survives until read). The MCP server identifies its terminal by the terminal token in its
+environment, like the CLI.
 
 ## Across hosts
 

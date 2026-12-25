@@ -1,0 +1,188 @@
+// UNPROTECTED VARIANT of ../agent-chat-attach.kdl, for evidence only: any refusal forgets the desktop's record.
+// `statewalk check` on it must report the violations; testwalk does not run it.
+model "unprotected-agent-chat-attach-refused"
+fixture "a-chat-taking-up-its-agent"
+
+actor "daemon" role="daemon"
+
+machine "Chat" {
+    state "Shown" initial=#true terminal=#true observe="it is on screen"
+    state "Hidden" terminal=#true observe="another desktop is on screen; the chat is not closed"
+    state "Closed" terminal=#true observe="the user closed it"
+    instance "chat"
+
+    action "hide" environment=#true description="the user goes to another desktop" {
+        move from="Shown" to="Hidden"
+        roles "daemon"
+        requires "ask in (Waiting, Quiet, Attached)" bound=#true
+    }
+    action "show" environment=#true description="the user comes back" {
+        move from="Hidden" to="Shown"
+        roles "daemon"
+        effect instance="ask" from="Quiet" to="Waiting"
+        effect instance="ask" from="HeldUnseen" to="HeldElsewhere"
+        effect instance="ask" from="UnsureUnseen" to="Unsure"
+        effect instance="ask" from="GoneUnseen" to="NoSuchAgent"
+        effect instance="said" from="Behind" to="Whole"
+    }
+    action "close" environment=#true description="the user closes a chat that has the agent, or waits for it" {
+        move from="Shown" to="Closed"
+        roles "daemon"
+        requires "ask in (Waiting, Quiet, TakingOver, Attached)" bound=#true
+        effect instance="agent" from="Running" to="Ended"
+    }
+    action "closeRefused" environment=#true description="the user closes a chat that was refused the agent" {
+        move from="Shown" to="Closed"
+        roles "daemon"
+        requires "ask in (HeldElsewhere, Unsure, NoSuchAgent)" bound=#true
+    }
+}
+
+machine "Ask" {
+    state "Waiting" initial=#true terminal=#true observe="an attach is out"
+    state "Quiet" terminal=#true observe="the host was silent too long: the chat says so and offers Retry"
+    state "Attached" terminal=#true observe="the host gave this chat the agent"
+    state "HeldElsewhere" terminal=#true observe="another window holds the agent; the chat offers to take it over"
+    state "TakingOver" terminal=#true observe="an attach is out that names the window to take the agent from"
+    state "Unsure" terminal=#true observe="the host could not be asked; the chat offers Retry, and the desktop's record stays"
+    state "NoSuchAgent" terminal=#true observe="the host has no such agent, and the desktop's record is gone"
+    state "HeldUnseen" terminal=#true observe="refused for another window while the chat was off screen"
+    state "UnsureUnseen" terminal=#true observe="not answered for certain while the chat was off screen"
+    state "GoneUnseen" terminal=#true observe="refused as unknown while the chat was off screen"
+    state "RecordLost" terminal=#true observe="the desktop's record is gone, and the host never said that the agent is"
+    state "GivenUp" terminal=#true observe="an attach is out, and the chat no longer waits for it"
+    instance "ask"
+
+    action "goesQuiet" environment=#true description="the host stays silent past the deadline" {
+        move from="Waiting" to="Quiet"
+        roles "daemon"
+        requires "chat is Shown" bound=#true
+    }
+    action "retry" environment=#true description="the user presses Retry" {
+        move from="Quiet" to="Waiting"
+        roles "daemon"
+        requires "chat is Shown and first is Unanswered" bound=#true
+        effect instance="first" from="Unanswered" to="Replaced"
+    }
+    action "attaches" environment=#true description="the host gives the chat the agent, with all it said" {
+        move from="Waiting" to="Attached"
+        move from="Quiet" to="Attached"
+        move from="TakingOver" to="Attached"
+        roles "daemon"
+        requires "chat is Shown" bound=#true
+        effect instance="said" from="Nothing" to="Whole"
+    }
+    action "attachesUnseen" environment=#true description="the same, with the chat off screen" {
+        move from="Waiting" to="Attached"
+        move from="Quiet" to="Attached"
+        roles "daemon"
+        requires "chat is Hidden" bound=#true
+        effect instance="said" from="Nothing" to="Behind"
+    }
+    action "refusedHeld" environment=#true description="the host refuses: another window holds the agent" {
+        move from="Waiting" to="HeldElsewhere"
+        move from="Quiet" to="HeldElsewhere"
+        roles "daemon"
+        requires "chat is Shown and not (first is Replaced)" bound=#true
+    }
+    action "refusedHeldUnseen" environment=#true description="the same, with the chat off screen" {
+        move from="Waiting" to="HeldUnseen"
+        move from="Quiet" to="HeldUnseen"
+        roles "daemon"
+        requires "chat is Hidden and not (first is Replaced)" bound=#true
+    }
+    action "takeOver" environment=#true description="the user presses Take over" {
+        move from="HeldElsewhere" to="TakingOver"
+        roles "daemon"
+        requires "chat is Shown" bound=#true
+    }
+    action "refusedUnsure" environment=#true description="the attach fails without the host saying anything about the agent" {
+        move from="Waiting" to="RecordLost"
+        move from="Quiet" to="RecordLost"
+        roles "daemon"
+        requires "chat is Shown and not (first is Replaced)" bound=#true
+    }
+    action "refusedUnsureUnseen" environment=#true description="the same, with the chat off screen" {
+        move from="Waiting" to="UnsureUnseen"
+        move from="Quiet" to="UnsureUnseen"
+        roles "daemon"
+        requires "chat is Hidden and not (first is Replaced)" bound=#true
+    }
+    action "askAgain" environment=#true description="the user presses Retry on an attach that failed" {
+        move from="Unsure" to="Waiting"
+        roles "daemon"
+        requires "chat is Shown" bound=#true
+    }
+    action "refusedGone" environment=#true description="the host says that it has no such agent" {
+        move from="Waiting" to="NoSuchAgent"
+        move from="Quiet" to="NoSuchAgent"
+        roles "daemon"
+        requires "chat is Shown and not (first is Replaced)" bound=#true
+        effect instance="agent" from="Running" to="Gone"
+    }
+    action "refusedGoneUnseen" environment=#true description="the same, with the chat off screen" {
+        move from="Waiting" to="GoneUnseen"
+        move from="Quiet" to="GoneUnseen"
+        roles "daemon"
+        requires "chat is Hidden and not (first is Replaced)" bound=#true
+        effect instance="agent" from="Running" to="Gone"
+    }
+}
+
+machine "First" {
+    state "Unanswered" initial=#true terminal=#true observe="Retry was not pressed on it"
+    state "Replaced" terminal=#true observe="Retry sent another attach, and the host has yet to answer this one"
+    state "LetBy" terminal=#true observe="the host answered it after all"
+    instance "first"
+
+    action "firstAttachesLate" environment=#true description="the host answers the attach that Retry replaced, with all the agent said" {
+        move from="Replaced" to="LetBy"
+        roles "daemon"
+        requires "chat in (Shown, Hidden) and not (ask is Attached)" bound=#true
+    }
+    action "firstRefusedLate" environment=#true description="the attach that Retry replaced fails" {
+        move from="Replaced" to="LetBy"
+        roles "daemon"
+        requires "chat in (Shown, Hidden) and not (ask is Attached)" bound=#true
+    }
+    action "firstRefusedLateAttached" environment=#true description="the same, after the chat has its agent" {
+        move from="Replaced" to="LetBy"
+        roles "daemon"
+        requires "chat in (Shown, Hidden) and ask is Attached" bound=#true
+    }
+}
+
+machine "Said" {
+    state "Nothing" initial=#true terminal=#true observe="the chat shows nothing of the agent's"
+    state "Whole" terminal=#true observe="all the agent said is on screen, once"
+    state "Behind" terminal=#true observe="the chat is off screen and has yet to show the last of it"
+    state "Missing" terminal=#true observe="the chat is on screen without some of what the agent said"
+    state "Twice" terminal=#true observe="the chat shows something the agent said a second time"
+    instance "said"
+
+    action "speaks" environment=#true description="the agent says something" {
+        move from="Whole" to="Whole"
+        roles "daemon"
+        requires "chat is Shown and ask is Attached" bound=#true
+    }
+    action "speaksUnseen" environment=#true description="the agent says something while the chat is off screen" {
+        move from="Whole" to="Behind"
+        move from="Behind" to="Behind"
+        roles "daemon"
+        requires "chat is Hidden and ask is Attached" bound=#true
+    }
+}
+
+machine "Agent" {
+    state "Running" initial=#true terminal=#true observe="the window did not close it"
+    state "Gone" terminal=#true observe="the host has no such agent"
+    state "Ended" terminal=#true observe="the window closed it"
+    instance "agent"
+}
+
+invariant "nothing-missing" "count(Said, Missing) == 0"
+invariant "nothing-twice" "count(Said, Twice) == 0"
+invariant "shown-means-whole" "(ask is Attached and chat is Shown) => said is Whole"
+invariant "record-kept" "count(Ask, RecordLost) == 0"
+invariant "still-waited-for" "count(Ask, GivenUp) == 0"
+invariant "only-close-ends-it" "agent is Ended => (chat is Closed and ask in (Waiting, Quiet, TakingOver, Attached))"

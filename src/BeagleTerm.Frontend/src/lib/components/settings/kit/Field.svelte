@@ -39,13 +39,13 @@ export interface FieldIds {
 
 {#if group}
   <fieldset class="field" aria-describedby={ids.describedBy}>
-    <legend class="field-label">{label}{#if optional}<span class="optional"> (optional)</span>{/if}</legend>
+    <legend class="field-label">{label}{#if optional}<span class="optional">{' '}(optional)</span>{/if}</legend>
     {@render children(ids)}
     {@render note()}
   </fieldset>
 {:else}
   <div class="field">
-    <label class="field-label" for={ids.id}>{label}{#if optional}<span class="optional"> (optional)</span>{/if}</label>
+    <label class="field-label" for={ids.id}>{label}{#if optional}<span class="optional">{' '}(optional)</span>{/if}</label>
     {@render children(ids)}
     {@render note()}
   </div>

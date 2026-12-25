@@ -144,7 +144,8 @@ when the data changed.
 
 Each action is `{id, label, key?, style?: primary or danger, effect?}`. The effect decides what a press does:
 
-- `{type: "event"}` (the default): the press comes back to you through `surface_wait_event` or `surface_ask`.
+- `{type: "event"}` (the default): the press comes back to you through `surface_wait_event` or `surface_ask`,
+  once. The button stays marked; if the user changes their answer you get a second event, and the last one counts. Post a new page to ask again.
 - `{type: "open", target: "https://..."}`: opens the page for the user, in their browser or a browser
   panel as their setting says. The host's localhost ports are forwarded.
 - `{type: "open", target: "/path/on/your/host.png"}`: a path on YOUR host (WSL or SSH included; absolute,

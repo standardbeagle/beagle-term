@@ -14,7 +14,8 @@
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
-import { pageVisibility, whileVisible } from './page-visibility.svelte';
+import { whileInUse } from './page-use';
+import { pageVisibility } from './page-visibility.svelte';
 import { on } from './messages';
 import { connectedHosts, hostDesktopsStore } from './host-desktops.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
@@ -131,7 +132,7 @@ function createUnplacedStore() {
   function start(): () => void {
     if (polling++ === 0) {
       void refresh();
-      stopPoll = whileVisible(onVisible, UNPLACED_POLL_MS);
+      stopPoll = whileInUse(onVisible, UNPLACED_POLL_MS);
       stopEvents = on('process:unplacedChanged', onChanged);
     }
     let stopped = false;

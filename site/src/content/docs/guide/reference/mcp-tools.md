@@ -57,9 +57,9 @@ Tools for commands that outlive the chat and the window, for the host's agent te
 
 | Tool | Hint | Summary |
 | --- | --- | --- |
-| `run_command` | | Start a command array or agent `template` + `task` in the session server with optional `wait`, `secrets`, `tags`, `report_to`, and `end_with_parent`. |
+| `run_command` | | Start a command array or agent `template` + `task` in the session server with optional `wait`, `secrets`, `tags`, `report_to`, `end_with_parent`, `long_lived`, and `rerun` (run it again by itself if the session server stops while it runs; off by default). |
 | `operation_get` | read-only | Read an operation's state, exit code, and output tail by `id`. |
-| `operation_wait` | read-only | Block until an operation finishes or `timeout_seconds` passes (default 120, max 600); keeps waiting across a session-server replace. |
+| `operation_wait` | read-only | Block until an operation finishes or `timeout_seconds` passes (default 120, max 600); keeps waiting across a session-server replace. State `cut-off` means the session server stopped while it ran and it was not run again. |
 | `operation_cancel` | destructive | Stop a running operation by `id` (supports `force`). |
 | `templates_list` | read-only | List agent templates on the host (name, description, command, abridged role, and any file problems). |
 | `secret_list` | read-only | List keys stored in **Settings > Secrets** that the host holds (names, aliases, delivery, and expiry; never values). |
@@ -173,8 +173,7 @@ Tools for shared machine leases, `tman` capacity reservations, and process prove
 | `fleet_reserve` | | Book capacity (`kind`, optional `machine`, `queue`, `cores`, `mem_mb`, `slots`, `reason`, `wait_seconds`) in a machine's `tman` queue. |
 | `fleet_unreserve` | destructive | End one or all reservations made by this terminal. |
 | `fleet_cancel` | destructive | Cancel an allocation (`allocation_id`, optional `machine`) owned by this terminal or its agent session. |
-| `fleet_start_now` | | Start a waiting tman run of yours now (`allocation_id`, optional `machine`, `reason`); tman still checks the machine's real free memory and cores, and `waitingOn` says what it waits on if they do not fit. |
-| `fleet_prio` | | Set a waiting run's priority (`allocation_id`) or a project's (`project`: its waiting runs and future runs), `priority` -9..9. Agents may move their own runs and only lower their own project, never above its current priority. |
+| `fleet_prio` | | Set a waiting run's priority (`allocation_id`) or a project's (`project`: its waiting runs and future runs), `priority` -9..9. Agents may only lower their own runs and their own project, never above the current priority. |
 | `fleet_overuse_reply` | | Reply to an overuse incident (`incident`, `action`: `killed` \| `finishing` \| `fixed-future` \| `restarting` \| `needs-user`, optional `note`). |
 | `provenance_of` | read-only | Identify which BeagleTerm terminal (project, agent, pane, desktop, and SSH hop chain) started a `pid` or `run_id` on `host`. |
 

@@ -18,6 +18,33 @@ public sealed class HandoverGateTests
 
     private static Task Within(Task task) => task.WaitAsync(TestTimeouts.Hang);
 
+    /// <summary>
+    /// The donor's exit is waited for before what it cut off comes back. In a container whose first process collects nobody
+    /// its entry stays for good: that one has exited. One that runs has not.
+    /// </summary>
+    [SkippableFact]
+    public async Task ADonorNobodyCollects_HasExited()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "an exited process keeps its entry only on Unix");
+        var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, WorkingDirectory = AppContext.BaseDirectory };
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add("sleep 0 & echo $!; exec sleep 600");
+        using var parent = System.Diagnostics.Process.Start(start)!;
+        try
+        {
+            var child = int.Parse((await parent.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang))!, System.Globalization.CultureInfo.InvariantCulture);
+            await Within(LiveUpgradeAdopter.WaitForExitAsync(child, Timeout.InfiniteTimeSpan));
+            var running = LiveUpgradeAdopter.WaitForExitAsync(parent.Id, Timeout.InfiniteTimeSpan);
+            Assert.False(running.IsCompleted);
+            parent.Kill();
+            await Within(running);
+        }
+        finally
+        {
+            if (!parent.HasExited) parent.Kill();
+        }
+    }
+
     [Fact]
     public async Task Open_ServesEverything()
     {
@@ -29,16 +56,48 @@ public sealed class HandoverGateTests
     public async Task Closed_ServesWhatChangesNothing_AndHoldsTheRest_UntilItIsPassedOn()
     {
         Assert.Empty(await _gate.CloseAsync(TestTimeouts.Hang));
-        await Within(Run(HandoverRule.Here));
-        var held = Enum.GetValues<HandoverRule>().Where(r => r != HandoverRule.Here).Select(r => Run(r)).ToArray();
+        HandoverRule[] here = [HandoverRule.Here, HandoverRule.HereThenPassOn, HandoverRule.HereThenHangUp];
+        foreach (var rule in here) await Within(Run(rule));
+        var held = Enum.GetValues<HandoverRule>().Except(here).Select(r => Run(r)).ToArray();
         Assert.All(held, h => Assert.False(h.IsCompleted));
-        Assert.Equal((1, held.Length, held.Length), (_served, _gate.Unsettled, _gate.HeldSinceClose));
+        Assert.Equal((here.Length, held.Length, held.Length), (_served, _gate.Unsettled, _gate.HeldSinceClose));
 
         _gate.PassOn();
         await Within(Task.WhenAll(held));
         Assert.True(await _gate.SettledAsync(TestTimeouts.Hang));
         await Within(Run(HandoverRule.PassOn)); // and what still comes
-        Assert.Equal((1, held.Length + 1), (_served, _passedOn));
+        Assert.Equal((here.Length, held.Length + 1), (_served, _passedOn));
+    }
+
+    /// <summary>What was typed before the terminals are forgotten is written first; what is typed from then on is the successor's.</summary>
+    [Fact]
+    public async Task LettingGo_WaitsForWhatIsBeingTyped_AndHoldsWhatIsTypedNext()
+    {
+        await _gate.CloseAsync(TestTimeouts.Hang);
+        var writing = new TaskCompletionSource();
+        var typed = Run(HandoverRule.HereThenPassOn, () => writing.Task);
+        var lettingGo = _gate.LetGoAsync(TestTimeouts.Hang);
+        var next = Run(HandoverRule.HereThenPassOn);
+        await Within(Run(HandoverRule.Here));
+        Assert.False(lettingGo.IsCompleted);
+        Assert.False(next.IsCompleted);
+
+        writing.SetResult();
+        Assert.True(await lettingGo);
+        await Within(typed);
+        _gate.PassOn();
+        await Within(next);
+        Assert.Equal((1, 1), (_served, _passedOn));
+    }
+
+    [Fact]
+    public async Task LettingGo_DoesNotWaitForEver()
+    {
+        var writing = new TaskCompletionSource();
+        var typed = Run(HandoverRule.HereThenPassOn, () => writing.Task);
+        Assert.False(await _gate.LetGoAsync(TimeSpan.FromMilliseconds(20)));
+        writing.SetResult();
+        await Within(typed);
     }
 
     [Fact]
@@ -129,7 +188,12 @@ public sealed class HandoverGateTests
     [InlineData("msg.send", """{"mode":"typed"}""", (int)HandoverRule.PassOnUnwaited)]
     [InlineData("msg.send", """{"to":"host/%1"}""", (int)HandoverRule.PassOnUnwaited)]
     [InlineData("msg.send", "{}", (int)HandoverRule.PassOn)]
-    [InlineData("process.transcript", "{}", (int)HandoverRule.Here)]
+    [InlineData("process.transcript", "{}", (int)HandoverRule.HereThenHangUp)]
+    [InlineData("process.input", "{}", (int)HandoverRule.HereThenPassOn)]
+    [InlineData("process.list", "{}", (int)HandoverRule.HereThenPassOn)]
+    [InlineData("process.attach", "{}", (int)HandoverRule.HereThenHangUp)]
+    [InlineData("sm.listProcesses", "{}", (int)HandoverRule.HereThenHangUp)]
+    [InlineData("process.ackOutput", "{}", (int)HandoverRule.Here)]
     [InlineData("process.transcript", """{"forget":true}""", (int)HandoverRule.PassOn)]
     [InlineData("delivery.give", "{}", (int)HandoverRule.PassOn)]
     [InlineData("delivery.settle", "{}", (int)HandoverRule.PassOn)]

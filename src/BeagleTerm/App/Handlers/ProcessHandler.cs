@@ -319,6 +319,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (JsonPayload.String(payload, "kind") is { Length: > 0 and <= 32 } kind) rpcParams["kind"] = kind;
         // Declared long-lived (a watcher, a local server): the daemon books it as a service (LaunchBooking).
         if (payload.TryGetProperty("longLived", out var longLived) && longLived.ValueKind == JsonValueKind.True) rpcParams["longLived"] = true;
+        // Meant to keep running (a server started from Serve): run again by itself after the session server stopped it. The
+        // daemon decides (ComesBack); this hop only carries it.
+        if (payload.TryGetProperty("rerun", out var rerun) && rerun.ValueKind == JsonValueKind.True) rpcParams["rerun"] = true;
         // The page's word that the user clicked this launch (a template, a rerun): it starts without waiting for an agent
         // slot (SpawnAdmission). The page sets it on a click only; this hop only carries it.
         if (payload.TryGetProperty("byUser", out var byUser) && byUser.ValueKind == JsonValueKind.True) rpcParams["byUser"] = true;
@@ -327,7 +330,11 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (JsonPayload.String(payload, "respawnOf") is { Length: > 0 and <= 64 } respawnOf) rpcParams["respawnOf"] = respawnOf;
         // A restart of a terminal a stop or replace cut off: the daemon takes its ledger record and decides whether to
         // type the continuation once the agent is back at its prompt (ShutdownLedger). This hop only carries it.
-        if (JsonPayload.String(payload, "continueOf") is { Length: > 0 and <= 64 } continueOf) rpcParams["continueOf"] = continueOf;
+        if (JsonPayload.String(payload, "continueOf") is { Length: > 0 and <= 64 } continueOf)
+        {
+            rpcParams["continueOf"] = continueOf;
+            Window.Into(rpcParams); // only a window may go on as a cut-off terminal under another command
+        }
         // The tile this starts, and the process it takes the place of: the daemon starts a tile's command once, whichever
         // window asks (TileStarts). This hop only carries it.
         if (JsonPayload.String(payload, "startOf") is { Length: > 0 and <= 128 } startOf) rpcParams["startOf"] = startOf;
@@ -663,7 +670,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             : payload.TryGetProperty("answers", out var answers) && answers.ValueKind == JsonValueKind.Object ? new { processId, data, typist, answers }
             : typist is not null ? new { processId, data, typist }
             : new { processId, data };
-        var reply = await _pipeline.CallAsync(bridge, "process.input", rpcParams, scope);
+        // No answer to a write that went out: the program may have it. Without a code the chat took it for not sent, and
+        // asked the user a question the program had the answer to.
+        var reply = await _pipeline.CallAsync(bridge, "process.input", rpcParams, scope, unansweredCode: BridgeRefusals.DeliveryUncertainCode);
         // The daemon's own refusal names the process: the daemon reached it and said no. Its code
         // and holder ride along as the attach path's do, so the chat can say WHY it was not sent.
         if (reply.IsRefused)
@@ -1141,7 +1150,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
-            scope.Error(reply.Refusal!.Message ?? "process.resolvePath failed");
+            // With its code: a caller goes on with the path as typed unless it is told the folder is on another host.
+            scope.Error(reply.Refusal!.Message ?? "process.resolvePath failed", BridgeRefusals.DataString(reply.Refusal, "code"));
             return;
         }
         if (!reply.TryGetResult(out var result))
@@ -1504,7 +1514,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// <c>nameSource</c> reads as an old daemon's spawn name, and the phone fell back to naming the terminal itself.
     /// </summary>
     internal static readonly string[] ActivityRowFields =
-        ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "phase",
+        ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "stateSince", "phase",
          "startedAt", "lastOutputAt", "evidence", "background", "tags", "readonly", "ended", "badges", "programStatus", "agent",
          "title", "mail", "status", "progress", "progressState", "userVars", "outcome", "project", "folder", "pane",
          // Who holds it, as THIS window sees it (the daemon's ProcessHolding): a "held in another window" card re-checks it.

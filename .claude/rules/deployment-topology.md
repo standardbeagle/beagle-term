@@ -52,16 +52,7 @@ SC 路：`~/.beagle-term/workspace-server --daemon`
 
 ## 治具拓撲
 
-| 埠 | 容器 | .NET | 二進制路 |
-|---|---|---|---|
-| 2232 | beagleterm-ssh-fixture | 有 | linux-x64-fd |（埠 2232 非 2222：避主機 portproxy 佔 2222）
-| 2223 | beagleterm-ssh-password | 有 | linux-x64-fd |
-| 2224 | beagleterm-ssh-multiauth | 有 | linux-x64-fd |
-| 2225 | beagleterm-ssh-noserver | 有 | 無（測無服端） |
-| 2226 | beagleterm-ssh-ed25519 | 有 | linux-x64-fd |
-| 2227 | beagleterm-ssh-ecdsa | 有 | linux-x64-fd |
-| 2228 | beagleterm-ssh-passphrase | 有 | linux-x64-fd |
-| 2229 | beagleterm-ssh-nodotnet | 無 | linux-x64（SC） |
+何埠何容器、有無 dotnet、FD 或 SC：見 `docker-fixtures` 技之表。唯此一表。
 
 ## 律
 

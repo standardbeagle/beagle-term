@@ -18,8 +18,7 @@
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { consentHolds, syncConsentHolds } from '$lib/stores/secret-consent-activity';
 
-  let allowOnceRef: HTMLButtonElement | undefined = $state();
-  let denyStoreRef: HTMLButtonElement | undefined = $state();
+  let refuseRef: HTMLButtonElement | undefined = $state();
   let now = $state(Date.now());
 
   $effect(() => secretConsentStore.subscribe());
@@ -44,13 +43,15 @@
     return () => clearInterval(tick);
   });
 
-  // Focus the middle choice — neither a standing grant nor a refusal — once per question. A store
-  // request focuses "Don't store": Enter on a question that appeared mid-typing must not write the vault.
+  // Focus the button that allows nothing, once per question ("Not now" for a lend, which is no refusal either): Enter on a
+  // question that appeared mid-typing, or a held Enter on the "Answer now" that brought it, must not give a key away.
   // And only when the user is not typing: an agent asks for a secret on its own schedule, and the
   // next keystroke meant for a terminal would answer it (center-focus claimDialog).
   $effect(() => {
-    const asked = current?.kind === 'store' ? denyStoreRef : current ? allowOnceRef : undefined;
+    const asked = current ? refuseRef : undefined;
     if (!asked) return;
+    // The clock ticks once a second: a question counts down from its own start, not from the last tick.
+    now = Date.now();
     untrack(() => centerFocus.claimDialog(asked));
     return () => centerFocus.releaseDialog(asked);
   });
@@ -78,6 +79,10 @@
   }
   function namesOf(q: SecretConsentQuestion): string {
     return q.names.length <= 3 ? q.names.join(', ') : `${q.names.slice(0, 3).join(', ')} and ${q.names.length - 3} more`;
+  }
+
+  function countOf(q: SecretConsentQuestion): string {
+    return q.names.length === 1 ? q.names[0] : `${q.names.length} secrets`;
   }
 
   function handleKeyDown(event: KeyboardEvent) {
@@ -120,9 +125,46 @@
       </p>
       <div class="actions">
         <span class="spacer"></span>
-        <button type="button" class="plain" bind:this={denyStoreRef} onclick={() => answer(q, 'deny')}
+        <button type="button" class="plain" bind:this={refuseRef} onclick={() => answer(q, 'deny')}
           data-testid="secret-store-deny">Don't store</button>
         <button type="button" class="primary" onclick={() => answer(q, 'store')} data-testid="secret-store-accept">Store</button>
+      </div>
+    </div>
+    {:else if q.kind === 'delivery'}
+    <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="secret-consent-title"
+      aria-describedby="secret-consent-body" use:focusTrap data-kind="delivery">
+      <h2 id="secret-consent-title">
+        {#if q.delivery === 'on-request'}
+          Hand out {countOf(q)} only when asked for?
+        {:else}
+          Put {countOf(q)} into every new terminal?
+        {/if}
+      </h2>
+      <p id="secret-consent-body" class="body">
+        A program on <span class="host">{hostOf(q.connectionKey)}</span> asked for this change. The
+        {q.names.length === 1 ? 'key itself stays as it is' : 'keys themselves stay as they are'}.
+        {#if q.delivery === 'on-request'}
+          New terminals no longer get {q.names.length === 1 ? 'it' : 'them'} by themselves, on any host; a command gets
+          {q.names.length === 1 ? 'it' : 'one'} with <code>bctl secret run</code>. A host that isn't connected now follows
+          when it next connects, or within 12 hours.
+        {:else}
+          Every program in a new terminal can read {q.names.length === 1 ? 'it' : 'them'}, agents included, on each host
+          {q.names.length === 1 ? 'it is' : 'they are'} allowed on.
+        {/if}
+        Only change {q.names.length === 1 ? 'it' : 'them'} if you know about this request.
+      </p>
+      <ul class="names" data-testid="secret-delivery-names">
+        {#each q.names as name (name)}<li><code>{name}</code></li>{/each}
+      </ul>
+      <p class="note">
+        Not answering changes nothing ({secondsLeft(q)}s).
+        {#if more > 0}{more} more {more === 1 ? 'question' : 'questions'} waiting.{/if}
+      </p>
+      <div class="actions">
+        <span class="spacer"></span>
+        <button type="button" class="plain" bind:this={refuseRef} onclick={() => answer(q, 'deny')}
+          data-testid="secret-delivery-deny">Don't change</button>
+        <button type="button" class="primary" onclick={() => answer(q, 'change')} data-testid="secret-delivery-accept">Change</button>
       </div>
     </div>
     {:else}
@@ -142,14 +184,14 @@
         </ul>
       {/if}
       <p class="note">
-        Not answering lends nothing; you will be asked again on the next connect ({secondsLeft(q)}s).
+        Not answering lends nothing; the question stays in the Inbox ({secondsLeft(q)}s).
         {#if more > 0}{more} more {more === 1 ? 'question' : 'questions'} waiting.{/if}
       </p>
-      <div class="actions">
-        <button type="button" class="quiet" onclick={() => answer(q, 'not-now')} data-testid="secret-consent-not-now">Not now</button>
+      <div class="actions four">
+        <button type="button" class="quiet" bind:this={refuseRef} onclick={() => answer(q, 'not-now')} data-testid="secret-consent-not-now">Not now</button>
         <span class="spacer"></span>
         <button type="button" class="plain" onclick={() => answer(q, 'deny')} data-testid="secret-consent-deny">Deny</button>
-        <button type="button" class="plain" bind:this={allowOnceRef} onclick={() => answer(q, 'allow-once')}
+        <button type="button" class="plain" onclick={() => answer(q, 'allow-once')}
           data-testid="secret-consent-allow-once">Allow once</button>
         <button type="button" class="primary" onclick={() => answer(q, 'allow-host')}
           data-testid="secret-consent-allow-host">Allow on this host</button>
@@ -224,6 +266,13 @@
 
   .spacer {
     flex: 1;
+  }
+
+  /* Too narrow for four in a row: one under the other, in the same order, so the main one is last and none is left on
+     a line of its own. */
+  @media (max-width: 600px) {
+    .four { flex-direction: column; }
+    .four .spacer { display: none; }
   }
 
   button {

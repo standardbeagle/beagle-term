@@ -57,12 +57,14 @@ internal sealed class LocalHolderHandler(MessageSender sender, LocalSessionBridg
     /// <summary>
     /// The wire shape of this computer's server: <c>startingMs</c> so far, null when none is being started;
     /// <c>notAnswering</c>, for one that is there and silent. <c>keepsTerminals</c>: its terminals run in a process of their
-    /// own (Windows), so ending it leaves them running.
+    /// own (Windows), so ending it leaves them running. <c>problem</c>: what stops it, a sentence for the user; it goes on by
+    /// itself once that is cleared, as long as <c>startingMs</c> says it is there.
     /// </summary>
     internal static Dictionary<string, object?> ServerPayload(LocalSessionBridgeManager local) => new()
     {
         ["startingMs"] = local.ServerStart.Pending is { } starting ? (long)starting.For.TotalMilliseconds : null,
         ["notAnswering"] = local.NotAnswering is not null,
+        ["problem"] = local.ServerStart.Problem,
         ["keepsTerminals"] = OperatingSystem.IsWindows(),
     };
 

@@ -130,6 +130,41 @@ describe('AcpChat permission prompt', () => {
     expect(session.blockedOnUser).toBe(true);
   });
 
+  const asks = (requestId: string, title: string) => deliver('acp:permissionRequest', {
+    sessionId: 'acp-1',
+    request: JSON.stringify({ requestId, toolCall: { title }, options: [{ optionId: 'allow', name: 'Allow' }] })
+  });
+  const refusesFirst = () => deliver('acp:error', { sessionId: 'acp-1', requestId: 'req-1', error: 'no longer waiting for an answer' });
+
+  it('does not put back a question another window answered first', async () => {
+    const { el } = await prompted();
+    button(el, 'Allow')!.click();
+    await settle();
+
+    deliver('acp:permissionResolved', { sessionId: 'acp-1', requestId: 'req-1', optionId: 'allow' });
+    refusesFirst();
+    await settle();
+
+    expect(el.querySelector('.acp-permission')).toBeNull();
+  });
+
+  it('a refused answer never covers the question asked since', async () => {
+    const { el, session } = await prompted();
+    button(el, 'Allow')!.click();
+    await settle();
+    asks('req-2', 'Run the tests');
+    await settle();
+
+    refusesFirst();
+    await settle();
+
+    expect(el.querySelector('.acp-permission')?.textContent).toContain('Run the tests');
+    expect(session.blockedOnUser).toBe(true);
+    button(el, 'Allow')!.click();
+    await settle();
+    expect(sent('acp:permissionResponse').at(-1)).toMatchObject({ requestId: 'req-2' });
+  });
+
   it('a permission prompt whose computer is away is not answered and not kept for later: it says so, and is answered again once it is back', async () => {
     let state = 'disconnected';
     const manager = vi.spyOn(sessionManagerStore, 'getSessionManager').mockImplementation(() => ({ id: 'sm-1', connectionKey: 'u@box:22', state }) as never);
@@ -645,6 +680,36 @@ describe('AcpChat remounted while starting', () => {
       vi.useRealTimers();
     }
   });
+
+  it('the late refusal of an attach that Retry replaced is not the retry\'s answer, before it or after', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = openSession();
+      const el = mountChat(session, { attachSessionId: 'acp-old' });
+      await settle();
+      const first = sent('acp:attach')[0].correlationId;
+      vi.advanceTimersByTime(20_000);
+      await settle();
+      button(el, 'Retry')!.click();
+      await settle();
+      const second = sent('acp:attach')[1].correlationId;
+      const lateRefusal = { sessionId: 'acp-old', correlationId: first, error: 'Could not reattach to the agent session' };
+
+      deliver('acp:error', lateRefusal);
+      await settle();
+      expect(session.messages).toEqual([]);
+      expect(session.pendingStart).toMatchObject({ kind: 'attach', correlationId: second });
+
+      deliver('acp:created', { sessionId: 'acp-old', correlationId: second });
+      await settle();
+      deliver('acp:error', lateRefusal);
+      await settle();
+      expect(session.sessionId).toBe('acp-old');
+      expect(session.messages).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('AcpChat working directory', () => {
@@ -896,6 +961,35 @@ describe('AcpChat resumed conversation', () => {
     deliver('acp:delta', { sessionId: 'acp-1', content: 'gamma' });
     await settle();
     expect(transcript(session).at(-1)).toBe('assistant: gamma');
+  });
+
+  it.each([
+    { contextRestored: true, closed: ['acp-old'] },
+    { contextRestored: false, closed: [] as string[] }
+  ])('closes the recovered chat it replaced only when the agent resumed it ($contextRestored)', async ({ contextRestored, closed }) => {
+    const session = openSession();
+    session.open({ resumeAgentSessionId: 'agent-conv-1', restartOf: 'acp-old' });
+    mountChat(session);
+    await settle();
+    deliver('acp:created', { sessionId: 'acp-1', correlationId: sent('acp:create')[0].correlationId, contextRestored });
+    await settle();
+    expect(sent('acp:close').map((p) => p.sessionId)).toEqual(closed);
+  });
+
+  it('keeps it, and says the agent does not remember it, when the refusal came while unmounted', async () => {
+    const session = openSession();
+    session.open({ resumeAgentSessionId: 'agent-conv-1', restartOf: 'acp-old' });
+    mountChat(session);
+    await settle();
+    const { correlationId } = sent('acp:create')[0];
+    await destroy();
+    deliver('acp:created', { sessionId: 'acp-1', correlationId, contextRestored: false });
+    await settle();
+    mountChat(session);
+    await settle();
+    expect(session.sessionId).toBe('acp-1');
+    expect(sent('acp:close')).toEqual([]);
+    expect(session.messages.filter((m) => /could not resume the previous conversation/.test(m.content))).toHaveLength(1);
   });
 
   it('joins a prompt sent in several chunks into one message', async () => {

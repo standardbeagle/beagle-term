@@ -1820,7 +1820,7 @@
         {#each hints as h (h.name)}
           <button type="button" class="param-hint" class:needed={h.mandatory} onmousedown={(e) => e.preventDefault()}
             onclick={() => addParameter(h.name)} title={h.mandatory ? `Needed: -${h.name} <${h.type}>` : `-${h.name} <${h.type}>`}>
-            -{h.name}{#if !h.isSwitch}<span class="param-type"> {h.type}</span>{/if}
+            -{h.name}{#if !h.isSwitch}<span class="param-type">{' '}{h.type}</span>{/if}
           </button>
         {/each}
       </div>
@@ -2697,7 +2697,7 @@
   /* The needed ones come first. */
   .param-hints { max-width: 50%; gap: 4px; pointer-events: auto;
     /* One line of whole buttons: one that does not fit goes to a second line, which is not shown. */
-    flex-wrap: wrap; align-content: flex-start; box-sizing: border-box; height: calc(15 * var(--px) + 8px); }
+    flex-wrap: wrap; align-content: flex-start; box-sizing: border-box; height: calc(max(15 * var(--px) + 2px, var(--tap)) + 6px); }
   .param-hint { background: none; border: 1px solid var(--border-color, #444); border-radius: 3px; color: inherit; opacity: 0.75;
     font-family: var(--font-mono, monospace); font-size: calc(11 * var(--px)); padding: 0 5px; cursor: pointer; flex-shrink: 0; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; height: calc(15 * var(--px) + 2px); line-height: calc(15 * var(--px)); }
   .param-hint.needed { border-color: var(--ansi-yellow, #dd8); opacity: 1; }
