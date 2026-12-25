@@ -1,5 +1,5 @@
 // UNPROTECTED VARIANT of ../closed-holder.kdl, for evidence only: a holder counts as there until its read loop has run.
-model "closed-holder"
+model "unprotected-closed-holder"
 fixture "a-window-holding-its-shell"
 
 actor "daemon" role="daemon"

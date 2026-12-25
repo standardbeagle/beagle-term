@@ -1,5 +1,5 @@
 // UNPROTECTED VARIANT of ../closed-holder.kdl, for evidence only: a request waits for the end only when nothing is unread before it.
-model "closed-holder"
+model "unprotected-closed-holder-unread"
 fixture "a-window-holding-its-shell"
 
 actor "daemon" role="daemon"
