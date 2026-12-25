@@ -1,3 +1,5 @@
+// UNPROTECTED VARIANT of ../start-looks.kdl, for evidence only: the oldest look goes whatever waits on it.
+//
 // A page keeps its look (start.found {runId, after}) while other windows open start pages of their own (docs/features/start-page.md;
 // Capabilities/Start/StartRpcHandler). The session server keeps the eight looks last used.
 //

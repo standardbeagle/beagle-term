@@ -60,6 +60,7 @@ sealed class FirstTaskDriver : IScenarioDriver
         _app = new AppWindow(_answers, MayAskAsync);
         var registry = new SessionManagerRegistry();
         registry.TryPublish(_manager, SessionManagerRegistry.IndexKeyFor("first-task", null), "statewalk");
+        Detach("statewalk");
         _commands = new SmRpcHandler(registry) { PersonsTask = (client, request) => _handler.WatchFor(client, request) };
     }
 
@@ -78,7 +79,11 @@ sealed class FirstTaskDriver : IScenarioDriver
         foreach (var t in new[] { _persons, _agents })
             try { t?.Process.Dispose(); } catch (Exception) { }
         (_persons, _agents) = (null, null);
+        Detach(_window.Client.Id);
     }
+
+    /// <summary>A connection that ended holds the session no longer, so the next window can run commands in it.</summary>
+    private void Detach(string client) => _manager.MarkDisconnectedIf(client);
 
     public async Task<Reply> PerformAsync(Request r)
     {
