@@ -10,9 +10,9 @@ import { tryRequest } from './rpc';
 import { planAccess, MAY_NOT_GOALS } from './plan-access.svelte';
 import { REQUEST_TIMEOUT_MS, createSource } from './plan-source.svelte';
 import { projectPlanStore } from './project-plan.svelte';
-import { behindWords, dayText, isNewer, isOpen, mergeGoals, type PlanGoal } from '$lib/utils/plan-goals';
+import { behindWords, dayText, goalGroups, isNewer, isOpen, mergeGoals, replacedVersions, wholeProjects, type GoalGroups, type PlanGoal } from '$lib/utils/plan-goals';
 import { hostInText, hostLabelOf } from '$lib/utils/host-name';
-import { parseBehind, parseGoalChange, parseGoalRefusal, parseGoals, type HostBehind } from '$lib/utils/project-goals-parse';
+import { parseBehind, parseGoalChange, parseGoalHistory, parseGoalRefusal, parseGoals, type HostBehind } from '$lib/utils/project-goals-parse';
 import { parseHosts } from '$lib/utils/project-plan-parse';
 import type { FromHost, PlanPiece, PlanProject } from '$lib/utils/project-plan';
 import type { PlanHost } from '$lib/types/project-plan';
@@ -107,6 +107,12 @@ function createProjectGoalsStore() {
     const goal = known ? { id: known.goal.id, title: known.goal.title, state: known.goal.state, dueOn: known.goal.dueOn ?? null } : gone || mine ? null : p.goal;
     return { ...p, goal, suggestions, ...(mine ? { goalChoice: mine.link.version ?? null, goalHost: mine.hostKey } : {}) };
   }
+
+  const withGoals = (p: PlanProject): PlanProject => ({ ...p, pieces: p.pieces.map((x) => withGoal(p, x)) });
+  const projects = $derived((projectPlanStore.overview?.projects ?? []).map(withGoals));
+  const groupsFrom = (list: PlanProject[]) => goalGroups(goals, list.flatMap((project) => project.pieces.map((piece) => ({ project, piece }))));
+  const groups = $derived(groupsFrom(projects));
+  const whole = $derived(wholeProjects(projects, new Set(projectPlanStore.silent('overview').map((h) => h.hostKey))));
 
   // ---- making a change -------------------------------------------------------------------------------------------------------
   async function ask(type: string, hostKey: string, args: Record<string, unknown>): Promise<Answer> {
@@ -230,7 +236,24 @@ function createProjectGoalsStore() {
       return [behindWords(names(false), false), behindWords(names(true), true)].flatMap((w) => w ?? []);
     },
     withGoal,
-    withGoals: (p: PlanProject): PlanProject => ({ ...p, pieces: p.pieces.map((x) => withGoal(p, x)) }),
+    /** The projects of the overview, their pieces with the goals they are under now. */
+    get projects(): PlanProject[] { return projects; },
+    /** Every open piece under its goal. `also`: a project whose page has read more of its pieces than the overview has. */
+    groupsOf: (also?: PlanProject | null): GoalGroups => (also ? groupsFrom([...projects.filter((p) => p.key !== also.key), also]) : groups),
+    /** The projects whose open pieces are all known (goalProgress). */
+    get whole(): ReadonlySet<string> { return whole; },
+    /** Why no goal can be chosen on a host; null when one can. */
+    whyNot(hostKey: string): string | null {
+      const h = source.hosts.find((x) => x.hostKey === hostKey);
+      if (h?.result?.store === 'ok') return null;
+      if (!h) return source.error ?? (source.loaded ? 'Its computer is not connected.' : 'Reading your goals');
+      return sentence(h.result?.text ?? (h.away ? 'Its computer is not connected' : h.unsupported ? 'Its computer needs a newer BeagleTerm to keep goals' : (h.error ?? 'Its goals could not be read')));
+    },
+    /** What a merge replaced of a goal. Null when no host could say. */
+    async replaced(goal: Goal): Promise<Goal[] | null> {
+      const r = await tryRequest<unknown>('goal:history', { id: goal.id }, { timeoutMs: REQUEST_TIMEOUT_MS });
+      return r.ok ? replacedVersions(parseHosts(r.value, parseGoalHistory), goal) : null;
+    },
 
     get busy(): string | null { return busy; },
     faultAt: (at: string): string | null => (fault?.at === at ? fault.text : null),

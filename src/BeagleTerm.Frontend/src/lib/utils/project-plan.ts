@@ -462,7 +462,7 @@ export function lateWords(piece: Pick<WorkPiece, 'late' | 'issues'>, now: number
 }
 
 function lateBy(l: WorkLate): string | null {
-  if (l.by === 'date') return l.milestone ? `by the date of ${l.milestone}` : 'by its date';
+  if (l.by === 'date') return l.goal ? `by the day of its goal “${l.goal}”` : l.milestone ? `by the date of ${l.milestone}` : 'by its date';
   return l.by === 'usual' ? 'open longer than usual here' : null;
 }
 

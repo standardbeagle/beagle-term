@@ -7,7 +7,7 @@ import { compareNames, count, dateText, wallClock, yearText } from './formats.sv
 import { joined, plural } from './plan-words';
 import { finishWords, from, likelyText, type FromHost, type PlanPiece, type PlanProject, type WhenWords } from './project-plan';
 import { windowKeyOf } from './rail-projects';
-import type { Goal, GoalPiece, GoalsResult, WorkGoal } from '$lib/types/project-goals';
+import type { Goal, GoalHistory, GoalPiece, GoalsResult, WorkGoal } from '$lib/types/project-goals';
 import type { BacklogPlan, LikelyRange, PlanHost } from '$lib/types/project-plan';
 
 // ---- several hosts, one goal ---------------------------------------------------------------------------------------------
@@ -123,6 +123,27 @@ export function goalGroups(goals: PlanGoal[], pieces: PieceOf[]): GoalGroups {
   }
   const groups = [...all.values()].sort(byDay).map((goal) => ({ goal, open: under.get(goal.goal.id) ?? [] }));
   return { open: groups.filter((g) => isOpen(g.goal)), done: groups.filter((g) => !isOpen(g.goal)), none };
+}
+
+// ---- what is open beside the page --------------------------------------------------------------------------------------------
+
+/** The form for a new goal, and a goal, as what is picked on a page (plan-view.svelte.ts). No piece is called so. */
+export const NEW_GOAL_PICK = 'new-goal';
+export const goalPick = (id: string): string => `goal:${id}`;
+export const pickedGoal = (pick: string | null, g: GoalGroups): GoalGroup | null =>
+  pick === null ? null : ([...g.open, ...g.done].find((x) => goalPick(x.goal.goal.id) === pick) ?? null);
+
+/** The groups with something open in one project, with what else of theirs is in it. */
+export const groupsIn = (groups: GoalGroup[], projectKey: string): GoalGroup[] => groups.flatMap((g) => {
+  const open = g.open.filter((x) => x.project.key === projectKey);
+  return open.length === 0 ? [] : [{ open, goal: { ...g.goal, pieces: g.goal.pieces.filter((p) => p.projectKey === projectKey), unlisted: 0 } }];
+});
+
+/** What a merge replaced, each version once, the last change first. */
+export function replacedVersions(hosts: Array<PlanHost<GoalHistory>>, now: Goal): Goal[] {
+  const by = new Map(hosts.flatMap((h) => h.result?.versions ?? []).map((g) => [g.version ?? `${g.revision} ${g.changedAt}`, g]));
+  by.delete(now.version ?? `${now.revision} ${now.changedAt}`);
+  return [...by.values()].sort((a, b) => b.changedAt - a.changedAt);
 }
 
 // ---- how far a goal is --------------------------------------------------------------------------------------------------------

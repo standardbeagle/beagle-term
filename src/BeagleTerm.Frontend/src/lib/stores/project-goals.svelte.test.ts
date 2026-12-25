@@ -68,7 +68,8 @@ const last = () => asked.filter((a) => a.type !== 'goal:list').at(-1)!;
 const onScreen = (piece: Partial<WorkPiece> = {}): { p: PlanProject; x: PlanPiece } => {
   const o = { at: NOW, daemonInstanceId: 'd', reading: 0, projectsTotal: 1, goalsText: null, projects: [project(ORCHARD, 'orchard-api', [{ ...PASSKEYS, ...piece }])],
     attention: { at: NOW, needsYouTotal: 0, forAgentsTotal: 0, forAgentsAtLeast: false, terminalsNotPlaced: 0, projectsNotRead: 0, needsYou: [], forAgents: [] } };
-  const p = store.withGoals(mergeOverviews([host(o)])!.projects[0]);
+  const read = mergeOverviews([host(o)])!.projects[0];
+  const p = { ...read, pieces: read.pieces.map((x) => store.withGoal(read, x)) };
   return { p, x: p.pieces[0] };
 };
 const mine = () => store.goal(SIGN_IN.id)!;
