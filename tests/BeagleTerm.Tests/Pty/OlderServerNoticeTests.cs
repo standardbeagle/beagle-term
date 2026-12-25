@@ -416,14 +416,18 @@ public class OlderServerNoticeTests
     }
 
     /// <summary>
-    /// "Keep older server" just after the server said that the upgrade may go, while it is asked again what would be cut off: nothing is
-    /// replaced, and the server is offered.
+    /// "Keep older server" while an automatic upgrade asks what would be cut off: before it waits for the chats (the first look), when the
+    /// wait begins (the second), and just after the server said that it may go (the third). Nothing is replaced, no plan is announced
+    /// after the choice, and the server is offered.
     /// </summary>
-    [Fact]
-    public async Task AServerKeptRightAfterTheGoAhead_IsNotUpgraded()
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 0)]
+    [InlineData(3, 1)]
+    public async Task AServerKeptWhileTheUpgradeLooks_IsNotUpgraded(int keptAtLook, int plans)
     {
         using var manager = new FakeHostManager();
-        int looks = 0, upgrades = 0;
+        int looks = 0, upgrades = 0, announced = 0;
         var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         manager.LiveUpgradeStatusChanged += (_, e) => { if (e.Phase is LiveUpgradePhase.Failed or LiveUpgradePhase.Upgraded) settled.TrySetResult(); };
         var offered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -432,11 +436,10 @@ public class OlderServerNoticeTests
         {
             c.Answers(method =>
             {
+                if (method == "server.announceShutdown") Interlocked.Increment(ref announced);
                 if (method != "server.shutdownPreview") return new { id = "sd-1", pending = false, proceeding = true };
-                if (Interlocked.Increment(ref looks) == 1)
-                    return new { total = 0, liveUpgrade = true, noImpact = false, defer = true, chats = 1, chatClasses = new { defers = 1, resumes = 0, asks = 0 } };
-                Assert.True(manager.CancelPendingReplace("box"));
-                return new { total = 0, liveUpgrade = true, noImpact = true };
+                if (Interlocked.Increment(ref looks) == keptAtLook) Assert.True(manager.CancelPendingReplace("box"));
+                return new { total = 0, liveUpgrade = true, noImpact = false, defer = true, chats = 1, chatClasses = new { defers = 1, resumes = 0, asks = 0 } };
             });
             if (c.ReplacementConfirmer is RefuseServerReplacement) c.ReplacementConfirmer = new UpgradesByItself();
             if (await c.ConfirmDeploymentAsync(ServerDeployment.Evaluate("/embedded", Local, Remote, socketRunning: true), Local, Remote, CancellationToken.None))
@@ -447,7 +450,37 @@ public class OlderServerNoticeTests
 
         await settled.Task.WaitAsync(TestTimeouts.Hang);
         await offered.Task.WaitAsync(TestTimeouts.Hang);
-        Assert.Equal((2, 0), (looks, upgrades));
+        Assert.Equal((keptAtLook, plans, 0), (looks, announced, upgrades));
+    }
+
+    /// <summary>The same for a replace the user asked for: they keep the server just as it says that the replace may go.</summary>
+    [Fact]
+    public async Task AReplaceTheUserAskedForAndTookBackAtTheGoAhead_DoesNotCome()
+    {
+        using var manager = new FakeHostManager();
+        var replaced = 0;
+        var offered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var over = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.OlderServerAttached += (_, _) => offered.TrySetResult();
+        manager.OlderServerReplacing += (_, _) => over.TrySetResult();
+        manager.Host = async c =>
+        {
+            c.Answers(method =>
+            {
+                if (method == "server.announceShutdown") Assert.True(manager.CancelPendingReplace("box"));
+                return new { id = "sd-1", pending = false, proceeding = true };
+            });
+            if (c.ReplacementConfirmer is RefuseServerReplacement) c.ReplacementConfirmer = new FixedAnswer(ServerReplacementAnswer.ReplaceAfterWarning);
+            if (await c.ConfirmDeploymentAsync(ServerDeployment.Evaluate("/embedded", Local, Remote, socketRunning: true), Local, Remote, CancellationToken.None))
+                Interlocked.Increment(ref replaced);
+        };
+
+        await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+
+        await offered.Task.WaitAsync(TestTimeouts.Hang);
+        // Nothing says that no replace will come: one that did would begin within moments.
+        await Assert.ThrowsAsync<TimeoutException>(() => over.Task.WaitAsync(TimeSpan.FromMilliseconds(500)));
+        Assert.Equal(0, replaced);
     }
 
     /// <summary>

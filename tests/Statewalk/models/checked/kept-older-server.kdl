@@ -1,12 +1,12 @@
 // Checked only: OlderServerNoticeTests drives the cases (AServerKeptWhileItsHostIsAway_StaysAfterTheReconnect,
-// AServerKeptRightAfterTheGoAhead_IsNotUpgraded, AWhenIdleReplace_GoesOnAfterAQuickReconnect), and ShutdownNegotiationTests what is sent.
+// AServerKeptWhileTheUpgradeLooks_IsNotUpgraded, AWhenIdleReplace_GoesOnAfterAQuickReconnect), and ShutdownNegotiationTests what is sent.
 //
 // An upgrade of a host's older session server waits there until its work is done: the server holds a plan and says when it may go. The
 // user can say "Keep older server" at any moment, also while the host is reconnecting, when there is no server to tell. The window
 // remembers the choice (KeptServers) until the user asks for the upgrade. No upgrade begins meanwhile, and the next connection ends the
 // plan that the server still holds, which would otherwise hold the chats' queues.
 //
-// Left out: why an upgrade waits or fails (upgrade-waits-for-save.kdl), another window's plan, and a swap that has begun: a choice made
+// Left out: the button on the shutdown alert, which cancels the server's plan and is not remembered; why an upgrade waits or fails (upgrade-waits-for-save.kdl), another window's plan, and a swap that has begun: a choice made
 // then is too late.
 // The unprotected variant: unprotected/kept-older-server.kdl forgets a choice made while the host is away.
 model "kept-older-server"

@@ -190,17 +190,18 @@ internal static class ShutdownNegotiation
     /// that announced it, by its id (<see cref="GiveUpAsync"/>); it would hold the chats' queues for a replacement that does not come.
     /// </summary>
     /// <param name="ownPlan">The plan this window started there, if it did.</param>
-    /// <param name="onlyAReplace">Leave a plan that is not a replace alone.</param>
-    internal static async Task KeepServerAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send, string? ownPlan, bool onlyAReplace, CancellationToken ct)
+    /// <param name="onlyAWindowsReplace">Leave a stop alone, and what this window or, when it started none, any window did not announce.</param>
+    internal static async Task KeepServerAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send, string? ownPlan, bool onlyAWindowsReplace, CancellationToken ct)
     {
         const string reason = "kept the older server";
         string? id = null;
-        if (onlyAReplace)
+        if (onlyAWindowsReplace)
         {
             var status = await send("server.shutdownStatus", null, ct).ConfigureAwait(false);
             if (status.IsError || status.Result is not { ValueKind: JsonValueKind.Object } s
                 || !s.TryGetProperty("plan", out var plan) || plan.ValueKind != JsonValueKind.Object || Text(plan, "action") != "replace") return;
             id = Text(plan, "id");
+            if (ownPlan is not null ? id != ownPlan : Text(plan, "requestedBy") != "window") return;
         }
         await send("server.cancelShutdown", new { id, reason }, ct).ConfigureAwait(false);
         if (ownPlan is not null) await GiveUpAsync(send, ownPlan, reason, ct).ConfigureAwait(false);
