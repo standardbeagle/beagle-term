@@ -31,6 +31,9 @@ internal sealed class FleetAwayRuns : IDisposable
     internal const int PerPass = 10;
     /// <summary>How often a run is looked up before it is given up as not known.</summary>
     internal const int Tries = 10;
+    /// <summary>How long after an interruption a run that came through it is still looked up when it goes: a machine that is back can list
+    /// for a while what the interruption ended (a closed connection, or a process tman has not ended yet).</summary>
+    internal static readonly TimeSpan Aftermath = TimeSpan.FromMinutes(10);
     private const int MaxLines = 10;
 
     internal const string QuestionIdPrefix = "beagle-lost-";
@@ -58,8 +61,10 @@ internal sealed class FleetAwayRuns : IDisposable
         /// <summary>It as the snapshot last showed it, once that said it was started from here.</summary>
         public FleetAllocationWire? Ours { get; set; }
         public int Tried { get; set; }
-        /// <summary>Missing after a silence, not after one lost answer.</summary>
+        /// <summary>The last interruption it was in was a silence, not one lost answer.</summary>
         public bool AfterSilence { get; set; }
+        /// <summary>Until when the last interruption may still be what ends it.</summary>
+        public DateTimeOffset AftermathUntil { get; set; }
     }
 
     /// <summary>One machine. Mutable only under <see cref="_gate"/>.</summary>
@@ -68,7 +73,7 @@ internal sealed class FleetAwayRuns : IDisposable
         public Contact Contact { get; set; }
         public DateTimeOffset SeenAt { get; set; }
         public Dictionary<string, Run> Runs { get; set; } = new(StringComparer.Ordinal);
-        /// <summary>Not listed any more after a silence, and not looked up yet.</summary>
+        /// <summary>Not listed any more after an interruption, and not looked up yet.</summary>
         public List<Run> Missing { get; } = [];
         /// <summary>Known to be lost, and not said yet.</summary>
         public List<Run> Lost { get; } = [];
@@ -90,7 +95,7 @@ internal sealed class FleetAwayRuns : IDisposable
     /// <summary>A run list was read since a snapshot last said whose runs are ours. Under <see cref="_gate"/>.</summary>
     private bool _unseen;
 
-    /// <param name="look">Builds a snapshot, which comes to <see cref="Annotate"/>: with no window open nobody else does.</param>
+    /// <param name="look">Builds a snapshot, which comes to <see cref="Annotate"/>: with no window open and the over-use check off nobody else does.</param>
     public FleetAwayRuns(Func<string, FleetMachinePoller?> pollerOf, Func<OveruseQuestion, bool> ask, Action<string, string> withdraw,
         TimeProvider? time = null, bool startTimer = true, Func<ViewerFormats>? formats = null, Action? look = null)
     {
@@ -122,15 +127,25 @@ internal sealed class FleetAwayRuns : IDisposable
             // The run list first: it alone says which run is nested in another.
             var listed = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);
             foreach (var e in runs.Concat(queue.Queues.SelectMany(q => q.Entries))) if (e.State != "exited") listed.TryAdd(e.Id, e);
+            var now = _time.GetUtcNow();
             if (m.Contact != Contact.There)
-                foreach (var r in m.Runs.Values.Where(r => r.Ours is not null && !listed.ContainsKey(r.Id)).Take(MaxRuns - Math.Min(MaxRuns, m.Missing.Count)))
+                foreach (var r in m.Runs.Values)
                 {
-                    r.AfterSilence = m.Contact != Contact.Quiet;
-                    m.Missing.Add(r);
+                    // One lost answer soon after a silence does not make it less of one.
+                    r.AfterSilence = m.Contact != Contact.Quiet || r.AfterSilence && now < r.AftermathUntil;
+                    r.AftermathUntil = now + Aftermath;
                 }
-            m.Contact = Contact.There;
-            m.SeenAt = poll.PolledAt ?? _time.GetUtcNow();
             var before = m.Runs;
+            // Listed again: a list can miss a run that is there.
+            foreach (var r in m.Missing.Where(r => listed.ContainsKey(r.Id))) before.TryAdd(r.Id, r);
+            m.Missing.RemoveAll(r => listed.ContainsKey(r.Id));
+            foreach (var r in before.Values.Where(r => r.Ours is not null && now < r.AftermathUntil && !listed.ContainsKey(r.Id)).Take(MaxRuns - Math.Min(MaxRuns, m.Missing.Count)))
+            {
+                r.Tried = 0;
+                m.Missing.Add(r);
+            }
+            m.Contact = Contact.There;
+            m.SeenAt = poll.PolledAt ?? now;
             // A hold books for something else, and a nested run ends with the one it is in.
             m.Runs = listed.Values.Where(e => !e.Hold && e.ParentId is null)
                 .ToDictionary(e => e.Id, e => before.GetValueOrDefault(e.Id) ?? new Run(e.Id), StringComparer.Ordinal);
@@ -190,7 +205,7 @@ internal sealed class FleetAwayRuns : IDisposable
             lock (_gate) look = _unseen;
             if (look) _look?.Invoke();   // outside the lock: a snapshot takes the allocations' lock first, then this one
             List<string> due;
-            lock (_gate) due = _machines.Where(m => m.Value.Contact != Contact.Away && (m.Value.Missing.Count > 0 || m.Value.Lost.Count > 0)).Select(m => m.Key).ToList();
+            lock (_gate) due = _machines.Where(m => m.Value.Contact == Contact.There && (m.Value.Missing.Count > 0 || m.Value.Lost.Count > 0)).Select(m => m.Key).ToList();
             await Task.WhenAll(due.Select(m => SettleAsync(m, ct))).ConfigureAwait(false);
         }
         finally { _settling.Release(); }
@@ -207,7 +222,7 @@ internal sealed class FleetAwayRuns : IDisposable
             {
                 var m = _machines[machine];
                 if (end == End.Unanswered && ++run.Tried < Tries) break;   // the machine may be gone again: the rest waits too
-                m.Missing.Remove(run);
+                if (!m.Missing.Remove(run)) continue;   // listed again meanwhile
                 if (end == End.Lost) m.Lost.Add(run);
             }
             if (end == End.Unanswered) ServerLog.Log($"fleet.away: what became of {run.Id} on {machine} is not known");

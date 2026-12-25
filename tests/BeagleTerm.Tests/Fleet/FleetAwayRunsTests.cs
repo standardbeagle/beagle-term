@@ -160,12 +160,60 @@ public sealed class FleetAwayRunsTests : IDisposable
         await SilentWithAsync(Run("a"));
         Assert.NotNull(Away);
         var run = _alloc.Poller("runner-a")!.Run;
-        _alloc.Poller("runner-a")!.Run = (_, _, _, _) => Task.FromResult(Fails(127, "bash: tman: command not found"));
-        await PollAsync();
+        _alloc.Poller("runner-a")!.Run = (_, args, _, _) =>
+        {
+            if (args[0] == "status") _lookedUp.Add(args[1]);
+            return Task.FromResult(Fails(127, "bash: tman: command not found"));
+        };
+        await PollAsync(FleetAwayRuns.Tries + 1);
         Assert.Equal("no-tman", _alloc.Poller("runner-a")!.Last.State);
         Assert.Null(Away);
         Assert.Empty(_lookedUp);
         _alloc.Poller("runner-a")!.Run = run;
+        await BackWithAsync();
+        Assert.Single(_open);
+    }
+
+    [Fact]
+    public async Task ARunStillListedAtFirst_AndGoneSoonAfter_IsLookedUp_AndLaterItIsNot()
+    {
+        await SilentWithAsync(Run("a"), Run("b"));
+        _status = id => Says(Record(id, Stopped));
+        await BackWithAsync(Run("a"), Run("b"));
+        Assert.Empty(_lookedUp);
+        await BackWithAsync(Run("b"));
+        Assert.Equal("runner-a: a run was lost", Assert.Single(_open).Title);
+        await PollAsync((int)(FleetAwayRuns.Aftermath / TimeSpan.FromMinutes(2)));
+        await BackWithAsync();
+        Assert.Equal(["a"], _lookedUp);
+    }
+
+    [Fact]
+    public async Task ARunThatOneListMissesIsStillOneRun()
+    {
+        await SilentWithAsync(Run("a"));
+        _status = id => Says($$"""{"Schema":2,"Id":"{{id}}","State":0,"IsFinished":false}""");
+        await BackWithAsync();
+        await BackWithAsync(Run("a"));
+        await PollAsync();
+        Assert.Equal(["a"], _lookedUp);
+        _status = id => Says(Record(id, Restarted));
+        await SilentWithAsync(Run("a"));
+        await BackWithAsync();
+        Assert.Equal("runner-a: a run was lost", Assert.Single(_open).Title);
+    }
+
+    [Fact]
+    public async Task ALookupWaitsWhileTheMachineHasNoTman()
+    {
+        await SilentWithAsync(Run("a"));
+        _status = _ => Fails(255, "ssh: connection reset");
+        await BackWithAsync();
+        var poller = _alloc.Poller("runner-a")!;
+        var run = poller.Run;
+        poller.Run = (_, _, _, _) => Task.FromResult(Fails(127, "bash: tman: command not found"));
+        await PollAsync(FleetAwayRuns.Tries + 1);
+        (poller.Run, _status) = (run, id => Says(Record(id, Restarted)));
         await BackWithAsync();
         Assert.Single(_open);
     }

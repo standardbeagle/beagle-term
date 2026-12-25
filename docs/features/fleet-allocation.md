@@ -72,7 +72,9 @@ budgets, counts and start-now would take them for live. What was started from he
 name alone does not count) stays beside the machine as `machines[].away` (`lastSeenAt`, `runs`, at most 100, and `omitted`), and the panel
 and `bctl fleet top` say "waiting for buildhost3, last seen 7:12 AM" or "was running on buildhost3, last seen 7:12 AM". Silence is no loss,
 and after one lost answer (`stale`) the last report stays on show. When the machine answers again and its run list was read, each run that
-is no longer listed is looked up (`tman status <id> --json`), after one lost answer too: a machine can restart within it. The user is told
+is no longer listed is looked up (`tman status <id> --json`), after one lost answer too: a machine can restart within it. For ten
+minutes after an interruption a run that came through it is looked up when it goes, because a machine that is back can still list what the
+interruption ended. A restart so quick that no answer is lost is not noticed. The user is told
 only when tman's record says the run was taken away, in one notice for the machine, once: its processes were gone and nobody had read their
 exit (a restart), tman had to end it because what ran it was gone, or it was still waiting when its caller was gone. A run ended by a signal
 (a shutdown, or the connection it was started over closing) counts as lost only after a real silence; after one lost answer it is more likely

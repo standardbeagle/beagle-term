@@ -12,7 +12,7 @@
 // Observed through the snapshot (the machine's allocations, and the runs beside it) and the questions up.
 //
 // Not modelled (unit tests, FleetAwayRunsTests): runs nobody here started, a lookup that is not answered, several runs in one notice, a
-// surface that refuses, a run ended by a signal. A restarted daemon has forgotten what the machine had.
+// surface that refuses, a run ended by a signal, one that is still listed at first and goes soon after. A restarted daemon has forgotten what the machine had.
 //
 // Driven (tests/Statewalk/Driver/Fleet/AwayRunDriver.cs) over the daemon's own poller and snapshot, with a fake tman and a test clock.
 model "unprotected-fleet-away-run"
