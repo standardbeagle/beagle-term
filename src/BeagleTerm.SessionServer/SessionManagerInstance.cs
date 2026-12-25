@@ -1706,7 +1706,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 Kind = managed.Model.Kind,
                 Name = managed.Model.Name,
                 State = managed.Model.State,
-                ExitCode = managed.Model.ExitCode
+                ExitCode = managed.ExitCodeKnown || managed.NeverRan ? managed.Model.ExitCode : null
             };
 
             if (managed.Model.State == ProcessModelState.Exited)

@@ -104,7 +104,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _projectWorkHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
+        _projectSummaryHandler, _projectWorkHandler, _projectOverviewHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
     ];
 
@@ -230,6 +230,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Checks.CheckStore? _checkStore;
     private Capabilities.ProjectView.ProjectSummaryRpcHandler _projectSummaryHandler = null!;
     private Capabilities.ProjectWork.ProjectWorkRpcHandler _projectWorkHandler = null!;
+    private Capabilities.ProjectWork.ProjectOverviewRpcHandler _projectOverviewHandler = null!;
     private readonly Capabilities.MachineOutlook.MachineOutlookRpcHandler _machineOutlookHandler = new();
     private readonly Capabilities.AccountOutlook.AccountOutlookRpcHandler _accountOutlookHandler = new();
     private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
@@ -1328,21 +1329,30 @@ public sealed partial class SessionServer : IAsyncDisposable
             Operations = () => _operations.List(),
             HasOpenQuestion = id => posts.OpenFrom(id).Any(InboxRule.IsQuestion),
             UnreadNotices = key => posts.List(key, unreadOnly: true).Count,
-            Stood = (terminal, project, repo) => _projectWorkHandler.Sightings.Record(terminal, project.Key, repo.Branch),
+            Stood = (terminal, project, repo) => _projectWorkHandler.Host.Sightings.Record(terminal, project.Key, repo.Branch),
         };
         _capabilities.Catalog.Register(_projectSummaryHandler);
         WireProjectWork();
     }
 
     /// <summary>
-    /// <c>project.work</c>: a project's pull requests, issues, tasks and pieces of work. A folder this host has not seen yet is identified and
+    /// <c>project.work</c>, <c>project.attention</c> and <c>project.overview</c>, over one read of each repository. A folder this host has not seen yet is identified and
     /// recorded, as opening it would.
     /// </summary>
     private void WireProjectWork()
     {
         var registry = _projectHandler.Registry;
         var repos = _smHandler.Repos;
-        _projectWorkHandler = new Capabilities.ProjectWork.ProjectWorkRpcHandler
+        var host = new Capabilities.ProjectWork.HostWork
+        {
+            Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
+            Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
+            Items = () => _backlogHandler.Service.List(), // wired after this one
+            Projects = registry.ListOffered,
+            Everywhere = _projectSummaryHandler.EveryTerminalAsync,
+            Asking = WhatAsks,
+        };
+        _projectWorkHandler = new Capabilities.ProjectWork.ProjectWorkRpcHandler(host)
         {
             Find = reference =>
             {
@@ -1352,15 +1362,10 @@ public sealed partial class SessionServer : IAsyncDisposable
                 if (repos.Get(reference) is { State: BeagleTerm.Capabilities.RepoIdentityStates.Repo } repo) registry.Record(reference, repo, opened: true);
                 return registry.Find(reference);
             },
-            Terminals = _projectSummaryHandler.TerminalsOfAsync,
-            Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
-            Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
-            Items = () => _backlogHandler.Service.List(), // wired after this one
-            Projects = registry.List,
-            Everywhere = _projectSummaryHandler.EveryTerminalAsync,
-            Asking = WhatAsks,
         };
         _capabilities.Catalog.Register(_projectWorkHandler);
+        _projectOverviewHandler = new Capabilities.ProjectWork.ProjectOverviewRpcHandler(host);
+        _capabilities.Catalog.Register(_projectOverviewHandler);
         _machineOutlookHandler.Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct);
         _capabilities.Catalog.Register(_machineOutlookHandler);
         _capabilities.Catalog.Register(_accountOutlookHandler);
@@ -2998,6 +3003,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _addons?.Dispose();
         _fleetHandler?.Dispose();
         _statusHandler.Dispose();
+        await RunDisposeStepAsync("project-overview", () => _projectOverviewHandler.DisposeAsync().AsTask());
         _idleTimer?.Dispose();
         _idleTrim?.Dispose();
         // Every way a daemon ends (SIGTERM, idle shutdown, the run loop's end) cuts off what still runs in

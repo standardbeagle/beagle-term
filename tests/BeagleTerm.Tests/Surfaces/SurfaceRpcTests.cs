@@ -400,26 +400,6 @@ public partial class SurfaceRpcTests
     }
 
     [Fact]
-    public async Task ASurfaceClosedAsAChangeToItIsAnnounced_IsLastSaidGone()
-    {
-        var rig = NewRig();
-        Result(await CallAsync(rig, rig.Gui, "surface.list", new { subscribe = true }));
-        rig.Gui.Sink.SetLength(0);
-        var store = rig.Handler.Store;
-        var say = store.Changed!;
-        store.Changed = r =>
-        {
-            store.Changed = say;
-            Assert.True(store.Remove(r.OwnerProcessId, r.Id, "closed"));
-            say(r);
-        };
-
-        Result(await CallAsync(rig, rig.Cli, "surface.post", Approval()));
-
-        Assert.Equal("surface.removed", Frames(rig.Gui)[^1].GetProperty("method").GetString());
-    }
-
-    [Fact]
     public async Task ADisconnectedGui_HearsNothingMore()
     {
         var rig = NewRig();

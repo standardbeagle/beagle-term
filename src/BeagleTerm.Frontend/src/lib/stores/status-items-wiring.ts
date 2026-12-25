@@ -7,7 +7,7 @@ import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { statusCommands } from './status-commands.svelte';
 import { statusItemsStore, type StatusItemsDeps } from './status-items.svelte';
-import { launchArgv } from './launch';
+import { launchArgv, type LaunchArgv } from './launch';
 import { settingsDialog } from './settings-dialog.svelte';
 import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { connectionKindFromString } from '$lib/utils/connection';
@@ -40,6 +40,19 @@ export function wireStatusItems(): () => void {
   };
 }
 
+/**
+ * What a status item's line runs on its host. The item names a host, not a session: any session there reads the line, so
+ * one that has ended is passed over (a replaced server's is still listed here). With none left, its words are the command.
+ */
+async function launchOnHost(line: string, hostKey: string): Promise<LaunchArgv> {
+  for (const sessionManagerId of hostLinks.managerIdsOn(hostKey)) {
+    const run = await launchArgv(line, { sessionManagerId });
+    if (!('error' in run)) return run;
+  }
+  const words = await launchArgv(line);
+  return 'error' in words ? { command: undefined, args: [] } : words;
+}
+
 /** What a click on an item does, as its daemon decided. Resolves to a message for the user, or null. */
 export async function clickStatusItem(item: HostedStatusItem): Promise<string | null> {
   switch (item.clickAction) {
@@ -64,8 +77,7 @@ export async function clickStatusItem(item: HostedStatusItem): Promise<string | 
       const source = host && host.connectionKey !== 'local' && host.connectionKind && host.uri
         ? { kind: connectionKindFromString(host.connectionKind), uri: host.uri }
         : undefined;
-      // The line is read by a session there; with none, its words are the command.
-      const run = await launchArgv(item.click, { sessionManagerId: hostLinks.managerOn(item.hostKey) });
+      const run = await launchOnHost(item.click, item.hostKey);
       if (!run.command) return null;
       desktopStore.createPtyProcess(desktopId, run.command, run.args, undefined, {
         name: item.key ?? item.click,

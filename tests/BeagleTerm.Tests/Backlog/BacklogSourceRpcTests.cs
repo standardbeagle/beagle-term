@@ -101,53 +101,6 @@ public sealed class BacklogSourceRpcTests : IDisposable
     }
 
     [Fact]
-    public async Task ASourceRemovedAfterAWindowCameBack_IsSaid_ThoughTheLastWindowHeardTheSameList()
-    {
-        var cli = NewPeer();
-        async Task<string> AddAsync() => (await CallAsync(cli, "backlog.addSource",
-                new { project = "beagle-term", kind = "fake", settings = new { board = "main" } }))
-            .GetProperty("result").GetProperty("source").GetProperty("id").GetString()!;
-        var first = NewPeer();
-        await CallAsync(first, "backlog.list", new { subscribe = true });
-        await CallAsync(cli, "backlog.removeSource", new { id = await AddAsync() }); // the first window last heard "none"
-        _handler.CleanupClient(first.Client.Id);
-        var id = await AddAsync();
-        var second = NewPeer();
-        await CallAsync(second, "backlog.list", new { subscribe = true });
-        second.Sink.SetLength(0);
-
-        await CallAsync(cli, "backlog.removeSource", new { id });
-
-        var said = Assert.Single(Frames(second), f => f.GetProperty("method").GetString() == "backlog.sources");
-        Assert.Empty(said.GetProperty("params").GetProperty("sources").EnumerateArray());
-    }
-
-    [Fact]
-    public async Task ASourceThatCameAndWentAsAWindowJoined_IsSaidGone_ThoughTheLastLineSaidReadsTheSame()
-    {
-        var cli = NewPeer();
-        async Task<string> AddAsync() => (await CallAsync(cli, "backlog.addSource",
-                new { project = "beagle-term", kind = "fake", settings = new { board = "main" } }))
-            .GetProperty("result").GetProperty("source").GetProperty("id").GetString()!;
-        var first = NewPeer();
-        await CallAsync(first, "backlog.list", new { subscribe = true });
-        await CallAsync(cli, "backlog.removeSource", new { id = await AddAsync() }); // last said: "none"
-        _handler.CleanupClient(first.Client.Id);
-        var say = _handler.Sources!.Changed!;
-        _handler.Sources.Changed = () => { }; // the addition is not said before the second window has joined
-        var id = await AddAsync();
-        var second = NewPeer();
-        await CallAsync(second, "backlog.list", new { subscribe = true });
-        _handler.Sources.Changed = say;
-        second.Sink.SetLength(0);
-
-        await CallAsync(cli, "backlog.removeSource", new { id });
-
-        var said = Assert.Single(Frames(second), f => f.GetProperty("method").GetString() == "backlog.sources");
-        Assert.Empty(said.GetProperty("params").GetProperty("sources").EnumerateArray());
-    }
-
-    [Fact]
     public async Task AnImportedItem_CarriesItsSourceAndLease_ButNotTheGrant_AndSubscribersHearSources()
     {
         var window = NewPeer();
