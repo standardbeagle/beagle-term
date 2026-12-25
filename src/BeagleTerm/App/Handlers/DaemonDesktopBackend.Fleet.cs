@@ -26,7 +26,7 @@ internal sealed partial class DaemonDesktopBackend
     private static readonly HashSet<string> FleetReasons =
         ["bad-request", "no-identity", "unknown", "busy", "not-found", "not-yours", "in-use", "invalid", "not-saved", "unreachable", "failed",
          "force-required", "no-tman", "not-here", "refused", "cancelled", "no-incident", "ambiguous", "not-waiting",
-         "not-your-project", "not-lower", "priority-unknown", "would-delay"];
+         "not-your-project", "not-lower", "start-is-the-users", "priority-unknown", "would-delay"];
 
     internal const string FleetSubscriptionId = "window-fleet";
     private static readonly TimeSpan FleetHomeProbeBudget = TimeSpan.FromSeconds(5);

@@ -28,7 +28,7 @@ internal sealed partial class FleetAllocations : IDisposable
     /// <see cref="FleetOveruse.SuspectPollEvery"/> itself.
     /// </summary>
     internal static readonly TimeSpan PassingInterval = TimeSpan.FromSeconds(60);
-    /// <summary>How long a snapshot read counts as someone looking. A visible window reads every 30 seconds.</summary>
+    /// <summary>How long a snapshot read counts as someone looking. A window in use reads every 30 seconds.</summary>
     internal static readonly TimeSpan InterestWindow = TimeSpan.FromMinutes(2);
     private long _passingTicks;
     private long _watchingTicks;
@@ -58,7 +58,7 @@ internal sealed partial class FleetAllocations : IDisposable
 
     /// <summary>
     /// How long another machine is left alone after a poll. Over a connection a window holds, asking costs a message: every
-    /// 15 seconds while a window is visible, else once a minute. Otherwise it starts ssh, which on Windows is a new process and a new
+    /// 15 seconds while a window is in use, else once a minute. Otherwise it starts ssh, which on Windows is a new process and a new
     /// connection each time: every 15 seconds only while someone has the fleet open.
     /// <para>The daemon reads the polls too, window or not: the over-use check, the holds, the wait and stalled notices. So only
     /// a machine with nothing on it (<paramref name="work"/> false) gets the long wait, and that one is shorter than every
@@ -429,9 +429,10 @@ internal sealed partial class FleetAllocations : IDisposable
     /// snapshot when the log does not reach back to it, it is another daemon's, or the reader does not take steps.
     /// </summary>
     /// <param name="watching">Whether the reader has the fleet open; false for a window that shows its lines in passing.</param>
-    public object SnapshotSince(long? since, string? instanceId, bool watching = true)
+    /// <param name="looking">False for a window nobody has touched for a while: it is answered, and counts as nobody looking.</param>
+    public object SnapshotSince(long? since, string? instanceId, bool watching = true, bool looking = true)
     {
-        NoteInterest(watching);
+        if (looking) NoteInterest(watching);
         lock (_gate)
         {
             var snap = Current();

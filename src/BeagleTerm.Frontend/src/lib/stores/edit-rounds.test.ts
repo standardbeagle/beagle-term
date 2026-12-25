@@ -43,6 +43,8 @@ describe('edit rounds', () => {
     expect(editRounds.open(roundPost('edit'), overlays)).toBeNull();
     expect(seen.linkWhenOpened).toMatchObject({ postId: 'post-1', hostKey: 'local', roundId: 'e_abc', path: '/w/plan.md' });
     expect(answered).not.toHaveBeenCalled();
+    // Told that the round is linked: the file it takes the place of may have the same path, on another host.
+    expect(overlays.openEditor).toHaveBeenCalledWith(expect.anything(), '/w/plan.md', expect.objectContaining({ forRound: true }));
   });
 
   it('closing reports cancelled, saved, or a standing conflict, which outranks an earlier save', () => {

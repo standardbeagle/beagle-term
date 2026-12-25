@@ -76,8 +76,9 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ["grant-needed"] = "That machine starts a run past a protected waiter only for the user's own window, and wants its signature",
         ["would-delay"] = "Not started now: it would delay a run that has waited longer or was promised its start. It keeps its place in line",
         ["not-your-project"] = "Refused: your terminal does not belong to that project; you may lower only your own, and the user any (Fleet panel)",
-        ["not-lower"] = "Refused: that would raise the project, or one of its waiting runs, above the priority it has now; only the user may raise one",
-        ["priority-unknown"] = "Cannot check the current priority of the project and its waiting runs, so nothing was changed",
+        ["not-lower"] = "Refused: that would raise the run, the project, or one of its waiting runs above the priority it has now; only the user may raise one (Fleet panel)",
+        ["start-is-the-users"] = "Refused: only the user may start a waiting run now (Fleet panel); it keeps its place in line",
+        ["priority-unknown"] = "Cannot check the current priority of that run or project, so nothing was changed",
         ["ambiguous"] = "This terminal holds more than one lease, and other agents in it may be using them: name the one to release (bctl fleet release <id>), or release them all (--all)",
     };
 
@@ -270,7 +271,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ("not-yours", "fleet.unreserve") => "Refused: that reservation belongs to another terminal; only its holder, or the user from the window, may end it",
         ("not-yours", "fleet.cancel") => "Refused: another terminal started that run; only it, or the user from the window, may cancel it",
         ("not-yours", "fleet.retry") => "Refused: that reservation belongs to another terminal; only its holder, or the user from the window, may retry it",
-        ("not-yours", "fleet.startNow") => "Refused: another terminal queued that run; only it, or the user from the window, may start it now",
+        ("not-yours", "fleet.startNow") => "Refused: another terminal queued that run; only the user, from the window, may start it now",
         ("not-yours", "fleet.prio") => "Refused: that run or project is another terminal's; only it, or the user from the window, may change its priority",
         _ => Reasons[reason],
     };

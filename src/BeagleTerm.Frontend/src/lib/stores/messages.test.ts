@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { messageBridge, on, onSendRefused, send, discardQueued } from './messages';
 import { tryRequest } from './rpc';
 import type { SendRefusal } from './late-delivery';
@@ -255,16 +255,42 @@ describe('MessageBridge', () => {
 // case builds a fresh one (the class is not exported) against a stubbed window.
 describe('MessageBridge on Photino', () => {
   const Bridge = (messageBridge as any).constructor as new () => any;
+  const ORIGIN_HALF = 'ab12';
+  const TOP_HALF = 'cd34';
+  const KEY = ORIGIN_HALF + TOP_HALF;
+  const KEY_REPLY = `{"type":"window:key","payload":{"half":"${TOP_HALF}","originHalf":true}}`;
+  const served = () => Promise.resolve({ text: () => Promise.resolve(`{"half":"${ORIGIN_HALF}"}`) });
+  const settle = () => vi.advanceTimersByTimeAsync(0);
   let savedWindow: unknown;
+  let route: Mock;
+
+  /** A WebKit window: what the page posted, and the native side's way to speak to it. */
+  function webkit(more: object = {}) {
+    const posted: string[] = [];
+    const callbacks: Array<(m: string) => void> = [];
+    (globalThis as any).window = {
+      external: { sendMessage: (m: string) => posted.push(m), receiveMessage: (cb: (m: string) => void) => callbacks.push(cb) },
+      location: { reload: vi.fn() },
+      ...more
+    };
+    const bridge = new Bridge();
+    const hellos = () => posted.filter((m) => m.startsWith('{"type":"window:hello"')); // WindowPageKey.HelloPrefix
+    return { bridge, posted, hellos, helloId: () => JSON.parse(hellos()[0]).payload.correlationId as string, hear: (m: string) => callbacks.forEach((cb) => cb(m)) };
+  }
 
   beforeEach(() => {
     savedWindow = (globalThis as any).window;
+    vi.useFakeTimers();
+    route = vi.fn(served);
+    vi.stubGlobal('fetch', route);
   });
   afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
     (globalThis as any).window = savedWindow;
   });
 
-  it('WebKit (Linux, macOS): registers through external.receiveMessage, and replies reach handlers', () => {
+  it('WebKit (Linux, macOS): registers through external.receiveMessage, and replies reach handlers', async () => {
     // Photino.Native's own script on WebKit: receiveMessage pushes the callback, the native side calls them.
     const callbacks: Array<(m: string) => void> = [];
     (globalThis as any).window = {
@@ -276,6 +302,8 @@ describe('MessageBridge on Photino', () => {
     bridge.on('test:reply', handler);
 
     expect(callbacks).toHaveLength(1);
+    await settle();
+    callbacks.forEach((cb) => cb(KEY_REPLY));
     callbacks.forEach((cb) => cb(JSON.stringify({ type: 'test:reply', payload: { ok: true } })));
     expect(handler).toHaveBeenCalledWith({ ok: true });
   });
@@ -296,5 +324,134 @@ describe('MessageBridge on Photino', () => {
     expect(listeners).toHaveLength(1);
     listeners[0]({ data: JSON.stringify({ type: 'test:reply', payload: 1 }) });
     expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it('asks for the key, holds everything until it has both halves, then sends it all with the key, in order', async () => {
+    const { bridge, posted, hellos, hear } = webkit();
+    expect(hellos()).toHaveLength(1);
+    expect(route).toHaveBeenCalledWith('/window-key', expect.anything()); // WindowPageKey.Route
+    expect(bridge.getConnectionStatus()).toBe('connecting');
+    expect(bridge.send('a:one', { n: 1 })).toBe('queued');
+    await settle();
+    expect(posted).toHaveLength(1);
+
+    hear(KEY_REPLY);
+    expect(bridge.getConnectionStatus()).toBe('connected');
+    expect(bridge.send('a:two', { n: 2 })).toBe('sent');
+    const after = posted.slice(1);
+    expect(after.every((m) => m.startsWith(`${KEY} {`))).toBe(true);
+    expect(after.map((m) => JSON.parse(m.slice(KEY.length + 1)).type)).toEqual(['a:one', 'config:trace:subscribe', 'a:two']);
+  });
+
+  it('opens in either order, and not on one half alone', async () => {
+    let answer!: (r: unknown) => void;
+    route.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    const { bridge, posted, hear } = webkit();
+    hear(KEY_REPLY);
+    expect(bridge.getConnectionStatus()).toBe('connecting');
+    expect(posted).toHaveLength(1);
+    answer(await served());
+    await settle();
+    expect(bridge.getConnectionStatus()).toBe('connected');
+    expect(posted[1].startsWith(`${KEY} {`)).toBe(true);
+  });
+
+  it('asks again until it is answered: a lost hello, a lost answer and a failed read all heal', async () => {
+    route.mockRejectedValueOnce(new Error('not yet')).mockResolvedValueOnce({ text: () => Promise.resolve('<!doctype html>') });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let failing = true;
+    const { bridge, hellos, hear } = webkit();
+    const { sendMessage } = (globalThis as any).window.external;
+    (globalThis as any).window.external.sendMessage = (m: string) => {
+      if (failing) throw new Error('no window');
+      sendMessage(m);
+    };
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(hellos()).toHaveLength(1);
+    failing = false;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(hellos()).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(hellos().length).toBeGreaterThan(10);
+    hear(KEY_REPLY);
+    expect(bridge.getConnectionStatus()).toBe('connected');
+    const asked = hellos().length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(hellos()).toHaveLength(asked);
+    warn.mockRestore();
+  });
+
+  it.each([
+    ['origin', 'reads from its own origin', 'answer to the hello'],
+    ['top', 'answer to the hello', 'reads from its own origin'],
+    ['both', 'reads from its own origin and the window', 'ab12']
+  ])('says once which half never came (%s), without its value', async (missing, named, unnamed) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    if (missing !== 'top') route.mockRejectedValue(new Error('no'));
+    const { bridge, hear } = webkit();
+    if (missing === 'origin') hear(KEY_REPLY);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(warn).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(bridge.getConnectionStatus()).not.toBe('connected');
+    expect(warn).toHaveBeenCalledTimes(1);
+    const said = String(warn.mock.calls[0]);
+    expect(said).toContain(named);
+    expect(said).not.toContain(unnamed);
+    for (const half of [ORIGIN_HALF, TOP_HALF]) expect(said).not.toContain(half);
+    warn.mockRestore();
+  });
+
+  it('a page in a frame does not say hello, whatever its engine offers it', () => {
+    class Socket {}
+    vi.stubGlobal('WebSocket', Socket);
+    const { posted } = webkit({ top: {} });
+    expect(posted).toHaveLength(0);
+    expect(route).not.toHaveBeenCalled();
+  });
+
+  it('never hands the key to a handler, and a second answer changes nothing', async () => {
+    const { bridge, posted, hear } = webkit();
+    const handler = vi.fn();
+    bridge.on('window:key', handler);
+    await settle();
+    hear(KEY_REPLY);
+    const sent = posted.length;
+    hear(KEY_REPLY);
+    expect(handler).not.toHaveBeenCalled();
+    expect(posted).toHaveLength(sent);
+  });
+
+  it('a page from a dev server needs the top half alone', () => {
+    const { bridge, posted, hear } = webkit();
+    hear(`{"type":"window:key","payload":{"half":"${TOP_HALF}","originHalf":false}}`);
+    expect(bridge.getConnectionStatus()).toBe('connected');
+    expect(posted[1].startsWith(`${TOP_HALF} {`)).toBe(true);
+  });
+
+  it('a backend older than the key: its unknown-type error for this hello opens the channel without one', async () => {
+    route.mockResolvedValue({ text: () => Promise.resolve('Not found') });
+    const { bridge, posted, helloId, hear } = webkit();
+    const errors = vi.fn();
+    bridge.on('error', errors);
+    bridge.send('a:one', {});
+    await vi.advanceTimersByTimeAsync(1000); // a second hello went out before the first was answered
+    const refusal = JSON.stringify({ type: 'error', payload: { code: 'unknown_type', correlationId: helloId() } });
+    hear(refusal);
+    expect(bridge.getConnectionStatus()).toBe('connected');
+    expect(posted.at(-2)).toBe('{"type":"a:one","payload":{}}');
+    hear(refusal);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('a reply meant for the page before a reload does not open the channel, and still reaches its handler', async () => {
+    const { bridge, posted, hear } = webkit();
+    const handler = vi.fn();
+    bridge.on('config:trace', handler);
+    await settle();
+    hear(JSON.stringify({ type: 'config:trace', payload: { categories: [] } }));
+    expect(handler).toHaveBeenCalledOnce();
+    expect(bridge.getConnectionStatus()).toBe('connecting');
+    expect(posted).toHaveLength(1);
   });
 });
