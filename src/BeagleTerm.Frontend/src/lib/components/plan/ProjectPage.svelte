@@ -5,7 +5,7 @@
    */
   import { onMount, tick } from 'svelte';
   import { count } from '$lib/utils/formats.svelte';
-  import { attentionAct, cautions, isAway, isLeast, morePieces, onHost, projectsKnown, shownOf } from '$lib/utils/plan-overview';
+  import { attentionAct, cautions, isAway, isLeast, morePieces, onHost, projectsKnown, shownOf, waitingTerminalsAsItems } from '$lib/utils/plan-overview';
   import { backlogOf, failingChecks, mergeWork, nextStep, terminalsHere } from '$lib/utils/plan-project';
   import { rangeText, silentHosts, summarySourceOf, tileState, type PlanAttentionItem, type PlanPiece } from '$lib/utils/project-plan';
   import { windowKeyOf } from '$lib/utils/rail-projects';
@@ -84,7 +84,9 @@
   const manyHosts = $derived(projectPlanStore.hosts.overview.length > 1 || backlogStore.hosts.length > 1);
   const away = $derived(project !== null && isAway(project));
 
-  const needsYou = $derived((o?.needsYou ?? []).filter((i) => i.projectKey === key));
+  /** Of a folder that the overview does not have, the summary still knows whose terminal asks. */
+  const needsYou = $derived(project || !view ? (o?.needsYou ?? []).filter((i) => i.projectKey === key) : waitingTerminalsAsItems(view, now));
+  const needsYouTotal = $derived(project?.counts.needsYou ?? needsYou.length);
   const forAgents = $derived((o?.forAgents ?? []).filter((i) => i.projectKey === key));
   const pieces = $derived.by(() => {
     const read = work?.pieces ?? project?.pieces ?? [];
@@ -341,21 +343,23 @@
     {#if projectSummaryStore.error}<p class="caution" data-testid="project-not-counted">Its agents, notices and checks could not be read{view ? ' again' : ''}: {sentence(projectSummaryStore.error)}</p>{/if}
     {#if !project}<p class="caution" data-testid="project-little">{view ? 'This is a folder without a repository, or it is not read yet, so only its terminals and checks are known.' : 'No terminal is open in it and it is not read yet, so only its backlog is known.'}</p>{/if}
 
-    {#if project}
+    {#if project || needsYou.length > 0}
       <div class="waiting">
         <section tabindex="-1" aria-labelledby="project-needs" data-plan-section="project-needs">
           <div class="sec"><h3 id="project-needs">Needs you</h3>
-            <span>{project.counts.needsYou === 0 ? '0. No question, permission or sign-in waits for you' : count(project.counts.needsYou)}</span></div>
-          {#if needsYou.length > 0}<AttentionList items={needsYou} total={project.counts.needsYou} {now} {manyHosts} forUser under={inPlace} inPlace={(i) => promptOf(i) !== null && !planAccess.mayNotAnswer} />{/if}
+            <span>{needsYouTotal === 0 ? '0. No question, permission or sign-in waits for you' : count(needsYouTotal)}</span></div>
+          {#if needsYou.length > 0}<AttentionList items={needsYou} total={needsYouTotal} {now} {manyHosts} forUser under={inPlace} asksNow={(i) => promptOf(i)?.question ?? null} inPlace={(i) => promptOf(i) !== null && !planAccess.mayNotAnswer} />{/if}
         </section>
-        {#if forAgents.length > 0}
+        {#if project && forAgents.length > 0}
           <section tabindex="-1" aria-labelledby="project-agents" data-plan-section="project-agents">
             <div class="sec"><h3 id="project-agents">An agent should pick this up</h3><span>{capitalized(least(project.counts.forAgents, isLeast(project, 'forAgents')))}. Nothing for you to do</span></div>
             <AttentionList items={forAgents} total={project.counts.forAgents} atLeast={isLeast(project, 'forAgents')} {now} {manyHosts} />
           </section>
         {/if}
       </div>
+    {/if}
 
+    {#if project}
       <section class="work" class:beside={picked !== null || goal !== null} tabindex="-1" aria-label="Pieces of work" data-plan-section="project-work">
         {#if pieces.length > 0}
           <div class="legend"><TimeLegend /></div>

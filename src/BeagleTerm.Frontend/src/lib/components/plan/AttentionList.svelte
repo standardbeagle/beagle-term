@@ -25,8 +25,10 @@
     under?: Snippet<[PlanAttentionItem]>;
     /** What can be done in place comes first, so the row's own button is not the filled one. */
     inPlace?: (item: PlanAttentionItem) => boolean;
+    /** The question that `under` can answer, in full. The item was read by another ask and may still tell of the one before. */
+    asksNow?: (item: PlanAttentionItem) => string | null;
   }
-  let { items, now, forUser = false, manyHosts = false, total = items.length, atLeast = false, projects, under, inPlace }: Props = $props();
+  let { items, now, forUser = false, manyHosts = false, total = items.length, atLeast = false, projects, under, inPlace, asksNow }: Props = $props();
 
   let all = $state(false);
   const rows = $derived(shownOf(items, all, 5));
@@ -56,17 +58,19 @@
 <ul class="waits" bind:this={list}>
   {#each rows.shown as i (attentionId(i))}
     {@const w = attentionWords(i, now, manyHosts)}
+    {@const asks = asksNow?.(i) ?? null}
+    {@const title = asks ?? w.title}
     {@const a = attentionAct(i)}
     {@const why = refused[attentionId(i)]}
     <li class:user={forUser} class:tiled={!!projects} data-testid="plan-waits" data-process-id={i.owner?.processId}>
       {#if projects}<ProjectTile name={w.who} state={stateOf(i)} />{/if}
       <div class="tx">
-        <div class="t">{#if projects}<b>{w.who}</b>{/if} <span>{w.title}</span></div>
+        <div class="t" class:whole={asks !== null}>{#if projects}<b>{w.who}</b>{/if} <span>{title}</span></div>
         <div class="why">{w.why}</div>
         {@render under?.(i)}
         {#if why}<div class="refused" role="alert">{why}</div>{/if}
       </div>
-      {#if a.act}<button type="button" class="plan-btn" class:primary={forUser && !inPlace?.(i)} aria-label={`${a.label}: ${w.who}, ${w.title}`} onclick={() => press(i)}>{a.label}</button>{/if}
+      {#if a.act}<button type="button" class="plan-btn" class:primary={forUser && !inPlace?.(i)} aria-label={`${a.label}: ${w.who}, ${title}`} onclick={() => press(i)}>{a.label}</button>{/if}
     </li>
   {/each}
 </ul>
@@ -88,6 +92,7 @@
   li.user { border-left-color: var(--plan-need); }
   .tx { min-width: 0; }
   .t { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+  .t.whole { display: block; }
   .t b { margin-right: 0.35em; font-weight: 700; }
   .why { font-size: 0.88em; color: var(--text-muted); overflow-wrap: anywhere; }
   .refused { margin-top: 3px; font-size: 0.88em; color: var(--tx-trouble); }
