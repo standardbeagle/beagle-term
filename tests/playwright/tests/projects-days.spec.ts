@@ -102,6 +102,12 @@ if (SCENE_FILE) {
         for (const [name, sign] of SIGNS) {
           await w.change(scenes[name](), sign(w.frame()));
           await check(name);
+          if (name === 'longTitles') {
+            // Beside a long project name the work's own title still shows.
+            const shares = await w.frame().getByTestId('work-row').locator('.title b').evaluateAll((l) => l.map((b) => b.getBoundingClientRect().width / b.closest('.title')!.getBoundingClientRect().width));
+            expect(shares.length).toBeGreaterThan(0);
+            expect(Math.max(...shares)).toBeLessThan(0.6);
+          }
           await picture(w.page, `days-${name}-${size.name}`);
         }
       });

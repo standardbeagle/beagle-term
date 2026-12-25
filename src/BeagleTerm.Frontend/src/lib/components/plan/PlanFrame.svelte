@@ -77,7 +77,7 @@
 <section class="plan plan-parts" class:with-detail={!!detail} aria-label={title} data-testid="plan-frame" bind:this={frame} bind:clientWidth={width}>
   <header class="head">
     {#if back}<button type="button" class="plan-btn back" onclick={back.go}>{back.label}</button>{/if}
-    <h2 class="title" tabindex="-1" bind:this={heading}>{title}</h2>
+    <h2 class="title" {title} tabindex="-1" bind:this={heading}>{title}</h2>
     {#if actions}<div class="actions">{@render actions()}</div>{/if}
     <button type="button" class="x" aria-label="Close" title="Close (Esc)" data-panel-close onclick={onClose}>×</button>
   </header>
@@ -105,7 +105,7 @@
   }
 
   .head { display: flex; align-items: center; gap: 12px; padding: 10px 18px; border-bottom: 1px solid var(--border); }
-  .title { margin: 0; margin-right: auto; min-width: 0; font-size: 1.22em; font-weight: 650; overflow-wrap: anywhere; }
+  .title { margin: 0; margin-right: auto; min-width: 0; font-size: 1.22em; font-weight: 650; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .title:focus { outline: none; }
   .actions { display: flex; gap: 8px; align-items: center; }
   .back { flex: none; }
