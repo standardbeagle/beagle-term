@@ -441,7 +441,46 @@ internal sealed class PtyScreen
             else MaskLogicalLine(row, end, first, lines, ref masked);
             row = end;
         }
+        MaskWholeRows(first, lines, ref masked);
         return lines;
+    }
+
+    /// <summary>
+    /// The same for rows a narrower pane cut (<see cref="BufferLine.WholeText"/>), read as they were before the cut. Beside the
+    /// reading above, not instead of it: a program may have drawn on since, and then the cells are what counts.
+    /// </summary>
+    private void MaskWholeRows(int first, string[] lines, ref bool[]? masked)
+    {
+        var buffer = _terminal.Buffer;
+        var lo = Math.Max(0, first - ProcessTokens.TokenChars);
+        var hi = Math.Min(buffer.Length, first + lines.Length + ProcessTokens.TokenChars);
+        var cut = false;
+        for (var row = lo; row < hi && !cut; row++) cut = buffer.GetLine(row)?.IsCut == true;
+        if (!cut) return;
+
+        var text = new StringBuilder();
+        var starts = new int[hi - lo];
+        for (var row = lo; row < hi; row++)
+        {
+            var whole = buffer.GetLine(row)?.WholeText() ?? string.Empty;
+            if (text.Length > 0 && !(whole.Length > 0 && ProcessTokens.IsTokenChar(text[^1]) && ProcessTokens.IsTokenChar(whole[0])))
+                text.Append('\n');
+            starts[row - lo] = text.Length;
+            text.Append(whole);
+        }
+        var before = text.ToString();
+        var after = before.ToCharArray();
+        if (!ProcessTokens.MaskInPlace(after)) return;
+        for (var i = 0; i < lines.Length && first + i < hi; i++)
+        {
+            var start = starts[first + i - lo];
+            char[]? row = null;
+            for (var c = 0; c < lines[i].Length && start + c < after.Length; c++)
+                if (after[start + c] != before[start + c] && lines[i][c] == before[start + c]) (row ??= lines[i].ToCharArray())[c] = after[start + c];
+            if (row is null) continue;
+            lines[i] = new string(row).TrimEnd();
+            (masked ??= new bool[lines.Length])[i] = true;
+        }
     }
 
     /// <summary>Masks a token anywhere in rows <paramref name="row"/>..<paramref name="end"/>, read as one line.</summary>
