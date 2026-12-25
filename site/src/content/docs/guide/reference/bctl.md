@@ -36,7 +36,7 @@ bctl op list --running  # running operations
 | [Secrets](#secrets) | `secret` |
 | [Session and diagnostics](#session-diagnostics-and-utility-commands) | `exec`, `var`, `list`, `status`, `send`, `report`, `project`, `events`, `formats`, `shutdown`, `paths`, `capabilities`, `version`, `help` |
 | [Remote hosts](#targeting-another-host---host) | `--host`, `BEAGLE_HOST` |
-| [Exit codes](#bctl-exit-codes) | `0`, `1`-`4`, `124`, `125`, `130`, child exit codes |
+| [Exit codes](#bctl-exit-codes) | `0`, `1`-`4`, `122`, `124`, `125`, `130`, child exit codes |
 
 ## Where it is installed and how it finds the server
 
@@ -150,12 +150,14 @@ Run and track commands in the session server that outlive the calling process an
 
 | Command | Effect |
 | --- | --- |
-| `bctl op start [--host <uri>] [--cwd <dir>] [--report-to <id\|self>] [--end-with-parent] [--once] [--tag <t>]... [--secret <name>]... [--wait [--timeout <s>]] -- <cmd> [args]` | Start a command in the session server. `--wait` mirrors its exit code; `--end-with-parent` stops it with its parent; `--once` prevents re-running after a server replace; `--secret` sets a stored secret in its environment. |
+| `bctl op start [--host <uri>] [--cwd <dir>] [--report-to <id\|self>] [--end-with-parent] [--rerun] [--once] [--tag <t>]... [--secret <name>]... [--wait [--timeout <s>]] -- <cmd> [args]` | Start a command in the session server. `--wait` mirrors its exit code; `--end-with-parent` stops it with its parent; `--rerun` runs it again by itself if the session server stops while it runs; `--once` says never, and wins over `--rerun`; `--secret` sets a stored secret in its environment. |
 | `bctl op start --template <name> [--name <title>] [--cwd <dir>] [--host <uri>] "<task>"` | Start a host agent template with `<task>` passed as one argument. |
 | `bctl op list [--running]` | List operations known to the session server. |
 | `bctl op get <id>` | Read an operation's state, exit code, and output tail. |
 | `bctl op wait <id> [--timeout <s>]` | Block until an operation finishes and mirror its exit code. |
 | `bctl op cancel <id> [--force <clientId>\|user]` | Stop a running operation. |
+
+A command never runs again by itself. If the session server stops or crashes while an operation runs, or an update restarts it, the operation ends in the state `cut-off`. `op wait` then exits `122` and prints how to start it again. This says nothing about the command itself: it may have done part of its work. `--rerun` asks the session server to run it again from the start. Use it for something meant to keep running, or safe to run twice. Pushes, publishes, deploys, and merges never repeat, even with `--rerun`.
 
 `bctl wait` is deprecated; use `bctl op wait <operation-id>`.
 
@@ -487,6 +489,7 @@ The table lists `bctl`'s own exit codes. `ask` and `edit` use different codes, a
 | `2` | Dismissed by the user (`surface ask`, `interview`, `docs review`), missing named secret (`secret run`), unset variable (`secret set`/`import`/`restore`), failing backups (`secret backup-status`), or invalid arguments (`activity status`). | `surface`, `interview`, `docs`, `secret`, `activity status`. |
 | `3` | Secret already stored (without `--replace`), undecided restore conflicts, or changes requested (`docs review`). | `secret set`, `secret import`, `secret restore`, `docs review`. |
 | `4` | User declined or did not answer the window approval prompt. | `secret set`, `secret import`, `secret restore`. |
+| `122` | The session server stopped while the operation ran, and it was not run again. | `op wait`, `op start --wait`. |
 | `124` | Timed out before the condition was reached. | `op wait`, `op start --wait`, `term wait`, `term watch`, `msg recv --wait`, `msg wait`, `msg channel wait`, `notice wait`, `surface ask`, `surface wait`, `interview`, `events watch`, `browser watch`, `docs review`, `fleet lease`, `fleet reserve --wait`. |
 | `125` | Target not found (unknown, exited, reaped, or the daemon restarted). | `op get`/`wait`/`cancel`, `term read`/`wait`/`watch`, `desktop`, `backlog`, window verbs (`editor`, `viewer`, `panel`, `chat`, `overlay`, `dock`, `window`, `screenshot`), `browser`, `http`. |
 | `130` | Operation ended because it was cancelled. | `op wait`, `op start --wait`. |

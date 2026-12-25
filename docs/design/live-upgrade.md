@@ -15,9 +15,9 @@ Every way a newer session server takes over today ends every terminal:
 - the Windows installer replacing the local daemon.
 
 What comes back afterwards is a reconstruction: the shutdown ledger (`Shutdown/ShutdownLedger.cs`)
-restarts what it can, auto-continue types "continue" into an agent, and the transcripts give back
-what the console said. A build is started over, a shell loses its jobs and variables, an editor
-loses its buffer. Herdr's `hc update` replaces its daemon with the terminals untouched. BeagleTerm
+opens shells again and resumes agents' conversations, auto-continue types "continue" into an agent, and the
+transcripts give back what the console said. A build stays ended until the user runs it again, a shell
+loses its jobs and variables, an editor loses its buffer. Herdr's `hc update` replaces its daemon with the terminals untouched. BeagleTerm
 must do at least that: the programs keep running through an upgrade, with the same process ids,
 the same screen and scrollback, the same `BEAGLE_PROCESS_TOKEN`, and the same desktop records. The
 ledger becomes the fallback for what cannot move (a reboot, a crash, a host whose kernel cannot do
