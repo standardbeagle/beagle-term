@@ -130,6 +130,41 @@ describe('AcpChat permission prompt', () => {
     expect(session.blockedOnUser).toBe(true);
   });
 
+  const asks = (requestId: string, title: string) => deliver('acp:permissionRequest', {
+    sessionId: 'acp-1',
+    request: JSON.stringify({ requestId, toolCall: { title }, options: [{ optionId: 'allow', name: 'Allow' }] })
+  });
+  const refusesFirst = () => deliver('acp:error', { sessionId: 'acp-1', requestId: 'req-1', error: 'no longer waiting for an answer' });
+
+  it('does not put back a question another window answered first', async () => {
+    const { el } = await prompted();
+    button(el, 'Allow')!.click();
+    await settle();
+
+    deliver('acp:permissionResolved', { sessionId: 'acp-1', requestId: 'req-1', optionId: 'allow' });
+    refusesFirst();
+    await settle();
+
+    expect(el.querySelector('.acp-permission')).toBeNull();
+  });
+
+  it('a refused answer never covers the question asked since', async () => {
+    const { el, session } = await prompted();
+    button(el, 'Allow')!.click();
+    await settle();
+    asks('req-2', 'Run the tests');
+    await settle();
+
+    refusesFirst();
+    await settle();
+
+    expect(el.querySelector('.acp-permission')?.textContent).toContain('Run the tests');
+    expect(session.blockedOnUser).toBe(true);
+    button(el, 'Allow')!.click();
+    await settle();
+    expect(sent('acp:permissionResponse').at(-1)).toMatchObject({ requestId: 'req-2' });
+  });
+
   it('a permission prompt whose computer is away is not answered and not kept for later: it says so, and is answered again once it is back', async () => {
     let state = 'disconnected';
     const manager = vi.spyOn(sessionManagerStore, 'getSessionManager').mockImplementation(() => ({ id: 'sm-1', connectionKey: 'u@box:22', state }) as never);

@@ -50,6 +50,14 @@ export function windowAround(index: number, total: number, overscan = OVERSCAN_R
   return { start, end: Math.min(total, Math.max(index + 1, start + 2 * overscan)) };
 }
 
+/** Applies a change that moves `row` (the space above it grows) and scrolls by as much, so what the user sees stays put. */
+export function keepInPlace(row: HTMLElement, apply: () => void): void {
+  const before = row.getBoundingClientRect().top;
+  apply();
+  const moved = row.getBoundingClientRect().top - before;
+  if (moved) (scrollParentOf(row) ?? window).scrollBy({ top: moved, behavior: 'instant' });
+}
+
 /** The nearest ancestor that scrolls vertically (the terminal's output), or null for the page itself. */
 export function scrollParentOf(el: HTMLElement | null): HTMLElement | null {
   for (let p = el?.parentElement ?? null; p; p = p.parentElement) {

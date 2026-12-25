@@ -897,7 +897,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
             kind: a.kind, path, draft, ownerProcessId: a.ownerProcessId,
             ...(identity ? { identity } : {}),
             ...(round ? { round } : {}),
-            ...(kept ? { kept: true } : {})
+            ...(kept ? { kept: true, attachmentId: a.id } : {})
           } satisfies PendingOverlayRestore];
         });
       if (overlayRestores.length > 0) deps.queueOverlayRestores(d.id, overlayRestores);
