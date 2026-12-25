@@ -407,17 +407,20 @@ internal sealed class PtyScreen
             lines[i] = buffer.GetLine(first + i)?.TranslateToString(trimRight: true) ?? string.Empty;
         if (!ProcessTokens.AnyLive) return lines;
 
-        int Used(int row) => buffer.GetLine(row)?.GetTrimmedLength() ?? 0;
-        bool Joins(int row) => row > 0 && row < buffer.Length && Used(row - 1) is > 0 and var used
-            && ProcessTokens.IsTokenChar(buffer.GetLine(row - 1)!.GetCodePoint(used - 1))
-            && ProcessTokens.IsTokenChar(buffer.GetLine(row)!.GetCodePoint(0));
+        // Asked of the text, not of the cells: half a wide character left in a cell is no text, and no break in a token.
+        string Text(int row) => row >= first && row < first + count
+            ? lines[row - first]
+            : buffer.GetLine(row)?.TranslateToString(trimRight: true) ?? string.Empty;
+        bool Joins(int row) => row > 0 && row < buffer.Length
+            && Text(row - 1) is [.., var last] && ProcessTokens.IsTokenChar(last)
+            && Text(row) is [var next, ..] && ProcessTokens.IsTokenChar(next);
 
         // A token with one character inside the range has the rest of them outside it at most.
         const int reach = ProcessTokens.TokenChars - 1;
         var lo = first;
-        for (var read = 0; read < reach && Joins(lo); read += Used(lo)) lo--;
+        for (var read = 0; read < reach && Joins(lo); read += Text(lo).Length) lo--;
         var hi = first + count;
-        for (var read = 0; read < reach && Joins(hi); hi++) read += Used(hi);
+        for (var read = 0; read < reach && Joins(hi); hi++) read += Text(hi).Length;
 
         for (var row = lo; row < hi;)
         {
