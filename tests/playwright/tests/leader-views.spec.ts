@@ -215,9 +215,11 @@ test.describe('the views, from the leader', () => {
       await page.keyboard.press('Escape');
       await expect(page.getByTestId('add-work')).toHaveCount(0);
 
-      // A narrow window: the page lies over the work, and leaving gives the program the keyboard.
+      // The page has the desktop's place: Esc closes it, and the program has the keyboard. In a narrow window too.
+      await page.keyboard.press('Escape');
+      await expect(view(page, 'backlog')).toHaveCount(0);
+      await expect.poll(() => focusedIn(xtermContainer(page))).toBe(true);
       await page.setViewportSize({ width: 640, height: 720 });
-      await focusXterm(page);
       await runLeader(page, 'backlog', 'backlog:open');
       await expect.poll(selected).not.toBeNull();
       await expect(items.first()).toBeInViewport();

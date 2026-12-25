@@ -21,6 +21,8 @@ export interface PlanHost<T> {
   error: string | null;
   /** Its daemon is older than the question. */
   unsupported: boolean;
+  /** It is not connected now, so it was not asked. */
+  away?: boolean;
 }
 
 // ---- a piece of work --------------------------------------------------------------------------------------

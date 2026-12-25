@@ -181,13 +181,17 @@ export function machineRoom(m: PlanMachine, now: number): RoomWords {
   return { name: m.name, pct: (cores / m.cores) * 100, text: `${count(cores)} of ${count(m.cores)} cores${memory} free${as ? `, as of ${as}` : ''}`, old: as !== null, warn: null };
 }
 
-/** The daemon says when an account runs out before it refills; that is all that is warned of. */
-export function accountRoom(a: PlanAccount, now: number): RoomWords {
+/** Whether accounts are listed by more than one host, so each is to be told with its own: the same sign-in is there once a host. */
+export const severalHosts = (accounts: PlanAccount[]) => accounts.some((a) => a.hostKey !== accounts[0].hostKey);
+
+/** The daemon says when an account runs out before it refills; that is all that is warned of. `withHost`: `severalHosts`. */
+export function accountRoom(a: PlanAccount, now: number, withHost = false): RoomWords {
+  const on = withHost ? `${a.hostLabel}: ` : '';
   const as = a.asOf !== null && now - a.asOf > OLD_AFTER_MS ? ageText(a.asOf, now) : null;
-  if (a.leftPct === null) return { name: a.name, pct: null, text: 'Limit not known', old: false, warn: null };
+  if (a.leftPct === null) return { name: a.name, pct: null, text: on ? `${on}limit not known` : 'Limit not known', old: false, warn: null };
   const refills = a.refillsAt !== null && a.refillsAt > now ? `, refills ${whenText(a.refillsAt, now)}` : '';
   return {
-    name: a.name, pct: Math.max(0, Math.min(100, a.leftPct)), text: `${count(Math.round(a.leftPct))}% left${refills}${as ? `, as of ${as}` : ''}`, old: as !== null,
+    name: a.name, pct: Math.max(0, Math.min(100, a.leftPct)), text: `${on}${count(Math.round(a.leftPct))}% left${refills}${as ? `, as of ${as}` : ''}`, old: as !== null,
     warn: emptyWords(a, now)
   };
 }

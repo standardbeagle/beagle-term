@@ -26,6 +26,8 @@ describe('one project of several hosts', () => {
     expect(orchard.piecesTotal).toBe(4);
     expect(orchard.tasks.tasks).toHaveLength(2);
     expect(mergeWork([host<WorkResult>(null, { error: 'gone' })])).toBeNull();
+    // A computer has one name on the page: the window's, not the one its answer came with.
+    expect([...new Set(orchard.pieces.flatMap((p) => p.onHosts.map((h) => h.hostLabel)))].sort()).toEqual(['This PC', 'cellar']);
   });
 });
 
@@ -131,16 +133,16 @@ describe('checks and terminals', () => {
   });
   it('tells the same check of two hosts apart', () => {
     const t = { kind: 'test', tool: 'vitest', runs: 1, passedRuns: 1, failedRuns: 0, medianDurationMs: null, direction: 'unknown' as const, outcomes: ['passed' as const], durationsMs: [null] };
-    const two = checksHere([{ ...t, hostKey: LOCAL, hostLabel: 'This PC' }, { ...t, hostKey: SECOND, hostLabel: 'cellar' }], true);
+    const two = checksHere([{ ...t, hostKey: LOCAL, hostLabel: 'this computer' }, { ...t, hostKey: SECOND, hostLabel: 'cellar' }], true);
     expect(two.map((x) => x.text)).toEqual(['1 of 1 run passed, on this PC', '1 of 1 run passed, on cellar']);
     expect(new Set(two.map((x) => x.id)).size).toBe(2);
-    expect(checksHere([{ ...t, hostKey: LOCAL, hostLabel: 'This PC' }], false)[0].text).toBe('1 of 1 run passed');
+    expect(checksHere([{ ...t, hostKey: LOCAL, hostLabel: 'this computer' }], false)[0].text).toBe('1 of 1 run passed');
   });
   it('lists who waits for the user first, from the pieces where the window has no more', () => {
     expect(terminalsHere(null, orchard.pieces, NOW, false).map((t) => [t.name, t.state.text])).toEqual([['auth', 'Needs you'], ['limits', 'Working'], ['load', 'Working']]);
     const view = { terminals: [
-      { processId: 'sh', name: 'shell', agent: null, state: 'idle', stateSinceMs: null, branch: 'main', hostKey: LOCAL, hostLabel: 'This PC' },
-      { processId: 't-auth', name: 'auth', agent: 'claude', state: 'needs-input', stateSinceMs: NOW - 5 * MIN, branch: 'x', hostKey: LOCAL, hostLabel: 'This PC' }
+      { processId: 'sh', name: 'shell', agent: null, state: 'idle', stateSinceMs: null, branch: 'main', hostKey: LOCAL, hostLabel: 'this computer' },
+      { processId: 't-auth', name: 'auth', agent: 'claude', state: 'needs-input', stateSinceMs: NOW - 5 * MIN, branch: 'x', hostKey: LOCAL, hostLabel: 'this computer' }
     ] } as unknown as ProjectView;
     expect(terminalsHere(view, orchard.pieces, NOW, true)).toEqual([
       { processId: 't-auth', name: 'auth', what: 'Move sign-in to passkeys, claude, on this PC', state: { text: 'Needs you, 5 min', tone: 'need' } },

@@ -15,7 +15,7 @@
 .plan-parts.plan-parts .plan-btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
 .plan-parts.plan-parts .plan-btn.primary:disabled { background: var(--surface-hover); border-color: var(--border-strong); color: var(--text-muted); }
 .plan-parts.plan-parts .plan-link { padding: 0; border: 0; background: none; color: var(--text-primary); font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
-.plan-parts.plan-parts .plan-link:disabled { color: var(--text-muted); text-decoration: none; cursor: default; }
+.plan-parts.plan-parts .plan-link:disabled, .plan-parts.plan-parts .plan-link[aria-disabled='true'] { color: var(--text-muted); text-decoration: none; cursor: default; }
 /* A whole row that opens something. */
 .plan-parts.plan-parts .plan-row { width: 100%; min-height: 30px; padding: 3px 0; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .plan-parts.plan-parts .plan-row:hover { background: var(--surface-hover); --lane-ground: var(--surface-hover); }

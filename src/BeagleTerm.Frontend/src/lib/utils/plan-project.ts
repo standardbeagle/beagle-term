@@ -2,12 +2,12 @@
  * One project's page, pure: what its hosts answered to `plan:work` made into one, and the words for its pull requests, issues,
  * tasks, runs, checks and links. The daemon says what each of them is and what proves a link; nothing is guessed here.
  */
-import { hostInText } from './host-name';
+import { hostInText, hostLabelOf } from './host-name';
 import { count, dateText } from './formats.svelte';
 import { onHost } from './plan-overview';
 import { capitalized, joined, plural } from './plan-words';
 import {
-  ageText, bestRead, mergePieces, OLD_AFTER_MS, piecesFrom, plannedWords, resumesWords, spanText, whenText, type FromHost, type PlanAttentionItem, type PlanLine, type PlanMachine, type PlanPiece,
+  ageText, bestRead, distinctTotal, from, mergePieces, OLD_AFTER_MS, piecesFrom, plannedWords, resumesWords, spanText, whenText, type FromHost, type PlanAttentionItem, type PlanLine, type PlanMachine, type PlanPiece,
   type PlanProject, type PlanTone, type WhenWords
 } from './project-plan';
 import { windowKeyOf } from './rail-projects';
@@ -16,18 +16,19 @@ import type { ProjectCheckTrend, ProjectCounts, ProjectTerminal, ProjectView } f
 
 // ---- several hosts, one project ---------------------------------------------------------------------------------------------
 
-export interface ProjectWork { github: GitHubWork; tasks: TrackedTasks; usual: WorkResult['usual']; pieces: PlanPiece[]; piecesTotal: number; terminalsNotPlaced: number }
+export interface ProjectWork { github: GitHubWork; tasks: TrackedTasks; usual: WorkResult['usual']; pieces: PlanPiece[]; piecesTotal: number; /** `piecesTotal` is only the least there is. */ piecesLeast: boolean; terminalsNotPlaced: number }
 
 /** Null until a host has answered. GitHub and the tracker are one for all hosts, so the best read of them is shown. */
 export function mergeWork(hosts: PlanHost<WorkResult>[]): ProjectWork | null {
   const ok = hosts.filter((h): h is PlanHost<WorkResult> & { result: WorkResult } => h.result !== null);
   if (ok.length === 0) return null;
-  const lists = ok.map((h) => piecesFrom(h.result.pieces, { hostKey: h.hostKey, hostLabel: h.label }));
+  const lists = ok.map((h) => piecesFrom(h.result.pieces, from(h)));
   const pieces = mergePieces(lists);
   const github = bestRead(ok, (h) => h.result.github).result;
+  const total = distinctTotal(ok.map((h) => h.result), pieces.length);
   return {
     github: github.github, tasks: bestRead(ok, (h) => h.result.tasks).result.tasks, usual: github.usual ?? ok.find((h) => h.result.usual)?.result.usual ?? null, pieces,
-    piecesTotal: ok.reduce((n, h) => n + h.result.piecesTotal, 0) - (lists.flat().length - pieces.length),
+    piecesTotal: total.n, piecesLeast: total.least,
     terminalsNotPlaced: ok.reduce((n, h) => n + h.result.terminalsNotPlaced, 0)
   };
 }
@@ -198,7 +199,7 @@ type HostTrend = ProjectView['checks']['trends'][number];
 export function checksHere(trends: HostTrend[], manyHosts: boolean): Array<CheckWords & { id: string }> {
   return trends.map((t) => {
     const w = trendWords(t);
-    return { ...w, id: `${t.hostKey} ${t.kind} ${t.tool ?? ''}`, text: manyHosts ? `${w.text}, ${onHost([t.hostLabel])}` : w.text };
+    return { ...w, id: `${t.hostKey} ${t.kind} ${t.tool ?? ''}`, text: manyHosts ? `${w.text}, ${onHost([hostLabelOf(t.hostKey, t.hostLabel)])}` : w.text };
   });
 }
 
@@ -224,7 +225,7 @@ export function terminalsHere(view: Pick<ProjectView, 'terminals'> | null, piece
     const s = STATES[t.state] ?? { text: 'State not known', tone: 'quiet' as PlanTone };
     return {
       rank: rank(t.state) + (t.agent ? 0 : 3), processId: t.processId, name: t.name,
-      what: [pieceOf(t.processId)?.title ?? t.branch, t.agent && t.agent !== t.name ? t.agent : t.agent ? null : 'terminal', manyHosts ? `on ${hostInText(t.hostLabel)}` : null].filter(Boolean).join(', '),
+      what: [pieceOf(t.processId)?.title ?? t.branch, t.agent && t.agent !== t.name ? t.agent : t.agent ? null : 'terminal', manyHosts ? onHost([hostLabelOf(t.hostKey, t.hostLabel)]) : null].filter(Boolean).join(', '),
       state: { text: t.since !== null && now - t.since >= 60_000 ? `${s.text}, ${spanText(now - t.since)}` : s.text, tone: s.tone }
     };
   }).sort((a, b) => a.rank - b.rank).map(({ rank: _rank, ...t }) => t);
