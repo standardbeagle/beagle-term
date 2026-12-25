@@ -158,7 +158,7 @@ func waitNoticeQuestion(id string, d time.Duration, getenv func(string) string, 
 		if !asJSON {
 			fmt.Fprintf(errOut, "bctl: the question was %s\n", r.State)
 		}
-		return 1
+		return noticeExitEnded
 	}
 }
 

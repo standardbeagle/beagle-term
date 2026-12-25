@@ -180,6 +180,7 @@ func noticeMCPTools() []mcpTool {
 				"project": str("A project key, name or path. Default: the project of your working directory."),
 				"all":     flag("Every project on this host."),
 				"unread":  flag("Only notices the user has not read."),
+				"closed":  flag("The questions that have ended instead, each with how (ended): answered, dismissed, withdrawn or poster-gone."),
 				"limit":   num("At most this many (1-500)."),
 			}),
 			Annotations: readOnly,
@@ -194,6 +195,9 @@ func noticeMCPTools() []mcpTool {
 				}
 				if boolArg(a, "unread") {
 					params["unread"] = true
+				}
+				if boolArg(a, "closed") {
+					params["closed"] = true
 				}
 				if n := numArg(a, "limit", 0); n > 0 {
 					if n > noticeMaxListed {

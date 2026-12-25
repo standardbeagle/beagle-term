@@ -41,8 +41,10 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
                                     --owner is for a program that runs again as a new process (a timer): a
                                     later run with the same --owner may replace or withdraw the notice. The
                                     name proves nothing; its secret does, kept in this user's state folder.
-  bctl notice list [--project <ref>] [--all] [--unread] [--limit N] [--json]
-                                    This project's notices (--all: every project on this host)
+  bctl notice list [--project <ref>] [--all] [--unread] [--closed] [--limit N] [--json]
+                                    This project's notices (--all: every project on this host).
+                                    --closed: the questions that have ended instead, and how: answered,
+                                    dismissed, withdrawn, or poster-gone (the terminal that asked ended)
   bctl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host]
                         [--owner NAME] [--if-any]
                                     Take back notices you posted, or an earlier run did with --owner. --key looks in this project and the
@@ -56,7 +58,9 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
                                     separated). Words sent alone come after an empty first line; words beside
                                     an option go to stderr, so a script can compare the ids, or with
                                     --free-text on the lines after them. --json prints the whole reply.
-                                    Exit 0 answered, 124 timed out.
+                                    Exit 0 answered, 124 timed out, 3 when it ended without an answer to
+                                    you (dismissed, withdrawn, replaced under its key, or answered to another
+                                    terminal): stop waiting. Why is on stderr.
 
 --action is id=label:effect, split at the first "=" and then at the first ":" after it, so a label
 cannot contain ":" and an effect may. Effects: event (the default when ":effect" is left out; the press
@@ -82,6 +86,12 @@ const (
 	// noticeMaxPreview bounds one option's preview (HTML or markdown); the daemon holds the same bound.
 	noticeMaxPreview = 16 * 1024
 )
+
+// noticeExitEnded is "notice wait"'s exit code when there is nothing more to wait for.
+const noticeExitEnded = 3
+
+// noticeEndReasons are the refusals of notice.waitAction that say the notice ended without an answer to the one who waits.
+var noticeEndReasons = []string{"dismissed", "withdrawn", "replaced", "over-cap", "poster-gone", "answered", "pressed"}
 
 var (
 	noticeKinds       = []string{"update", "answer", "action"}
@@ -393,6 +403,8 @@ type noticeWire struct {
 	CreatedAt string `json:"createdAt"`
 	UpdatedAt string `json:"updatedAt"`
 	ReadAt    string `json:"readAt"`
+	// Ended is how a closed question ended (notice.list {closed}); empty for any other notice.
+	Ended string `json:"ended"`
 }
 
 func (n noticeWire) headline(now time.Time) string {
@@ -449,6 +461,9 @@ func printNoticeTable(out io.Writer, notices []noticeWire, now time.Time) {
 		read := "unread"
 		if n.ReadAt != "" {
 			read = "read"
+		}
+		if n.Ended != "" {
+			read = n.Ended
 		}
 		project := n.ProjectName
 		if project == "" {
@@ -709,7 +724,8 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		project, rest := takeStringFlag(args, "--project")
 		limit, rest := takeStringFlag(rest, "--limit")
 		all, unread := hasFlag(rest, "--all"), hasFlag(rest, "--unread")
-		rest = dropFlag(dropFlag(rest, "--all"), "--unread")
+		closed := hasFlag(rest, "--closed")
+		rest = dropFlag(dropFlag(dropFlag(rest, "--all"), "--unread"), "--closed")
 		if len(rest) != 0 {
 			return fail("notice list: unexpected %q", strings.Join(rest, " "))
 		}
@@ -725,6 +741,9 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		}
 		if unread {
 			params["unread"] = true
+		}
+		if closed {
+			params["closed"] = true
 		}
 		if limit != "" {
 			n, err := strconv.Atoi(limit)
@@ -746,6 +765,14 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		}
 		if err := json.Unmarshal(raw, &reply); err != nil {
 			return fail("unreadable reply: %v", err)
+		}
+		if closed {
+			// A server from before this lists the open ones: said, not shown as ended.
+			for _, n := range reply.Notices {
+				if n.Ended == "" {
+					return fail("notice list: this host's server is too old to list closed questions")
+				}
+			}
 		}
 		if len(reply.Notices) == 0 {
 			fmt.Fprintln(errOut, "no notices")
@@ -820,8 +847,12 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		if env.getenv != nil && isRoundID(rest[0]) {
 			return waitNoticeQuestion(rest[0], d, env.getenv, out, errOut, asJSON, wantsWords)
 		}
-		raw, code := call("notice.waitAction", map[string]any{"id": rest[0], "timeoutMs": d.Milliseconds()})
-		if code != 0 {
+		raw, err := c.Call("notice.waitAction", map[string]any{"id": rest[0], "timeoutMs": d.Milliseconds()})
+		if err != nil {
+			code := fail("%s", noticeRefusalText(err))
+			if contains(noticeEndReasons, noticeRefusalReason(err)) {
+				code = noticeExitEnded
+			}
 			return code
 		}
 		var reply struct {
