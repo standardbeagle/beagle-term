@@ -47,7 +47,7 @@ for (const [name, viewport] of [['window', { width: 1280, height: 800 }], ['phon
     await page.screenshot({ path: test.info().outputPath(`button-${name}-1-open.png`) });
     await ship.click();
     await expect(told).toContainText('Looks good, add it');
-    await expect(told).toContainText('Sent to');
+    await expect(told).toContainText('Sent to pwsh:');
     await expect(ship).toHaveAttribute('aria-pressed', 'true');
     await expect(change).toBeDisabled();
     await ship.click({ force: true });

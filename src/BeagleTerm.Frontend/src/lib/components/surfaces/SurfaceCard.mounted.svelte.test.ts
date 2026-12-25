@@ -25,6 +25,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { ge
 import { mount, unmount, tick } from 'svelte';
 import SurfaceCard from './SurfaceCard.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
+import { processActivity } from '$lib/stores/process-activity.svelte';
 
 // A published widget as the daemon sends it: the typed table it rebuilt (surface.publish).
 const widget = (seq: number, rows: Array<{ id: string; status?: string; message: string }>, extra: Record<string, unknown> = {}) => ({
@@ -266,6 +267,17 @@ describe('a pressed button', () => {
     expect(mockTryRequest).toHaveBeenLastCalledWith('surface:action', expect.objectContaining({ actionId: 'change', change: true }));
     await update(page(2, { chosen: { actionId: 'change' } }));
     expect(told(el)).toBe('Sent to claude: “Needs changes”.');
+  });
+
+  it('calls a terminal named by its command line what the lists call it', async () => {
+    const line = 'pwsh -NoLogo -NoProfile -NoExit -Command ./report.ps1';
+    processActivity.apply({ processId: 'p1', state: 'idle', name: line, nameSource: 'command', commandLine: line });
+    try {
+      const { el } = await render(page(1, { emitter: { name: line }, chosen: { actionId: 'ship' } }));
+      expect(told(el)).toBe('Sent to pwsh: “Looks good”.');
+    } finally {
+      processActivity.reset();
+    }
   });
 
   it('says when it did not arrive, and can be pressed again', async () => {

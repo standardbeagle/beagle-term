@@ -19,6 +19,8 @@
   import { OVERLAY_MANAGER_KEY } from '$lib/stores/overlay-manager-key';
   import { openSurfaceTarget, pickViewerOwner } from './surface-open';
   import { processStore } from '$lib/stores/process.svelte';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { terminalLabel } from '$lib/utils/terminal-label';
   import ActRow from '$lib/components/posts/ActRow.svelte';
   import SurfaceChart from './SurfaceChart.svelte';
   import { commandForm } from '$lib/stores/command-form.svelte';
@@ -118,7 +120,14 @@
   const asked = $derived(JSON.stringify([surface.kind, surface.title, surface.data, surface.actions]));
   const chosen = $derived(surface.chosen?.actionId ?? (sent?.of === version && !surface.review ? sent.actionId : null));
   const chosenLabel = $derived(surface.actions.find((a) => a.id === chosen)?.label ?? chosen);
-  const sentTo = $derived(surface.emitter?.name || 'the terminal');
+  /** Whom an answer goes to, called what the terminal lists call it and never by its whole command line. */
+  const sentTo = $derived.by(() => {
+    const name = surface.emitter?.name;
+    const id = surface.emitter?.processId ?? surface.ownerProcessId;
+    const named = processActivity.nameOf(id);
+    if (!named || (name && name !== named.name && name !== named.commandLine)) return name || 'the terminal';
+    return terminalLabel({ ...named, agent: processActivity.get(id)?.agent }).title;
+  });
   /** The answer stands: its button is marked and the others are quiet, until the user says they change it. */
   const settled = $derived(chosen !== null && !changing);
   const actions = $derived(closed || readOnly ? []
