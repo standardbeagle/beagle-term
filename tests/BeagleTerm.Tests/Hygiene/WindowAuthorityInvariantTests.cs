@@ -72,13 +72,13 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "a consent card answered by a remote window: only a UserConsent question, and only with the web host's " +
                           "verified device (approvedBy, a WebAuthn assertion) — recorded with it; the local window answers as itself"),
 
-        [Ss + "Surfaces/SurfaceRpcHandler.Picks.cs::private bool HasWindow => _subscribers.Values.Any(c => c.IsLocalWindow);"] =
+        [Ss + "Surfaces/SurfaceRpcHandler.Picks.cs::Store.WindowConnected = () => _subscribers.Values.Any(c => c.IsLocalWindow);"] =
             (Needs.Local, "whether a table can wait for ticked rows: a phone shows no table beside a prompt"),
         [Ss + "Surfaces/SurfaceRpcHandler.Picks.cs::if (!client.IsLocalWindow) { await WindowOnlyAsync(client, request, ct); return; }"] =
             (Needs.Local, "surface.usePick: the rows feed the command that waits at the user's own prompt, so they are chosen at the computer"),
         [Ss + "Surfaces/SurfaceRpcHandler.cs::if (_subscribers.TryRemove(clientId, out var left) && left.IsLocalWindow) Store.PicksMoved();"] =
             (Needs.Local, "a table's wait is told that the window left; a phone never showed it"),
-        [Ss + "Surfaces/SurfaceRpcHandler.cs::if (client.IsLocalWindow) Store.PicksMoved();"] =
+        [Ss + "Surfaces/SurfaceRpcHandler.cs::if (client.IsLocalWindow) Store.WindowSettled();"] =
             (Needs.Local, "a table's wait is told that a window came; a phone does not show it"),
 
         [Ss + "Capabilities/UiActions/UiActionRpcHandler.cs::var userApproved = client.IsLocalWindow;"] =
