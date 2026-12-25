@@ -130,6 +130,7 @@ func TestPickThatGivesUpOnTheDaemon_WithdrawsItsButton(t *testing.T) {
 func TestPickSaysThatTheSessionServerIsGone(t *testing.T) {
 	for name, d := range map[string]*pickDaemon{
 		"restarted":   {waits: []string{`{"state":"unknown","window":false}`}},
+		"abandoned":   {waits: []string{"", `{"state":"cancelled","reason":"abandoned","window":true}`}},
 		"no-identity": {waits: []string{`ERR:not a terminal of mine|{"reason":"no-identity"}`}},
 		"no-daemon":   {waits: []string{""}, dead: true},
 	} {

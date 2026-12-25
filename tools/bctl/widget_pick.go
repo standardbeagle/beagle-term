@@ -207,6 +207,9 @@ func (p *picker) wait(c callCloser, name, pick string, window bool) pickLine {
 			}
 		case "unknown":
 			return pickLine{State: "gone", Reason: "restarted", Message: "the session server that held the table has gone"}
+		case "cancelled":
+			// Not by us: we were away for longer than the daemon keeps a wait that nobody waits on.
+			return pickLine{State: "gone", Reason: now.Reason, Message: "the session server ended the wait"}
 		default:
 			return pickLine{State: now.State, Rows: now.Rows, Reason: now.Reason}
 		}
