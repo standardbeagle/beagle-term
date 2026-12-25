@@ -238,6 +238,32 @@ public sealed class GoalStoreTests : IDisposable
         }
     }
 
+    [Fact]
+    public void AChoiceMadeWhileTheClockWasFast_DoesNotWinOverALaterOneElsewhere()
+    {
+        var (here, there) = (Store(), Store("there"));
+        var (a, b, c) = (here.Create("A", null).Goals[0].Id, here.Create("B", null).Goals[0].Id, here.Create("C", null).Goals[0].Id);
+        Carry(here, there);
+        var fast = new GoalStore(Db(), new FakeTimeProvider(_time.GetUtcNow().AddDays(60)));
+        fast.Link(a, "p", "item:1");
+        fast.Moved([new("p", "item:1", "branch:x")]);
+        Assert.Single(Carry(fast, there).Refused);
+        foreach (var goal in new[] { b, a, c })
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            there.Link(goal, "p", "branch:x");
+        }
+        _time.Advance(TimeSpan.FromMinutes(1));
+        var links = here.Link(b, "p", "branch:x").Links;
+        Assert.Equal([("branch:x", _time.GetUtcNow().ToUnixTimeMilliseconds()), ("item:1", 0L)], links.Select(l => (l.Piece, l.ChangedAt)));
+
+        Assert.Empty(Carry(here, there).Refused);
+        Assert.Empty(Carry(there, here).Refused);
+        // What was replaced on both hosts is on neither; of the two that are left, the one changed more often holds.
+        foreach (var store in new[] { here, there })
+            Assert.Equal([c], GoalRules.PiecesByGoal(store.Read()).Select(g => g.Key));
+    }
+
     /// <summary>One goal on two hosts, that go on without each other.</summary>
     private (GoalStore Here, GoalStore There, Goal Goal) Apart()
     {

@@ -338,6 +338,8 @@ internal sealed class GoalStore
     /// <para>
     /// Those made while this host's clock was far ahead are no use to the others, which refuse them, and the new one would be none either.
     /// They are set back, in the order they had, as a new version: a host whose clock was as fast has them, and takes the new version over its copy.
+    /// When they were made is not known, so they get the first times there are: with a later one they would win over what the user chose
+    /// elsewhere since.
     /// </para>
     /// </summary>
     /// <returns>The choice and what was set back for it; nothing where the piece was under no goal and is to be under none.</returns>
@@ -357,12 +359,13 @@ internal sealed class GoalStore
         var replaced = all.Where(l => l.Piece == piece || l.Piece == place || l.Now == piece || l.Now == place || at.Of(l.Piece, l.Now) == place).ToList();
         var when = replaced.Where(l => !GoalRules.IsAhead(l.ChangedAt, moment)).Aggregate(moment, (latest, l) => Math.Max(latest, l.ChangedAt + 1));
         List<GoalLink> back = [];
+        long next = 0;
         foreach (var l in replaced.Where(l => l != mine && GoalRules.IsAhead(l, moment)).OrderBy(l => l.ChangedAt).ThenBy(l => l.Revision))
         {
             var seenThen = l.NowAt is { } nowAt && GoalRules.IsAhead(nowAt, moment) ? l with { NowAt = moment } : l;
             back.Add(!GoalRules.IsAhead(l.ChangedAt, moment) ? seenThen : seenThen with
             {
-                Revision = l.Revision + 1, ChangedAt = when++, Version = GoalRules.NewVersion(), Past = GoalRules.PastAfter(l.Version, l.Past),
+                Revision = l.Revision + 1, ChangedAt = next++, Version = GoalRules.NewVersion(), Past = GoalRules.PastAfter(l.Version, l.Past),
             });
         }
         var link = (mine ?? new GoalLink(project, piece, null, 0, 0)) with

@@ -113,6 +113,7 @@ public sealed record Goal(
 /// <summary>Which goal the user put a piece of work under. One record a piece, compared as a goal is and apart from it.</summary>
 /// <param name="Piece">What the piece was named by (<see cref="WorkPiece.Id"/>).</param>
 /// <param name="GoalId">Null, and always written: the user took it off.</param>
+/// <param name="ChangedAt">Epoch ms. On the first day of 1970: when is not known, only which came first; never to be shown as a date.</param>
 /// <param name="Now">For a backlog item or a terminal: the branch it was seen to work on. The host adds it, which is no change of the user's.</param>
 public sealed record GoalLink(
     [property: JsonPropertyName("project")] string Project,
