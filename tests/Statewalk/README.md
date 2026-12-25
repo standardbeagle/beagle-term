@@ -34,6 +34,9 @@ Never edit a page. After a change to a model run `tman state-docs` (statewalk on
 `StateDocsTests` (fast gate) fails when a model and its page are out of step, and `tman state-docs -Check`
 compares the whole text, where statewalk is installed.
 
+The models under `models/window/` are the window's own lifecycles, driven against its TypeScript by a driver of their own (see
+"The window driver" below).
+
 Some models are checked only, because their cases are driven by .NET tests, by the page's own tests, or need two
 processes. They live in `models/checked/`, and each one's header says so in a line that begins `Checked only:` or `Check and TLC
 only:` and names what drives its cases, so its page says it too. `testwalk.kdl` names each directory once, with a glob
@@ -44,6 +47,19 @@ their headers.
 
 A model under `unprotected/` (beside its model, in either directory) is the model it names without its protection. It is evidence that the rule needs the
 protection, so it must fail `statewalk check`: generating the pages stops when one passes.
+
+## The window driver
+
+`src/BeagleTerm.Frontend/scripts/statewalk-driver.mjs` speaks the same protocol on node. Vite loads the window's modules
+with its server build (`$state` is a plain variable and effects do not run, so no component is driven), happy-dom stands in for the page, and the real message bus talks to the scenario, which plays the
+backend. Timers are node's mock timers, so a deadline passes at once. The scenarios are in
+`src/BeagleTerm.Frontend/src/test-setup/statewalk/`, one per fixture, listed in `scenarios.ts`; the type check covers them. It
+draws nothing: what is on screen, focus and typing stay with the mounted tests.
+
+- `a-chat-asking-for-its-agent` (`agent-chat-start.ts`): the start and end of an agent chat
+  (`stores/agent-chat-lifecycle.ts`), with the scenario as the host and as the component's calls to it.
+- `a-chat-taking-up-its-agent` (`agent-chat-attach.ts`): the same lifecycle for a chat that attaches to an agent which already
+  runs, with what the agent says before, during and after.
 
 ## The driver
 
