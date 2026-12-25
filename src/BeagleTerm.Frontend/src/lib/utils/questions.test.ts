@@ -66,6 +66,19 @@ describe('questionsFrom', () => {
     expect(questionsFrom({ posts: [away], surfaces: [], needs: [thread('t1', 'dp-1'), thread('t2', 'dp-2')], now: 0 }).map((q) => q.key)).toEqual(['t2']);
   });
 
+  it('counts the prompt of a terminal beside its card, put away or not, unless it waits for that card alone', () => {
+    const from = { processId: 'dp-1', name: 'claude', agent: 'claude' };
+    const keys = (cleared: boolean, evidence?: string) => questionsFrom({
+      posts: [post({ id: 'a', cleared, from })], surfaces: [], needs: [thread('t1', 'dp-1')], whyWaits: () => evidence, now: 0
+    }).map((q) => q.key).sort();
+    expect(keys(false, 'Do you want to run rm?')).toEqual(['post:local:a', 't1']);
+    expect(keys(true, 'Do you want to run rm?')).toEqual(['t1']);
+    for (const said of ['Waiting for your answer: post a', 'Waiting for your answer: post a · 2 shells running', 'a question', 'a question · 2 shells running', undefined]) {
+      expect(keys(false, said)).toEqual(['post:local:a']);
+      expect(keys(true, said)).toEqual([]);
+    }
+  });
+
   it('counts a terminal another window holds although no desktop here shows it; other things that came to an end do not ask', () => {
     const came = (reason: string) => entry({ key: `return:${reason}`, item: { kind: 'return', key: `return:${reason}`, interruptionId: 'i', reason } as never });
     expect(isQuestionEntry(came('held-elsewhere'))).toBe(true);

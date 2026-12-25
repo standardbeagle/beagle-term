@@ -39,7 +39,7 @@ export type {
 } from './post-model';
 export { parsePost, inQueue, asks, isCurrent, needsUser } from './post-model';
 import { resetPostDrafts } from './post-drafts';
-import { noticeHeadline, parsePost, asRead, asks, inQueue, isCurrent, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
+import { noticeHeadline, parseOver, parsePost, asRead, asks, inQueue, isCurrent, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
 
 /** Bounds what one window holds from one host (the daemon keeps 2000). */
 export const MAX_NOTICES_PER_HOST = 2000;
@@ -213,7 +213,7 @@ export function createPostsStore() {
   function changed(p: Stamped & Revisioned & { notice?: unknown; post?: unknown }) {
     const s = stampOf(p);
     if (!s || !inOrder(s.host, s.sm, p)) return;
-    const n = parsePost(p.post ?? p.notice, s.host, s.sm);
+    const n = parseOver(p.post ?? p.notice, s.host, s.sm, (id) => byHost[s.host]?.[id]);
     if (!n) return;
     put(n);
     unforget(n.hostKey, [n.id]);
@@ -263,7 +263,7 @@ export function createPostsStore() {
     else feed.delete(host);
     const next: Record<string, Notice> = {};
     for (const raw of outcome.value.posts ?? outcome.value.notices ?? []) {
-      const n = parsePost(raw, host, sessionManagerId);
+      const n = parseOver(raw, host, sessionManagerId, (id) => byHost[host]?.[id]);
       if (n && Object.keys(next).length < MAX_NOTICES_PER_HOST) next[n.id] = n;
     }
     // What left while this window was not listening: gone, for a reason nobody told us.

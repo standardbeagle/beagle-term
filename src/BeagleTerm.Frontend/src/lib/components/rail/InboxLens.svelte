@@ -173,6 +173,9 @@
 
   const ignored = $derived(ignoredTerminals());
 
+  /** A message that wants something done: opening it does not settle it, as it does the other rows of To review. */
+  const staysUntilCleared = (e: InboxEntry): boolean => e.item.kind === 'project-notice' && e.item.action && !!e.clear;
+
   /** Hide one card's ask. The keyboard goes to the next card (else the one before), so a run of them clears by key. */
   function clear(entry: InboxEntry) {
     const act = entry.clear ?? entry.dismiss;
@@ -509,7 +512,7 @@
         <h3 class="sec" id="inbox-sec-needs"><span>Needs you</span><span class="n" data-testid="inbox-needs-count">{inbox.count}</span><span class="line"></span></h3>
         {#if lists.needs.some((e) => e.clear || e.dismiss)}
           <button type="button" class="clear-all" onclick={clearAll} data-testid="inbox-clear-all"
-            title="Hide everything listed here. Nothing is answered; a new ask shows again.">Clear all</button>
+            title="Hide everything here that has an X. Nothing is answered; a new ask shows again.">Clear all</button>
         {/if}
       </div>
       <ul>
@@ -527,17 +530,7 @@
             onkeydown={(e) => handleKeydown(e, entry)}
             onfocus={() => { stopKey = entry.key; }}
           >
-            {#if entry.clear || entry.dismiss}
-              <button
-                type="button"
-                class="clear"
-                tabindex={entry.key === stop ? 0 : -1}
-                aria-label={`Clear “${entry.title}”`}
-                title="Clear (Delete). Nothing is answered; a new ask shows again."
-                onclick={() => clear(entry)}
-                data-testid="inbox-clear"
-              ><svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg></button>
-            {/if}
+            {#if entry.clear || entry.dismiss}{@render clearButton(entry)}{/if}
             <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the li owns the keys) -->
             <div class="body" class:clearable={entry.clear || entry.dismiss} onclick={() => run(entry.open)}>
               {@render lead(entry, entry.orb === 'needs')}
@@ -683,6 +676,18 @@
   <InboxHistory />
 </div>
 
+{#snippet clearButton(entry: InboxEntry)}
+  <button
+    type="button"
+    class="clear"
+    tabindex={entry.key === stop ? 0 : -1}
+    aria-label={`Clear “${entry.title}”`}
+    title="Clear (Delete). Nothing is answered; a new ask shows again."
+    onclick={() => clear(entry)}
+    data-testid="inbox-clear"
+  ><svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg></button>
+{/snippet}
+
 {#snippet lead(entry: InboxEntry, halo: boolean)}
   <span class="lead" data-s={orbOf(entry)}>
     <span class="kind" data-icon={kindIconOf(entry)}><RailIcon name={kindIconOf(entry)} /></span>
@@ -695,6 +700,7 @@
        §5.3: a list of focusable items with one roving stop; the keys are handled on keydown. -->
   <li
     class="row"
+    class:clearable={staysUntilCleared(entry)}
     tabindex={entry.key === stop ? 0 : -1}
     aria-label={nameOf(entry)}
     data-inbox-key={entry.key}
@@ -731,6 +737,7 @@
         onclick={() => run(entry.act)}
       >{actLabel(entry.act)}</button>
     {/if}
+    {#if staysUntilCleared(entry)}{@render clearButton(entry)}{/if}
   </li>
 {/snippet}
 
@@ -940,6 +947,11 @@
   }
 
   .body:hover,
+  .row.clearable {
+    position: relative;
+    padding-right: 30px;
+  }
+
   .row:hover {
     background: var(--rail-hover);
   }

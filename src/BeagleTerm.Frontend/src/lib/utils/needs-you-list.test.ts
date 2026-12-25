@@ -130,6 +130,15 @@ describe('needsYouFrom: what the window adds', () => {
     expect(keys({ hosts, held })).toEqual(['thread:t1']);
   });
 
+  it('counts it once too when no desktop here shows it', () => {
+    const entry = { key: 'return:i1', since: AT, item: { kind: 'return', key: 'return:i1', interruptionId: 'i1', reason: 'held-elsewhere', daemonProcessId: 't1' } } as unknown as InboxEntry;
+    const held: QuestionItem[] = [{ kind: 'thread', key: 'return:i1', since: AT, title: 'x', asker: null, where: null, group: null, entry }];
+    const hosts = [at('local', [item({ kind: 'permission', owner: { processId: 't1', name: 'x', agent: null } })])];
+    expect(keys({ hosts, held })).toEqual(['return:i1']);
+    // Another window holds it whatever its daemon lists.
+    expect(keys({ hosts: [at('local', [])], held })).toEqual(['return:i1']);
+  });
+
   it('everything of a host without a list, and before any host has answered', () => {
     const p = post('a', { hostKey: 'cellar' });
     const held = [heldPost(p), thread('t1', { since: AT - 1 })];

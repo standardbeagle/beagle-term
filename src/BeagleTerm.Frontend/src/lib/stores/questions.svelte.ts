@@ -15,6 +15,7 @@
  * graph, which must exist first).
  */
 import { untrack } from 'svelte';
+import { asksUser } from './post-model';
 import { notices } from './posts.svelte';
 import { reviews } from './reviews.svelte';
 import { inboxStore, waitingUnplaced } from './inbox.svelte';
@@ -47,9 +48,10 @@ function hostOfTerminal(processId: string): string | null {
 function createQuestions() {
   const inbox = inboxStore();
   const held = $derived<QuestionItem[]>(questionsFrom({
-    posts: notices.questions,
+    posts: notices.all.filter(asksUser),
     surfaces: reviews.pending,
     needs: inbox.seen.needs,
+    whyWaits: (id) => processActivity.telemetryCell(id)?.evidence,
     now: railClock.now
   }));
   /** How many asks went out. */

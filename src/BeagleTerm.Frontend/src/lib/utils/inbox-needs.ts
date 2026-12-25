@@ -12,7 +12,7 @@
  */
 import { hostLabelOf } from './host-name';
 import { eligibleOf, type InboxAct, type InboxEntry, type InboxLists } from './inbox-items';
-import type { NeedsYouList } from './needs-you-list';
+import type { NeedsYouList, Wait } from './needs-you-list';
 import { attentionAct, attentionKind, GUESSED, lastKnown } from './plan-overview';
 import type { PlanAttentionItem } from './project-plan';
 import type { QuestionItem } from './questions';
@@ -27,9 +27,10 @@ export interface InboxNeeds {
 
 /** The daemon's terminal a row is about. */
 function terminalOf(e: InboxEntry): string | null {
-  if (e.item.kind === 'outcome') return e.item.daemonProcessId;
+  if (e.item.kind === 'outcome' || e.item.kind === 'unplaced') return e.item.daemonProcessId;
   if (e.item.kind !== 'thread') return null;
   const n = e.item.node;
+  if (n.kind === 'task') return n.workerActivityId ?? null;
   return n.kind === 'process' || n.kind === 'terminal' ? n.activityId : null;
 }
 
@@ -95,16 +96,16 @@ export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNe
   /** Rows that stand under Needs you now, by their key and by the terminal they are about: never in a second section. */
   const used = new Set<string>();
   const waiting = new Set<string>();
-  /** Hosts whose last word is listed here: their card need not say how many wait there. */
-  const silent = new Set<string>();
+  /** The rows that the window's own questions keep: a terminal's prompt beside its consent is a second one. */
+  const taken = new Set(list.waits.flatMap(({ question: q }) => (q.kind === 'request' || q.kind === 'thread' ? [q.entry.key] : [])));
 
-  const needs = list.waits.map(({ item, question: q }): InboxEntry => {
-    if (item.old) silent.add(item.hostKey);
+  const rowOf = ({ item, question: q }: Wait): InboxEntry => {
     if (q.kind === 'request' || q.kind === 'thread') return own.get(q.entry.key) ?? q.entry;
     if (q.kind === 'post') {
       const { surface, from, id } = q.post;
       const row = (surface && own.get(`surface:${from.processId}:${surface.id}`)) || own.get(`project-notice:${id}`);
-      return row ? asNeeds(row, q.since) : postRow(q);
+      // Two questions on one card: the second has a row of its own.
+      return row && !used.has(row.key) ? asNeeds(row, q.since) : postRow(q);
     }
     if (q.kind === 'surface') {
       const row = own.get(q.key);
@@ -113,22 +114,34 @@ export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNe
     const id = waitingTerminal(q.item);
     if (id === null) return listedRow(q.key, q.item);
     waiting.add(id);
+    // It has its row here, which the window had left to the terminal's card.
+    const mine = seen.needs.find((e) => terminalOf(e) === id && !taken.has(e.key) && !used.has(e.key));
+    if (mine) return asNeeds(mine, q.since);
     const known = others.find((e) => terminalOf(e) === id);
     // An agent's turn that ended on a question: its row says the question already.
     return known?.item.kind === 'outcome' && known.item.outcome === 'asked' ? asNeeds(known, q.since) : listedRow(q.key, q.item, known);
-  });
-  for (const e of needs) used.add(e.key);
+  };
+  const needs: InboxEntry[] = [];
+  for (const wait of list.waits) {
+    const row = rowOf(wait);
+    used.add(row.key);
+    needs.push(row);
+  }
 
   const elsewhere = (e: InboxEntry) => !used.has(e.key) && !waiting.has(terminalOf(e) ?? '');
-  const told = (e: InboxEntry): InboxEntry =>
-    (e.item.kind === 'host' && e.foldedNeeds && silent.has(e.item.hostKey) ? { ...e, foldedNeeds: undefined } : e);
+  /** A host's card says how many wait there that have no row of their own. */
+  const told = (e: InboxEntry): InboxEntry => {
+    const listed = e.foldedTerminals?.filter((id) => waiting.has(id)).length ?? 0;
+    return listed === 0 ? e : { ...e, foldedNeeds: e.foldedNeeds! - listed || undefined };
+  };
+  const counted = needs.map(told);
   const left = seen.needs.filter((e) => e.item.kind === 'project-notice' && !used.has(e.key)).map(forAnAgent);
   const review = [...seen.review.filter(elsewhere).map(told), ...left];
   if (left.length > 0) review.sort((a, b) => (b.since ?? 0) - (a.since ?? 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 
   return {
-    lists: { needs, review, working: seen.working.filter(elsewhere).map(told), noStatus: seen.noStatus.filter(elsewhere) },
-    counted: needs,
+    lists: { needs: counted, review, working: seen.working.filter(elsewhere).map(told), noStatus: seen.noStatus.filter(elsewhere) },
+    counted,
     total: list.total
   };
 }

@@ -289,6 +289,17 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
   };
 }
 
+/**
+ * A post as its host sent it, over the copy held. A daemon that does not say `cleared` would bring back what the user has just put
+ * away, with the echo of that very act; one posted anew is another question.
+ */
+export function parseOver(raw: unknown, hostKey: string, sessionManagerId: string, held: (id: string) => Post | undefined): Post | null {
+  const p = parsePost(raw, hostKey, sessionManagerId);
+  if (!p || p.cleared || p.readAt === null || typeof (raw as Record<string, unknown>).cleared === 'boolean') return p;
+  const before = held(p.id);
+  return before?.cleared && before.postedAt === p.postedAt ? { ...p, cleared: true } : p;
+}
+
 /** A post the user answers: by choosing, writing, or pressing one of its surface's actions. */
 export interface PostAnswerInput {
   choices?: string[];
@@ -321,6 +332,23 @@ export const inQueue = (p: Post): boolean => p.dismissedAt === null;
  */
 export const needsUser = (p: Post): boolean =>
   inQueue(p) && p.state === 'open' && p.resolved === null && !p.answerWaits && (p.answerable || (postSection(p) === 'needs' && p.pressed === null));
+
+const RESERVED = 'beagleterm.';
+const endsAsking = (s: string | null | undefined): boolean => /[?？]$/.test(s?.trimEnd() ?? '');
+
+/**
+ * Whether a post puts something to the user, as its daemon will say when it is asked (`NeedsYou.Of`): a question, one asked in
+ * plain words, a poster that says the choice is theirs, or BeagleTerm's own call to act. Wanting something done is not asking. It
+ * holds only until that daemon has answered, and on a host that keeps no such list. One put away still asks (`cleared` says so).
+ */
+export function asksUser(p: Post): boolean {
+  if (!inQueue(p) || p.state !== 'open' || p.resolved !== null || p.answerWaits) return false;
+  if (p.question !== null || p.surface !== null || p.round !== null) return p.answerable;
+  if (p.pressed !== null || p.answer !== null) return false;
+  if (p.key?.startsWith(RESERVED) || p.category?.startsWith(RESERVED)) return postSection(p) === 'needs';
+  if (p.demand === 'ambient' || p.demand === 'outcome' || (p.kind !== 'action' && p.readAt !== null)) return false;
+  return p.demand === 'decide' || endsAsking(p.title) || endsAsking(p.summary) || endsAsking(p.body);
+}
 
 /**
  * Whether a post is on the default lists of notices — the rail's, the column's walk, the phone's: unread, or read and

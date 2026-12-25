@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Post } from '$lib/stores/post-model';
+import { asksUser, type Post } from '$lib/stores/post-model';
 import type { Surface } from '$lib/stores/surfaces.svelte';
 import type { AttentionItem, PlanHost } from '$lib/types/project-plan';
 import { nextEligible, type InboxEntry, type InboxItem, type InboxLists, type InboxSection } from './inbox-items';
@@ -25,7 +25,8 @@ const at = (hostKey: string, needsYou: AttentionItem[], o: { total?: number; err
 const post = (id: string, over: Partial<Post> = {}): Post => ({
   id, hostKey: 'local', projectKey: 'repo:/w/web', windowKey: 'local:local|/w/web', projectName: 'web', title: `post ${id}`, body: null, updatedAt: iso(AT),
   from: { processId: null, name: 'claude', agent: 'claude' }, surface: null, state: 'open', dismissedAt: null, resolved: null, pressed: null,
-  readAt: null, cleared: false, answerable: true, ...over
+  readAt: null, cleared: false, answerable: true, kind: 'action', demand: null, key: null, category: null, summary: null, answer: null, round: null,
+  question: { options: [], recommended: [], multiple: false, freeText: true }, ...over
 }) as unknown as Post;
 
 const row = (key: string, section: InboxSection, item: Partial<InboxItem> & { kind: InboxItem['kind'] }, over: Partial<InboxEntry> = {}): InboxEntry =>
@@ -42,7 +43,7 @@ const lists = (over: Partial<InboxLists>): InboxLists => ({ needs: [], review: [
 /** The list the window makes of this. */
 const listOf = (seen: InboxLists, hosts: PlanHost<AskedAttention>[], over: Partial<NeedsYouSources> = {}): NeedsYouList => needsYouFrom({
   hosts, stopped: new Set(), seen: NOTHING_SEEN, posts: [], hostOf: () => 'local', holds: () => null,
-  held: questionsFrom({ posts: (over.posts ?? []).filter((p) => p.answerable), surfaces: [], needs: seen.needs, now: AT }), ...over
+  held: questionsFrom({ posts: (over.posts ?? []).filter(asksUser), surfaces: [], needs: seen.needs, now: AT }), ...over
 });
 const shown = (seen: Partial<InboxLists>, hosts: PlanHost<AskedAttention>[], over: Partial<NeedsYouSources> = {}) => {
   const all = lists(seen);
@@ -72,6 +73,26 @@ describe('what the Inbox lists under Needs you', () => {
     const own = terminal('t1', 'needs', { ignore: { act: 'ignore', daemonProcessId: 't1', ignored: true } });
     const [r] = shown({ needs: [own] }, [at('local', [wait({ kind: 'permission', owner: by('t1') })])]).lists.needs;
     expect(r).toBe(own);
+  });
+
+  it('keeps it too for a terminal whose own card is listed beside its prompt', () => {
+    const own = terminal('t1', 'needs', { ignore: { act: 'ignore', daemonProcessId: 't1', ignored: true } });
+    const away = row('unplaced:t2', 'needs', { kind: 'unplaced', daemonProcessId: 't2', ask: null });
+    const now = shown({ needs: [own, away, notice('a'), notice('b')] },
+      [at('local', [wait({ noticeId: 'a', owner: by('t1') }), wait({ kind: 'permission', owner: by('t1'), since: AT + 1 }),
+        wait({ noticeId: 'b', owner: by('t2'), since: AT + 2 }), wait({ kind: 'permission', owner: by('t2'), since: AT + 3 })])],
+      { posts: [post('a', { from: by('t1') }), post('b', { from: by('t2') })] });
+    expect(keys(now.lists.needs)).toEqual(['project-notice:a', 'thread:t1', 'project-notice:b', 'unplaced:t2']);
+    expect(now.lists.needs[1].ignore).toEqual(own.ignore);
+    expect(now.total).toBe(4);
+  });
+
+  it('has a row for each of two questions on one card', () => {
+    const surface = { id: 's1' } as Post['surface'];
+    const own = row('surface:t1:s1', 'needs', { kind: 'surface', ownerProcessId: 't1', surfaceId: 's1' });
+    const now = shown({ needs: [own] }, [at('local', [wait({ noticeId: 'a' }), wait({ noticeId: 'b', since: AT + 1 })])],
+      { posts: [post('a', { surface, from: by('t1') }), post('b', { surface, from: by('t1') })] }).lists;
+    expect(keys(now.needs)).toEqual(['surface:t1:s1', 'project-notice:b']);
   });
 
   it('has a row for what only its daemon knows: what it is, where, and how to get there', () => {
@@ -134,12 +155,24 @@ describe('a message', () => {
   it('that wants something done and asks nothing stays in the Inbox, under To review, and is not counted', () => {
     const crashed = notice('n1');
     const { lists: now, total } = shown({ needs: [crashed], review: [{ ...ended('t2', 'finished'), since: AT - 10 }] }, [at('local', [])],
-      { posts: [post('n1', { answerable: false, title: 'The nightly crashed' })] });
+      { posts: [post('n1', { question: null, title: 'The nightly crashed', from: by('t1') })] });
     expect(total).toBe(0);
     expect(now.needs).toEqual([]);
     expect(keys(now.review)).toEqual(['project-notice:n1', 'outcome:t2']);
     expect(now.review[0]).toMatchObject({ section: 'review', orb: 'unv', title: crashed.title });
     expect(now.review[0].phrases).toEqual(['something to do', 'claude']);
+  });
+
+  it('of BeagleTerm\'s own, or whose poster leaves the choice to the user, counts on a host without a list', () => {
+    const tooOld: PlanHost<AskedAttention> = { ...at('cellar', []), result: null, error: 'too old', unsupported: true };
+    const there = { hostKey: 'cellar', question: null, answerable: false };
+    const now = shown({ needs: [notice('ours'), notice('choice'), notice('task')] }, [at('local', []), tooOld], { posts: [
+      post('ours', { ...there, title: 'Trust this folder', category: 'beagleterm.trust' }), post('choice', { ...there, title: 'Deploy', demand: 'decide' }),
+      post('task', { ...there, title: 'The nightly crashed', answerable: true })
+    ] });
+    expect(keys(now.lists.needs).sort()).toEqual(['project-notice:choice', 'project-notice:ours']);
+    expect(keys(now.lists.review)).toEqual(['project-notice:task']);
+    expect(now.total).toBe(2);
   });
 
   it('that asks though it was listed under To review comes to Needs you, once', () => {
@@ -171,12 +204,25 @@ describe('a card of a host without posts', () => {
 });
 
 describe('a host that is silent', () => {
-  const card = row('host:cellar', 'review', { kind: 'host', hostKey: 'cellar' }, { foldedNeeds: 2 });
+  const card = row('host:cellar', 'review', { kind: 'host', hostKey: 'cellar' }, { foldedNeeds: 2, foldedTerminals: ['t8', 't9'] });
+
+  const listing = (...ids: string[]) => [at('cellar', ids.map((id) => wait({ kind: 'waiting', owner: by(id) })), { error: 'no answer' })];
 
   it('is not said to have some waiting there when they are listed', () => {
-    const now = shown({ review: [card] }, [at('cellar', [wait({ kind: 'waiting', owner: by('t9') })], { error: 'no answer' })]).lists;
-    expect(now.needs).toHaveLength(1);
+    const now = shown({ review: [card] }, listing('t8', 't9')).lists;
+    expect(now.needs).toHaveLength(2);
     expect(now.review[0].foldedNeeds).toBeUndefined();
+  });
+
+  it('says how many wait there that it had not listed when it went silent', () => {
+    expect(shown({ review: [card] }, listing('t9')).lists.review[0].foldedNeeds).toBe(1);
+  });
+
+  it('is told the same on the card of a question about that host', () => {
+    const asks = row('auth:r1', 'needs', { kind: 'request', request: 'credential', requestId: 'r1', hostKey: 'cellar' }, { foldedNeeds: 1, foldedTerminals: ['t9'] });
+    const now = shown({ needs: [asks] }, listing('t9'));
+    expect(now.lists.needs.find((e) => e.key === 'auth:r1')!.foldedNeeds).toBeUndefined();
+    expect(now.counted).toBe(now.lists.needs);
   });
 
   it('says so while its last word is not known', () => {

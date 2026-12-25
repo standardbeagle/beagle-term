@@ -215,7 +215,9 @@ describe('when a question has a row in the Inbox', () => {
   });
 
   it('lists a message that asks nothing under To review, not counted', async () => {
-    posted('n1', { answerable: false, question: null, demand: 'act', title: 'The nightly crashed' });
+    // As a live agent posts it: the user could write back to it, which does not make it a question.
+    posted('n1', { question: null, replyable: true, title: 'The nightly crashed', from: { processId: 'p1', name: 'claude', agent: 'claude' } });
+    expect(rows()).toEqual([]);
     await settled();
     expect(rows()).toEqual([]);
     expect(inboxStore().lists.review.map((e) => e.title)).toEqual(['The nightly crashed']);

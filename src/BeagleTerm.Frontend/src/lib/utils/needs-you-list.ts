@@ -106,6 +106,7 @@ function terminalOf(q: QuestionItem): string | null {
   if (q.kind !== 'thread') return null;
   const it = q.entry.item;
   if (it.kind === 'unplaced') return it.daemonProcessId;
+  if (it.kind === 'return') return it.daemonProcessId ?? null;
   if (it.kind !== 'thread') return null;
   const n = it.node;
   return n.kind === 'process' || n.kind === 'terminal' ? n.activityId : n.kind === 'task' ? (n.workerActivityId ?? null) : null;
@@ -119,7 +120,11 @@ function isOwn(q: QuestionItem, holds: NeedsYouSources['holds']): boolean {
   return id === null || holds(id) !== null || isHeldElsewhere(q);
 }
 
-const isHeldElsewhere = (q: QuestionItem) => q.kind === 'thread' && q.entry.item.kind === 'thread' && q.entry.item.node.facts.interruption === 'held-elsewhere';
+function isHeldElsewhere(q: QuestionItem): boolean {
+  if (q.kind !== 'thread') return false;
+  const it = q.entry.item;
+  return it.kind === 'thread' ? it.node.facts.interruption === 'held-elsewhere' : it.kind === 'return' && it.reason === 'held-elsewhere';
+}
 
 /** The entry tells the window's own question (a secret's consent), not the prompt the terminal is at: those are two. */
 function asksItself(q: QuestionItem, holds: NeedsYouSources['holds']): boolean {

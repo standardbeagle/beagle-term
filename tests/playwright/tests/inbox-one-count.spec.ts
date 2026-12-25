@@ -25,7 +25,9 @@ function world(now: number): { host: FixedHost; waits: Array<Record<string, unkn
   const posts = [
     post('n-region', 8, { title: 'Which region goes first?', answerable: true,
       question: { options: [{ id: 'eu', label: 'Europe' }, { id: 'us', label: 'United States' }], recommended: ['eu'], multiple: false, freeText: false } }),
-    post('n-nightly', 20, { title: 'The nightly run stopped at the import step', severity: 'error' })
+    post('n-nightly', 20, { title: 'The nightly run stopped at the import step', severity: 'error',
+      // As a live agent posts it: the user could write back, which does not make it a question.
+      answerable: true, replyable: true, from: { processId: 't-ask', name: 'Nightly checks', agent: 'claude' } })
   ];
   const waits: Array<Record<string, unknown>> = [
     { kind: 'question', title: 'Keep the old price columns for one more release?', since: now - 95 * MIN, itemId: 'b-prices', ...ledger },

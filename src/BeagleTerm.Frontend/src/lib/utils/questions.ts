@@ -12,8 +12,8 @@
  * has waited longest is the one to answer first).
  *
  * Sources, one row each:
- *   - post: a post the daemon will take an answer to (`notices.questions`) — an option question, a
- *     reply box, an interview round or a form (a surface its emitter waits on is a post too);
+ *   - post: a post that asks the user (`asksUser`) — an option question, an interview round, a form, a
+ *     message that asks in plain words (a surface its emitter waits on is a post too);
  *   - surface: a surface waiting on an answer from a host that predates posts (on a host that keeps
  *     posts the same surface is a post, and that row wins);
  *   - request: a credential or replace-the-server question the backend is asking (it has its dialog);
@@ -23,6 +23,7 @@
 import type { Post } from '$lib/stores/post-model';
 import type { Surface } from '$lib/stores/surfaces.svelte';
 import type { InboxEntry } from './inbox-items';
+import { ANSWER_TO, askText } from './ask-text';
 import type { PlanAttentionItem } from './project-plan';
 import type { RailNode } from './rail-nodes';
 import { withLocalTimes } from './time-link';
@@ -45,12 +46,14 @@ export type QuestionItem =
   | (QuestionBase & { kind: 'listed'; item: PlanAttentionItem });
 
 export interface QuestionSources {
-  /** Posts the daemon will take an answer to now. */
+  /** Posts that ask the user, those too that were put away. */
   posts: readonly Post[];
   /** Surfaces waiting on an answer (`reviews.pending`), with when they asked. */
   surfaces: readonly { surface: Surface; since: string }[];
   /** The Inbox's Needs you entries: its requests and blocked threads are questions. */
   needs: readonly InboxEntry[];
+  /** Why a terminal waits, in its daemon's words. */
+  whyWaits?: (activityId: string) => string | undefined;
   now: number;
 }
 
@@ -73,12 +76,16 @@ export function isQuestionEntry(e: InboxEntry): boolean {
   return e.item.kind === 'thread' && e.orb === 'needs';
 }
 
-function askedBy(node: RailNode, askers: Set<string>): boolean {
-  const ids = [
-    'activityId' in node ? node.activityId : null,
-    'ownerProcessId' in node ? node.ownerProcessId : null
-  ];
-  return ids.some((id) => !!id && askers.has(id));
+function askersOf(e: InboxEntry): string[] {
+  if (e.item.kind === 'unplaced') return [e.item.daemonProcessId];
+  if (e.item.kind !== 'thread') return [];
+  const node: RailNode = e.item.node;
+  return ['activityId' in node ? node.activityId : null, 'ownerProcessId' in node ? node.ownerProcessId : null].filter((id): id is string => !!id);
+}
+
+/** It waits for something its own card does not say: a prompt on its screen. Not known: it is the card's. */
+function waitsForMore(evidence: string | undefined): boolean {
+  return askText(evidence) !== null && !evidence!.startsWith(ANSWER_TO) && !/^a question( \u00b7|$)/.test(evidence!);
 }
 
 export function questionsFrom(src: QuestionSources): QuestionItem[] {
@@ -124,8 +131,8 @@ export function questionsFrom(src: QuestionSources): QuestionItem[] {
 
   for (const e of src.needs) {
     if (!isQuestionEntry(e)) continue;
-    if (e.item.kind === 'thread' && askedBy(e.item.node, askers)) continue;
-    if (e.item.kind === 'unplaced' && askers.has(e.item.daemonProcessId)) continue;
+    const asker = askersOf(e).find((id) => askers.has(id));
+    if (asker !== undefined && !waitsForMore(src.whyWaits?.(asker))) continue;
     out.push({
       kind: e.item.kind === 'request' ? 'request' : 'thread',
       key: e.key,

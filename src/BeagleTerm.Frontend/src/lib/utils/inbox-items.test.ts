@@ -202,7 +202,7 @@ describe('buildInbox', () => {
     }));
     expect(lists.needs).toEqual([]);
     expect(lists.review).toHaveLength(1);
-    expect(lists.review[0]).toMatchObject({ key: 'host:u@prod-db:22', title: 'prod-db unreachable', foldedNeeds: 1 });
+    expect(lists.review[0]).toMatchObject({ key: 'host:u@prod-db:22', title: 'prod-db unreachable', foldedNeeds: 1, foldedTerminals: [] });
     expect(lists.review[0].act).toEqual({ act: 'reconnect', hostKey: 'u@prod-db:22' });
   });
 

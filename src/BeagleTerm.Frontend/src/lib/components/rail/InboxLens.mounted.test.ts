@@ -350,6 +350,21 @@ describe('the Inbox from the keyboard', () => {
     expect(mockSend.mock.calls.filter(([t]) => String(t).startsWith('auth:'))).toEqual([]);
   });
 
+  it('a message under To review that opening does not settle has an X as well', async () => {
+    needsYou.provide({ list: () => ({ waits: [], total: 0 }), refresh: async () => {} });
+    emit('post:changed', { sessionManagerId: 'sm1', post: {
+      id: 'n1', projectKey: 'repo:/w/web', projectName: 'web', kind: 'action', severity: 'error', title: 'The nightly crashed', body: null, actions: [],
+      from: { processId: 'p1', name: 'claude', agent: 'claude' }, createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z',
+      readAt: null, cleared: false, state: 'open', answerable: true, replyable: true
+    } });
+    await render();
+    const row = card('project-notice:n1')!;
+    expect(row.closest('[data-testid="inbox-review"]')).not.toBeNull();
+    row.querySelector<HTMLButtonElement>('[data-testid="inbox-clear"]')!.click();
+    await settle();
+    expect(card('project-notice:n1')).toBeNull();
+  });
+
   it('lists the terminals the user ignores, and Stop ignoring asks the daemon that runs it', async () => {
     const report = (ignored: boolean) =>
       emit('process:activity', { processId: 'ig-1', sessionManagerId: 'sm1', state: 'needs-input', attention: { ask: 3, cleared: false, ignored } });

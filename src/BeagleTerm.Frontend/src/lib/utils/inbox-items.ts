@@ -37,7 +37,7 @@ export type InboxItem =
   | { kind: 'unplaced'; key: string; daemonProcessId: string; ask: string | null }
   | { kind: 'request'; key: string; request: InboxRequestKind; requestId: string; hostKey: string | null; deadline?: number }
   | { kind: 'host'; key: string; hostKey: string }
-  | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere' }
+  | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere'; /** The terminal another window holds. */ daemonProcessId?: string }
   | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null; hostKeys?: string[]; interruptionIds?: string[] }
   | { kind: 'outcome'; key: string; daemonProcessId: string; outcome: 'finished' | 'asked'; node: RailNode }
   | { kind: 'surface'; key: string; ownerProcessId: string; surfaceId: string }
@@ -116,6 +116,8 @@ export interface InboxEntry {
   open: InboxAct | null;
   /** Threads on this host that wait on you but cannot be answered while it is down. */
   foldedNeeds?: number;
+  /** Those of them that are terminals, by the daemon's id. */
+  foldedTerminals?: string[];
   /** A host or replace card: the connection line it carries. */
   hostLine?: string[];
   /** An agent's background agents, under its row: what each is about, and what it waits on. */
@@ -459,7 +461,7 @@ export function buildInbox(src: InboxSources): InboxLists {
   for (const r of src.replaces) if (r.connectionKey) hostsWithQuestion.add(r.connectionKey);
 
   /** Waiting threads on a down host, counted under its card instead of listed. */
-  const folded = new Map<string, number>();
+  const folded = new Map<string, (string | null)[]>();
 
   const subagentsOf = (activityId: string | null): { subagents?: Subagent[] } => {
     const list = activityId ? src.backgroundOf?.(activityId)?.subagents : undefined;
@@ -512,7 +514,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       if (n.kind === 'panel') continue;
       if (n.status === 'needs' && !isHeldElsewhere(n) && waitsOnListed(activityIdOf(n))) continue;
       if (n.status === 'disconnected') {
-        if (isBlockedNode(n) && n.hostKey) folded.set(n.hostKey, (folded.get(n.hostKey) ?? 0) + 1);
+        if (isBlockedNode(n) && n.hostKey) folded.set(n.hostKey, [...(folded.get(n.hostKey) ?? []), activityIdOf(n)]);
         continue;
       }
       const host = n.hostKey && n.hostKey !== 'local' ? labelOf(n.hostKey, n.hostLabel) : null;
@@ -696,7 +698,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       act: null,
       open: null,
       hostLine: c.connectionKey ? hostLineOf(c.connectionKey) : undefined,
-      foldedNeeds: c.connectionKey ? takeFolded(c.connectionKey) : undefined
+      ...(c.connectionKey ? takeFolded(c.connectionKey) : {})
     });
   });
 
@@ -721,7 +723,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       act: src.replaceDialogOpen || behindCredential ? null : { act: 'show-dialog', requestId: r.requestId },
       open: src.replaceDialogOpen || behindCredential ? null : { act: 'show-dialog', requestId: r.requestId },
       hostLine: hostLineOf(r.connectionKey),
-      foldedNeeds: takeFolded(r.connectionKey)
+      ...takeFolded(r.connectionKey)
     });
   }
 
@@ -743,7 +745,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       where: [label],
       act: s === 'disconnected' || s === 'failed' || h.cell.away ? { act: 'reconnect', hostKey: h.key } : null,
       open: s === 'disconnected' || s === 'failed' || h.cell.away ? { act: 'reconnect', hostKey: h.key } : null,
-      foldedNeeds: takeFolded(h.key)
+      ...takeFolded(h.key)
     };
     if (entry.section === 'review') entry.since = src.returnedAt(entry.key, src.now);
     (entry.section === 'review' ? review : working).push(entry);
@@ -751,8 +753,9 @@ export function buildInbox(src: InboxSources): InboxLists {
 
   // Threads waiting on a host with no card of its own (it is up as far as the rail knows, but the
   // node says disconnected): they still must not vanish, so they get the host's card.
-  for (const [key, count] of folded) {
-    if (count <= 0) continue;
+  for (const key of folded.keys()) {
+    const waiting = takeFolded(key);
+    if (!waiting.foldedNeeds) continue;
     const label = labelOf(key) ?? key;
     review.push({
       key: `host:${key}`,
@@ -765,7 +768,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       since: src.returnedAt(`host:${key}`, src.now),
       act: { act: 'reconnect', hostKey: key },
       open: { act: 'reconnect', hostKey: key },
-      foldedNeeds: count
+      ...waiting
     });
   }
 
@@ -970,7 +973,7 @@ export function buildInbox(src: InboxSources): InboxLists {
     const act: InboxAct | null = u.holderClientId ? { act: 'take-over', interruptionId: u.id } : open;
     const base = {
       key,
-      item: { kind: 'return', key, interruptionId: u.id, reason: u.reason } as InboxItem,
+      item: { kind: 'return', key, interruptionId: u.id, reason: u.reason, ...(u.sessionId ? { daemonProcessId: u.sessionId } : {}) } as InboxItem,
       section: 'needs' as const,
       orb: 'needs' as const,
       phrases: ['held in another window'],
@@ -1023,11 +1026,11 @@ export function buildInbox(src: InboxSources): InboxLists {
     return hostPhrases(labelOf(key, h.label) ?? key, { ...h.cell });
   }
 
-  function takeFolded(key: string): number | undefined {
-    const n = folded.get(key);
-    if (!n) return undefined;
-    folded.set(key, 0);
-    return n;
+  function takeFolded(key: string): Pick<InboxEntry, 'foldedNeeds' | 'foldedTerminals'> {
+    const ids = folded.get(key);
+    if (!ids?.length) return {};
+    folded.set(key, []);
+    return { foldedNeeds: ids.length, foldedTerminals: ids.filter((id): id is string => id !== null) };
   }
 }
 

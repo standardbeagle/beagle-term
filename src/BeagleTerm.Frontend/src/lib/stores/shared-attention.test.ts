@@ -14,6 +14,7 @@ vi.mock('./desktop.svelte', () => ({
   desktopStore: { locateDaemonProcess: () => undefined, locateDaemonProcessPane: () => undefined, desktops: [] }
 }));
 
+import { asksUser } from './post-model';
 import { createPostsStore } from './posts.svelte';
 import { answerSummary, closedWord } from '$lib/utils/post-answer';
 
@@ -122,6 +123,31 @@ describe('posts: the shared model in a window', () => {
       question('told', { readAt, kind: 'update', answerable: false, question: null })
     ]);
     expect(posts.inInbox.map((p) => p.id)).toEqual(['opened']);
+  });
+
+  it('does not bring back what was put away when its daemon confirms it and does not say so, until it is posted anew', async () => {
+    await listAt(1, [question('q1')]);
+    mockTryRequest.mockResolvedValueOnce({ ok: true, value: {} });
+    await posts.clear([posts.find('local', 'q1')!]);
+    expect(posts.inInbox).toEqual([]);
+    await listAt(2, [question('q1', { readAt: '2026-12-01T09:01:00Z' })]);
+    expect(posts.inInbox).toEqual([]);
+    await listAt(3, [question('q1', { updatedAt: '2026-12-01T09:05:00Z' })]);
+    expect(posts.inInbox.map((p) => p.id)).toEqual(['q1']);
+  });
+
+  it.each<[string, boolean, Record<string, unknown>]>([
+    ['a question, read or not', true, { readAt: '2026-12-01T09:01:00Z' }],
+    ['an agent that wants something done', false, { question: null, title: 'The nightly crashed' }],
+    ['one that asks in plain words', true, { question: null, title: 'Deploy it now?' }],
+    ['one whose text ends on a question', true, { question: null, title: 'Deploy', body: 'All green.\nShall I go on?' }],
+    ['a poster that says the choice is the user\'s, with buttons alone', true, { question: null, title: 'Deploy', demand: 'decide', answerable: false }],
+    ['BeagleTerm\'s own call to act', true, { question: null, title: 'This folder wants to run commands', category: 'beagleterm.trust', answerable: false }],
+    ['an update that asks nothing', false, { question: null, kind: 'update', title: 'Done', answerable: false }],
+    ['one that was answered', false, { state: 'answered', answerable: false }]
+  ])('until its daemon says it, %s: asks the user is %s', async (_, asking, over) => {
+    await listAt(1, [question('q1', over)]);
+    expect(asksUser(posts.find('local', 'q1')!)).toBe(asking);
   });
 
   it('phrases a dismissal by where it happened', async () => {
