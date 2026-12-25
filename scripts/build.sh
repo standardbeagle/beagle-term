@@ -21,22 +21,13 @@ SERVER_RIDS=(linux-x64 osx-x64 osx-arm64)
 if [ -n "${BEAGLE_RIDS:-}" ]; then read -r -a RIDS <<< "$BEAGLE_RIDS"; fi
 if [ -n "${BEAGLE_SERVER_RIDS:-}" ]; then read -r -a SERVER_RIDS <<< "$BEAGLE_SERVER_RIDS"; fi
 
-# BEAGLE_PRECOMPILE_PAYLOAD=on builds the WSL/SSH payloads as machine code (Precompile.targets), for a trial on hosts of
-# one's own: a faster first connect for an upload two thirds larger. It builds the payloads only, into a folder of
-# their own, so nothing packages them; scripts/verify-package.ps1 refuses a package that carries one.
-PAYLOAD_TOP="$PUBLISH_DIR/session-server"
-PAYLOAD_PRECOMPILE_ARGS=()
-case "${BEAGLE_PRECOMPILE_PAYLOAD:-off}" in
-    on)
-        # Whoever names the apps wants one, and would go on with whatever an earlier build left in publish/.
-        if [ -n "${BEAGLE_RIDS:-}" ]; then echo "ERROR: BEAGLE_PRECOMPILE_PAYLOAD=on builds no app, so it cannot be used with BEAGLE_RIDS (push-windows.sh and release-unix.sh set it)." >&2; exit 2; fi
-        PAYLOAD_TOP="$PUBLISH_DIR/session-server-precompiled"
-        PAYLOAD_PRECOMPILE_ARGS=("-p:BeaglePrecompile=true")
-        RIDS=()
-        unset BEAGLE_PRECOMPILE BEAGLE_BUILD_CACHE  # the restore must fetch the compiler; the cache holds ordinary payloads
-        ;;
-    off) ;;
-    *) echo "ERROR: BEAGLE_PRECOMPILE_PAYLOAD is 'on' or 'off', not '$BEAGLE_PRECOMPILE_PAYLOAD'." >&2; exit 2 ;;
+# The WSL/SSH payloads ship as machine code too (Precompile.targets): a host's first connect does not wait for the server
+# to be compiled, for an upload about 15 MB larger. BEAGLE_PRECOMPILE_PAYLOAD=off builds them without it.
+PAYLOAD_PRECOMPILE="${BEAGLE_PRECOMPILE_PAYLOAD:-on}"
+case "$PAYLOAD_PRECOMPILE" in
+    on) PAYLOAD_PRECOMPILE_ARG="-p:BeaglePrecompile=true" ;;
+    off) PAYLOAD_PRECOMPILE_ARG="-p:BeaglePrecompile=false" ;;
+    *) echo "ERROR: BEAGLE_PRECOMPILE_PAYLOAD is 'on' or 'off', not '$PAYLOAD_PRECOMPILE'." >&2; exit 2 ;;
 esac
 
 # Builds the bctl command-line tool (tools/bctl, Go) for a .NET RID into $2. Static
@@ -118,7 +109,7 @@ payload_hash() {
     local dir="$1"
     # On a Linux x64 machine the framework-dependent linux-x64 payload just published is that
     # implementation, so no second build of the server is needed to ask it.
-    local fd_dll="$PAYLOAD_TOP/linux-x64-fd/BeagleTerm.SessionServer.dll"
+    local fd_dll="$PUBLISH_DIR/session-server/linux-x64-fd/BeagleTerm.SessionServer.dll"
     if [ "$(uname -sm)" = "Linux x86_64" ] && [[ " ${SERVER_RIDS[*]} " == *" linux-x64 "* ]] && [ -f "$fd_dll" ]; then
         dotnet "$fd_dll" --hash-dir "$dir"
         return
@@ -193,7 +184,7 @@ fi
 BUILD_COMMIT="$(git -C "$REPO_ROOT" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
 if [ -n "$BUILD_COMMIT" ] && [ -n "$(git -C "$REPO_ROOT" status --porcelain)" ]; then BUILD_COMMIT="$BUILD_COMMIT changed"; fi
 
-echo "Building BeagleTerm ($CONFIGURATION) for: ${RIDS[*]:-precompiled payloads only, for a trial (${SERVER_RIDS[*]})}"
+echo "Building BeagleTerm ($CONFIGURATION) for: ${RIDS[*]}"
 
 # Independent steps run side by side (the frontend, each session-server flavour, the app). What shares an
 # output tree never does: the app's publish of a RID and that RID's payload run one after the other.
@@ -222,16 +213,20 @@ lane_join() { # <name>: wait for it, print what it said, fail the build if it fa
 }
 
 # The files the session server beside the app runs first ship as machine code (Precompile.targets), so the first shell
-# does not wait for them to be compiled. The app loads the same copies, so its publish gets the property too. BEAGLE_PRECOMPILE=off builds without it. Never passed to a payload publish, except for a trial (above).
+# does not wait for them to be compiled. The app loads the same copies, so its publish gets the property too.
+# BEAGLE_PRECOMPILE=off builds without it. The payloads have a switch of their own (above).
 PRECOMPILE_ARG="-p:BeaglePrecompile=true"
 VERIFY_ARGS=(-ExpectPrecompiled)
 if [ "${BEAGLE_PRECOMPILE:-}" = off ]; then PRECOMPILE_ARG="-p:BeaglePrecompile=false"; VERIFY_ARGS=(); fi
+VERIFY_ARGS+=(-PayloadPrecompiled "$PAYLOAD_PRECOMPILE")
+RESTORE_ARG="$PRECOMPILE_ARG"
+if [ "$PAYLOAD_PRECOMPILE" = on ]; then RESTORE_ARG="$PAYLOAD_PRECOMPILE_ARG"; fi
 
 # Restore once for all RIDs, before anything runs side by side: every later step is --no-restore. The restore is what
 # fetches the compiler that precompiling needs.
 step "Restoring packages..."
 dotnet restore "$PROJECT" "$PRECOMPILE_ARG"
-dotnet restore "$SESSION_SERVER" "$PRECOMPILE_ARG"
+dotnet restore "$SESSION_SERVER" "$RESTORE_ARG"
 [ "${BEAGLE_NO_WEB:-}" = "1" ] || dotnet restore "$WEB_HOST"
 
 # Build frontend once upfront, then skip per-RID with SkipFrontend.
@@ -382,7 +377,7 @@ publish_app() { # <rid>; publish_local_server has already filled "$LANE_LOGS/ser
 # The app picks {rid}-fd when dotnet >= 10 is detected on the remote, falling back to {rid}. They are
 # published side by side, each into an output tree of its own (below).
 publish_payload_sc() { # <server_rid>
-    local server_rid="$1" server_outdir="$PAYLOAD_TOP/$1"
+    local server_rid="$1" server_outdir="$PUBLISH_DIR/session-server/$1"
     step "Publishing session-server (self-contained) $server_rid -> $server_outdir"
     dotnet publish "$SESSION_SERVER" \
         -c "$CONFIGURATION" \
@@ -393,7 +388,7 @@ publish_payload_sc() { # <server_rid>
 }
 publish_payload_fd() { # <server_rid>
     local server_rid="$1" server_fd_outdir
-    server_fd_outdir="$PAYLOAD_TOP/$server_rid-fd"
+    server_fd_outdir="$PUBLISH_DIR/session-server/$server_rid-fd"
     step "Publishing session-server (framework-dependent) $server_rid -> $server_fd_outdir"
     dotnet publish "$SESSION_SERVER" \
         -c "$CONFIGURATION" \
@@ -407,10 +402,10 @@ publish_payload_fd() { # <server_rid>
 
 build_payloads() { # <server_rid>
     local server_rid="$1" key="" commit="" date="" item
-    local top="$PAYLOAD_TOP"
+    local top="$PUBLISH_DIR/session-server"
     local server_outdir="$top/$server_rid" server_fd_outdir="$top/$server_rid-fd"
     local items=("$server_rid" "$server_rid-fd" "$server_rid.tar.gz" "$server_rid.hash" "$server_rid-fd.tar.gz" "$server_rid-fd.hash")
-    PAYLOAD_ARGS=(${PAYLOAD_PRECOMPILE_ARGS[@]+"${PAYLOAD_PRECOMPILE_ARGS[@]}"})
+    PAYLOAD_ARGS=("$PAYLOAD_PRECOMPILE_ARG")
     # `dotnet publish` never cleans its -o directory. These top-level dirs persist between
     # runs and are then copied wholesale into the (clean) app dirs, so a dependency removed
     # from the project would keep shipping from the last publish. Remove them, and their
@@ -426,8 +421,8 @@ build_payloads() { # <server_rid>
         commit="$(git -C "$REPO_ROOT" log -1 --format=%H -- "${DEPLOY_PAYLOAD_INPUTS[@]}")"
         date="$(git -C "$REPO_ROOT" log -1 --format=%cI -- "${DEPLOY_PAYLOAD_INPUTS[@]}")"
         export BEAGLE_COMMIT_DATE="$date"
-        PAYLOAD_ARGS=("-p:SourceRevisionId=$commit")
-        key="$(deploy_cache_key "$server_rid" "$CONFIGURATION" "${BEAGLE_VERSION:-}" "$commit" "$date" "$(dotnet --version)" "$(go version)" -- "${DEPLOY_PAYLOAD_INPUTS[@]}")"
+        PAYLOAD_ARGS+=("-p:SourceRevisionId=$commit")
+        key="$(deploy_cache_key "$server_rid" "$CONFIGURATION" "precompile=$PAYLOAD_PRECOMPILE" "${BEAGLE_VERSION:-}" "$commit" "$date" "$(dotnet --version)" "$(go version)" -- "${DEPLOY_PAYLOAD_INPUTS[@]}")"
         if deploy_cache_restore "payload-$server_rid" "$key" "$LANE_LOGS/payload-$server_rid"; then
             for item in "${items[@]}"; do mv "$LANE_LOGS/payload-$server_rid/$item" "$top/$item"; done
             step "Session server unchanged: reused the payloads ${key:0:12}"
@@ -516,12 +511,6 @@ build_payloads() { # <server_rid>
 
 GZIP_CMD="gzip"
 if command -v pigz >/dev/null 2>&1; then GZIP_CMD="pigz"; fi
-
-if [ "${#PAYLOAD_PRECOMPILE_ARGS[@]}" -gt 0 ]; then
-    for server_rid in "${SERVER_RIDS[@]}"; do build_payloads "$server_rid"; done
-    step "Precompiled payloads for a trial, not for a package: $PAYLOAD_TOP"
-    exit 0
-fi
 
 # The frontend and every payload whose RID the app is not also published for start now.
 lane_start frontend build_frontend

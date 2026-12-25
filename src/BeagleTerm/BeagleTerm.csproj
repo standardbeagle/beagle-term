@@ -225,6 +225,15 @@
     <SessionServerPublishInput Include="$(MSBuildThisFileDirectory)..\..\NOTICE" />
   </ItemGroup>
 
+  <!-- BeaglePrecompilePayload=true (scripts/publish-windows.ps1) makes the payloads machine code (Precompile.targets).
+       A development build leaves it out: it would only build slower. The stamp's name says which of the two is there,
+       so a change of it publishes them again. -->
+  <PropertyGroup>
+    <_SSStamp>payload.stamp</_SSStamp>
+    <_SSStamp Condition="'$(BeaglePrecompilePayload)' == 'true'">payload-precompiled.stamp</_SSStamp>
+    <_SSPrecompileProp Condition="'$(BeaglePrecompilePayload)' == 'true'">-p:BeaglePrecompile=true</_SSPrecompileProp>
+  </PropertyGroup>
+
   <!-- Auto-publish session server for WSL/SSH remoting (skip with -p:SkipSessionServer=true).
        Only publishes linux-x64; release builds use scripts/build.sh for all RIDs.
 
@@ -235,7 +244,7 @@
   <Target Name="PublishSessionServer" BeforeTargets="Build"
           Condition="'$(SkipSessionServer)' != 'true'"
           Inputs="@(SessionServerPublishInput)"
-          Outputs="$(OutputPath)session-server\payload.stamp;$(OutputPath)session-server\linux-x64\BeagleTerm.SessionServer.dll;$(OutputPath)session-server\linux-x64-fd\BeagleTerm.SessionServer.dll;$(OutputPath)session-server\linux-x64.hash;$(OutputPath)session-server\linux-x64-fd.hash">
+          Outputs="$(OutputPath)session-server\$(_SSStamp);$(OutputPath)session-server\linux-x64\BeagleTerm.SessionServer.dll;$(OutputPath)session-server\linux-x64-fd\BeagleTerm.SessionServer.dll;$(OutputPath)session-server\linux-x64.hash;$(OutputPath)session-server\linux-x64-fd.hash">
     <!-- payload.stamp is touched LAST, after both publishes and the runtimepack guard succeed.
          The two DLLs alone cannot say "complete": a publish that died after writing the first
          flavor's DLL (or an FD payload that failed the guard) left both present, and the next
@@ -273,9 +282,9 @@
     <!-- `dotnet publish` does not clean its output; a dependency removed from the project would
          otherwise keep shipping from the previous publish. Drop the stamp and both payload dirs
          first so a failure part-way leaves the target out of date, not "current". -->
-    <Delete Files="$(_SSDest)/payload.stamp;$(_SSDest)/linux-x64.hash;$(_SSDest)/linux-x64-fd.hash" />
+    <Delete Files="$(_SSDest)/payload.stamp;$(_SSDest)/payload-precompiled.stamp;$(_SSDest)/linux-x64.hash;$(_SSDest)/linux-x64-fd.hash" />
     <RemoveDir Directories="$(_SSDest)/linux-x64;$(_SSDest)/linux-x64-fd" />
-    <Exec Command="dotnet publish &quot;$(_SSProj)&quot; -r linux-x64 -c $(Configuration) --self-contained true -p:SkipSessionServer=true -p:SkipFrontend=true -p:UseSharedCompilation=false $(_SSIsolatedProp) $(_SSVersionProp) -o &quot;$(_SSDest)/linux-x64&quot; -m:1 --nologo -v:q"
+    <Exec Command="dotnet publish &quot;$(_SSProj)&quot; -r linux-x64 -c $(Configuration) --self-contained true -p:SkipSessionServer=true -p:SkipFrontend=true -p:UseSharedCompilation=false $(_SSPrecompileProp) $(_SSIsolatedProp) $(_SSVersionProp) -o &quot;$(_SSDest)/linux-x64&quot; -m:1 --nologo -v:q"
           EnvironmentVariables="DOTNET_CLI_USE_MSBUILD_SERVER=0" />
     <!-- The FD flavor gets its OWN bin/obj. Both publishes otherwise build into
          bin/<cfg>/net10.0/linux-x64/, and GenerateBuildDependencyFile is incremental on inputs
@@ -283,7 +292,7 @@
          deps.json. A framework-dependent payload carrying a self-contained deps.json (runtime
          pack entries for libcoreclr et al.) fails on the host with "Could not resolve CoreCLR
          path" while every Windows build stays green. -->
-    <Exec Command="dotnet publish &quot;$(_SSProj)&quot; -r linux-x64 -c $(Configuration) --self-contained false -p:SkipSessionServer=true -p:SkipFrontend=true -p:UseSharedCompilation=false $(_SSIsolatedProp) $(_SSVersionProp) $(_SSFdProps) -o &quot;$(_SSDest)/linux-x64-fd&quot; -m:1 --nologo -v:q"
+    <Exec Command="dotnet publish &quot;$(_SSProj)&quot; -r linux-x64 -c $(Configuration) --self-contained false -p:SkipSessionServer=true -p:SkipFrontend=true -p:UseSharedCompilation=false $(_SSPrecompileProp) $(_SSIsolatedProp) $(_SSVersionProp) $(_SSFdProps) -o &quot;$(_SSDest)/linux-x64-fd&quot; -m:1 --nologo -v:q"
           EnvironmentVariables="DOTNET_CLI_USE_MSBUILD_SERVER=0" />
     <!-- Refuse a contaminated FD payload rather than discovering it on the remote. -->
     <Error Text="session-server/linux-x64-fd/BeagleTerm.SessionServer.deps.json lists runtime pack assets: the framework-dependent payload was built from the self-contained flavor's output and will not start on any host."
@@ -318,7 +327,7 @@
            Condition="$(_SSHashSc.Trim().Length) != 64 OR $(_SSHashFd.Trim().Length) != 64" />
     <WriteLinesToFile File="$(_SSDest)/linux-x64.hash" Lines="$(_SSHashSc.Trim())" Overwrite="true" />
     <WriteLinesToFile File="$(_SSDest)/linux-x64-fd.hash" Lines="$(_SSHashFd.Trim())" Overwrite="true" />
-    <Touch Files="$(_SSDest)/payload.stamp" AlwaysCreate="true" />
+    <Touch Files="$(_SSDest)/$(_SSStamp)" AlwaysCreate="true" />
   </Target>
 
   <Import Project="..\BeagleTerm.Core\PowerShell\PowerShellLogging.props" />

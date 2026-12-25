@@ -3,13 +3,12 @@
        its own, PowerShell and ps-bash. Compiling them at run time was most of a first connect. The IL stays in each
        file, so a runtime that cannot use the machine code compiles as before.
 
-       Only for the server that ships beside the app. A payload for a WSL/SSH host is uploaded over the user's own
-       link and would grow by two thirds, so no payload publish may pass it: scripts/verify-package.ps1 refuses such a package, and
-       scripts/tests/precompiled.test.sh checks that a payload is the same with and without this beside it. The one
-       exception is a trial on hosts of one's own: BEAGLE_PRECOMPILE_PAYLOAD=on for scripts/build.sh builds such payloads
-       alone, into a folder no package is made from.
+       For the server beside the app and for the payloads uploaded to WSL/SSH hosts. A payload grows by it (about 15 MB
+       more to send, once per version and host). Its hash stays a function of its inputs, so an unchanged payload is not
+       sent again: scripts/tests/precompiled.test.sh builds one twice and compares.
 
-       The way back: BEAGLE_PRECOMPILE=off for scripts/publish-windows.ps1 and scripts/build.sh. -->
+       The way back, for scripts/publish-windows.ps1 and scripts/build.sh: BEAGLE_PRECOMPILE=off for the server beside
+       the app, BEAGLE_PRECOMPILE_PAYLOAD=off for the payloads. -->
   <!-- Not for the session server the app's publish builds from inside itself (BuildLocalSessionServer): that one has no
        RID on purpose, and the SDK would give a ReadyToRun publish this machine's, which moves its output to a folder
        where neither the app's dev probe nor Get-PayloadHash in scripts/publish-windows.ps1 looks. -->
