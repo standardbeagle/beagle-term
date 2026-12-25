@@ -37,8 +37,14 @@ internal static partial class ChangedFilesUpload
     /// <summary>An archive this close to the whole one is not worth its extra steps.</summary>
     private const double WorthwhileShare = 0.8;
 
-    /// <summary>What was built: its size, and how many files the host keeps.</summary>
-    internal sealed record Built(long Bytes, int Sent, int Kept);
+    /// <summary>What was built: its size, the size of what it unpacks to, and how many files the host keeps.</summary>
+    internal sealed record Built(long Bytes, long UnpackedBytes, int Sent, int Kept);
+
+    /// <summary>
+    /// Whether the whole archive must follow a changed-files stage that ended with <paramref name="report"/>: whenever nothing
+    /// was staged, except for a server that does not run on this host, which was proven to be the very same files.
+    /// </summary>
+    internal static bool NeedsWholeArchive(StagedDeploy.Report report) => !report.Staged && report.FailedStage != "verify";
 
     /// <summary>
     /// Paths that are safe as bare shell words, in a <c>read</c> line and in <c>xargs</c>, and stay inside the directory.
@@ -55,6 +61,9 @@ internal static partial class ChangedFilesUpload
         "_H=; if command -v sha256sum >/dev/null 2>&1; then _H=sha256sum; " +
         "elif command -v shasum >/dev/null 2>&1; then _H='shasum -a 256'; fi";
 
+    /// <summary>Some builds of the tool (Git's on Windows) mark a file as binary with a star where the manifest has a space.</summary>
+    private const string TwoSpacesScript = @"sed 's/^\(.\{64\}\) \*/\1  /'";
+
     /// <summary>
     /// Prints a <see cref="HaveMarker"/> line for each of the payload's paths that the install has. Only those are read:
     /// the install directory also holds logs and data. Null when the payload has a path that is not plain.
@@ -66,7 +75,7 @@ internal static partial class ChangedFilesUpload
         if (!paths.All(IsPlainPath)) return null;
         return $"_D=\"$HOME/{layout.ServerDirName}\"; {HashToolScript}; " +
                "if [ -n \"$_H\" ] && [ -d \"$_D\" ]; then ( cd \"$_D\" && " +
-               $"printf '%s\\n' {string.Join(' ', paths)} | xargs $_H 2>/dev/null | sed 's/^/{HaveMarker}/' ); fi; :";
+               $"printf '%s\\n' {string.Join(' ', paths)} | xargs $_H 2>/dev/null | {TwoSpacesScript} | sed 's/^/{HaveMarker}/' ); fi; :";
     }
 
     /// <summary>The host's contents, hash to path. Lines that are not a hash and a plain path are left out.</summary>
@@ -98,6 +107,7 @@ internal static partial class ChangedFilesUpload
         var files = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var plan = new StringBuilder();
         var sent = new HashSet<string>(StringComparer.Ordinal);
+        long sentBytes = 0;
 
         await using (var source = new FileStream(payloadTar, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true))
         await using (var unzipped = new GZipStream(source, CompressionMode.Decompress))
@@ -123,6 +133,7 @@ internal static partial class ChangedFilesUpload
                 var kept = have.TryGetValue(hash, out var installed);
                 if (!kept && sent.Add(hash))
                 {
+                    sentBytes += content.Length;
                     content.Position = 0;
                     await WriteAsync(hash, content).ConfigureAwait(false);
                 }
@@ -147,7 +158,7 @@ internal static partial class ChangedFilesUpload
 
         var bytes = new FileInfo(target).Length;
         return bytes < new FileInfo(payloadTar).Length * WorthwhileShare
-            ? new Built(bytes, sent.Count, files.Values.Count(h => !sent.Contains(h)))
+            ? new Built(bytes, sentBytes, sent.Count, files.Values.Count(h => !sent.Contains(h)))
             : null;
     }
 
@@ -165,7 +176,7 @@ internal static partial class ChangedFilesUpload
         "if [ \"$_M\" = x ] && ! chmod +x \"$_ST/$_TO\" 2>/dev/null; then _E=\"could not mark $_TO\"; break; fi; " +
         "done < \"$_S/plan\"; fi; " +
         "if [ -z \"$_E\" ]; then " +
-        "_P=$(cd \"$_ST\" && cut -c67- \"$_S/manifest\" | xargs $_H 2>/dev/null | $_H | cut -c1-64); " +
+        $"_P=$(cd \"$_ST\" && cut -c67- \"$_S/manifest\" | xargs $_H 2>/dev/null | {TwoSpacesScript} | $_H | cut -c1-64); " +
         $"[ \"$_P\" = {PosixShell.Quote(localHash)} ] || _E='the files do not add up to the version'; fi; " +
         "if [ -z \"$_E\" ]; then rm -rf \"$_S\" || _E='could not remove the sent files'; fi; " +
         $"[ -z \"$_E\" ] || _F=\"{FailedStage} $_E\"";

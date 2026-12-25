@@ -357,6 +357,13 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     /// </summary>
     private const int StageTimeoutMs = 60_000;
 
+    /// <summary>
+    /// The same for an archive of only the changed files, which also copies and hashes the whole payload. Longer, because
+    /// running out of time here is not answered with the whole archive (the script may still be working in the staging
+    /// directory), so a slow host must not run out of it on every connect.
+    /// </summary>
+    private const int ChangedStageTimeoutMs = 3 * StageTimeoutMs;
+
     /// <summary>Timeout for the free-space preflight that runs before anything is uploaded.</summary>
     private const int PreflightTimeoutMs = 15_000;
 
@@ -1190,7 +1197,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         StagedDeploy.SweepLocalTempTars(LocalTempTarPrefix, LogDeploy);
 
         var (localTar, tempTar) = await ResolveLocalTarAsync(server.EmbeddedDir!, ct).ConfigureAwait(false);
-        string? changedTar = null;
+        (string Path, long Unpacked)? changed = null;
         try
         {
             var unpacked = StagedDeploy.MeasureUnpackedBytes(server.EmbeddedDir!);
@@ -1211,15 +1218,15 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
 
             // 2 and 3. Upload beside the install, stage and verify: only the files the host lacks when it has most of them,
             // and the whole archive when it does not, or when what it has could not be proven to add up.
-            changedTar = await TryBuildChangedFilesAsync(server, localTar, tarBytes, ct).ConfigureAwait(false);
+            changed = await TryBuildChangedFilesAsync(server, localTar, tarBytes, ct).ConfigureAwait(false);
             StagedDeploy.Report? staged = null;
-            if (changedTar is not null)
+            if (changed is { } sent)
             {
-                staged = await UploadAndStageAsync(step, changedTar, remoteTar, unpacked, changedOnly: true, ct).ConfigureAwait(false);
+                staged = await UploadAndStageAsync(step, sent.Path, remoteTar, unpacked + sent.Unpacked, changedOnly: true, ct).ConfigureAwait(false);
                 if (staged is null) return;
-                if (staged.FailedStage is ChangedFilesUpload.FailedStage or "extract" or "upload")
+                if (ChangedFilesUpload.NeedsWholeArchive(staged))
                 {
-                    LogDeploy($"{Host}: the changed files did not make the new version ({staged.FailedDetail}); sending all of it");
+                    LogDeploy($"{Host}: the changed files did not make the new version ({staged.FailedStage ?? "no report"}: {staged.FailedDetail}); sending all of it");
                     staged = null;
                 }
             }
@@ -1265,7 +1272,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         finally
         {
             DeleteLocalPayload(tempTar);
-            DeleteLocalPayload(changedTar);
+            DeleteLocalPayload(changed?.Path);
         }
     }
 
@@ -1318,7 +1325,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         step.Progress?.Report(new ConnectionProgress(DeployStage, "Unpacking session server..."));
         try
         {
-            var staged = StagedDeploy.Parse(await RunWithStageTimeoutAsync(ct, StageTimeoutMs, "bootstrap:deploy",
+            var staged = StagedDeploy.Parse(await RunWithStageTimeoutAsync(ct, changedOnly ? ChangedStageTimeoutMs : StageTimeoutMs, "bootstrap:deploy",
                 c => RunCommandAsync(BuildPrepareScript(layout, token, tarWord, server.UseFd, server.LocalHash,
                     StagedDeploy.RequiredKb(unpacked), _dotnetPath, changedOnly), c)).ConfigureAwait(false));
             LogReport("stage", staged);
@@ -1341,7 +1348,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     /// A local archive of only the files the host's install lacks (<see cref="ChangedFilesUpload"/>), which the caller deletes,
     /// or null when the whole one must be sent. Never fails the deploy: only a cancelled connect throws.
     /// </summary>
-    private async Task<string?> TryBuildChangedFilesAsync(SelectedServer server, string localTar, long tarBytes, CancellationToken ct)
+    private async Task<(string Path, long Unpacked)?> TryBuildChangedFilesAsync(SelectedServer server, string localTar, long tarBytes, CancellationToken ct)
     {
         if (server.LocalHash is null) return null;
         var target = Path.Combine(Path.GetTempPath(), $"{LocalTempTarPrefix}{Guid.NewGuid():N}.tar.gz");
@@ -1357,7 +1364,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
                 {
                     LogDeploy(FormattableString.Invariant(
                         $"{Host}: sending {built.Sent} changed files, {built.Bytes / 1e6:F1} of {tarBytes / 1e6:F1} MB; {built.Kept} are on the host"));
-                    return target;
+                    return (target, built.UnpackedBytes);
                 }
             }
         }

@@ -42,6 +42,7 @@ public sealed class ChangedFilesUploadTests : IDisposable
         ["bctl"] = "new tool",
         ["program-ask"] = "new tool",
         ["tmux-shim/tmux"] = "new tool",
+        ["beaglectl"] = "same tool",
         ["empty.json"] = "",
     };
 
@@ -52,6 +53,7 @@ public sealed class ChangedFilesUploadTests : IDisposable
         ["Library.dll"] = Library,
         ["Moved.dll"] = "moved " + Library,
         ["bctl"] = "old tool",
+        ["beaglectl"] = "same tool", // written without its execute bit
         ["Gone.dll"] = "not in the new version",
         [".version"] = "old-hash",
         ["server.log"] = "keep me",
@@ -68,7 +70,7 @@ public sealed class ChangedFilesUploadTests : IDisposable
         // payload does not have, so the host was not asked about it and it is sent.
         Assert.NotNull(built);
         Assert.Equal(4, built.Sent);
-        Assert.Equal(2, built.Kept);
+        Assert.Equal(3, built.Kept);
         var report = Stage(hash);
         Assert.True(report.Staged, report.FailedDetail);
         AssertStagedIsThePayload(hash);
@@ -83,7 +85,7 @@ public sealed class ChangedFilesUploadTests : IDisposable
         Assert.True(Stage(hash).Staged);
         if (OperatingSystem.IsWindows()) return;
 
-        foreach (var tool in new[] { "workspace-server", "bctl", "program-ask", "tmux-shim/tmux" })
+        foreach (var tool in new[] { "workspace-server", "bctl", "beaglectl", "program-ask", "tmux-shim/tmux" })
             Assert.True((File.GetUnixFileMode(Path.Combine(Staged, tool)) & UnixFileMode.UserExecute) != 0, tool);
     }
 
@@ -142,6 +144,16 @@ public sealed class ChangedFilesUploadTests : IDisposable
         Directory.Delete(Install, recursive: true);
         Assert.Empty(ChangedFilesUpload.ParseInventory(Inventory()));
     }
+
+    [Theory]
+    [InlineData("BEAGLE_DEPLOY=STAGED", false)]
+    [InlineData("BEAGLE_DEPLOY_FAILED=changed the files do not add up to the version", true)]
+    [InlineData("BEAGLE_DEPLOY_FAILED=extract unexpected end of file", true)]
+    [InlineData("BEAGLE_DEPLOY_FAILED=space need_kb=2 free_kb=1 path=/home/u", true)]
+    [InlineData("", true)] // no report
+    [InlineData("BEAGLE_DEPLOY_FAILED=verify the staged server did not run (exit 1)", false)] // proven files: all of them would not run either
+    public void TheWholeArchiveFollows_WheneverNothingWasStaged(string output, bool follows) =>
+        Assert.Equal(follows, ChangedFilesUpload.NeedsWholeArchive(StagedDeploy.Parse(output)));
 
     [Fact]
     public void AnInventory_TakesOnlyHashesAndPlainPaths()
