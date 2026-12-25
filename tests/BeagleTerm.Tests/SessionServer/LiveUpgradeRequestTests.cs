@@ -252,7 +252,9 @@ public sealed class LiveUpgradeRequestTests
             if (fault is null) await adoption!.WaitAsync(TestTimeouts.Hang);
             else await Assert.ThrowsAnyAsync<Exception>(() => adoption!.WaitAsync(TestTimeouts.Hang));
 
-            await using var after = await WindowAsync(fault is null ? successor : donor);
+            // Called off, the window never lost its link, and the terminal is still its own.
+            await using var reconnected = fault is null ? await WindowAsync(successor) : null;
+            var after = reconnected ?? window;
             for (var seq = 1; seq <= last; seq++) Result(await after.RequestAsync("process.input", Key(seq, again: true)), $"key {seq} sent again");
             Result(await after.RequestAsync("process.input", Key(++last, again: false)), "the next key");
             string[] lines;

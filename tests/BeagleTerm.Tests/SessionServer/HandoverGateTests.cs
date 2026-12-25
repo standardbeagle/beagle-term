@@ -85,7 +85,8 @@ public sealed class HandoverGateTests
         if (upgraded) _gate.PassOn();
         else _gate.Reopen();
         await Within(next);
-        Assert.Equal(upgraded ? (2, 1) : (3, 0), (_served, _passedOn));
+        // Besides the key that was being typed, which counts itself nowhere.
+        Assert.Equal(upgraded ? (1, 1) : (2, 0), (_served, _passedOn));
     }
 
     /// <summary>A successor that never starts must not have an old key typed minutes later: its window is told, and asks the user.</summary>
