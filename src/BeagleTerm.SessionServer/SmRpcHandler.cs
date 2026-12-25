@@ -1715,10 +1715,15 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             rows.Add(new Shutdown.LedgerTerminal(Shutdown.LedgerKinds.ExecId(executionId), ActivityClassifier.Working, null, command)
             {
                 Kind = Shutdown.LedgerKinds.Exec,
+                Folder = FolderOf(record),
             });
         }
         return rows;
     }
+
+    /// <summary>The folder a command started in, or for a queued one where its session is. Null on another computer: the path is not one of this host.</summary>
+    private string? FolderOf(SmExecutionRecord record) =>
+        _registry.TryGet(record.SessionId, out var sm) && sm.ConnectionKind != ConnectionKind.PsRemote ? record.CwdBefore ?? sm.Cwd : null;
 
     /// <summary>
     /// <c>sm.clearOutput { sessionId, processIds, executionIds?, clearing? }</c> — the user cleared finished output, all of

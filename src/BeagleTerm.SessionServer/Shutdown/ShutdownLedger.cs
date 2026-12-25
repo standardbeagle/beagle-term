@@ -91,6 +91,9 @@ internal sealed record LedgerTerminal(string ProcessId, string State, string? Ag
     /// </summary>
     public string? Cwd { get; init; }
 
+    /// <summary>For work that is no terminal: the folder it works in on this host, for the preview (<see cref="CutItem"/>). Not recorded.</summary>
+    public string? Folder { get; init; }
+
     /// <summary>An agent chat (<c>/acp</c>, a <c>/claude</c> pipes process), never told to park: see <see cref="ShutdownLedger.Restate"/>.</summary>
     public bool Chat { get; init; }
 
