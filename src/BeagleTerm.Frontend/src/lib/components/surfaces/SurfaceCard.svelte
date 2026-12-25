@@ -201,6 +201,15 @@
 
   const sessionOnHost = () => hostLinks.managerOn(hostKeyOfRoute(surface.sessionManagerId) ?? '');
 
+  const goThereLabel = $derived(surface.terminal ? `Go to ${processActivity.nameOf(surface.terminal.processId)?.name ?? surface.terminal.name}` : '');
+
+  /** To the terminal it is about. Imported where it is used, as below: the card does not pull the desktop store in. */
+  async function goThere() {
+    if (!surface.terminal) return;
+    const { goToTerminal } = await import('$lib/utils/post-owner');
+    error = await goToTerminal(surface.terminal);
+  }
+
   async function press(action: SurfaceAction) {
     if (closed || busy) return;
     error = null;
@@ -414,6 +423,10 @@
         <button class="primary" onclick={typeProposed}>Type it</button>
         <button onclick={() => (proposed = null)}>Cancel</button>
       </div>
+    {/if}
+
+    {#if surface.terminal && !bare && !readOnly}
+      <ActRow><button type="button" data-testid="surface-go-terminal" onclick={() => void goThere()}>{goThereLabel}</button></ActRow>
     {/if}
 
     {#if actions.length}

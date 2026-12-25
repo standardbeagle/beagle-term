@@ -16,6 +16,7 @@ import { tryRequest } from './rpc';
 import { ownActs, surfaceAskedAs } from '$lib/utils/question-hold.svelte';
 import { hostDidNotAnswer, notSentAway } from './given-list.svelte';
 import { surfaceKey } from '$lib/utils/surface-key';
+import { parseAboutTerminal, type AboutTerminal } from './post-model';
 import type { RepoIdentity } from '$lib/types';
 
 export type SurfaceKind = 'markdown' | 'table' | 'chart' | 'form' | 'list' | 'progress' | 'frame' | 'command';
@@ -63,6 +64,8 @@ export interface Surface {
   published?: boolean;
   /** The button the user pressed, kept by the daemon until the surface asks something else: the answer was given. */
   chosen?: { actionId: string; at?: string };
+  /** The terminal it is about, when its emitter named one. */
+  terminal?: AboutTerminal | null;
   /** Which host's daemon holds it. Stamped here, never by the daemon. */
   sessionManagerId: string;
 }
@@ -147,6 +150,7 @@ export function parseSurface(raw: unknown, sessionManagerId: string): Surface | 
     review: parseReview(r.review),
     chosen: parseChosen(r.chosen),
     published: r.published === true,
+    terminal: parseAboutTerminal(r.terminal),
     sessionManagerId
   };
 }
