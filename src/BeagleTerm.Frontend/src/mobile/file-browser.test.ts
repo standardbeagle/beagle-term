@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createFileBrowser } from './file-browser.svelte';
 import { findDraft, keepDraft } from './file-drafts';
+import { TransferError } from '$lib/utils/host-file-transfer';
 import type { MobileTransport } from './transport';
 
 /**
@@ -285,6 +286,51 @@ describe('phone file browser', () => {
     await fb.openPath('/w/notes.md');
     expect(fb.beginEdit()).toBe(false);
     expect(fb.editRefusal).toContain('Full terminal');
+  });
+
+  function showing(files: Record<string, string>, showFile: MobileTransport['showFile']) {
+    const h = host(files);
+    return createFileBrowser({ ...h.t, showFile } as MobileTransport, target, () => editor, { drafts: memoryStore() });
+  }
+
+  it('shows a page from the web host’s address, offers its text, and closes it when it is left', async () => {
+    const close = vi.fn();
+    const showFile = vi.fn(async () => ({ as: 'page' as const, url: '/api/files/view/file/x', name: 'a.html', size: 5, close }));
+    const fb = showing({ '/w/a.html': '<p>hi' }, showFile);
+    await fb.openPath('/w/a.html');
+    expect(showFile).toHaveBeenCalledWith({ path: '/w/a.html', sessionManagerId: 'host:me@box:22' });
+    expect(fb.file).toMatchObject({ kind: 'shown', asText: true });
+    await fb.showText();
+    expect(close).toHaveBeenCalledOnce();
+    expect(fb.file).toMatchObject({ kind: 'text', read: { content: '<p>hi' } });
+    // An edit left unsaved is what a file is opened for again.
+    fb.beginEdit();
+    fb.setDraft('<p>ho');
+    fb.closeFile();
+    await fb.openPath('/w/a.html');
+    expect(fb.edit?.draft).toBe('<p>ho');
+    expect(showFile).toHaveBeenCalledOnce();
+  });
+
+  it('a file the host does not show is read as text; a refusal is said', async () => {
+    const fb = showing({ '/w/a.html': 'text' }, async () => { throw new TransferError('No', 'unsupported'); });
+    await fb.openPath('/w/a.html');
+    expect(fb.file).toMatchObject({ kind: 'text' });
+    const refused = showing({}, async () => { throw new TransferError('Permission denied', 'refused'); });
+    await refused.openPath('/w/a.mp4');
+    expect(refused.file).toMatchObject({ kind: 'error', text: 'Permission denied' });
+  });
+
+  it('a file left before the host had opened it is closed as soon as it has', async () => {
+    const close = vi.fn();
+    let opened!: () => void;
+    const fb = showing({}, () => new Promise((r) => { opened = () => r({ as: 'video', url: 'u', name: 'a.mp4', size: 1, close }); }));
+    const opening = fb.openPath('/w/a.mp4');
+    fb.closeFile();
+    opened();
+    await opening;
+    expect(close).toHaveBeenCalledOnce();
+    expect(fb.file).toBeNull();
   });
 
   it('shows an image inline, decoded in the page (a blob: image is refused by the web host’s CSP)', async () => {

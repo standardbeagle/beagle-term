@@ -29,6 +29,7 @@ import {
 } from './file-view-model';
 import { dropDraft, draftsFor, findDraft, keepDraft, type FileDraft } from './file-drafts';
 import { holdUpdates } from './update-holds';
+import { mayShow, type ShownFile } from './file-show';
 
 export interface DirectoryView {
   path: string;
@@ -42,6 +43,8 @@ export type OpenFile =
   | { kind: 'binary'; path: string; name: string; size: number; reason: string }
   /** Decoded in the page and drawn on a canvas: the web host's CSP (`default-src 'self'`) refuses a blob: image. */
   | { kind: 'image'; path: string; name: string; size: number; bitmap: ImageBitmap }
+  /** Drawn by an element from the web host's own address (`file-show.ts`); `asText`: it can be read as text as well. */
+  | { kind: 'shown'; path: string; name: string; size: number; shown: ShownFile; asText: boolean }
   | { kind: 'error'; path: string; name: string; text: string };
 
 export interface EditSession {
@@ -76,7 +79,7 @@ function refusal(outcome: Extract<RpcOutcome<unknown>, { ok: false }>): string {
 }
 
 export function createFileBrowser(
-  transport: Pick<MobileTransport, 'request'>,
+  transport: Pick<MobileTransport, 'request' | 'showFile'>,
   target: () => FileTransferTarget,
   scopes: () => readonly string[],
   deps: FileBrowserDeps = {}
@@ -109,6 +112,21 @@ export function createFileBrowser(
 
   function revokeImage(): void {
     if (file?.kind === 'image') file.bitmap.close();
+    if (file?.kind === 'shown') file.shown.close();
+  }
+
+  /** Opens a file an element can show. False: the host shows no such file, so it is read as text. */
+  async function show(path: string, name: string, seq: number): Promise<boolean> {
+    if (!transport.showFile || !mayShow(name)) return false;
+    try {
+      const shown = await transport.showFile({ path, ...route() });
+      if (seq !== openSeq) shown.close();
+      else file = { kind: 'shown', path, name, size: shown.size, shown, asText: /\.(?:svg|html?)$/i.test(name) };
+    } catch (err) {
+      if (err instanceof TransferError && err.code === 'unsupported') return false;
+      if (seq === openSeq) file = { kind: 'error', path, name, text: transferRefusalText(err) };
+    }
+    return true;
   }
 
   /**
@@ -197,7 +215,7 @@ export function createFileBrowser(
     }
   }
 
-  async function openPath(path: string, size?: number): Promise<void> {
+  async function openPath(path: string, size?: number, asText = false): Promise<void> {
     if (edit) flushDraft();
     const seq = ++openSeq;
     revokeImage();
@@ -230,7 +248,9 @@ export function createFileBrowser(
         }
         return;
       }
-      await readText(path, seq);
+      // An unsaved edit is gone on with, not looked at.
+      if (!asText && !findDraft(host(), path, store) && (await show(path, name, seq))) return;
+      if (seq === openSeq) await readText(path, seq);
     } finally {
       if (seq === openSeq) opening = false;
     }
@@ -309,7 +329,10 @@ export function createFileBrowser(
       return openPath(entry.path, entry.size);
     },
 
-    openPath,
+    openPath: (path: string, size?: number) => openPath(path, size),
+
+    /** The text of a file that is shown as a picture or a page. */
+    showText: (): Promise<void> | void => (file?.kind === 'shown' ? openPath(file.path, undefined, true) : undefined),
 
     /**
      * Before a close: writes an unsaved draft down so reopening offers it back, and says what could NOT be kept — the

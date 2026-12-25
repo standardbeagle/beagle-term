@@ -11,6 +11,7 @@
  */
 import { currentSession, ensureDeviceSession, type SessionState as DeviceSession } from '$lib/web/device-auth';
 import { downloadToDevice } from './device-download';
+import { showOnDevice } from './file-show';
 import { wireTransport, type MobileTransport, type SessionState } from './transport';
 
 export const UNPAIRED_MESSAGE =
@@ -57,6 +58,7 @@ export function pairedTransport(ensure: () => Promise<DeviceSession> = () => ens
       return (await currentSession())?.scopes ?? ['observe'];
     },
     saveFile: downloadToDevice,
+    showFile: showOnDevice,
     onSessionLost(handler) {
       lost.add(handler);
       return () => lost.delete(handler);

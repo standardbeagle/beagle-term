@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * A terminal's files on the phone (DESIGN.md "Files"): browse its host from where the terminal stands, view a file
-   * (highlighted text, an image inline, a cut preview that says it is one, a binary file named as such), and make a
+   * (highlighted text, a picture, a video, a sound or a page, a cut preview that says it is one, a binary file named as such), and make a
    * small edit and save it. The rules live in `file-browser.svelte.ts` and the host; this only draws them, full screen
    * and in one column so it reads the same in portrait and landscape.
    */
@@ -19,9 +19,11 @@
     /** A path to open first, as the terminal printed it (one tapped there), else where the terminal stands. */
     initialPath?: string;
     onclose: () => void;
+    /** Offers a file to be saved on this phone. */
+    onsave: (path: string) => void;
   }
 
-  let { browser, initialPath = '', onclose }: Props = $props();
+  let { browser, initialPath = '', onclose, onsave }: Props = $props();
 
   // CodeMirror is loaded the first time a file is opened, never with the phone's first paint.
   const loadCodeView = lazyModule(() => import('./CodeView.svelte'));
@@ -37,6 +39,11 @@
 
   const file = $derived(browser.file);
   const edit = $derived(browser.edit);
+
+  // The element could not show the file: a kind of video this phone does not play, or the way to the computer is down.
+  let unshown = $state<string | null>(null);
+  const shown = $derived(file?.kind === 'shown' ? file.shown : null);
+  const cannotShow = () => (unshown = shown?.url ?? null);
 
   let canvas = $state<HTMLCanvasElement | null>(null);
   // An image is decoded in the page and drawn here (the web host's CSP refuses blob: images).
@@ -82,6 +89,10 @@
   }
 </script>
 
+{#snippet save(path: string)}
+  <button type="button" class="primary" onclick={() => onsave(path)} data-testid="file-viewer-save">Download to this phone</button>
+{/snippet}
+
 <section class="browser" use:fitVisualViewport data-testid="mobile-file-browser" aria-label="Files">
   {#if file || browser.opening}
     <header class="bar">
@@ -103,6 +114,8 @@
         {:else if !browser.editRefusal}
           <button type="button" class="primary" onclick={() => browser.beginEdit()} data-testid="file-viewer-edit">Edit</button>
         {/if}
+      {:else if file?.kind === 'shown' && file.asText}
+        <button type="button" class="ghost" onclick={() => void browser.showText()} data-testid="file-viewer-as-text">Show the text</button>
       {/if}
     </header>
 
@@ -140,10 +153,36 @@
       <div class="body image-body">
         <canvas bind:this={canvas} class="image" data-testid="file-viewer-image" aria-label={file.name}></canvas>
       </div>
+    {:else if file?.kind === 'shown' && shown}
+      {#if unshown === shown.url}
+        <div class="body empty" role="alert" data-testid="file-viewer-unshown">
+          <p>This phone could not show {file.name} ({formatBytes(file.size)}). It may not know this kind of file, or the connection to your computer was lost.</p>
+          <div class="actions">
+            <button type="button" class="ghost" onclick={() => void browser.openPath(file.path)} data-testid="file-viewer-again">Try again</button>
+            {@render save(file.path)}
+          </div>
+        </div>
+      {:else if shown.as === 'page'}
+        <!-- The web host sends the page as a sandbox too; no scripts run in it and it loads nothing from elsewhere. -->
+        <iframe class="page" src={shown.url} title={file.name} sandbox="" data-testid="file-viewer-page"></iframe>
+      {:else}
+        <p class="note muted">{formatBytes(file.size)}</p>
+        <div class="body image-body">
+          {#if shown.as === 'image'}
+            <img class="image" src={shown.url} alt={file.name} onerror={cannotShow} data-testid="file-viewer-picture" />
+          {:else if shown.as === 'video'}
+            <!-- svelte-ignore a11y_media_has_caption -->
+            <video class="image" src={shown.url} controls playsinline preload="metadata" aria-label={file.name} onerror={cannotShow} data-testid="file-viewer-video"></video>
+          {:else}
+            <audio class="sound" src={shown.url} controls preload="metadata" aria-label={file.name} onerror={cannotShow} data-testid="file-viewer-audio"></audio>
+          {/if}
+        </div>
+      {/if}
     {:else if file?.kind === 'binary'}
       <div class="body empty" data-testid="file-viewer-binary">
         <p>This is a binary file ({formatBytes(file.size)}), so it is not shown as text.</p>
         <p class="small">{file.reason}</p>
+        <div class="actions">{@render save(file.path)}</div>
       </div>
     {:else if file?.kind === 'error'}
       <div class="body empty" role="alert" data-testid="file-viewer-error"><p>{file.text}</p></div>
@@ -414,6 +453,17 @@
     max-width: 100%;
     height: auto;
     image-rendering: auto;
+  }
+  .sound {
+    width: 100%;
+  }
+  /* A page brings its own colours or none, and none means black on white. */
+  .page {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    border: 0;
+    background: #fff;
   }
   .plain {
     margin: 0;

@@ -550,7 +550,8 @@
 {/if}
 
 {#if browseOpen}
-  <FileBrowser {browser} initialPath={browsePath} onclose={() => (browseOpen = false)} />
+  <FileBrowser {browser} initialPath={browsePath} onclose={() => (browseOpen = false)}
+    onsave={(p) => { browseOpen = false; openFiles(p); }} />
 {/if}
 
 <style>
