@@ -1,0 +1,160 @@
+// UNPROTECTED VARIANT of ../cut-off-command.kdl, for evidence only: clients are let in before anybody said what became of the operation.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-cut-off-command-silent"
+fixture "one-operation"
+
+actor "starter" role="starter"
+actor "user" role="user"
+actor "program" role="program"
+actor "daemon" role="daemon"
+
+machine "Server" {
+    state "Open" initial=#true terminal=#true observe="answers its clients"
+    state "Stopped" observe="gone; what ran is in the ledger"
+    state "Reading" observe="the next server, before it lets anybody in"
+    instance "server"
+
+    action "stop" description="the server stops, or is replaced" {
+        move from="Open" to="Stopped"
+        roles "daemon"
+        effect machine="First" from="Held" to="Cut"
+        effect machine="Again" from="ByItself" to="Cut"
+        effect machine="Again" from="ByHand" to="Cut"
+        effect machine="Operation" from="Running" to="Unsaid"
+        effect machine="Operation" from="Awaited" to="Unsaid"
+    }
+    action "die" description="the server dies after it wrote its records, or hands its terminals to a newer build; the terminal host keeps them" {
+        move from="Open" to="Stopped"
+        roles "daemon"
+        effect machine="First" from="Held" to="Alone"
+        effect machine="Again" from="ByItself" to="AloneByItself"
+        effect machine="Again" from="ByHand" to="AloneByHand"
+        effect machine="Operation" from="Running" to="Unsaid"
+        effect machine="Operation" from="Awaited" to="Unsaid"
+    }
+    action "start" description="the next server starts, and reads the ledger" {
+        move from="Stopped" to="Reading"
+        roles "daemon"
+    }
+    action "open" description="it lets its clients in" {
+        move from="Reading" to="Open"
+        roles "daemon"
+    }
+}
+
+machine "Wish" {
+    state "NotAsked" initial=#true terminal=#true observe="a command; nothing says it may run twice"
+    state "Asked" terminal=#true observe="its starter asked for it to be run again"
+    instance "wish"
+
+    action "ask" description="started with --rerun" {
+        move from="NotAsked" to="Asked"
+        roles "starter"
+        requires "first is Held and server is Open"
+    }
+}
+
+machine "First" {
+    state "Held" initial=#true terminal=#true observe="the run its starter began, held by a server"
+    state "Alone" terminal=#true observe="it runs on in the terminal host, and has not answered the next server"
+    state "Cut" terminal=#true observe="ended with its server; shown with Run again"
+    state "Ended" terminal=#true observe="it ended by itself"
+    instance "first"
+
+    action "takeOver" description="its terminal answers: the server holds it again, and drops its record" {
+        move from="Alone" to="Held"
+        roles "daemon"
+        requires "server is Open or server is Reading"
+        effect machine="Operation" from="Awaited" to="Running"
+        effect machine="Operation" from="Unsaid" to="Running"
+        effect machine="Operation" from="CutOff" to="Running"
+    }
+    action "hostEnds" description="the terminal host ends, and its terminals with it" {
+        move from="Alone" to="Cut"
+        roles "program"
+    }
+    action "end" description="the program ends" {
+        move from="Held" to="Ended"
+        roles "program"
+        requires "server is Open"
+        effect machine="Operation" from="Running" to="Finished"
+    }
+}
+
+machine "Again" {
+    state "None" initial=#true terminal=#true observe="not started again"
+    state "ByItself" terminal=#true observe="started again by BeagleTerm itself"
+    state "ByHand" terminal=#true observe="started again at the user's press"
+    state "AloneByItself" terminal=#true observe="that run goes on in the terminal host, and has not answered the next server"
+    state "AloneByHand" terminal=#true observe="as AloneByItself, for one the user started"
+    state "Cut" terminal=#true observe="that run ended with its server too"
+    state "Ended" terminal=#true observe="that run ended by itself"
+    instance "again"
+
+    action "comeBack" description="the next server, or the window that shows it, starts it again" {
+        move from="None" to="ByItself"
+        move from="Cut" to="ByItself"
+        roles "daemon"
+        requires "server is Open and first is Cut and wish is Asked"
+        effect machine="Operation" from="Awaited" to="Running"
+        effect machine="Operation" from="CutOff" to="Running"
+    }
+    action "press" description="Run again" {
+        move from="None" to="ByHand"
+        move from="Cut" to="ByHand"
+        roles "user"
+        requires "server is Open and first is Cut"
+        effect machine="Operation" from="Awaited" to="Running"
+        effect machine="Operation" from="CutOff" to="Running"
+    }
+    action "takeOverAgain" description="its terminal answers: the server holds it again, and drops its record" {
+        move from="AloneByItself" to="ByItself"
+        move from="AloneByHand" to="ByHand"
+        roles "daemon"
+        requires "server is Open or server is Reading"
+        effect machine="Operation" from="Awaited" to="Running"
+        effect machine="Operation" from="Unsaid" to="Running"
+        effect machine="Operation" from="CutOff" to="Running"
+    }
+    action "hostEndsAgain" description="the terminal host ends, and its terminals with it" {
+        move from="AloneByItself" to="Cut"
+        move from="AloneByHand" to="Cut"
+        roles "program"
+    }
+    action "endAgain" description="the program ends" {
+        move from="ByItself" to="Ended"
+        move from="ByHand" to="Ended"
+        roles "program"
+        requires "server is Open"
+        effect machine="Operation" from="Running" to="Finished"
+    }
+}
+
+machine "Operation" {
+    state "Running" initial=#true terminal=#true observe="running"
+    state "Unsaid" observe="its server is gone, and nobody has said what became of it"
+    state "Awaited" observe="pending: it is being started again, or may still run"
+    state "CutOff" terminal=#true observe="cut-off, with why and what to do"
+    state "Finished" terminal=#true observe="ended, with its exit code"
+    instance "op"
+
+    action "await" description="the next server says that it is not settled yet" {
+        move from="Unsaid" to="Awaited"
+        roles "daemon"
+        requires "server is Reading and (first is Alone or again is AloneByItself or again is AloneByHand or wish is Asked)"
+    }
+    action "say" description="the next server says that it was cut off and is not run again" {
+        move from="Unsaid" to="CutOff"
+        roles "daemon"
+        requires "server is Reading and first is Cut and not (again is AloneByItself or again is AloneByHand)"
+    }
+    action "giveUp" description="its terminal is gone and nobody asked for another run, the start failed, no window came for it, or nobody could look whether it runs" {
+        move from="Awaited" to="CutOff"
+        roles "daemon"
+        requires "server is Open"
+    }
+}
+
+invariant "no-command-runs-twice-by-itself" "again is ByItself => wish is Asked"
+invariant "no-second-copy" "(again is ByItself or again is ByHand) => first is Cut"
+invariant "who-waits-is-told" "server is Open => not (op is Unsaid)"

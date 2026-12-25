@@ -220,12 +220,78 @@ export function resultRows(p: HistoryPreview, plan: Plan = p.plan): ResultRow[] 
 }
 
 /** Both columns newest first, and which row on the left becomes which on the right. */
-export function layout(p: HistoryPreview, plan: Plan = p.plan): { before: HistoryRow[]; after: ResultRow[]; joins: Join[] } {
+export function layout(p: HistoryPreview, plan: Plan = p.plan): Columns {
   const before = [...p.rows].reverse();
   const after = resultRows(p, plan).reverse();
   const joins = after.flatMap((r, to) =>
     r.sources.map((source) => ({ hash: source.hash, from: before.indexOf(source), to, outcome: r.outcome })));
   return { before, after, joins };
+}
+
+export interface Columns { before: HistoryRow[]; after: ResultRow[]; joins: Join[] }
+
+/** The branch without any change, in the same shape, to look at in place of the result. */
+export function asItIs(p: HistoryPreview): Columns {
+  const { before, after, joins } = layout(p, { steps: p.rows.map((r) => [r.hash]), dropped: [], messages: {} });
+  return { before, after: after.map((r) => ({ ...r, outcome: 'same' })), joins: joins.map((j) => ({ ...j, outcome: 'same' })) };
+}
+
+/** Commits nothing was done to, shown as one line on both sides. Newest first, and `hash` is the newest one. */
+export interface Run { hash: string; hashes: string[]; newest: string; oldest: string; outcome: ResultOutcome }
+export const isRun = (item: object): item is Run => 'hashes' in item;
+
+/** The commits people tidy up are the newest, so those are always in view. */
+const ALWAYS_SHOWN = 8;
+const LONGEST_SHOWN = 8;
+
+/** Long runs of untouched commits as one line each. `stays` names the commits that keep a line of their own. */
+export function foldRuns(columns: Columns, stays: (hash: string) => boolean): { before: (HistoryRow | Run)[]; after: (ResultRow | Run)[]; joins: Join[] } {
+  const place = new Map(columns.before.map((r, i) => [r.hash, i]));
+  const untouched = (r: ResultRow): boolean =>
+    r.sources.length === 1 && !r.reworded && !r.sources[0].branches.length && r.outcome !== 'conflict'
+    && place.get(r.hash)! >= ALWAYS_SHOWN && !stays(r.hash);
+  const found: ResultRow[][] = [];
+  let last: ResultRow | null = null;
+  for (const row of columns.after) {
+    if (!untouched(row)) { last = null; continue; }
+    // Next to each other on both sides, or the line would hide a move.
+    if (last && place.get(row.hash) === place.get(last.hash)! + 1) found.at(-1)!.push(row);
+    else found.push([row]);
+    last = row;
+  }
+  const runs = new Map<string, Run>();
+  for (const rows of found) {
+    if (rows.length <= LONGEST_SHOWN) continue;
+    const has = (o: ResultOutcome) => rows.some((r) => r.outcome === o);
+    const run: Run = {
+      hash: rows[0].hash, hashes: rows.map((r) => r.hash), newest: rows[0].subject, oldest: rows.at(-1)!.subject,
+      outcome: has('updating') ? 'updating' : has('unknown') ? 'unknown' : has('replayed') ? 'replayed' : 'same',
+    };
+    for (const hash of run.hashes) runs.set(hash, run);
+  }
+  const fold = <T extends { hash: string }>(rows: T[]): (T | Run)[] =>
+    rows.flatMap((r): (T | Run)[] => {
+      const run = runs.get(r.hash);
+      return !run ? [r] : run.hash === r.hash ? [run] : [];
+    });
+  const before = fold(columns.before);
+  const after = fold(columns.after);
+  const left = new Map(before.map((r, i) => [r.hash, i]));
+  const right = new Map(after.map((r, i) => [r.hash, i]));
+  const joins = columns.joins
+    .filter((j) => (runs.get(j.hash)?.hash ?? j.hash) === j.hash)
+    .map((j) => ({ ...j, outcome: runs.get(j.hash)?.outcome ?? j.outcome, from: left.get(j.hash)!, to: right.get(columns.after[j.to].hash)! }));
+  return { before, after, joins };
+}
+
+/** The commits with this in their message, or a hash that starts with it; newest first. */
+export function findCommits(p: HistoryPreview, texts: Texts, query: string): string[] {
+  const wanted = query.trim().toLowerCase();
+  if (!wanted) return [];
+  return p.rows
+    .filter((r) => r.hash.startsWith(wanted) || `${texts.subject(r.hash)}\n${texts.message(r.hash) ?? ''}`.toLowerCase().includes(wanted))
+    .map((r) => r.hash)
+    .reverse();
 }
 
 export const rowMiddle = (index: number): number => index * (ROW + GAP) + ROW / 2;

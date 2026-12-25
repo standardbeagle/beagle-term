@@ -1,0 +1,160 @@
+// A terminal's size follows the box it is shown in, without asking for it on a timer (first-box.ts, InlinePtyTerminal.svelte).
+//
+// A docked terminal, or one on a desktop nobody looks at, has no box. It used to measure itself 20 times a second until it got
+// one. Now the browser reports: one observer waits for the first box, and once the terminal has been sized in it, a second
+// observer follows every later change. Between the two is a pause (`ignoreResizeUntil`) in which nothing observes.
+//
+// Safety:
+//  - A terminal in front of someone is never left without a size while no report is on its way (`first-box-is-sized`). A first
+//    observer that told only of changes would never size one that had its box already (unprotected/terminal-first-box-unseen.kdl).
+//  - Once followed and with every report handled, a terminal that is shown has the size of its box (`shown-is-fitted`). What
+//    keeps this is that observing reports the box as it is, not only what changes from then on: a box that changed during the
+//    pause, or before the first observer was there, is in the first report. An observer that told only of changes would leave the
+//    terminal at the wrong size until the next one (unprotected/terminal-first-box.kdl). So no timed check stands behind it.
+//
+// Not here: a page that draws nothing (minimized, a hidden tab) gets its reports with its next frame, so before anyone sees it;
+// a font change, which alters the size of a cell and not the box; and the program, which is started after 500 ms without a box;
+// and showing a desktop, which fits its terminals at once, before the browser reports their boxes.
+// Checked only: first-box.test.ts, InlinePtyTerminal.lazy.test.ts and terminal-first-box.spec.ts hold the real component to it.
+model "terminal-first-box"
+
+actor "user" role="user"
+actor "browser" role="browser"
+actor "terminal" role="terminal"
+
+machine "Box" {
+    state "Gone" initial=#true terminal=#true observe="display: none: docked, or on a desktop nobody looks at"
+    state "Narrow" terminal=#true observe="the container is on screen, narrow"
+    state "Wide" terminal=#true observe="the container is on screen, wide"
+    instance "box"
+
+    action "showNarrow" environment=#true description="undock, or switch to its desktop" {
+        move from="Gone" to="Narrow"
+        roles "user"
+        requires "watch is First or watch is Following"
+        effect instance="report" from="Quiet" to="Due"
+    }
+    action "showWide" environment=#true {
+        move from="Gone" to="Wide"
+        roles "user"
+        requires "watch is First or watch is Following"
+        effect instance="report" from="Quiet" to="Due"
+    }
+    action "widen" environment=#true {
+        move from="Narrow" to="Wide"
+        roles "user"
+        requires "watch is First or watch is Following"
+        effect instance="report" from="Quiet" to="Due"
+    }
+    action "narrow" environment=#true {
+        move from="Wide" to="Narrow"
+        roles "user"
+        requires "watch is First or watch is Following"
+        effect instance="report" from="Quiet" to="Due"
+    }
+    action "hideNarrow" environment=#true description="dock it, or switch away" {
+        move from="Narrow" to="Gone"
+        roles "user"
+        requires "watch is First or watch is Following"
+        effect instance="report" from="Quiet" to="Due"
+    }
+    action "hideWide" environment=#true {
+        move from="Wide" to="Gone"
+        roles "user"
+        requires "watch is First or watch is Following"
+        effect instance="report" from="Quiet" to="Due"
+    }
+    action "showNarrowUnwatched" environment=#true description="while nothing observes" {
+        move from="Gone" to="Narrow"
+        roles "user"
+        requires "watch is Unborn or watch is Pause"
+    }
+    action "showWideUnwatched" environment=#true {
+        move from="Gone" to="Wide"
+        roles "user"
+        requires "watch is Unborn or watch is Pause"
+    }
+    action "widenUnwatched" environment=#true {
+        move from="Narrow" to="Wide"
+        roles "user"
+        requires "watch is Unborn or watch is Pause"
+    }
+    action "narrowUnwatched" environment=#true {
+        move from="Wide" to="Narrow"
+        roles "user"
+        requires "watch is Unborn or watch is Pause"
+    }
+    action "hideUnwatched" environment=#true {
+        move from="Narrow" to="Gone"
+        move from="Wide" to="Gone"
+        roles "user"
+        requires "watch is Unborn or watch is Pause"
+    }
+}
+
+machine "Watch" {
+    state "Unborn" initial=#true observe="the emulator is still loading"
+    state "First" terminal=#true observe="one observer waits for a first box"
+    state "Pause" observe="sized; nothing observes until the program has settled"
+    state "Following" terminal=#true observe="the second observer reports every change"
+    instance "watch"
+
+    action "observeFirst" {
+        move from="Unborn" to="First"
+        roles "terminal"
+        effect instance="report" from="Quiet" to="Due"
+    }
+    action "follow" description="observing reports the box as it is" {
+        move from="Pause" to="Following"
+        roles "terminal"
+        effect instance="report" from="Quiet" to="Due"
+    }
+}
+
+machine "Report" {
+    state "Quiet" initial=#true terminal=#true observe="every report has been handled"
+    state "Due" observe="a report comes with the next layout, before it is painted"
+    instance "report"
+
+    action "nothingToSee" description="no box: keep the size there is" {
+        move from="Due" to="Quiet"
+        roles "browser"
+        requires "box is Gone"
+    }
+    action "firstNarrow" description="sized in its first box" {
+        move from="Due" to="Quiet"
+        roles "browser"
+        requires "watch is First and box is Narrow"
+        effect instance="size" from="None" to="Narrow"
+        effect instance="watch" from="First" to="Pause"
+    }
+    action "firstWide" {
+        move from="Due" to="Quiet"
+        roles "browser"
+        requires "watch is First and box is Wide"
+        effect instance="size" from="None" to="Wide"
+        effect instance="watch" from="First" to="Pause"
+    }
+    action "fitNarrow" {
+        move from="Due" to="Quiet"
+        roles "browser"
+        requires "watch is Following and box is Narrow"
+        effect instance="size" from="Wide" to="Narrow"
+    }
+    action "fitWide" {
+        move from="Due" to="Quiet"
+        roles "browser"
+        requires "watch is Following and box is Wide"
+        effect instance="size" from="Narrow" to="Wide"
+    }
+}
+
+machine "Size" {
+    state "None" initial=#true terminal=#true observe="never measured"
+    state "Narrow" terminal=#true observe="as many columns as the narrow box holds"
+    state "Wide" terminal=#true observe="as many columns as the wide box holds"
+    instance "size"
+}
+
+invariant "first-box-is-sized" "not (watch is First and report is Quiet and (box is Narrow or box is Wide))"
+invariant "shown-is-fitted" "not (watch is Following and report is Quiet and ((box is Narrow and size is Wide) or (box is Wide and size is Narrow)))"

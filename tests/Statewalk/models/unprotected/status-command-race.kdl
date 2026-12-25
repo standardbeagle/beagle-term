@@ -1,0 +1,86 @@
+// UNPROTECTED VARIANT of ../status-command-race.kdl, for evidence only: the bar is changed after the step that changes what is
+// configured. statewalk check must fail this one: a command that is configured again while it is taken out loses its item.
+model "status-command-race"
+fixture "a-command-on-the-status-bar"
+
+actor "daemon" role="daemon"
+
+machine "Command" {
+    state "Configured" initial=#true terminal=#true observe="a window has the command configured"
+    state "Out" terminal=#true observe="no window has it configured"
+    instance "command"
+}
+
+machine "Bar" {
+    state "Shown" initial=#true terminal=#true observe="the status bar has the command's item"
+    state "Without" terminal=#true observe="the status bar has no item of it"
+    instance "bar"
+}
+
+machine "TakeOut" {
+    state "Idle" initial=#true terminal=#true observe="nobody takes the command out"
+    state "Changing" observe="it is out of what is configured, and the bar has not been changed"
+    state "Done" terminal=#true observe="the window that took it out is answered"
+    instance "takeOut"
+
+    action "takesOut" environment=#true description="a window takes the command out" {
+        move from="Idle" to="Changing"
+        roles "daemon"
+        effect instance="command" from="Configured" to="Out"
+    }
+    action "leaves" environment=#true description="the only window that has the command configured leaves" {
+        move from="Idle" to="Changing"
+        roles "daemon"
+        effect instance="command" from="Configured" to="Out"
+    }
+    action "takenOut" environment=#true description="the item goes too" {
+        move from="Changing" to="Done"
+        roles "daemon"
+        effect instance="bar" from="Shown" to="Without"
+    }
+}
+
+machine "PutBack" {
+    state "Idle" initial=#true terminal=#true observe="no other window configures the command"
+    state "Changing" observe="it is configured again, and the bar has not been changed"
+    state "Done" terminal=#true observe="the window that configured it is answered"
+    instance "putBack"
+
+    action "putsBack" environment=#true description="another window configures the command again" {
+        move from="Idle" to="Changing"
+        roles "daemon"
+        requires "takeOut in (Changing, Done)" bound=#true
+        effect instance="command" from="Out" to="Configured"
+    }
+    action "isBack" environment=#true description="its item is on the bar again" {
+        move from="Changing" to="Done"
+        roles "daemon"
+        effect instance="bar" from="Without" to="Shown"
+    }
+}
+
+machine "Result" {
+    state "OnItsWay" initial=#true observe="the command runs"
+    state "Landing" observe="its result is about to be shown"
+    state "Done" terminal=#true observe="the run is over"
+    instance "result"
+
+    action "lands" environment=#true description="the run ends, and its command is still the one configured" {
+        move from="OnItsWay" to="Landing"
+        roles "daemon"
+        requires "takeOut is Idle" bound=#true
+    }
+    action "dropped" environment=#true description="the run ends after its command was taken out" {
+        move from="OnItsWay" to="Done"
+        roles "daemon"
+        requires "takeOut in (Changing, Done)" bound=#true
+    }
+    action "landed" environment=#true description="the bar shows the result" {
+        move from="Landing" to="Done"
+        roles "daemon"
+        effect instance="bar" from="Without" to="Shown"
+    }
+}
+
+invariant "configured-is-shown" "(command is Configured and not (takeOut is Changing) and not (putBack is Changing) and not (result is Landing)) => bar is Shown"
+invariant "taken-out-is-gone" "(command is Out and not (takeOut is Changing) and not (putBack is Changing) and not (result is Landing)) => bar is Without"
