@@ -36,6 +36,17 @@ function shutPage() {
   return it;
 }
 
+/** A shut page takes the focus: whether it went back at once. happy-dom gives a shut frame none; the browser does. */
+function asksAgain(el: HTMLIFrameElement) {
+  const put = vi.spyOn(HTMLElement.prototype, 'focus');
+  Object.defineProperty(document, 'activeElement', { value: el, configurable: true });
+  focus.look();
+  delete (document as unknown as Record<string, unknown>).activeElement;
+  const back = put.mock.contexts.includes(terminal);
+  put.mockRestore();
+  return back;
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
   // happy-dom draws nothing: what lies at a point is the open page whose box has it.
@@ -113,14 +124,15 @@ describe('FrameFocus', () => {
     expect(document.activeElement, 'an open page: a press may be on its way').toBe(el);
     vi.advanceTimersByTime(PRESS_WORD_MS);
     expect(el.inert).toBe(true);
-    // happy-dom gives a shut frame no focus; the browser does.
-    const put = vi.spyOn(HTMLElement.prototype, 'focus');
-    Object.defineProperty(document, 'activeElement', { value: el, configurable: true });
-    focus.look();
-    delete (document as unknown as Record<string, unknown>).activeElement;
-    const back = put.mock.contexts.includes(terminal);
-    put.mockRestore();
-    expect(back, 'it waited for the word of a press').toBe(true);
+    expect(asksAgain(el), 'it waited for the word of a press').toBe(true);
+  });
+
+  it('does not take a Tab that moved nothing for the way into a shut page', () => {
+    const { el, tell } = shutPage();
+    tell.mockClear();
+    key('Tab');
+    expect(asksAgain(el)).toBe(true);
+    expect(tell).not.toHaveBeenCalledWith(true);
   });
 
   it('puts a press right whose word came after the focus went back', () => {

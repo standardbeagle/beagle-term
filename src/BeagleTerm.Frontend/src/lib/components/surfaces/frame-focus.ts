@@ -124,9 +124,11 @@ export class FrameFocus {
     }, PRESS_WORD_MS);
   }
 
-  #usersOwn(frame: Element): boolean {
+  #usersOwn(frame: HTMLIFrameElement): boolean {
     const now = Date.now();
     if (this.#press?.frame === frame && now - this.#press.at < ON_THE_WAY_MS) return true;
+    // No key leads into a shut page: it took the focus itself, soon after a Tab that moved nothing.
+    if (frame.inert) return false;
     // A Tab that a terminal or a field took for itself moves no focus.
     return !!this.#key && now - this.#key.at < ON_THE_WAY_MS && !this.#key.event.defaultPrevented && ['Tab', 'F6'].includes(this.#key.event.key);
   }
