@@ -152,11 +152,15 @@ export function waitsOn(piece: PlanPiece, project: PlanProject, o: PlanOverview)
 
 /** Who is on it and where: "auth and 1 more, #41, on cellar". */
 export function pieceWho(p: PlanPiece, manyHosts = false): string {
-  const [first] = p.terminals;
-  const who = first ? (p.terminals.length > 1 ? `${first.name} and ${count(p.terminals.length - 1)} more` : first.name)
+  // Whether one on a silent host still runs is not known: only named where there is no other.
+  const now = p.terminals.filter((t) => !t.old);
+  const on = now.length > 0 ? now : p.terminals;
+  const [first] = on;
+  const who = first ? (on.length > 1 ? `${first.name} and ${count(on.length - 1)} more` : first.name)
     : p.stage?.state === 'queued' ? 'in the backlog' : p.pullRequests.length === 0 ? p.branch : null;
   // An agent's title is often the piece's own: said once.
-  return [who === p.title ? null : who, ...p.pullRequests.map((r) => `#${r.number}`), p.old ? lastKnown(p.hostLabel) : manyHosts ? onHost(p.onHosts.map((h) => h.hostLabel)) : null].filter(Boolean).join(', ');
+  return [who === p.title ? null : who, first?.old && !p.old ? lastKnown(first.hostLabel) : null, ...p.pullRequests.map((r) => `#${r.number}`),
+    p.old ? lastKnown(p.hostLabel) : manyHosts ? onHost(p.onHosts.filter((h) => !h.old).map((h) => h.hostLabel)) : null].filter(Boolean).join(', ');
 }
 
 // ---- the room there is -------------------------------------------------------------------------------------------------------

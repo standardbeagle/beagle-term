@@ -147,6 +147,9 @@ describe('several hosts, one window', () => {
     // And a piece it said was running may be any this host knows better.
     const four = merged(of([at('x')], 1, {}), of(fill, 13, { running: 1 }), true);
     expect([four.running, four.atLeast.includes('running')]).toEqual([0, true]);
+    // No host says of any piece that nobody is on it: then there is none, however many are not listed.
+    const five = merged(of([at('x')], 1, {}), of(fill, 13, { running: 1 }));
+    expect([five.unattended, five.atLeast.includes('unattended')]).toEqual([0, false]);
   });
 
   it('does not add up troubles that two hosts may both have', () => {
@@ -166,7 +169,40 @@ describe('several hosts, one window', () => {
     s.overview[0].error = 'The host is not connected';
     expect(mergeOverviews(s.overview)!.forAgents).toMatchObject([{ hostKey: SECOND }]);
     s.overview[1].result!.attention.forAgents = [];
+    // It names less than it counts, so it may be one of those.
     expect(mergeOverviews(s.overview)!.forAgents).toMatchObject([{ hostKey: LOCAL, old: true }]);
+  });
+
+  it('drops a trouble on GitHub that only a silent host still names, where one that answers has read GitHub', () => {
+    const s = scenes.normal();
+    const [away, here] = s.overview;
+    const key = away.result!.projects[0].key;
+    const item = waiting('conflicts', 'It cannot be merged', { key, number: 36 });
+    Object.assign(away.result!.attention, { needsYou: [], forAgents: [item], forAgentsTotal: 1 });
+    Object.assign(here.result!.attention, { needsYou: [], forAgents: [], forAgentsTotal: 0 });
+    away.result!.projects[0].counts.forAgents = 1;
+    here.result!.projects[0].counts.forAgents = 0;
+    away.error = 'The host is not connected';
+    here.result!.projects[0].github = { ...here.result!.projects[0].github, state: 'ok' };
+    const gone = mergeOverviews(s.overview)!;
+    expect([gone.forAgents, gone.forAgentsTotal, gone.projects[0].counts.forAgents]).toEqual([[], 0, 0]);
+    // One that could not read GitHub can't say that it is over.
+    here.result!.projects[0].github = { ...here.result!.projects[0].github, state: 'failed' };
+    const kept = mergeOverviews(s.overview)!;
+    expect([kept.forAgents.length, kept.forAgentsTotal, kept.projects[0].counts.forAgents]).toEqual([1, 1, 1]);
+  });
+
+  it('names nothing as next that only a silent host said', () => {
+    const s = scenes.normal();
+    const next = (title: string, halfBy: number) => ({ pieceId: `branch:${title}`, title, finish: finish({ halfBy, mostBy: halfBy + HOUR }) });
+    s.overview[0].result!.projects[0].next = next('soon', NOW + HOUR);
+    s.overview[1].result!.projects[0].next = next('later', NOW + 5 * HOUR);
+    const said = () => mergeOverviews(s.overview)!.projects[0].next?.title ?? null;
+    expect(said()).toBe('soon');
+    s.overview[0].error = 'The host is not connected';
+    expect(said()).toBe('later');
+    s.overview[1].result!.projects[0].next = null;
+    expect(said()).toBeNull();
   });
 
   it('is as old as the hosts that answer, not as one that is silent', () => {
@@ -333,6 +369,10 @@ describe('late', () => {
       s.overview[1].result!.projects = [of(there)];
       const [p] = mergeOverviews(s.overview)!.projects;
       expect([p.pieces[0].late?.state, p.counts.late, p.counts.atLeast]).toEqual(['late', 1, []]);
+      // One that is silent now does not make it late against one that answers.
+      s.overview[there === 'late' ? 1 : 0].error = 'The host is not connected';
+      const [q] = mergeOverviews(s.overview)!.projects;
+      expect([q.pieces[0].late?.state, q.counts.late, q.counts.atLeast]).toEqual(['in-time', 0, []]);
     }
   });
 
