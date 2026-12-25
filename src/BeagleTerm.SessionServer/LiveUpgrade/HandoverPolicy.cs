@@ -88,7 +88,7 @@ internal static class HandoverPolicy
         "secret.backup.hook.set", "secret.backup.hook.clear",
         // The other stores of a host.
         "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.retry",
-        "backlog.clear", "backlog.addSource", "backlog.removeSource",
+        "backlog.clear", "backlog.choseHost", "backlog.addSource", "backlog.removeSource",
         "project.pin", "project.forget", "check.report", "status.set", "status.clear", "turn.report", "events.emit",
         // UI actions: an installed one is a file, written before the answer; a terminal's lives in memory, like a status item.
         "action.register", "action.remove",
@@ -168,9 +168,9 @@ internal static class HandoverPolicy
         "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "ai.list", "copilot.transcript",
         "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
         "action.list", "action.get",
-        "notice.list", "notice.get", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
+        "notice.list", "notice.get", "notice.owner", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
         "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.sources",
-        "project.identify", "project.list", "project.config", "project.summary", "project.work", "project.attention", "machines.outlook", "accounts.outlook",
+        "project.identify", "project.list", "project.config", "project.summary", "project.work", "project.attention", "project.overview", "machines.outlook", "accounts.outlook",
         "provenance.of", "provenance.describe", "provenance.bySocket", "smartcd.lookup",
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",

@@ -16,6 +16,7 @@ import {
   closeStages,
   type ConnectionStageEntry
 } from '$lib/utils/connection-stages';
+import { readEarlyBuild, type EarlyBuild } from '$lib/utils/early-build';
 import { connectionKeyFromUri, managerConnectionKey } from '$lib/utils/connection';
 import {
   isInFlight, onOlderServerAgain, onReplaceReply, onReplaceStarted, onReplaceState, onReplaceTimeout, parseReplacePreview,
@@ -50,6 +51,8 @@ export type ConnectionFailureReason =
   | 'configinvalid'
   /** The host's session data is from a newer BeagleTerm — update this app; Replace cannot help. */
   | 'serverdatanewer'
+  /** The session server can't open its file there now (held, not writable, disk full); it is tried again. */
+  | 'serverdataunavailable'
   /** The user disconnected the host; connects are refused until they press Reconnect. */
   | 'detachedbyuser'
   /** WSL on this computer: not installed, hung, a service error code, or no such distro (WslHealth). */
@@ -259,6 +262,8 @@ function createConnectionStore() {
   // change: the backend reports it right AFTER `connected`, so any other state means a new attempt
   // (which reports again if it keeps an older server) or a connection that is gone.
   let olderServers = $state<Map<string, OlderServerNotice>>(new Map());
+  // Connected hosts that keep an early build for now, by key. Reported right after `connected`, so any other state ends it.
+  let earlyBuilds = $state<Map<string, EarlyBuild>>(new Map());
   // Replaces this page started, by key, until each lands (dropped once nothing is in flight) or
   // fails (kept, with Retry, until retried or dismissed). The header's progress reads it.
   let replacements = $state<Map<string, ReplaceItem>>(new Map());
@@ -368,6 +373,18 @@ function createConnectionStore() {
     const next = new Map(olderServers);
     next.delete(connectionKey);
     olderServers = next;
+  }
+
+  /** The early build a connected host keeps for now, if it does. */
+  function getEarlyBuild(connectionKey: string | null | undefined): EarlyBuild | undefined {
+    return connectionKey ? earlyBuilds.get(connectionKey) : undefined;
+  }
+
+  function forgetEarlyBuild(connectionKey: string): void {
+    if (!earlyBuilds.has(connectionKey)) return;
+    const next = new Map(earlyBuilds);
+    next.delete(connectionKey);
+    earlyBuilds = next;
   }
 
   /** The answer cap for a replace that is in flight: one that never reports is shown as failed, with Retry. */
@@ -513,7 +530,8 @@ function createConnectionStore() {
    * disconnected, with Reconnect, and what the user opens on one connects it.
    */
   async function readDisconnects(): Promise<void> {
-    const r = await tryRequest<{ held?: { connectionKey?: unknown; disconnectId?: unknown }[] }>('connection:disconnects', {});
+    const earlyBefore = earlyBuilds;
+    const r = await tryRequest<{ held?: { connectionKey?: unknown; disconnectId?: unknown }[]; earlyBuilds?: unknown[] }>('connection:disconnects', {});
     if (!r.ok || !Array.isArray(r.value?.held)) return;
     const next = new Map(connectionStates);
     for (const { connectionKey, disconnectId } of r.value.held) {
@@ -524,6 +542,15 @@ function createConnectionStore() {
       }
     }
     connectionStates = next;
+    // The answer is the whole list: a host that is not in it has ended its early build while this page could not hear it.
+    // Only what was heard while the answer was on its way is newer.
+    const early = new Map([...earlyBuilds].filter(([key, build]) => earlyBefore.get(key) !== build));
+    for (const raw of Array.isArray(r.value.earlyBuilds) ? r.value.earlyBuilds : []) {
+      const report = readEarlyBuild(raw);
+      // A state heard while this was on its way is newer than the answer.
+      if (report && !early.has(report.key) && (next.get(report.key)?.state ?? 'connected') === 'connected') early.set(report.key, report.early);
+    }
+    earlyBuilds = early;
     flushSync();
   }
 
@@ -648,7 +675,10 @@ function createConnectionStore() {
             stages
           });
           connectionStates = newStates;
-          if (payload.state !== 'connected') forgetOlderServer(payload.connectionKey);
+          if (payload.state !== 'connected') {
+            forgetOlderServer(payload.connectionKey);
+            forgetEarlyBuild(payload.connectionKey);
+          }
           const replacing = replacements.get(payload.connectionKey);
           if (replacing) {
             const next = onReplaceState(replacing, payload.state, payload.error);
@@ -678,6 +708,12 @@ function createConnectionStore() {
         // was waiting for idle, the user kept the older server).
         const replacing = replacements.get(key);
         if (replacing) setReplacement(key, onOlderServerAgain(replacing, payload.detail));
+        flushSync();
+      }),
+      on<unknown>('connection:earlyBuildAttached', (payload) => {
+        const report = readEarlyBuild(payload);
+        if (!report) return;
+        earlyBuilds = new Map(earlyBuilds).set(report.key, report.early);
         flushSync();
       }),
       // The host answers from a different daemon now: a replace that was waiting on the old one has nothing to wait for.
@@ -715,6 +751,7 @@ function createConnectionStore() {
     cancelTimers.clear();
     connectionStates = new Map();
     olderServers = new Map();
+    earlyBuilds = new Map();
     for (const timer of replaceTimers.values()) clearTimeout(timer);
     replaceTimers.clear();
     replacements = new Map();
@@ -780,6 +817,7 @@ function createConnectionStore() {
 
     getConnectionState,
     getOlderServer,
+    getEarlyBuild,
     replaceOlderServer,
     replaceOlderServers,
     noteReplaceChosen,
@@ -847,6 +885,8 @@ export function formatFailureReason(state: ConnectionState): string {
       return err || 'The SSH config for this host could not be applied';
     case 'serverdatanewer':
       return err || 'This host has session data from a newer BeagleTerm — update this app to connect';
+    case 'serverdataunavailable':
+      return err || 'BeagleTerm can\'t open the file with your desktops on this host';
     case 'detachedbyuser':
       return err || 'You disconnected this host — reconnect it to use it again';
     case 'wslnotinstalled':

@@ -250,6 +250,16 @@
     return true;
   }
 
+  const isOptional = (q) => q.required === false;
+  /** Something of the user's: a slider or a ranking has a value before they touch it, and what is begun and not finished counts. */
+  const hasOwnAnswer = (q, d) => q.kind === 'scale' || q.kind === 'rank' ? answered(q, d) && (!!d.touched || !!d.delegated)
+    : answered(q, d) || [d.order, d.added, d.path, d.annotations].some((l) => !!l?.length);
+  /** An optional last question that is only a title and a text box: the round's quiet last field, in place of the page's own. */
+  function closingField(qs) {
+    const last = qs[qs.length - 1];
+    return last && last.kind === 'text' && isOptional(last) && !last.body && !last.why && !hasRecommendation(last) ? last : null;
+  }
+
   // partial: "Send what I've answered" — what the user has not answered (or not touched: a slider
   // or a ranking always holds a value) goes back as skipped, for a later round.
   function collect(partial) {
@@ -257,7 +267,8 @@
     for (const q of questions()) {
       const d = draftFor(q), a = {};
       if (d.delegated) a.delegated = true;
-      else if (partial && (!answered(q, d) || !d.touched)) a.skipped = true;
+      else if (isOptional(q) && !hasOwnAnswer(q, d)) a.leftEmpty = true; // settled, not to be asked again
+      else if (partial && !isOptional(q) && (!answered(q, d) || !d.touched)) a.skipped = true;
       else if (q.kind === 'choice' || q.kind === 'confirm') { a.choice = d.choice; if (d.choice === 'other') a.other = (d.other || '').trim(); }
       else if (q.kind === 'multi') { a.choices = d.choices.slice(); if ((d.other || '').trim()) a.other = d.other.trim(); }
       else if (q.kind === 'text') a.text = (d.text || '').trim();
@@ -445,8 +456,8 @@
     const d = draftFor(q);
     const card = el('section', { class: 'q', tabindex: '-1' });
     const rerender = () => { const fresh = questionCard(q, n, locked); card.replaceWith(fresh); updateFooter(); };
-    if (answered(q, d)) card.classList.add('done');
-    card.append(el('div', { class: 'qhead' }, el('span', { class: 'qnum' }, n + '.'), el('span', { class: 'qtitle' }, q.title), pill(q.confidence)));
+    if (isOptional(q) ? hasOwnAnswer(q, d) : answered(q, d)) card.classList.add('done');
+    card.append(el('div', { class: 'qhead' }, el('span', { class: 'qnum' }, n + '.'), el('span', { class: 'qtitle' }, q.title), isOptional(q) ? el('span', { class: 'pill', title: 'You can leave this empty' }, 'Optional') : null, pill(q.confidence)));
     if (q.why) card.append(el('div', { class: 'why' }, 'Why it matters: ', q.why));
     if (q.body) card.append(el('div', { class: 'body md', html: md(q.body) }));
 
@@ -581,7 +592,7 @@
     else if (q.kind === 'sketch') sketchControls(q, d, card);
 
     if (q.kind !== 'text')
-      card.append(el('textarea', { rows: 1, class: 'note', placeholder: 'Add a note or say it differently (optional)',
+      card.append(el('textarea', { rows: 1, class: 'note', placeholder: 'Add a note (optional)',
         oninput: (e) => { d.note = e.target.value; } }, d.note || ''));
     const links = el('div', { class: 'links' });
     if (hasRecommendation(q)) links.append(el('button', { class: 'link', type: 'button', onclick: () => { useRecommendation(q, d); rerender(); } }, 'Use the recommendation'));
@@ -636,13 +647,16 @@
   function updateFooter() {
     if (!footerState) return;
     const qs = questions();
-    const done = qs.filter((q) => answered(q, draftFor(q))).length;
-    footerState.count.textContent = `${done} of ${qs.length} answered`;
-    footerState.send.disabled = done < qs.filter((q) => q.required !== false).length;
-    const mine = qs.filter((q) => { const d = draftFor(q); return answered(q, d) && (d.touched || d.delegated); }).length;
-    const words = !!ownWords().note;
-    footerState.partial.hidden = !((mine > 0 && mine < qs.length) || (words && mine === 0));
-    footerState.partial.textContent = mine > 0 ? "Send what I've answered" : 'Send only my words';
+    const need = qs.filter((q) => !isOptional(q));
+    const done = need.filter((q) => answered(q, draftFor(q))).length;
+    footerState.count.textContent = need.length ? `${done} of ${need.length} answered` : 'Nothing here is required';
+    footerState.send.disabled = done < need.length;
+    const mine = (q) => { const d = draftFor(q); return answered(q, d) && (d.touched || d.delegated); };
+    const closing = closingField(qs);
+    const words = done < need.length && !!(closing ? (draftFor(closing).text || '').trim() : ownWords().note)
+      && !qs.some((q) => q !== closing && mine(q));
+    footerState.partial.hidden = !(words || (qs.some(mine) && !need.every(mine)));
+    footerState.partial.textContent = words ? 'Send only my words' : "Send what I've answered";
   }
 
   /** The round's last field, sent with the answers or alone. */
@@ -653,13 +667,19 @@
 
   function renderAsking(locked) {
     const qs = questions();
-    app.append(...qs.map((q, i) => questionCard(q, i + 1, locked)));
-    app.append(el('label', { class: 'hint' }, 'Anything else, in your own words (optional)',
-      el('textarea', { rows: 2, class: 'note', maxlength: 4000, disabled: locked, oninput: (e) => { roundNotes[data.round] = e.target.value; updateFooter(); } }, roundNotes[data.round] || '')));
+    const closing = closingField(qs);
+    app.append(...(closing ? qs.slice(0, -1) : qs).map((q, i) => questionCard(q, i + 1, locked)));
+    const write = (text) => {
+      if (closing) { activity(closing); const d = draftFor(closing); d.text = text; d.touched = true; } else roundNotes[data.round] = text;
+      updateFooter();
+    };
+    app.append(el('label', { class: 'hint' }, closing ? closing.title : 'Anything else, in your own words', ' ', el('span', { class: 'pill' }, 'Optional'),
+      el('textarea', { rows: 2, class: 'note', maxlength: 4000, disabled: locked, placeholder: closing?.placeholder || '', oninput: (e) => write(e.target.value) },
+        (closing ? draftFor(closing).text : roundNotes[data.round]) || '')));
     const log = decisionLog(); if (log) app.append(log);
     const send_ = el('button', { class: 'btn primary', type: 'button', disabled: locked, onclick: submit }, 'Send answers');
     const count = el('span', { class: 'hint' });
-    const partial = el('button', { class: 'btn', type: 'button', disabled: locked, hidden: true, title: 'The rest go back as skipped, to be asked later',
+    const partial = el('button', { class: 'btn', type: 'button', disabled: locked, hidden: true, title: 'The questions still open go back as skipped, to be asked later',
       onclick: () => { if (sentRound !== data.round && send('answer', { answers: collect(true), ...ownWords() })) { sentRound = data.round; render(); } } }, "Send what I've answered");
     const recs = qs.some(hasRecommendation)
       ? el('button', { class: 'btn', type: 'button', disabled: locked, onclick: () => { for (const q of qs) if (hasRecommendation(q)) useRecommendation(q, draftFor(q)); render(); } }, 'Accept all recommendations')

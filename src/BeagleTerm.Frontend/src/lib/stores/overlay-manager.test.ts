@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /**
  * Detaching a desktop must not end its agent chats.
@@ -82,6 +82,9 @@ import { STALL_AFTER_MS } from '$lib/utils/activity-state';
 import { heardDisconnect, resetHeardDisconnects } from './user-open';
 import { desktopStore } from './desktop.svelte';
 import { agentProcesses } from './agent-processes.svelte';
+
+// Ends the requests a test leaves open, which would otherwise run out during a later test or file.
+afterEach(() => desktopStore.cleanup());
 
 function restoreTwoDesktops() {
   emit('desktop:restored', {

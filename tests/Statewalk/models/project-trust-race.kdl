@@ -1,0 +1,88 @@
+// The user's answers to "trust this project's config?" and the file they are kept in (ProjectTrustStore, project-trust.json).
+//
+// An answer holds at once, and is saved a moment later. When two are given at the same time (two windows), the first one may come
+// to its save last. Saving what it knew when it was given puts the older answer back on disk: a project the user no longer trusts
+// is trusted again after the next start, and its config runs commands.
+//
+// The protection: a save writes the answers as they stand when it writes, whichever answer it belongs to.
+//
+// Safety: when nobody is saving any more, the file says what the user said last (`a-no-is-kept`, `a-yes-is-kept`).
+//
+// Left out: forgetting an answer (it is saved the same way), a full disk and a file that cannot be read (ProjectConfigTests).
+//
+// Driven with one pause point: `trust.saving`, after an answer holds and before it is saved.
+model "project-trust-race"
+fixture "one-project-answered-twice"
+
+actor "daemon" role="daemon"
+
+machine "Answer" {
+    state "None" initial=#true observe="nobody has answered"
+    state "Trusted" terminal=#true observe="the daemon takes the project as trusted"
+    state "Declined" terminal=#true observe="the daemon takes the project as not trusted"
+    instance "answer"
+}
+
+machine "File" {
+    state "None" initial=#true observe="a daemon that starts now finds no answer"
+    state "Trusted" terminal=#true observe="a daemon that starts now trusts the project"
+    state "Declined" terminal=#true observe="a daemon that starts now does not trust the project"
+    instance "file"
+}
+
+machine "Yes" {
+    state "Unsaid" initial=#true observe="nobody has said yes"
+    state "Given" observe="the yes holds, and is not saved yet"
+    state "Saved" terminal=#true observe="the yes is answered"
+    instance "yes"
+
+    action "saysYes" environment=#true description="the user trusts the project" {
+        move from="Unsaid" to="Given"
+        roles "daemon"
+        effect instance="answer" from="None" to="Trusted"
+        effect instance="answer" from="Declined" to="Trusted"
+    }
+    action "yesSaved" environment=#true description="the yes comes to its save, and still stands" {
+        move from="Given" to="Saved"
+        roles "daemon"
+        requires "answer is Trusted" bound=#true
+        effect instance="file" from="None" to="Trusted"
+        effect instance="file" from="Declined" to="Trusted"
+    }
+    action "yesSavedOvertaken" environment=#true description="the yes comes to its save after a no was given: the no is what is saved" {
+        move from="Given" to="Saved"
+        roles "daemon"
+        requires "answer is Declined" bound=#true
+        effect instance="file" from="None" to="Declined"
+    }
+}
+
+machine "No" {
+    state "Unsaid" initial=#true observe="nobody has said no"
+    state "Given" observe="the no holds, and is not saved yet"
+    state "Saved" terminal=#true observe="the no is answered"
+    instance "no"
+
+    action "saysNo" environment=#true description="the user does not trust the project" {
+        move from="Unsaid" to="Given"
+        roles "daemon"
+        effect instance="answer" from="None" to="Declined"
+        effect instance="answer" from="Trusted" to="Declined"
+    }
+    action "noSaved" environment=#true description="the no comes to its save, and still stands" {
+        move from="Given" to="Saved"
+        roles "daemon"
+        requires "answer is Declined" bound=#true
+        effect instance="file" from="None" to="Declined"
+        effect instance="file" from="Trusted" to="Declined"
+    }
+    action "noSavedOvertaken" environment=#true description="the no comes to its save after a yes was given: the yes is what is saved" {
+        move from="Given" to="Saved"
+        roles "daemon"
+        requires "answer is Trusted" bound=#true
+        effect instance="file" from="None" to="Trusted"
+    }
+}
+
+invariant "a-no-is-kept" "(answer is Declined and not (yes is Given) and not (no is Given)) => file is Declined"
+invariant "a-yes-is-kept" "(answer is Trusted and not (yes is Given) and not (no is Given)) => file is Trusted"

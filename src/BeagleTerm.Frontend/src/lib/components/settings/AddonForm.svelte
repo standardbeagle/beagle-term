@@ -140,7 +140,7 @@
         {/if}
       </div>
       {#each absent as o (o.name)}
-        <p class="sk-hint absent" data-absent={o.name}><strong>{o.name}</strong> is not installed on {hostName}. {o.about ?? ''}{o.about ? '.' : ''}{#if o.get} Get it from {o.get}.{/if}</p>
+        <p class="sk-hint absent" data-absent={o.name}><strong>{o.name}</strong> is not installed on {hostName}. {o.about ?? ''}{o.about ? '.' : ''}{#if o.get}{' '}Get it from {o.get}.{/if}</p>
       {/each}
     {/if}
   </div>

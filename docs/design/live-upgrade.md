@@ -465,6 +465,9 @@ how long the terminals were paused and how many requests were held.
 | A freeze times out | every frozen terminal is thawed (its read loop restarted); rollback |
 | Sending the manifest or fds fails; the adopter dies or rejects before `ready` | thaw; the adopter's copies of the fds close with it — the donor still holds every master, so no terminal sees a hangup |
 | The adopter dies after `released`, before `serving` | the donor re-binds its endpoint (`SessionServer.ReclaimEndpointAsync`), thaws every terminal and keeps serving. Bytes the adopter had read are lost (a program that redraws heals; this window is milliseconds) |
+| Another session server took the path while the successor started (a window that connects then starts one) | the donor asks the server at the path whether it is the successor (`health` names the donor in `predecessorInstanceIds`). It is not: the donor keeps every terminal, for the windows connected to it, says so, and ends with the last of them. A server that is still starting says nothing: it counts as the successor only while the successor's process runs and has not given up. Before, a held path alone counted as the successor's, and the donor let go of terminals nobody had |
+| The donor cannot bind its path again (a full disk, a directory it may no longer write) | it ends a successor that still runs, lets the terminals go on after the time it gives a successor to answer (30 seconds) at the latest, serves the clients it has, and tries again every few seconds (`SessionServer.CheckEndpointAsync`). Before, no new client reached it until it was restarted |
+| The donor is stopped before `serving` (a signal, `server.shutdown`) | it records everything that runs, the moving terminals too. Before `released` the hand-over is called off at once. After it the donor waits up to 3 s for the outcome (`HandoverStopBound`) before it ends anything. Handed over: both sides drop the records of what moved. Still undecided: the donor ends the adopter first, so that it cannot take over terminals that are dying, and the records stay for the next daemon. An adopter that cannot be ended is left the terminals; it drops the records when it adopts them |
 | The donor dies after `serving` | nothing: the adopter holds every master |
 | The donor dies before `serving` (killed) | its masters close; the adopter, if it has `released`, holds its own copies and keeps them. Before `released` the adopter has not bound anything and exits; the terminals die with the donor — exactly today's kill, and the ledger, written at announce time when a plan exists, brings them back |
 
@@ -525,10 +528,14 @@ adopter resolves to the same process.
 ## 8. Limits, stated
 
 - **Exit codes after adoption (Linux).** The adopter is not the parent of an adopted child, so it
-  cannot `waitpid` it: when the child exits, its pidfd says so but not how. The exit is reported
-  with code -1 and `exitCodeKnown: false`. A later refinement keeps the donor alive as a tiny
-  reaper for its children (it is still their parent) and relays their statuses, or moves to
-  exec-in-place with a lifeboat (§3).
+  cannot `waitpid` it. From Linux 6.15 the pidfd it was handed also says how the child ended, to any
+  holder, once the child's parent has collected it (`PIDFD_GET_INFO` with `PIDFD_INFO_EXIT`), so the code
+  is the program's own, also for one that ends between the two daemons, and for one a signal ended
+  (128 and the signal). Whether the system does is tried once as the server starts, on a short-lived
+  child (`ExitTrial`), never read off the kernel's version. Where it does not, an operation has no exit
+  code and its outcome says why ("this system can't report it after an update"); `process.exited` keeps
+  its placeholder -1 beside `exitCodeKnown: false` for older windows. A donor that stays as a tiny
+  reaper for its children and relays their statuses would cover those. States: `docs/states/exit-after-upgrade.md`.
 - **Runspaces, ACP agents, and pipes processes outside the PTY host restart** (§4),
   through the ledger, as before. On Linux the host is off by default (`BEAGLE_PTY_HOST=on` turns
   it on), so there a `/claude` chat moves only with the host on.
@@ -703,6 +710,13 @@ daemon ever runs from `<appDir>` or `<appDir>.old`.
 - An image is removed only when a rename of the whole directory succeeds — refused while anything
   runs from it — so a sweep never deletes part of a running daemon. Sweeps run whenever an image is
   prepared.
+- Windows also refuses the rename that puts a NEW image in place while another program has one of its
+  files open, and a virus scanner opens what was just written. That refusal used to end the image:
+  the daemon ran from the install after all, and the next update had to stop it. `ProgramCopy` makes
+  the image now, and the PTY host's and the runspace host's copies too: the rename is tried again
+  for 1.6 s, then the files are copied into the final folder, which needs no rename. Only a folder
+  with `.copy-complete` in it, written last, counts as a copy; one without it, or with a file
+  missing, is completed and never run (`docs/states/program-copy.md`).
 - A daemon still under `<appDir>` (started by a build from before images) holds the directory, so
   the first install over such a build cannot upgrade live: the swap is refused, the daemon is
   stopped gracefully, and the ledger brings its work back. Every install after that can.

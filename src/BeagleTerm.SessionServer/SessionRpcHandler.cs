@@ -340,6 +340,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             return;
         }
 
+        await ServerClient.SettleIfClosedAsync(_clients, session.AttachedClientId, client, request, cancellationToken);
         // `takeover` names the holder the caller expects to displace — the owner reconnecting
         // after a bridge loss names its own dead bridge's client id, which sshd has not yet
         // faulted. Absent (or the legacy `true`, which is ignored): a live foreign holder refuses.
@@ -387,7 +388,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
                     name = session.Name,
                     pid = session.Pid,
                     command = session.Command,
-                    exitCode = session.ExitCode
+                    exitCode = session.ReportedExitCode
                 }, cancellationToken);
             }
         }
@@ -500,7 +501,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
                 pid = session.Pid,
                 attached = session.AttachedClientId is not null,
                 running = session.EndNotReported,
-                exitCode = session.ExitCode,
+                exitCode = session.ReportedExitCode,
                 createdAt = session.Created.ToString("O")
             });
         }

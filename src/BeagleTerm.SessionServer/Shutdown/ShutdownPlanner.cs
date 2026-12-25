@@ -405,6 +405,9 @@ internal sealed class ShutdownPlanner : IDisposable
     /// <summary>Whether anything is running that a stop would end, so there is someone to warn.</summary>
     public bool HasTerminals() => _host.Terminals().Count > 0;
 
+    /// <summary>Whether work that is not a terminal would be cut off (<see cref="IShutdownHost.OtherWork"/>); true when that cannot be read.</summary>
+    public bool HasOtherWork() => TryOtherWork() is not { Count: 0 };
+
     /// <summary>
     /// Whether the plan's idle test passes: an until-idle plan waits out working AND needs-input terminals; a when-idle
     /// plan (bounded by its deadline) waits out working ones only. A plan with neither never proceeds on idleness.
@@ -861,7 +864,18 @@ internal sealed class ShutdownPlanner : IDisposable
         _ledger?.Leaving();
     }
 
-    private void RecordLedger(string action, IReadOnlyList<ShutdownTerminal> terminals)
+    /// <summary>
+    /// A live upgrade hands on the terminals in <paramref name="moved"/>; what else runs is cut off
+    /// (<see cref="ShutdownLedger.HandOver"/>, taken back by <see cref="ShutdownLedger.HandoverFailed"/>).
+    /// </summary>
+    public void RecordForHandover(IReadOnlySet<string> moved)
+    {
+        string action;
+        lock (_gate) action = _plan?.Action ?? ActionStop;
+        RecordLedger(action, _host.Terminals(), moved);
+    }
+
+    private void RecordLedger(string action, IReadOnlyList<ShutdownTerminal> terminals, IReadOnlySet<string>? moved = null)
     {
         if (_ledger is null)
         {
@@ -874,7 +888,8 @@ internal sealed class ShutdownPlanner : IDisposable
             records.AddRange(OtherWork());
             // Always one line, so a stop that recorded nothing is evidence of that, not a silence.
             ServerLog.Log($"shutdownLedger: {action}: {terminals.Count} terminal(s), {records.Count - terminals.Count} other work item(s) to record");
-            if (records.Count > 0) _ledger.Record(action, records);
+            if (moved is not null) _ledger.HandOver(action, records, moved);
+            else if (records.Count > 0) _ledger.Record(action, records);
         }
         catch (Exception ex) { ServerLog.Log($"shutdown: ledger not recorded: {ex.GetType().Name}"); }
     }

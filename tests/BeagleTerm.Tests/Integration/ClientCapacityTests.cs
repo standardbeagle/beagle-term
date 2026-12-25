@@ -6,9 +6,8 @@ using BeagleTerm.Tests.Helpers;
 namespace BeagleTerm.Tests.Integration;
 
 /// <summary>
-/// Past <c>BEAGLE_MAX_CLIENTS</c> the accept loop used to close a new socket with nothing sent
-/// and nothing logged — the connecting side saw a bare disconnect indistinguishable from a
-/// crashed daemon. This pins the replacement: the connection is told why before it is closed.
+/// A server whose places for programs are all taken says so in the answer to the request, having done nothing, and
+/// still takes the user's window and a program that waits (<see cref="SessionServer.ClientPlaces"/>).
 /// </summary>
 [Trait("Category", "Integration")]
 // Not IntegrationServer: this class builds its own server and never used the shared fixture, and
@@ -32,41 +31,89 @@ public class ClientCapacityTests : IAsyncLifetime
         await _server.DisposeAsync();
     }
 
-    private static async Task AssertHealthyAsync(System.Net.Sockets.NetworkStream stream)
+    private static async Task<JsonElement> AskAsync(System.Net.Sockets.NetworkStream stream, string method, object? args = null)
     {
         using var reader = new StreamReader(stream, leaveOpen: true);
         await using var writer = new StreamWriter(stream, leaveOpen: true) { AutoFlush = true };
-        await writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(1, "health"));
-        var line = await reader.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
-        Assert.NotNull(line);
-        Assert.Equal("ok", JsonDocument.Parse(line!).RootElement.GetProperty("result").GetProperty("status").GetString());
+        await writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(1, method, args));
+        while (await reader.ReadLineAsync().WaitAsync(TestTimeouts.Hang) is { } line)
+        {
+            var answer = JsonDocument.Parse(line).RootElement;
+            if (answer.TryGetProperty("id", out _)) return answer; // not a heartbeat
+        }
+        throw new IOException("the connection ended before the answer");
+    }
+
+    // `health` would not do: it is answered on a full server too.
+    private static async Task AssertServedAsync(System.Net.Sockets.NetworkStream stream) =>
+        Assert.True((await AskAsync(stream, "operation.list")).TryGetProperty("result", out _));
+
+    [Fact]
+    public async Task WithEveryProgramPlaceTaken_AProgramIsToldWhy_AndTheWindowGetsIn()
+    {
+        await using var first = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
+        await AssertServedAsync(first);
+        await using var second = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
+        await AssertServedAsync(second);
+
+        await using var third = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
+        var refused = (await AskAsync(third, "operation.list")).GetProperty("error");
+        Assert.Contains("session server is full", refused.GetProperty("message").GetString());
+        Assert.Equal("server-full", refused.GetProperty("data").GetProperty("reason").GetString());
+        Assert.Equal(2, refused.GetProperty("data").GetProperty("limit").GetInt32());
+        // Then it is closed: a clean end, not a hang and not a reset that loses the answer.
+        using (var rest = new StreamReader(third, leaveOpen: true))
+            Assert.Null(await rest.ReadLineAsync().WaitAsync(TestTimeouts.Hang));
+
+        await using var probe = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
+        Assert.Equal("ok", (await AskAsync(probe, "health")).GetProperty("result").GetProperty("status").GetString());
+
+        await using var window = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
+        var places = (await AskAsync(window, "health", new { place = "window" })).GetProperty("result").GetProperty("places");
+        Assert.Equal(1, places.GetProperty("windows").GetInt32());
+        Assert.Equal(2, places.GetProperty("calls").GetInt32());
+
+        await using var waiter = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
+        Assert.False((await AskAsync(waiter, "events.subscribe")).TryGetProperty("error", out _));
+
+        await AssertServedAsync(first);
+    }
+
+    /// <summary>A killed <c>bctl op wait</c>: its request used to run on, and hold its slot, until the run it waited for ended.</summary>
+    [Fact]
+    public async Task AWaitEndsWithItsConnection()
+    {
+        var run = _server.OperationsForTest.Begin("process", "p-long", "sm-1", "make");
+
+        await using (var waiter = await UdsTestClient.ConnectAsync(_server.LocalSocketPath))
+        {
+            await using var writer = new StreamWriter(waiter, leaveOpen: true) { AutoFlush = true };
+            await writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(2, "operation.wait", new { operationId = run.Id, timeoutMs = 600_000 }));
+            await UntilWaitSlotsHeldAsync(1);
+        }
+
+        await UntilWaitSlotsHeldAsync(0);
+        Assert.False(run.IsDone);
+    }
+
+    private async Task UntilWaitSlotsHeldAsync(int held)
+    {
+        using var bound = new CancellationTokenSource(TestTimeouts.Hang);
+        while (_server.WaitSlotsHeldForTest != held)
+            await Task.Delay(20, bound.Token);
     }
 
     [Fact]
-    public async Task PastTheConfiguredCap_TheNewConnectionIsToldWhyThenClosed()
+    public async Task AProgramThatLeaves_GivesItsPlaceBack()
     {
-        // Round-trip each of the first two so the server has definitely registered both before
-        // the third connects -- otherwise the OS backlog can accept a connection before this
-        // daemon's own accept loop has counted it.
-        await using var first = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
-        await AssertHealthyAsync(first);
-        await using var second = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
-        await AssertHealthyAsync(second);
+        await using var stays = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
+        await AssertServedAsync(stays);
+        await using (var leaves = await UdsTestClient.ConnectAsync(_server.LocalSocketPath))
+            await AssertServedAsync(leaves);
 
-        await using var third = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
-        using var thirdReader = new StreamReader(third, leaveOpen: true);
-
-        var rejection = await thirdReader.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
-        Assert.NotNull(rejection);
-        var notification = JsonDocument.Parse(rejection!).RootElement;
-        Assert.Equal("server.clientLimitReached", notification.GetProperty("method").GetString());
-        Assert.Equal(2, notification.GetProperty("params").GetProperty("maxClients").GetInt32());
-
-        // The socket is then closed -- the next read is a clean EOF, not a hang.
-        var next = await thirdReader.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
-        Assert.Null(next);
-
-        // The two accepted clients are unaffected by the refusal of the third.
-        await AssertHealthyAsync(first);
+        using (var bound = new CancellationTokenSource(TestTimeouts.Hang))
+            while (_server.PlacesForTest.Held(SessionServer.PlaceKind.Call) != 1) await Task.Delay(20, bound.Token);
+        await using var next = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
+        await AssertServedAsync(next);
     }
 }

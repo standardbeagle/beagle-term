@@ -3,8 +3,11 @@
  * undone. The host keeps the plans (`git.history.edit`, `git.history.goto`) and works out the result.
  */
 
-/** Oldest first. Each step becomes one commit, made of its hashes, with the first one's message. */
-export interface Plan { steps: string[][]; dropped: string[] }
+/**
+ * Oldest first. Each step becomes one commit, made of its hashes, with the first one's message. `messages` are
+ * the ones the user wrote, by commit: they stay while that commit is folded or dropped, and count again after.
+ */
+export interface Plan { steps: string[][]; dropped: string[]; messages: Record<string, string> }
 
 /** An edit and what the Versions strip calls it. */
 export interface Edit { name: string; plan: Plan }
@@ -36,10 +39,61 @@ export function foldDown(plan: Plan, hash: string): Plan | null {
   return { ...plan, steps };
 }
 
+/** Into any other commit, which keeps its place and its message. */
+export function foldInto(plan: Plan, hash: string, target: string): Plan | null {
+  const [from, to] = [stepOf(plan, hash), stepOf(plan, target)];
+  if (from < 0 || to < 0 || from === to) return null;
+  const steps = plan.steps.map((s, i) => (i === to ? [...s, ...plan.steps[from]] : s)).filter((_, i) => i !== from);
+  return { ...plan, steps };
+}
+
+/** Right after the commit `below`, or first without one; null when it is there already. */
+export function moveAfter(plan: Plan, hash: string, below: string | null): Plan | null {
+  const from = stepOf(plan, hash);
+  const older = below === null ? -1 : stepOf(plan, below);
+  if (from < 0 || older === from || older === from - 1 || (below !== null && older < 0)) return null;
+  const steps = plan.steps.filter((_, i) => i !== from);
+  steps.splice(older < from ? older + 1 : older, 0, plan.steps[from]);
+  return { ...plan, steps };
+}
+
+const tidy = (message: string): string => message.replace(/\r\n?/g, '\n').trimEnd();
+
+/** `original` is the message the commit has on the branch: written again, there is nothing left to change. */
+export function reword(plan: Plan, hash: string, text: string, original: string): Plan | null {
+  const next = tidy(text);
+  if (!next.trim() || next === tidy(plan.messages[hash] ?? original)) return null;
+  const { [hash]: _, ...messages } = plan.messages;
+  return { ...plan, messages: next === tidy(original) ? messages : { ...messages, [hash]: next } };
+}
+
+/** The first paragraph on one line, as git shows a title. */
+export function titleOf(message: string): string {
+  const lines = message.split('\n').map((l) => l.trimEnd());
+  const first = lines.findIndex((l) => l);
+  const end = lines.indexOf('', Math.max(first, 0));
+  return first < 0 ? '' : lines.slice(first, end < 0 ? undefined : end).join(' ');
+}
+
+/** The text and its last paragraph's `Name: value` lines, which git reads only at the very end. */
+function trailers(message: string): [string, string[]] {
+  const text = tidy(message);
+  const at = text.lastIndexOf('\n\n');
+  const lines = at < 0 ? [] : text.slice(at + 2).split('\n');
+  return lines.length && lines.every((l) => /^[A-Za-z0-9][A-Za-z0-9-]*: \S/.test(l)) ? [text.slice(0, at).trimEnd(), lines] : [text, []];
+}
+
+/** Both messages, the older one's title first, with the trailers of both once at the end. */
+export function joinMessages(older: string, newer: string): string {
+  const [a, endA] = trailers(older);
+  const [b, endB] = trailers(newer);
+  return [a, b, [...new Set([...endA, ...endB])].join('\n')].filter(Boolean).join('\n\n');
+}
+
 export function drop(plan: Plan, hash: string): Plan | null {
   const at = stepOf(plan, hash);
   if (at < 0) return null;
-  return { steps: plan.steps.filter((_, i) => i !== at), dropped: [...plan.dropped, ...plan.steps[at]] };
+  return { ...plan, steps: plan.steps.filter((_, i) => i !== at), dropped: [...plan.dropped, ...plan.steps[at]] };
 }
 
 /**
@@ -54,20 +108,23 @@ export function putBack(plan: Plan, hash: string, order: readonly string[]): Pla
   let after = folded;
   for (let i = order.indexOf(hash) - 1; after < 0 && i >= 0; i--) after = steps.findIndex((s) => s.includes(order[i]));
   steps.splice(after + 1, 0, [hash]);
-  return { steps, dropped: plan.dropped.filter((h) => h !== hash) };
+  return { ...plan, steps, dropped: plan.dropped.filter((h) => h !== hash) };
 }
 
-export type Action = 'up' | 'down' | 'fold' | 'drop' | 'back';
+export type Action = 'up' | 'down' | 'fold' | 'squash' | 'drop' | 'back';
+
+/** What the commits are called in this plan. `message` is null from a host that does not send whole messages. */
+export interface Texts { subject: (hash: string) => string; message: (hash: string) => string | null }
 
 /** By character, not by UTF-16 unit: half an emoji is not text any more. */
-function short(subject: string): string {
+export function short(subject: string): string {
   const letters = [...subject.replace(/\p{Cc}/gu, ' ')];
   return letters.length > 48 ? `${letters.slice(0, 47).join('')}…` : letters.join('');
 }
 
 /** What an action on this commit gives, or null when it cannot be done there. */
-export function edit(action: Action, plan: Plan, hash: string, order: readonly string[], subject: (hash: string) => string): Edit | null {
-  const name = `“${short(subject(hash))}”`;
+export function edit(action: Action, plan: Plan, hash: string, order: readonly string[], texts: Texts): Edit | null {
+  const name = `“${short(texts.subject(hash))}”`;
   const made = (text: string, next: Plan | null): Edit | null => (next ? { name: text, plan: next } : null);
   if (action === 'back') return made(plan.dropped.includes(hash) ? `Put back ${name}` : `Took out ${name}`, putBack(plan, hash, order));
   // What is folded into another commit goes where that one goes.
@@ -77,15 +134,69 @@ export function edit(action: Action, plan: Plan, hash: string, order: readonly s
     case 'down': return made(`Moved ${name} down`, move(plan, hash, -1));
     case 'fold': {
       const into = plan.steps[stepOf(plan, hash) - 1]?.[0];
-      return into === undefined ? null : made(`Folded ${name} into “${short(subject(into))}”`, foldDown(plan, hash));
+      return into === undefined ? null : made(`Folded ${name} into “${short(texts.subject(into))}”`, foldDown(plan, hash));
+    }
+    case 'squash': {
+      const into = plan.steps[stepOf(plan, hash) - 1]?.[0];
+      const next = foldDown(plan, hash);
+      if (into === undefined || !next) return null;
+      const [older, newer] = [texts.message(into), texts.message(hash)];
+      if (older === null || newer === null) return null;
+      return made(`Joined ${name} with “${short(texts.subject(into))}”`,
+        { ...next, messages: { ...next.messages, [into]: joinMessages(older, newer) } });
     }
     case 'drop': return made(`Dropped ${name}`, drop(plan, hash));
   }
+}
+
+const counted = (hashes: readonly string[], texts: Texts): string =>
+  hashes.length === 1 ? `“${short(texts.subject(hashes[0]))}”` : `${hashes.length} commits`;
+
+/**
+ * One action on commits next to each other (`hashes`, oldest first), as one edit: all of them or none.
+ * `textsFor` is asked for every plan on the way, as joining reads the message joined so far.
+ */
+export function editAll(
+  action: Action, plan: Plan, hashes: readonly string[], order: readonly string[], textsFor: (plan: Plan) => Texts,
+): Edit | null {
+  if (hashes.length === 1) return edit(action, plan, hashes[0], order, textsFor(plan));
+  if (!hashes.length || action === 'back') return null;
+  let next = plan;
+  for (const hash of action === 'up' ? [...hashes].reverse() : hashes) {
+    const made = edit(action, next, hash, order, textsFor(next));
+    if (!made) return null;
+    next = made.plan;
+  }
+  const texts = textsFor(plan);
+  const what = counted(hashes, texts);
+  const below = plan.steps[stepOf(plan, hashes[0]) - 1]?.[0];
+  const into = below === undefined ? '' : `“${short(texts.subject(below))}”`;
+  const names = { up: `Moved ${what} up`, down: `Moved ${what} down`, fold: `Folded ${what} into ${into}`, squash: `Joined ${what} with ${into}`, drop: `Dropped ${what}` };
+  return { name: names[action], plan: next };
+}
+
+/** All of `hashes` (oldest first) into one other commit, which is not among them. */
+export function foldAllInto(plan: Plan, hashes: readonly string[], target: string, texts: Texts): Edit | null {
+  let next: Plan | null = hashes.length ? plan : null;
+  for (const hash of hashes) next = next && foldInto(next, hash, target);
+  const into = plan.steps[stepOf(plan, target)]?.[0];
+  return next && into !== undefined ? { name: `Folded ${counted(hashes, texts)} into “${short(texts.subject(into))}”`, plan: next } : null;
+}
+
+/** All of `hashes` (oldest first) right after the commit `below`, or first without one. */
+export function moveAllAfter(plan: Plan, hashes: readonly string[], below: string | null, texts: Texts): Edit | null {
+  let next = plan;
+  let after = below;
+  for (const hash of hashes) {
+    next = moveAfter(next, hash, after) ?? next;
+    after = hash;
+  }
+  return next === plan ? null : { name: `Moved ${counted(hashes, texts)}`, plan: next };
 }
 
 /** The action a key means on a commit, by the key's place: Alt+J types another letter on a Mac. */
 export function actionForKey(e: Pick<KeyboardEvent, 'code' | 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>): Action | null {
   if (e.ctrlKey || e.metaKey || e.shiftKey) return null;
   if (e.altKey) return e.code === 'KeyK' || e.key === 'ArrowUp' ? 'up' : e.code === 'KeyJ' || e.key === 'ArrowDown' ? 'down' : null;
-  return e.key === 'f' ? 'fold' : e.key === 'd' ? 'drop' : null;
+  return e.key === 'f' ? 'fold' : e.key === 's' ? 'squash' : e.key === 'd' ? 'drop' : null;
 }

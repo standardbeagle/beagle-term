@@ -224,6 +224,21 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// <inheritdoc cref="ISessionBridgeManager.OlderServerAttached"/>
     public event EventHandler<OlderServerAttachedEventArgs>? OlderServerAttached;
 
+    /// <inheritdoc cref="ISessionBridgeManager.EarlyBuildAttached"/>
+    public event EventHandler<EarlyBuildAttachedEventArgs>? EarlyBuildAttached;
+
+    /// <inheritdoc cref="ISessionBridgeManager.EarlyBuilds"/>
+    public IReadOnlyDictionary<string, Utilities.EarlyBuildMark> EarlyBuilds => Connections
+        .Where(c => c.Value.EarlyBuild is not null && IsConnected(c.Value))
+        .ToDictionary(c => c.Key, c => c.Value.EarlyBuild!, StringComparer.Ordinal);
+
+    private void ReportEarlyBuild(string key, TConn connection)
+    {
+        if (connection.EarlyBuild is not { } mark) return;
+        try { EarlyBuildAttached?.Invoke(this, new EarlyBuildAttachedEventArgs(key, mark)); }
+        catch (Exception ex) { Console.Error.WriteLine($"[{LogPrefix}] EarlyBuildAttached handler failed for {key}: {ex.Message}"); }
+    }
+
     /// <summary>
     /// Keys whose NEXT connect has the version question approved, because the user asked for the
     /// replacement themselves (<see cref="ReplaceOlderServer"/>). Consumed by the connect it was
@@ -289,7 +304,11 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     _replaceApproved.TryRemove(key, out _);
                     _liveOnly.TryRemove(key, out _);
                 }
-                var now = Connections.TryGetValue(key, out var c) ? c.OlderServer : null;
+                Connections.TryGetValue(key, out var c);
+                // The host was marked to keep its early build while this upgrade waited: the connect left the server as it is.
+                if (c?.EarlyBuild is not null)
+                    return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Failed, "the host keeps an early build for now");
+                var now = c?.OlderServer;
                 if (now is null) return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Upgraded);
                 // Not upgraded: the old server is still there.
                 return new LiveUpgradeAttempt(now.LiveUpgradeRefused ? LiveUpgradeAttemptOutcome.Refused : LiveUpgradeAttemptOutcome.Failed,
@@ -1450,6 +1469,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                         OnConnectionEstablished(key, config, connection);
                         RaiseBridgeConnected(config, connection);
                         ReportOlderServer(key, connection); // after Connected: the tab shows it until the next state
+                        ReportEarlyBuild(key, connection);
                         return connection;
 
                     case PublishOutcome.Cancelled:
@@ -2185,6 +2205,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     break;
                 }
                 ReportOlderServer(key, reconnected);
+                ReportEarlyBuild(key, reconnected);
                 RaiseBridgeConnected(config, reconnected);
                 OnReconnected(key, reconnected);
                 // A host that was being replaced is back on its new server: the flow continues (a no-op otherwise).

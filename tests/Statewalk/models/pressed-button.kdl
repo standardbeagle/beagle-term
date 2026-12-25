@@ -1,0 +1,109 @@
+// A button on a page nobody waits on (SurfaceRpcHandler.HandleAction, AnswerDelivery.Deliver, SurfaceRecord.Chosen). An agent
+// posts a page with two buttons (`surface.post`, no wait) and goes on. The user presses one.
+//
+// The protection: the press is kept on the surface, in the same step that queues it for the agent. Every window shows it, and
+// another press is refused (`answer-given`) until the user says they change their mind, or the agent posts something new, or posts again after
+// it heard the press. Before, each press was one more event and one more message, and the page showed nothing.
+//
+// Safety: `one-act-per-answer`: pressing the same button again sends the agent nothing.
+// Without it (unprotected/pressed-button.kdl) statewalk check finds: pressed, pressedAgain.
+//
+// Driven (tests/Statewalk/Driver/Durable/PressedButtonDriver.cs). What the mailbox and its hooks do with the message is answer-is-heard.kdl.
+model "pressed-button"
+fixture "a-page-with-buttons"
+
+actor "daemon" role="daemon"
+
+machine "Page" {
+    state "Open" initial=#true terminal=#true observe="no button is chosen"
+    state "Ship" terminal=#true observe="the first button is chosen"
+    state "Change" terminal=#true observe="the second button is chosen, after a change of mind"
+    instance "page"
+
+    action "pressed" environment=#true description="surface.action: the first button" {
+        move from="Open" to="Ship"
+        roles "daemon"
+        requires "acts is None" bound=#true
+        effect instance="acts" from="None" to="One"
+    }
+    action "pressedAgain" environment=#true description="surface.action again, the same button or the other one: refused" {
+        move from="Ship" to="Ship"
+        roles "daemon"
+    }
+    action "changed" environment=#true description="surface.action {change: true}: the other button, while the first press is unheard" {
+        move from="Ship" to="Change"
+        roles "daemon"
+        requires "acts is One" bound=#true
+        effect instance="acts" from="One" to="Two"
+    }
+    action "changedAfterHeard" environment=#true description="the same after the agent heard the first" {
+        move from="Ship" to="Change"
+        roles "daemon"
+        requires "acts is None" bound=#true
+        effect instance="acts" from="None" to="One"
+    }
+    action "redrawn" environment=#true description="surface.post, the same page, before the agent heard the press: it stays" {
+        move from="Ship" to="Ship"
+        roles "daemon"
+        requires "acts is One" bound=#true
+    }
+    action "postedAfterHeard" environment=#true description="surface.post, the same page, after the agent heard it: a new question" {
+        move from="Ship" to="Open"
+        roles "daemon"
+        requires "acts is None" bound=#true
+    }
+    action "updated" environment=#true description="surface.update that asks the same (state: stale), after the agent heard it: it stays" {
+        move from="Ship" to="Ship"
+        roles "daemon"
+        requires "acts is None" bound=#true
+    }
+    action "sameAgainAfterHeard" environment=#true description="surface.action {change: true}: the same button, after the agent heard the first" {
+        move from="Ship" to="Ship"
+        roles "daemon"
+        requires "acts is None" bound=#true
+        effect instance="acts" from="None" to="One"
+    }
+    action "redrawnAfterChange" environment=#true description="surface.post, the same page, before the agent heard the change: it stays" {
+        move from="Change" to="Change"
+        roles "daemon"
+        requires "acts is Two" bound=#true
+    }
+    action "newPageBeforeHeard" environment=#true description="surface.post with another page, before the agent heard the press" {
+        move from="Ship" to="Open"
+        roles "daemon"
+        requires "acts is One" bound=#true
+    }
+    action "pressedOnNewPage" environment=#true description="surface.action on it: an answer to another question" {
+        move from="Open" to="Ship"
+        roles "daemon"
+        requires "acts is One" bound=#true
+        effect instance="acts" from="One" to="Two"
+    }
+    action "newPage" environment=#true description="surface.post with another page: a new question; what was pressed is still to hear" {
+        move from="Change" to="Open"
+        roles "daemon"
+    }
+}
+
+machine "Acts" {
+    state "None" initial=#true terminal=#true observe="the agent has no press to hear"
+    state "One" terminal=#true observe="surface.waitEvent offers one, and one message is in its mailbox"
+    state "Two" terminal=#true observe="it offers two acts the daemon took, and both are in its mailbox"
+    state "Repeated" terminal=#true observe="it offers more than the daemon took as answers"
+    instance "acts"
+
+    action "waitTakesOne" environment=#true description="surface.waitEvent, then surface.ack: heard, and its message is taken back" {
+        move from="One" to="None"
+        roles "daemon"
+    }
+    action "waitTakesTwo" environment=#true description="the same with both" {
+        move from="Two" to="None"
+        roles "daemon"
+    }
+    action "acked" environment=#true description="msg.ack by its id: heard" {
+        move from="One" to="None"
+        roles "daemon"
+    }
+}
+
+invariant "one-act-per-answer" "not (acts is Repeated)"
