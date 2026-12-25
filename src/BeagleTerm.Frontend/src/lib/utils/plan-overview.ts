@@ -136,8 +136,8 @@ export function attentionAct(i: PlanAttentionItem): { act: AttentionAct; label: 
   return { act: null, label: '' };
 }
 
-/** One of a list, for `{#each}` and for what is said about a press. */
-export const attentionId = (i: PlanAttentionItem) => [i.hostKey, i.kind, i.projectKey, i.surfaceId, i.noticeId, i.number, i.owner?.processId, i.heldKey, i.since].join(' ');
+/** One of a list, for `{#each}` and for what is said about a press. What only this window sees may have no time of its own. */
+export const attentionId = (i: PlanAttentionItem) => [i.hostKey, i.kind, i.projectKey, i.surfaceId, i.noticeId, i.number, i.owner?.processId, i.heldKey ?? i.since].join(' ');
 
 /** What waits on this piece of work: its own pull requests and terminals. */
 export function waitsOn(piece: PlanPiece, project: PlanProject, o: PlanOverview): PlanAttentionItem[] {

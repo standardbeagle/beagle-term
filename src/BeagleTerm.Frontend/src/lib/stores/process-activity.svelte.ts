@@ -642,8 +642,8 @@ export function createProcessActivityStore() {
     release,
     clearHold,
     holdCleared,
-    /** The window itself waits for the user on this terminal (`hold`); its daemon does not know. */
-    holds: raised,
+    /** The window's own question this terminal waits on (`hold`), by its id; its daemon does not know. */
+    holds: (id: string): string | null => (raised(id) ? heldAsks.get(id) ?? id : null),
     /** The processes currently held. */
     heldIds(): string[] {
       return Object.keys(held);
