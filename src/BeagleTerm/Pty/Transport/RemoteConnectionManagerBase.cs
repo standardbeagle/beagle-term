@@ -291,6 +291,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         var gone = false;
         var decided = false; // upgraded, replaced or left for later: what the run was for is settled
         var failed = false; // tried, and the host is still on the old build
+        var followed = attached; // the connection this looked at last
         var steps = new AutoLiveUpgradeSteps(
             key, attached.HostLabel, notice.RemoteVersion, notice.LocalVersion,
             Preview: (live, ct) => PreviewReplaceAsync(key, ct, live),
@@ -300,7 +301,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 _triedUpgrades[key] = (notice.RemoteVersion, notice.LocalVersion);
                 _liveOnly[key] = 0;
                 _replaceApproved[key] = 0;
-                try { await ReplaceBridgeAsync(config, ct).ConfigureAwait(false); }
+                Utilities.OlderServerNotice? now;
+                // Asked of the connection the replace made, which may be lost again by now.
+                try { now = ((TConn)await ReplaceBridgeAsync(config, ct).ConfigureAwait(false)).OlderServer; }
                 catch (Exception) when (!ct.IsCancellationRequested)
                 {
                     failed = true;
@@ -311,11 +314,11 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     _replaceApproved.TryRemove(key, out _);
                     _liveOnly.TryRemove(key, out _);
                 }
-                var now = Connections.TryGetValue(key, out var c) ? c.OlderServer : null;
                 // Refused: it answered and goes on serving. Asking again is the sequence's to decide.
                 if (now is null or { LiveUpgradeRefused: true }) _triedUpgrades.TryRemove(key, out _);
                 if (now is null) return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Upgraded);
                 // Not upgraded: the old server is still there.
+                failed = !now.LiveUpgradeRefused;
                 return new LiveUpgradeAttempt(now.LiveUpgradeRefused ? LiveUpgradeAttemptOutcome.Refused : LiveUpgradeAttemptOutcome.Failed,
                     now.UpgradeFailure);
             },
@@ -342,6 +345,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             WaitForChats = (askAfter, ct) =>
             {
                 decided = false; // a refusal before this settled nothing: it waits again
+                if (Connections.TryGetValue(key, out var current)) followed = current;
                 return WaitForChatsAsync(key, askAfter, ct);
             },
             CancelPlan = async ct =>
@@ -367,7 +371,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             // Reconnected just as this ended: that connect found this one still registered and left the upgrade to it.
             // The same when it lost the connection while it waited for the chats: the server still holds their queues for it.
             // And when its attempt failed: that connect offers the older server now.
-            if (Connections.TryGetValue(key, out var now) && (gone || failed || (!decided && !ReferenceEquals(now, attached)))
+            if (Connections.TryGetValue(key, out var now) && (gone || failed || (!decided && !ReferenceEquals(now, followed)))
                 && now.OlderServer is { Answer: Utilities.ServerReplacementAnswer.UpgradeLiveIfNoImpact })
                 ReportOlderServer(key, now);
         });
