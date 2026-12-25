@@ -169,6 +169,9 @@ internal sealed class TileStarts
         return keys;
     }
 
+    /// <summary>A start that takes the place of this lost process is under way.</summary>
+    internal bool IsContinuing(string processId) { lock (_gate) return _underWay.ContainsKey(ContinuePrefix + processId); }
+
     internal static string DigestOf(string? command, IEnumerable<string>? args) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new[] { command ?? "" }.Concat(args ?? [])))));
 

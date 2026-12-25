@@ -375,6 +375,9 @@ internal sealed class DetachOutputRing
         return new RingHandover(_seqCounter, _droppedBytes, _announcedDroppedBytes, _headTorn, chunks);
     }
 
+    /// <summary><see cref="ExportForHandover"/> without the chunks: what is kept elsewhere is only counted here.</summary>
+    internal RingHandover CountsForNote() => new(_seqCounter, _droppedBytes, _announcedDroppedBytes, _headTorn, []);
+
     /// <summary>
     /// Fills an EMPTY ring with <see cref="ExportForHandover"/>'s chunks under their own sequences, so a sequence
     /// the donor sent (a frame's <c>seq</c>, a turn's <c>outputSeq</c>) names the same chunk here and the next read

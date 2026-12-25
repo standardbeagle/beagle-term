@@ -797,7 +797,12 @@ grant for the run its page named and asks once more with `grant`, which the daem
 -` on stdin. A grant is for one run on one machine, once, within a minute (`WindowGrantKey`; the format is tman's
 `WindowGrant`). It is never an argument, never logged and never forwarded between daemons. The private key is sealed
 in the instance's data directory (`window-key/`) under the platform's key store; `window-key/window-grant.pub` is the
-line each machine needs in `~/.tman/window-keys`. Only the desktop window on Windows signs
+line each machine needs in `~/.tman/window-keys`. The window offers it to every other host it is connected to
+(`fleet.windowKey {publicKey}` → `{state}`, window only), whose daemon puts it in when tman is set up there and has no
+key file yet (`added`). A file that is there is never changed: it has the key (`present`), or the window tells the user
+that the host trusts another window's (`other`), that others may write the file, which tman then ignores
+(`not-private`), or that no key in it can be used (`unusable`). To change the key, remove the file on that host and connect again. The window's own computer is not
+offered one. Only the desktop window on Windows signs
 in this version (`MessageRouterOptions.SignsWindowGrants`). The dev server, the web host and a window without a readable
 key ask unsigned.
 

@@ -380,6 +380,11 @@ secret.status -> { hasVault, held[{name, aliases, envName, delivery, expiresAt}]
                                                                     any daemon, no values
 ```
 
+`replace` says that the set is all this host may have. A daemon that takes over a chat after a crash holds no secret, and
+reads none of the chat's output until it holds each secret its predecessor replaced there. "Not now", Deny and a removed
+secret leave the chat waiting: the program has the value still, and without it the daemon could not keep it out of the
+window and the transcript.
+
 `secret.credential` is how a remembered SSH login password reaches the login it was saved for, and
 nothing else. The GUI backend saves one only when the person ticks "Remember this password" on the
 login prompt, and only after that login succeeds. It is stored as `SSH_PASSWORD_<…>`, delivery
