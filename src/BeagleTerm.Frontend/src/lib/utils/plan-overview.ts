@@ -184,6 +184,17 @@ export function machineRoom(m: PlanMachine, now: number): RoomWords {
 /** Whether accounts are listed by more than one host, so each is to be told with its own: the same sign-in is there once a host. */
 export const severalHosts = (accounts: PlanAccount[]) => accounts.some((a) => a.hostKey !== accounts[0].hostKey);
 
+/** The accounts that can stop a piece's agents. Which one an agent uses is not known; where its host has only one of its kind, it is that one. */
+export function accountRisks(piece: PlanPiece, accounts: PlanAccount[], now: number): string[] {
+  const told = new Set<string>();
+  for (const t of piece.terminals) {
+    const own = accounts.filter((a) => a.provider === t.agent && a.hostKey === t.hostKey);
+    const words = own.length === 1 ? emptyWords(own[0], now) : null;
+    if (words) told.add(`${own[0].name}: ${words.charAt(0).toLowerCase()}${words.slice(1)}`);
+  }
+  return [...told].sort(compareNames);
+}
+
 /** The daemon says when an account runs out before it refills; that is all that is warned of. `withHost`: `severalHosts`. */
 export function accountRoom(a: PlanAccount, now: number, withHost = false): RoomWords {
   const on = withHost ? `${a.hostLabel}: ` : '';

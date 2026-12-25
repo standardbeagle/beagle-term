@@ -220,7 +220,7 @@ export function terminalsHere(view: Pick<ProjectView, 'terminals'> | null, piece
   const rank = (s: string) => (s === 'needs-input' ? 0 : s === 'working' ? 1 : 2);
   const all = view && view.terminals.length > 0
     ? view.terminals.map((t) => ({ ...t, since: t.stateSinceMs }))
-    : pieces.flatMap((p) => p.terminals.map((t) => ({ ...t, branch: p.branch, hostLabel: p.hostLabel, since: null as number | null })));
+    : pieces.flatMap((p) => p.terminals.map((t) => ({ ...t, branch: p.branch, since: null as number | null })));
   return all.map((t) => {
     const s = STATES[t.state] ?? { text: 'State not known', tone: 'quiet' as PlanTone };
     return {
