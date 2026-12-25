@@ -45,7 +45,7 @@ internal sealed class UiActionRunner
     private readonly object _gate = new();
     private readonly Dictionary<string, Run> _runs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _runOfProcess = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, int> _earlyExits = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int?> _earlyExits = new(StringComparer.Ordinal);
     private int _spawning;
 
     internal sealed class Run
@@ -228,16 +228,17 @@ internal sealed class UiActionRunner
                 _ => new($"{action.Title} could not be started", "spawn-failed"),
             });
         }
-        int? exitedEarly;
+        bool exitedEarly;
+        int? earlyCode;
         lock (_gate)
         {
             run.ProcessId = processId;
             _runOfProcess[processId] = run.RunId;
-            exitedEarly = _earlyExits.Remove(processId, out var code) ? code : null;
+            exitedEarly = _earlyExits.Remove(processId, out earlyCode);
             EndSpawnLocked();
         }
         // Its PTY reported the exit before the spawn returned the id: end the run now, as OnExited would have.
-        if (exitedEarly is { } exit) OnExited(processId, exit);
+        if (exitedEarly) OnExited(processId, earlyCode);
         return (run, null);
     }
 
@@ -374,7 +375,7 @@ internal sealed class UiActionRunner
             {
                 // A spawn in flight may be this process's: keep the exit for it to claim. Only while one is in flight,
                 // so the exits of every other terminal on the host are not collected.
-                if (_spawning > 0) _earlyExits[processId] = exitCode ?? -1;
+                if (_spawning > 0) _earlyExits[processId] = exitCode;
                 return;
             }
             if (!_runs.TryGetValue(id, out run) || run.State != RunningState) return;
@@ -394,7 +395,7 @@ internal sealed class UiActionRunner
             run.ExitCode = exitCode;
             run.EndedAt = Time.GetUtcNow().UtcDateTime;
             if (exitCode != 0 && run.Result is null)
-                {
+            {
                 var how = exitCode is { } code ? $"exit {code}" : "ended, result not known";
                 run.Error = LastLine(tail) is { } line ? $"{how}: {line}" : how;
             }

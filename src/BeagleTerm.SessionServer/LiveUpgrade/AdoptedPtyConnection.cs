@@ -37,6 +37,12 @@ internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledg
     /// <summary>How long an ended program may stay uncollected before its end is reported without a code: longer than a donor takes to leave.</summary>
     private static readonly TimeSpan CollectLimit = TimeSpan.FromSeconds(30);
 
+    /// <summary>The same once the donor has gone: whoever has it then collects at once, or never does (a container whose first process collects nothing).</summary>
+    private static readonly TimeSpan ReaperLimit = TimeSpan.FromSeconds(2);
+
+    /// <summary>How often a process the kernel no longer finds is asked for again: a few milliseconds cover the moment it is collected in.</summary>
+    private const int GoneRetries = 6;
+
     private readonly int _master;
     private readonly int _pidfd;
     private readonly int _pid;
@@ -102,6 +108,8 @@ internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledg
         catch (Exception ex)
         {
             ServerLog.Log($"live-upgrade: exit watch of adopted pid {_pid} failed ({ex.GetType().Name}); reporting it exited");
+            MarkExited();
+            return;
         }
         int? status;
         try { status = await AskHowItEndedAsync(_watchStop.Token).ConfigureAwait(false); }
@@ -114,6 +122,9 @@ internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledg
     {
         if (_knownExitCode is not null) return null;
         var since = System.Diagnostics.Stopwatch.GetTimestamp();
+        var limit = CollectLimit;
+        var gone = 0;
+        int? parent = null;
         for (var pause = 1; ; pause = Math.Min(pause * 2, 100))
         {
             var status = 0;
@@ -122,8 +133,18 @@ internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledg
             WithMaster(_ => (word = UnixHandles.PidfdExitStatus(_pidfd, out status)) == UnixHandles.ExitWord.Told);
             if (word == UnixHandles.ExitWord.Told) return status;
             // A child of this process after all is collected by MarkExited; nobody else will.
-            if (word == UnixHandles.ExitWord.Never || IsOwnChild()) return null;
-            if (System.Diagnostics.Stopwatch.GetElapsedTime(since) > CollectLimit)
+            if (word == UnixHandles.ExitWord.Never || (word == UnixHandles.ExitWord.Gone && ++gone > GoneRetries)) return null;
+            if (ParentPid() is { } now)
+            {
+                if (now == Environment.ProcessId) return null;
+                if (now != parent && (now == 1 || parent is not null))
+                {
+                    limit = ReaperLimit;
+                    since = System.Diagnostics.Stopwatch.GetTimestamp();
+                }
+                parent = now;
+            }
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(since) > limit)
             {
                 ServerLog.Log($"live-upgrade: adopted pid {_pid} ended and nobody collected it; reporting it without its code");
                 return null;
@@ -132,15 +153,15 @@ internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledg
         }
     }
 
-    /// <summary>Whether this process is its parent (an in-process test, or children adopted back).</summary>
-    private bool IsOwnChild()
+    /// <summary>Its parent now: the donor, whoever has it after that, or this process (an in-process test, or children adopted back). Null once collected.</summary>
+    private int? ParentPid()
     {
         try
         {
             var stat = File.ReadAllText($"/proc/{_pid}/stat");
-            return int.Parse(stat[(stat.LastIndexOf(')') + 2)..].Split(' ')[1], System.Globalization.CultureInfo.InvariantCulture) == Environment.ProcessId;
+            return int.Parse(stat[(stat.LastIndexOf(')') + 2)..].Split(' ')[1], System.Globalization.CultureInfo.InvariantCulture);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; } // collected meanwhile
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     private void MarkExited(int? told = null)
@@ -149,16 +170,17 @@ internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledg
         var code = UnknownExitCode;
         var signal = 0;
         var known = false;
-        // A child of this process after all (an in-process test, or a daemon that adopted its own
-        // children back): collect it, so it is not left a zombie and its code is the real one.
-        if (UnixHandles.waitpid(_pid, out var status, UnixHandles.WNoHang) == _pid)
-        {
-            (code, signal) = UnixHandles.FromWaitStatus(status);
-            known = true;
-        }
-        else if (told is { } word)
+        // Told: it has been collected, and its pid may be another's by now, so nobody is asked by that.
+        if (told is { } word)
         {
             (code, signal) = UnixHandles.FromWaitStatus(word);
+            known = true;
+        }
+        // A child of this process after all (an in-process test, or a daemon that adopted its own
+        // children back): collect it, so it is not left a zombie and its code is the real one.
+        else if (UnixHandles.waitpid(_pid, out var status, UnixHandles.WNoHang) == _pid)
+        {
+            (code, signal) = UnixHandles.FromWaitStatus(status);
             known = true;
         }
         else if (_knownExitCode is { } donorCollected)

@@ -2382,10 +2382,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// terminal stayed in <c>list-panes</c> / <c>list-windows</c> and <c>%N</c> / <c>@N</c> kept
     /// resolving to it — and the report-to link, so the parent that asked to be told never was.
     /// </summary>
-    private string? RetireExited(string processId, ManagedProcess? exiting, int exitCode, bool readTail)
+    private string? RetireExited(string processId, ManagedProcess? exiting, int? exitCode, bool readTail)
     {
         // A placeholder is handed on to nobody as a code. One of a program that never ran is not a placeholder: that is said beside it.
-        int? code = exiting is { ExitCodeKnown: false, NeverRan: false } ? null : exitCode;
+        var code = exiting is { ExitCodeKnown: false, NeverRan: false } ? null : exitCode;
         // A program's last words: an OSC 9/777 "build finished" written just before it exits is
         // queued for the activity tick, which only visits live processes — after this it is never
         // visited again. Deliver what is pending now, ahead of process.exited.
@@ -2407,13 +2407,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 ? exiting.Pump.TryScreenTail(OperationStore.MaxTailLines, OperationStore.MaxTailChars)
                 : null;
             _operations?.Complete(processId, code, tail, endedWithParent, neverRan: exiting is { NeverRan: true },
-                stopped: exiting is { Stopped: true }, unknownExit: code is null ? exiting!.UnknownExitCause : null);
+                stopped: exiting is { Stopped: true }, unknownExit: code is null ? exiting?.UnknownExitCause : null);
             if (checking)
             {
                 var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled
                     || (exiting is { Stopped: true } && RunOutcome.FromStoppedExit(exitCode).Outcome == RunOutcome.Cancelled);
                 // The backstop (readTail false) retires a process disposed without an exit of its own.
-                if (readTail) Checks!.OnExited(processId, exitCode, tail, cancelled);
+                if (readTail) Checks!.OnExited(processId, exitCode ?? -1, tail, cancelled);
                 else Checks!.OnGone(processId);
             }
 
@@ -2616,7 +2616,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // The backstop must also retire what OnProcessExited would have (operation record,
             // suspension entry, pane, report-to link). Each step is a no-op for a process the
             // normal path already retired. No tail: a disposed process's screen is gone.
-            RetireExited(processId, managed, managed.Model.ExitCode ?? -1, readTail: false);
+            RetireExited(processId, managed, managed.NeverRan ? managed.Model.ExitCode ?? -1 : managed.Model.ExitCode, readTail: false);
             pruned++;
         }
         return pruned;

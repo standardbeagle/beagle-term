@@ -102,6 +102,11 @@ internal static class UnixHandles
         NotYet,
         /// <summary>Its wait status is known.</summary>
         Told,
+        /// <summary>
+        /// The kernel no longer finds the process. For good on an older kernel; on a newer one only in the moment the parent
+        /// collects it, when the next question is answered.
+        /// </summary>
+        Gone,
         /// <summary>Never: this kernel tells only the parent (before Linux 6.15).</summary>
         Never,
     }
@@ -117,8 +122,7 @@ internal static class UnixHandles
         do answer = ioctl(pidfd, PidfdGetInfo, ref info);
         while (answer != 0 && LastError == EIntr);
         status = info.ExitStatus;
-        // An older kernel has no such call, or answers that the collected process is gone.
-        if (answer != 0) return ExitWord.Never;
+        if (answer != 0) return LastError == ESrch ? ExitWord.Gone : ExitWord.Never;
         return (info.Mask & PidfdInfoExit) != 0 ? ExitWord.Told : ExitWord.NotYet;
     }
 

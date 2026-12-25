@@ -52,7 +52,7 @@ machine "Upgrade" {
 machine "Outcome" {
     state "Open" initial=#true observe="no result yet"
     state "Own" terminal=#true observe="operation.finished with the program's own code"
-    state "Unknown" terminal=#true observe="exitCode -1, outcome unknown"
+    state "Unknown" terminal=#true observe="no exit code, outcome unknown with the reason"
     instance "o"
 
     action "reportByOld" description="the parent reads the status it collected" {

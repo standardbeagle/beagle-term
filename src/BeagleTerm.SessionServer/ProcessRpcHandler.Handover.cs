@@ -99,7 +99,7 @@ internal sealed partial class ProcessRpcHandler
     private static int? ExitToHand(ManagedProcess managed, int pidfdIndex, HostTerminal? host)
     {
         if (host is null && pidfdIndex < 0 && managed.CollectedExitCode is null && managed.Connection.WaitForExit(1000))
-            return managed.ExitCodeKnown ? managed.Connection.ExitCode : null;
+            return managed.ExitCodeKnown ? UnheardExit.Of(managed.Connection) : null;
         return managed.ExitCodeKnown ? managed.CollectedExitCode : null;
     }
 

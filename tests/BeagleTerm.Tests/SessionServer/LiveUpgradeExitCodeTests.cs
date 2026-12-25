@@ -23,7 +23,7 @@ public sealed class LiveUpgradeExitCodeTests
     public async Task TheTrial_SaysYes_OnAKernelThatHasTheCall()
     {
         Skip.IfNot(OperatingSystem.IsLinux() && Environment.OSVersion.Version >= new Version(6, 15), "Linux before 6.15 tells only the parent");
-        Assert.True(await ExitTrial.Answer.WaitAsync(TestTimeouts.Hang));
+        Assert.True(await ExitTrial.Answer.WaitAsync(TestTimeouts.Hang) == true);
         Assert.False(ExitTrial.SystemCannotTell);
     }
 
@@ -33,7 +33,7 @@ public sealed class LiveUpgradeExitCodeTests
     [InlineData("kill -KILL $$", 137)] // as a shell says it: 0 read as a green run
     public async Task AProgramThatEndsUnderTheNewDaemon_IsReportedWithItsOwnCode(string ending, int code)
     {
-        Skip.IfNot(await ExitTrial.Answer.WaitAsync(TestTimeouts.Hang), "this kernel tells only the parent how a process ended");
+        Skip.IfNot(await ExitTrial.Answer.WaitAsync(TestTimeouts.Hang) == true, "this kernel tells only the parent how a process ended");
         if (!OperatingSystem.IsLinux()) return;
         using var program = await Orphan.StartAsync(ending, parentStays: false);
         var adopted = program.Adopt();
@@ -45,7 +45,7 @@ public sealed class LiveUpgradeExitCodeTests
     [SkippableFact]
     public async Task AProgramThatEndedBeforeTheOldDaemonLeft_IsReportedOnceThatHasGone()
     {
-        Skip.IfNot(await ExitTrial.Answer.WaitAsync(TestTimeouts.Hang), "this kernel tells only the parent how a process ended");
+        Skip.IfNot(await ExitTrial.Answer.WaitAsync(TestTimeouts.Hang) == true, "this kernel tells only the parent how a process ended");
         if (!OperatingSystem.IsLinux()) return;
         using var program = await Orphan.StartAsync("exit 7", parentStays: true);
         var pidfd = UnixHandles.PidfdOpen(program.Pid);

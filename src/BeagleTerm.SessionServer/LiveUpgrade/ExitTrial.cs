@@ -12,15 +12,15 @@ internal static class ExitTrial
 {
     private const int Expected = 7;
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
-    private static readonly Lazy<Task<bool>> Trial = new(() => Task.Run(TryAsync));
+    private static readonly Lazy<Task<bool?>> Trial = new(() => Task.Run(TryAsync));
 
-    /// <summary>The trial's answer; the first to ask starts it (the daemon does, as it starts).</summary>
-    internal static Task<bool> Answer => Trial.Value;
+    /// <summary>The trial's answer, null when it could not be tried; the first to ask starts it (the daemon does, as it starts).</summary>
+    internal static Task<bool?> Answer => Trial.Value;
 
-    /// <summary>The trial is over and this system tells only a program's parent. False while nobody knows yet.</summary>
+    /// <summary>The trial is over and this system tells only a program's parent. False while nobody knows yet, or could try.</summary>
     internal static bool SystemCannotTell => Trial.IsValueCreated && Trial.Value is { IsCompletedSuccessfully: true, Result: false };
 
-    private static async Task<bool> TryAsync()
+    private static async Task<bool?> TryAsync()
     {
         if (!OperatingSystem.IsLinux()) return false;
         try
@@ -28,24 +28,25 @@ internal static class ExitTrial
             // It waits for a line, so that it still runs when its pidfd is opened.
             using var child = Process.Start(new ProcessStartInfo("/bin/sh", ["-c", $"read _; exit {Expected}"])
                 { RedirectStandardInput = true, UseShellExecute = false });
-            if (child is null) return false;
+            if (child is null) return null;
             var pidfd = UnixHandles.PidfdOpen(child.Id);
+            if (pidfd < 0) return null;
             try
             {
                 child.StandardInput.Close();
                 using var limit = new CancellationTokenSource(Limit);
                 await child.WaitForExitAsync(limit.Token).ConfigureAwait(false); // collects it: only then is there an answer
-                var tells = pidfd >= 0 && UnixHandles.PidfdExitStatus(pidfd, out var status) == UnixHandles.ExitWord.Told
+                var tells = UnixHandles.PidfdExitStatus(pidfd, out var status) == UnixHandles.ExitWord.Told
                     && UnixHandles.FromWaitStatus(status).Code == Expected;
                 ServerLog.Log($"live-upgrade: this system {(tells ? "tells" : "does not tell")} how a run ended after an update");
                 return tells;
             }
-            finally { if (pidfd >= 0) UnixHandles.close(pidfd); }
+            finally { UnixHandles.close(pidfd); }
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or OperationCanceledException or InvalidOperationException)
         {
             ServerLog.Log($"live-upgrade: could not try whether a run's end is told after an update: {ex.GetType().Name}");
-            return false;
+            return null;
         }
     }
 }
