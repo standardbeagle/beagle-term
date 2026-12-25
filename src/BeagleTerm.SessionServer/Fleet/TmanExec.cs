@@ -235,6 +235,13 @@ internal static class TmanExec
         catch (ArgumentException) { return new TmanResult(-1, "", "argument refused", false, true); }
         if (!FleetToolGate.Allows(cmd.File, cmd.Args)) return new TmanResult(-1, "", FleetToolGate.Refused, false, true);
         if (Start(cmd.File, cmd.Args) is not { } process) return new TmanResult(-1, "", "", false, true);
+        return await ReadWithinAsync(process, read, silence, atMost, ct).ConfigureAwait(false);
+    }
+
+    /// <summary><see cref="StreamAsync"/> of a program already started: read, ended when a deadline passes, and disposed.</summary>
+    internal static async Task<TmanResult> ReadWithinAsync(Process process, Func<Stream, CancellationToken, Task> read,
+        TimeSpan silence, TimeSpan atMost, CancellationToken ct)
+    {
         using (process)
         {
             try { process.StandardInput.Close(); } catch (IOException) { }
@@ -247,15 +254,18 @@ internal static class TmanExec
             try
             {
                 using var stdout = new HeardStream(process.StandardOutput.BaseStream, () => quiet.CancelAfter(silence));
-                await read(stdout, quiet.Token).ConfigureAwait(false);
-                // Whatever the reader left: a program whose output nobody takes never exits.
-                await stdout.CopyToAsync(Stream.Null, quiet.Token).ConfigureAwait(false);
+                var reading = ReadAllAsync(stdout, quiet.Token);
+                // On Windows a read of a pipe that has begun does not hear its token: waiting for the read itself would wait
+                // for ever on a program that says nothing, and never reach the kill that ends it.
+                _ = reading.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                await reading.WaitAsync(quiet.Token).ConfigureAwait(false);
                 await process.WaitForExitAsync(quiet.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
                 timedOut = true;
-                try { process.Kill(entireProcessTree: true); } catch (Exception kx) when (kx is InvalidOperationException or Win32Exception) { }
+                try { process.Kill(entireProcessTree: true); } catch (Exception kx) when (kx is InvalidOperationException or Win32Exception or AggregateException) { }
             }
             var e = "";
             try
@@ -266,6 +276,13 @@ internal static class TmanExec
             catch (IOException) { }
             ct.ThrowIfCancellationRequested();
             return new TmanResult(timedOut ? -1 : process.ExitCode, "", e, timedOut, false);
+        }
+
+        async Task ReadAllAsync(Stream stdout, CancellationToken token)
+        {
+            await read(stdout, token).ConfigureAwait(false);
+            // Whatever the reader left: a program whose output nobody takes never exits.
+            await stdout.CopyToAsync(Stream.Null, token).ConfigureAwait(false);
         }
     }
 
@@ -322,7 +339,7 @@ internal static class TmanExec
             catch (OperationCanceledException)
             {
                 timedOut = true;
-                try { process.Kill(entireProcessTree: true); } catch (Exception kx) when (kx is InvalidOperationException or Win32Exception) { }
+                try { process.Kill(entireProcessTree: true); } catch (Exception kx) when (kx is InvalidOperationException or Win32Exception or AggregateException) { }
             }
             string o = "", e = "";
             try
