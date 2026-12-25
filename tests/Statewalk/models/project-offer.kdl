@@ -1,0 +1,91 @@
+// Whether lists offer a project, and when it leaves the registry by itself (ProjectOffer, ProjectRegistry.Review;
+// docs/features/project-view.md). Test runs and agents make checkouts in temp folders by the hundred: of 248 projects one
+// daemon had recorded, 132 were only that. They are not offered, and they leave a day after their last use.
+//
+// One project whose only folder is in a temp directory, fixture: a-project-in-a-temp-folder. The user opens it, an agent
+// leaves a notice in it, the notice store fails and comes back, days pass, and the daemon looks again whenever it likes.
+//
+// Safety: a project that holds something of the user's is never removed, also while the store that would say so can't be
+// read (`nothing-the-user-keeps-is-removed`).
+// The unprotected variant (unprotected/project-offer.kdl) takes a store that can't be read for an empty one: statewalk check
+// finds notice, storeFails, dayPassesUnsure.
+model "project-offer"
+fixture "a-project-in-a-temp-folder"
+
+actor "user" role="user"
+
+machine "Entry" {
+    state "Offered" initial=#true observe="in the registry, and lists show it"
+    state "Hidden" observe="in the registry, and lists leave it out"
+    state "Gone" observe="not in the registry"
+    instance "entry"
+
+    action "open" environment=#true description="the user opens a terminal in the folder" {
+        move from="Offered" to="Offered"
+        move from="Hidden" to="Offered"
+        move from="Gone" to="Offered"
+        roles "user"
+    }
+    action "reviewFree" environment=#true description="the daemon looks again; nothing says it holds the project" {
+        move from="Offered" to="Hidden"
+        move from="Hidden" to="Hidden"
+        move from="Gone" to="Gone"
+        roles "user"
+        requires "hold is None or hold is CannotSay" bound=#true
+    }
+    action "reviewHeld" environment=#true description="the daemon looks again; something holds the project" {
+        move from="Offered" to="Offered"
+        move from="Hidden" to="Offered"
+        roles "user"
+        requires "hold is Held" bound=#true
+    }
+    action "dayPassesFree" environment=#true description="a day without use, and nothing holds it" {
+        move from="Offered" to="Gone"
+        move from="Hidden" to="Gone"
+        move from="Gone" to="Gone"
+        roles "user"
+        clock by="P1D"
+        requires "hold is None" bound=#true
+    }
+    action "dayPassesHeld" environment=#true description="a day without use, and something holds it" {
+        move from="Offered" to="Offered"
+        move from="Hidden" to="Offered"
+        roles "user"
+        clock by="P1D"
+        requires "hold is Held" bound=#true
+    }
+    action "dayPassesUnsure" environment=#true description="a day without use, while what holds it can't be read" {
+        move from="Offered" to="Hidden"
+        move from="Hidden" to="Hidden"
+        roles "user"
+        clock by="P1D"
+        requires "hold is CannotSay" bound=#true
+    }
+}
+
+machine "Hold" {
+    state "None" initial=#true observe="no notice, backlog item or running thing is in the project"
+    state "Held" observe="an unread notice is in it, and its store says so"
+    state "CannotSay" observe="the notice is there, but its store can't be read"
+    instance "hold"
+
+    action "notice" environment=#true description="an agent leaves a notice in the project" {
+        move from="None" to="Held"
+        roles "user"
+        requires "entry is Offered or entry is Hidden" bound=#true
+    }
+    action "read" environment=#true description="the user reads the notice" {
+        move from="Held" to="None"
+        roles "user"
+    }
+    action "storeFails" environment=#true description="the notice store stops answering" {
+        move from="Held" to="CannotSay"
+        roles "user"
+    }
+    action "storeBack" environment=#true description="the notice store answers again" {
+        move from="CannotSay" to="Held"
+        roles "user"
+    }
+}
+
+invariant "nothing-the-user-keeps-is-removed" "entry is Gone => hold is None"

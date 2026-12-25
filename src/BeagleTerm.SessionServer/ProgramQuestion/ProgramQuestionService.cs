@@ -281,15 +281,21 @@ internal sealed class ProgramQuestionService : IDisposable
             Post stored;
             if (replacing is not null)
             {
-                stored = _posts.Store.Update(replacing.Id, old => RoundState.IsClosed(old) ? null : old with
+                stored = _posts.Store.Update(replacing.Id, old =>
                 {
-                    Title = title,
-                    Body = body,
-                    Thread = thread,
-                    Round = fill(old.Round! with
+                    if (RoundState.IsClosed(old)) return null;
+                    var round = fill(old.Round! with
                     {
                         App = app, ExpiresAt = expiresAt, Bind = bind, Pid = bindProcess ? pid : null, PidStart = pidStart, OfAgent = agent is not null,
-                    }),
+                    });
+                    // Other questions than the user saw or put away: they are new to them.
+                    var same = old.Title == title && old.Body == body
+                        && JsonSerializer.Serialize(round.Questions) == JsonSerializer.Serialize(old.Round!.Questions);
+                    return old with
+                    {
+                        Title = title, Body = body, Thread = thread, Round = round,
+                        ReadAt = same ? old.ReadAt : null, ClearedAt = same ? old.ClearedAt : null,
+                    };
                 }) ?? throw new PqException(new PqError(PqError.Unavailable, "The round closed while it was being updated"));
             }
             else

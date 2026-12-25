@@ -79,6 +79,7 @@ static class Program
                                 CheckAnnounceDriver.Fixture => new CheckAnnounceDriver(),
                                 SurfaceFeedDriver.Fixture => new SurfaceFeedDriver(Path.Combine(scratch, "sf" + Guid.NewGuid().ToString("N")[..8])),
                                 BacklogSlotDriver.Fixture => new BacklogSlotDriver(),
+                                ProjectOfferDriver.Fixture => new ProjectOfferDriver(),
                                 BacklogFolderDriver.Fixture => new BacklogFolderDriver(),
                                 BacklogLeaseEndDriver.Fixture => new BacklogLeaseEndDriver(),
                                 BacklogPullDriver.Fixture => new BacklogPullDriver(),

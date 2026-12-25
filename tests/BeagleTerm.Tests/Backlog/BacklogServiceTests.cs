@@ -787,7 +787,7 @@ public sealed class BacklogServiceTests : IDisposable
         await first.TickAsync(CancellationToken.None);
         var queued = Add(first, "b", prompt: "second task");
         var starting = Add(first, "c");
-        first.Store.Put(first.Store.Get(starting.Id)! with { State = BacklogStates.Starting });
+        first.Store.Put(first.Store.Get(starting.Id)! with { State = BacklogStates.Starting, Attempts = 2 });
         first.SetPaused("b", true);
         first.SetPaused(null, true);
         first.Dispose();
@@ -803,6 +803,7 @@ public sealed class BacklogServiceTests : IDisposable
         var requeued = second.Store.Get(starting.Id)!;
         Assert.Equal(BacklogStates.Queued, requeued.State);
         Assert.StartsWith("interrupted", requeued.Reason);
+        Assert.Equal(1, requeued.Attempts); // its agent never began: no try
 
         // A running item of the daemon that went is given the adoption grace (a live upgrade hands terminals over)…
         await second.TickAsync(CancellationToken.None);
