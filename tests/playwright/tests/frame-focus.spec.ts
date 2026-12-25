@@ -12,6 +12,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, runCommand, textarea } from '../fixtures';
+import { firstPressLands, pressPoster } from '../fixtures/press-page';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -207,6 +208,18 @@ test.describe('a page and the keyboard', () => {
         await page.keyboard.type('again');
         await expect(inPage.locator('#field')).toHaveValue(/again/);
       });
+    } finally {
+      await closeAllSessions().catch(() => {});
+    }
+  });
+
+  test('the first press on a shut page does what is under it, by mouse and by finger', async ({ page }) => {
+    await closeAllSessions();
+    await page.setViewportSize({ width: 1400, height: 820 });
+    await page.goto('/?auto-session');
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    try {
+      await firstPressLands(page, pressPoster((temp = testTempDir('frame-press'))), 'browser');
     } finally {
       await closeAllSessions().catch(() => {});
     }

@@ -5,8 +5,10 @@
  * A page can take the focus by itself, and the browser lets it: what the user types for their terminal would go to the page. Here the
  * focus is in a page only after the user went there, by a press in it, by Tab or F6, or by the button before the frame. A page that
  * took it is shut (`inert`: the browser lets nothing in it have the focus, frames of its own included) and the focus goes back to where
- * it was. A shut page opens with a press on it or the button, or when it is scrolled or touched. Until the window has acted, the page's document
- * lets no key through (the bridge in SurfaceFrame); that alone is not enough, since a frame inside the page has a document of its own.
+ * it was. A shut page takes no press either, so it opens as soon as the pointer moves over it, and the first press lands. A press that
+ * still finds it shut (a finger has no pointer to announce it) leads in and is handed to the page, at the place it was made. It also opens
+ * to the button and when it is scrolled. Until the window has acted, the page's document lets no key through (the bridge in SurfaceFrame);
+ * that alone is not enough, since a frame inside the page has a document of its own.
  */
 
 /** How long after the key or the press the focus may arrive in the page: it is another process, and may be slow. */
@@ -15,16 +17,22 @@ export const ON_THE_WAY_MS = 500;
 export const PRESS_WORD_MS = 100;
 /** The browser tells nobody when the focus goes from one frame to another, or moves while the window is in the background. */
 export const LOOK_EVERY_MS = 250;
+/** A pointer that moves this soon after a key does not open a page: the hand is on the keyboard, and the page could take the next key. */
+export const TYPING_MS = 300;
 
 type Tell = (allowed: boolean) => void;
+/** A press the shut page did not get, at its own coordinates. */
+export interface HandedPress { x: number; y: number; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }
+interface Guarded { tell: Tell; hand: (press: HandedPress) => void }
 
 export class FrameFocus {
-  #frames = new Map<Element, Tell>();
+  #frames = new Map<Element, Guarded>();
   /** The frame the user is in. */
   #within: HTMLIFrameElement | null = null;
   /** What had the focus last, outside every frame. */
   #before: HTMLElement | null = null;
   #key: { event: KeyboardEvent; at: number } | null = null;
+  #typedAt = -Infinity;
   #press: { frame: Element; at: number } | null = null;
   /** The user pressed outside every frame, on something that takes the focus away. */
   #pressedOut = 0;
@@ -38,9 +46,9 @@ export class FrameFocus {
   #waiting: ReturnType<typeof setTimeout> | undefined;
   #stop: (() => void) | null = null;
 
-  /** `tell` lets the page's document take keys, or not. */
-  guard(frame: HTMLIFrameElement, tell: Tell): () => void {
-    this.#frames.set(frame, tell);
+  /** `tell` lets the page's document take keys, or not. `hand` gives it a press it was shut to. */
+  guard(frame: HTMLIFrameElement, tell: Tell, hand: Guarded['hand'] = () => {}): () => void {
+    this.#frames.set(frame, { tell, hand });
     this.#stop ??= this.#listen();
     // The app gives the focus back to what had it when a dialog or a menu closes.
     frame.focus = (options) => {
@@ -84,7 +92,7 @@ export class FrameFocus {
   /** A new document is in the frame. */
   fresh(frame: HTMLIFrameElement): void {
     this.look();
-    if (this.#within === frame) this.#frames.get(frame)?.(true);
+    if (this.#within === frame) this.#frames.get(frame)?.tell(true);
   }
 
   /** The page's document tells that it has the focus. The window can think it is elsewhere, and the keys go to the page all the same. */
@@ -125,12 +133,12 @@ export class FrameFocus {
   #goIn(frame: HTMLIFrameElement): void {
     if (this.#within !== frame) this.#goOut();
     this.#within = this.#lastIn = frame;
-    this.#frames.get(frame)?.(true);
+    this.#frames.get(frame)?.tell(true);
   }
 
   #goOut(): void {
     if (!this.#within) return;
-    this.#frames.get(this.#within)?.(false);
+    this.#frames.get(this.#within)?.tell(false);
     this.#within = null;
   }
 
@@ -153,27 +161,55 @@ export class FrameFocus {
     if (document.activeElement === from) from.blur();
   }
 
-  /** A shut page takes no press and no wheel itself: they land on what holds it. */
+  /** A shut page takes nothing of the pointer's itself: it lands on what holds it. */
   #shutUnder(e: MouseEvent): HTMLIFrameElement | undefined {
-    return [...this.#frames.keys()].find((frame): frame is HTMLIFrameElement =>
-      frame instanceof HTMLIFrameElement && frame.inert && this.#isOver(e, frame));
+    const frame = this.#under(e);
+    return frame?.inert ? frame : undefined;
+  }
+
+  /** The page under an event that came to the window instead: it is shut, or was until a moment ago. */
+  #under(e: MouseEvent): HTMLIFrameElement | undefined {
+    return [...this.#frames.keys()].find((frame): frame is HTMLIFrameElement => frame instanceof HTMLIFrameElement && this.#isOver(e, frame));
   }
 
   #isOver(e: MouseEvent, frame: HTMLIFrameElement): boolean {
     if (!(e.target instanceof Element) || !e.target.contains(frame)) return false;
     const box = frame.getBoundingClientRect();
-    return e.clientX >= box.left && e.clientX < box.right && e.clientY >= box.top && e.clientY < box.bottom;
+    if (e.clientX < box.left || e.clientX >= box.right || e.clientY < box.top || e.clientY >= box.bottom) return false;
+    // A part of it can be scrolled out of sight, or lie under something. Only an open one is found.
+    const shut = frame.inert;
+    frame.inert = false;
+    const seen = document.elementFromPoint(e.clientX, e.clientY) === frame;
+    frame.inert = shut;
+    return seen;
+  }
+
+  #handOn(e: MouseEvent, frame: HTMLIFrameElement): void {
+    const box = frame.getBoundingClientRect();
+    const scale = frame.offsetWidth / box.width || 1;
+    const { shiftKey, ctrlKey, metaKey } = e;
+    this.#frames.get(frame)?.hand({
+      x: (e.clientX - box.left) * scale - frame.clientLeft, y: (e.clientY - box.top) * scale - frame.clientTop, shiftKey, ctrlKey, metaKey
+    });
   }
 
   #listen(): () => void {
     const ends = new AbortController();
     const on = { capture: true, signal: ends.signal };
     this.#before = document.activeElement instanceof HTMLElement && !this.#frames.has(document.activeElement) ? document.activeElement : null;
-    window.addEventListener('keydown', (event) => (this.#key = { event, at: Date.now() }), on);
+    window.addEventListener('keydown', (event) => {
+      this.#typedAt = Date.now();
+      this.#key = { event, at: this.#typedAt };
+    }, on);
+    window.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch' || Date.now() - this.#typedAt < TYPING_MS) return;
+      const frame = this.#shutUnder(e);
+      if (frame) frame.inert = false;
+    }, { ...on, passive: true });
     window.addEventListener('pointerdown', (e) => {
       this.#key = this.#press = null;
       this.#pressedElsewhere = Date.now() - Math.max(0, performance.now() - e.timeStamp);
-      this.#pressOn = this.#shutUnder(e);
+      this.#pressOn = this.#under(e);
       // A swipe sends no wheel. What the finger does next is the page's.
       if (this.#pressOn && e.pointerType === 'touch') this.#pressOn.inert = false;
     }, on);
@@ -191,6 +227,7 @@ export class FrameFocus {
       // It was meant for the page: the pane around it would take the focus to its command line.
       e.stopPropagation();
       this.enter(frame);
+      this.#handOn(e, frame);
     }, on);
     window.addEventListener('wheel', (e) => {
       const frame = this.#shutUnder(e);

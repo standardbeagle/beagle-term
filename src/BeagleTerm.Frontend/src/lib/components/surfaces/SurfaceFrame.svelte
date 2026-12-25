@@ -67,11 +67,14 @@
       for (const at of e.composedPath()) if (at instanceof Element && at.matches('a, area') && hrefOf(at) !== null) return at;
       return null;
     };
-    const follow = (e, a) => {
+    // A press the user made while this page was shut, which the window hands on (\`press\` below).
+    let handed = null;
+    const byUser = (e) => e.isTrusted || e === handed;
+    const follow = (e, a, theirs = byUser(e)) => {
       const href = hrefOf(a);
       if (href === null) return;
       if (href[0] !== '#') {
-        if (e.isTrusted) say({ beagle: 1, type: 'link', href: href.slice(0, ${MAX_HREF + 1}), middle: e.button === 1, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey });
+        if (theirs) say({ beagle: 1, type: 'link', href: href.slice(0, ${MAX_HREF + 1}), middle: e.button === 1, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey });
         return;
       }
       if (e.button === 1) return;
@@ -93,6 +96,7 @@
       if (!a) return;
       const prevent = e.preventDefault.bind(e);
       let declined = false;
+      const theirs = byUser(e);
       define(e, 'preventDefault', { value: () => { declined = true; prevent(); } });
       for (const name of ['stopPropagation', 'stopImmediatePropagation']) {
         const stop = e[name].bind(e);
@@ -100,9 +104,30 @@
           stop();
           if (e.defaultPrevented) return;
           prevent();
-          later(() => { if (!declined) follow(e, a); });
+          later(() => { if (!declined) follow(e, a, theirs); });
         } });
       }
+    };
+    const under = Document.prototype.elementFromPoint, underIn = ShadowRoot.prototype.elementFromPoint, dispatch = EventTarget.prototype.dispatchEvent;
+    const rootOf = own(Element, 'shadowRoot').get, Mouse = MouseEvent, Pointer = PointerEvent;
+    // Does here what the press would have done.
+    const press = ({ x, y, shiftKey, ctrlKey, metaKey }) => {
+      let at = run(under, document, [x, y]);
+      for (let root, inner; at && (root = run(rootOf, at, [])) && (inner = run(underIn, root, [x, y])) && inner !== at;) at = inner;
+      if (!at) return;
+      const send = (Kind, type) => {
+        const e = new Kind(type, { bubbles: true, cancelable: true, composed: true, view: window, detail: Kind === Mouse ? 1 : 0, clientX: x, clientY: y, shiftKey, ctrlKey, metaKey });
+        if (type === 'click') handed = e;
+        try { return run(dispatch, at, [e]); } finally { handed = null; }
+      };
+      send(Pointer, 'pointerdown');
+      if (send(Mouse, 'mousedown')) {
+        const field = at.closest('input, textarea, select, button, a[href], summary, iframe, [tabindex], [contenteditable]');
+        if (field) field.focus({ preventScroll: true });
+      }
+      send(Pointer, 'pointerup');
+      send(Mouse, 'mouseup');
+      send(Mouse, 'click');
     };
     let top = -1;
     const ours = [
@@ -153,7 +178,9 @@
     });
     port.onmessage = (e) => {
       const m = read(e);
-      if (m.type === 'there') say({ beagle: 1, type: 'here', n: m.n }); else if (m.type === 'keys') keys = m.allowed === true; else pass(m);
+      if (m.type === 'there') say({ beagle: 1, type: 'here', n: m.n }); else if (m.type === 'keys') keys = m.allowed === true;
+      // Read here, where the page cannot put another in its place, and done outside this port's event.
+      else if (m.type === 'press') later(() => press(m)); else pass(m);
     };
     inner.onmessage = (e) => {
       const m = e.data;
@@ -339,7 +366,7 @@
   $effect(() => {
     const frame = iframe;
     if (!frame) return;
-    const unguard = frameFocus.guard(frame, (allowed) => life.tell({ type: 'keys', allowed }));
+    const unguard = frameFocus.guard(frame, (allowed) => life.tell({ type: 'keys', allowed }), (press) => life.tell({ type: 'press', ...press }));
     if (wasWithin) frameFocus.enter(frame);
     wasWithin = false;
     return unguard;

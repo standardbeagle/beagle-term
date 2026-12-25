@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 /** The steps of the model `frame-focus` (tests/Statewalk/models/checked/frame-focus.kdl), driven on the code. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FrameFocus, LOOK_EVERY_MS, ON_THE_WAY_MS, PRESS_WORD_MS } from './frame-focus';
+import { FrameFocus, LOOK_EVERY_MS, ON_THE_WAY_MS, PRESS_WORD_MS, TYPING_MS } from './frame-focus';
 
 let focus: FrameFocus;
 let terminal: HTMLTextAreaElement;
@@ -11,8 +11,9 @@ function frame(hovered = false) {
   const el = document.body.appendChild(document.createElement('iframe'));
   el.matches = () => hovered;
   const tell = vi.fn();
-  ends.push(focus.guard(el, tell));
-  return { el, tell };
+  const hand = vi.fn();
+  ends.push(focus.guard(el, tell, hand));
+  return { el, tell, hand };
 }
 const key = (name: string, taken = false) => {
   const e = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
@@ -37,6 +38,11 @@ function shutPage() {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  // happy-dom draws nothing: what lies at a point is the open page whose box has it.
+  document.elementFromPoint = (x, y) => [...document.querySelectorAll('iframe')].find((el) => {
+    const b = el.getBoundingClientRect();
+    return !el.inert && x >= b.left && x < b.right && y >= b.top && y < b.bottom;
+  }) ?? document.body;
   focus = new FrameFocus();
   ends = [];
   terminal = document.body.appendChild(document.createElement('textarea'));
@@ -180,10 +186,59 @@ describe('FrameFocus', () => {
     expect(document.activeElement).toBe(el);
   });
 
+  it('opens a shut page to a pointer that moves over it, and gives it no keyboard by that', () => {
+    const { el, tell } = shutPage();
+    point('pointermove', 200);
+    expect(el.inert, 'beside it').toBe(true);
+    point('pointermove', 50);
+    expect(el.inert).toBe(false);
+    expect(document.activeElement).toBe(terminal);
+    expect(tell).not.toHaveBeenCalledWith(true);
+    HTMLElement.prototype.focus.call(el);
+    expect(document.activeElement, 'it took the focus again').toBe(terminal);
+    expect(el.inert).toBe(true);
+    key('a');
+    point('pointermove', 50);
+    expect(el.inert, 'the user is typing').toBe(true);
+    vi.advanceTimersByTime(TYPING_MS);
+    point('pointermove', 50);
+    expect(el.inert).toBe(false);
+  });
+
+  it.each(['mouse', 'touch'])('hands a press on a shut page to the page, at the place it was made (%s)', (pointer) => {
+    const { tell, hand } = shutPage();
+    point('pointerdown', 50, pointer);
+    expect(hand).not.toHaveBeenCalled();
+    point('click', 50, pointer);
+    expect(hand).toHaveBeenCalledExactlyOnceWith({ x: 40, y: 40, shiftKey: false, ctrlKey: false, metaKey: false });
+    expect(tell, 'its keys come first').toHaveBeenLastCalledWith(true);
+    expect(tell.mock.invocationCallOrder.at(-1)).toBeLessThan(hand.mock.invocationCallOrder[0]);
+  });
+
+  it('hands on a press that came to the window although the page had just been opened', () => {
+    const { el, hand } = shutPage();
+    point('pointermove', 50);
+    expect(el.inert).toBe(false);
+    point('pointerdown', 50);
+    point('click', 50);
+    expect(hand).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands on nothing where the page is not to be seen', () => {
+    const { el, hand } = shutPage();
+    document.elementFromPoint = () => document.body;
+    point('pointerdown', 50);
+    point('click', 50);
+    expect(hand).not.toHaveBeenCalled();
+    expect(el.inert).toBe(true);
+    expect(document.activeElement).toBe(terminal);
+  });
+
   it('leaves the keyboard where it is when a drag from elsewhere ends over a shut page', () => {
-    const { el } = shutPage();
+    const { el, hand } = shutPage();
     point('pointerdown', 200);
     point('click', 50);
+    expect(hand).not.toHaveBeenCalled();
     expect(el.inert).toBe(true);
     expect(document.activeElement).toBe(terminal);
   });

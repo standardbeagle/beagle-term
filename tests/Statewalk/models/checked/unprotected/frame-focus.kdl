@@ -8,6 +8,7 @@
 // can also believe that the terminal has the focus while the keys go to the page (`Believed`): the page's document tells, and it is shut.
 //
 // Safety: no key reaches a page the user did not go to, and none is lost for good while the terminal looks focused.
+// A shut page takes no press, so one that finds it shut is handed on to it (`hand is HandsOn`): no press of the user's does nothing.
 // Progress: a focus that was taken does not stay (`Taken` and `Believed` are not ends); the user can go in at any time, by a press, by
 // a key or by the button, into a shut page too.
 //
@@ -17,7 +18,8 @@
 // frame-focus.test.ts.
 //
 // Unprotected variants: unprotected/frame-focus.kdl leaves the focus wherever it went, and the page hears the user's keys;
-// unprotected/frame-focus-not-shut.kdl only gives the focus back, and the terminal looks focused while what is typed is lost.
+// unprotected/frame-focus-not-shut.kdl only gives the focus back, and the terminal looks focused while what is typed is lost;
+// unprotected/frame-focus-press-lost.kdl only opens the page to a press, and the button under it does nothing.
 // Checked only: frame-focus.test.ts drives its steps, and the browser test frame-focus.spec.ts the window itself.
 model "frame-focus"
 fixture "one-terminal-one-page"
@@ -31,6 +33,12 @@ machine "Guard" {
     state "OnlyGivesBack" terminal=#true observe="the focus goes back, and the page stays open"
     state "Open" initial=#true terminal=#true observe="the focus stays wherever it went"
     instance "guard"
+}
+
+machine "Hand" {
+    state "HandsOn" initial=#true terminal=#true observe="a press on a shut page leads in and is handed to the page"
+    state "OnlyOpens" terminal=#true observe="a press on a shut page only opens it"
+    instance "hand"
 }
 
 machine "Focus" {
@@ -51,7 +59,7 @@ machine "Focus" {
         move from="Entered" to="Elsewhere"
         roles "user"
     }
-    action "scroll" environment=#true description="the user scrolls over a shut page or touches it, which opens it" {
+    action "scroll" environment=#true description="the user moves the pointer over a shut page, scrolls it or touches it, which opens it" {
         move from="Shut" to="Elsewhere"
         roles "user"
     }
@@ -112,5 +120,29 @@ machine "Typed" {
     }
 }
 
+machine "Press" {
+    state "None" initial=#true terminal=#true observe="the user has pressed nothing in the page"
+    state "Landed" terminal=#true observe="what is under the press in the page did what it does"
+    state "Swallowed" terminal=#true observe="the press did nothing in the page"
+    instance "press"
+
+    action "pressOpen" environment=#true description="the user presses in an open page" {
+        move from="None" to="Landed"
+        roles "user"
+        requires "not (focus is Shut)" bound=#true
+    }
+    action "pressShut" environment=#true description="the user presses on a shut page, and the window hands it on" {
+        move from="None" to="Landed"
+        roles "user"
+        requires "focus is Shut and hand is HandsOn" bound=#true
+    }
+    action "pressForNothing" environment=#true description="the user presses on a shut page, which only opens" {
+        move from="None" to="Swallowed"
+        roles "user"
+        requires "focus is Shut and hand is OnlyOpens" bound=#true
+    }
+}
+
 invariant "keys-only-where-the-user-went" "count(Typed, Overheard) == 0"
 invariant "a-focused-terminal-gets-the-keys" "count(Typed, Lost) == 0"
+invariant "a-press-does-something" "count(Press, Swallowed) == 0"

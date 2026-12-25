@@ -139,9 +139,12 @@ A policy that appears later in the page can only narrow this one. The page reach
 The keyboard is the user's (`frame-focus.ts`; [its model](../states/frame-focus.md)). A page has the focus only after the user went
 there: by a press in it, by Tab or F6, or by the button **Go into the page** before the frame, which shows while it has the focus
 and is the sure way in for a screen reader. A page that focuses itself loses the focus to where it was and is shut (`inert`): it is
-drawn, but nothing in it, a frame of its own included, can have the focus. Tab goes past a shut page; its button leads in. The first
-press on it only opens it, so a button in there takes a second one. Turning the wheel over it or touching it opens it for scrolling
-and leaves the keyboard where it is; a page that then takes the focus again is shut again.
+drawn, but nothing in it, a frame of its own included, can have the focus. Tab goes past a shut page; its button leads in. A shut
+page takes no press either, so it opens as soon as the pointer moves over it, and the keyboard stays where it is. A press that still
+finds it shut (a finger, or a pointer that rested there) leads in and is handed to the page at the place it was made: a button, a link,
+a box and a field do what they would have done. That press does not come from the browser, so what needs one of those (opening a list of
+choices, dragging a slider) takes a second one. Turning the wheel over it opens it for scrolling. A page that then takes the focus
+again is shut again.
 
 Until the window has acted, the page's document lets no key through, so a key pressed in that time is dropped. It is an instant as a
 rule, up to 100 ms while the pointer is over the page, and up to 250 ms when the browser tells the window nothing (`LOOK_EVERY_MS`).

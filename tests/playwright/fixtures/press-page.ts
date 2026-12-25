@@ -1,0 +1,128 @@
+import { expect, type Page } from '@playwright/test';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { buildBctl } from './bctl';
+import { runCommand } from './index';
+import type { TestTempDir } from './temp';
+
+const active = '.desktop-content:not(.hidden)';
+const SHOTS = resolve(__dirname, '../../../test-results/frame-focus-shots');
+const EVERY_MS = 300;
+
+/** A page with a button, a box and a field, which takes the focus on a timer. */
+const HTML = `<h3>A page with a button</h3>
+<p><button id="add" style="padding:8px 20px">Add one</button> <b id="count">0</b> <label><input type="checkbox" id="box" style="width:24px;height:24px"> A box</label>
+ <a id="link" href="ftp://example.com/x">A link the window does not open</a></p>
+<p><input id="field" aria-label="Field" style="padding:8px"></p><p>heard: <b id="heard"></b></p><p hidden id="took">0</p><p hidden id="how"></p>
+<script>
+  const at = (id) => document.getElementById(id);
+  let took = 0;
+  addEventListener('focus', () => { at('took').textContent = ++took; }, true);
+  addEventListener('keydown', (e) => { at('heard').textContent += e.key; }, true);
+  at('add').addEventListener('click', (e) => { at('count').textContent = Number(at('count').textContent) + 1; at('how').textContent = e.isTrusted ? 'itself' : 'handed on'; });
+  setInterval(() => { window.focus(); at('field').focus(); }, ${EVERY_MS});
+</script>`;
+
+/** A program that pins the page above its terminal, then keeps what is typed there. The same on every system. */
+export function pressPoster(temp: TestTempDir) {
+  const id = `press-${randomUUID().slice(0, 8)}`;
+  const typed = temp.file('typed');
+  const script = temp.file('poster.mjs');
+  writeFileSync(script, `
+import { execFileSync } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+process.stdin.setRawMode?.(true);
+process.stdin.on('data', (keys) => appendFileSync(${JSON.stringify(typed)}, keys));
+execFileSync(${JSON.stringify(buildBctl())}, ['surface', 'post', '${id}', '--kind', 'frame', '--placement', 'pinned', '--title', 'Press', '--data', '-'],
+  { input: ${JSON.stringify(JSON.stringify({ html: HTML }))}, stdio: ['pipe', 'inherit', 'inherit'] });
+console.log('ready');
+`);
+  return { id, command: `/x node "${script}"`, inTerminal: () => (existsSync(typed) ? readFileSync(typed, 'utf8') : '') };
+}
+
+/**
+ * The first press on a page that had taken the focus does what is under it: with a mouse that comes from elsewhere, with one that rested
+ * there meanwhile, and with a finger. What is typed into the terminal before and between never reaches the page.
+ */
+export async function firstPressLands(page: Page, poster: ReturnType<typeof pressPoster>, name: string): Promise<void> {
+  mkdirSync(SHOTS, { recursive: true });
+  const shot = (what: string) => page.screenshot({ path: join(SHOTS, `${name}-${what}.png`), timeout: 15_000 });
+  await runCommand(page, poster.command);
+  const card = page.locator(`${active} [data-testid="surface-${poster.id}"]`);
+  await expect(card).toBeVisible({ timeout: 45_000 });
+  const frame = card.locator('iframe');
+  if (!(await frame.isVisible())) await card.getByTestId('surface-toggle').click();
+  const inPage = card.frameLocator('iframe');
+  const pty = page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited)`).last();
+  const terminal = pty.locator('.xterm-helper-textarea');
+  const count = async () => Number(await inPage.locator('#count').textContent());
+  const how = () => inPage.locator('#how').textContent();
+  const middle = async (id: string) => {
+    const b = (await inPage.locator(id).boundingBox())!;
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  const inThePage = () => page.evaluate(() => document.activeElement?.tagName === 'IFRAME');
+  /** Typed into the terminal while the page tries: it is shut by that, and has heard nothing. */
+  const type = async (text: string) => {
+    const [heard, already] = [await inPage.locator('#heard').textContent(), poster.inTerminal().length];
+    await page.keyboard.type(text, { delay: 50 });
+    await expect.poll(() => frame.evaluate((el) => (el as HTMLIFrameElement).inert), { message: 'the page was not shut: this proves nothing', intervals: [20] }).toBe(true);
+    expect(await inPage.locator('#heard').textContent(), 'the page heard keys meant for the terminal').toBe(heard);
+    // What is typed in the instant before the window has acted reaches nobody.
+    await expect.poll(() => poster.inTerminal().length - already, 'the terminal lost what was typed').toBeGreaterThanOrEqual(text.length - 3);
+  };
+  const backToTerminal = async () => {
+    await pty.locator('.xterm-screen').click();
+    await expect(terminal).toBeFocused();
+    await type('z'.repeat(30));
+  };
+
+  // The browser lets a page take the focus only once the user has pressed in it.
+  await inPage.locator('#field').click();
+  await page.keyboard.type('mine');
+  await expect(inPage.locator('#field')).toHaveValue('mine');
+
+  await backToTerminal();
+  await shot('shut');
+  const button = await middle('#add');
+  await page.mouse.move(button.x, button.y, { steps: 12 });
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect.poll(count, 'the first press with the mouse did nothing').toBe(1);
+  await expect.poll(inThePage, 'the user is not in the page they pressed in').toBe(true);
+  console.log(`first press, a mouse from elsewhere: ${await how()}`);
+  await shot('mouse');
+
+  // The pointer stays on the button while the user types, and moves no more before the press.
+  await terminal.focus();
+  await type('y'.repeat(30));
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect.poll(count, 'the first press with a mouse at rest did nothing').toBe(2);
+  console.log(`first press, a mouse at rest: ${await how()}`);
+
+  const client = await page.context().newCDPSession(page);
+  const tap = async (id: string) => {
+    const { x, y } = await middle(id);
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  await backToTerminal();
+  await tap('#add');
+  await expect.poll(count, 'the first tap on a button did nothing').toBe(3);
+  await expect.poll(inThePage, 'the user is not in the page they tapped').toBe(true);
+  console.log(`first tap: ${await how()}`);
+  await backToTerminal();
+  await tap('#box');
+  await expect(inPage.locator('#box'), 'the first tap on a box did nothing').toBeChecked();
+  await backToTerminal();
+  await tap('#link');
+  await expect(card.getByTestId('frame-link'), 'the first tap on a link did nothing').toContainText('ftp://example.com/x');
+  await backToTerminal();
+  await tap('#field');
+  await expect.poll(inThePage).toBe(true);
+  await page.keyboard.type('finger');
+  await expect(inPage.locator('#field'), 'the first tap in a field did not lead into it').toHaveValue(/finger/);
+  await shot('finger');
+}
