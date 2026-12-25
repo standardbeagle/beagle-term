@@ -4,7 +4,7 @@
  */
 import { hostInText } from './host-name';
 import { capitalized, joined, least, plural } from './plan-words';
-import { compareNames, count } from './formats.svelte';
+import { compareNames, count, upTo } from './formats.svelte';
 import {
   ageText, emptyRefillsAt, isLate, likelyText, OLD_AFTER_MS, rangeText, spanText, whenText, type PlanAccount, type PlanAttentionItem, type PlanMachine, type PlanOverview, type PlanPiece,
   type PlanProject, type PlanSource, type PlanTone
@@ -178,7 +178,7 @@ export function machineRoom(m: PlanMachine, now: number): RoomWords {
   }
   const cores = Math.max(0, Math.min(m.cores, Math.round(m.freeCores)));
   const memory = m.freeMemMb !== null && m.memMb ? `, ${gb(m.freeMemMb)} of ${gb(m.memMb)} GB` : '';
-  return { name: m.name, pct: (cores / m.cores) * 100, text: `${count(cores)} of ${count(m.cores)} cores${memory} free${as ? `, as of ${as}` : ''}`, old: as !== null, warn: null };
+  return { name: m.name, pct: (cores / m.cores) * 100, text: `${upTo(cores, 1)} of ${upTo(m.cores, 1)} cores${memory} free${as ? `, as of ${as}` : ''}`, old: as !== null, warn: null };
 }
 
 /** Whether accounts are listed by more than one host, so each is to be told with its own: the same sign-in is there once a host. */
