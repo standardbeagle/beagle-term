@@ -36,6 +36,9 @@ Paths are relative to the repository root.
 - **Request checks:**
   - Host allowlist: the configured ts.net name, or 127.0.0.1 for tests.
   - Exact Origin match. No CORS headers at all.
+  - Any request a page of another origin caused is refused on every address (`Sec-Fetch-Site`), a page on another port of the same
+    name included: it is the same site, so the SameSite cookie does not hold it back. A link that opens the app in a tab still works.
+    A browser too old to send the header (Safari before 16.4) is held by the Origin and session checks only.
   - Headers: `CSP default-src 'self'`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
   - `/session-file` and `/plugins/*` are refused.
   - Spike first: does `HttpListener` accept a forwarded `Host: *.ts.net`? If not, use Kestrel bound to 127.0.0.1.
