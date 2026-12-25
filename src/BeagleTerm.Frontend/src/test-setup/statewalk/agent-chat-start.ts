@@ -23,7 +23,9 @@ interface Request {
   tookUp: boolean;
 }
 
-export function startAgentChat({ link, passTime }: ScenarioHost): Scenario {
+export const fixture = 'a-chat-asking-for-its-agent';
+
+export function start({ link, passTime }: ScenarioHost): Scenario {
   const requests: Request[] = [];
   const closed = new Set<string>();
   const recorded = new Set<string>();

@@ -98,7 +98,8 @@ internal sealed class ShutdownRpcHandler : RpcHandlerBase
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refused, new { reason = "terminal-refused" }, ct);
             return;
         }
-        var (cancelled, why, id) = _planner.Cancel(request.GetStringParam("id"), by, request.GetStringParam("reason"));
+        var (cancelled, why, id) = _planner.Cancel(request.GetStringParam("id"), by, request.GetStringParam("reason"),
+            notComing: Flag(request, "notComing"));
         if (!request.IsNotification)
             await client.ReplyAsync(request, new { cancelled, reason = why, id, instanceId = SessionServer.InstanceId }, ct);
     }

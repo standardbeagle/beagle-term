@@ -5,13 +5,27 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// <summary>How a secret reaches a session (SPEC §5.3).</summary>
 internal static class SecretDelivery
 {
-    /// <summary>Set in the environment of every new terminal on a host the secret is allowed on.</summary>
+    /// <summary>Set in the environment of every new terminal on a host the secret is allowed on, except one started as an agent (<see cref="AgentStart"/>).</summary>
     public const string Auto = "auto";
+
+    /// <summary><see cref="Auto"/>, in a terminal started as an agent too: the user allowed agents to have it.</summary>
+    public const string AutoAgents = "auto-agents";
 
     /// <summary>Never injected; a program asks for it by name.</summary>
     public const string OnRequest = "on-request";
 
-    public static bool IsValid(string? value) => value is Auto or OnRequest;
+    public static bool IsValid(string? value) => value is Auto or AutoAgents or OnRequest;
+
+    /// <summary>What <see cref="IsValid"/> takes, for an error a caller reads.</summary>
+    public const string Choices = "delivery must be 'auto', 'auto-agents' or 'on-request'";
+
+    /// <summary>Whether a new terminal starts with a secret of this delivery; <paramref name="agent"/>: one started as an agent.</summary>
+    public static bool InTerminal(string delivery, bool agent) => delivery == AutoAgents || (delivery == Auto && !agent);
+
+    /// <summary>On a lease: a daemon from before <see cref="AutoAgents"/> refuses that word, so it is <c>auto</c> with <c>agents</c> beside it.</summary>
+    public static (string Delivery, bool? Agents) ToWire(string delivery) => delivery == AutoAgents ? (Auto, true) : (delivery, null);
+
+    public static string FromWire(string delivery, bool agents) => delivery == Auto && agents ? AutoAgents : delivery;
 }
 
 /// <summary>

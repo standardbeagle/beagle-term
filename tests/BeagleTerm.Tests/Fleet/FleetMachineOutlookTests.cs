@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.Terminal;
 using Xunit;
 
 namespace BeagleTerm.Tests.Fleet;
@@ -52,6 +54,15 @@ public sealed class FleetMachineOutlookTests
     private static string Running(string id, string more = "") =>
         $$"""{"id":"{{id}}","state":"running","name":"{{id}}","cores":1,"memMb":512,"labels":{"kind":"test"},"admittedAt":"2026-12-19T11:50:00Z"{{more}}}""";
 
+    /// <summary>A run inside another carries that run's labels: a reader can tell the two apart only when it is told which is inside which.</summary>
+    [Fact]
+    public void TheSnapshot_SaysWhichRunARunIsInside()
+    {
+        var runs = Snapshot((Spec("big"), Poll("ok"))).Allocations;
+        Assert.Contains("\"tmanParentId\":\"suite\"", JsonSerializer.Serialize(runs.Single(a => a.Id == "inner"), JsonRpcProtocol.SerializerOptions));
+        Assert.DoesNotContain("tmanParentId", JsonSerializer.Serialize(runs.Single(a => a.Id == "suite"), JsonRpcProtocol.SerializerOptions));
+    }
+
     [Fact]
     public void AMachine_ShowsWhatIsFree_AndItsRunsWithTheOneStartItsTmanStandsBy()
     {
@@ -67,6 +78,14 @@ public sealed class FleetMachineOutlookTests
         Assert.Equal((600L, At(30)), (big.ExpectedSeconds, big.ExpectedEndAt));
         // Its tman says it has no start to give: no other figure takes its place.
         Assert.Equal(((long?)null, (bool?)null), (machine.Runs[2].ExpectedStartAt, machine.Runs[2].HoldsPlace));
+    }
+
+    [Fact]
+    public void ARunsProject_IsTheOneItNames_NeverTheFolderItRunsIn()
+    {
+        var machine = Outlook(Queue("", Running("plain", ",\"projectRoot\":\"/srv/shop\"") + ","
+            + Running("named").Replace("\"kind\":\"test\"", "\"kind\":\"test\",\"repo\":\"shop\"")));
+        Assert.Equal([("named", "shop"), ("plain", null)], machine.Runs.Select(r => (r.Id, r.Project)).OrderBy(r => r.Id));
     }
 
     [Theory]

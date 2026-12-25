@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, unsentWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, takesOwnWords, formAnswer } from './post-answer';
+import { acceptedWord, answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, unsentWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, takesOwnWords, formAnswer } from './post-answer';
 import { parsePost, type Post } from '$lib/stores/posts.svelte';
 
 const base = (extra: Record<string, unknown> = {}): Post =>
@@ -11,6 +11,22 @@ const question = {
   multiple: false,
   freeText: true
 };
+
+describe('a press that was accepted', () => {
+  const actions = [{ id: 'ok', label: 'Approve', effect: 'event' }, { id: 'log', label: 'Show log', effect: 'open-file:/tmp/a.log' }];
+  const pressed = (actionId: string, said?: string) => ({ actionId, at: '2026-12-01T09:00:00Z', said });
+
+  it('is said in the words of the daemon that did it, else by who was told', () => {
+    expect(acceptedWord(base({ actions }))).toBeNull();
+    expect(acceptedWord(base({ actions, pressed: pressed('ok', 'Trusted: app.') }))).toBe('Trusted: app.');
+    expect(acceptedWord(base({ actions, from: { processId: 'p', name: 'claude' }, pressed: pressed('ok') }))).toBe('Sent to claude: Approve.');
+    expect(acceptedWord(base({ actions, from: { processId: null, name: 'BeagleTerm' }, pressed: pressed('ok') }))).toBe('Sent: Approve.');
+  });
+
+  it('is not said for a button that opens a file: that shows for itself', () => {
+    expect(acceptedWord(base({ actions, pressed: pressed('log') }))).toBeNull();
+  });
+});
 
 describe('post answers', () => {
   it('a notice from a daemon before posts parses as an open post that asks nothing', () => {
