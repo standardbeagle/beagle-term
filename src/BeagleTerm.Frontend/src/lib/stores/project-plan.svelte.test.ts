@@ -33,7 +33,7 @@ const { pageUse, UNUSED_AFTER_MS, UNUSED_POLL_MS } = await import('./page-use');
 
 const settle = () => vi.advanceTimersByTimeAsync(0);
 const times = (type: string) => asked.filter((a) => a.type === type).length;
-const refused = (message: string, code = 'backend'): Promise<Outcome> => Promise.resolve({ ok: false, error: Object.assign(new Error(message), { code }) });
+const refused = (message: string, code = 'backend', why?: string): Promise<Outcome> => Promise.resolve({ ok: false, error: Object.assign(new Error(message), { code, payload: { code: why } }) });
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW });
@@ -253,6 +253,23 @@ describe('moving an item', () => {
     store.applyMove();
     await settle();
     expect(store.move.told).toContain('not known whether this was done');
+  });
+
+  it('keeps the undo when it reached nobody, and not when the daemon refused it', async () => {
+    await look();
+    store.applyMove();
+    await settle();
+    for (const [code, why] of [['backend', 'not-connected'], ['backend', 'not-saved'], ['disconnected', 'link-down']]) {
+      instead = (type) => (type === 'plan:move' ? refused('Not now', code, why) : undefined);
+      store.undoMove();
+      await settle();
+      expect(store.move.told, why).not.toContain('not known');
+      expect(store.move.undo, why).not.toBeNull();
+    }
+    instead = (type) => (type === 'plan:move' ? refused('It was moved again since', 'backend', 'changed') : undefined);
+    store.undoMove();
+    await settle();
+    expect(store.move).toMatchObject({ told: 'It was moved again since', undo: null });
   });
 
   // Model plan-move, `the-move-stays`.
