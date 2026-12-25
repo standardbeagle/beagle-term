@@ -261,7 +261,7 @@ describe('NoticeColumn', () => {
     // Mark read moves on; with nothing else waiting the column has nothing to show and goes.
     button(col, 'Mark read')!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'], clear: true });
     expect(column()).toBeNull();
 
     noticeColumn.open('dA', notices.find('local', 'n1')!);
@@ -414,7 +414,7 @@ describe('one act puts the column away (model question-panel-close)', () => {
       expect(markRead, `no Mark read in the ${where}`).not.toBeNull();
       markRead.click();
       await settle();
-      expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'] });
+      expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'], clear: true });
       expect(column()!.dataset.noticeId).toBe('n2');
       expect(mockTryRequest).not.toHaveBeenCalledWith('post:dismiss', expect.anything());
     });

@@ -14,6 +14,7 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, desktopSidebar, isWindows, textarea, waitForSession } from '../fixtures';
+import { clearQuestions } from '../fixtures/questions';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -54,6 +55,8 @@ test('two windows answer one question at once: the program hears one, and both w
   await closeAllSessions();
   await holdAnswers(page);
   await waitForSession(page, '/?auto-session');
+  // One left by an earlier spec would take the column over once this one is answered.
+  await clearQuestions(page);
 
   // After the answer, the program asks whether anything else was pressed on what it shows.
   const script = `$id = '${id}'; $bc = ${psQuote(bctl)}; `
