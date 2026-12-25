@@ -239,6 +239,13 @@ public sealed class ShutdownNegotiationTests
         var grace = new ByMethod(new() { ["server.shutdownStatus"] = [Ok("""{"pending":true,"plan":{"action":"replace","untilIdle":false}}""")] });
         Assert.Null(await ShutdownNegotiation.ResumeUntilIdleAsync(grace.Send, TimeSpan.FromSeconds(1), null, CancellationToken.None));
 
+        // An automatic upgrade that could not be taken back: "Later" must not turn into a replace when the chats are done.
+        var automatic = new ByMethod(new()
+        {
+            ["server.shutdownStatus"] = [Ok($$$"""{"pending":false,"proceeding":true,"plan":{"action":"replace","untilIdle":true,"reason":"{{{ShutdownNegotiation.AutomaticReason}}}"}}""")],
+        });
+        Assert.Null(await ShutdownNegotiation.ResumeUntilIdleAsync(automatic.Send, TimeSpan.FromSeconds(1), null, CancellationToken.None));
+
         var held = new ByMethod(new()
         {
             ["server.shutdownStatus"] =
