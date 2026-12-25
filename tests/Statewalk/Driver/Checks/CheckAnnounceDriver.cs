@@ -7,7 +7,7 @@ namespace BeagleTerm.Statewalk;
 /// models/check-announce-race.kdl: a real CheckStore with one run, and what it announces.
 ///
 /// Bindings: finds = Update and ends = Finish, each parked at <c>checks.announcing</c>; findingsSaid… and endSaid = the rest of it.
-/// Observed: the run in the store, and the state it had in the last word that went out.
+/// Observed: the run in the store, and the state it had in the last word that went out, with the number of words when it is wrong.
 /// </summary>
 sealed class CheckAnnounceDriver : IScenarioDriver
 {
@@ -19,6 +19,7 @@ sealed class CheckAnnounceDriver : IScenarioDriver
     private readonly CheckStore _store = new();
     private readonly ConcurrentQueue<string> _heard = new();
     private readonly Dictionary<string, Task> _calls = new(StringComparer.Ordinal);
+    private string _miscount = "";
 
     public Task<Reply?> StartAsync()
     {
@@ -53,21 +54,22 @@ sealed class CheckAnnounceDriver : IScenarioDriver
         if (!_seams.Go(who)) return Reply.Fault($"the {who} had nothing to announce");
         await _calls[who].WaitAsync(Bound);
         // The start, and each change made so far: whoever comes says all that is in line, and nothing twice.
-        return _heard.Count == 1 + _calls.Count ? Reply.Done() : Reply.Fault($"{_heard.Count} words went out for {1 + _calls.Count} changes");
+        if (_heard.Count != 1 + _calls.Count) _miscount = $" ({_heard.Count} words for {1 + _calls.Count} changes)";
+        return Reply.Done();
     }
 
     public Task<Reply> ObserveAsync(string machine, string instance) => Task.FromResult(machine switch
     {
         "Run" => State(_store.Get(Run)?.State),
-        "Window" => State(_heard.LastOrDefault()),
+        "Window" => State(_heard.LastOrDefault(), _miscount),
         "Findings" or "End" => Reply.Ok(!_calls.TryGetValue(instance, out var call) ? "Idle" : call.IsCompleted ? "Said" : "Made"),
         _ => Reply.Unsupported($"no observation for {machine}"),
     });
 
-    private static Reply State(string? state) => Reply.Ok(state switch
+    private static Reply State(string? state, string miscount = "") => Reply.Ok(state switch
     {
         CheckStates.Running => "Running",
         CheckStates.Passed => "Ended",
         _ => $"Other({state})",
-    });
+    } + miscount);
 }
