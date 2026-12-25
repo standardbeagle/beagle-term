@@ -51,6 +51,7 @@ import { projectsStore } from '$lib/stores/projects.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { projectRegistry } from '$lib/stores/project-registry.svelte';
 import { notices } from '$lib/stores/posts.svelte';
+import { RAIL_PREF_COLLAPSED as PREF_KEY_COLLAPSED, RAIL_PREF_WIDTH as PREF_KEY_WIDTH } from '$lib/utils/rail-width';
 
 function emit(type: string, payload: unknown) {
   for (const h of [...(handlers.get(type) ?? [])]) h(payload);
@@ -159,5 +160,24 @@ describe('the tab over the desktops', () => {
     expect(tab.querySelector('.lbl')!.textContent?.trim()).toBe('Desktops');
     expect(tab.title).toMatch(/^Desktops/);
     expect(host.querySelector('[data-testid="rail-lenses"]')!.innerHTML).not.toMatch(/Sessions/);
+  });
+});
+
+describe('the rail resized or collapsed before its stored width arrives', () => {
+  it('keeps what the user did, and saves it once the stored values are in', async () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(DesktopSidebar, { target: host, props: {} as never });
+    await settle();
+    const asked = (key: string) => mockSend.mock.calls.find(([m, p]) => m === 'ui:pref:get' && p.key === key)![1].correlationId;
+    const handle = host.querySelector<HTMLElement>('.resize-handle')!;
+    handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    const width = host.querySelector<HTMLElement>('[style*="width"]')!.style.width;
+
+    emit('ui:pref:value', { correlationId: asked(PREF_KEY_WIDTH), key: PREF_KEY_WIDTH, value: '400' });
+    emit('ui:pref:value', { correlationId: asked(PREF_KEY_COLLAPSED), key: PREF_KEY_COLLAPSED, value: null });
+    await settle();
+    expect(host.querySelector<HTMLElement>('[style*="width"]')!.style.width).toBe(width);
+    expect(mockSend.mock.calls.filter(([m, p]) => m === 'ui:pref:set' && p.key === PREF_KEY_WIDTH).map(([, p]) => `${p.value}px`)).toEqual([width]);
   });
 });

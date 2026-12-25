@@ -99,6 +99,71 @@ afterEach(() => {
 });
 
 describe('MobileApp', () => {
+  it('a tap on its way when a question above goes, or another comes in above, never answers the one under the finger', async () => {
+    const at = (minute: number) => new Date(Date.parse('2026-12-01T09:00:00Z') + minute * 60_000).toISOString();
+    const ask = (id: string, minute: number, over: Record<string, unknown> = {}) => ({
+      ...asked, id, title: `Ship ${id}?`, createdAt: at(minute), updatedAt: at(minute), from: { ...asked.from, processId: `p-${id}` },
+      surface: { ...asked.surface, id: `rv-${id}` }, ...over
+    });
+    const closed = { state: 'answered', answerable: false, answer: { actionId: 'approve', label: 'Approve', via: 'event', at: now } };
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const heard = new Map<string, (payload: unknown) => void>();
+    const t = transport({ kind: 'ready' }, sent, {
+      'post:list': () => ({ sessionManagerId: 'sm-1', posts: [ask('q1', 1), ask('q2', 2)] }),
+      'post:answer': (p) => ({ post: ask(p.id as string, 0, closed) })
+    });
+    t.on = ((type: string, h: (payload: unknown) => void) => { heard.set(type, h); return () => {}; }) as typeof t.on;
+    const host = await render(t);
+    const row = (id: string) => host.querySelector(`[data-testid="mobile-section-needs"] [data-surface-id="rv-${id}"]`);
+    const approve = (id: string) => [...row(id)!.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Approve')!;
+    const answered = () => sent.filter(([m]) => m === 'post:answer').map(([, p]) => p.id);
+    await vi.waitFor(() => expect(row('q2')).not.toBeNull());
+    vi.useFakeTimers();
+    try {
+      heard.get('post:changed')!({ sessionManagerId: 'sm-1', post: ask('q1', 1, closed) });
+      await tick();
+      expect(row('q1')).toBeNull();
+      approve('q2').click();
+      await tick();
+      expect(answered()).toEqual([]);
+      expect(host.querySelector('[data-testid="question-changed"]')!.textContent).toContain('just changed');
+
+      vi.advanceTimersByTime(701);
+      approve('q2').click();
+      expect(answered()).toEqual(['q2']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a question that comes in above is only spoken of when a tap was dropped for it', async () => {
+    const ask = (id: string, minute: number) => {
+      const at = new Date(Date.parse('2026-12-01T09:00:00Z') + minute * 60_000).toISOString();
+      return { ...asked, id, title: `Ship ${id}?`, createdAt: at, updatedAt: at, from: { ...asked.from, processId: `p-${id}` }, surface: { ...asked.surface, id: `rv-${id}` } };
+    };
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const heard = new Map<string, (payload: unknown) => void>();
+    const t = transport({ kind: 'ready' }, sent, { 'post:list': () => ({ sessionManagerId: 'sm-1', posts: [ask('q2', 2)] }) });
+    t.on = ((type: string, h: (payload: unknown) => void) => { heard.set(type, h); return () => {}; }) as typeof t.on;
+    const host = await render(t);
+    const row = (id: string) => host.querySelector(`[data-testid="mobile-section-needs"] [data-surface-id="rv-${id}"]`);
+    const said = () => host.querySelector('[data-testid="question-changed"]')!.textContent;
+    await vi.waitFor(() => expect(row('q2')).not.toBeNull());
+    vi.useFakeTimers();
+    try {
+      heard.get('post:changed')!({ sessionManagerId: 'sm-1', post: ask('q1', 1) });
+      await tick();
+      expect(row('q1')!.compareDocumentPosition(row('q2')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(said()).toBe('');
+      [...row('q2')!.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Approve')!.click();
+      await tick();
+      expect(sent.some(([m]) => m === 'post:answer')).toBe(false);
+      expect(said()).toContain('just changed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows an agent’s question under Needs you; a tap answers it and it moves to Done', async () => {
     const sent: Array<[string, Record<string, unknown>]> = [];
     const host = await render(transport({ kind: 'ready' }, sent));
@@ -597,3 +662,105 @@ describe('MobileApp', () => {
   });
 });
 
+
+describe('back after an update', () => {
+  const row = (processId: string) => ({ processId, sessionManagerId: 'sm-1', state: 'idle', title: `${processId} in demo`,
+    project: { key: 'repo:demo', name: 'demo' } });
+  /** The page as it comes back from an update's reload with `late` open before it; `late` is listed when told. */
+  async function cameBack() {
+    const kept = new Map([['beagle.mobile.resume', JSON.stringify({ view: 'terminals', opened: 'late', scrollTop: 0 })]]);
+    const session = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v),
+      removeItem: (k: string) => void kept.delete(k) };
+    const listed = [row('near')];
+    const t = transport({ kind: 'ready' }, [], { 'process:listActivity': () => ({ processes: [...listed] }) });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(MobileApp as never, { target: host, props: { transport: t, updates: { ...noUpdates, session } } }) as Record<string, unknown>;
+    const cards = () => host.querySelectorAll<HTMLElement>('[data-testid="mobile-terminal-card"]');
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
+    const press = async (id: string) => { host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.click(); await tick(); };
+    const listLate = async () => {
+      listed.push(row('late'));
+      await press('mobile-refresh');
+      await vi.waitFor(() => expect(host.querySelector('[data-testid="mobile-refresh"]')!.hasAttribute('data-refreshing')).toBe(false));
+      await tick();
+    };
+    const shown = () => host.querySelector('[data-testid="terminal-view"]')?.getAttribute('data-process-id') ?? null;
+    return { cards, press, listLate, shown };
+  }
+
+  it('shows the terminal that was open, once it is listed', async () => {
+    const page = await cameBack();
+    expect(page.shown()).toBeNull();
+    await page.listLate();
+    await vi.waitFor(() => expect(page.shown()).toBe('late'));
+  });
+
+  it('leaves the user in the terminal they opened meanwhile, and does not pull them back after they close it', async () => {
+    const page = await cameBack();
+    page.cards()[0].click();
+    await tick();
+    expect(page.shown()).toBe('near');
+    await page.listLate();
+    expect(page.shown()).toBe('near');
+    await page.press('terminal-back');
+    expect(page.shown()).toBeNull();
+    expect(page.cards()).toHaveLength(2);
+  });
+
+  it('stays on the list the user went to', async () => {
+    const page = await cameBack();
+    await page.press('mobile-tab-inbox');
+    await page.listLate();
+    expect(page.shown()).toBeNull();
+  });
+});
+
+describe('a terminal started from a project’s sheet on a slow host', () => {
+  async function asked() {
+    let started!: () => void;
+    const answered = new Promise<void>((r) => (started = r));
+    const t = transport({ kind: 'ready' }, [], {
+      'process:listActivity': () => ({ processes: ['api', 'web'].map((name) => ({ processId: `sh-${name}`, sessionManagerId: 'sm-1',
+        state: 'idle', title: `bash in ${name}`, project: { key: `repo:${name}`, name } })) }),
+      'project:list': () => ({ projects: [] }),
+      'process:spawnInProject': () => ({ processId: 'p-new', sessionManagerId: 'sm-1' })
+    });
+    const request = t.request;
+    t.request = (async (method: string, payload?: Record<string, unknown>) => {
+      if (method === 'process:spawnInProject') await answered;
+      return request(method, payload);
+    }) as typeof t.request;
+    const host = await render(t);
+    const press = async (selector: string) => { host.querySelector<HTMLElement>(selector)!.click(); await tick(); };
+    const open = async (name: string) => {
+      const heading = `[data-project="repo:${name}"] [data-testid="mobile-project-open"]`;
+      await vi.waitFor(async () => { await tick(); expect(host.querySelector(heading)).not.toBeNull(); });
+      await press(heading);
+    };
+    await press('[data-testid="mobile-tab-terminals"]');
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="mobile-terminals-by-project"]')).not.toBeNull());
+    await press('[data-testid="mobile-terminals-by-project"]');
+    await open('api');
+    await press('[data-testid="mobile-project-new-terminal"]');
+    return { host, press, open, sheet: () => host.querySelector('[data-testid="mobile-project-screen"]'),
+      answer: async () => { started(); await new Promise((r) => setTimeout(r)); await tick(); } };
+  }
+
+  it('comes up in place of the sheet', async () => {
+    const page = await asked();
+    await page.answer();
+    expect(page.host.querySelector('[data-testid="terminal-view"]')?.getAttribute('data-process-id')).toBe('p-new');
+    await page.press('[data-testid="terminal-back"]');
+    expect(page.sheet()).toBeNull();
+  });
+
+  it('leaves the project the user went on to where it is', async () => {
+    const page = await asked();
+    await page.press('[data-testid="mobile-project-screen-close"]');
+    await page.open('web');
+    await page.answer();
+    expect(page.host.querySelector('[data-testid="terminal-view"]')).toBeNull();
+    expect(page.sheet()?.textContent).toContain('web');
+  });
+});

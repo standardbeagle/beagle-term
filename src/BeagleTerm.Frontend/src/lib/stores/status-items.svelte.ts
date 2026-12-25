@@ -31,8 +31,8 @@ export interface StatusItemsDeps {
   hostOf(sessionManagerId: string): { key: string; label: string } | null;
   /** The route to each connected host. */
   connectedHosts(): string[];
-  /** The commands configured in Settings. */
-  configured(): readonly StatusCommandSetting[];
+  /** The commands configured in Settings; null while they are not known, and no host is told anything then. */
+  configured(): readonly StatusCommandSetting[] | null;
 }
 
 function createStatusItemsStore() {
@@ -100,8 +100,10 @@ function createStatusItemsStore() {
     if (!deps) return;
     const host = deps.hostOf(sessionManagerId);
     if (!host) return;
+    const configured = deps.configured();
+    if (!configured) return;
     // An older daemon refuses (`unsupported`): it has no status items, and there is nothing to do about it.
-    await tryRequest('status:configure', { sessionManagerId, items: configureItemsFor(deps.configured(), host.key) });
+    await tryRequest('status:configure', { sessionManagerId, items: configureItemsFor(configured, host.key) });
   }
 
   /** A host went: its items go. */

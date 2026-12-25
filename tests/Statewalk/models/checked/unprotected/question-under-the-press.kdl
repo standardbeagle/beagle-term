@@ -1,0 +1,45 @@
+// UNPROTECTED VARIANT of ../question-under-the-press.kdl, for evidence only: the question that comes takes answers at once.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+//
+// Check and TLC only: the window's own state.
+model "unprotected-question-under-the-press"
+
+actor "user" role="user"
+
+machine "Screen" {
+    state "First" initial=#true terminal=#true observe="the question the user read"
+    state "Next" terminal=#true observe="another question in its place, ready to be answered"
+    instance "s"
+
+    action "goesByItself" environment=#true description="the first question is settled elsewhere, and the next is drawn in its place" {
+        move from="First" to="Next"
+        roles "user"
+    }
+}
+
+machine "Press" {
+    state "None" initial=#true terminal=#true observe="no press on its way"
+    state "Coming" observe="the user read the first question and is pressing its answer"
+    state "Counted" terminal=#true observe="the first question has the answer meant for it"
+    state "Dropped" terminal=#true observe="nothing was sent, and the page says that the question changed"
+    state "Wrong" terminal=#true observe="another question has the answer meant for the first"
+    instance "p"
+
+    action "starts" description="Enter, a number, Send or a tap, meant for the first question" {
+        move from="None" to="Coming"
+        roles "user"
+        requires "s is First" bound=#true
+    }
+    action "landsOnTheFirst" description="the press arrives while its question is on screen" {
+        move from="Coming" to="Counted"
+        roles "user"
+        requires "s is First" bound=#true
+    }
+    action "landsOnTheNext" description="the press arrives on another question that takes answers" {
+        move from="Coming" to="Wrong"
+        roles "user"
+        requires "s is Next" bound=#true
+    }
+}
+
+invariant "an-answer-reaches-only-its-question" "not (p is Wrong)"
