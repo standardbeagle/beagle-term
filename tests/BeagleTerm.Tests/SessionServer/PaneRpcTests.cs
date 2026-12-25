@@ -323,14 +323,19 @@ public class PaneRpcTests
         GiveTile(rig, "t1");
         var spawn = rig.Handler.SpawnPaneOverride!;
         var other = NewPeer(rig.Clients); // each tmux command is a connection of its own, so the two run side by side
+        Task<TileStarts.Outcome>? waits = null;
+        bool? underWay = null;
         rig.Handler.SpawnPaneOverride = async (s, ct) =>
         {
             rig.Handler.SpawnPaneOverride = spawn;
+            waits = WaitForTile(rig, "t1");
             var second = JsonSerializer.SerializeToNode(new { target = mate, kill = true, caller = LeaderId(rig) })!.AsObject();
             second[ProcessTokens.Param] = ProcessTokens.Issue("p1");
             await rig.Handler.HandleAsync("pane.respawn", other.Client,
                 JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(8, "pane.respawn", second))!, ct);
-            return await spawn(s, ct);
+            var mine = await spawn(s, ct);
+            rig.Ptys["t3"].OnKill = () => underWay ??= rig.Handler.TileStarts.Of("tile").UnderWay;
+            return mine;
         };
 
         var reply = await CallAsync(rig, "pane.respawn", new { target = mate, kill = true, caller = LeaderId(rig) });
@@ -339,9 +344,37 @@ public class PaneRpcTests
         Assert.False(rig.Ptys["t2"].Killed);
         Assert.Equal("no-pane", Reason(reply));
         Assert.True(rig.Ptys["t3"].Killed);
-        // What a shutdown of the desktop ends for the tile: the program that has the pane.
+        // What a shutdown of the desktop ends for the tile: the program that has the pane. It waits until the other has ended.
         Assert.Equal(("t2", false), rig.Handler.TileStarts.Of("tile"));
+        Assert.True(underWay);
+        // A window that waited to start the tile looks again, and is given t2.
+        Assert.Equal(TileStarts.Outcome.Abandoned, await waits!.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal("t2", rig.Handler.TileStarts.Take([new("tile:tile", "t1")], "a").Current?.ProcessId);
     }
+
+    [Fact]
+    public async Task Respawn_ThatCannotStart_DoesNotRefuseAWindowThatWaitedToStartTheTile()
+    {
+        var rig = NewRig();
+        var mate = await SplitAsync(rig); // t1
+        GiveTile(rig, "t1");
+        Task<TileStarts.Outcome>? waits = null;
+        rig.Handler.SpawnPaneOverride = (_, _) =>
+        {
+            waits = WaitForTile(rig, "t1");
+            throw new InvalidOperationException("no such program");
+        };
+
+        var reply = await CallAsync(rig, "pane.respawn", new { target = mate, kill = true, caller = LeaderId(rig) });
+
+        Assert.True(reply.TryGetProperty("error", out _));
+        Assert.Equal(TileStarts.Outcome.Abandoned, await waits!.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal(("t1", false), rig.Handler.TileStarts.Of("tile"));
+    }
+
+    /// <summary>Another window asks to start the pane's tile in the place of <paramref name="replaces"/>, and waits for the respawn.</summary>
+    private static Task<TileStarts.Outcome> WaitForTile(Rig rig, string replaces) =>
+        rig.Handler.TileStarts.WaitAsync(rig.Handler.TileStarts.Take([new("tile:tile", replaces)], "a").Other!, CancellationToken.None);
 
     /// <summary>The window made the pane's tile, and its row names the pane's first program: nothing has written it since.</summary>
     private static void GiveTile(Rig rig, string processId)

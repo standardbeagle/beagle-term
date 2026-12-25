@@ -435,7 +435,6 @@ internal sealed partial class ProcessRpcHandler
         var cwd = ValidCwd(request) ?? pane.Cwd;
         ManagedProcess managed;
         ServerClient? holder;
-        var went = false;
         // Under way until the new one is its tile's: a desktop that is shut down meanwhile waits for it.
         var start = TileStarts.Replacing(old.Id, TileStarts.DigestOf(old.Model.Command, StringArray(request, "argv") ?? old.Model.Args));
         try
@@ -448,7 +447,6 @@ internal sealed partial class ProcessRpcHandler
             holder = WindowHolder(pane.Window);
             if (!_panes.Rebind(old.Id, managed.Id))
             {
-                went = true;
                 // The pane went while its new program was starting: it ended, or another respawn took it. The new one has no pane
                 // to be seen in and no window that hears of it, so it does not stay. Nor is it ever its tile's: the tile would
                 // name a program that was ended, and a shutdown of its desktop miss the one that has the pane.
@@ -472,8 +470,9 @@ internal sealed partial class ProcessRpcHandler
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "pane.respawn", ex, ct);
             return;
         }
-        // Who waited for this start looks again when the pane went: another respawn's program may have it.
-        finally { start?.Finish(abandoned: went); }
+        // When this got nowhere, a window that waited to start the tile looks again: it did not ask for this command, and
+        // another respawn's program may have the pane.
+        finally { start?.Finish(abandoned: true); }
         // A new command of whoever asked for it; a pane that respawns itself still runs for the one that started it.
         var asker = CallerIdentity.Of(client, request).ProcessId;
         RecordStarter(managed.Id, asker == old.Id ? _startedBy.GetValueOrDefault(old.Id) : asker);
