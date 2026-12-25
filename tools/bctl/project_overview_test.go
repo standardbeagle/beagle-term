@@ -80,6 +80,7 @@ func TestProjectOverview_SaysWhereNothingTellsWhatIsLate(t *testing.T) {
 	}
 	for _, c := range []struct{ late, missing, want, not string }{
 		{"null", "too-few-merged", "No basis yet to say what is late\n", "began"},
+		{"null", "merged-not-read", "No basis yet to say what is late\n", "began"},
 		{"null", "start-unknown", "No basis yet to say what is late\n", "began"},
 		{"0", "start-unknown", "being worked on, no basis to say whether it is late: when it began is not known\n", "No basis yet"},
 		{"1", "start-not-read", "being worked on, whether it is late is being read\n", "asis"},

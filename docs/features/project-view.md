@@ -142,7 +142,7 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
   commit date where that is earlier or the only one: a rebase commits everything anew and leaves the author date. So it is
   for branches, pull requests and the merged ones they are compared with. One that was picked from old work brings its old
   date with it. `no-basis` names what is `missing`:
-  `too-few-merged` (fewer than 3), `start-unknown` (no commit yet, no branch of its own, or it could not be read) or
+  `too-few-merged` (fewer than 3), `merged-not-read` (GitHub was never read, or it has no repository there), `start-unknown` (no commit yet, no branch of its own, or it could not be read) or
   `start-not-read` (it is read behind the answer, so a later ask knows). `ofThoseRead` says that it closes more issues than
   the 20 that are read, so an earlier date may be missing.
   Only work that has not begun and work that is merged have no `late`; a merge is known from the last 50, and
@@ -223,7 +223,7 @@ the piece likely to merge next. `bctl project overview` and the `project_overvie
 - **Unknown is not zero.** A count whose source was never read is null, and `github` and `tasks` say why, or how old it is.
   `counts.atLeast` names the counts that are only the least there is, because the project has more than one read goes
   through. It can name `piecesTotal` too.
-- **`late`** in the counts is null where none of the pieces could be judged.
+- **`late`** in the counts is null where none of the pieces could be judged, and in `atLeast` where some could not.
 - **`next`** is the first piece in the merge queue, whether or not a time can be measured for it, else the one with the
   earliest measured estimate that nothing holds up.
 - At most 200 projects with 12 pieces each, and about 1 MB of pieces; the totals count all, and `attention` and `reading` are
