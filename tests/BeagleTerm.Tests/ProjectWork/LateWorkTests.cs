@@ -97,6 +97,7 @@ public sealed class LateWorkTests
         Assert.Equal("in-time", Late(github)!.State);
         Assert.Equal("late", Late(github, Ms("2026-12-24T00:00:00Z"))!.State);
         Assert.Equal("in-time", Late(github, Ms("2026-12-24T05:59:59Z"), Minus6)!.State);
+        Assert.Equal("in-time", Late(GitHub(Now, [], Issue("9999-12-31T08:00:00Z")))!.State);
         Assert.Equal(new WorkLate("late", "date", Ms("2026-12-24T06:00:00Z"), Milestone: "M4"), Late(github, Ms("2026-12-24T06:00:00Z"), Minus6));
     }
 
