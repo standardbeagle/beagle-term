@@ -6,7 +6,7 @@
   import { tick } from 'svelte';
   import { planAccess } from '$lib/stores/plan-access.svelte';
   import { pieceCorrections as store } from '$lib/stores/piece-corrections.svelte';
-  import { branchPiece, canTakeOut, correctionWords, isPlaceable, partName, partsOf, placesFor, stepBack, stepsOut, stepsTo, stepsWithTask, untold, type CorrectStep, type PiecePart } from '$lib/utils/piece-parts';
+  import { branchPiece, canTakeOut, correctionWords, hostsTo, isPlaceable, partName, partsOf, placesFor, stepBack, stepsOut, stepsTo, stepsWithTask, untold, type CorrectStep, type PiecePart } from '$lib/utils/piece-parts';
   import type { PlanPiece, PlanProject } from '$lib/utils/project-plan';
 
   /** `tasks`: the project's open tasks, where they are read. */
@@ -25,28 +25,31 @@
   let to = $state('');
   let branch = $state('');
   let task = $state('');
-  let wrong = $state<string | null>(null);
+  let wrong = $state<{ at: 'to' | 'branch'; text: string } | null>(null);
   let root: HTMLElement;
   let first = $state<HTMLButtonElement>();
 
   async function say(steps: CorrectStep[], words: string) {
     if (store.busy) return;
-    if (await store.correct(at, steps, piece.corrections, words)) { moving = null; task = ''; }
+    if (await store.correct(at, steps, [piece, ...project.pieces].flatMap((x) => x.corrections), words)) { moving = null; task = ''; }
     await tick();
     // What was pressed may be gone after it; the keyboard then stays here.
     if (root?.isConnected && document.activeElement === document.body) first?.focus();
   }
+  /** Said on the field it is about. */
+  const faulty = (field: 'to' | 'branch') => (wrong?.at === field ? { 'aria-invalid': true, 'aria-describedby': `${uid}-wrong` } : {});
   function startMove(part: PiecePart) {
     moving = moving === part.id ? null : part.id;
     [to, branch, wrong] = ['', '', null];
   }
   function move(e: SubmitEvent, part: PiecePart) {
     e.preventDefault();
-    wrong = to === '' ? 'Choose where it belongs.' : to === NEW_BRANCH && !isPlaceable(branch.trim()) ? 'Give the name of a branch, without spaces.' : null;
+    wrong = to === '' ? { at: 'to', text: 'Choose where it belongs.' }
+      : to === NEW_BRANCH && !isPlaceable(branch.trim()) ? { at: 'branch', text: 'Give the name of a branch, without spaces.' } : null;
     if (wrong) return;
     const target = to === NEW_BRANCH ? branchPiece(branch.trim()) : to;
     const title = project.pieces.find((x) => x.id === target)?.title;
-    void say(stepsTo(project, piece, part, target), `${partName(project, part.id)} was put ${title ? `with “${title}”` : `on the branch ${branch.trim()}`}.${untold(part.hosts)}`);
+    void say(stepsTo(project, piece, part, target), `${partName(project, part.id)} was put ${title ? `with “${title}”` : `on the branch ${branch.trim()}`}.${untold(hostsTo(project, part))}`);
   }
   function addTask(e: SubmitEvent) {
     e.preventDefault();
@@ -91,14 +94,14 @@
                 {#if moving === part.id}
                   <form novalidate data-testid="piece-move" onsubmit={(e) => move(e, part)}>
                     <label><span>It belongs to</span>
-                      <select bind:value={to} data-testid="piece-move-to" aria-describedby={wrong ? `${uid}-wrong` : undefined}>
+                      <select bind:value={to} data-testid="piece-move-to" {...faulty('to')}>
                         <option value="">Choose the work</option>
                         {#each placesFor(project, piece, part) as x (x.id)}<option value={x.id}>{x.title}</option>{/each}
                         <option value={NEW_BRANCH}>A branch that is not listed</option>
                       </select>
                     </label>
-                    {#if to === NEW_BRANCH}<label><span>Name of the branch</span><input type="text" maxlength="250" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={branch} data-testid="piece-move-branch" /></label>{/if}
-                    {#if wrong}<p class="fault" role="alert" id={`${uid}-wrong`}>{wrong}</p>{/if}
+                    {#if to === NEW_BRANCH}<label><span>Name of the branch</span><input type="text" maxlength="250" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={branch} data-testid="piece-move-branch" {...faulty('branch')} /></label>{/if}
+                    {#if wrong}<p class="fault" role="alert" id={`${uid}-wrong`}>{wrong.text}</p>{/if}
                     <div class="acts">
                       <button type="submit" class="plan-btn primary" aria-disabled={store.busy} data-testid="piece-move-save">{store.busy ? 'Moving' : 'Put it there'}</button>
                       <button type="button" class="plan-btn" onclick={() => { moving = null; }}>Cancel</button>

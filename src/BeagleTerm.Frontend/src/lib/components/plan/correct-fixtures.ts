@@ -69,11 +69,12 @@ export function answerCorrection(scene: PlanScene, payload: Record<string, unkno
   } else if (belongs && !target && !id.startsWith('branch:')) throw refusal('not-found', 'There is no such piece of work now');
   const all = kept.said.filter((c) => c.hostKey === hostKey && c.project === project && c.part === part);
   const same = all.find((c) => c.piece === at);
-  const last = isTask(part) || belongs === null ? same : all.at(-1);
+  const last = isTask(part) || belongs === null ? same : [...all].sort((a, b) => a.at - b.at).at(-1);
   if (payload.seen !== (last?.version ?? null)) throw refusal('changed', 'What belongs to this work was changed meanwhile');
   const removed = all.filter((c) => c === same || (belongs !== null && !isTask(part) && c.belongs));
   const set = belongs === null ? null : { hostKey, project, part, piece: at, belongs, at: NOW + ++made, version: `c-${made}` };
-  kept.said = [...kept.said.filter((c) => !removed.includes(c)), ...(set ? [set] : [])];
+  const again = ((payload.again ?? []) as WorkCorrection[]).map((c) => ({ ...c, hostKey, project, part }));
+  kept.said = [...kept.said.filter((c) => !removed.includes(c)), ...(set ? [set] : []), ...again];
   const of = (h: string, key: string) => kept.said.filter((c) => c.hostKey === h && c.project === key);
   scene.overview = kept.overview.map((h) => (h.result ? { ...h, result: { ...h.result, projects: h.result.projects.map((p) => {
     const pieces = lay(p.pieces, of(h.hostKey, p.key));

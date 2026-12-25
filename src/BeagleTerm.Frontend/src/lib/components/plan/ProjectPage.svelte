@@ -292,7 +292,7 @@
     {#key planView.pieceId}<GoalPanel group={goal} {now} onPiece={openPiece} onClose={() => planView.pick(null)} />{/key}
   {:else if picked && project && o}
     {#key picked.id}
-      <PieceDetail piece={picked} {project} overview={o} accounts={projectPlanStore.accounts} {now} {manyHosts} tasks={work?.tasks.tasks} onClose={() => planView.pick(null)} />
+      <PieceDetail piece={picked} project={{ ...project, pieces, piecesTotal }} overview={o} accounts={projectPlanStore.accounts} {now} {manyHosts} tasks={work?.tasks.tasks} onClose={() => planView.pick(null)} />
     {/key}
   {:else if pickedWork}
     {#key pickedWork.key}

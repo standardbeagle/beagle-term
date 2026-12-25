@@ -27,8 +27,10 @@ export interface FromHost {
 }
 
 /** A piece, and every host that knows it. `hostKey` is the one whose word about it is shown, and the one to act on. */
-export interface PlanPiece extends Omit<WorkPiece, 'terminals' | 'backlog' | 'corrections' | 'suggestions'>, FromHost {
+export interface PlanPiece extends Omit<WorkPiece, 'pullRequests' | 'terminals' | 'backlog' | 'corrections' | 'suggestions'>, FromHost {
   onHosts: FromHost[];
+  /** Each with the hosts that list it here: one may not have read GitHub, or have been told that it belongs elsewhere. */
+  pullRequests: Array<WorkPiece['pullRequests'][number] & { onHosts: FromHost[] }>;
   /** Each with the host it runs on: a piece may have terminals on several. */
   terminals: Array<PieceTerminal & FromHost>;
   /** Each with the host whose backlog it is in. */
@@ -117,7 +119,8 @@ function mergePiece(same: PlanPiece[]): PlanPiece {
     // Late by one host is late, as in the count. A host without the piece's commits has no basis; one that has them does.
     late: heard.find(isLate)?.late ?? heard.find((p) => p.late && p.late.state !== 'no-basis')?.late ?? best.late ?? heard.find((p) => p.late)?.late ?? null,
     folders: [...new Set(rest.flatMap((p) => p.folders))],
-    pullRequests: byId(rest.map((p) => p.pullRequests), (x) => x.number),
+    pullRequests: byId(rest.map((p) => p.pullRequests), (x) => x.number)
+      .map((x) => ({ ...x, onHosts: rest.flatMap((p) => p.pullRequests.filter((y) => y.number === x.number).flatMap((y) => y.onHosts)) })),
     terminals: rest.flatMap((p) => p.terminals),
     earlier: rest.flatMap((p) => p.earlier),
     earlierTotal: rest.reduce((n, p) => n + p.earlierTotal, 0),
@@ -144,7 +147,7 @@ export const piecesFrom = (pieces: WorkPiece[], h: FromHost): PlanPiece[] => {
   const tag: FromHost = { hostKey: h.hostKey, hostLabel: h.hostLabel, ...(h.old ? { old: true } : {}) };
   const at = { hostKey: h.hostKey, hostLabel: h.hostLabel };
   return pieces.map((p) => ({
-    ...p, ...tag, onHosts: [tag], goalHost: h.hostKey, terminals: p.terminals.map((t) => ({ ...t, ...tag })), backlog: p.backlog.map((b) => ({ ...b, ...tag })),
+    ...p, ...tag, onHosts: [tag], goalHost: h.hostKey, pullRequests: p.pullRequests.map((r) => ({ ...r, onHosts: [tag] })), terminals: p.terminals.map((t) => ({ ...t, ...tag })), backlog: p.backlog.map((b) => ({ ...b, ...tag })),
     corrections: p.corrections.map((c) => ({ ...c, ...at })), suggestions: p.suggestions.map((s) => ({ ...s, ...at }))
   }));
 };

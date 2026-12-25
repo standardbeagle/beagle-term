@@ -8,7 +8,7 @@ import { planAccess } from './plan-access.svelte';
 import { REQUEST_TIMEOUT_MS } from './plan-source.svelte';
 import { projectPlanStore } from './project-plan.svelte';
 import { hostInText } from '$lib/utils/host-name';
-import { undoSteps, type CorrectStep } from '$lib/utils/piece-parts';
+import { undoStep, type CorrectStep } from '$lib/utils/piece-parts';
 import { parseCorrectionChange } from '$lib/utils/project-plan-parse';
 import type { WorkCorrection, WorkCorrectionChange } from '$lib/types/project-plan';
 
@@ -16,6 +16,13 @@ export const MAY_NOT_CORRECT = 'What belongs together is corrected in the Beagle
 const NO_WORD = 'No answer came, so it is not known whether this was done. The work is being read again.';
 
 type Answer = { did: WorkCorrectionChange } | { reason: string; text: string };
+interface Refused { step: CorrectStep; reason: string; text: string }
+
+/** What was refused, each with its computer where several were asked. */
+const telling = (refused: Refused[], asked: CorrectStep[]): string => {
+  const several = new Set(asked.map((s) => s.hostKey)).size > 1;
+  return refused.map((r) => (several ? `On ${hostInText(r.step.hostLabel)}: ${r.text}` : r.text)).join(' ');
+};
 
 function createPieceCorrections() {
   let busy = $state(false);
@@ -24,8 +31,8 @@ function createPieceCorrections() {
   let said = $state('');
   let turn = 0;
 
-  async function ask({ hostKey, project, piece, part, belongs, seen }: CorrectStep): Promise<Answer> {
-    const r = await tryRequest<unknown>('piece:correct', { hostKey, project, piece, part, belongs, seen }, { timeoutMs: REQUEST_TIMEOUT_MS });
+  async function ask({ hostKey, project, piece, part, belongs, seen, again }: CorrectStep): Promise<Answer> {
+    const r = await tryRequest<unknown>('piece:correct', { hostKey, project, piece, part, belongs, seen, ...(again ? { again } : {}) }, { timeoutMs: REQUEST_TIMEOUT_MS });
     if (r.ok) return { did: parseCorrectionChange(r.value) };
     const reason = r.error.code === 'backend' ? String((r.error.payload as { code?: unknown } | undefined)?.code ?? 'failed') : 'no-word';
     if (reason === 'no-word') return { reason, text: NO_WORD };
@@ -54,27 +61,23 @@ function createPieceCorrections() {
    */
   const correct = (at: string, steps: CorrectStep[], known: Array<WorkCorrection & { hostKey: string }>, words: string): Promise<boolean> => change(async () => {
     const back: CorrectStep[] = [];
-    const refused: Array<{ step: CorrectStep; reason: string; text: string }> = [];
+    const refused: Refused[] = [];
     let made = 0;
     for (const step of steps) {
+      // On a host a task is taken out of here only once it is where it was to go. The other hosts go on.
+      if (refused.some((r) => r.step.hostKey === step.hostKey)) continue;
       const a = await ask(step);
-      if ('did' in a) {
-        made++;
-        back.unshift(...undoSteps(step, a.did, known.filter((c) => c.hostKey === step.hostKey && c.part === step.part)));
-        continue;
-      }
-      refused.push({ step, ...a });
-      // A task is taken out of here only once it is where it was to go.
-      if (step.belongs === true && steps.some((s) => s.hostKey === step.hostKey && s.belongs === false)) break;
+      if (!('did' in a)) { refused.push({ step, ...a }); continue; }
+      made++;
+      const undone = undoStep(step, a.did, known.filter((c) => c.hostKey === step.hostKey));
+      if (undone) back.unshift(undone);
     }
     // A host that does not list it here has nothing to take out.
     const told = refused.filter((r) => !(made > 0 && r.reason === 'not-found' && r.step.belongs === false));
     if (back.length > 0) undo = { text: words, steps: back };
     if (made > 0) said = words;
-    if (told.length > 0) {
-      const several = new Set(steps.map((s) => s.hostKey)).size > 1;
-      fault = { at, text: told.map((r) => (several ? `On ${hostInText(r.step.hostLabel)}: ${r.text}` : r.text)).join(' ') };
-    } else if (steps.length === 0) fault = { at, text: 'Nothing was changed. Its computer is not connected.' };
+    if (told.length > 0) fault = { at, text: telling(told, steps) };
+    else if (steps.length === 0) fault = { at, text: 'Nothing was changed. Its computer is not connected.' };
     return made > 0 && told.length === 0;
   });
 
@@ -86,16 +89,27 @@ function createPieceCorrections() {
     get undoable(): { text: string } | null { return undo; },
     get undoFault(): string | null { return fault?.at === 'undo' ? fault.text : null; },
     correct,
-    /** What could not be undone stays to be tried again. */
+    /** Each host by itself. What could not be undone on one stays to be tried again. */
     undo: (): Promise<boolean> => change(async () => {
-      while (undo) {
-        const [step, ...rest] = undo.steps;
+      const from = undo;
+      if (!from) return false;
+      const refused: Refused[] = [];
+      const left: CorrectStep[] = [];
+      for (const step of from.steps) {
+        // What was done first on a host is undone last there.
+        if (refused.some((r) => r.step.hostKey === step.hostKey)) { left.push(step); continue; }
         const a = await ask(step);
-        if (!('did' in a)) { fault = { at: 'undo', text: a.text }; return false; }
-        undo = rest.length > 0 ? { ...undo, steps: rest } : null;
+        if ('did' in a) continue;
+        refused.push({ step, ...a });
+        left.push(step);
       }
-      said = 'It is as it was before.';
-      return true;
+      if (left.length === 0) said = 'It is as it was before.';
+      // Unless it was put away meanwhile.
+      if (undo === from) {
+        undo = left.length > 0 ? { ...from, steps: left } : null;
+        if (left.length > 0) fault = { at: 'undo', text: telling(refused, from.steps) };
+      }
+      return left.length === 0;
     }),
     forgetUndo() {
       undo = null;

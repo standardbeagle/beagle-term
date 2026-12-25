@@ -128,9 +128,12 @@ describe('what belongs to a piece, corrected', () => {
     pressIn(part('Pull request #41'), 'Put elsewhere');
     await submit('piece-move');
     expect(words(at('piece-move'))).toContain('Choose where it belongs.');
+    expect(at('piece-move-to').getAttribute('aria-invalid')).toBe('true');
     choose(at('piece-move-to'), 'new');
     await submit('piece-move');
     expect(words(at('piece-move'))).toContain('Give the name of a branch, without spaces.');
+    expect(at('piece-move-to').getAttribute('aria-invalid')).toBeNull();
+    expect(host.querySelector(`#${at('piece-move-branch').getAttribute('aria-describedby')}`)?.textContent).toContain('without spaces');
     expect(changes()).toEqual([]);
     choose(at('piece-move-to'), 'branch:feat/passkeys');
     await submit('piece-move');
@@ -138,6 +141,53 @@ describe('what belongs to a piece, corrected', () => {
     await openPiece('Move sign-in to passkeys');
     expect(words(at('plan-detail'))).toContain('#41you put it here');
     expect(words(at('piece-said'))).toContain('Pull request #41: you put it here.');
+  });
+
+  it('is undone in one request for each change, with all it had replaced', async () => {
+    const s = scenes.normal();
+    await show(s);
+    const project = projectPlanStore.overview!.projects.find((p) => p.pieces.some((x) => x.id === 'branch:feat/rate-limits'))!;
+    const say = (belongs: boolean, piece: string, seen: string | null) =>
+      pieceCorrections.correct('x', [{ hostKey: 'local', hostLabel: '', project: project.parts[0].key, piece, part: 'pr:41', belongs, seen }], [], 'Done.');
+    const last = () => s.corrected!.said.at(-1)!.version;
+    await say(false, 'branch:feat/rate-limits', null);
+    await say(true, 'branch:feat/passkeys', last());
+    const before = structuredClone(s.corrected!.said);
+    await say(true, 'branch:feat/rate-limits', last());
+    expect(s.corrected!.said).toHaveLength(1);
+    expect(await pieceCorrections.undo()).toBe(true);
+    const byVersion = (a: { version: string }, b: { version: string }) => (a.version < b.version ? -1 : 1);
+    expect([...s.corrected!.said].sort(byVersion)).toEqual(before.sort(byVersion));
+    expect(changes()).toHaveLength(4);
+  });
+
+  it('on one host goes on when another refuses, and so does the way back', async () => {
+    await show(scenes.normal());
+    const refusing = new Set(['far']);
+    const kept: string[] = [];
+    world.answer = async (type, p) => {
+      if (type !== 'piece:correct') return answerPlan(scenes.normal(), type, p);
+      if (refusing.has(String(p.hostKey))) throw refusal('failed', `${p.hostKey} said no`);
+      kept.push(`${p.hostKey} ${p.piece} ${p.belongs}`);
+      return { hostKey: p.hostKey, set: p.belongs === null ? null : { part: p.part, piece: p.piece, belongs: p.belongs, at: 1, version: `${p.hostKey} ${p.piece}` }, removed: [] };
+    };
+    const step = (hostKey: string, piece: string, belongs: boolean) => ({ hostKey, hostLabel: hostKey, project: 'k', piece, part: 'task:k', belongs, seen: null });
+    const move = [step('far', 'branch:y', true), step('near', 'branch:y', true), step('far', 'branch:x', false), step('near', 'branch:x', false)];
+    expect(await pieceCorrections.correct('x', move, [], 'Moved.')).toBe(false);
+    expect(kept).toEqual(['near branch:y true', 'near branch:x false']);
+    expect(pieceCorrections.faultAt('x')).toMatch(/^On .*far.*: far said no\.$/);
+
+    refusing.clear();
+    await pieceCorrections.correct('x', move, [], 'Moved.');
+    kept.length = 0;
+    refusing.add('near');
+    expect(await pieceCorrections.undo()).toBe(false);
+    expect(kept).toEqual(['far branch:x null', 'far branch:y null']);
+    expect(pieceCorrections.undoFault).toContain('near said no');
+    refusing.clear();
+    expect(await pieceCorrections.undo()).toBe(true);
+    expect(kept.slice(2)).toEqual(['near branch:x null', 'near branch:y null']);
+    expect(pieceCorrections.undoable).toBeNull();
   });
 
   it('that somebody was faster with says so there, and changes nothing', async () => {
