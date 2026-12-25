@@ -444,6 +444,9 @@ public sealed partial class ConversationFollowTests : IDisposable
         await AskAsync(rig, "old");
         foreach (var sender in new[] { PostRpcHandler.ReplySenderName, "BeagleTerm" })
             Assert.True((await rig.Messages.SendFromDaemonAsync(P("old"), sender, "while it ran", typed: false, CancellationToken.None)).Delivered);
+        var elsewhere = new ProcessMailboxes.Sender("build/beagleterm", null, null, "BeagleTerm", "c1", Host: "build", HostId: "h1");
+        Assert.Equal(ProcessMailboxes.EnqueueResult.Ok, rig.Messages.Mailboxes.Enqueue(
+            new("n1", "n1", null, elsewhere, rig.Messages.CurrentAddress(P("old"))!, P("old"), "not read there", "mailbox", DateTime.UtcNow)));
         if (end == "no-daemon")
         {
             rig.Follow.Freeze();

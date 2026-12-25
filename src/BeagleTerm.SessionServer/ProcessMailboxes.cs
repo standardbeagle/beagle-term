@@ -242,9 +242,9 @@ internal sealed class ProcessMailboxes
     private bool IsKept(Message m) => MailboxStore.KeyOf(m) is var process && (Keeps(process) || (IsUsers(m) && KeepsUsers(process)));
 
     /// <summary>The user said it: no process sent it, and it is no note of BeagleTerm's own (a shutdown, a machine in overuse).
-    /// Told by the address: the file keeps no connection id.</summary>
+    /// Told by the address, which has the host before it when another host's BeagleTerm wrote: the file keeps no connection id.</summary>
     private static bool IsUsers(Message m) => m.From is { ProcessId: null } from
-        && (from.Address != "beagleterm" || from.Name == Posts.PostRpcHandler.ReplySenderName || AnswerOf(m) is not null);
+        && (!(from.Address == "beagleterm" || (from.Host is not null && from.Address.EndsWith("/beagleterm", StringComparison.Ordinal))) || from.Name == Posts.PostRpcHandler.ReplySenderName || AnswerOf(m) is not null);
 
     /// <summary>
     /// Called, outside the lock, with an ended process before mail the user sent it is dropped: whoever knows what it asked may
