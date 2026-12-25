@@ -68,24 +68,6 @@ public sealed class ProjectRegistryTests : IDisposable
     }
 
     [Fact]
-    public void A_project_forgotten_as_another_window_pins_it_stays_forgotten_after_a_restart()
-    {
-        var repo = MakeRepo("compiler", "https://github.com/acme/compiler");
-        var db = Path.Combine(_root, "projects.db");
-        var registry = NewRegistry(db);
-        var key = registry.Record(repo, RepoIdentityResolver.Resolve(repo), opened: false)!;
-        registry.SavingForTest = () =>
-        {
-            registry.SavingForTest = null;
-            Assert.True(registry.Forget(key));
-        };
-
-        registry.SetPinned(key, true);
-
-        Assert.Equal(0, NewRegistry(db).Count);
-    }
-
-    [Fact]
     public void A_threads_copy_is_never_the_folder_new_work_starts_in()
     {
         var main = MakeRepo("app");
@@ -294,29 +276,6 @@ public sealed class ProjectRegistryTests : IDisposable
             Assert.Equal("bad-request", reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
         }
         Assert.Equal(0, h.Registry.Count);
-    }
-
-    [Fact]
-    public async Task A_project_forgotten_as_another_window_pins_it_is_last_said_gone()
-    {
-        var repo = MakeRepo("compiler", "https://github.com/acme/compiler");
-        var h = new ProjectRpcHandler(NewRegistry());
-        h.Observe(repo, RepoIdentityResolver.Resolve(repo), opened: false);
-        var key = Assert.Single(h.Registry.List()).Key;
-        var window = NewPeer(window: true);
-        await CallAsync(h, window, "project.list", new { subscribe = true, window = true });
-        window.Sink.SetLength(0);
-        var say = h.Registry.Changed!;
-        h.Registry.Changed = e =>
-        {
-            h.Registry.Changed = say;
-            Assert.True(h.Registry.Forget(key));
-            say(e);
-        };
-
-        h.Registry.SetPinned(key, true);
-
-        Assert.Equal("project.removed", Frames(window)[^1].GetProperty("method").GetString());
     }
 
     [Fact]

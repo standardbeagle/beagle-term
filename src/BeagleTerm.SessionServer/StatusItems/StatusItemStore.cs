@@ -137,6 +137,9 @@ internal sealed class StatusItemStore
     /// <summary>Puts a configured item; <paramref name="order"/> is its place among the configured ones.</summary>
     public void PutConfigured(StatusItem item)
     {
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("status.item.writing");
+#endif
         bool changed;
         lock (_gate)
         {
@@ -176,6 +179,9 @@ internal sealed class StatusItemStore
 
     public bool Remove(string id)
     {
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("status.item.writing");
+#endif
         bool removed;
         lock (_gate) removed = _items.Remove(id);
         if (removed) Changed?.Invoke();

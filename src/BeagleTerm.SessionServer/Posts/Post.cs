@@ -128,6 +128,18 @@ internal sealed record Post(
     public DateTime? ClearedAt { get; init; }
 
     /// <summary>
+    /// The client a question was dismissed on (<see cref="ClientKinds"/>). Its own field, because <see cref="Resolved"/> keeps the first
+    /// reason: of a question whose terminal had ended first, nothing said that the user took it away, or where.
+    /// </summary>
+    public string? DismissedOn { get; init; }
+
+    /// <summary>
+    /// The processes that asked under its <see cref="Key"/> before the one that does now: one that still waits is told that its question
+    /// was replaced, however late it comes. Null when there were none.
+    /// </summary>
+    public IReadOnlyList<string>? AskedBefore { get; init; }
+
+    /// <summary>
     /// When what it says now was posted: a post replaced under its <see cref="Key"/> keeps its id and <see cref="CreatedAt"/>, and what the
     /// user was writing was for the one before. Unlike <see cref="UpdatedAt"/> it stands when the post is read or settled. Null in a file
     /// from before it was kept.
@@ -186,7 +198,7 @@ internal sealed record Post(
         string Said(Post p) => JsonSerializer.Serialize(p with
         {
             From = asked.From, ReadAt = null, ClearedAt = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null, DismissedAt = null,
-            Answer = null, Cwd = null, Repo = null, Routing = null,
+            Answer = null, Cwd = null, Repo = null, Routing = null, AskedBefore = null,
             Surface = p.Surface is null ? null : p.Surface with { Placement = "" },
             Round = p.Round is null ? null : p.Round with
             {

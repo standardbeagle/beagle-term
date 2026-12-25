@@ -134,6 +134,12 @@ sealed class Peer
 
     public JsonElement? Reply(int id) => _sink.Reply(id);
 
+    /// <summary>The last notification of <paramref name="method"/>.</summary>
+    public JsonElement? Told(string method) => _sink.Told(method);
+
+    /// <summary>The notifications it was sent, in order.</summary>
+    public IReadOnlyList<JsonElement> Notices => _sink.Notices;
+
     /// <summary>Completes when the daemon has written another whole frame. Take it before looking for a reply, so one
     /// written in between is not waited for.</summary>
     public Task NextFrame => _sink.NextFrame;
@@ -144,9 +150,19 @@ sealed class Peer
         private readonly object _gate = new();
         private readonly List<byte> _partial = [];
         private readonly Dictionary<int, JsonElement> _replies = [];
+        private readonly List<JsonElement> _notices = [];
         private TaskCompletionSource _next = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task NextFrame { get { lock (_gate) return _next.Task; } }
+        public IReadOnlyList<JsonElement> Notices { get { lock (_gate) return [.. _notices]; } }
+        public JsonElement? Told(string method)
+        {
+            lock (_gate)
+            {
+                var last = _notices.FindLastIndex(n => n.GetProperty("method").GetString() == method);
+                return last < 0 ? null : _notices[last];
+            }
+        }
         public JsonElement? Reply(int id) { lock (_gate) return _replies.TryGetValue(id, out var frame) ? frame : null; }
 
         private void Take(ReadOnlySpan<byte> bytes)
@@ -161,6 +177,7 @@ sealed class Peer
                     {
                         var frame = JsonSerializer.Deserialize<JsonElement>(_partial.ToArray());
                         if (frame.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.Number) _replies.TryAdd(i.GetInt32(), frame);
+                        else if (frame.TryGetProperty("method", out _)) _notices.Add(frame);
                         framed = true;
                     }
                     _partial.Clear();
