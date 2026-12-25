@@ -11,6 +11,7 @@ What every machine's tman runs, and the agent slots BeagleTerm takes, are in
 | Which daemon owns it | `src/BeagleTerm.SessionServer/Fleet/FleetHome.cs` |
 | Leases on disk (the owner's restart) | `FleetLeaseFile`, `fleet-leases.json` beside the resource list |
 | `fleet.*` RPCs, identity, forwarding | `src/BeagleTerm.SessionServer/Fleet/FleetRpcHandler.cs` |
+| Leases that look stuck | `FleetStuckLeases.cs` (`StuckLeaseRule`), on the aggregating daemon |
 | Resource list on disk | `FleetResourceFile`, at `BeagleTermPaths.FleetResourcesPath` (`<data dir>/fleet-resources.json`, per instance) |
 | Window relay of a remote daemon's request | `src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Fleet.cs` |
 | Dock section | `FleetMessageHandler` (`fleet:status`, `fleet:release`), `stores/fleet-leases.svelte.ts`, `DockSidebar.svelte` |
@@ -43,13 +44,13 @@ window finds the home by asking each daemon it holds `fleet.home` (`{owner, decl
 answered by every daemon without forwarding): a declared home wins, else the local daemon. A lease
 relayed from the window's own local daemon is held as host `window-<computer>`.
 
-Forwards come in two planes, and the forwarding daemon names which (`fleet.forwardRequested`'s
-`plane`, `FleetRpcHandler.PlaneOf`): `lease` (lease, renew, release, status, resources) goes to the
-home; `allocation` (allocation, reserve, unreserve, cancel, stats, overuseReply) goes to the
-**aggregator**, the daemon whose `fleet.home` says `aggregates: true` — the window's local daemon.
-With a hub named those are different daemons, and sending both to the home handed an agent's over-use
-reply from the hub straight back to the hub, which answered `unreachable` while the incident (raised
-by the window's local daemon) escalated to the user. With no connected aggregator the forward fails
+Forwards come in three planes. The forwarding daemon sets `fleet.forwardRequested`'s `plane` through
+`FleetRpcHandler.PlaneOf` for `lease` and `allocation`, and through `AskWindowAsync` for `host`: `lease` (lease, renew, release, status, resources) goes to the
+home; `allocation` (allocation, reserve, unreserve, cancel, stats, overuseReply, startNow, prio) goes
+to the **aggregator**, the daemon whose `fleet.home` says `aggregates: true` — the window's local
+daemon; and `host` covers `fleet.hostRead` (see [fleet-allocation.md](fleet-allocation.md)).
+When a hub is configured, the lease home and the allocation aggregator are different daemons. An
+over-use reply goes to the aggregator that raised the incident. With no connected aggregator the forward fails
 `unreachable`; a forward is never performed on the daemon it came from. The dock's lease list
 and its release go to the home too, and the window subscribes to the home's `fleet.*` events.
 
@@ -103,22 +104,65 @@ alive renews and keeps its machine or its place; one that is gone stops renewing
 any other. Before, they were dropped, and every waiter had to ask again behind whoever asked first.
 A lease that is still not found (`not-found`) is asked for again by name, as before. Resources are kept.
 
+## A lease that looks stuck
+
+A lease lives as long as the command that holds it, so a command that hangs (an ssh nobody answers) holds
+its machine for good: it renews on time, and nothing else about it changes. The fact and the judgement are apart:
+
+- **The fact is the holder's.** On Linux, `bctl fleet lease … -- command` reads its command's process tree from
+  `/proc` at every renewal and says whether it did anything: used CPU, read or wrote, started or lost a process
+  (`fleet.renew {active}`). The table keeps when it last did, and after 10 minutes of nothing says so
+  (`quietSince`, the `fleet.activity` event). A holder that cannot measure sends nothing, and the lease is `measured: false`.
+- **The judgement is `StuckLeaseRule`**, on the aggregating daemon, which also sees what tman runs everywhere.
+  A command that waits quietly for a run is doing its job, so these count as the lease's work: an active run on the
+  leased machine, and a run its holder started, or has waiting in a queue, on any machine. Starting a run is work, so one
+  queued after the command fell silent is something else its terminal does, and does not count.
+
+| Lease | Looks stuck after |
+|---|---|
+| command silent, no work of its own, and the machine measured idle (under 1 core beyond tman's bookings) | 30 min |
+| the same, but the machine is busy with something else or cannot be read | 2 h |
+| command not measured (Windows, macOS, an older bctl, a lease with no command) | 2 h of measured idleness with no work of its own; never while the machine is busy or cannot be read |
+
+Nothing is said in the first 10 minutes a lease is watched: a daemon that has just started has not read every machine.
+The check goes by silence, never by how long the lease has been held. One limit, stated: a command that polls
+(a loop around `sleep`) is working as far as this can tell.
+
+What happens then, and never more than this:
+
+1. It is marked `stuck {since, measured, stage, incident, waiting, reply, replyNote, escalated}` on the lease's allocation: "looks
+   stuck" in the Fleet panel, the rail's leases and the Agents list, in the holder's why-line, and in `bctl fleet status` and `top`.
+2. Its holder gets one message, in its mailbox on whatever host it is on; one that cannot be delivered is tried again
+   every 5 minutes, one that may have arrived is not. It answers with `bctl fleet overuse reply sl-… --action …` (MCP
+   `fleet_overuse_reply`), the over-use check's words: `finishing` stands the check down. Only the terminal that holds the lease may answer.
+3. The user is asked only when it merits it: somebody has waited for the machine for 15 minutes with no answer
+   (`no-reply`), or the holder could not be told (`no-agent`), or said `killed` and still holds it (`not-killed`), or it asked for
+   the user (`needs-user`). The question goes away when the lease ends, its command works again, or nobody waits.
+
+The check goes only by what it knows now: a copy of the owner's leases that its window has not renewed for 12 minutes, or a machine not read
+for 5, is not judged, and after its computer slept it watches 10 minutes again first. What it said is kept in memory, as the over-use
+check's incidents are: after the daemon restarts, a lease still silent gets one more message.
+
+Nothing is released or stopped by the check; Release is the user's and the holder's. When the command works again, or a run of its own does,
+the mark goes, and a later silence is a new one. `BEAGLE_FLEET_OVERUSE=off` switches it off with the over-use check. The rule's model is
+`tests/Statewalk/models/lease-stuck.kdl` ([its page](../states/lease-stuck.md)).
+
 ## Wire (daemon JSON-RPC, all `Unordered`)
 
 | Method | Params | Result |
 |---|---|---|
 | `fleet.lease` | `target` (name or kind), `reason?`, `ttlMs?`, `whileConnected?` | `{lease}` |
-| `fleet.renew` | `leaseId`, `ttlMs?`, `waitMs?` (≤ 25 s: long-poll while queued), `whileConnected?` | `{lease}` |
-| `fleet.release` | `leaseId` or `all: true`; `force: "user"` from a window | `{released: [lease]}` |
+| `fleet.renew` | `leaseId`, `ttlMs?`, `waitMs?` (≤ 25 s: long-poll while queued), `whileConnected?`, `active?` (whether the command holding it did anything since the last renewal) | `{lease}` |
+| `fleet.release` | `leaseId`, `all: true`, or `only: true` (releases the caller's single lease; refused with `data.reason: "ambiguous"` and `data.leases` if more than one); `force: "user"` from a window | `{released: [lease]}` |
 | `fleet.status` | — | `{owner, resources: [{name, kind, capacity, held}], leases}` |
 | `fleet.resources` / `fleet.addResource {name, kind, capacity?}` / `fleet.removeResource {name}` | | `{resources}` |
-| `fleet.home` | — (never forwarded) | `{owner, declared, decided, hub}` |
-| `fleet.leaseRows` | `hub?`, `status` (the home's `fleet.status` reply); window only | `{used}` |
+| `fleet.home` | — (never forwarded) | `{owner, declared, decided, hub, aggregates}` |
+| `fleet.leaseRows` | `hub?`, `hubAddress?` (what a message to the home's own terminals is addressed to), `status` (the home's `fleet.status` reply); window only | `{used}` |
 | `fleet.forwardResult` | `forwardId`, `ok`, `result?`, `reason?` (window → remote daemon) | `{settled}` |
 
 A lease is `{id, target, resource, kind, state: held|queued, reason, holder: {host, processId, name},
-requestedAt, grantedAt, expiresAt, position, mine}`. Errors carry `data.reason`: `bad-request`,
+requestedAt, grantedAt, expiresAt, position, mine, measured, quietSince}`. Errors carry `data.reason`: `bad-request`,
 `no-identity`, `unknown`, `busy`, `not-found`, `not-yours`, `in-use`, `invalid`, `not-saved`,
 `no-window`, `timeout`, `window-gone`, `unreachable`, `failed`.
 
-Events (`fleet.queued`, `fleet.leased`, `fleet.released`) are in [events.md](events.md).
+Events (`fleet.queued`, `fleet.leased`, `fleet.released`, `fleet.activity`) are in [events.md](events.md).

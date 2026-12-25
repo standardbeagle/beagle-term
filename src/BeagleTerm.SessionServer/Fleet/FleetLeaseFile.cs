@@ -17,7 +17,8 @@ internal sealed class FleetLeaseFile(string path)
     private sealed record Doc(int Version, List<Entry>? Leases);
 
     private sealed record Entry(string? Id, string? Host, string? ProcessId, string? Name, string? Target, string? Reason,
-        string? State, string? Resource, long? RequestedAt, long? GrantedAt, long? LastSeenAt, long? TtlMs);
+        string? State, string? Resource, long? RequestedAt, long? GrantedAt, long? LastSeenAt, long? TtlMs,
+        long? ActiveAt = null);
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
@@ -45,7 +46,8 @@ internal sealed class FleetLeaseFile(string path)
                     DateTimeOffset.FromUnixTimeMilliseconds(e.RequestedAt.Value),
                     e.GrantedAt is { } g ? DateTimeOffset.FromUnixTimeMilliseconds(g) : null,
                     DateTimeOffset.FromUnixTimeMilliseconds(e.LastSeenAt.Value),
-                    e.TtlMs is > 0 ? TimeSpan.FromMilliseconds(e.TtlMs.Value) : null));
+                    e.TtlMs is > 0 ? TimeSpan.FromMilliseconds(e.TtlMs.Value) : null,
+                    e.ActiveAt is { } a ? DateTimeOffset.FromUnixTimeMilliseconds(a) : null));
             }
             return list;
         }
@@ -67,14 +69,14 @@ internal sealed class FleetLeaseFile(string path)
                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
                 var doc = new Doc(1, leases.Select(l => new Entry(l.Id, l.Host, l.ProcessId, l.Name, l.Target, l.Reason, l.State, l.Resource,
                     l.RequestedAt.ToUnixTimeMilliseconds(), l.GrantedAt?.ToUnixTimeMilliseconds(), l.LastSeenAt.ToUnixTimeMilliseconds(),
-                    l.Ttl is { } t ? (long)t.TotalMilliseconds : null)).ToList());
+                    l.Ttl is { } t ? (long)t.TotalMilliseconds : null, l.ActiveAt?.ToUnixTimeMilliseconds())).ToList());
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(doc, Json);
                 using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
                     fs.Write(bytes);
                     fs.Flush(flushToDisk: true);
                 }
-                File.Move(tmp, path, overwrite: true);
+                SharedFile.Replace(tmp, path);
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

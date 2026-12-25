@@ -25,6 +25,7 @@ public class LeftoverReapLinuxTests
     {
         var psi = new ProcessStartInfo("/bin/bash")
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             ArgumentList = { "-c", $"export CLAUDE_PID=$$ {exports}; setsid tail -f /dev/null </dev/null >/dev/null 2>&1 & echo $!" },
             RedirectStandardOutput = true,
             UseShellExecute = false,
@@ -46,6 +47,7 @@ public class LeftoverReapLinuxTests
             + "p=subprocess.Popen(['tail','-f','/dev/null']); print(p.pid, flush=True); time.sleep(600)";
         var psi = new ProcessStartInfo("/bin/bash")
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             ArgumentList = { "-c", $"export CLAUDE_PID=$$ {exports}; setsid python3 -c \"{job}\" </dev/null 2>/dev/null & echo $!; sleep 0.5" },
             RedirectStandardOutput = true,
             UseShellExecute = false,
@@ -113,7 +115,7 @@ public class LeftoverReapLinuxTests
             var tmanRun = await OrphanTailAsync($"BEAGLE_PROCESS_ID=term-a BEAGLETERM_INSTANCE={instance} TMAN_RUN_ID=r-test");
             var otherInstance = await OrphanTailAsync("BEAGLE_PROCESS_ID=term-a BEAGLETERM_INSTANCE=someoneelse");
             pids.AddRange([leftover, tmanRun, otherInstance]);
-            var psi = new ProcessStartInfo("tail") { ArgumentList = { "-f", "/dev/null" }, UseShellExecute = false };
+            var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("tail")) { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "-f", "/dev/null" }, UseShellExecute = false };
             foreach (var v in Scrubbed) psi.Environment.Remove(v);
             unrelated = Process.Start(psi)!;
 

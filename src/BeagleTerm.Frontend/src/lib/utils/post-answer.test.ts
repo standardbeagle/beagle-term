@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerSummary, awaitsWord, choicesOfDraft, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions } from './post-answer';
+import { acceptedWord, answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, unsentWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, takesOwnWords, formAnswer } from './post-answer';
 import { parsePost, type Post } from '$lib/stores/posts.svelte';
 
 const base = (extra: Record<string, unknown> = {}): Post =>
@@ -11,6 +11,22 @@ const question = {
   multiple: false,
   freeText: true
 };
+
+describe('a press that was accepted', () => {
+  const actions = [{ id: 'ok', label: 'Approve', effect: 'event' }, { id: 'log', label: 'Show log', effect: 'open-file:/tmp/a.log' }];
+  const pressed = (actionId: string, said?: string) => ({ actionId, at: '2026-12-01T09:00:00Z', said });
+
+  it('is said in the words of the daemon that did it, else by who was told', () => {
+    expect(acceptedWord(base({ actions }))).toBeNull();
+    expect(acceptedWord(base({ actions, pressed: pressed('ok', 'Trusted: app.') }))).toBe('Trusted: app.');
+    expect(acceptedWord(base({ actions, from: { processId: 'p', name: 'claude' }, pressed: pressed('ok') }))).toBe('Sent to claude: Approve.');
+    expect(acceptedWord(base({ actions, from: { processId: null, name: 'BeagleTerm' }, pressed: pressed('ok') }))).toBe('Sent: Approve.');
+  });
+
+  it('is not said for a button that opens a file: that shows for itself', () => {
+    expect(acceptedWord(base({ actions, pressed: pressed('log') }))).toBeNull();
+  });
+});
 
 describe('post answers', () => {
   it('a notice from a daemon before posts parses as an open post that asks nothing', () => {
@@ -25,6 +41,37 @@ describe('post answers', () => {
     expect(initialChoices(base({ question }).question)).toEqual(['pg']);
     expect(initialChoices(base({ question: { ...question, recommended: ['pg', 'sqlite'] } }).question)).toEqual(['pg']);
     expect(initialChoices(base({ question: { ...question, multiple: true, recommended: ['pg', 'sqlite', 'nope'] } }).question)).toEqual(['pg', 'sqlite']);
+  });
+
+  it('words sent alone go with no option: the untouched recommendation is taken off as the first is written', () => {
+    const q = base({ question }).question;
+    expect(choicesWhileWriting(q, ['pg'], '', 'neither', false)).toEqual([]);
+    expect(choicesWhileWriting(q, [], 'n', 'neither', false)).toEqual([]);
+    expect(choicesWhileWriting(q, [], 'n', '', false)).toEqual(['pg']); // and back when the field is empty again
+    expect(choicesWhileWriting(q, ['sqlite'], '', 'and WAL', true)).toEqual(['sqlite']); // what the user chose stays
+    expect(choicesWhileWriting(q, ['pg'], '', 'after lunch', true)).toEqual(['pg']); // the recommended one too
+    expect(choicesWhileWriting(q, [], 'n', '', true)).toEqual([]);
+    expect(choicesWhileWriting(base({ question: { ...question, recommended: [] } }).question, [], '', 'x', false)).toEqual([]);
+  });
+
+  it('knows a surface that ends with the own-words field by its form, and no other kind', () => {
+    const form = (...names: unknown[]) => ({ kind: 'form', data: { fields: names.map((name) => ({ name })) } });
+    expect(takesOwnWords(form('host', 'comment'))).toBe(true);
+    expect(takesOwnWords(form('host'))).toBe(false);
+    expect(takesOwnWords({ kind: 'form', data: { fields: [null] } })).toBe(false);
+    expect(takesOwnWords({ kind: 'form', data: {} })).toBe(false);
+    expect(takesOwnWords({ kind: 'table', data: { fields: [{ name: 'comment' }] } })).toBe(false);
+    expect(takesOwnWords({ kind: 'form', data: null })).toBe(false);
+    expect(takesOwnWords(null)).toBe(false);
+  });
+
+  it('sends the words alone without the choices a form came filled in with', () => {
+    const form = { kind: 'form', data: { fields: [{ name: 'region' }, { name: 'comment' }] } };
+    const filled = { region: 'eu', comment: 'neither' };
+    expect(formAnswer(form, 'own-words', filled)).toEqual({ comment: 'neither' });
+    expect(formAnswer(form, 'approve', filled)).toEqual(filled);
+    // An asker's own action of that name, on a form without the field.
+    expect(formAnswer({ kind: 'form', data: { fields: [{ name: 'region' }] } }, 'own-words', { region: 'eu' })).toEqual({ region: 'eu' });
   });
 
   it('says what was answered and how it reached the agent', () => {
@@ -46,6 +93,11 @@ describe('post answers', () => {
     expect(closedWord(base({ question, state: 'dismissed' }))).toBe('Dismissed without an answer.');
     expect(closedWord(base({ question, state: 'withdrawn' }))).toBe('Withdrawn by the agent that asked.');
     expect(closedWord(base({ question, resolved: { reason: 'poster-gone', at: 'x' } }))).toMatch(/nobody is left/);
+    expect(unsentWord(base({ question, answerable: true }))).toBeNull();
+    expect(unsentWord(base({ question, answerable: false }))).toMatch(/^Not sent: its terminal ended/);
+    expect(unsentWord(base({ question, answerable: false, resolved: { reason: 'answered', at: 'x' } }))).toBe('Not sent: this no longer takes a reply.');
+    expect(unsentWord(base({ question, answerable: false, state: 'dismissed' }))).toBeNull();
+    expect(unsentWord({ ...base({ question, answerable: false }), answerWaits: true })).toBeNull();
     expect(closedWord(base())).toBeNull();
   });
 

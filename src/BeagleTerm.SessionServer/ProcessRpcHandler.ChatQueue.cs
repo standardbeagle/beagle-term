@@ -37,25 +37,73 @@ internal sealed partial class ProcessRpcHandler
         set => _chatQueue.UpgradeHolds = value;
     }
 
+    /// <summary>Who marks waiting messages that look like separate work (<see cref="SessionServer.EnableThreadJudge"/>).</summary>
+    internal void UseThreadJudge(ThreadJudge judge, ThreadJudgeCounts counts, ThreadJudgeModes modes, Func<string, string?> projectKeyOf)
+    {
+        // A chat never changes its folder, and finding the project of one can start git.
+        var keys = new ConcurrentDictionary<string, string?>(StringComparer.Ordinal);
+        string? KeyOf(string chatId)
+        {
+            if (!_processIndex.TryGetValue(chatId, out var chat) || chat.LaunchCwd is not { Length: > 0 } cwd) return null;
+            return keys.GetOrAdd(cwd, static (folder, find) =>
+            {
+                try { return find(folder); }
+                catch (Exception ex) { RpcErrorScrub.LogFault("thread judge project", ex); return null; }
+            }, projectKeyOf);
+        }
+        string? SettingOf(string chatId) => _processIndex.TryGetValue(chatId, out var chat)
+            && _sessionManagers.TryGetValue(chat.Model.SessionManagerId, out var sm) ? sm.ClaudeThreadsSetting : null;
+        _chatQueue.JudgeModeOf = chatId => modes.Get(KeyOf(chatId), SettingOf(chatId));
+        _chatQueue.SetJudgeMode = (chatId, mode) =>
+        {
+            if (!modes.Set(KeyOf(chatId), mode)) return false;
+            // The project's other chats show the same choice.
+            foreach (var other in _queuedChats.Keys)
+                if (other != chatId) _chatQueue.AnnounceJudge(other);
+            return true;
+        };
+        _chatQueue.JudgeCounts = counts;
+        _chatQueue.Judge = judge;
+        foreach (var chatId in _queuedChats.Keys) _chatQueue.AnnounceJudge(chatId);
+    }
+
     private void InitChatQueue()
     {
         _claudeQueue = new ClaudeChatQueueAgent(new ClaudeChatProcesses(this));
         _chatQueue = new ChatQueueService(_claudeQueue,
             _transcripts is null ? null : new ChatQueueStore(_transcripts, ChatQueueStore.ClaudeSurface), PublishQueue,
-            log: msg => ServerLog.Log(msg));
+            log: msg => ServerLog.Log(msg))
+        {
+            ThreadHost = new ClaudeThreadHost(this),
+            ThreadStore = _transcripts is null ? null : new ChatThreadStore(_transcripts),
+        };
         _claudeQueue.Queue = _chatQueue;
         // A chat continuing in a terminal (D8) sends nothing until it is back.
-        _chatQueue.ChatHold = id => _terminalHandovers.Holds(id) ? ChatQueuePauses.InTerminal : null;
+        // One the daemon stopped (ThreadRest) sends nothing until its CLI is up again.
+        _chatQueue.ChatHold = id => _terminalHandovers.Holds(id) ? ChatQueuePauses.InTerminal : _rests.HoldText(id);
         // As with the transcripts: a queue file that cannot be read costs that queue, never the daemon. Only this
         // surface's files are read (ChatQueueStore's surface); ACP's handler reads its own.
         try { _chatQueue.LoadRecovered(); }
         catch (Exception ex) { RpcErrorScrub.LogFault("claude queue recovery", ex); }
         Register("process.queue", RpcWork.Plumbing, HandleProcessQueue);
+        Register("process.threadDiff", RpcWork.Plumbing, HandleThreadDiff);
+        Register("process.threadHint", RpcWork.Plumbing, HandleThreadHint);
+        StartRestTimer();
     }
+
+    string? IHandoverParticipant.HoldWrites() => _chatQueue.HoldWrites(ChatQueueService.HandoverSaveTimeout) ? null : ChatQueueService.HandoverNotSaved;
+    string? IHandoverParticipant.NotSaved(TimeSpan tryFor) => _chatQueue.NotSaved(tryFor);
+    void IHandoverParticipant.ResumeWrites() => _chatQueue.ResumeWrites();
+    void IHandoverParticipant.OnProcessesAdopted(IEnumerable<string> processIds) { }
+    void IHandoverParticipant.OnProcessesHandedOver(IEnumerable<string> processIds) { }
+
+    /// <summary>The daemon stops: queued prompts a held file kept off the disk are tried once more.</summary>
+    internal void SaveQueuesBeforeStop(TimeSpan within) => _chatQueue.SaveBeforeStop(within);
 
     /// <summary>Ends the queue's timers. The daemon's dispose.</summary>
     internal void DisposeChatQueue()
     {
+        _restTimer?.Dispose();
         _chatQueue.Dispose();
         _claudeQueue.Dispose();
     }
@@ -74,8 +122,13 @@ internal sealed partial class ProcessRpcHandler
     {
         var id = managed.Id;
         _queuedChats[id] = 0;
+        if (!midStream) _claudeQueue.Started(id, _rests.Get(id)?.Settings);
         managed.TurnObserved = (_, announcement) => _claudeQueue.OnTurnAnnounced(id, announcement);
-        managed.StreamWatcher = new ClaudeStreamWatcher(fact => _claudeQueue.OnOutputFact(id, fact), midStream);
+        managed.StreamWatcher = new ClaudeStreamWatcher(fact =>
+        {
+            _claudeQueue.OnOutputFact(id, fact);
+            OnRestFact(id, fact);
+        }, midStream);
     }
 
     /// <summary>
@@ -85,7 +138,7 @@ internal sealed partial class ProcessRpcHandler
     private void ExpectQueueAdoption(ManagedProcess managed, string? adoptQueueOf, string command, string[]? args)
     {
         if (adoptQueueOf is not { Length: > 0 and <= 64 } donor || donor == managed.Id) return;
-        if (TryGetLiveProcess(donor, out _) || !_chatQueue.Has(donor)) return;
+        if (TryGetLiveProcess(donor, out _) || (!_chatQueue.Has(donor) && !_chatQueue.IsThread(donor))) return;
         var argv = new List<string> { command };
         if (args is not null) argv.AddRange(args);
         _claudeQueue.ExpectAdoption(managed.Id, donor, ClaudeTurnTail.FromArgv(argv)?.SessionId);
@@ -105,7 +158,7 @@ internal sealed partial class ProcessRpcHandler
     private void OnChatExited(string processId)
     {
         if (_queuedChats.ContainsKey(processId))
-            _claudeQueue.OnExited(processId, _terminalHandovers.Holds(processId) ? ChatQueuePauses.InTerminal : null);
+            _claudeQueue.OnExited(processId, _terminalHandovers.Holds(processId) ? ChatQueuePauses.InTerminal : _rests.HoldText(processId));
     }
 
     /// <summary>The user ended the chat (kill, or the close of a recovered one): its queue and its file go.</summary>
@@ -122,8 +175,9 @@ internal sealed partial class ProcessRpcHandler
 
     /// <summary>
     /// Every change to a chat's queue: unjournaled (a statement about now, which a replay would make stale), to the
-    /// chat's holder and to every window. For a live chat it rides the process's ordered notification chain, so the
-    /// prompt just sent (<c>sent</c>) reaches the window ahead of the turn it began.
+    /// chat's holder and to every window. For a live chat it rides the process's ordered notification chain, and the
+    /// chat's output waits for a prompt just sent (<c>sent</c>), so it reaches the holder ahead of the turn it begins and
+    /// of the answer. It is published before the prompt is written (<see cref="ClaudeChatQueueAgent.StartTurn"/>).
     /// </summary>
     private void PublishQueue(string processId, ChatQueueSnapshot queue, ChatQueueItem? sent)
     {
@@ -134,22 +188,25 @@ internal sealed partial class ProcessRpcHandler
             // The prompt the daemon just handed to Claude: the window shows it as the user's message.
             sent = sent?.ToWire(),
         });
-        var targets = new List<ServerClient>();
-        if (TryGetOwnerClient(processId, out var owner)) targets.Add(owner);
-        foreach (var window in WindowClients())
-            if (targets.All(t => t.Id != window.Id)) targets.Add(window);
+        ServerClient? holder = null;
+        if (TryGetOwnerClient(processId, out var owner)) holder = owner;
+        // A thread at rest has no process to hold: its holder is the one it had when it stopped.
+        else if (_rests.Get(processId)?.HolderClientId is { } heldBy && _clients.TryGetValue(heldBy, out var last)) holder = last;
+        var onlookers = WindowClients().Where(window => window.Id != holder?.Id).ToList();
         if (_processIndex.TryGetValue(processId, out var managed))
         {
-            managed.SendOrdered(line, targets);
+            managed.SendOrdered(line, holder, onlookers, aheadOfOutput: sent is not null);
             return;
         }
-        foreach (var client in targets) _ = client.WriteLineAsync(line, CancellationToken.None);
+        if (holder is not null) _ = holder.WriteLineAsync(line, CancellationToken.None);
+        foreach (var client in onlookers) _ = client.WriteLineAsync(line, CancellationToken.None);
     }
 
     /// <summary>
     /// <c>process.queue {processId, op, text?, itemId?}</c>: the user's op on a <c>/claude</c> chat's prompt queue —
     /// <c>add</c> (Enter while a turn runs), <c>interrupt</c> (Ctrl+Enter), <c>sendNow</c>, <c>remove</c>, <c>edit</c>,
-    /// <c>resume</c>, <c>resend</c>, <c>discard</c>, as <c>acp.queue</c>. The window passes the fact; the daemon decides
+    /// <c>resume</c>, <c>resend</c>, <c>discard</c>, <c>sendUnsaved</c>, as <c>acp.queue</c>, and the thread ops (<c>thread</c>, <c>threadUndo</c>,
+    /// <c>threadBack</c>, <c>threadTell</c>, <c>threadHide</c>, <c>keepHere</c>, <c>judgeMode</c>). The window passes the fact; the daemon decides
     /// what is sent and when. Answers with the queue. A chat whose CLI is gone keeps its queue to be edited, discarded or
     /// adopted by a restart.
     /// </summary>
@@ -172,11 +229,11 @@ internal sealed partial class ProcessRpcHandler
                 return;
             }
             // What is sent into a conversation is the holding window's to decide, as process.input is.
-            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.AttachedClientId, ct, SubjectOf(managed)))
+            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.GuardedBy, ct, SubjectOf(managed)))
                 return;
         }
         // A chat in a terminal (D8) has no process, and its queue still takes prompts for when it is back.
-        else if (!_chatQueue.Has(processId) && !_terminalHandovers.Holds(processId))
+        else if (!_chatQueue.Has(processId) && !_terminalHandovers.Holds(processId) && !_rests.Holds(processId))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 $"Process '{processId}' not found", ProcessNotFoundData(processId), ct);
@@ -184,7 +241,7 @@ internal sealed partial class ProcessRpcHandler
         }
 
         // In a terminal (D8) the conversation is the terminal's: the queue takes prompts for later, and acts on nothing.
-        if (_terminalHandovers.Holds(processId) && op is "interrupt" or "sendNow" or "resend")
+        if (_terminalHandovers.Holds(processId) && op is "interrupt" or "sendNow" or "resend" or "sendUnsaved" or "threadBack")
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 "The chat is continuing in a terminal. Come back to the chat to send.", ct);
@@ -195,6 +252,7 @@ internal sealed partial class ProcessRpcHandler
         {
             var queue = await _chatQueue.ApplyAsync(processId, op, request.GetStringParam("text"), request.GetStringParam("itemId"));
             await client.ReplyAsync(request, new { processId, queue = queue.ToWire() }, ct);
+            WakeIfWaiting(processId, resume: op == "resume");
         }
         catch (ChatQueueRefusedException ex)
         {

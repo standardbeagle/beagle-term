@@ -1,0 +1,251 @@
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Capabilities.ProjectView;
+using BeagleTerm.SessionServer.Capabilities.ProjectWork;
+using BeagleTerm.SessionServer.Posts;
+using BeagleTerm.SessionServer.Projects;
+using BeagleTerm.SessionServer.StateSummary;
+using BeagleTerm.SessionServer.Surfaces;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.ProjectWork;
+
+/// <summary><see cref="NeedsYou"/>: what is the user's, what is an agent's, and that one wait is one entry.</summary>
+public sealed class NeedsYouTests
+{
+    private static readonly DateTime Now = new(2026, 12, 23, 12, 0, 0, DateTimeKind.Utc);
+    private static readonly ProjectRef Web = new("origin:github.com/acme/web", "web", "git");
+    private static readonly PostAsk Choice = new([new PostOption("a", "A", null), new PostOption("b", "B", null)], [], false, false);
+    private static readonly PostAction Button = new("ok", "OK", "none");
+
+    private static Post Note(string id = "n1", string kind = "update", string? title = "Done", string? from = "%1", string? category = null,
+        string? demand = null, PostAsk? ask = null, IReadOnlyList<PostAction>? actions = null) =>
+        new(id, category?.StartsWith("beagleterm.", StringComparison.Ordinal) == true ? Post.HostProjectKey : Web.Key, Web.Name, kind, "info", category, null,
+            title, null, null, actions ?? [], new PostFrom(from, from, "claude"), Now, Now, null, null, Ask: ask, Demand: demand);
+
+    private static NeedsYou.Terminal At(string id = "%1", string state = "working", string? agent = "claude", ActivityWhy.Why? why = null,
+        PromptView? prompt = null, string? said = null, string? inferred = null, bool putAway = false) =>
+        new(new LiveTerminal(id, "name " + id, agent, state, Now, null, "/w/web", why, prompt), Web,
+            said is null ? null : new ActivityPublisher.TurnOutcome(Now, said), inferred is null ? null : new InferredStatus(inferred, "Asks which plan", Now, "m"), putAway);
+
+    private static SurfaceRecord Card(string id, string owner = "%1", string carrier = "mcp", string? review = SurfaceReview.Pending, string state = "open") =>
+        new(id, owner, new SurfaceEmitter(owner, owner, null), carrier, "frame", "Look at this", "beside", default, [], state, 1, Now, 0,
+            review is null ? null : new SurfaceReview(review, Now, null, null));
+
+    private static GitHubPullRequest Pr(int number, string checks = "passed", bool draft = false, string? review = null, string mergeable = "yes", string branch = "b") =>
+        new(number, $"PR {number}", $"u/{number}", "ann", draft, 1, 2, branch, "abc", false, mergeable, review, [], GitHubChecks.None with { State = checks }, null, []);
+
+    private static (string User, string Agents) Decide(IReadOnlyList<Post>? posts = null, IReadOnlyList<NeedsYou.Terminal>? terminals = null,
+        IReadOnlyList<SurfaceRecord>? surfaces = null, IReadOnlyList<NeedsYou.Work>? works = null)
+    {
+        var (user, agents) = NeedsYou.Decide(new(posts ?? [], surfaces ?? [], terminals ?? []), works ?? []);
+        static string Kinds(IEnumerable<AttentionItem> items) => string.Join(' ', items.Select(i => i.Guess ? i.Kind + "?" : i.Kind));
+        return (Kinds(user), Kinds(agents));
+    }
+
+    [Fact]
+    public void NothingWaiting_IsNothing()
+    {
+        Assert.Equal(("", ""), Decide([Note()], [At(), At("%2", "idle", said: "All done.")]));
+    }
+
+    [Fact]
+    public void ANotice_IsTheUsers_OnlyWhenItAsksThem()
+    {
+        Assert.Equal(("question", ""), Decide([Note(ask: Choice)]));
+        // Having read a question does not answer it.
+        Assert.Equal(("question", ""), Decide([Note(ask: Choice) with { ReadAt = Now }]));
+        Assert.Equal(("decision", ""), Decide([Note(kind: "action", title: "Deploy it now?", actions: [Button])]));
+        Assert.Equal(("decision", ""), Decide([Note(kind: "action", title: "Deploy", actions: [Button], demand: "decide")]));
+        Assert.Equal(("", "notice"), Decide([Note(kind: "action", title: "The nightly crashed", actions: [Button])]));
+        // An agent cannot make its finding the user's by calling itself blocked.
+        Assert.Equal(("", "notice"), Decide([Note(kind: "action", title: "The nightly crashed", actions: [Button], demand: "blocked")]));
+        Assert.Equal(("", ""), Decide([Note(kind: "action", title: "Deployed", actions: [Button], demand: "outcome")]));
+    }
+
+    [Fact]
+    public void ANotice_WithoutButtons_IsJudgedByWhatItSays()
+    {
+        Assert.Equal(("", "notice"), Decide([Note(kind: "action", title: "The nightly crashed")]));
+        Assert.Equal(("", ""), Decide([Note(kind: "action", title: "Deployed", demand: "outcome")]));
+        Assert.Equal(("question", ""), Decide([Note(kind: "action", title: "Which plan?")]));
+        Assert.Equal(("question", ""), Decide([Note(title: "Shall I merge #12?")]));
+        Assert.Equal(("question", ""), Decide([Note(title: "The plan", demand: "decide")]));
+        Assert.Equal(("", "notice"), Decide([Note(title: "No disk left", demand: "blocked")]));
+        Assert.Equal(("decision", ""), Decide([Note(kind: "action", title: "Built", actions: [Button]) with { Body = "All green.\nShip it now?\n" }]));
+        Assert.Equal(("", ""), Decide([Note(kind: "action", title: "Which plan?") with { Answer = new PostAnswer(null, [], "the first", null, "window", Now) }]));
+    }
+
+    [Fact]
+    public void WhatTheDaemonReallyPosts_IsPutWhereItBelongs()
+    {
+        var store = new PostStore(null);
+        var notices = new HostNotices(store, new FakeTimeProvider(new DateTimeOffset(Now)), "box");
+        notices.PromptWaiting(new string('a', 32), "Password");
+        notices.Addon("web", "web cannot run", "Its command is missing.");
+        notices.Addon("web", "web was added", "By an agent.", HostNotices.AddonAdded);
+        notices.Busy("process.output");
+        Assert.Equal(4, store.List().Count);
+        // Reading that something waits, or does not work, does not end it.
+        foreach (var posts in new[] { store.List(), [.. store.List().Select(p => p with { ReadAt = Now })] })
+            Assert.Equal(["outage", "permission"], Decide(posts).User.Split(' ').Order());
+    }
+
+    [Fact]
+    public void ANotice_ThatIsOver_WaitsForNobody()
+    {
+        foreach (var n in new[] { Note(ask: Choice), Note(kind: "action", title: "x", actions: [Button]) })
+        {
+            Assert.Equal(("", ""), Decide([n with { DismissedAt = Now }]));
+            Assert.Equal(("", ""), Decide([n with { Resolved = new PostResolved("done", Now) }]));
+            Assert.Equal(("", ""), Decide([n with { State = Post.Withdrawn }]));
+        }
+    }
+
+    [Fact]
+    public void BeagleTermsOwnNotices_SayWhatTheyAre()
+    {
+        Assert.Equal(("outage", ""), Decide([Note(category: "beagleterm.host", demand: "blocked", from: null)]));
+        Assert.Equal(("decision", ""), Decide([Note(category: "beagleterm.account", demand: "decide", from: null)]));
+        Assert.Equal(("decision", ""), Decide([Note(kind: "action", category: "beagleterm.config", actions: [Button], from: null)]));
+        Assert.Equal(("", ""), Decide([Note(category: "beagleterm.host", demand: "outcome", from: null)]));
+        Assert.Null(NeedsYou.Decide(new([Note(category: "beagleterm.host", demand: "blocked", from: null)], [], []), []).NeedsYou[0].Key);
+    }
+
+    [Fact]
+    public void ACard_ItsNotice_AndItsTerminal_AreOneWait()
+    {
+        var waiting = At(state: "needs-input");
+        Assert.Equal(("decision", ""), Decide(surfaces: [Card("s1")], terminals: [waiting]));
+        Assert.Equal(("question", ""), Decide([Note(ask: Choice) with { Thread = "s1" }], [waiting], [Card("s1")]));
+        // Put away in the inbox is put away: the card behind it does not bring it back.
+        Assert.Equal(("", ""), Decide([Note(ask: Choice) with { Thread = "s1", DismissedAt = Now }], [At()], [Card("s1")]));
+        // Another terminal's waiting is its own.
+        Assert.Equal(("decision waiting", ""), Decide(surfaces: [Card("s1")], terminals: [At(), At("%2", "needs-input")]));
+    }
+
+    [Fact]
+    public void ACard_WaitsOnlyWhileItsReviewIsPending()
+    {
+        Assert.Equal(("", ""), Decide(surfaces: [Card("s1", review: null), Card("s2", review: SurfaceReview.Submitted)]));
+    }
+
+    [Fact]
+    public void AConsent_IsADecision_AndDoesNotHideWhatItsTerminalAsks()
+    {
+        var consent = Card(UserConsent.IdPrefix + "1", carrier: UserConsent.Carrier, review: null);
+        Assert.Equal(("decision waiting", ""), Decide(surfaces: [consent], terminals: [At(state: "needs-input")]));
+        // Only the daemon asks for consent.
+        Assert.Equal(("", ""), Decide(surfaces: [consent with { Carrier = "mcp" }]));
+    }
+
+    [Fact]
+    public void ATerminal_SaysWhatItWaitsFor()
+    {
+        var prompt = new PromptView("p", "Run rm?", [], []);
+        Assert.Equal(("permission", ""), Decide(terminals: [At(state: "needs-input", prompt: prompt)]));
+        // Answering the card does not answer the prompt.
+        Assert.Equal(("question permission", ""), Decide([Note(ask: Choice)], [At(state: "needs-input", prompt: prompt)]));
+        Assert.Equal(("question", ""), Decide(terminals: [At(state: "idle", said: "Shall I merge it?")]));
+        Assert.Equal(("waiting?", ""), Decide(terminals: [At(inferred: InferredStatus.NeedsInput)]));
+        Assert.Equal(("", ""), Decide(terminals: [At(inferred: InferredStatus.NeedsInput, putAway: true)]));
+        Assert.Equal(("", ""), Decide(terminals: [At(state: "idle", said: "Shall I merge it?", putAway: true)]));
+        Assert.Equal(("", ""), Decide([Note(ask: Choice) with { DismissedAt = Now }], [At(inferred: InferredStatus.Working)]));
+    }
+
+    [Fact]
+    public void AQuietAgent_IsAnAgentsJob_UnlessItAsked()
+    {
+        var stuck = new ActivityWhy.Why(ActivityWhy.Stuck, "Said nothing for 11 h", null, null, Now, null);
+        Assert.Equal(("", "quiet"), Decide(terminals: [At(why: stuck)]));
+        Assert.Equal(("waiting?", ""), Decide(terminals: [At(why: stuck, inferred: InferredStatus.NeedsInput)]));
+        Assert.Equal(("question", ""), Decide([Note(ask: Choice)], [At(why: stuck)]));
+        Assert.Equal(("", ""), Decide(terminals: [At(why: stuck, agent: null)]));
+    }
+
+    [Fact]
+    public void APullRequest_IsNeverTheUsers_AndNamesTheAgentOnIt()
+    {
+        var github = new GitHubWork(GitHubWorkStates.Ok, ReadAt: 7, DefaultBranch: "main")
+        {
+            PullRequests = [Pr(1), Pr(2, "failed", branch: "fix/login"), Pr(3, review: "changes-requested"), Pr(4, mergeable: "conflicts"),
+                Pr(5, "running"), Pr(6, "failed", draft: true), Pr(7, "none")],
+        };
+        PlacedTerminal On(string id, string? agent, DateTime since) => new(new LiveTerminal(id, "name " + id, agent, "working", since, null, "/w/web"),
+            new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "fix/login", false, "github.com/acme/web"));
+        var pieces = WorkPieces.Build(github, new TrackedTasks("ok"), [On("%9", null, Now.AddHours(-3)), On("%2", "claude", Now), On("%1", "codex", Now.AddHours(-1))], []);
+        var (user, agents) = NeedsYou.Decide(new([], [], []), [new(Web.Key, Web.Name, github, pieces)]);
+        Assert.Empty(user);
+        Assert.Equal(["1 not-merged -", "2 checks-failed %1", "3 changes-requested -", "4 conflicts -"],
+            agents.OrderBy(i => i.Number).Select(i => $"{i.Number} {i.Kind} {i.Owner?.ProcessId ?? "-"}"));
+        Assert.All(agents, i => Assert.Equal(7, i.ReadAt));
+    }
+
+    [Fact]
+    public void WhatWaitedLongest_IsFirst_AndLongTitlesAreCut()
+    {
+        var old = Note("old", ask: Choice, title: new string('x', 298) + "😀tail") with { CreatedAt = Now.AddHours(-2) };
+        var (user, _) = NeedsYou.Decide(new([Note("new", ask: Choice), old], [], []), []);
+        Assert.Equal(["old", "new"], user.Select(i => i.NoticeId));
+        Assert.True(user[0].Title.Length <= NeedsYou.MaxTitleChars);
+        Assert.EndsWith("x…", user[0].Title);
+    }
+
+    [Fact]
+    public async Task TheMethod_AnswersForTheHost_AndForOneProject()
+    {
+        const string origin = "github.com/acme/web";
+        var gh = new GitHubReposTests.Gh();
+        var time = new FakeTimeProvider(new DateTimeOffset(Now));
+        var web = new ProjectEntry(Web.Key, "git", "web", origin, "/w/web", null, [], default, default, false);
+        var local = web with { Key = "repo:/x", Name = "local", OriginUrl = null };
+        var everywhere = new[]
+        {
+            (new LiveTerminal("%1", "claude", "claude", "needs-input", Now, null, "/w/web"), (ProjectRef?)Web,
+                new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "fix/login")),
+            (new LiveTerminal("%2", "codex", "codex", "needs-input", Now, null, "/w/notes"), null, RepoIdentity.NoRepo),
+        };
+        var handler = new ProjectWorkRpcHandler(new HostWork(gh, time, new WorktrackTasksTests.Worktrack { Installed = false })
+        {
+            Projects = () => [web, local],
+            Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>(everywhere),
+            Asking = all => new([], [], [.. all.Select(t => new NeedsYou.Terminal(t.Terminal, t.Project))]),
+        })
+        {
+            Find = r => r == "web" ? (web, []) : r == "local" ? (local, []) : (null, []),
+        };
+        var output = new MemoryStream();
+        await using var client = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(output, new UTF8Encoding(false)) { AutoFlush = true });
+        async Task<JsonElement> Call(object args)
+        {
+            var start = output.Length;
+            await handler.HandleAsync("project.attention", client, new JsonRpcRequest(1, "project.attention", JsonSerializer.SerializeToElement(args)), CancellationToken.None)
+                .WaitAsync(TestTimeouts.Hang);
+            return JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray(), (int)start, (int)(output.Length - start))).RootElement.Clone();
+        }
+
+        // The whole host never reads GitHub; it says what it does not know.
+        var host = (await Call(new { })).GetProperty("result");
+        Assert.Equal(0, gh.Reads);
+        Assert.Equal((2, 0, 1), (host.GetProperty("needsYouTotal").GetInt32(), host.GetProperty("forAgentsTotal").GetInt32(), host.GetProperty("projectsNotRead").GetInt32()));
+        Assert.False(host.GetProperty("needsYou")[1].TryGetProperty("project", out _));
+
+        var one = (await Call(new { project = "web" })).GetProperty("result");
+        Assert.Equal(1, gh.Reads);
+        Assert.Equal((1, 0), (one.GetProperty("needsYouTotal").GetInt32(), one.GetProperty("projectsNotRead").GetInt32()));
+        Assert.Equal("%1", one.GetProperty("needsYou")[0].GetProperty("owner").GetProperty("processId").GetString());
+
+        // What one question read, the next answer for the host holds. A project that is not on GitHub is not "not read".
+        host = (await Call(new { })).GetProperty("result");
+        Assert.Equal((1, 0), (gh.Reads, host.GetProperty("projectsNotRead").GetInt32()));
+        Assert.Equal(0, (await Call(new { project = "local" })).GetProperty("result").GetProperty("needsYouTotal").GetInt32());
+
+        Assert.Equal("not-found", (await Call(new { project = "x" })).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.Equal("bad-request", (await Call(new { project = 3 })).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+    }
+}

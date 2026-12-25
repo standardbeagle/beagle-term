@@ -8,6 +8,7 @@
   would change anything (utils/image-zoom.ts): an image shown at its own size gets no zoom UI.
 -->
 <script lang="ts">
+  import { count } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { baseName } from '$lib/utils/path-display';
@@ -88,8 +89,8 @@
 
   function sizeLabel(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    if (bytes < 1024 * 1024) return `${count(bytes / 1024, 1)} KB`;
+    return `${count(bytes / (1024 * 1024), 1)} MB`;
   }
 
   function zoomBy(factor: number) {
@@ -127,7 +128,7 @@
   <div class="viewer-header">
     <span class="file-name" title={filePath}>{fileName}</span>
     <span class="meta">
-      {#if natural}{natural.w} × {natural.h}{/if}{#if natural && sizeBytes !== null} · {/if}{#if sizeBytes !== null}{sizeLabel(sizeBytes)}{/if}{#if kind === 'image' && natural} · {zoom === 'fit' ? 'fit' : `${Math.round(zoom * 100)}%`}{/if}
+      {#if natural}{natural.w} × {natural.h}{/if}{#if natural && sizeBytes !== null}{' '}·{' '}{/if}{#if sizeBytes !== null}{sizeLabel(sizeBytes)}{/if}{#if kind === 'image' && natural}{' '}· {zoom === 'fit' ? 'fit' : `${Math.round(zoom * 100)}%`}{/if}
     </span>
     <span class="spacer"></span>
     {#if zoomable}

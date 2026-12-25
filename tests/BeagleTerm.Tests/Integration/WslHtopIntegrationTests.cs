@@ -52,7 +52,7 @@ public class WslHtopIntegrationTests : IAsyncLifetime
                     return (false, null, $"session.create failed: {response.Error?.Message}");
 
                 var sessionId = response.Result!.Value.GetProperty("sessionId").GetString()!;
-                var outputBuilder = new StringBuilder();
+                var outputBuilder = new TextCollector();
                 var exitTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
                 void OnNotification(object? sender, WorkspaceNotificationEventArgs e)

@@ -202,7 +202,7 @@ describe('BacklogLens', () => {
     const r = row('bl_run');
     expect(r.querySelector('[data-testid="backlog-ask"]')!.textContent).toBe('Trust this folder? · 6m');
     expect(r.textContent!.match(/needs you/gi)).toHaveLength(1);
-    expect(r.querySelector('[data-testid="backlog-open-terminal"]')!.textContent).toContain('Answer in its terminal');
+    expect(r.querySelector('[data-testid="backlog-open-terminal"]')!.textContent).toContain('Open its terminal');
   });
 
   it('says where to look when no desktop shows the terminal and none could be given it', async () => {
@@ -337,10 +337,12 @@ describe('BacklogLens', () => {
     // The lens top asks for the project: the registry's projects on the host.
     click(host!.querySelector('[data-testid="backlog-add-top"]'));
     await settle();
-    const projectSelect = host!.querySelector<HTMLSelectElement>('[data-testid="backlog-add-project-select"]')!;
-    expect([...projectSelect.options].map((o) => o.textContent)).toEqual(['Acme App', 'Acme Web']);
-    projectSelect.value = WEB;
-    projectSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(host!.querySelector('[data-testid="project-picker-button"]')!.textContent).toContain('Choose a project');
+    click(host!.querySelector('[data-testid="project-picker-button"]'));
+    await settle();
+    expect([...host!.querySelectorAll('[data-testid="project-picker-option"]')].map((o) => o.textContent!.trim())).toEqual(['Acme App', 'Acme Web']);
+    click(host!.querySelector(`[data-testid="project-picker-option"][data-project="${WEB}"]`));
+    await settle();
     const p2 = host!.querySelector<HTMLTextAreaElement>('[data-testid="backlog-add-prompt"]')!;
     p2.value = 'Ship the landing page';
     p2.dispatchEvent(new Event('input', { bubbles: true }));
@@ -350,6 +352,42 @@ describe('BacklogLens', () => {
     expect(sent('backlog:add').at(-1)).toMatchObject({ project: WEB, prompt: 'Ship the landing page', agent: 'claude', priority: 'normal' });
     await answer('backlog:add', { item: wire('bl_web', { project: WEB, projectName: 'web' }) });
     expect([...host!.querySelectorAll('[data-testid="backlog-project"]')].map((s) => s.getAttribute('aria-label'))).toContain('Acme Web');
+  });
+
+  it('opens as the user last chose: host, project, agent and priority, from the daemon', async () => {
+    await seed([wire('bl_a')]);
+    backlogStore.stateChanged({ sessionManagerId: 'sm1', choices: {
+      projects: [
+        { project: APP, agent: 'claude', priority: 'low', at: '2026-12-08T09:00:00Z' },
+        { project: WEB, agent: 'agy', priority: 'high', at: '2026-12-08T10:00:00Z' }
+      ],
+      host: { host: 'local', at: '2026-12-08T10:00:00Z' }
+    } });
+    await render();
+    const value = (id: string) => host!.querySelector<HTMLSelectElement>(`[data-testid="${id}"]`)!.value;
+    click(host!.querySelector('[data-testid="backlog-add-top"]'));
+    await settle();
+    expect(host!.querySelector('[data-testid="project-picker-button"]')!.textContent).toContain('Acme Web');
+    expect([value('backlog-add-agent'), value('backlog-add-priority')]).toEqual(['agy', 'high']);
+    // Another project brings its own last agent and priority, until the user sets one here.
+    const choose = async (key: string) => {
+      click(host!.querySelector('[data-testid="project-picker-button"]'));
+      await settle();
+      click(host!.querySelector(`[data-testid="project-picker-option"][data-project="${key}"]`));
+      await settle();
+    };
+    await choose(APP);
+    expect([value('backlog-add-agent'), value('backlog-add-priority')]).toEqual(['claude', 'low']);
+    const priority = host!.querySelector<HTMLSelectElement>('[data-testid="backlog-add-priority"]')!;
+    [...priority.options].forEach((o) => { o.selected = o.value === 'urgent'; });
+    priority.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    await choose(WEB);
+    expect([value('backlog-add-agent'), value('backlog-add-priority')]).toEqual(['claude', 'urgent']);
+    // A project's own Add takes what was last chosen for that project.
+    click(host!.querySelector('[data-testid="backlog-add-project"]'));
+    await settle();
+    expect([value('backlog-add-agent'), value('backlog-add-priority')]).toEqual(['claude', 'low']);
   });
 
   it('refuses an empty prompt without asking the daemon', async () => {
@@ -366,14 +404,14 @@ describe('BacklogLens', () => {
   it('badges an imported item with a link back, and says its lease', async () => {
     await seed([wire('bl_wt', {
       state: 'running', activity: 'working', processId: 'p9',
-      source: { kind: 'worktrack', ref: 'T1', url: 'https://track.example/ui/tasks/T1', sourceId: 'src_1' },
+      source: { kind: 'worktrack', ref: 'T1', url: 'https://track.example/ui/t/T1', sourceId: 'src_1' },
       lease: { state: 'held', expiresAt: '2026-12-09T15:00:00Z', note: null }
     })]);
     await render();
 
     const badge = row('bl_wt').querySelector<HTMLAnchorElement>('[data-testid="backlog-source-badge"]')!;
     expect(badge.textContent).toBe('worktrack T1');
-    expect(badge.getAttribute('href')).toBe('https://track.example/ui/tasks/T1');
+    expect(badge.getAttribute('href')).toBe('https://track.example/ui/t/T1');
     expect(badge.getAttribute('target')).toBe('_blank');
     expect(badge.getAttribute('rel')).toBe('noopener noreferrer');
     expect(row('bl_wt').textContent).toContain('lease held');
@@ -397,6 +435,13 @@ describe('BacklogLens', () => {
     expect(src.querySelector('[data-testid="backlog-source-status"]')!.textContent).toContain('3 ready · 1 queued');
 
     click(host!.querySelector('[data-testid="backlog-source-add"]'));
+    await settle();
+    click(host!.querySelector('[data-testid="backlog-source-submit"]'));
+    await settle();
+    expect(host!.querySelector('[data-testid="backlog-source-form"] .error')!.textContent).toBe('Choose a project.');
+    click(host!.querySelector('[data-testid="project-picker-button"]'));
+    await settle();
+    click(host!.querySelector(`[data-testid="project-picker-option"][data-project="${APP}"]`));
     await settle();
     click(host!.querySelector('[data-testid="backlog-source-submit"]'));
     await settle();

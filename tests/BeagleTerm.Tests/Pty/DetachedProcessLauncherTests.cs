@@ -79,6 +79,7 @@ public class DetachedProcessLauncherTests
         var psi = new ProcessStartInfo
         {
             FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            WorkingDirectory = AppContext.BaseDirectory,
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -142,6 +143,7 @@ public class DetachedProcessLauncherTests
         var psi = new ProcessStartInfo
         {
             FileName = Path.Combine(Environment.SystemDirectory, "ping.exe"),
+            WorkingDirectory = AppContext.BaseDirectory,
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,

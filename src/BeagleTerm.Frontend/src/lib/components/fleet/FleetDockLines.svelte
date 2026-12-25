@@ -24,10 +24,11 @@
    * daemon's threshold is `stalled` (the shared activity vocabulary): a ring on the host's line and on
    * the run. The daemon groups the runs and decides the stall; this only draws them.
    */
+  import { upTo } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import type { FleetSnapshot } from '$lib/types/fleet';
   import {
-    dockHostLines, dockHostLineLabel, dockStateText, dockSideLineLabel, percentText, usageIncomplete, runningGroups, waitingTotal, workText,
+    dockHostLines, dockHostLineLabel, dockStateText, dockSideLineLabel, useText, usageIncomplete, runningGroups, waitingTotal, workText,
     RUN_GROUP_LETTER, type DockHostState, type DockRunRow, type DockHostLine, type DockSideLine
   } from '$lib/utils/fleet-dock-lines';
   import type { FleetHostRuns, FleetUsageSeries } from '$lib/types/fleet';
@@ -106,8 +107,8 @@
     const r = ch.row;
     const m = r?.measured;
     const known = m && m.state !== 'unknown';
-    const gb = (mb: number) => `${Math.round(mb / 102.4) / 10}G`;
-    const cpuText = !known || m!.cores === undefined ? '?' : `${Math.round(m!.cores * 10) / 10}${r!.share?.cores !== undefined ? `/${Math.round(r!.share.cores * 10) / 10}` : 'c'}`;
+    const gb = (mb: number) => `${upTo(mb / 1024, 1)}G`;
+    const cpuText = !known || m!.cores === undefined ? '?' : `${upTo(m!.cores, 1)}${r!.share?.cores !== undefined ? `/${upTo(r!.share.cores, 1)}` : 'c'}`;
     const memText = !known || m!.memMb === undefined ? '?' : `${gb(m!.memMb)}${r!.share?.memMb !== undefined ? `/${gb(r!.share.memMb)}` : ''}`;
     return {
       usage: r ? null : (s?.usage ?? null), partial: s?.bookedOnly ?? false, agents: s?.agents ?? null, work: s?.work ?? null,
@@ -218,21 +219,21 @@
     <!-- It says nothing of its use: its name and how long it has been gone take these columns. -->
   {:else if c.cpuText !== undefined}
     <span class="col cpu" data-col="cpu">
-      {#if c.usage}<FleetSparkline values={c.usage.cpu} label="CPU" now={c.usage.cpuNow} partial={c.partial} />{/if}
+      {#if c.usage}<FleetSparkline values={c.usage.cpu} label="CPU" now={c.usage.cpuNow} partial={c.partial} bookedOnly={c.usage.bookedOnly} />{/if}
       <span class="pct" class:over={c.over.includes('cores')} data-testid="dock-fleet-cpu">{c.cpuText}</span>
     </span>
     <span class="col mem" data-col="mem">
-      {#if c.usage}<FleetSparkline values={c.usage.mem} label="Memory" now={c.usage.memNow} partial={c.partial} />{/if}
+      {#if c.usage}<FleetSparkline values={c.usage.mem} label="Memory" now={c.usage.memNow} partial={c.partial} bookedOnly={c.usage.bookedOnly} />{/if}
       <span class="pct" class:over={c.over.includes('mem')} data-testid="dock-fleet-mem">{c.memText}</span>
     </span>
   {:else if c.usage}
     <span class="col cpu" data-col="cpu">
-      <FleetSparkline values={c.usage.cpu} label="CPU" now={c.usage.cpuNow} partial={c.partial} />
-      <span class="pct" class:partial={c.partial} class:over={c.over.includes('cores')}>{percentText(c.usage.cpuNow)}{#if c.partial}<span class="star" data-testid="dock-fleet-partial">*</span>{/if}</span>
+      <FleetSparkline values={c.usage.cpu} label="CPU" now={c.usage.cpuNow} partial={c.partial} bookedOnly={c.usage.bookedOnly} />
+      <span class="pct" class:partial={c.partial} class:over={c.over.includes('cores')}>{useText(c.usage.cpuNow, c.usage.bookedOnly)}{#if c.partial}<span class="star" data-testid="dock-fleet-partial">*</span>{/if}</span>
     </span>
     <span class="col mem" data-col="mem">
-      <FleetSparkline values={c.usage.mem} label="Memory" now={c.usage.memNow} partial={c.partial} />
-      <span class="pct" class:partial={c.partial} class:over={c.over.includes('mem')}>{percentText(c.usage.memNow)}{#if c.partial}<span class="star">*</span>{/if}</span>
+      <FleetSparkline values={c.usage.mem} label="Memory" now={c.usage.memNow} partial={c.partial} bookedOnly={c.usage.bookedOnly} />
+      <span class="pct" class:partial={c.partial} class:over={c.over.includes('mem')}>{useText(c.usage.memNow, c.usage.bookedOnly)}{#if c.partial}<span class="star">*</span>{/if}</span>
     </span>
   {:else}
     <span class="col cpu nodata" data-col="cpu"></span>
@@ -291,7 +292,7 @@
             <button type="button" class="line" class:attention class:gone={!branching && line.state === 'unreachable'} data-testid="dock-fleet-host" data-host={line.name} data-state={line.state}
               data-attention={line.work?.attention ?? ''} data-flagged={attention || undefined} data-total={total ?? ''}
               aria-label="{label}. Open the Fleet panel at {line.name}" title={label} onclick={() => onOpen(line.name)}>
-              <span class="mark state-{line.state}" aria-hidden="true">{MARK[line.state]}</span>
+              <span class="mark state-{line.state}" class:silent={line.silent} aria-hidden="true">{MARK[line.state]}</span>
               <span class="id"><span class="name">{line.name}</span>
               {#if branching && (total === 'partial' || total === 'unknown')}<span class="unknown-mark" data-testid="dock-fleet-unknown" aria-hidden="true">?</span>{/if}
               {#if attention && branching && !treeIsOpen}<span class="flag" data-testid="dock-fleet-flag" aria-hidden="true">!</span>{/if}
@@ -301,7 +302,7 @@
                   <StateRing state="stalled" announce={false} label="A run has waited longer than {line.work.stalledAfterMinutes} minutes" />
                 </span>
               {/if}
-              {#if line.state !== 'ok'}<span class="state-word state-{line.state}">{line.downSince !== null ? dockStateText(line, now) : STATE_WORD[line.state]}</span>{/if}</span>
+              {#if line.state !== 'ok'}<span class="state-word state-{line.state}" class:silent={line.silent}>{line.downSince !== null ? dockStateText(line, now) : STATE_WORD[line.state]}</span>{/if}</span>
               {@render cells(machineCells(line, view, branching), !branching && line.state === 'unreachable')}
             </button>
           </div>
@@ -321,11 +322,11 @@
                     {@render runsExpander(key, ch.name, runs.length)}
                     <button type="button" class="line" class:gone={ch.state === 'unreachable'} data-testid="dock-fleet-side" data-side={ch.id}
                       aria-label="{childLabelText}. Open the Fleet panel at {line.name}" title={childLabelText} onclick={() => onOpen(line.name)}>
-                      <span class="mark state-{ch.state}" aria-hidden="true">{MARK[ch.state]}</span>
+                      <span class="mark state-{ch.state}" class:silent={ch.side?.silent} aria-hidden="true">{MARK[ch.state]}</span>
                       <span class="id"><span class="name">{ch.name}</span>
                       {#if (ch.row?.measured.state ?? ch.side?.measure) === 'unknown'}<span class="unknown-mark" aria-hidden="true">?</span>{/if}
                       {@render icons(indicators(ch.row?.alerts ?? []))}
-                      {#if ch.state !== 'ok'}<span class="state-word state-{ch.state}">{ch.side && ch.side.downSince !== null ? dockStateText(ch.side, now) : STATE_WORD[ch.state]}</span>{/if}</span>
+                      {#if ch.state !== 'ok'}<span class="state-word state-{ch.state}" class:silent={ch.side?.silent}>{ch.side && ch.side.downSince !== null ? dockStateText(ch.side, now) : STATE_WORD[ch.state]}</span>{/if}</span>
                       {@render cells(c, ch.state === 'unreachable')}
                     </button>
                   </div>
@@ -593,6 +594,8 @@
   .state-ok { color: var(--tx-done); }
   .state-stale { color: var(--tx-warn); }
   .state-unreachable { color: var(--tx-error); }
+  /* Off or out of reach is normal, not a fault. */
+  .state-unreachable.silent { color: var(--text-muted); }
   .state-no-tman, .state-unknown { color: var(--text-muted); }
 
   /* Every column is a grid area; numeric ones right-align, heading and value alike. */

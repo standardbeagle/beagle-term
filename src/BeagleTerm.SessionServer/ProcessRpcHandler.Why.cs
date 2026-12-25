@@ -23,9 +23,12 @@ internal sealed partial class ProcessRpcHandler
     internal ActivityWhy.Why? WhyOf(ManagedProcess process, ActivityClassifier.Verdict? verdict, ActivityQuiet.Quiet? quiet, DateTime now)
     {
         var facts = process.WhyFacts(verdict, now);
+        // A terminal the user ignores is not in the Needs you list either.
+        var asks = process.CurrentSurface().Inferred is { State: StateSummary.InferredStatus.NeedsInput } guess
+            && AttentionOf?.Invoke(process.Model.Id) is not { Ignored: true } ? guess.Title : null;
         return ActivityWhy.Decide(new ActivityWhy.Facts(verdict, quiet, facts.LastActivityAt, facts.RunningTool,
             facts.Tools, facts.Subagents, process.IsSuspended, facts.ChildBusy, Waits.Of(process.Model.Id, now), now, facts.Steps,
-            process.DetectedAgent is not null));
+            process.DetectedAgent is not null, asks));
     }
 
     /// <summary>One live terminal as <c>project.summary</c> reads it: its state and its why-line from one verdict.</summary>
@@ -34,9 +37,9 @@ internal sealed partial class ProcessRpcHandler
         var m = process.Model;
         var now = ActivityClock.GetUtcNow().UtcDateTime;
         var verdict = process.CurrentActivity(now);
+        var (state, why) = Shown(m.Id, verdict?.State, WhyOf(process, verdict, process.QuietOf(verdict, now), now));
         return new Capabilities.ProjectView.LiveTerminal(m.Id, NameOf(m.Id) ?? m.Name, process.DetectedAgent,
-            verdict?.State ?? ActivityClassifier.Unknown, m.StartedAt, m.Pid, process.LaunchCwd,
-            WhyOf(process, verdict, process.QuietOf(verdict, now), now), PromptOf(process, verdict));
+            state ?? ActivityClassifier.Unknown, m.StartedAt, m.Pid, process.LaunchCwd, why, PromptOf(process, verdict));
     }
 
     /// <summary>

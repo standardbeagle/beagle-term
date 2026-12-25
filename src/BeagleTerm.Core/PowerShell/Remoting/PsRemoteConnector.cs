@@ -145,6 +145,7 @@ public static class PsRemoteConnector
         };
         if (config.OpenTimeoutSeconds is { } open) info.OpenTimeout = open * 1000;
         if (config.OperationTimeoutSeconds is { } op) info.OperationTimeout = op * 1000;
+        info.IdleTimeout = (config.IdleTimeoutSeconds ?? PsRemoteTransportConfig.DefaultIdleTimeoutSeconds) * 1000;
         if (config.Proxy != PsRemoteProxy.Default)
         {
             info.ProxyAccessType = config.Proxy switch
@@ -166,17 +167,27 @@ public static class PsRemoteConnector
         CancellationToken ct)
     {
         var info = BuildConnectionInfo(config, credential);
-        Runspace? runspace = null;
-        try
+        while (true)
         {
-            runspace = RunspaceFactory.CreateRunspace(info, host: null, DefaultTypeTable());
-            await RunBlockingAsync(runspace, static r => r.Open(), ct).ConfigureAwait(false);
-            return runspace;
-        }
-        catch (Exception ex)
-        {
-            try { runspace?.Dispose(); } catch { }
-            throw await ExplainAsync(Classify(ex, config, credential), config, credential, ct).ConfigureAwait(false);
+            Runspace? runspace = null;
+            try
+            {
+                runspace = RunspaceFactory.CreateRunspace(info, host: null, DefaultTypeTable());
+                await RunBlockingAsync(runspace, static r => r.Open(), ct).ConfigureAwait(false);
+                return runspace;
+            }
+            catch (Exception ex)
+            {
+                try { runspace?.Dispose(); } catch { }
+                // A host that keeps sessions for less time than asked refuses the whole session, not just the
+                // number. Ask again for what it allows; IdleLimitOf then says what was granted.
+                if (!ct.IsCancellationRequested && PsRemoteIdleLimit.NextRequest(ex, info.IdleTimeout) is { } allowed)
+                {
+                    info.IdleTimeout = allowed;
+                    continue;
+                }
+                throw await ExplainAsync(Classify(ex, config, credential), config, credential, ct).ConfigureAwait(false);
+            }
         }
     }
 
@@ -252,7 +263,8 @@ public static class PsRemoteConnector
                 runspace.RunspaceStateInfo.State.ToString(),
                 runspace.RunspaceAvailability.ToString(),
                 ConfigurationOf(runspace) ?? config.ConfigurationName ?? DefaultConfigurationName,
-                config.Hostname));
+                config.Hostname,
+                PsRemoteIdleLimit.Of(runspace, config)?.GrantedSeconds));
             // A listed runspace object is only a handle on the server's session; disposing it does
             // not end that session (it was never connected by this process).
         }
@@ -469,4 +481,5 @@ public sealed record PsRemoteSessionInfo(
     string State,
     string Availability,
     string ConfigurationName,
-    string ComputerName);
+    string ComputerName,
+    int? KeptForSeconds = null);

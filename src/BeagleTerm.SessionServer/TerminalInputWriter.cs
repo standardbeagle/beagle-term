@@ -73,7 +73,9 @@ namespace BeagleTerm.SessionServer;
 /// screen at all — a shell, or an agent drawn without one — is typed but unconfirmed, and no further Enter
 /// is pressed: an Enter into something the daemon cannot see may answer a question. Each terminal takes one
 /// confirmed injection at a time (<see cref="InjectionLock"/>): two lines typed into one box at once would
-/// submit as one.
+/// submit as one. A line that waited for its turn is judged by the terminal as it is then, never as it was
+/// before the wait: the line ahead of it may have set the agent to work or brought up a question, and the user
+/// may have begun a line. Model: <c>tests/Statewalk/models/checked/typed-line-turn.kdl</c>.
 /// </para>
 /// <para>
 /// Logging: a policy with a <see cref="InputPolicy.LogName"/> logs each outcome by process id and
@@ -214,7 +216,7 @@ internal sealed class TerminalInputWriter
     /// <summary>Whether the holder rule would put the consent question to the user for <paramref name="c"/> now.</summary>
     private bool WouldAskUser(ManagedProcess target, InputCaller c, InputPolicy policy)
     {
-        var holder = target.LiveHolderId;
+        var holder = target.LiveGuardedBy;
         if (policy.HolderMustBeNamed || string.IsNullOrEmpty(holder) || holder == c.Client.Id) return false;
         var callerPid = c.CallerProcessId is { } pid && ProcessTokens.IsIssued(pid) ? pid : null;
         if (_processes.IsRelated(callerPid, target.Id)) return false;
@@ -225,7 +227,7 @@ internal sealed class TerminalInputWriter
     private async Task<InputOutcome?> OwnershipAsync(ManagedProcess target, InputCaller c, InputPolicy policy, string? state,
         bool ask, CancellationToken ct)
     {
-        var holder = target.LiveHolderId;
+        var holder = target.LiveGuardedBy;
         if (string.IsNullOrEmpty(holder) || holder == c.Client.Id) return null;
         // A remote window's keys (RemoteUserKeys): no related-terminal pass and no consent question — the
         // caller is the user on another device, who takes a held terminal only by naming its holder.
@@ -233,6 +235,8 @@ internal sealed class TerminalInputWriter
             return c.Forced.Contains(holder)
                 ? null
                 : InputOutcome.Refused(InputOutcome.Held, state) with { HolderClientId = holder, Holder = holder };
+        if (holder == OwnershipGuard.ReturningWindow && c.Client.IsLocalWindow) return null;
+        if (holder == OwnershipGuard.ReturningWindow && c.Client.IsReturningWindow) return null;
         var callerPid = c.CallerProcessId is { } pid && ProcessTokens.IsIssued(pid) ? pid : null;
         if (_processes.IsRelated(callerPid, target.Id)) return null;
         if (OwnershipGuard.IsUserHeld(holder, c.Client))
@@ -253,8 +257,12 @@ internal sealed class TerminalInputWriter
     private async Task<InputOutcome> DecideAndWriteAsync(ManagedProcess target, Func<InputPayload?> makePayload,
         bool submits, bool turnStart, InputPolicy policy, InputCaller? caller, CancellationToken ct)
     {
+        // A confirmed line takes its turn in the terminal before the last look at it, not after: the line ahead of it
+        // starts a turn, may bring up a question, and takes seconds in which the user can begin a line of their own.
+        var confirms = policy.EnterRetries > 0 && submits && !turnStart;
         if (Gate(target, policy, out var state) is { } refused) return refused;
 
+        var asked = target.LiveHolderId;
         if (policy.CheckOwnership && caller is { } c
             && await OwnershipAsync(target, c, policy, state, ask: true, ct).ConfigureAwait(false) is { } notYours)
             return notYours;
@@ -270,31 +278,64 @@ internal sealed class TerminalInputWriter
             DraftRule.WaitIfSubmits => !turnStart && submits,
             _ => true,
         };
-        if (waits) draft = await _processes.WaitForUserDraftAsync(target, ct).ConfigureAwait(false);
-        if (draft.Held || policy.Draft == DraftRule.WaitThenSkip)
+        var turn = confirms ? InjectionLock(target) : null;
+        while (true)
         {
-            // What the user did meanwhile may have changed the terminal: their Enter started a command.
+            if (waits) draft = Longer(draft, await _processes.WaitForUserDraftAsync(target, ct).ConfigureAwait(false));
+            if (turn is null) break;
+            await turn.WaitAsync(ct).ConfigureAwait(false);
+            // A line the user began while this one waited its turn is waited for as any other, and not with the turn taken.
+            if (!waits || !target.HasScreen || !target.Draft.IsOpen(_processes.DraftWait)) break;
+            turn.Release();
+        }
+        try
+        {
+            if (confirms && policy.CheckOwnership && caller is { } still)
+            {
+                // What one window's user allowed says nothing for the window that has taken the terminal since.
+                if (target.LiveHolderId is { } holder && holder != asked && WouldAskUser(target, still, policy))
+                    return InputOutcome.Refused(InputOutcome.UserHeld, state) with { Holder = holder, Draft = draft };
+                if (await OwnershipAsync(target, still, policy, state, ask: false, ct).ConfigureAwait(false) is { } taken)
+                    return taken with { Draft = draft };
+            }
+            return await LookAgainAndWriteAsync(target, makePayload, policy, state, draft, confirms, ct).ConfigureAwait(false);
+        }
+        finally { turn?.Release(); }
+
+        static DraftWaitResult Longer(DraftWaitResult before, DraftWaitResult now) =>
+            new(before.Waited + now.Waited, now.Held ? now.Expired : before.Expired, before.Held || now.Held);
+    }
+
+    /// <summary>The last look at the terminal, after every wait, and the write.</summary>
+    /// <param name="confirms">The line takes a confirmed Enter; the caller holds the terminal's <see cref="InjectionLock"/>.</param>
+    private async Task<InputOutcome> LookAgainAndWriteAsync(ManagedProcess target, Func<InputPayload?> makePayload,
+        InputPolicy policy, string? state, DraftWaitResult draft, bool confirms, CancellationToken ct)
+    {
+        if (confirms || draft.Held || policy.Draft == DraftRule.WaitThenSkip)
+        {
+            // What was done meanwhile may have changed the terminal: the user's Enter, or the line before this one, started a turn.
             if (Gate(target, policy, out var now) is { } after) return after with { Draft = draft };
             state = now;
         }
-        if (policy.Draft == DraftRule.WaitThenSkip && target.Draft.Length > 0)
+        if (policy.Draft is DraftRule.WaitThenSkip or DraftRule.RefuseIfPresent && target.Draft.Length > 0)
             return InputOutcome.Refused(InputOutcome.DraftPresent, state) with { Draft = draft };
         if (makePayload() is not { } payload)
             return InputOutcome.Refused(InputOutcome.NothingToWrite, state) with { Draft = draft };
 
         try
         {
-            if (policy.EnterRetries > 0 && payload is { Submits: true, IsTurnStart: false, Text: { } line })
+            if (confirms && payload is { Submits: true, IsTurnStart: false, Text: { } line })
                 return await TypeAndConfirmAsync(target, line, policy, state, draft, ct).ConfigureAwait(false);
             if (policy.Shell != ShellPromptRule.Unchecked)
             {
                 if (target.WriteInputUnless(() => ShellRefusal(target, policy, state, writing: true), payload.Base64) is { } no) return no with { Draft = draft };
             }
             else if (payload.IsTurnStart) target.WriteTurnStart(payload.Base64);
-            else if (target.WriteInput(payload.Base64, policy.FromUser, payload.Typist) is { } notAll)
+            else if (target.WriteInput(payload.Base64, policy.FromUser, payload.Typist, payload.Answers) is { } notAll)
                 return notAll with { State = state, Draft = draft };
         }
         catch (ArgumentException ex) { return Failed(InputOutcome.BadInput, ex); }
+        catch (ChatRestingException) { return InputOutcome.Refused(InputOutcome.Resting, state); }
         catch (InputDeliveryUncertainException ex) { return Failed(InputOutcome.DeliveryUncertain, ex); }
         catch (InvalidOperationException ex) when (target.Model.State == ProcessModelState.Exited)
         {
@@ -318,28 +359,23 @@ internal sealed class TerminalInputWriter
 
     /// <summary>
     /// The line, its Enter on its own once the box shows it, then the input box read until the line has left
-    /// it (see the class remarks). Write failures propagate to the caller's catch. Once the line is written
-    /// the outcome is always <see cref="InputOutcome.Written"/>: nothing after this point may report it untyped.
+    /// it (see the class remarks). The caller holds the terminal's <see cref="InjectionLock"/>. Write failures
+    /// propagate to the caller's catch. Once the line is written the outcome is always
+    /// <see cref="InputOutcome.Written"/>: nothing after this point may report it untyped.
     /// </summary>
     private async Task<InputOutcome> TypeAndConfirmAsync(ManagedProcess target, string line, InputPolicy policy,
         string? state, DraftWaitResult draft, CancellationToken ct)
     {
-        var gate = InjectionLock(target);
-        await gate.WaitAsync(ct).ConfigureAwait(false);
-        try
+        target.WriteInput(Convert.ToBase64String(Encoding.UTF8.GetBytes(line)), policy.FromUser);
+        var written = new InputOutcome(true, State: state, Draft: draft);
+        // From here the text is in the terminal. A cancellation, or an Enter that cannot be written (the
+        // program exited under it), must not turn that into "not typed": the sender would type it again.
+        try { return await ConfirmAsync(target, line, policy, written, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or IOException
+                                       or ObjectDisposedException or InputDeliveryUncertainException)
         {
-            target.WriteInput(Convert.ToBase64String(Encoding.UTF8.GetBytes(line)), policy.FromUser);
-            var written = new InputOutcome(true, State: state, Draft: draft);
-            // From here the text is in the terminal. A cancellation, or an Enter that cannot be written (the
-            // program exited under it), must not turn that into "not typed": the sender would type it again.
-            try { return await ConfirmAsync(target, line, policy, written, ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException or IOException
-                                           or ObjectDisposedException or InputDeliveryUncertainException)
-            {
-                return written with { Detail = "enter: " + ex.GetType().Name };
-            }
+            return written with { Detail = "enter: " + ex.GetType().Name };
         }
-        finally { gate.Release(); }
     }
 
     private async Task<InputOutcome> ConfirmAsync(ManagedProcess target, string line, InputPolicy policy,
@@ -447,6 +483,7 @@ internal sealed class TerminalInputWriter
         state = null;
         // A read-only terminal (process.createReadonly) takes nothing from anyone, whatever the policy.
         if (target.IsReadOnly) return InputOutcome.Refused(InputOutcome.ReadOnly);
+        if (target.IsResting) return InputOutcome.Refused(InputOutcome.Resting);
         if (policy.RequireScreen && !target.HasScreen) return InputOutcome.Refused(InputOutcome.NoTerminal);
         // A paired device's input (RemoteUserKeys): never into a prompt for a secret, and — unless the device has
         // the Full terminal scope — only into an agent CLI. Read on every attempt, so a when-ready message that
@@ -748,6 +785,9 @@ internal sealed record InputPayload(string Base64, bool Submits, bool IsTurnStar
     /// <summary>The terminal block of the window that typed it, which gets unread keys back (<see cref="UnreadTyping"/>).</summary>
     public string? Typist { get; init; }
 
+    /// <summary>The program's question this answers, when it is a window's automatic reply (<see cref="AnsweredQuestions"/>).</summary>
+    public AnswerName? Answers { get; init; }
+
     /// <summary>The caller's bytes as given (base64). <paramref name="turnStart"/>: a /claude turn's prompt (B11).</summary>
     public static InputPayload Raw(string base64, bool turnStart = false) =>
         new(base64, !turnStart && SubmitsBytes(base64), turnStart);
@@ -813,6 +853,8 @@ internal sealed record InputOutcome(bool Written, string? Reason = null, string?
     public const string NoTerminal = "no-terminal";
     /// <summary>A read-only terminal: fed by its creator, never typed into.</summary>
     public const string ReadOnly = "read-only";
+    /// <summary>A finished thread the daemon is stopping: a message goes to its queue, which starts it again.</summary>
+    public const string Resting = "resting";
     public const string Exited = "exited";
     public const string Busy = "busy";
     public const string NotAnAgent = "not-an-agent";
@@ -839,3 +881,6 @@ internal sealed record InputOutcome(bool Written, string? Reason = null, string?
     /// <summary>Refused by the holder rule (held, user-held, or the user's answer).</summary>
     public bool IsOwnershipRefusal => Reason is Held or UserHeld or "user-declined" or "user-no-answer";
 }
+
+/// <summary>The chat is being stopped as a finished thread, and nothing was written.</summary>
+internal sealed class ChatRestingException() : InvalidOperationException("The chat is being stopped.");

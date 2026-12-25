@@ -278,6 +278,87 @@ public sealed class ConversationFollowTests : IDisposable
     }
 
     [Fact]
+    public async Task ANoticeOfAnEndedAgent_StopsTakingAReply_WhenTheAgentIsForgotten()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        // Read, it is closed, and nothing of it waits for the agent: only the reply box is left.
+        var post = Result(await rig.CallAsync(rig.Posts, P("old"), "notice.post", new { kind = "update", title = "Shall I go on?", scope = "host" }))
+            .GetProperty("post").GetProperty("id").GetString()!;
+        Result(await rig.CallAsync(rig.Posts, null, "post.read", new { ids = new[] { post } }));
+        bool? shown = null;
+        rig.Posts.Store.Changed = p => { if (p.Id == post) shown = rig.Posts.Store.IsReplyable(p); };
+        rig.Follow.LetGo = rig.Posts.Store.PosterGone;
+        await rig.EndAsync(P("old"));
+
+        Assert.False(rig.Follow.AwaitsResume(P("old")));
+        Assert.False(rig.Posts.Store.IsReplyable(rig.Posts.Store.Get(post)!));
+        Assert.False(shown);
+    }
+
+    public enum Replied { Resumed, Gone, Running, Heard }
+
+    /// <summary>
+    /// The agent that resumed owns a notice the user has read, so its reply box stays, and what is typed there reaches it once by
+    /// each way a reply takes: a message in its mailbox, and the act a wait on the notice hears. An answered one stays answered:
+    /// no box again, and nothing that waits on the user, whenever the reply came (<see cref="Replied"/>).
+    /// </summary>
+    [Theory]
+    [InlineData("update", Replied.Resumed)]
+    [InlineData("action", Replied.Resumed)]
+    [InlineData("update", Replied.Gone)]
+    [InlineData("action", Replied.Gone)]
+    [InlineData("update", Replied.Running)]
+    [InlineData("action", Replied.Running)]
+    [InlineData("update", Replied.Heard)]
+    [InlineData("action", Replied.Heard)]
+    public async Task ANoticeTheUserHasRead_GoesToTheResumedAgent_WhichHearsTheReplyOnce(string kind, Replied when)
+    {
+        const string Said = "yes, go on";
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = Result(await rig.CallAsync(rig.Posts, P("old"), "notice.post", new { kind, title = "Shall I go on?", scope = "host" }))
+            .GetProperty("post").GetProperty("id").GetString()!;
+        Result(await rig.CallAsync(rig.Posts, null, "post.read", new { ids = new[] { post } }));
+        async Task<JsonElement> ShownAsync() => Result(await rig.CallAsync(rig.Posts, null, "post.get", new { id = post })).GetProperty("post");
+        async Task<(int Mails, int Acts)> HeardAsync(string name) =>
+            ((await ReadAllAsync(rig, name)).Count(t => t.Contains(Said)), (await HearAsync(rig, name)).Count(e => e.ToString().Contains(Said)));
+        var answered = false;
+        var asksAgain = 0;
+        rig.Posts.Store.Changed = p =>
+        {
+            if (answered && p.Id == post && (rig.Posts.Store.IsReplyable(p) || rig.Posts.Store.Waits(p) != PostStore.WaitNone)) asksAgain++;
+        };
+        rig.Follow.LetGo = rig.Posts.Store.PosterGone;
+        async Task ReplyAsync()
+        {
+            Assert.True((await ShownAsync()).GetProperty("replyable").GetBoolean());
+            Result(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, text = Said }));
+            answered = true;
+        }
+
+        if (when is Replied.Running or Replied.Heard) await ReplyAsync();
+        if (when == Replied.Heard) Assert.Equal((1, 1), await HeardAsync("old"));
+        await SendAsync(rig, "old", "one"); // what keeps the ended agent known until it is resumed
+        await rig.EndAsync(P("old"));
+        if (when == Replied.Gone) await ReplyAsync();
+        await StartAsync(rig, "new", "--resume", Uuid);
+        Assert.False(rig.Follow.AwaitsResume(P("old")));
+        Assert.Equal(P("new"), (await ShownAsync()).GetProperty("from").GetProperty("processId").GetString());
+        if (when == Replied.Resumed) await ReplyAsync();
+
+        Assert.Equal(when == Replied.Heard ? (0, 0) : (1, 1), await HeardAsync("new"));
+        Assert.Equal((0, 0), await HeardAsync("new"));
+        var shown = await ShownAsync();
+        Assert.False(shown.GetProperty("replyable").GetBoolean());
+        Assert.Equal(PostStore.WaitNone, shown.GetProperty("waits").GetString());
+        Assert.NotEqual(JsonValueKind.Null, shown.GetProperty("readAt").ValueKind);
+        Assert.Equal(Said, shown.GetProperty("answer").GetProperty("text").GetString());
+        Assert.Equal(0, asksAgain);
+        Assert.Equal("answered", Reason(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, text = "again" })));
+    }
+
+    [Fact]
     public async Task AQuestionDismissedWhileItsAgentIsGone_IsToldAsDismissed_AndIsNoAnswerToComeBackFor()
     {
         var rig = Daemon();
@@ -319,8 +400,9 @@ public sealed class ConversationFollowTests : IDisposable
         Assert.Equal([true, false], told);
     }
 
+    /// <summary>Nobody can resume it, so what others sent it is over and they are told; the user can still answer what it asked.</summary>
     [Fact]
-    public async Task TheQuestionOfAProcessWithNoKnownConversation_EndsWithIt_AndItsMailIsGone()
+    public async Task TheQuestionOfAProcessWithNoKnownConversation_StaysAnswerable_AndItsMailIsGone()
     {
         var rig = Daemon();
         await StartAsync(rig, "old"); // a bare `claude`: the daemon does not know which conversation it runs
@@ -328,8 +410,9 @@ public sealed class ConversationFollowTests : IDisposable
         await SendAsync(rig, "old", "one");
         await rig.EndAsync(P("old"));
 
-        Assert.True((await AnswerAsync(rig, post)).TryGetProperty("error", out _));
         Assert.Null(Notice(rig));
+        Assert.True(PostStore.StillWaits(rig.Posts.Store.Get(post)!));
+        Assert.Equal((false, true), (rig.Messages.Mailboxes.Keeps(P("old")), rig.Messages.Mailboxes.KeepsUsers(P("old"))));
         // Held only until its sender has been told.
         var until = DateTime.UtcNow + TestTimeouts.Hang;
         while (rig.Messages.Mailboxes.HeldCount > 0)
@@ -337,6 +420,46 @@ public sealed class ConversationFollowTests : IDisposable
             Assert.True(DateTime.UtcNow < until, "its mail is still held");
             await Task.Delay(10);
         }
+        Result(await AnswerAsync(rig, post));
+        Assert.NotNull(rig.Posts.Store.Get(post)!.Answer);
+    }
+
+    /// <summary>
+    /// A terminal older than the record of conversations: no daemon it was handed to ever saw its resume record written. When it
+    /// ended, its questions were closed ("poster-gone") and the agent resumed a moment later never heard of them.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATerminalTakenOverWithoutItsConversation_KeepsItsQuestion_AndTheResumedAgentGetsIt_WhenItsRecordNamesIt(bool recorded)
+    {
+        var older = Daemon();
+        older.Run(P("old"), "old", "claude");
+        var post = await AskAsync(older, "old");
+        older.Follow.Freeze();
+
+        var next = Daemon();
+        next.Run(P("old"), "old", "claude");
+        next.Follow.OnProcessesAdopted([P("old")], id => recorded && id == P("old") ? ClaudeResumeArgv.ForNamedSession(["claude", "--session-id", Uuid], "/src") : null);
+        await next.PassAsync();
+        await next.EndAsync(P("old"));
+        Assert.Null(next.Posts.Store.Get(post)!.Resolved);
+
+        await StartAsync(next, "new", "--resume", Uuid);
+        Assert.Equal(P(recorded ? "new" : "old"), next.Posts.Store.Get(post)!.From.ProcessId);
+        if (!recorded)
+        {
+            // Nobody can show that it is theirs: the user can still answer, the answer is kept, and nobody else is told it.
+            Result(await AnswerAsync(next, post));
+            await next.PassAsync();
+            Assert.Empty(await HearAsync(next, "new"));
+            Assert.NotNull(next.Posts.Store.Get(post)!.Answer);
+            Assert.Single(next.Posts.Store.Answers.Read(P("old"))!);
+            Assert.Contains("is not known", Notice(next)!.Body);
+            return;
+        }
+        Result(await AnswerAsync(next, post));
+        Assert.Single(await HearAsync(next, "new"));
     }
 
     [Fact]
@@ -406,6 +529,77 @@ public sealed class ConversationFollowTests : IDisposable
         Result(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, actionId = "ok", values = new { user = "sam" } }));
         await StartAsync(rig, "new", "--resume", Uuid);
         Assert.Equal("sam", Assert.Single(await HearAsync(rig, "new")).GetProperty("values").GetProperty("user").GetString());
+    }
+
+    /// <summary>The value of a masked field outlives the read mail; the answer itself is heard, so nothing of it waits for an agent.</summary>
+    [Fact]
+    public async Task AMaskedAnswerThatWasReadAsMail_IsNotReportedUnread_WhenItsTerminalEnds()
+    {
+        var rig = Daemon();
+        rig.Messages.WireAnswers(rig.Posts.Delivery, id => rig.Processes.TryGetLiveProcess(id, out _));
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = await AskWithASurfaceAsync(rig, "old", "Sign in");
+        Result(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, actionId = "ok", values = new { user = "sam", pin = "zq-9931-zq" } }));
+        Assert.Contains("Masked fields (pin)", Assert.Single(await ReadAsync(rig, "old")));
+        await rig.EndAsync(P("old"));
+
+        Assert.Null(Notice(rig));
+        await StartAsync(rig, "new", "--resume", Uuid);
+        Assert.Empty(await ReadAllAsync(rig, "new"));
+        Assert.Empty(await HearAsync(rig, "new"));
+    }
+
+    private async Task<JsonElement[]> WaitOnPlanAsync(Rig rig) =>
+        [.. Result(await rig.CallAsync(rig.Surfaces, P("old"), "surface.waitEvent", new { surfaceId = "plan", waitMs = 1 })).GetProperty("events").EnumerateArray()];
+
+    private async Task<Rig> WithAPinAsync()
+    {
+        var rig = Daemon();
+        rig.Messages.WireAnswers(rig.Posts.Delivery, id => rig.Processes.TryGetLiveProcess(id, out _));
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = await AskWithASurfaceAsync(rig, "old", "Sign in");
+        Result(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, actionId = "ok", values = new { user = "sam", pin = "zq-9931-zq" } }));
+        return rig;
+    }
+
+    private static readonly object[] CodeField = [new { name = "code", type = "password" }];
+
+    /// <summary>New fields are a new question, whether they came before or after the old answer's mail was read; a title is not.</summary>
+    [Theory]
+    [InlineData("data", true, false)]
+    [InlineData("data", false, false)]
+    [InlineData("title", true, true)]
+    [InlineData("title", false, true)]
+    public async Task ARedrawnCard_GivesItsOldMaskedValue_OnlyWhenItStillAsksTheSame(string redraw, bool readFirst, bool given)
+    {
+        var rig = await WithAPinAsync();
+        if (readFirst) Assert.Single(await ReadAsync(rig, "old"));
+        Result(await rig.CallAsync(rig.Surfaces, P("old"), "surface.update", redraw == "data"
+            ? (object)new { id = "plan", data = new { fields = CodeField } }
+            : new { id = "plan", title = "Signing in..." }));
+        if (!readFirst) Assert.Single(await ReadAsync(rig, "old"));
+
+        var acts = await WaitOnPlanAsync(rig);
+        if (given) Assert.Equal("zq-9931-zq", Assert.Single(acts).GetProperty("values").GetProperty("pin").GetString());
+        else Assert.Empty(acts);
+        // The wait for the value does not ask the user again; the wait on the new question does.
+        Assert.Equal(given ? 0 : 1, rig.Posts.Store.OpenFrom(P("old")).Count());
+    }
+
+    /// <summary>A donor from before <see cref="SurfaceEvent.Masked"/> hands the value over without saying that it is masked.</summary>
+    [Fact]
+    public async Task AMaskedValueFromAnOlderDonor_StaysForItsWait()
+    {
+        var donor = await WithAPinAsync();
+        var handed = donor.Surfaces.Store.ExportOwner(P("old"))!;
+        handed = handed with { Events = [.. handed.Events.Select(e => e with { Masked = null })] };
+        var next = Daemon();
+        next.Surfaces.Store.ImportOwner(handed);
+
+        next.Surfaces.Store.ReadInMailbox(P("old"), [Assert.Single(handed.Events).EventId]);
+
+        var act = Assert.Single(await next.Surfaces.Store.OfferEventsAsync(P("old"), "plan", TimeSpan.Zero, claim: false, CancellationToken.None));
+        Assert.Equal("zq-9931-zq", act.Values!.Value.GetProperty("pin").GetString());
     }
 
     [Fact]
@@ -482,6 +676,85 @@ public sealed class ConversationFollowTests : IDisposable
         Assert.Empty(await ReadAllAsync(rig, "before"));
         await StartAsync(rig, "after", "--resume", OtherUuid);
         Assert.Equal(["after the clear"], await ReadAsync(rig, "after"));
+    }
+
+    /// <summary>What an agent asked before the user cleared its conversation is still open, and its terminal hears the answer.</summary>
+    [Fact]
+    public async Task AQuestionAskedBeforeAClear_StaysOpen_AndGoesOnWithTheTerminalsNextConversation()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "a", "--session-id", Uuid);
+        var first = await AskAsync(rig, "a", "First?");
+        var second = await AskAsync(rig, "a", "Second?");
+        rig.Follow.Seen(P("a"), null);
+        rig.Follow.Seen(P("a"), ClaudeResumeArgv.ForNamedSession(["claude", "--resume", OtherUuid], "/src"));
+        await rig.PassAsync();
+        Assert.All(new[] { first, second }, id => Assert.True(PostStore.StillWaits(rig.Posts.Store.Get(id)!)));
+        Result(await AnswerAsync(rig, first));
+        Assert.Single(await HearAsync(rig, "a"));
+
+        await rig.EndAsync(P("a"));
+        Assert.True(PostStore.StillWaits(rig.Posts.Store.Get(second)!));
+        await StartAsync(rig, "after", "--resume", OtherUuid);
+        Assert.Equal(P("after"), rig.Posts.Store.Get(second)!.From.ProcessId);
+        Result(await AnswerAsync(rig, second));
+        Assert.Single(await HearAsync(rig, "after"));
+    }
+
+    /// <summary>Kept, not for ever: after the time any conversation is kept, a question nobody can take up is closed and says so.</summary>
+    [Fact]
+    public async Task AQuestionOfAnAgentWithoutAConversation_IsClosedWhenNobodyTookItUpInTime()
+    {
+        var rig = Daemon();
+        rig.Run(P("old"), "old", "claude");
+        rig.Follow.LetGo = rig.Posts.Delivery.LetGo;
+        var post = await AskAsync(rig, "old");
+        await rig.EndAsync(P("old"));
+        Assert.True(PostStore.StillWaits(rig.Posts.Store.Get(post)!));
+
+        _time.Advance(ConversationFollow.MaxAge + TimeSpan.FromDays(1));
+        await rig.PassAsync();
+
+        Assert.Equal(InboxRule.PosterGoneReason, rig.Posts.Store.Get(post)!.Resolved?.Reason);
+        Assert.False(rig.Follow.Knows(P("old")));
+    }
+
+    /// <summary>The time runs from when the agent was last seen, which may be a day before it asked: over is over, not kept anew.</summary>
+    [Fact]
+    public async Task AKnownConversationThatIsLetGo_DoesNotComeBackAsAnUnknownOne()
+    {
+        var rig = Daemon();
+        rig.Follow.LetGo = rig.Posts.Delivery.LetGo;
+        rig.Run(P("old"), "old", "claude");
+        rig.Follow.Seen(P("old"), ClaudeResumeArgv.ForNamedSession(["claude", "--resume", Uuid], "/src"));
+        await rig.PassAsync();
+        var post = await AskAsync(rig, "old");
+        var later = _time.GetUtcNow().UtcDateTime.AddDays(2);
+        rig.Posts.Store.Update(post, p => p with { PostedAt = later });
+        await rig.EndAsync(P("old"));
+
+        _time.Advance(ConversationFollow.MaxAge + TimeSpan.FromDays(1));
+        await rig.PassAsync();
+
+        Assert.Equal(InboxRule.PosterGoneReason, rig.Posts.Store.Get(post)!.Resolved?.Reason);
+        Assert.False(rig.Follow.Knows(P("old")));
+    }
+
+    /// <summary>It ended before this daemon had read what the one before knew: that names the conversation, and stands.</summary>
+    [Fact]
+    public async Task AnAgentThatEndedBeforeItsConversationWasRead_GetsItWhenItIs()
+    {
+        var rig = Daemon();
+        rig.Run(P("old"), "old", "claude");
+        var post = await AskAsync(rig, "old");
+        await rig.EndAsync(P("old"));
+        Assert.True(rig.Follow.Knows(P("old")));
+
+        rig.Follow.OnProcessesAdopted([P("old")], _ => ClaudeResumeArgv.ForNamedSession(["claude", "--resume", Uuid], "/src"));
+        await StartAsync(rig, "new", "--resume", Uuid);
+        await rig.PassAsync();
+
+        Assert.Equal(P("new"), rig.Posts.Store.Get(post)!.From.ProcessId);
     }
 
     [Fact]
@@ -674,6 +947,46 @@ public sealed class ConversationFollowTests : IDisposable
         Result(await AnswerAsync(next, post));
         await next.PassAsync();
         Assert.NotNull(Notice(next));
+    }
+
+    /// <summary>The answer went to nobody, and the post says so instead of looking heard.</summary>
+    [Fact]
+    public async Task AnAnswerNobodyCameFor_IsMarkedNeverHeard_WhenItIsLetGo()
+    {
+        var rig = Daemon();
+        rig.Follow.LetGo = rig.Posts.Delivery.LetGo;
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = await AskAsync(rig, "old");
+        await rig.EndAsync(P("old"));
+        Result(await AnswerAsync(rig, post));
+        Assert.Null(rig.Posts.Store.Get(post)!.Answer!.NeverHeard);
+
+        _time.Advance(ConversationFollow.MaxAge + TimeSpan.FromDays(1));
+        await rig.PassAsync();
+
+        Assert.True(rig.Posts.Store.Get(post)!.Answer!.NeverHeard);
+    }
+
+    /// <summary>Another terminal asked again under the same key while the agent was gone: its return is told that, not "not yours".</summary>
+    [Fact]
+    public async Task AQuestionReplacedWhileItsAgentWasGone_IsToldAsReplaced_ToTheOneThatResumesIt()
+    {
+        var rig = Daemon();
+        async Task<string> AskByKeyAsync(string name) => Result(await rig.CallAsync(rig.Posts, P(name), "notice.post", new
+        {
+            kind = "action", key = "ship", title = "Ship it?", scope = "host", question = new { freeText = true },
+        })).GetProperty("post").GetProperty("id").GetString()!;
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        await AskAsync(rig, "old", "Another one?"); // keeps its conversation
+        var id = await AskByKeyAsync("old");
+        await rig.EndAsync(P("old"));
+        Assert.Equal(id, await AskByKeyAsync("peer"));
+
+        await StartAsync(rig, "new", "--resume", Uuid);
+
+        Assert.Equal("replaced", Reason(await rig.CallAsync(rig.Posts, P("new"), "notice.waitAction", new { id, timeoutMs = 0 })));
+        Assert.Equal(P("peer"), rig.Posts.Store.Get(id)!.From.ProcessId);
+        Assert.True(PostStore.StillWaits(rig.Posts.Store.Get(id)!));
     }
 
     [Fact]

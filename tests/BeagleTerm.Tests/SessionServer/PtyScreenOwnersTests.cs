@@ -17,15 +17,15 @@ public class PtyScreenOwnersTests
     public void ParseStat_ReadsStateGroupAndStart_PastACommWithSpacesAndParens()
     {
         var stat = "4242 (vim (my) file) S 4000 4100 4000 34816 4100 4194304 1 2 3 4 5 6 7 8 20 0 1 0 987654 1000 200";
-        var parsed = PtyScreenOwners.ParseStat(stat);
-        Assert.Equal(new PtyScreenOwners.Stat('S', 4100, 987654), parsed);
+        var parsed = ProcStat.Parse(System.Text.Encoding.UTF8.GetBytes(stat))!.Value;
+        Assert.Equal(('S', 4100, 987654L), (parsed.State, parsed.Group, parsed.Start));
     }
 
     [Fact]
     public void ParseStat_RefusesAShortLine()
     {
-        Assert.Null(PtyScreenOwners.ParseStat("1 (x) S 0 0"));
-        Assert.Null(PtyScreenOwners.ParseStat("garbage"));
+        Assert.Null(ProcStat.Parse("1 (x) S 0 0"u8));
+        Assert.Null(ProcStat.Parse("garbage"u8));
     }
 
     [Fact]
@@ -48,7 +48,7 @@ public class PtyScreenOwnersTests
         {
             // setsid execs the sleep in place (the child is not a group leader), so the pid is the
             // sleep's and it leads its own group and session.
-            Process = Process.Start(new ProcessStartInfo("setsid", "sleep 5") { UseShellExecute = false })!;
+            Process = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("setsid"), "sleep 5") { WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false })!;
         }
 
         public int Pid => Process.Id;

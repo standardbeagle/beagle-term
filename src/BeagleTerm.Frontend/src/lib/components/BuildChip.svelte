@@ -5,13 +5,14 @@
    * It never raises anything: no toast, no notice, no sound. The daemon owns the data (build-status.svelte.ts); the
    * update lifecycle is the update store's, and its acts are offered here as they are on the ≡ menu.
    */
+  import When from '$lib/components/When.svelte';
   import { onMount, tick } from 'svelte';
   import { portal } from '$lib/actions/portal';
   import { buildStatusStore } from '$lib/stores/build-status.svelte';
   import { updateStore } from '$lib/stores/update.svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import {
-    ago, buildsDiffer, chipModel, deployErrorText, pendingReason, runningBuild, shortDate, updateLine,
+    ago, buildsDiffer, channelLine, chipModel, deployErrorText, pendingReason, runningBuild, shortDate, updateLine,
     type BuildInfo, type DeployChange
   } from '$lib/utils/build-status';
 
@@ -27,7 +28,7 @@
   const chip = $derived(chipModel(status, update));
   const build = $derived(runningBuild(status));
   const deploy = $derived(status?.deploy ?? null);
-  const updText = $derived(updateLine(update));
+  const updText = $derived(updateLine(update, build));
   const open = $derived(buildStatusStore.panelOpen);
 
   onMount(() => buildStatusStore.start());
@@ -65,13 +66,15 @@
     }
     if (update.phase === 'available') updateStore.download();
     else if (update.phase === 'ready') {
-      if (!confirming) { confirming = true; return; }
+      // Asked again only when something is lost.
+      if (update.endsSessions && !confirming) { confirming = true; return; }
       updateStore.apply();
     } else if (update.phase === 'idle' || update.phase === 'error') updateStore.check();
   }
 
   const updateActLabel = $derived(
-    update.manualUpgradeCommand && update.availableVersion ? (copied ? 'Copied — paste it in a terminal' : 'Copy the upgrade command')
+    build?.channel === 'development' ? null
+      : update.manualUpgradeCommand && update.availableVersion ? (copied ? 'Copied — paste it in a terminal' : 'Copy the upgrade command')
       : update.phase === 'available' ? 'Download'
       : update.phase === 'ready' ? (confirming ? 'Restart now? Local sessions end' : 'Restart to update')
       : update.phase === 'idle' || update.phase === 'error' ? 'Check now'
@@ -135,6 +138,9 @@
     </header>
 
     <section>
+      {#if channelLine(build)}
+        <div class="row" data-testid="build-channel">{channelLine(build)}</div>
+      {/if}
       <div class="row" data-testid="build-running">
         <span class="k">Running</span><span class="v mono">{buildLine(build)}</span>
       </div>
@@ -201,8 +207,8 @@
       <footer class="muted" data-testid="build-source">
         {#if deploy.summary}<div>{deploy.summary}</div>{/if}
         <div>
-          {deploy.source ?? 'Deploy status'}{#if ago(deploy.updatedAt)} · as of {ago(deploy.updatedAt)}{/if}
-          {#if deploy.stale}<span class="stale" data-testid="build-stale"> · may be out of date</span>{/if}
+          {deploy.source ?? 'Deploy status'}{#if ago(deploy.updatedAt)}{' '}· as of <When at={deploy.updatedAt}>{ago(deploy.updatedAt)}</When>{/if}
+          {#if deploy.stale}<span class="stale" data-testid="build-stale">{' '}· may be out of date</span>{/if}
         </div>
       </footer>
     {:else if update.phase !== 'disabled' && build}

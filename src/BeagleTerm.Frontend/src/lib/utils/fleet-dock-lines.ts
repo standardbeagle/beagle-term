@@ -4,9 +4,10 @@
  * daemon's snapshot — the daemon measured the use, bucketed it and decided the host's share of its
  * surfaces (FleetUsage.cs); nothing here re-derives a figure.
  */
+import { upTo } from '$lib/utils/formats.svelte';
 import type { FleetAllocation, FleetHostRuns, FleetMachine, FleetRunGroup, FleetSnapshot, FleetUsageSeries } from '$lib/types/fleet';
 import { FLEET_RUN_GROUPS } from '$lib/types/fleet';
-import { ageText, groupHosts, offlineShort, machineRunCounts, surfaceBooked, surfaceBudget, toMs } from './fleet-view';
+import { ageText, groupHosts, isSilent, offlineShort, machineRunCounts, surfaceBooked, surfaceBudget, toMs } from './fleet-view';
 
 /** A host's state: its worst surface's, so one surface down is never hidden behind one that is fine. */
 export type DockHostState = 'ok' | 'stale' | 'unreachable' | 'asleep' | 'no-tman' | 'unknown';
@@ -18,6 +19,8 @@ export interface DockHostLine {
   state: DockHostState;
   /** Since when the surface that has been down longest does not answer, ms; null when all do, or the daemon does not say. */
   downSince: number | null;
+  /** Unreachable only because it does not answer, which is normal; false where the daemon has no way to ask it. */
+  silent: boolean;
   /** Each surface that is not fine, and why ("basebox-win: did not answer in time"); empty when all are. */
   problems: string[];
   surfaces: string[];
@@ -52,6 +55,8 @@ export interface DockSideLine {
   name: string;
   state: DockHostState;
   downSince: number | null;
+  /** Unreachable only because it does not answer, which is normal; false where the daemon has no way to ask it. */
+  silent: boolean;
   /** Why it is not fine, when it is not. */
   problem: string | null;
   usage: FleetUsageSeries | null;
@@ -98,7 +103,7 @@ export function dockRunRows(snapshot: FleetSnapshot, surfaces: readonly string[]
       id: a.id,
       machine: a.machine,
       label: runLabel(a),
-      repo: a.repo || null,
+      repo: a.repo ? (a.repoIsFolder ? `folder ${a.repo}` : a.repo) : null,
       group: (FLEET_RUN_GROUPS as readonly string[]).includes(a.group) ? a.group : 'other',
       state: waiting ? 'waiting' : 'running',
       since: toMs(waiting ? a.queuedAt : (a.admittedAt ?? a.queuedAt)) ?? null,
@@ -163,7 +168,7 @@ function sideWork(rows: DockRunRow[], stalledAfterMinutes: number): FleetHostRun
 
 function capWords(cores: number | undefined, memMb: number | undefined): string {
   const parts: string[] = [];
-  if (cores !== undefined) parts.push(`${Math.round(cores * 10) / 10} cores`);
+  if (cores !== undefined) parts.push(`${upTo(cores, 1)} cores`);
   if (memMb !== undefined) parts.push(memMb < 1024 ? `${Math.round(memMb)} MB` : `${Math.round(memMb / 1024)} GB`);
   return parts.join(' · ');
 }
@@ -206,6 +211,7 @@ export function dockHostLines(snapshot: FleetSnapshot | null): DockHostLine[] {
         name: m.name,
         state: s,
         downSince: s === 'unreachable' ? toMs(m.downSince) ?? null : null,
+        silent: s === 'unreachable' && isSilent(m),
         problem: s === 'ok' ? null : m.error || (s === 'no-tman' ? 'tman is not installed there' : s),
         usage: usage.get(m.name) ?? null,
         bookedOnly: bookedOnly.has(m.name),
@@ -240,6 +246,7 @@ export function dockHostLines(snapshot: FleetSnapshot | null): DockHostLine[] {
       name: g.name,
       state,
       downSince: state === 'unreachable' ? downLongest(g.surfaces) : null,
+      silent: state === 'unreachable' && g.surfaces.every((m) => m.state !== 'unreachable' || isSilent(m)),
       problems,
       surfaces: g.surfaces.map((m) => m.name),
       usage: usage.get(g.name) ?? null,
@@ -261,6 +268,25 @@ export function percentText(v: number | null | undefined): string {
   return typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v)}%` : '–';
 }
 
+/**
+ * A use figure as the line shows it. Where tman sees bookings only, no booking is no reading: "–", never a 0% that
+ * reads as an idle machine.
+ */
+export function useText(v: number | null | undefined, bookedOnly: boolean | undefined): string {
+  return bookedOnly && !Math.round(v ?? 0) ? '–' : percentText(v);
+}
+
+/** The same in words: "CPU 42%", "CPU 25% booked", "CPU not measured". */
+export function useWords(what: string, v: number | null | undefined, bookedOnly: boolean | undefined): string {
+  if (!bookedOnly) return `${what} ${percentText(v)}`;
+  return Math.round(v ?? 0) ? `${what} ${percentText(v)} booked` : `${what} not measured`;
+}
+
+/** What a sparkline draws: a machine whose use cannot be measured has no point where nothing was booked, or it would read as idle. */
+export function drawnUse(values: ReadonlyArray<number | null>, bookedOnly: boolean | undefined): ReadonlyArray<number | null> {
+  return bookedOnly ? values.map((v) => (Math.round(v ?? 0) ? v : null)) : values;
+}
+
 /** Whether the line's figures leave out unbooked load somewhere on the host (marked `*`). */
 export function usageIncomplete(line: DockHostLine): boolean {
   return !!line.usage && (line.usage.bookedOnly === true || line.usage.partial === true || line.unmeasured.length > 0);
@@ -270,8 +296,8 @@ export function usageIncomplete(line: DockHostLine): boolean {
 export function dockHostLineLabel(line: DockHostLine, now: number = Date.now()): string {
   const parts = [line.name, dockStateText(line, now)];
   if (line.usage) {
-    const booked = line.usage.bookedOnly ? ' booked' : '';
-    parts.push(`CPU ${percentText(line.usage.cpuNow)}${booked}`, `memory ${percentText(line.usage.memNow)}${booked}`);
+    const { cpuNow, memNow, bookedOnly } = line.usage;
+    parts.push(useWords('CPU', cpuNow, bookedOnly), useWords('memory', memNow, bookedOnly));
   }
   if (line.agents) parts.push(`agents ${line.agents.used} of ${line.agents.budget}`);
   parts.push(`${line.running} running`, `${line.waiting} waiting`);
@@ -289,8 +315,7 @@ export function dockHostLineLabel(line: DockHostLine, now: number = Date.now()):
 export function dockSideLineLabel(side: DockSideLine, host: DockHostLine, now: number = Date.now()): string {
   const parts = [side.name, dockStateText(side, now), `on ${host.name}${host.capText ? ` (${host.capText})` : ''}`];
   if (side.usage) {
-    const booked = side.bookedOnly ? ' booked' : '';
-    parts.push(`CPU ${percentText(side.usage.cpuNow)}${booked}`, `memory ${percentText(side.usage.memNow)}${booked}`);
+    parts.push(useWords('CPU', side.usage.cpuNow, side.bookedOnly), useWords('memory', side.usage.memNow, side.bookedOnly));
   }
   if (side.agents) parts.push(`agents ${side.agents.used} of ${side.agents.budget}`);
   parts.push(`${side.running} running`, `${side.waiting} waiting`);

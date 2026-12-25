@@ -13,7 +13,9 @@ import { flushSync } from 'svelte';
 import { on } from './messages';
 import { hostLinks } from './host-links.svelte';
 import { tryRequest } from './rpc';
+import { ownActs, surfaceAskedAs } from '$lib/utils/question-hold.svelte';
 import { hostDidNotAnswer, notSentAway } from './given-list.svelte';
+import { surfaceKey } from '$lib/utils/surface-key';
 import type { RepoIdentity } from '$lib/types';
 
 export type SurfaceKind = 'markdown' | 'table' | 'chart' | 'form' | 'list' | 'progress' | 'frame' | 'command';
@@ -49,7 +51,7 @@ export interface Surface {
   updatedAt?: string;
   /**
    * Set by the daemon when its emitter waits on the user's answer (a review panel): `pending` is
-   * listed under To review and its project; `submitted` has been answered and archived, and leaves
+   * listed under Needs you and its project; `submitted` has been answered and archived, and leaves
    * the strip until the emitter publishes it again. Absent for anything nobody is waiting on.
    */
   review?: SurfaceReview;
@@ -59,6 +61,10 @@ export interface Surface {
    * publisher exits. Republishing the same name replaces it in place.
    */
   published?: boolean;
+  /** The button the user pressed, kept by the daemon until the surface asks something else: the answer was given. */
+  chosen?: { actionId: string; at?: string };
+  /** Why its emitter keeps it after the answer; without a reason the daemon closes an answered page by itself. */
+  keep?: string;
   /** Which host's daemon holds it. Stamped here, never by the daemon. */
   sessionManagerId: string;
 }
@@ -84,15 +90,19 @@ function parseReview(raw: unknown): SurfaceReview | undefined {
   };
 }
 
+function parseChosen(raw: unknown): Surface['chosen'] {
+  const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  if (typeof r.actionId !== 'string') return undefined;
+  return { actionId: r.actionId, ...(typeof r.at === 'string' ? { at: r.at } : {}) };
+}
+
 const KINDS = new Set<SurfaceKind>(['markdown', 'table', 'chart', 'form', 'list', 'progress', 'frame']);
 const PLACEMENTS = new Set<SurfacePlacement>(['inline', 'pinned', 'panel', 'overlay']);
 
 /** A page open for days could hear many hosts; this bounds what one window holds. */
 export const MAX_SURFACES = 256;
 
-export function surfaceKey(sessionManagerId: string, ownerProcessId: string, id: string): string {
-  return `${sessionManagerId}\u001f${ownerProcessId}\u001f${id}`;
-}
+export { surfaceKey };
 
 /** A wire record made safe to hold, or null when it is not one. */
 export function parseSurface(raw: unknown, sessionManagerId: string): Surface | null {
@@ -137,6 +147,8 @@ export function parseSurface(raw: unknown, sessionManagerId: string): Surface | 
     seq: typeof r.seq === 'number' ? r.seq : 0,
     updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : undefined,
     review: parseReview(r.review),
+    chosen: parseChosen(r.chosen),
+    ...(typeof r.keep === 'string' && r.keep ? { keep: r.keep } : {}),
     published: r.published === true,
     sessionManagerId
   };
@@ -283,7 +295,7 @@ function createSurfacesStore() {
         .sort((a, b) => a.seq - b.seq);
     },
     /**
-     * A request to bring one surface into view (from the To review list): its card expands, scrolls
+     * A request to bring one surface into view (from the Inbox): its card expands, scrolls
      * into view and flashes. `at` makes a repeat click a new request. Held here, not in the DOM, so a
      * card mounted AFTER the request (its desktop was not in front) still answers it.
      */
@@ -306,34 +318,43 @@ function createSurfacesStore() {
 
     /** The user pressed an event action or submitted a form. Resolves to the refusal text, or null. */
     async act(s: Surface, actionId: string, values?: Record<string, unknown>,
-      opts?: { partial?: boolean }): Promise<string | null> {
+      opts?: { partial?: boolean; change?: boolean }): Promise<string | null> {
       const given = opts?.partial ? null : answerer?.(s, actionId, values);
       if (given) {
         const { refused, settled } = await given;
         if (settled) settleCopy(s);
         return refused;
       }
+      if (!opts?.partial) ownActs.mark(surfaceAskedAs(s));
       const outcome = await tryRequest('surface:action', {
         sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id, actionId,
         ...(values ? { values } : {}),
         // Part of an answer still being sent (an interview's upload): it does not complete the review.
-        ...(opts?.partial ? { partial: true } : {})
+        ...(opts?.partial ? { partial: true } : {}),
+        // The user changes the answer they gave here: without it the daemon refuses a second press.
+        ...(opts?.change ? { change: true } : {})
       });
       if (outcome.ok) return null;
       if (settledElsewhere(outcome.error.payload)) {
         settleCopy(s);
         return null;
       }
+      // Pressed already, here or in another window: nothing went out twice, and the card shows what was chosen.
+      if (refusalCode(outcome.error.payload) === 'answer-given'
+        && byKey[surfaceKey(s.sessionManagerId, s.ownerProcessId, s.id)]?.chosen?.actionId === actionId) return null;
+      ownActs.undo(surfaceAskedAs(s));
       return hostDidNotAnswer(outcome.error) ? notSentAway('its computer') : outcome.error.message;
     },
     /** The user closed it. The emitter is told (a "dismissed" event). */
     async dismiss(s: Surface): Promise<string | null> {
+      ownActs.mark(surfaceAskedAs(s));
       const outcome = await tryRequest('surface:dismiss', {
         sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id
       });
       // Gone already (the owner closed it, or a daemon restart took it): nothing to keep.
       if (outcome.ok || refusalCode(outcome.error.payload) === 'no-surface' || settledElsewhere(outcome.error.payload))
         removed({ sessionManagerId: s.sessionManagerId, ownerProcessId: s.ownerProcessId, id: s.id });
+      else ownActs.undo(surfaceAskedAs(s));
       return outcome.ok ? null : outcome.error.message;
     },
     /**

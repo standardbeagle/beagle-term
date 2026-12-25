@@ -34,6 +34,20 @@ public sealed class PsRemoteSetupContainerTests : IDisposable
         "   at Microsoft.PowerShell.ManagedPSEntry.Main(System.String[])\n";
     private const string RecordedFrom = "7.7.1";
 
+    /// <summary>For the whole test: under the 4 minutes after which the hang guard ends the run with every test in it.</summary>
+    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(3);
+    /// <summary>On top of the limit, for what comes after it: the look at why, and removing the container.</summary>
+    private static readonly TimeSpan CleanUp = TimeSpan.FromSeconds(20);
+    private const int TooSlow = 124;
+    private readonly Stopwatch _running = Stopwatch.StartNew();
+    private TimeSpan Left => Limit - _running.Elapsed is var left && left > TimeSpan.Zero ? left : TimeSpan.Zero;
+
+    /// <summary>
+    /// Takes the container away if the test is still at it well past its limit: closing a PowerShell session waits for the other
+    /// side, and then there is none.
+    /// </summary>
+    private Timer? _end;
+
     private readonly ITestOutputHelper _output;
     private readonly string? _oldKnownHosts = Environment.GetEnvironmentVariable(PsRemoteConnector.KnownHostsEnvironmentVariable);
     private readonly TestTempDir _temp = TestTempDir.Create("psremote-setup");
@@ -50,7 +64,10 @@ public sealed class PsRemoteSetupContainerTests : IDisposable
     public void Dispose()
     {
         Environment.SetEnvironmentVariable(PsRemoteConnector.KnownHostsEnvironmentVariable, _oldKnownHosts);
-        if (_container is not null) Run("docker", "rm", "-f", _container);
+        _end?.Dispose();
+        if (_container is not null && Run(CleanUp, "docker", "rm", "-f", _container) is { Exit: not 0 } left
+            && !left.Output.Contains("No such container", StringComparison.OrdinalIgnoreCase))
+            _output.WriteLine($"{_container} is still there, for half an hour at most: {left.Output}");
         _temp.Dispose();
     }
 
@@ -61,7 +78,11 @@ public sealed class PsRemoteSetupContainerTests : IDisposable
 
         var setup = await FailureAsync();
         Assert.Equal(HostSetupKind.PowerShellMissing, setup.Kind);
-        Follow(setup);
+        // It downloads 70 MB from GitHub, which can take longer than any test may. That says nothing about the command.
+        var (exit, text) = Sh(setup.Command!);
+        Skip.If(exit == TooSlow && Run(CleanUp, "docker", "exec", _container!, "sh", "-c", "cat /proc/[0-9]*/comm | grep -qx curl").Exit == 0,
+            "PowerShell's download was too slow here");
+        Assert.True(exit == 0, $"{setup.Command}\n{text}");
 
         setup = await FailureAsync();
         Assert.Equal(HostSetupKind.SshSubsystem, setup.Kind);
@@ -79,7 +100,7 @@ public sealed class PsRemoteSetupContainerTests : IDisposable
         {
             using var ps = System.Management.Automation.PowerShell.Create();
             ps.Runspace = runspace;
-            Assert.Equal("testuser", ps.AddScript("(whoami)").Invoke().Single().ToString());
+            Assert.Equal("testuser", (await ps.AddScript("(whoami)").InvokeAsync().WaitAsync(Left)).Single().ToString());
         }
 
         // PowerShell is there, its subsystem is there, and it cannot start. A stand-in says what the real one
@@ -96,7 +117,7 @@ public sealed class PsRemoteSetupContainerTests : IDisposable
 
     private async Task<System.Management.Automation.Runspaces.Runspace> OpenAsync()
     {
-        using var hang = TestTimeouts.HangToken();
+        using var hang = new CancellationTokenSource(Left);
         return await PsRemoteConnector.OpenAsync(_config, null, hang.Token);
     }
 
@@ -125,17 +146,18 @@ public sealed class PsRemoteSetupContainerTests : IDisposable
         var built = Run("docker", "build", "-q", "-t", "bt-psremote-setup", "-f", Path.Combine(fixtures, "Dockerfile.stock"), fixtures);
         Assert.True(built.Exit == 0, built.Output);
         // sshd as a service, so the restart the command asks for is a real one; sudo as a pass-through (docker exec is root).
-        var run = Run("docker", "run", "-d", "--init", "--label", "owner=beagleterm-tests", "--memory", "2g", "-p", "127.0.0.1::22", "--entrypoint", "sh", "bt-psremote-setup", "-c",
+        // Named before it starts, so it is removed also if this is given up on halfway.
+        _container = "bt-psremote-setup-" + Guid.NewGuid().ToString("N");
+        _end = new Timer(_ => Run(CleanUp, "docker", "rm", "-f", _container), null, Left + CleanUp, Timeout.InfiniteTimeSpan);
+        var run = Run("docker", "run", "-d", "--name", _container, "--rm", "--init", "--label", "owner=beagleterm-tests", "--memory", "2g", "-p", "127.0.0.1::22", "--entrypoint", "sh", "bt-psremote-setup", "-c",
             "printf '#!/bin/sh\\nexec \"$@\"\\n' > /usr/local/bin/sudo; chmod +x /usr/local/bin/sudo; service ssh start; sleep 1800");
         Assert.True(run.Exit == 0, run.Output);
-        _container = run.Output.Trim().Split('\n')[^1];
         var port = Run("docker", "port", _container, "22/tcp").Output.Trim().Split('\n')[0].Split(':')[^1];
         var key = Path.Combine(_dir, "key");
         OwnerOnlyFile.WriteAllText(key, File.ReadAllText(Path.Combine(fixtures, "test_key")));
         _config = (PsRemoteTransportConfig)TransportConfig.Parse(
             $"psremote://testuser@127.0.0.1:{port}?transport=ssh&keyfile={Uri.EscapeDataString(key)}")!;
-        var deadline = DateTime.UtcNow + TestTimeouts.Hang;
-        while (Sh("service ssh status").Exit != 0 && DateTime.UtcNow < deadline) Thread.Sleep(200);
+        while (Sh("service ssh status").Exit != 0 && Left > TimeSpan.Zero) Thread.Sleep(200);
     }
 
     private static string RepoRoot()
@@ -145,10 +167,13 @@ public sealed class PsRemoteSetupContainerTests : IDisposable
         return dir?.FullName ?? throw new InvalidOperationException("repository root not found");
     }
 
-    private static (int Exit, string Output) Run(string program, params string[] args)
+    private (int Exit, string Output) Run(string program, params string[] args) => Run(Left, program, args);
+
+    private static (int Exit, string Output) Run(TimeSpan limit, string program, params string[] args)
     {
-        var psi = new ProcessStartInfo(program)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(program))
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false,
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
@@ -160,8 +185,8 @@ public sealed class PsRemoteSetupContainerTests : IDisposable
             process.StandardInput.Close();
             var error = process.StandardError.ReadToEndAsync();
             var text = process.StandardOutput.ReadToEndAsync();
-            if (!process.WaitForExit(TimeSpan.FromMinutes(8))) { process.Kill(); return (124, $"{program} did not finish"); }
-            return (process.ExitCode, text.WaitAsync(TestTimeouts.Hang).GetAwaiter().GetResult() + error.WaitAsync(TestTimeouts.Hang).GetAwaiter().GetResult());
+            if (!process.WaitForExit(limit)) { process.Kill(); return (TooSlow, $"{program} did not finish"); }
+            return (process.ExitCode, text.WaitAsync(CleanUp).GetAwaiter().GetResult() + error.WaitAsync(CleanUp).GetAwaiter().GetResult());
         }
     }
 }

@@ -136,7 +136,7 @@ public sealed class LiveUpgradeSuspendTests
         var pidFile = temp.File("pid");
         var (bash, args) = JobControlParent.Wrap(JobControlParent.FindBash()!, "sh", ["-c", ClaudeLike, "sh", pidFile],
             new Dictionary<string, string>());
-        var start = new ProcessStartInfo("/bin/sh") { UseShellExecute = false };
+        var start = new ProcessStartInfo("/bin/sh") { WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false };
         foreach (var a in (string[])["-c", "t=$1; shift; exec setsid --fork --ctty \"$@\" <\"$t\" >\"$t\" 2>&1", "sh", tty, bash, .. args])
             start.ArgumentList.Add(a);
         using (var launcher = Process.Start(start)!) await launcher.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);

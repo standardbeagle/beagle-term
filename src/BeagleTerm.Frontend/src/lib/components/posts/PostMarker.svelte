@@ -7,7 +7,7 @@
    * are counted (post-placement.ts), whatever other agents' tiles are beside it.
    */
   import { posts } from '$lib/stores/posts.svelte';
-  import { askingPostsOf, markerText } from '$lib/utils/post-placement';
+  import { anyNew, askingPostsOf, markerText } from '$lib/utils/post-placement';
   import { openPostInColumn } from '$lib/utils/post-open';
   import MarkIcon from '../marks/MarkIcon.svelte';
 
@@ -35,6 +35,7 @@
     class:compact
     data-testid="post-marker"
     data-count={asking.length}
+    data-waits={anyNew(asking) ? 'new' : 'seen'}
     data-post-id={asking[0].id}
     title={`${asking[0].title ?? asking[0].summary ?? 'A question'} — open it in the post column`}
     onclick={open}

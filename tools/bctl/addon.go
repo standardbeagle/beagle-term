@@ -18,7 +18,7 @@ import (
 const addonUsage = `bctl addon — programs that start with this host's session server
 
   bctl addon list [--all] [--json]
-        Each add-on: on or off, its state (running, backoff, crash-loop, missing, disabled …), its process,
+        Each add-on: on or off, its state (running, backoff, crash-loop, missing, unsure, disabled …), its process,
         and its last error. --all lists everything hooked up on this host, as Settings > Add-ons does: status-bar
         commands and items, and the agents given BeagleTerm's tools.
   bctl addon add <name> [--off] [--direct] [--cores N] [--mem MB] [--on <machine>] [--secret NAME]...
@@ -195,8 +195,7 @@ func parseAddonAdd(args []string) (map[string]any, error) {
 
 func runAddon(c caller, sub string, args []string, asJSON bool, out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	var method string
 	var params map[string]any

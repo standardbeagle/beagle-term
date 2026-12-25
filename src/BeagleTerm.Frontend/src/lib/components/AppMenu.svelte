@@ -12,6 +12,8 @@
   import { tick } from 'svelte';
   import { portal } from '$lib/actions/portal';
   import { updateStore } from '$lib/stores/update.svelte';
+  import { buildStatusStore } from '$lib/stores/build-status.svelte';
+  import { channelLine, runningBuild } from '$lib/utils/build-status';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { buildAppMenu, updateNeedsUser, type AppMenuActId, type AppMenuItem } from '$lib/utils/app-menu';
 
@@ -39,6 +41,7 @@
   const sections = $derived(buildAppMenu({
     desktopName,
     update,
+    channel: channelLine(runningBuild(buildStatusStore.status)),
     keysFor: (a) => keybindingsStore.getKeysForAction(a)
   }));
   const dot = $derived(updateNeedsUser(update));
@@ -208,7 +211,7 @@
             onclick={() => choose(item)}
           >
             <span class="app-menu-text">
-              <span class="app-menu-label">{item.id === 'update' && copied ? 'Copied: paste it in a terminal' : item.label}{#if item.external}<span aria-hidden="true"> ↗</span>{/if}</span>
+              <span class="app-menu-label">{item.id === 'update' && copied ? 'Copied: paste it in a terminal' : item.label}{#if item.external}<span aria-hidden="true">{' '}↗</span>{/if}</span>
               {#if item.detail}<small>{item.detail}</small>{/if}
             </span>
             {#if item.keys}<kbd>{item.keys}</kbd>{/if}

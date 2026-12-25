@@ -11,6 +11,8 @@ import type { ProcessModel, ProcessModelState, ProcessKind } from '$lib/types/se
 import { tryTransition } from '$lib/types/session-models';
 import { base64ToBytes } from '$lib/utils/base64';
 import { cellPixelFields } from '$lib/terminal/cell-pixels';
+import type { AnswerName } from '$lib/terminal/question-answers';
+import type { TypedNumber } from '$lib/terminal/typing-queue';
 import { autoContinueFields } from '$lib/stores/auto-continue.svelte';
 
 interface ProcessCreatedPayload {
@@ -88,6 +90,10 @@ export interface SendInputOptions {
   turnStart?: boolean;
   /** Who types, so keys the program never read can come back to them (unread-typing.svelte.ts). */
   typist?: string;
+  /** The question of the program that this, a terminal's own reply, answers (terminal/question-answers.ts). */
+  answers?: AnswerName;
+  /** The key's number: it may be sent again, and `process:input-ack` answers it (terminal/typing-queue.ts). */
+  typed?: TypedNumber;
 }
 
 /** What was typed into a program and never read, once it has ended. */
@@ -340,7 +346,9 @@ function createProcessStore() {
     /** Said by a chat the user opened (user-open.ts). */
     opened: UserOpened = {},
     /** The tile whose command this starts: the daemon starts it once, whichever window asks. */
-    tileStart?: TileStart
+    tileStart?: TileStart,
+    /** A /claude chat's thread: the chat, and the waiting message the daemon hands to this one. */
+    thread?: { threadOf: string; threadItem: string }
   ): string {
     const correlationId = crypto.randomUUID();
     while (pendingSpawns.size >= MAX_PENDING_SPAWNS) {
@@ -364,7 +372,7 @@ function createProcessStore() {
     }));
     send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd,
       ...(respawnOf ? { respawnOf } : {}), ...(placement ? { placement } : {}), ...(continueOf ? { continueOf, ...autoContinueFields() } : {}),
-      ...(adoptQueueOf ? { adoptQueueOf } : {}), ...(cwdOf ? { cwdOf } : {}), ...(tileStart ?? {}), ...opened, ...cellPixelFields() });
+      ...(adoptQueueOf ? { adoptQueueOf } : {}), ...(cwdOf ? { cwdOf } : {}), ...(tileStart ?? {}), ...(thread ?? {}), ...opened, ...cellPixelFields() });
     return correlationId;
   }
 
@@ -667,13 +675,15 @@ function createProcessStore() {
     // Session server expects base64-encoded bytes in process.input
     const base64 = bytesToBase64(new TextEncoder().encode(data));
     const correlationId = crypto.randomUUID();
-    const payload: Record<string, string | boolean> = { processId, data: base64, correlationId };
+    const payload: Record<string, unknown> = { processId, data: base64, correlationId };
     // An explicit id wins; otherwise the process's own manager. Omitting both makes the backend
     // route to the DEFAULT session manager, i.e. a remote process's input lands on the wrong host.
     const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
     if (smId) payload.sessionManagerId = smId;
     if (opts?.turnStart) payload.turnStart = true;
     if (opts?.typist) payload.typist = opts.typist;
+    if (opts?.answers) payload.answers = opts.answers;
+    if (opts?.typed) payload.typed = opts.typed;
     send('process:input', payload);
     return correlationId;
   }
@@ -852,6 +862,17 @@ function createProcessStore() {
     next.set(processId, { ...existing, state: 'running', exitCode: null, exitedAt: null });
     processes = next;
     flushSync();
+  }
+
+  /**
+   * The daemon started the process again under the same id (a thread that was stopped, `claude-rests`): it runs, and its
+   * frames are numbered from the start. Nothing kept of the old run is waited for or replayed.
+   */
+  function startedAgain(processId: string): void {
+    consumedSeqs.delete(processId);
+    abandonSeqWaiters(processId);
+    earlyOutput.delete(processId);
+    reviveProcess(processId);
   }
 
   function updateProcessState(processId: string, state: ProcessModelState): void {
@@ -1103,6 +1124,7 @@ function createProcessStore() {
     takeOverProcess,
     interruptProcesses,
     reviveProcess,
+    startedAgain,
     backgroundProcess,
     foregroundProcess,
     killProcess,

@@ -8,7 +8,9 @@
    * (`onData`), which owns `data` and persists the scope as the panel's args — so a restart comes
    * back on the same module, not the whole project.
    */
+  import { count } from '$lib/utils/formats.svelte';
   import type { CodeIntelClient } from '$lib/stores/code-intel.svelte';
+  import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import { relativeToProject } from '$lib/stores/code-intel.svelte';
   import type { PanelArgs } from '$lib/stores/widget-panel-kinds.svelte';
   import { getConnectionKind, getHostname } from '$lib/utils/source';
@@ -19,7 +21,7 @@
     data: Record<string, unknown>;
     client: CodeIntelClient;
     connected?: boolean;
-    onData?: (data: Record<string, unknown>) => void;
+    onData?: OnPanelData;
     onOpen?: (path: string, line?: number) => void;
     onSpawn?: (kind: string, args: PanelArgs | null) => void;
   }
@@ -36,16 +38,17 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
 
-  const fmt = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n.toLocaleString());
+  const fmt = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : count(n));
 
   /** Fetch a scope (null = whole project) and hand it to the panel. */
   async function load(path: string | null): Promise<void> {
     if (!connected || busy) return;
     busy = true;
     error = null;
+    const asked = nextRead();
     const outcome = await client.summary({ path });
     busy = false;
-    if (outcome.ok) onData?.({ ...outcome.value });
+    if (outcome.ok) onData?.({ ...outcome.value }, { asked });
     else if (outcome.error.code !== 'aborted') error = outcome.error.message;
   }
 
@@ -88,7 +91,7 @@
     {#if summary.languages.length}
       <div class="lang-bar" role="img" aria-label="Languages by lines of code">
         {#each summary.languages as lang (lang.name)}
-          <span class="seg" style:flex-grow={lang.loc / totalLoc} style:background={colorFor(lang.name)} title="{lang.name}: {lang.loc.toLocaleString()} lines"></span>
+          <span class="seg" style:flex-grow={lang.loc / totalLoc} style:background={colorFor(lang.name)} title="{lang.name}: {count(lang.loc)} lines"></span>
         {/each}
       </div>
       <ul class="langs">
@@ -104,7 +107,7 @@
     {/if}
 
     {#if summary.entryPoints.length}
-      <h4>Entry points{#if summary.entryPointConfidence === 'heuristic'}<span class="muted confidence" title="Found by heuristics, not declared by the project"> · guessed</span>{/if}</h4>
+      <h4>Entry points{#if summary.entryPointConfidence === 'heuristic'}<span class="muted confidence" title="Found by heuristics, not declared by the project">{' '}· guessed</span>{/if}</h4>
       <ul class="rows">
         {#each summary.entryPoints as ep (ep.path + ':' + ep.line + ':' + ep.name)}
           <li>

@@ -91,7 +91,9 @@ A dev server that prints its `Local:` address still raises one.
 
 `--host wsl://Distro` or `--host ssh://host` asks another host; give the folder's absolute path
 there. `serve run` does not start an entry that is already running: it prints `alreadyRunning`
-and the terminal's id. Open the URL with `bctl open --panel <url>`.
+and the terminal's id. A server started this way (an entry marked serve-like, or the static server) asks to be
+run again if the session server stops while it runs. Any other script from the list (`build`, `deploy`) does
+not: it stays ended until you start it again. Open the URL with `bctl open --panel <url>`.
 
 An agent has the same two acts as MCP tools: `serve_list {path}` returns the session server's
 answer, and `serve_run {path, entry}` starts one and returns its `url`, `operationId` and

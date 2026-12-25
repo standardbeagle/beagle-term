@@ -1,6 +1,7 @@
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Data.Sqlite;
 using System.Text.Json;
 using Xunit;
@@ -88,6 +89,25 @@ public class TileStartsTests : IDisposable
         Run("p3", Keys(replaces: "p2"));
     }
 
+    /// <summary>What a desktop's shutdown ends: the restart its row does not name yet, but the row's where the row is ahead.</summary>
+    [Fact]
+    public void ATilesProcess_IsTheOneStartedLast_WhateverItsRowStillNames()
+    {
+        Assert.Equal((null, false), _starts.Of("t1"));
+        Run("p1", Keys());
+        Assert.Equal(("p1", false), _starts.Of("t1"));
+        _row = ("p1", null);
+        End("p1");
+        var restart = _starts.Take(Keys(replaces: "p1"), "a").Mine!;
+        Assert.Equal(("p1", true), _starts.Of("t1"));
+        Assert.True(restart.Begin("p2"));
+        restart.StartedAs("p2");
+        restart.Finish(abandoned: false);
+        Assert.Equal(("p2", false), _starts.Of("t1"));
+        _row = ("p9", null);
+        Assert.Equal(("p9", false), _starts.Of("t1"));
+    }
+
     [Fact]
     public void AFailedStart_LeavesTheTileToBeStarted()
     {
@@ -96,6 +116,27 @@ public class TileStartsTests : IDisposable
         failed.Finish(abandoned: false);
         Assert.Equal(TileStarts.Outcome.Failed, failed.Done.Result);
         Run("p1", Keys());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStartNobodyCanBeSureOf_IsNotMadeAgain_UntilItIsAskedForByName(bool byTheNextDaemon)
+    {
+        var first = Daemon("d1");
+        var mine = first.Take(Keys(), "a").Mine!;
+        Assert.True(mine.Begin("p1"));
+        mine.Unsure("It may be running.");
+        mine.Finish(abandoned: false);
+        Assert.Equal(TileStarts.Outcome.Failed, mine.Done.Result);
+        Assert.Equal("start-unsure", mine.Refusal?.Reason);
+
+        var starts = byTheNextDaemon ? Daemon("d2") : first;
+        if (byTheNextDaemon) starts.Load();
+        var again = starts.Take(Keys(), "a");
+        Assert.Null(again.Mine);
+        Assert.Equal("p1", again.Current?.ProcessId);
+        Assert.NotNull(starts.Take(Keys(replaces: "p1"), "a").Mine);
     }
 
     [Theory]
@@ -276,5 +317,105 @@ public class TileStartsTests : IDisposable
         _row = ("p0", "before");
         var current = _starts.Take(Keys(), "a").Current!;
         Assert.Equal(("p0", true, "before"), (current.ProcessId, current.Lost, current.Instance));
+    }
+
+    /// <summary><c>pane.respawn</c>: a desktop that is shut down before the window has written the new process ends that one.</summary>
+    [Fact]
+    public void AProcessStartedInThePlaceOfAnother_IsItsTiles_BeforeTheRowSaysSo()
+    {
+        Run("p1", Keys());
+        _row = ("p1", "A");
+        _starts.Replaced("p1", "p2", "b");
+        Assert.Equal("p2", _starts.Of("t1").ProcessId);
+        Assert.Equal("t1", _starts.TileOf("p2"));
+        Assert.Null(_starts.TileOf("p1"));
+        _starts.Replaced("unknown", "p3", "b");
+        Assert.Null(_starts.TileOf("p3"));
+    }
+
+    /// <summary>With no window open nobody writes the row: it names the first process however often the pane was respawned.</summary>
+    [Fact]
+    public void APaneRespawnedAgainAndAgain_IsItsTiles_WhicheverOfThemTheRowNames()
+    {
+        Run("p1", Keys());
+        _row = ("p1", "A");
+        const int last = TileStarts.MaxBefore + 5;
+        for (var i = 1; i < last; i++) _starts.Replaced($"p{i}", $"p{i + 1}", "b");
+        Assert.Equal($"p{last}", _starts.Of("t1").ProcessId);
+        _row = ($"p{last - 2}", "A");
+        Assert.Equal($"p{last}", _starts.Of("t1").ProcessId);
+        _row = ("another", "A");
+        Assert.Equal("another", _starts.Of("t1").ProcessId);
+    }
+
+    /// <summary>A crashed daemon's terminals run on, and no window was open to write the row for the pane's last respawns.</summary>
+    [Fact]
+    public void ARespawnedPane_IsStillItsTiles_ToTheDaemonAfterACrash()
+    {
+        var crashed = Daemon("A");
+        Run("p1", Keys(), on: crashed);
+        _row = ("p1", "A");
+        crashed.Replaced("p1", "p2", "b");
+        crashed.Replaced("p2", "p3", "b");
+
+        var next = Daemon("B");
+        next.Load();
+        Assert.Equal("p3", next.Of("t1").ProcessId);
+    }
+
+    /// <summary>A split pane's tile is made by the window, so only its row says which one it is.</summary>
+    [Fact]
+    public void ARespawnedPane_IsItsRowsTile_AndIsUnderWayUntilItRuns()
+    {
+        _row = ("p1", "A");
+        _starts.RowTile = id => id == "p1" ? "t1" : null;
+        var start = _starts.Replacing("p1", "b")!;
+        Assert.True(_starts.Of("t1").UnderWay);
+        _starts.Replaced("p1", "p2", "b");
+        start.StartedAs("p2");
+        start.Finish(abandoned: false);
+        Assert.Equal(("p2", false), _starts.Of("t1"));
+
+        _starts.Replacing("p2", "b")!.Finish(abandoned: false);
+        Assert.Equal(("p2", false), _starts.Of("t1"));
+        Assert.Null(_starts.Replacing("nobodys", "b"));
+    }
+
+    /// <summary>
+    /// Two respawns of one pane: when the first comes to nothing, the tile is still being started, for a desktop's shutdown and
+    /// for a window that asks.
+    /// </summary>
+    [Fact]
+    public async Task APaneRespawnedTwiceAtOnce_IsUnderWayUntilBothAreDone()
+    {
+        Run("p1", Keys());
+        var first = _starts.Replacing("p1", "b")!;
+        var second = _starts.Replacing("p1", "c")!;
+        first.Finish(abandoned: true);
+        Assert.True(_starts.Of("t1").UnderWay);
+
+        End("p1");
+        var asks = _starts.Take(Keys(replaces: "p1"), "a");
+        Assert.Null(asks.Mine);
+        var waits = _starts.WaitAsync(asks.Other!, CancellationToken.None);
+        Assert.False(waits.IsCompleted);
+        second.Finish(abandoned: true);
+        Assert.Equal(TileStarts.Outcome.Abandoned, await waits.WaitAsync(TestTimeouts.Hang));
+        Assert.False(_starts.Of("t1").UnderWay);
+        Assert.NotNull(_starts.Take(Keys(replaces: "p1"), "a").Mine);
+    }
+
+    /// <summary>An inline terminal has no tile: its restart is known by the terminal it continues, and that one's by it.</summary>
+    [Fact]
+    public void WhatContinuesATerminal_IsFoundThroughEveryRestart()
+    {
+        static IReadOnlyList<TileStarts.Key> Continues(string id) => [new TileStarts.Key("continues:" + id, null)];
+        Assert.Equal((null, false), _starts.ContinuedBy("p1"));
+        Run("p2", Continues("p1"));
+        Assert.Equal(("p2", false), _starts.ContinuedBy("p1"));
+        Run("p3", Continues("p2"));
+        var next = _starts.Take(Continues("p3"), "a").Mine!;
+        Assert.Equal(("p3", true), _starts.ContinuedBy("p1"));
+        next.Finish(abandoned: false);
     }
 }

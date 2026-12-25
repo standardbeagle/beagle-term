@@ -13,6 +13,8 @@
  * Pure and in `ch`, so it is tested without layout.
  */
 
+import { dateText, yearText } from '$lib/utils/formats.svelte';
+
 /** The name never gets less than this, unless every name is shorter. */
 export const NAME_MIN_CH = 20;
 /** The ⋯ button alone, when the inline actions have collapsed into it. */
@@ -22,6 +24,15 @@ export const MORE_ONLY_CH = 4;
  * the name's 1ch right padding, rounded up.
  */
 export const ROW_FIXED_CH = 7;
+/** The gutter's own part of `ROW_FIXED_CH`. */
+const GUTTER_CH = 4;
+/** The gutter while the window is used by touch: two 24 px buttons and the space between (`--fl-gutter`). */
+const TOUCH_GUTTER_PX = 50;
+
+/** What the wider touch gutter takes from the columns, at `chPx` per character. */
+export function touchGutterExtraCh(chPx: number): number {
+  return Math.max(0, Math.ceil(TOUCH_GUTTER_PX / chPx) - GUTTER_CH);
+}
 
 export type DateForm = 'full' | 'short' | 'none';
 
@@ -106,11 +117,9 @@ export function planTokens(plan: ColumnPlan): string {
   return t.join(' ');
 }
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
 /**
  * The compact date: relative while recent (`now`, `12m`, `5h`, `3d`), the day within the last six
- * months (`Oct 14`), the year before that (`2024`). At most six characters.
+ * months (`Oct 14`), the year before that (`2024`). At most six characters in English.
  */
 export function shortDate(ms: number | null, now: number): string {
   if (ms === null) return '';
@@ -121,7 +130,5 @@ export function shortDate(ms: number | null, now: number): string {
     if (s < 86400) return `${Math.floor(s / 3600)}h`;
     if (s < 14 * 86400) return `${Math.floor(s / 86400)}d`;
   }
-  const d = new Date(ms);
-  if (Math.abs(now - ms) < 182 * 86400_000) return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
-  return String(d.getFullYear());
+  return Math.abs(now - ms) < 182 * 86400_000 ? dateText(ms, false) : yearText(ms);
 }

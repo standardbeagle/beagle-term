@@ -43,7 +43,10 @@
 defaults {
     // Builds + the fast test tier run several minutes; the scaffold's 10m/60s
     // killed long dotnet-test phases (runspace warmup, Live probes) mid-run.
-    max-time "20m"
+    // Also the limit of the `dotnet test` that scripts/run-tests.ps1 starts: on the runners tman's PATH
+    // shim makes it a run of its own, which reads these defaults and not the alias's limit. So this
+    // stays above that script's 25m watchdog too; TmanDefaultsInvariantTests checks it.
+    max-time "28m"
     stall "6m"
     max-mem 8192
     // No max-cpu here: where tman cannot set a kernel quota (nested in fleet-run's scope) it culls the
@@ -108,10 +111,10 @@ alias "gate" {
     command "pwsh"
     args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/run-tests.ps1" "dotnet" "gate" "test" "tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj" "--filter" \
         "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
-    // Above scripts/run-tests.ps1's own 17m watchdog ON PURPOSE: the wrapper must be the one that
+    // Above scripts/run-tests.ps1's own 25m watchdog ON PURPOSE: the wrapper must be the one that
     // stops a hung run, because only it can record which test hung (blame sequence) and kill the
     // whole dotnet/vstest/testhost tree. tman killing first leaves no record and orphans the host.
-    max-time "20m"
+    max-time "28m"
     cores 3.4   // floor: measured gate total, see "build"
     mem "4940m"
 }
@@ -124,7 +127,7 @@ alias "gate" {
 alias "test" {
     command "pwsh"
     args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/run-tests.ps1" "dotnet" "test" "test" "tests/BeagleTerm.Tests/" "--filter" "Category!=Live&Category!=Perf&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
-    max-time "20m"  // above the run-tests watchdog; see "gate"
+    max-time "28m"  // above the run-tests watchdog; see "gate"
     cores 3.4       // floor: gate's measured total, which this broader tier contains; see "build"
     mem "4940m"
 }
@@ -135,7 +138,7 @@ alias "test" {
 alias "perf" {
     command "pwsh"
     args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/run-tests.ps1" "dotnet" "perf" "test" "tests/BeagleTerm.Tests/" "--filter" "Category=Perf"
-    max-time "20m"  // above the run-tests watchdog; see "gate"
+    max-time "28m"  // above the run-tests watchdog; see "gate"
     cores 4
     mem "2530m"
 }
@@ -145,7 +148,7 @@ alias "perf" {
 alias "testf" {
     command "pwsh"
     args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/run-tests.ps1" "dotnet" "testf" "test" "tests/BeagleTerm.Tests/" "--filter"
-    max-time "20m"  // above the run-tests watchdog; see "gate"
+    max-time "28m"  // above the run-tests watchdog; see "gate"
     cores 4         // floor: a filter narrows the tests, not the build every run starts with; see "build"
     mem "2530m"
 }
@@ -157,7 +160,7 @@ alias "testf" {
 alias "affected" {
     command "pwsh"
     args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/test-affected.ps1"
-    max-time "20m"  // above the run-tests watchdog; see "gate"
+    max-time "28m"  // above the run-tests watchdog; see "gate"
     cores 4         // floor: it builds before it narrows, as testf does; see "build"
     mem "2530m"
 }
@@ -476,6 +479,7 @@ alias "install-win" {
 // From a Linux box: build the Windows app here, then install and restart it on a Windows
 // machine's desktop over its WSL distro's ssh. The host is required: an argument, or BEAGLE_PUSH_HOST.
 //   tman push-win <host>          tman push-win --no-build <host>      tman push-win --build-only
+// It refuses to put an older build, or one that is not on main, over the installed one: tman push-win --allow-older <host>
 // On a fleet runner give it one --name every time (fleet-run --name tablet-deploy): the worktree it
 // reuses keeps bin/obj warm. `cores`/`mem` are floors: the frontend, both session server payloads and
 // the app build side by side, which on the 2 cores a deploy used to be booked at took 120 s cold and at 8

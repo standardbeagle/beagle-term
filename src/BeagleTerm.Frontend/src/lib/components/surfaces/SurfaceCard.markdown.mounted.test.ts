@@ -58,6 +58,24 @@ afterEach(() => {
 });
 
 describe('SurfaceCard: a markdown report', () => {
+  it('copies a code block with its Copy button, and says so', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    await markdownRenderer.ensure();
+    surfaces.changed({
+      sessionId: 'sm1',
+      surface: { id: 'code', ownerProcessId: 'p1', kind: 'markdown', placement: 'panel', state: 'fresh', seq: 1, title: 'Code', actions: [], data: { markdown: '```\ngit status\n```' } },
+    });
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(SurfaceCard, { target: host, props: { surface: surfaces.get('sm1', 'p1', 'code')! } });
+    await tick();
+    const button = host.querySelector<HTMLButtonElement>('.md [data-action="copy"]')!;
+    button.click();
+    await vi.waitFor(() => expect(button.textContent).toBe('Copied'));
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('git status');
+  });
+
   it('renders the document structure: headings, a wrapped table, a list and code spans', async () => {
     await markdownRenderer.ensure();
     surfaces.changed({

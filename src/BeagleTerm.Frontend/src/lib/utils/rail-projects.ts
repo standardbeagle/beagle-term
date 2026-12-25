@@ -27,6 +27,7 @@
  *   wrapper) under the shell's, the terminal (`claude` typed at it) under the terminal's. Neither stands in for the
  *   other — the shell's row was once hidden when it only hosted an agent, which lost the wrapper from the tree.
  */
+import { compareNames } from '$lib/utils/formats.svelte';
 import type { RailNode } from './rail-nodes';
 import type { RepoIdentity } from '$lib/types';
 import type { RegistryProject } from '$lib/stores/project-registry.svelte';
@@ -178,7 +179,7 @@ function ownerOf(originUrl: string | undefined): string | undefined {
   return s.length >= 3 ? s[s.length - 2] : undefined;
 }
 
-const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
+const byName = compareNames;
 
 export function buildProjects(
   members: readonly ProjectMember[],
@@ -289,7 +290,7 @@ export function buildProjects(
 
   // The registry: an open project learns it is recorded (and pinned); a pinned one with nothing
   // open is an empty pinned project; anything else is Recent — except an unpinned folder, which is
-  // where a raw terminal once was, not a project (§6.6).
+  // where a raw terminal once was, not a project (§6.6), and what its daemon does not offer.
   const recent = new Map<string, RecentProject>();
   for (const entry of registry) {
     const open = projects.get(entry.key);
@@ -308,7 +309,7 @@ export function buildProjects(
       });
       continue;
     }
-    if (entry.kind === 'folder') continue;
+    if (entry.kind === 'folder' || !entry.offered) continue;
     const r = recent.get(entry.key);
     if (r) {
       r.registry.push(entry);

@@ -727,4 +727,22 @@ public class ScreenWatchTests
             ProcessTokens.Revoke(d.Process.Id);
         }
     }
+
+    [Fact]
+    public void ATick_WhoseScreenReadThrows_DoesNotEscapeTheTimer_AndTheNextOneRuns()
+    {
+        var clock = new FakeTimeProvider();
+        var reads = 0;
+        var hub = new ScreenWatchHub("p1", _ => { reads++; throw new InvalidOperationException("screen"); }, () => "idle", clock);
+        Assert.True(hub.Add(new ScreenWatcher("w1", "c1", styles: false, _ => Task.CompletedTask, hub.MarkDirty, clock)));
+
+        hub.MarkDirty();
+        clock.Advance(ScreenWatchHub.DefaultInterval);
+        var first = reads;
+        hub.MarkDirty();
+        clock.Advance(ScreenWatchHub.DefaultInterval);
+
+        Assert.Equal(1, first);
+        Assert.Equal(2, reads);
+    }
 }

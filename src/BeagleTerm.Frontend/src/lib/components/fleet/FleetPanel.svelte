@@ -9,6 +9,7 @@
    * by side on a wide panel, stacked on a narrow one; then leases and runner worktrees. A modal
    * dialog over the window: Esc or the backdrop closes it, focus starts on the close button.
    */
+  import { upTo } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import { fleetAllocationStore, fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import { fleetLeaseStore, fleetHolderLabel, fleetAge, leaseReleaseQuestion, type FleetLease } from '$lib/stores/fleet-leases.svelte';
@@ -303,7 +304,7 @@
                   <tr>
                     <td>{w.repo}</td>
                     <td class="mono">{w.name}</td>
-                    <td class="numeric">{Math.round(w.idleHours * 10) / 10}h</td>
+                    <td class="numeric">{upTo(w.idleHours, 1)}h</td>
                     <td class="numeric">{bytesText(w.sizeBytes)}</td>
                     <td>{w.live ? 'live' : ''}</td>
                   </tr>

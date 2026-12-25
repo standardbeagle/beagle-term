@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer;
+using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
 
@@ -18,6 +19,30 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class DispatchOrderingPolicyTests
 {
+    [Fact]
+    public void ClearAndIgnoreOfOneTerminal_HappenInTheOrderPressed_NeverBehindItsInput()
+    {
+        static string? Key(string method, object p) => DispatchOrdering.KeyFor(
+            JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, method, p))!, authenticated: true);
+
+        var ignore = Key("process.setAttention", new { processId = "p1", ignored = true });
+        Assert.NotNull(ignore);
+        Assert.Equal(ignore, Key("process.setAttention", new { processId = "p1", ignored = false }));
+        Assert.NotEqual(ignore, Key("process.setAttention", new { processId = "p2", ignored = true }));
+        Assert.NotEqual(ignore, Key("process.input", new { processId = "p1" }));
+    }
+
+    [Fact]
+    public void AStopOfANamedCommand_IsOnNoChain_AndOneOfWhateverRunsKeepsItsPlace()
+    {
+        static string? Key(string method, object p) => DispatchOrdering.KeyFor(
+            JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, method, p))!, authenticated: true);
+
+        Assert.Null(Key("sm.cancel", new { sessionId = "s1", executionId = "e1" }));
+        Assert.NotNull(Key("sm.cancel", new { sessionId = "s1" }));
+        Assert.Equal(Key("sm.execRouted", new { sessionId = "s1" }), Key("sm.cancel", new { sessionId = "s1" }));
+    }
+
     [Fact]
     public async Task EveryRegisteredMethodHasAnExplicitOrderingPolicy()
     {

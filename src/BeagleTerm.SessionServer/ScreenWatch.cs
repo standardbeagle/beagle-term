@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Text.Json.Serialization;
 using System.Threading.Channels;
 using BeagleTerm.Terminal;
@@ -302,7 +303,7 @@ internal sealed class ScreenWatchHub
         _state = state;
         _time = time ?? TimeProvider.System;
         Interval = interval ?? DefaultInterval;
-        _timer = _time.CreateTimer(_ => { Volatile.Write(ref _scheduled, 0); Tick(); }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _timer = _time.CreateTimer(CallbackGuard.ForTimer("screen watch", m => ServerLog.Log(m), () => { Volatile.Write(ref _scheduled, 0); Tick(); }, _time), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     public int Count { get { lock (_gate) return _watchers.Count; } }

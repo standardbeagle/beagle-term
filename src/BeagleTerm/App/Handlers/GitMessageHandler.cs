@@ -49,6 +49,9 @@ internal sealed class GitMessageHandler : IMessageHandler
             ["git:log"] = GitCapabilityMethods.Log,
             ["git:mergeState"] = GitCapabilityMethods.MergeState,
             ["git:rebaseState"] = GitCapabilityMethods.RebaseState,
+            ["git:historyPreview"] = GitCapabilityMethods.HistoryPreview,
+            ["git:historyEdit"] = GitCapabilityMethods.HistoryEdit,
+            ["git:historyGoTo"] = GitCapabilityMethods.HistoryGoTo,
             ["git:conflictFile"] = GitCapabilityMethods.ConflictFile,
             ["git:merge"] = GitCapabilityMethods.Merge,
             ["git:merge:abort"] = GitCapabilityMethods.MergeAbort,
@@ -84,7 +87,7 @@ internal sealed class GitMessageHandler : IMessageHandler
             // Cwd is nullable on purpose: a session that cannot report where it is must produce
             // a visible error, not a git invocation in some other directory. The payload may
             // still carry its own cwd, which is why this is not an early return.
-            return (await context.GetSessionBridgeAsync().ConfigureAwait(false),
+            return (await context.GetHostBridgeAsync().ConfigureAwait(false),
                 await SessionCwd.ResolveAsync(context).ConfigureAwait(false));
         })
     {
@@ -141,7 +144,7 @@ internal sealed class GitMessageHandler : IMessageHandler
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[GitMessageHandler] {capabilityMethod} failed: {ex.Message}");
-            outcome = new GitProxyResult(null, "Git request failed");
+            outcome = new GitProxyResult(null, ErrorSanitizer.IsUserFacing(ex) ? ex.Message : "Git request failed");
         }
 
         var response = new Dictionary<string, object?>(StringComparer.Ordinal);

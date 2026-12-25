@@ -17,7 +17,7 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
-const h = vi.hoisted(() => ({ openNode: vi.fn() }));
+const h = vi.hoisted(() => ({ openNode: vi.fn(), refused: null as string | null }));
 
 vi.mock('$lib/stores/messages', () => ({
   send: vi.fn(),
@@ -40,6 +40,9 @@ vi.mock('$lib/stores/interruptions.svelte', () => ({
 }));
 // The Inbox act's other destinations are not under test.
 vi.mock('$lib/utils/rail-open', () => ({ openNode: (...a: unknown[]) => h.openNode(...a) }));
+vi.mock('$lib/stores/show-terminal', async (orig) => ({
+  ...(await orig<typeof import('$lib/stores/show-terminal')>()), pressShowTerminal: async () => h.refused
+}));
 vi.mock('$lib/stores/server-replace-prompt.svelte', () => ({ serverReplacePromptStore: {} }));
 vi.mock('$lib/stores/turn-outcomes.svelte', () => ({ turnOutcomes: { settle: vi.fn() } }));
 vi.mock('$lib/utils/connection-summary', () => ({ performHostAct: vi.fn() }));
@@ -50,6 +53,7 @@ import AiChat from './AiChat.svelte';
 import { createAiChatSession } from '$lib/stores/ai-chat.svelte';
 import { centerFocus, serveCenterFocus } from '$lib/stores/center-focus.svelte';
 import { performInboxAct } from '$lib/utils/inbox-open';
+import { planView } from '$lib/stores/plan-view.svelte';
 import type { CenterFocusSpec } from '$lib/utils/center-focus';
 import { HANG_MS } from '../../test-setup/test-timeouts';
 
@@ -161,6 +165,21 @@ describe('the way back puts the keyboard in the center agent', () => {
     );
     await new Promise((r) => setTimeout(r, 150));
     expect(document.activeElement).toBe(item);
+  });
+
+  it('Ctrl+Enter on a terminal to show takes the planning page away, but only once the terminal is shown', async () => {
+    const focusWork = vi.fn();
+    const say = vi.fn();
+    const act = { act: 'show-terminal', daemonProcessId: 'p1' } as never;
+    planView.open('overview');
+    h.refused = 'It is on no desktop.';
+    performInboxAct(act, { focusWork, say, stay: true });
+    await until(() => say.mock.calls.length === 1);
+    expect(planView.isOpen).toBe(true);
+    h.refused = null;
+    performInboxAct(act, { focusWork, say, stay: true });
+    await until(() => !planView.isOpen);
+    expect(focusWork).not.toHaveBeenCalled();
   });
 
   it('undocking from a dock card focuses the agent chat, even though the chat mounts after the click', async () => {

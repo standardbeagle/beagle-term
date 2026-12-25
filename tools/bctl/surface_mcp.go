@@ -32,7 +32,7 @@ func objArg(a map[string]any, k string) (any, bool, error) {
 
 // surfaceParams copies the optional surface fields an agent passed into the RPC's params.
 func surfaceParams(a map[string]any, params map[string]any) error {
-	for _, k := range []string{"title", "placement", "state", "kind"} {
+	for _, k := range []string{"title", "placement", "state", "kind", "keep"} {
 		if v := strArg(a, k); v != "" {
 			params[k] = v
 		}
@@ -67,6 +67,56 @@ var defaultAskActions = []any{
 	map[string]any{"id": "reject", "label": "Request changes", "key": "r"},
 }
 
+// ownWords is the name of a question's last field, for the user's own words. ownWordsAlone is the answer when they are
+// all of it: an id of its own, because an asker's choice may be called "comment". The window and the phone show that
+// button only once something is written (SurfaceCard, InboxItem).
+const (
+	ownWords      = "comment"
+	ownWordsAlone = "own-words"
+	// maxSurfaceActions is the daemon's limit (SurfaceStore.MaxActions): one more and it refuses the whole question.
+	maxSurfaceActions = 16
+)
+
+// withOwnWords ends a question with an open text field: a text to read becomes a form of that one field, a form gets it
+// after its own unless its last one is open already. The other kinds have no fields to add it to.
+func withOwnWords(params map[string]any) {
+	data, _ := params["data"].(map[string]any)
+	kind, _ := params["kind"].(string)
+	if data == nil || (kind != "markdown" && kind != "form") {
+		return
+	}
+	actions, _ := params["actions"].([]any)
+	for _, a := range actions {
+		if m, _ := a.(map[string]any); m["id"] == ownWordsAlone {
+			return // the asker's own action of that name: the window would take it for this one
+		}
+	}
+	old, _ := data["fields"].([]any)
+	has := false
+	for _, f := range old {
+		m, _ := f.(map[string]any)
+		has = has || m["name"] == ownWords
+	}
+	if !has {
+		if len(old) > 0 {
+			if last, _ := old[len(old)-1].(map[string]any); last["type"] == "textarea" {
+				return // it ends with the asker's own open field
+			}
+		}
+		form := map[string]any{}
+		for k, v := range data {
+			form[k] = v
+		}
+		form["fields"] = append(append([]any{}, old...),
+			map[string]any{"name": ownWords, "label": "In your own words (optional)", "type": "textarea"})
+		params["kind"], params["data"] = "form", form
+	}
+	if len(actions) >= maxSurfaceActions {
+		return // the field still goes with whichever of them is pressed
+	}
+	params["actions"] = append(append([]any{}, actions...), map[string]any{"id": ownWordsAlone, "label": "Send only my words"})
+}
+
 // surfaceMCPTools is every surface tool, the published-widget ones (widget_mcp.go) included.
 func surfaceMCPTools() []mcpTool {
 	return append(postedSurfaceMCPTools(), widgetMCPTools()...)
@@ -86,13 +136,14 @@ func postedSurfaceMCPTools() []mcpTool {
 	dataProp := map[string]any{
 		"type": "object",
 		"description": "Shape by kind. markdown: {markdown}. table: {columns:[{key,label}], rows:[{…}]}. " +
-			"chart: {type: line|bar|area, x?:{label}, y?:{label}, series:[{name, points:[[x,y],…]}]}. " +
+			"chart: {type: line|area|bar|scatter|pie, x?:{label}, y?:{label}, series:[{name, points:[[x,y],…]}]}. " +
 			"form: {fields:[{name, label, type: text|textarea|select|checkbox|number, options?, value?}], markdown?}. " +
 			"list: {items:[{id, label, detail?, badge?}]}. progress: {value, max?, label?}. " +
 			"frame: {html} — a full HTML page in a sandboxed iframe (no network; inline script and style only). " +
 			"From the page, window.beagle.action(id, values) raises an event back to you and " +
 			"window.beagle.onData(fn) receives the latest data on every surface_update.",
 	}
+	keepProp := str("Why this page must stay after its answer (shown to the user). Leave it out: an answered page closes itself.")
 	return []mcpTool{
 		{
 			Name: "surface_post",
@@ -101,7 +152,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"table, a chart, a form, a list, a progress bar, or a full HTML page (frame). Posting the same id again " +
 				"replaces it in place. placement: panel (beside the terminal, the default), pinned (a strip at the top " +
 				"that never scrolls away), overlay, inline. Add actions to ask the user something, then call " +
-				"surface_wait_event — or use surface_ask to do both at once. Kinds: " + surfaceKinds + ".",
+				"surface_wait_event — or use surface_ask to do both at once. Once answered it closes itself; the answer stays in the history. Kinds: " + surfaceKinds + ".",
 			InputSchema: schema(map[string]map[string]any{
 				"id":        str("Your stable id for this surface (letters, digits, - _ . :; up to 64)."),
 				"kind":      str(surfaceKinds),
@@ -109,6 +160,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"placement": {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
 				"data":      dataProp,
 				"actions":   actionsProp,
+				"keep":      keepProp,
 				"as":        asProp,
 			}, "id", "kind", "data"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -136,6 +188,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"state":     {"type": "string", "enum": []string{"fresh", "stale"}},
 				"data":      dataProp,
 				"actions":   actionsProp,
+				"keep":      keepProp,
 				"as":        asProp,
 			}, "id"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -237,7 +290,8 @@ func postedSurfaceMCPTools() []mcpTool {
 			Name: "surface_ask",
 			Description: "Ask the user to review something and answer, in one call: posts a surface (markdown by default) " +
 				"with actions — Approve / Request changes when you name none — and waits for the answer. Returns " +
-				"{answer: actionId | \"dismissed\" | \"timeout\", values}; `earlier` lists answers to a previous question under this " +
+				"{answer: actionId | \"own-words\" | \"dismissed\" | \"timeout\", values}. It ends with a field for the user's own words: " +
+				"read values.comment with every answer; answer \"own-words\" means they wrote and pressed none of your actions. `earlier` lists answers to a previous question under this " +
 				"id that nobody had read. For a plan or document to approve, or a form " +
 				"to fill (kind form; the values come back by field name). One decision between options is notice_post with " +
 				"question.options; several decisions are interview_ask, one card each. " +
@@ -249,7 +303,9 @@ func postedSurfaceMCPTools() []mcpTool {
 				"kind":         str("markdown (default), form, table, chart, list or frame."),
 				"data":         dataProp,
 				"actions":      actionsProp,
+				"keep":         keepProp,
 				"placement":    {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"comment":      {"type": "boolean", "description": "false: no field for the user's own words (default true). Only when you cannot use them."},
 				"wait_seconds": num("How long to wait for the answer (default 600)."),
 				"as":           asProp,
 			}, "id"),
@@ -272,6 +328,9 @@ func postedSurfaceMCPTools() []mcpTool {
 				}
 				if _, has := params["actions"]; !has {
 					params["actions"] = defaultAskActions
+				}
+				if v, given := a["comment"].(bool); !given || v {
+					withOwnWords(params)
 				}
 				wait := numArg(a, "wait_seconds", 600)
 				if wait <= 0 || wait > 600 {

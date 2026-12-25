@@ -7,7 +7,8 @@ namespace BeagleTerm.App;
 /// The notification-area icon: a presence for the running GUI with Show / Close all / Exit. It lives
 /// exactly as long as the GUI (closing the window still exits), so it is a way to reach the window
 /// and to end things, not a background host. Owns a thread with a hidden window and a message loop,
-/// because the shell delivers the icon's mouse messages to a window of the process that is pumping.
+/// because the shell delivers the icon's mouse messages to a window of the process that is pumping. That window also
+/// hears the screen being locked and unlocked (<see cref="SessionLock"/>).
 /// </summary>
 internal sealed class TrayIcon : IDisposable
 {
@@ -19,6 +20,7 @@ internal sealed class TrayIcon : IDisposable
 
     private readonly Action _show;
     private readonly Action<AppCommand> _command;
+    private readonly Action<bool> _screenLocked;
     private readonly Thread _thread;
     private readonly ManualResetEventSlim _ready = new();
     private WndProc? _proc; // kept alive: native code holds the pointer
@@ -26,8 +28,10 @@ internal sealed class TrayIcon : IDisposable
     private uint _taskbarCreated;
     private NotifyIconData _data;
 
-    public TrayIcon(string tooltip, Action show, Action<AppCommand> command)
+    /// <param name="screenLocked">Told on the tray's own thread: at each change, and at the start when the screen is already locked.</param>
+    public TrayIcon(string tooltip, Action show, Action<AppCommand> command, Action<bool> screenLocked)
     {
+        _screenLocked = screenLocked;
         _show = show;
         _command = command;
         _data.Tip = tooltip.Length > 127 ? tooltip[..127] : tooltip;
@@ -53,6 +57,7 @@ internal sealed class TrayIcon : IDisposable
             _hwnd = CreateWindowEx(0, cls.lpszClassName, "BeagleTerm tray", 0, 0, 0, 0, 0, 0, 0, cls.hInstance, 0);
             _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
             AddIcon();
+            FollowScreenLock();
         }
         catch (Exception ex)
         {
@@ -80,6 +85,17 @@ internal sealed class TrayIcon : IDisposable
         Shell_NotifyIcon(NIM_ADD, ref _data);
     }
 
+    /// <summary>Asks to be told first and reads second, so a change in between is not missed: its message is still in the queue.</summary>
+    private void FollowScreenLock()
+    {
+        if (!SessionLock.Follow(_hwnd))
+        {
+            DiagnosticLog.Log($"[TrayIcon] Windows will not say when the screen is locked (error {Marshal.GetLastPInvokeError()})");
+            return;
+        }
+        if (SessionLock.Read() == true) _screenLocked(true);
+    }
+
     private static nint LoadAppIcon()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "beagle-term.ico");
@@ -92,7 +108,17 @@ internal sealed class TrayIcon : IDisposable
         return LoadIcon(0, 32512 /* IDI_APPLICATION */);
     }
 
+    private readonly CallbackGuard _windowGuard = new("tray icon message", m => DiagnosticLog.Log(m));
+
+    // A native window procedure: what escapes it ends the app.
     private nint Handle(nint hwnd, uint msg, nint wParam, nint lParam)
+    {
+        nint result = 0;
+        _windowGuard.Invoke(() => result = Answer(hwnd, msg, wParam, lParam));
+        return result;
+    }
+
+    private nint Answer(nint hwnd, uint msg, nint wParam, nint lParam)
     {
         if (msg == WM_CALLBACK)
         {
@@ -106,8 +132,15 @@ internal sealed class TrayIcon : IDisposable
             AddIcon(); // explorer restarted and lost the icon
             return 0;
         }
+        if (msg == SessionLock.WM_WTSSESSION_CHANGE)
+        {
+            // A remote desktop that connects or leaves may change it too: then Windows is asked.
+            if ((SessionLock.Change(wParam) ?? SessionLock.Read()) is { } locked) _screenLocked(locked);
+            return 0;
+        }
         if (msg == WM_CLOSE)
         {
+            SessionLock.Unfollow(hwnd);
             Shell_NotifyIcon(NIM_DELETE, ref _data);
             DestroyWindow(hwnd);
             PostQuitMessage(0);

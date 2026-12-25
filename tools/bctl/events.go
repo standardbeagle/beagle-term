@@ -228,7 +228,13 @@ func eventLine(raw json.RawMessage) string {
 	if data == "null" {
 		data = ""
 	}
-	return strings.TrimRight(fmt.Sprintf("%s  %-18s %-24s %s", time.UnixMilli(e.At).Format("15:04:05.000"), e.Type, who, data), " ")
+	if e.Type == "operation.finished" {
+		var op operation
+		if json.Unmarshal(e.Data, &op) == nil && op.State == stateCutOff {
+			data += "  (the session server stopped while it ran; not run again)"
+		}
+	}
+	return strings.TrimRight(fmt.Sprintf("%s  %-18s %-24s %s", userFormats().in(time.UnixMilli(e.At)).Format("15:04:05.000"), e.Type, who, data), " ")
 }
 
 func cmdEvents(args []string) {
@@ -251,8 +257,7 @@ func cmdEvents(args []string) {
 // runEvents is cmdEvents once connected, returning the exit status; the tests drive it.
 func runEvents(c eventsConn, sub string, args []string, out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	asJSON := hasFlag(args, "--json")
 	args = dropFlag(args, "--json")

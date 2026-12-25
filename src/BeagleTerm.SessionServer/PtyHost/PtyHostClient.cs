@@ -150,18 +150,70 @@ internal sealed class PtyHostClient : IAsyncDisposable
         return env;
     }
 
+    /// <summary>How long a spawn is waited for. The host can still answer after it (<see cref="SpawnCoreAsync"/>).</summary>
+    internal TimeSpan SpawnAnswerWithin { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// One request starts one program, or none. <see cref="PtyHostRequestException"/> (the host refused) and
+    /// <see cref="PtyHostNotAskedException"/> (it was never asked: the connection was closed already, or the request does not
+    /// fit in one message) say that nothing was started, and the caller may start it another way. Once asked, a host that does
+    /// not answer in time or goes away may have started it, or be about to: that is <see cref="PtyHostSpawnUnsureException"/>, and never a reason to start it again. A session the host
+    /// names after this client stopped waiting is ended, since nobody holds it.
+    /// </summary>
     private async Task<HostPtyConnection> SpawnCoreAsync(JsonObject request, CancellationToken ct)
     {
-        // The connection must be holding the session before the first output frame can arrive: the
-        // host attaches the spawner at offset 0 and may send output right behind its reply.
         var req = Interlocked.Increment(ref _nextReq);
-        var reply = await RequestAsync(request, TimeSpan.FromSeconds(60), ct, expectOp: "spawned", req: req,
-            onReply: r =>
+        const int waiting = 0, answered = 1, givenUp = 2;
+        var state = waiting;
+        HostPtyConnection? started = null;
+        try
+        {
+            await RequestAsync(Acking(request), SpawnAnswerWithin, ct, expectOp: "spawned", req: req,
+                onReply: r =>
+                {
+                    var session = r["session"]!.GetValue<uint>();
+                    // The connection must be holding the session before the first output frame can arrive: the
+                    // host attaches the spawner at offset 0 and may send output right behind its reply.
+                    var connection = new HostPtyConnection(this, session, r["pid"]?.GetValue<int>() ?? 0, wanted: 0, start: 0);
+                    _holders[session] = connection;
+                    started = connection;
+                    if (Interlocked.CompareExchange(ref state, answered, waiting) == waiting) return;
+                    _holders.TryRemove(session, out _);
+                    ServerLog.Log($"ptyhost: session {session} started after its request was given up; ending it");
+                    EndSession(session);
+                },
+                giveUp: () => Interlocked.CompareExchange(ref state, givenUp, waiting) == waiting).ConfigureAwait(false);
+            return started!;
+        }
+        catch (Exception ex) when (ex is not PtyHostRequestException and not PtyHostNotAskedException)
+        {
+            // Answered as the wait ended: the session is this client's.
+            if (Volatile.Read(ref state) == answered && started is { } held && !IsClosed)
             {
-                var session = r["session"]!.GetValue<uint>();
-                _holders[session] = new HostPtyConnection(this, session, r["pid"]?.GetValue<int>() ?? 0, wanted: 0, start: 0);
-            }).ConfigureAwait(false);
-        return _holders[reply["session"]!.GetValue<uint>()];
+                if (!ct.IsCancellationRequested) return held;
+                _holders.TryRemove(held.Session, out _);
+                EndSession(held.Session);
+            }
+            if (ex is OperationCanceledException) throw;
+            throw new PtyHostSpawnUnsureException(ex);
+        }
+    }
+
+    /// <summary>
+    /// Has the host end a session nobody holds. A connection that is gone cannot say it: the session then stays in the host
+    /// until a session server starts cold and its recovery ends it.
+    /// </summary>
+    private void EndSession(uint session)
+    {
+        try { SendControl(new JsonObject { ["op"] = "close", ["session"] = session }); }
+        catch (IOException) { ServerLog.Log($"ptyhost: session {session} could not be ended: the connection is gone"); }
+    }
+
+    /// <summary>Says to a host that knows it that this client acknowledges the session's output (<see cref="HostPtyConnection.Stored"/>).</summary>
+    private JsonObject Acking(JsonObject request)
+    {
+        if (Has(PtyHostProtocol.Features.Ack)) request["acks"] = true;
+        return request;
     }
 
     /// <summary>
@@ -171,7 +223,7 @@ internal sealed class PtyHostClient : IAsyncDisposable
     public async Task<HostPtyConnection> AttachAsync(uint session, long from, int pid, CancellationToken ct)
     {
         HostPtyConnection? created = null;
-        await RequestAsync(new JsonObject { ["op"] = "attach", ["session"] = session, ["from"] = from },
+        await RequestAsync(Acking(new JsonObject { ["op"] = "attach", ["session"] = session, ["from"] = from }),
             TimeSpan.FromSeconds(30), ct, expectOp: "attached",
             onReply: r =>
             {
@@ -186,7 +238,7 @@ internal sealed class PtyHostClient : IAsyncDisposable
     /// <summary>Re-attaches <paramref name="connection"/> itself from its consumed offset (a thaw after a failed handover).</summary>
     internal async Task ReattachAsync(HostPtyConnection connection, CancellationToken ct)
     {
-        var reply = await RequestAsync(new JsonObject { ["op"] = "attach", ["session"] = connection.Session, ["from"] = connection.Consumed },
+        var reply = await RequestAsync(Acking(new JsonObject { ["op"] = "attach", ["session"] = connection.Session, ["from"] = connection.Consumed }),
             TimeSpan.FromSeconds(30), ct, expectOp: "attached",
             onReply: r =>
             {
@@ -211,8 +263,8 @@ internal sealed class PtyHostClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// What the last holder wrote beside <paramref name="session"/> (<see cref="NoteAsync"/>), and the offset its output was
-    /// sent up to. Null when the session is gone, carries none, or the host does not keep notes.
+    /// What the last holder wrote beside <paramref name="session"/> (<see cref="NoteAsync"/>), and how far its output
+    /// went. Null when the session is gone, carries none, or the host does not keep notes.
     /// </summary>
     public async Task<HostSessionNote?> ReadNoteAsync(uint session, CancellationToken ct)
     {
@@ -220,7 +272,8 @@ internal sealed class PtyHostClient : IAsyncDisposable
         var reply = await RequestAsync(new JsonObject { ["op"] = "list", ["notes"] = true, ["session"] = session },
             TimeSpan.FromSeconds(10), ct, expectOp: "listed").ConfigureAwait(false);
         if (reply["sessions"]?.AsArray().FirstOrDefault() is not { } s || s["note"]?.GetValue<string>() is not { Length: > 0 } note) return null;
-        return new HostSessionNote(note, s["sent"]?.GetValue<long>() ?? 0);
+        var sent = s["sent"]?.GetValue<long>() ?? 0;
+        return new HostSessionNote(note, sent, s["acked"]?.GetValue<long>() ?? sent);
     }
 
     /// <summary>Leaves <paramref name="note"/> beside a session this client holds. False when the host did not keep it.</summary>
@@ -234,8 +287,17 @@ internal sealed class PtyHostClient : IAsyncDisposable
 
     internal void SendInput(uint session, ReadOnlySpan<byte> data)
     {
-        for (var at = 0; at < data.Length; at += PtyHostProtocol.MaxOutputChunk)
-            Enqueue(PtyHostFrames.Input(session, data.Slice(at, Math.Min(PtyHostProtocol.MaxOutputChunk, data.Length - at))));
+        if (data.Length == 0) return;
+        // An input that ends with a full frame would be taken as unfinished: an empty one ends it, for a host that asks
+        // (PtyHostProtocol.InputContinues).
+        var ends = data.Length % PtyHostProtocol.MaxOutputChunk == 0 && Has(PtyHostProtocol.Features.Ack);
+        while (data.Length > 0)
+        {
+            var n = Math.Min(PtyHostProtocol.MaxOutputChunk, data.Length);
+            Enqueue(PtyHostFrames.Input(session, data[..n]));
+            data = data[n..];
+        }
+        if (ends) Enqueue(PtyHostFrames.Input(session, []));
     }
 
     internal void SendControl(JsonObject message) => Enqueue(PtyHostFrames.Control(message));
@@ -262,23 +324,32 @@ internal sealed class PtyHostClient : IAsyncDisposable
         catch (IOException) { /* the connection is gone, and what it held with it */ }
     }
 
-    private void Enqueue(byte[] frame)
+    internal void Enqueue(byte[] frame)
     {
-        if (!_outbound.Writer.TryWrite(frame)) throw new IOException("the PTY host connection is closed");
+        if (!_outbound.Writer.TryWrite(frame)) throw new PtyHostNotAskedException();
     }
 
+    /// <param name="giveUp">
+    /// Asked when the wait ends without an answer. True: a later answer still goes to <paramref name="onReply"/>.
+    /// </param>
     private async Task<JsonObject> RequestAsync(JsonObject request, TimeSpan timeout, CancellationToken ct,
-        string expectOp, long? req = null, Action<JsonObject>? onReply = null)
+        string expectOp, long? req = null, Action<JsonObject>? onReply = null, Func<bool>? giveUp = null)
     {
         var id = req ?? Interlocked.Increment(ref _nextReq);
         request["req"] = id;
+        ct.ThrowIfCancellationRequested();
+        // Made before anything is registered: a request that cannot be sent was never made, and says so.
+        byte[] frame;
+        try { frame = PtyHostFrames.Control(request); }
+        catch (ArgumentException ex) { throw new PtyHostNotAskedException($"the request to the PTY host cannot be sent: {ex.Message}"); }
         var tcs = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
         // onReply runs on the reader, before the next frame is read: what it registers is in place for
         // the output that follows the reply on the wire.
         _pending[id] = onReply is null ? tcs : new ReplyWithHook(tcs, onReply);
+        var awaitLate = false;
         try
         {
-            Enqueue(PtyHostFrames.Control(request));
+            Enqueue(frame);
             using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct, _stop.Token);
             bounded.CancelAfter(timeout);
             var reply = await tcs.Task.WaitAsync(bounded.Token).ConfigureAwait(false);
@@ -287,13 +358,15 @@ internal sealed class PtyHostClient : IAsyncDisposable
             if (op != expectOp) throw new InvalidDataException($"the PTY host answered '{op}' to '{request["op"]}'");
             return reply;
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
+            awaitLate = giveUp?.Invoke() == true && !IsClosed;
+            if (ct.IsCancellationRequested) throw;
             throw new TimeoutException(IsClosed ? "the PTY host connection closed" : $"the PTY host did not answer '{request["op"]}'");
         }
         finally
         {
-            _pending.TryRemove(id, out _);
+            if (!awaitLate) _pending.TryRemove(id, out _);
         }
     }
 
@@ -310,7 +383,7 @@ internal sealed class PtyHostClient : IAsyncDisposable
         public void Fail(Exception ex) => inner.TrySetException(ex);
     }
 
-    /// <summary>Test seam: nothing is read from the host while this is not completed, as when this server is busy.</summary>
+    /// <summary>Test seam: nothing the host says is taken in while this is not completed, as when this server is busy.</summary>
     internal Task? ReadsHeldForTests { get; set; }
 
     private async Task ReadLoopAsync()
@@ -319,8 +392,8 @@ internal sealed class PtyHostClient : IAsyncDisposable
         {
             while (true)
             {
-                if (ReadsHeldForTests is { } held) await held.WaitAsync(_stop.Token).ConfigureAwait(false);
                 var frame = await PtyHostFrames.ReadAsync(_pipe, _stop.Token).ConfigureAwait(false);
+                if (ReadsHeldForTests is { } held) await held.WaitAsync(_stop.Token).ConfigureAwait(false);
                 if (frame is not { } f) break;
                 if (f.Kind == PtyHostProtocol.KindOutput)
                 {
@@ -330,7 +403,7 @@ internal sealed class PtyHostClient : IAsyncDisposable
                 }
                 if (f.Kind != PtyHostProtocol.KindControl) continue;
                 var msg = f.Control();
-                if (msg["req"]?.GetValue<long>() is { } req && _pending.TryGetValue(req, out var pending))
+                if (msg["req"]?.GetValue<long>() is { } req && _pending.TryRemove(req, out var pending))
                 {
                     if (pending is ReplyWithHook hooked) hooked.Complete(msg);
                     else pending.TrySetResult(msg);
@@ -420,7 +493,9 @@ internal sealed class PtyHostClient : IAsyncDisposable
 internal sealed record HostSessionInfo(uint Session, int Pid, bool Attached, bool Exited, bool Noted = false, bool Waiting = false);
 
 /// <summary>A session's note, and the offset its output was sent up to to the client that wrote it.</summary>
-internal sealed record HostSessionNote(string Note, long SentTo);
+/// <param name="SentTo">Up to where output was sent to the last holder.</param>
+/// <param name="StoredTo">Up to where a holder has had it in its screen; <paramref name="SentTo"/> when it did not say.</param>
+internal sealed record HostSessionNote(string Note, long SentTo, long StoredTo);
 
 /// <summary>The host answered with a protocol this build cannot drive.</summary>
 internal sealed class PtyHostIncompatibleException(int protocol)
@@ -431,3 +506,17 @@ internal sealed class PtyHostIncompatibleException(int protocol)
 
 /// <summary>The host refused a request (its message is the host's own and is logged, never sent to a client).</summary>
 internal sealed class PtyHostRequestException(string message) : Exception(message);
+
+/// <summary>The request was never sent (the connection was closed already, or it is too large to send): the host never heard of it.</summary>
+internal sealed class PtyHostNotAskedException(string message = "the PTY host connection is closed") : IOException(message);
+
+/// <summary>
+/// The host was asked to start a program and did not say whether it did. The program may run, so it is never started a second
+/// time for the same request. The message is fixed text and may be shown.
+/// </summary>
+internal sealed class PtyHostSpawnUnsureException(Exception inner) : Exception(
+    "BeagleTerm can't tell whether this program was started: the process that runs terminals did not answer. Check that it isn't running already before you start it again.",
+    inner)
+{
+    public const string Reason = "start-unsure";
+}

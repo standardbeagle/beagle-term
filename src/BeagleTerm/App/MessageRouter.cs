@@ -270,8 +270,18 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         _smHandler = new SmHandler(_dispatcher.Sender, _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry, _services.SessionStore);
         // The vault is the local daemon's; leases reach remote hosts through the bridges this
         // backend holds (docs/design/secrets/SPEC.md §5.2).
+        if (_options.SignsWindowGrants)
+            _windowGrants = new BeagleTerm.Secrets.WindowGrantKey(
+                BeagleTermPaths.WindowKeyDirectoryFor(BeagleTermPaths.InstanceName, PathSettings.Current),
+                BeagleTerm.Secrets.SecretKeyProtectors.ForInstance(BeagleTermPaths.InstanceName, Environment.GetEnvironmentVariable, m => DiagnosticLog.Log(m)));
         _secretConsent = new Secrets.SecretConsentService(_dispatcher.Sender);
-        _secretBroker = new Secrets.SecretBroker(VaultBridgeAsync, _secretConsent);
+        _secretBroker = new Secrets.SecretBroker(VaultBridgeAsync, _secretConsent)
+        {
+            WaitingChanged = waiting => _dispatcher.Sender.Send("secret:waitingChanged", new
+            {
+                waiting = waiting.Select(w => new { connectionKey = w.ConnectionKey, name = w.Name, denied = w.Denied, since = w.Since, ask = w.Ask }),
+            }),
+        };
         // The vault is lent to hosts by the window at the computer. The web host relays the user's other devices and
         // lends nothing: a host it attaches to for a phone learns no secret from it.
         if (!_options.RemoteWindow)
@@ -369,7 +379,12 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             {
                 _smHandler.WireIfNeeded(bridge);
                 _processHandler.WireIfNeeded(bridge);
-            });
+            },
+            _sessionTransportRegistry.Unregister,
+            // Only for the browser tests: anywhere else a stray reset must not end terminals this page never named.
+            !BeagleTermPaths.IsTestInstance(BeagleTermPaths.InstanceName) ? null
+                : () => _sessionTransportRegistry.GetAll().Select(m =>
+                    (m.SessionManagerId, runtimeResolver.ManagerFor(m.Config)?.TryGetConnectedBridge(m.Config))));
 
         var layoutHandler = new LayoutHandler(_dispatcher.Sender, desktopBackend,
             stopDesktop: new DesktopShutdown(_services.LocalBridgeManager, transportResolver,
@@ -383,10 +398,12 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             _smHandler,
 
             new SecretMessageHandler(_dispatcher.Sender, VaultBridgeAsync, _secretBroker, _secretConsent),
-            new FleetMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window, Home = desktopBackend.FleetHomeAsync },
+            new FleetMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window, Home = desktopBackend.FleetHomeAsync, Grants = _windowGrants },
             new HostResourcesMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             // The project view: every connected host's own project summary (project.summary), merged by the page.
             new ProjectSummaryMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },
+            // The planning pages: projects, work, machines, accounts and the line of work of every connected host.
+            new ProjectPlanMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             _processHandler,
             // W5: a paired phone's terminal view and input (screen:*, msg:send); the web host's gate decides who may send them.
             _screenHandler = new ScreenHandler(_dispatcher.Sender, runtimeResolver, _sessionTransportRegistry,
@@ -534,6 +551,10 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             // The window's motion tier (full / calm / static), decided here from the machine's power, load and
             // settings and the page's two facts. The desktop window's only: a paired device is not this machine.
             _motionHandler = _options.RemoteWindow ? null : new MotionMessageHandler(_dispatcher.Sender),
+
+            // How this window's user reads dates and times, for the text its hosts write. The desktop window's only: a
+            // paired device reads its own formats and does not choose a host's.
+            _options.RemoteWindow ? null : new FormatsMessageHandler(desktopBackend),
 
             // Usage statistics and feedback: the window's router only (MessageRouterOptions.Telemetry). The
             // service is created on the page's first telemetry message, never by building a router.
@@ -737,6 +758,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         _phoneCourier?.Dispose();
         _retirement.Dispose();
         _secretBroker?.Dispose();
+        _windowGrants?.Dispose();
         _browserHub?.Dispose();
         _eventBridge?.Dispose();
         _updateHandler?.Dispose();
@@ -816,6 +838,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             unread);
     }
     private Secrets.SecretBroker? _secretBroker;
+    private BeagleTerm.Secrets.WindowGrantKey? _windowGrants;
     private Secrets.SecretConsentService? _secretConsent;
 
     /// <summary>The local daemon's bridge: where the secrets vault is.</summary>

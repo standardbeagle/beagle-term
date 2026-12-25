@@ -90,6 +90,9 @@ function psRebase(): Record<string, unknown> {
       CurrentCommit: '2222222',
       OntoCommit: '0000000',
       HeadName: 'refs/heads/topic',
+      CurrentSubject: 'second',
+      OntoSubject: 'main change',
+      OntoName: 'main',
       Done: [{ Action: 'pick', Hash: '1111111aaaa', Subject: 'first' }],
       Todo: [{ Action: 'pick', Hash: '3333333bbbb', Subject: 'third' }, { Action: 'squash', Hash: '4444444cccc', Subject: 'fourth' }]
     }
@@ -143,6 +146,9 @@ describe('GitConflictWidget', () => {
     const el = render({ data: psMerge(), client: { call }, onData });
     await waitFor(() => !!el.querySelector('.abort-btn'), 'the Abort button');
     button(el, 'Abort').click();
+    await waitFor(() => !!el.textContent?.includes('Confirm abort'), 'the second press to be asked for');
+    expect(call).not.toHaveBeenCalled();
+    button(el, 'Confirm abort').click();
     await waitFor(() => onData.mock.calls.length === 1, 'onData');
     expect(call).toHaveBeenCalledWith('git:merge:abort', {});
     const next = onData.mock.calls[0][0] as Record<string, unknown>;
@@ -154,6 +160,44 @@ describe('GitConflictWidget', () => {
     await waitFor(() => !!el2.querySelector('.operation-badge'), 'the header');
     expect(el2.querySelector('.operation-badge')?.textContent?.trim()).toBe('Conflict');
     expect(el2.querySelector('.conflict-count')?.textContent).toBe('0 conflicts');
+  });
+
+  it('Skip needs a second press, and a press on Abort in between does not count as one', async () => {
+    const call = vi.fn(async (method: string) => method === 'git:rebase:skip' ? ok({ success: true }) : silent());
+    const el = render({ data: psRebase(), client: { call } });
+    await waitFor(() => !!el.querySelector('.abort-btn'), 'the header');
+    button(el, 'Skip').click();
+    await tick();
+    button(el, 'Abort').click();
+    await tick();
+    button(el, 'Skip').click();
+    await tick();
+    expect(call).not.toHaveBeenCalled();
+    button(el, 'Confirm skip').click();
+    await waitFor(() => call.mock.calls.length > 0, 'the skip');
+    expect(call.mock.calls[0][0]).toBe('git:rebase:skip');
+  });
+
+  it('in a rebase the sides say which commit they are, and "your commit" takes --theirs', async () => {
+    const content = '<<<<<<< HEAD\nmain line\n=======\nmy line\n>>>>>>> 2222222 (second)\n';
+    const call = vi.fn(async (method: string) => method === 'git:conflictFile' ? ok({ path: 'src/a.ts', content }) : ok({ success: true }));
+    const el = render({ data: psRebase(), client: { call } });
+    await waitFor(() => !!el.querySelector('.conflict-file-btn'), 'the file button');
+    (el.querySelector('.conflict-file-btn') as HTMLButtonElement).click();
+    await waitFor(() => !!el.querySelector('.conflict-region'), 'the region');
+    expect(el.querySelector('.ours-tag')?.textContent).toBe('From main');
+    expect(el.querySelector('.ours-side .side-ref')?.textContent).toBe('0000000 "main change" + your commits moved so far');
+    expect(el.querySelector('.ours-side .side-code')?.textContent).toBe('main line');
+    expect(el.querySelector('.theirs-tag')?.textContent).toBe('From your commit');
+    expect(el.querySelector('.theirs-side .side-ref')?.textContent).toBe('2222222 "second"');
+    expect(el.querySelector('.theirs-side .side-code')?.textContent).toBe('my line');
+    expect(el.textContent).not.toMatch(/\b(ours|theirs|incoming)\b/i);
+
+    const mine = el.querySelector('.quick-resolve-btn.theirs') as HTMLButtonElement;
+    expect(mine.textContent?.trim()).toBe('Use your commit');
+    mine.click();
+    await waitFor(() => call.mock.calls.some(([m]) => m === 'git:checkoutConflict'), 'the checkout');
+    expect(call).toHaveBeenCalledWith('git:checkoutConflict', { path: 'src/a.ts', side: '--theirs' });
   });
 
   it('Ours checks the side out AND marks the file resolved, so Continue can work', async () => {

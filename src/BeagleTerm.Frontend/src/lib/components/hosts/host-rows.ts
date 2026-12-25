@@ -8,6 +8,7 @@
  * Built from what BeagleTerm's own session servers measured (`host:resources`, {@link machineViews}); the fleet
  * layer fills the same shape with shares and bookings (fleet/fleet-host-view.ts). Pure: no stores, no DOM.
  */
+import { count, upTo } from '$lib/utils/formats.svelte';
 import type { HostContainers, HostMachineWire, HostResourcesReply, HostRowWire, HostVolume, HostDiskIo, HostPressure } from '$lib/types/host-resources';
 
 export type MeasureState = 'measured' | 'stale' | 'partial' | 'unknown';
@@ -71,6 +72,8 @@ export interface HostRowView {
   state: string;
   /** While it does not answer, for how long, in words; `state` alone when nobody knows. */
   stateText?: string;
+  /** It is only off or out of reach: normal, so neither its state nor its unknown use is drawn as a fault. */
+  silent?: boolean;
   error?: string;
   measured: MeasureView;
   /** This row's own capacity. */
@@ -196,8 +199,9 @@ export function finishGroup(g: Omit<HostGroupView, 'alerts'>): HostGroupView {
 
 /** Something on the machine wants a look: a row over its share, use unknown or partial, or any alert. */
 export function groupAttention(g: HostGroupView): boolean {
-  return g.imbalanced || g.alerts.length > 0 || g.total.state === 'unknown' || g.total.state === 'partial'
-    || g.rows.some((r) => r.measured.state === 'unknown');
+  if (g.imbalanced || g.alerts.length > 0 || g.rows.some((r) => !r.silent && r.measured.state === 'unknown')) return true;
+  // A silent row leaves the machine's total unknown or partial, and that is all there is to say about it.
+  return (g.total.state === 'unknown' || g.total.state === 'partial') && !g.rows.some((r) => r.silent && r.measured.state === 'unknown');
 }
 
 /**
@@ -312,12 +316,12 @@ export function diskFreeView(volumes: HostVolume[] | undefined): { text: string;
 }
 
 export function coresLabel(c: number | undefined): string {
-  return c === undefined ? '' : String(Math.round(c * 10) / 10);
+  return c === undefined ? '' : upTo(c, 1);
 }
 
 export function memLabel(mb: number | undefined): string {
   if (mb === undefined) return '';
-  return Math.abs(mb) < 1024 ? `${Math.round(mb)} MB` : `${(mb / 1024).toFixed(1)} GB`;
+  return Math.abs(mb) < 1024 ? `${Math.round(mb)} MB` : `${count(mb / 1024, 1)} GB`;
 }
 
 /** "45s", "12m", "27h", "3d": how old a reading is. */

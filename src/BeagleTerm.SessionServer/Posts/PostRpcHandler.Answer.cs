@@ -159,9 +159,10 @@ internal sealed partial class PostRpcHandler
             return (new(null, null, "Values are too large", new { reason = "too-large", maxBytes = Surfaces.SurfaceStore.MaxValuesBytes }, "too-large"), false);
         if (Store.Get(a.PostId) is not { } post) return (No("not-found", "No such notice"), false);
         if (Closed(post, a.Seen) is { } closed) return (new(null, null, closed.Message, closed.Data, closed.Reason), false);
-        AnswerResult PosterGone() => a.Starting ? No(StillStarting, "This host's session server is still taking over its terminals")
-            : No("poster-gone", "The terminal that asked has ended, so nobody can hear the answer");
-        if (post.From.ProcessId is not { } poster || (post.Surface is null && !Reaches(post.Id, poster))) return (PosterGone(), false);
+        AnswerResult PosterGone() => NobodyHears(post, a.Starting);
+        if (!a.Starting) KeepIfEnded(post);
+        // Not heard by whoever posted it when this read it: it may be the resumed agent's since.
+        if (post.From.ProcessId is not { } poster || (!Store.Hears(post) && Store.Get(post.Id)?.From.ProcessId == poster)) return (PosterGone(), false);
 #if STATEWALK_SEAMS
         StatewalkSeams.At("post.answer.addressed");
 #endif
@@ -171,6 +172,8 @@ internal sealed partial class PostRpcHandler
             AnswerDelivery.Result.Answered => AlreadyAnswered(standing),
             AnswerDelivery.Result.OwnerGone => PosterGone(),
             AnswerDelivery.Result.NotSaved => No(NotSaved, Surfaces.SurfaceRpcHandler.NotSavedMessage),
+            AnswerDelivery.Result.Changed => Store.Get(post.Id) is { } now && Closed(now, post.UpdatedAt) is { } why
+                ? new(null, null, why.Message, why.Data, why.Reason) : No(Superseded, SupersededMessage),
             _ => No("queue-full", "The terminal that asked is not taking answers right now"),
         };
 
@@ -188,7 +191,7 @@ internal sealed partial class PostRpcHandler
             // A program decides what its own page shows and which actions it takes, so only the one on screen now is answered.
             if (a.Origin != Live && surface.Kind == "frame") return (No(OnlyLive, "A page that a program draws takes an answer only while its computer is connected"), false);
             if (a.ActionId is null || !AnswerDelivery.IsSurfaceEvent(surface, a.ActionId)) return (No("no-action", "No such action"), false);
-            var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, a.ActionId, a.Values, partial: a.Partial, postId: post.Id, taken: a.Partial ? null : taken);
+            var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, a.ActionId, a.Values, partial: a.Partial, postId: post.Id, taken: a.Partial ? null : taken, asked: post);
             return result == AnswerDelivery.Result.Delivered ? (new("event", recorded), !a.Partial && Store.Answers.IsDurable) : (Failed(result, recorded), false);
         }
 
@@ -196,7 +199,7 @@ internal sealed partial class PostRpcHandler
         if (invalid is not null) return (Unfit(invalid), false);
         PostAnswer Answer(string via) => new("answer", post.Ask is null ? [] : picked, clean, null, via, DateTime.UtcNow);
         (AnswerDelivery.Result, Post?) Deliver(PostAnswer answer) => Delivery.Deliver(poster, post.AnswerThread, "answer",
-            JsonSerializer.SerializeToElement(PostAsks.AnswerWire(post, answer), JsonRpcProtocol.SerializerOptions), answer, postId: post.Id, taken: taken);
+            JsonSerializer.SerializeToElement(PostAsks.AnswerWire(post, answer), JsonRpcProtocol.SerializerOptions), answer, postId: post.Id, taken: taken, asked: post);
         if (post.Ask is not null)
         {
             var (result, recorded) = Deliver(Answer("event"));
@@ -218,32 +221,69 @@ internal sealed partial class PostRpcHandler
             if (delivered || Store.Get(post.Id)?.From.ProcessId is not { } now || now == poster) break;
             poster = now;
         }
-        if (!delivered) return (a.Starting ? PosterGone() : No("undelivered", "The reply could not be delivered to the terminal that asked"), false);
+        if (!delivered) return (a.Starting || !Store.Hears(Store.Get(post.Id) ?? post) ? PosterGone() : No("undelivered", "The reply could not be delivered to the terminal that asked"), false);
         var reply = Answer("mailbox");
         var (queued, answered) = Deliver(reply);
         if (queued == AnswerDelivery.Result.Delivered) return (new("mailbox", answered), Store.Answers.IsDurable);
-        // The mailbox has it already: a full event queue must not lose the record of what the user said.
-        answered = Store.RecordAnswer(post.Id, reply);
+        // The mailbox has it already: a full event queue must not lose the record of what the user said. On a notice that
+        // changed meanwhile it is not recorded, and the user is told: the new one still waits for them.
+        answered = Store.RecordAnswer(post.Id, reply, post);
         if (answered is not null)
         {
             Delivery.Settle(poster, post.AnswerThread);
             Wake(answered);
         }
+        else if (Store.Get(post.Id) is { State: Post.Open, Answer: null })
+        {
+            // Both may have one title: the agent is told which of them was answered.
+            if (MailReply is not null)
+                await MailReply(poster, ReplySenderName, $"Your notice {post.Id} changed while the reply above was on its way. It answers the earlier one:\n{Asked(post)}",
+                    a.Id is null ? null : "c" + a.Id, ct);
+            return (No(Superseded, MailedSupersededMessage), false);
+        }
         return (new("mailbox", answered), false);
     }
 
+    /// <summary>What a notice said, short enough to quote.</summary>
+    private static string Asked(Post post)
+    {
+        var said = string.Join("\n", new[] { post.Title, post.Summary, post.Body }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        return said.Length <= 1000 ? said : said[..1000] + "...";
+    }
+
     /// <summary>
-    /// Whether an answer reaches the agent that asked: it runs, or it ended and can be resumed (the answer waits), or the
-    /// post became the resumed one's since <paramref name="poster"/> was read.
+    /// The refusal of an answer to <paramref name="post"/>, or of a press on it, that nobody would hear: not yet, while the
+    /// terminal may still be taken over (<paramref name="starting"/>), or never.
     /// </summary>
-    private bool Reaches(string postId, string poster) =>
-        DescribeProcess(poster) is not null || Store.AwaitsResume(poster) || Store.Get(postId)?.From.ProcessId != poster;
+    private AnswerResult NobodyHears(Post post, bool starting = false)
+    {
+        if (starting || !Store.Settled()) return No(StillStarting, "This host's session server is still taking over its terminals");
+        // It is told here as the terminal's end tells it: one that was missed does not go on asking.
+        var gone = Store.Get(post.Id)?.From.ProcessId is { } pid && !Store.IsLive(pid) ? pid : null;
+        if (gone is not null) Delivery.OwnerGone(gone);
+        // Whoever acted has seen it; reading one that took an answer tells the store that its terminal is gone.
+        var told = Store.MarkRead([post.Id], null).Any(PostAsks.TakesAnswer);
+        if (gone is not null && !told) Store.PosterGone(gone);
+        return No(InboxRule.PosterGoneReason, PosterGoneMessage);
+    }
+
+    /// <summary>An end that was missed: what the agent of <paramref name="post"/> asked is kept from now on, before it is judged.</summary>
+    private void KeepIfEnded(Post post)
+    {
+        if (post.From.ProcessId is { } ended && Store.Settled() && !Store.Hears(post)) Delivery.Ended?.Invoke(ended);
+    }
+
+    private const string PosterGoneMessage = "The terminal that asked has ended, so nobody can hear the answer";
 
     /// <summary>The <c>updatedAt</c> of the copy the user answered (<c>seen</c>), when the client sent it.</summary>
     private static DateTime? SeenOf(JsonRpcRequest request) =>
         request.GetStringParam("seen") is { Length: > 0 and <= 40 } s
         && DateTime.TryParse(s, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var at)
             ? at.ToUniversalTime() : null;
+
+    internal const string Superseded = "superseded";
+    internal const string SupersededMessage = "This question changed since you saw it. Read it again before answering";
+    internal const string MailedSupersededMessage = "Your reply was delivered, but the notice changed meanwhile. Read it again: it still waits for an answer";
 
     /// <summary>
     /// Why a post no longer takes this answer, in words a client shows as the post's state rather than as an error —
@@ -261,17 +301,17 @@ internal sealed partial class PostRpcHandler
             return Because("withdrawn", "The agent took this question back");
         if (post.State == Post.Dismissed || (post.Asks && post.DismissedAt is not null))
             return Because("dismissed", $"Already dismissed {ClientKinds.Where(on)}", on);
-        if (post.Resolved is { } r && post.Asks)
+        if (post.Resolved is { } r && (post.Asks || r.Reason == InboxRule.PosterGoneReason))
             return r.Reason switch
             {
                 InboxRule.Answered => Because("answered", $"Already answered {(on is null ? "in its terminal" : ClientKinds.Where(on))}", on),
-                InboxRule.PosterGoneReason => Because("poster-gone", "The terminal that asked has ended, so nobody can hear the answer"),
+                InboxRule.PosterGoneReason => Because(InboxRule.PosterGoneReason, PosterGoneMessage),
                 _ => Because("expired", "This no longer takes an answer"),
             };
         if (!PostAsks.TakesAnswer(post))
             return Because("not-a-question", "This does not take an answer");
         if (seen is { } s && post.UpdatedAt.ToUniversalTime() > s.AddMilliseconds(1))
-            return Because("superseded", "This question changed since you saw it. Read it again before answering");
+            return Because(Superseded, SupersededMessage);
         return null;
     }
 }

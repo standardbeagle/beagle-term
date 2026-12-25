@@ -72,6 +72,35 @@ describe('a waiting terminal on no desktop', () => {
     const { needs } = buildInbox(sources({ unplaced: [{ ...waiting, hostKey: 'ssh:box', hostLabel: 'box' }] }));
     expect(needs[0].where).toEqual(['box']);
   });
+
+  it('is cleared by the ask its daemon named, and can be ignored', () => {
+    const { needs } = buildInbox(sources({ unplaced: [{ ...waiting, askId: 42 }] }));
+    expect(needs[0].clear).toEqual({ act: 'clear-ask', daemonProcessId: 'dp-7', ask: 42 });
+    expect(needs[0].ignore).toEqual({ act: 'ignore', daemonProcessId: 'dp-7', ignored: true });
+  });
+});
+
+describe('clearing what needs you', () => {
+  const needs = (over: Partial<RailNode> & { key: string; kind: RailNode['kind'] }) =>
+    buildInbox(sources({ nodes: { d1: [node({ status: 'needs', ...over })] }, askOf: (id) => (id === 'pty-1' ? 9 : null) })).needs[0];
+
+  it('a terminal on a desktop is cleared by its daemon, by the ask it is on', () => {
+    const card = needs({ key: 'terminal:e1', kind: 'terminal', pty: true, activityId: 'pty-1' } as Partial<RailNode> & { key: string; kind: 'terminal' });
+    expect(card.clear).toEqual({ act: 'clear-ask', daemonProcessId: 'pty-1', ask: 9 });
+    expect(card.ignore).toEqual({ act: 'ignore', daemonProcessId: 'pty-1', ignored: true });
+  });
+
+  it('a chat is cleared in this window by its own ask, and has no Ignore', () => {
+    const card = needs({ key: 'agent:a', kind: 'agent', askKey: 'chat:r1' } as Partial<RailNode> & { key: string; kind: 'agent' });
+    expect(card.clear).toEqual({ act: 'clear-local', askKey: 'chat:r1' });
+    expect(card.ignore).toBeUndefined();
+  });
+
+  it('a password or replace question cleared here is not listed; the others stay', () => {
+    const credentials = [{ requestId: 'a1', prompt: 'Password' }, { requestId: 'a2', prompt: 'Password' }] as InboxSources['credentials'];
+    const lists = buildInbox(sources({ credentials, isCleared: (key) => key === 'auth:a1' }));
+    expect(lists.needs.map((e) => [e.key, e.clear])).toEqual([['auth:a2', { act: 'clear-local', askKey: 'auth:a2' }]]);
+  });
 });
 
 describe('buildInbox', () => {
@@ -200,6 +229,33 @@ describe('buildInbox', () => {
     expect(lists.needs[0].hostLine).toEqual(['Connecting to staging']);
   });
 
+  it('keeps an unanswered secret question per host, and none for a refused one', () => {
+    const secrets = [
+      { connectionKey: 'k1', name: 'B_KEY', denied: false, since: NOW - 5_000, ask: 'q1' },
+      { connectionKey: 'k1', name: 'A_KEY', denied: false, since: NOW - 9_000, ask: 'q1' },
+      { connectionKey: 'k2', name: 'A_KEY', denied: true, since: NOW, ask: 'q2' }
+    ];
+    const lists = buildInbox(sources({ secrets }));
+    expect(lists.needs).toHaveLength(1);
+    expect(lists.needs[0]).toMatchObject({
+      key: 'secret:q1', title: 'Use 2 secrets?', since: NOW - 9_000,
+      phrases: ['k1 is waiting', 'A_KEY, B_KEY'],
+      act: { act: 'ask-secret', hostKey: 'k1' }
+    });
+
+    const single = buildInbox(sources({ secrets: secrets.slice(1, 2) }));
+    expect(single.needs[0]).toMatchObject({ title: 'Use A_KEY?', phrases: ['k1 is waiting'], where: [] });
+
+    const open = buildInbox(sources({ secrets, secretDialogs: ['k1'] }));
+    expect(open.needs[0]).toMatchObject({ status: 'Dialog open', act: null });
+
+    // Cleared is that question, also with one of its secrets answered elsewhere; the next question shows again.
+    const isCleared = (k: string) => k === 'secret:q1';
+    expect(buildInbox(sources({ secrets, isCleared })).needs).toEqual([]);
+    expect(buildInbox(sources({ secrets: secrets.slice(1), isCleared })).needs).toEqual([]);
+    expect(buildInbox(sources({ secrets: secrets.map((s) => ({ ...s, ask: 'q3' })), isCleared })).needs).toHaveLength(1);
+  });
+
   it('offers Show dialog for a put-off replace question, and nothing while a password dialog is in front', () => {
     const put = buildInbox(sources({
       replaceDialogOpen: false,
@@ -303,26 +359,55 @@ describe('review panels in the Inbox', () => {
     ...over
   });
 
-  it('lists each one under To review: what asks, who, where, since when', () => {
-    const [row] = buildInbox(sources({ reviews: [review()] })).review;
+  it('lists each one under Needs you: what asks, who, where, since when', () => {
+    const [row] = buildInbox(sources({ reviews: [review()] })).needs;
     expect(row).toMatchObject({
-      key: 'surface:dp-1:plan', section: 'review', title: 'Ship the migration?', orb: 'needs',
+      key: 'surface:dp-1:plan', section: 'needs', title: 'Ship the migration?', orb: 'needs',
       phrases: ['waiting for your answer', 'claude'], where: ['api-server', 'app'], since: NOW - 60_000
     });
     expect(row.act).toEqual({ act: 'open-review', ref, ownerProcessId: 'dp-1', surfaceId: 'plan' });
   });
 
+  it('a question and the terminal waiting for its answer are one row, counted once; another wait keeps its own', () => {
+    const terminal = node({ key: 'terminal:t1', kind: 'terminal', status: 'needs', activityId: 'dp-1', facts: { activity: 'needs-input' } } as never);
+    const why = (words: string | undefined) => buildInbox(sources({
+      nodes: { d1: [terminal] }, reviews: [review()], whyWaits: () => words
+    })).needs.filter(isEligible).map((e) => e.item.kind).sort();
+    expect(why('Waiting for your answer: Ship the migration?')).toEqual(['surface']);
+    expect(why('Waiting for your answer: Ship the migration? \u00b7 2 shells running')).toEqual(['surface']);
+    expect(why('Waiting for your answer: Ship the migration? And then?')).toEqual(['surface', 'thread']);
+    expect(why('Do you want to proceed?')).toEqual(['surface', 'thread']);
+    expect(why(undefined)).toEqual(['surface', 'thread']);
+
+    const unplaced = { daemonProcessId: 'dp-1', title: 'claude', hostKey: 'local', hostLabel: null, ask: null, since: NOW } as never;
+    expect(buildInbox(sources({ unplaced: [unplaced], reviews: [review()], whyWaits: () => 'Waiting for your answer: Ship the migration?' }))
+      .needs.map((e) => e.item.kind)).toEqual(['surface']);
+  });
+
   it("an interview's button is Answer (the popup); its row still opens its terminal", () => {
-    const [row] = buildInbox(sources({ reviews: [review({ interview: true, title: 'Questions' })] })).review;
+    const [row] = buildInbox(sources({ reviews: [review({ interview: true, title: 'Questions' })] })).needs;
     expect(row.act).toEqual({ act: 'answer-interview', ownerProcessId: 'dp-1', surfaceId: 'plan' });
     expect(row.open).toEqual({ act: 'open-review', ref, ownerProcessId: 'dp-1', surfaceId: 'plan' });
   });
 
   it('still lists one whose terminal is on no open desktop', () => {
-    const [row] = buildInbox(sources({ reviews: [review({ ref: null, desktopName: null, project: null, asker: null })] })).review;
+    const [row] = buildInbox(sources({ reviews: [review({ ref: null, desktopName: null, project: null, asker: null })] })).needs;
     expect(row.where).toEqual([]);
     expect(row.phrases).toEqual(['waiting for your answer']);
     expect(row.act).toMatchObject({ act: 'open-review', ref: null });
+  });
+});
+
+describe('an open question in Needs you', () => {
+  const asked = (id: string, since: number): InboxReview => ({
+    ownerProcessId: 'dp-1', surfaceId: id, title: id, asker: null, project: null, desktopName: null, ref: null, since
+  });
+
+  it('is counted, and the jump to the next one goes to it, the oldest first', () => {
+    const lists = buildInbox(sources({ reviews: [asked('newer', NOW - 1_000), asked('older', NOW - 9_000)] }));
+    expect(lists.review).toEqual([]);
+    expect(eligibleOf(lists).map((e) => e.title)).toEqual(['older', 'newer']);
+    expect(nextEligible(lists, null)?.title).toBe('older');
   });
 });
 
@@ -548,6 +633,14 @@ describe('ended turns in To review', () => {
     daemonProcessId: 'dp-1', desktopId: 'd1', kind: 'finished' as const, about: null, said: 'Done. All 14 tests pass.', at: NOW - 5_000, ...over
   });
 
+  it('an ignored terminal raises no question it ended on; what it finished is still listed', () => {
+    const lists = (kind: 'asked' | 'finished') =>
+      buildInbox(sources({ nodes: { d1: [claude()] }, outcomes: [outcome({ kind })], isIgnored: (id) => id === 'dp-1' }));
+    expect(eligibleOf(lists('asked'))).toEqual([]);
+    expect(lists('asked').review).toEqual([]);
+    expect(lists('finished').review).toHaveLength(1);
+  });
+
   it('lists a finished agent with what it said, and opening it settles it', () => {
     const lists = buildInbox(sources({ nodes: { d1: [claude()] }, outcomes: [outcome()] }));
     expect(lists.review).toHaveLength(1);
@@ -711,7 +804,7 @@ describe('a terminal held in another window', () => {
     name: 'Fix the login flow', nameSource: 'title', commandLine: 'claude -c', agent: 'claude', project: { name: 'beagle-term' }
   } : undefined;
 
-  it('is named by the shared descriptor, never just "Session", and offers Take over here, Open and Dismiss', () => {
+  it('is named by the shared descriptor, never just "Session", and offers Take over here, Open and Clear', () => {
     const lists = buildInbox(sources({
       describe: describeHeld,
       unowned: [{
@@ -726,7 +819,8 @@ describe('a terminal held in another window', () => {
     expect(card.where).toEqual(['api-server']);
     expect(card.act).toEqual({ act: 'take-over', interruptionId: 'h1' });
     expect(card.open).toEqual({ act: 'open', ref });
-    expect(card.dismiss).toEqual({ act: 'dismiss', interruptionId: 'h1' });
+    expect(card.clear).toEqual({ act: 'dismiss', interruptionId: 'h1' });
+    expect(card.dismiss).toBeUndefined();
     expect(isEligible(card)).toBe(true);
   });
 
@@ -749,7 +843,8 @@ describe('a terminal held in another window', () => {
     expect(card.title).toBe('htop');
     expect(card.where).toEqual(['api-server', 'buildhost2']);
     expect(card.act).toEqual({ act: 'open', ref });
-    expect(card.dismiss).toEqual({ act: 'dismiss', interruptionId: 'h1' });
+    expect(card.clear).toEqual({ act: 'dismiss', interruptionId: 'h1' });
+    expect(card.dismiss).toBeUndefined();
   });
 });
 

@@ -343,7 +343,7 @@ var readOnly = map[string]any{"readOnlyHint": true}
 var destructive = map[string]any{"destructiveHint": true}
 
 func mcpTools() []mcpTool {
-	return append(append(append(append(append(append(baseMCPTools(), noticeMCPTools()...), backlogMCPTools()...), shutdownMCPTools()...), procsMCPTools()...), provenanceMCPTools()...), append(append(append(statusMCPTools(), serveMCPTools()...), actionMCPTools()...), capabilitiesMCPTool())...)
+	return append(append(append(append(append(append(baseMCPTools(), noticeMCPTools()...), backlogMCPTools()...), shutdownMCPTools()...), procsMCPTools()...), append(provenanceMCPTools(), formatsMCPTool())...), append(append(append(statusMCPTools(), serveMCPTools()...), append(actionMCPTools(), append(append(projectMCPTools(), machinesMCPTools()...), accountsMCPTools()...)...)...), capabilitiesMCPTool())...)
 }
 
 func baseMCPTools() []mcpTool {
@@ -592,7 +592,8 @@ func terminalMCPTools() []mcpTool {
 			Description: "Start a command in the daemon. It keeps running if this chat or the BeagleTerm window closes. Returns an operation id; " +
 				"with wait=true, blocks (up to timeout_seconds) and returns the result with the exit code and output tail. " +
 				"Give command, or template (an agent template from templates_list) plus task to start a specialist agent. " +
-				"Use it instead of a background shell for builds, tests and servers: it outlives you, its results reach the window's Checks panel, and events_watch tells you when it ends.",
+				"Use it instead of a background shell for builds, tests and servers: it outlives you, its results reach the window's Checks panel, and events_watch tells you when it ends. " +
+				"If the session server stops while it runs, it stays ended (state cut-off) and is not run again unless you set rerun.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 				"host":            schema(nil)["properties"].(map[string]any)["host"],
 				"command":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Program and arguments, e.g. [\"make\",\"test\"]. Not a shell line. On a WSL host, [\"windows:pwsh\"] is a Windows shell there (shells_list)."},
@@ -612,6 +613,8 @@ func terminalMCPTools() []mcpTool {
 					"Default: it outlives you. Refused when the daemon cannot prove the parent or it is already gone."),
 				"long_lived": flag("It never ends (a watcher, a feed, a local server): booked as a tman service at a floor of nearly " +
 					"nothing instead of holding a core of the queue. Leave it off for builds and tests."),
+				"rerun": flag("Run it again by itself, from the start, if the session server stops while it runs. Set it only for something meant to " +
+					"keep running (a watcher, a local server) or safe to run twice. Never for a push, publish, deploy or merge: the session server refuses to repeat those."),
 			}},
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				command := strListArg(a, "command")
@@ -633,7 +636,8 @@ func terminalMCPTools() []mcpTool {
 				return s.withClient(a, func(c *Client) (string, error) {
 					opID, procID, err := startSpawn(c, spawnSpec{cwd: cwd, command: command, template: template,
 						task: strArg(a, "task"), title: strArg(a, "name"), env: reportEnv(strArg(a, "report_to")),
-						endWithParent: boolArg(a, "end_with_parent"), longLived: boolArg(a, "long_lived"), tags: strListArg(a, "tags"), secrets: strListArg(a, "secrets")})
+						endWithParent: boolArg(a, "end_with_parent"), longLived: boolArg(a, "long_lived"),
+						rerun: boolArg(a, "rerun"), tags: strListArg(a, "tags"), secrets: strListArg(a, "secrets")})
 					if err != nil {
 						return "", templateErrorOrNil(err)
 					}
@@ -691,7 +695,7 @@ func terminalMCPTools() []mcpTool {
 		},
 		{
 			Name:        "operation_get",
-			Description: "Read an operation started by run_command: state, exit code, output tail.",
+			Description: "Read an operation started by run_command: state, exit code, output tail. " + cutOffHelp,
 			InputSchema: schema(map[string]map[string]any{"id": str("operationId from run_command")}, "id"),
 			Annotations: readOnly,
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -700,7 +704,7 @@ func terminalMCPTools() []mcpTool {
 		},
 		{
 			Name:        "operation_wait",
-			Description: "Block until an operation ends (or timeout_seconds passes, default 120, at most 600). The reply says done:false when it is still running.",
+			Description: "Block until an operation ends (or timeout_seconds passes, default 120, at most 600). The reply says done:false when it is still running. " + cutOffHelp,
 			InputSchema: schema(map[string]map[string]any{"id": str("operationId from run_command"), "timeout_seconds": num("Give up after this long.")}, "id"),
 			Annotations: readOnly,
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -726,6 +730,10 @@ func terminalMCPTools() []mcpTool {
 		},
 	}
 }
+
+// cutOffHelp tells an agent what the cut-off state means, so it neither reports a failure nor waits for a re-run.
+const cutOffHelp = "State cut-off: the session server stopped while it ran and it was not run again. That is not a failure of the command, " +
+	"and its result is not known; note says how to start it again. Check what it already did first if running it twice could do harm."
 
 func opCall(s *mcpServer, a map[string]any, method string, extra map[string]any) (string, error) {
 	id, err := requireStr(a, "id")

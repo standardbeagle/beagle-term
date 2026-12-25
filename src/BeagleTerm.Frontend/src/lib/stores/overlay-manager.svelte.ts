@@ -26,7 +26,7 @@ import { agentProcesses } from './agent-processes.svelte';
 import type { AiChatSession } from './ai-chat.svelte';
 import { AgentStats } from './agent-stats.svelte';
 import { isAbsoluteHostPath } from '$lib/utils/host-path';
-import { identityPayload, type EditorController, type EditorFileIdentity } from '$lib/utils/editor-file';
+import { editedFile, identityPayload, type EditorController, type EditorFileIdentity } from '$lib/utils/editor-file';
 import { captureFocusReturn, restoreFocusReturn, type FocusReturn } from '$lib/utils/focus-return';
 import { focusIsLost } from '$lib/utils/center-focus';
 import { OVERLAY_MANAGER_KEY } from './overlay-manager-key';
@@ -68,6 +68,15 @@ export interface PtyRequestEvent {
    */
   ownerProcessId?: string | null;
   /**
+   * A `/claude` chat's thread: the chat (its process id) and the waiting message it is for (docs/design/chat-threads.md).
+   * It opens behind what the user is looking at.
+   */
+  thread?: { threadOf: string; threadItem: string; title: string };
+  /** A `/claude` chat that runs already: attached to, not started. */
+  attachProcessId?: string;
+  /** `/claude`, with `attachProcessId`: no process to attach to, its kept conversation is read back instead. */
+  recovered?: boolean;
+  /**
    * A `/claude` chat that resumes a conversation: the whole command line the daemon built for it (stream-json flags,
    * `--resume <id>`), run as given. A recovered Claude-through-ACP chat's "Continue in /claude".
    */
@@ -79,10 +88,10 @@ const nullAiChatSession: AiChatSession = {
   active: false, backgrounded: false, status: '', lastResponse: '',
   init: null, isForeground: false,
   messages: [], sessionId: null, correlationId: '', inputValue: '',
-  isConnected: false, isProcessing: false, backgroundWork: 0, initialPromptSent: false, pendingStart: null, daemonRestarted: null,
+  isConnected: false, isProcessing: false, backgroundWork: 0, initialPromptSent: false, pendingStart: null, replacedAttempts: new Set(), resumeRefused: false, startingCli: null, daemonRestarted: null,
   providerState: null, scrollTop: 0, agentCwd: null, totalCost: 0, stats: new AgentStats(),
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
-  providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
+  providerNeedsInput: false, providerAskId: null, blockedOnUser: false, askKey: null, asksUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
   recheckRequest: 0, requestRecheck: () => {}, takeRecheck: () => false,
   bridgeFailure: null,
   turnFolds: {}, applyTurnFold: () => {}, openFolds: {}, toggleFold: () => {},
@@ -153,6 +162,8 @@ export interface OverlayManager {
       fromViewer?: boolean;
       /** False when nobody at the keyboard asked (a restore, an agent): the editor does not take focus. */
       focus?: boolean;
+      /** For a Program Edit round that is linked to the desktop already (edit-rounds `open`): it is not the one that ends here. */
+      forRound?: boolean;
     }
   ): void;
 
@@ -554,14 +565,14 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
 
   /**
    * Gives a chat the `agent` process that presents it. A new chat gets a new process in front, as
-   * a new terminal does.
+   * a new terminal does. A thread (`threadTitle`) goes behind: the user is still in the chat it came from.
    */
-  function linkNewChat(desktopId: string | undefined, overlay: DesktopOverlayState, slot: AgentChatSlot): void {
+  function linkNewChat(desktopId: string | undefined, overlay: DesktopOverlayState, slot: AgentChatSlot, threadTitle?: string): void {
     telemetryStore.note(`agent.${slot.kind}`);
     if (!desktopId) return;
     const index = Math.max(0, overlay.chatsOf(slot.kind).findIndex((s) => s.id === slot.id));
     const processId = desktopStore.addAgentProcess(desktopId, {
-      kind: slot.kind, name: agentChatLabel(slot, index), foreground: true
+      kind: slot.kind, name: threadTitle ?? agentChatLabel(slot, index), foreground: threadTitle === undefined
     });
     if (processId) overlay.setChatProcess(slot.id, processId);
   }
@@ -636,13 +647,16 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
         ? desktop?.processes.find((p) => p.sessionManagerId === event.sessionManagerId)?.id
         : desktop?.foregroundProcessId) ?? null;
       // Read at the press: the chat sends it with its create (user-open.ts). A chat an agent opened (no focus) carries none.
-      const asked = opts.focus === false ? {} : userOpened();
+      const asked = opts.focus === false && !event.thread ? {} : userOpened();
       let slot: AgentChatSlot;
       if (event.type === 'claude') {
         slot = overlay.openChat('claude',
           { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId, ...asked,
             ...(event.cwd ? { cwd: event.cwd } : {}),
-            ...(event.resumeArgv?.length ? { resumeArgv: event.resumeArgv } : {}) },
+            ...(event.resumeArgv?.length ? { resumeArgv: event.resumeArgv } : {}),
+            ...(event.attachProcessId ? { attachProcessId: event.attachProcessId } : {}),
+            ...(event.recovered ? { recovered: true } : {}),
+            ...(event.thread ? { thread: event.thread } : {}) },
           { ownerProcessId });
       } else {
         // `command` is the CLI the ACP pipe attaches to (`/acp opencode`). Dropping it here
@@ -657,10 +671,10 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
           ...(event.openedByCaller ? { openedByCaller: true } : {})
         }, { ownerProcessId });
       }
-      linkNewChat(desktop?.id, overlay, slot);
+      linkNewChat(desktop?.id, overlay, slot, event.thread?.title);
       // Typed `/claude` (or opened from a button): the new chat takes the keyboard when it mounts.
       // A chat an agent opened does not — it shows, rings and waits.
-      if (opts.focus !== false) slot.session.requestFocus();
+      if (opts.focus !== false && !event.thread) slot.session.requestFocus();
     }
   }
 
@@ -712,20 +726,33 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     });
   }
 
-  function closeEditor(overlay: DesktopOverlayState, opts: { back?: boolean } = {}): void {
-    // A Program Edit round the editor was answering ends when it closes (edit-rounds).
-    editRounds.closed(desktopIdFor(overlay), overlay.editingFilePath);
+  /** The host the edited file is on: its owner's, or the one it was read from once the owner is gone. */
+  function editedHost(desktopId: string | undefined, overlay: DesktopOverlayState): string | null {
+    return hostKeyFor(desktopId, overlay.editorOwnerProcessId) ?? overlay.editorIdentity?.hostKey ?? null;
+  }
+
+  /**
+   * The editor's file goes, by a close or by another file taking its place. A Program Edit round it was answering ends
+   * (edit-rounds), unless the file that comes is the next round's: that one has ended it, and is linked already.
+   */
+  function leaveEditedFile(desktopId: string | undefined, overlay: DesktopOverlayState, forRound = false): void {
+    if (!overlay.editingFilePath) return;
+    if (!forRound) editRounds.closed(desktopId, overlay.editingFilePath);
     // Unsaved edits are kept, never dropped and never asked about (panel-close.ts).
-    const closingDesktop = desktopIdFor(overlay);
-    if (closingDesktop && overlay.editingFilePath && overlay.editorDirty && overlay.editorContent !== null) {
-      keepDraft(closingDesktop, {
-        path: overlay.editingFilePath,
-        host: hostKeyFor(closingDesktop, overlay.editorOwnerProcessId),
+    if (desktopId && overlay.editorDirty && overlay.editorContent !== null) {
+      keepDraft({
+        desktopId,
+        path: editedFile(overlay) ?? overlay.editingFilePath,
+        host: editedHost(desktopId, overlay),
         draft: overlay.editorContent,
-        identity: overlay.editorIdentity,
+        identity: overlay.editorIdentity && { ...overlay.editorIdentity, savedAs: undefined },
         ownerProcessId: overlay.editorOwnerProcessId
       });
     }
+  }
+
+  function closeEditor(overlay: DesktopOverlayState, opts: { back?: boolean } = {}): void {
+    leaveEditedFile(desktopIdFor(overlay), overlay);
     const returnsTo = opts.back ? overlay.editorReturnsTo : null;
     overlay.editorReturnsTo = null;
     overlay.editingFilePath = null;
@@ -788,6 +815,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   // large to record (MAX_PERSISTED_DRAFT_CHARS) is kept for this page's life, as an open one is.
 
   interface KeptDraft {
+    desktopId: string;
     path: string;
     host: string | null;
     draft: string;
@@ -807,17 +835,14 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     return (h >>> 0).toString(16).padStart(8, '0');
   }
 
-  /**
-   * Keyed by desktop and path, never by host: after a reload the owner's host may not be known yet,
-   * and the record's id must be the one it was written under so opening the file can forget it.
-   * The host is kept inside and checked on take (a known host must match).
-   */
-  function keptDraftId(desktopId: string, path: string): string {
-    return `editor-kept:${desktopId}:${hashOf(path)}`;
+  /** One record a file: the same path on two hosts is two. */
+  function keptDraftId(kept: Pick<KeptDraft, 'desktopId' | 'path' | 'host'>): string {
+    return `editor-kept:${kept.desktopId}:${hashOf(kept.path)}${kept.host ? `:${hashOf(kept.host)}` : ''}`;
   }
 
-  function keepDraft(desktopId: string, kept: KeptDraft): void {
-    const id = keptDraftId(desktopId, kept.path);
+  function keepDraft(kept: KeptDraft): void {
+    const { desktopId } = kept;
+    const id = keptDraftId(kept);
     keptDrafts.set(id, kept);
     if (kept.draft.length > MAX_PERSISTED_DRAFT_CHARS) return;
     sendLayoutCommand('desktop:recordAttachment', {
@@ -832,10 +857,16 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     });
   }
 
+  /**
+   * The draft of this file: the one kept for this host, else one whose own host is not known (kept before its file had
+   * loaded). Never one known to be another host's. Asked without a host, as after a reload that has not met the owner
+   * yet: the file's only draft; of several, none that names a host.
+   */
   function takeKeptDraft(desktopId: string, host: string | null, path: string): KeptDraft | undefined {
-    const id = keptDraftId(desktopId, path);
-    const kept = keptDrafts.get(id);
-    if (!kept || (kept.host && host && kept.host !== host)) return undefined;
+    const ofFile = [...keptDrafts].filter(([, k]) => k.desktopId === desktopId && k.path === path);
+    const [id, kept] = ofFile.find(([, k]) => k.host === host) ?? ofFile.find(([, k]) => !k.host)
+      ?? (!host && ofFile.length === 1 ? ofFile[0] : []);
+    if (!id || !kept) return undefined;
     keptDrafts.delete(id);
     send('desktop:forgetAttachment', { id });
     return kept;
@@ -844,8 +875,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   function restoreKeptDraft(desktopId: string, restore: PendingOverlayRestore): void {
     if (restore.kind !== 'editor' || typeof restore.draft !== 'string') return;
     const host = restore.identity?.hostKey ?? null;
-    keptDrafts.set(keptDraftId(desktopId, restore.path), {
-      path: restore.path, host, draft: restore.draft, identity: restore.identity ?? null,
+    // Under the id it was recorded as, so that opening the file forgets that record.
+    keptDrafts.set(restore.attachmentId ?? keptDraftId({ desktopId, path: restore.path, host }), {
+      desktopId, path: restore.path, host, draft: restore.draft, identity: restore.identity ?? null,
       ownerProcessId: restore.ownerProcessId ?? null
     });
   }
@@ -874,7 +906,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   }
 
   /**
-   * Open the file editor on `filePath`, discarding a stale buffer if it belongs to another file.
+   * Open the file editor on `filePath`. A buffer that belongs to another file is left as closing it would.
    *
    * The counterpart to openViewer, and the entry point `/edit` already reaches through
    * handlePtyRequest. It exists because ObjectTable's "Edit" action had no way in: it sent a
@@ -884,7 +916,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     overlay: DesktopOverlayState, filePath: string,
     opts: {
       draft?: string; ownerProcessId?: string | null; identity?: EditorFileIdentity; returnFocus?: Element | null;
-      line?: number; column?: number; fromViewer?: boolean; focus?: boolean;
+      line?: number; column?: number; fromViewer?: boolean; focus?: boolean; forRound?: boolean;
     } = {}
   ): void {
     noteFocusReturn(overlay, 'editor', overlay.editingFilePath !== null, opts.returnFocus);
@@ -916,8 +948,16 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     // user's work. The same path string on a DIFFERENT host is a different file, and the
     // buffer does not travel there.
     const host = hostKeyFor(desktopId, ownerProcessId);
-    if (overlay.editingFilePath !== filePath
-        || hostKeyFor(desktopId, overlay.editorOwnerProcessId) !== host) {
+    // The owner is gone and the same one is named again: which host that was is not known any more, but it is the same.
+    const sameOwnerGone = host === null && ownerProcessId === overlay.editorOwnerProcessId;
+    const sameHost = editedHost(desktopId, overlay) === host || sameOwnerGone;
+    // Saved as another file since: the name it was opened under is a file of its own again.
+    const backToFirst = sameHost && overlay.editingFilePath === filePath && editedFile(overlay) !== filePath;
+    if (editedFile(overlay) !== filePath || !sameHost) {
+      // Back to the first file: the program that waits for it goes on waiting.
+      leaveEditedFile(desktopId, overlay, opts.forRound || backToFirst);
+      // The name on the editor does not change, so it would not start afresh by itself.
+      if (backToFirst) overlay.editorGeneration += 1;
       overlay.editorContent = null;
       overlay.editorDirty = false;
       overlay.editorIdentity = null;
@@ -931,6 +971,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       overlay.editorIdentity = null;
       overlay.editorGeneration += 1;
     }
+    // The new file, opened by its own name: the program waiting for the first one hears that the editor left it.
+    else if (overlay.editingFilePath !== filePath && !opts.forRound) editRounds.closed(desktopId, overlay.editingFilePath);
     overlay.editorOwnerProcessId = ownerProcessId;
     overlay.editingFilePath = filePath;
     overlay.editorJump = opts.line && opts.line > 0

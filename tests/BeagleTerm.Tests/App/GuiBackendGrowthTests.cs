@@ -262,6 +262,27 @@ public sealed class GuiBackendGrowthTests
         Assert.Equal(["sm-1"], alsoRetired);
     }
 
+    [Fact]
+    public void FollowRegistry_AConnectedManagerHasAContext_AndARetiredOneHasNone()
+    {
+        var managers = new FakeBridgeManager();
+        using var contexts = new SessionContextManager(managers, managers);
+        var registry = new SessionTransportRegistry();
+        registry.Register("sm-tile", new WslTransportConfig { Distro = "Ubuntu" });
+
+        using (SessionManagerRetirement.FollowRegistry(registry, contexts, _ => { }))
+        {
+            var context = Assert.IsType<BridgeSessionContext>(contexts.TryGetContext("sm-tile"));
+            registry.Unregister("sm-tile");
+            Assert.True(context.IsDisposed);
+            Assert.Null(contexts.TryGetContext("sm-tile"));
+            Assert.Equal(0, contexts.Count);
+        }
+
+        registry.Register("sm-later", new WslTransportConfig { Distro = "Ubuntu" });
+        Assert.Null(contexts.TryGetContext("sm-later"));
+    }
+
     // ── Desktop shutdown retires the ids it stopped ─────────────────────────────
 
     private static DesktopSnapshot DetachedDesktop(string processId) =>

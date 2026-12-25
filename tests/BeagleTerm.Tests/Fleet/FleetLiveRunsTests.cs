@@ -77,6 +77,45 @@ public sealed class FleetLiveRunsTests
     }
 
     [Fact]
+    public void WhatRunsInsideARun_IsThatRunsWork_AndIsCountedOnce()
+    {
+        // fleet-run -- tman gate: tman lists the fleet-run, the gate, and the gate's own dotnet test.
+        var (allocations, hosts) = FleetLiveRuns.Apply([
+            A("outer", "buildhost3", "test", "running"),
+            A("gate", "buildhost3", "test", "running") with { TmanParentId = "outer" },
+            A("dotnet", "buildhost3", "other", "running") with { TmanParentId = "gate" },
+            // The same id on another machine is another run's; a parent tman no longer lists is nobody's.
+            A("elsewhere", "box-wsl", "test", "running") with { TmanParentId = "outer" },
+            A("orphan", "box-wsl", "test", "running") with { TmanParentId = "ended" },
+            // An agent's slot is no run, so the work in it counts; and a nested run that waits is waited for.
+            A("slot", "box-wsl", "agent", "held"),
+            A("in-slot", "box-wsl", "build", "running") with { TmanParentId = "slot" },
+            A("nested-wait", "box-wsl", "test", "waiting", 20) with { TmanParentId = "orphan" },
+            // Through a service a run started; and a tman whose parents go round in a circle ends the search.
+            A("server", "buildhost3", "other", "running", service: true) with { TmanParentId = "gate" },
+            A("asked", "buildhost3", "test", "running") with { TmanParentId = "server" },
+            A("round", "buildhost3", "other", "running", service: true) with { TmanParentId = "round" },
+        ], HostOf, Now, Stall);
+
+        Assert.Equal(["outer", "elsewhere", "orphan", "in-slot", "nested-wait"], allocations.Where(a => a.Group is not null).Select(a => a.Id));
+        Assert.Equal(new FleetRunCountsWire(Test: 1), hosts["buildhost3"].Running);
+        Assert.Equal(new FleetRunCountsWire(Build: 1, Test: 2), hosts["box"].Running);
+        Assert.Equal("stalled", hosts["box"].Attention);
+    }
+
+    [Fact]
+    public void AContainersStandingHold_IsNoRun()
+    {
+        var container = new Dictionary<string, string> { ["kind"] = "container", ["container"] = "app-postgres", ["holder"] = "container-holds" };
+        var (allocations, hosts) = FleetLiveRuns.Apply([
+            A("db", "buildhost3", "other", "held", labels: container) with { Hold = true },
+            A("job", "buildhost3", "other", "held", labels: new() { ["kind"] = "job" }) with { Hold = true },
+        ], HostOf, Now, Stall);
+        Assert.Null(allocations.Single(a => a.Id == "db").Group);
+        Assert.Equal(new FleetRunCountsWire(Other: 1), hosts["buildhost3"].Running);
+    }
+
+    [Fact]
     public void AWaitPastTheThreshold_IsStalled_OnTheRunAndItsHost()
     {
         var (allocations, hosts) = FleetLiveRuns.Apply([
@@ -109,6 +148,9 @@ public sealed class FleetLiveRunsTests
         Assert.Equal("dev-setup", TmanJson.RepoOf(new Dictionary<string, string>(), "/home/u/work/core/dev-setup/"));
         Assert.Equal("proj", TmanJson.RepoOf(new Dictionary<string, string>(), @"C:\src\proj"));
         Assert.Null(TmanJson.RepoOf(new Dictionary<string, string>(), null));
+        Assert.Null(TmanJson.RepoOf(new Dictionary<string, string> { ["agentkind"] = "claude" }, "/home/u"));
+        Assert.Null(TmanJson.RepoOf(new Dictionary<string, string> { ["kind"] = "agent", ["owner"] = "beagleterm" }, "/home/u"));   // our own hold for one
+        Assert.False(TmanJson.NamesRepo(new Dictionary<string, string> { ["repo"] = "" }));
     }
 
     // ---- the efficiency view ---------------------------------------------------------------------------

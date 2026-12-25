@@ -1,7 +1,9 @@
 # Shutdown alerts
 
-Stopping or replacing a session server ends every terminal on that host, including agents mid-task. Before it
-does, the daemon warns everything under it, and the user, and waits up to a deadline.
+Stopping a session server ends every terminal on that host, including agents mid-task. Replacing one keeps
+terminals running where the host can upgrade live (Linux hosts, including WSL and SSH redeploys); only terminals
+that cannot move restart. Before stopping or replacing, the daemon warns everything under it, and the user, and
+waits up to a deadline.
 
 **The daemon owns the decision.** `ShutdownPlanner` (`src/BeagleTerm.SessionServer/Shutdown/`) holds one plan per
 daemon: an action (`stop`, or `replace` which only announces and is released to the replacer), a reason, a deadline,
@@ -13,7 +15,7 @@ and `whenIdle`. The window and the CLI only render it and pass facts.
 |---|---|---|
 | `server.announceShutdown {action, reason, graceSeconds, whenIdle, untilIdle, immediately, replaceWith}` | window / operator | start a plan, or join the one in force (switch it to `whenIdle` or `untilIdle`, or `immediately` proceed). Reply: `{pending, proceeding, id, state, deadline, remainingMs, whenIdle, untilIdle, working, needsInput, terminals, plan}` |
 | `server.shutdownPreview` | anyone authenticated | the dry run, asked BEFORE a replace: `{total, working, needsInput, idle, other, quiet, graceSeconds, terminals: [{processId, paneId, name, state, cwd}], plan?}`. Announces nothing |
-| `server.cancelShutdown {id?, reason?}` | window / operator | cancel a pending plan. `{cancelled, reason: none-pending \| other-plan \| proceeding}` |
+| `server.cancelShutdown {id?, reason?, notComing?}` | window / operator | cancel a pending plan. With `id` and `notComing`, whoever announced a live upgrade says that it does not come after all, which also ends one that proceeds. `{cancelled, reason: none-pending \| other-plan \| proceeding}` |
 | `server.shutdownStatus` | anyone authenticated | `{pending, proceeding, plan\|null}`; `health.shutdown` carries the short flag |
 | `server.shutdown {reason, immediately, graceSeconds, whenIdle}` | window / operator | the existing stop; now announces first when terminals are running, `immediately` keeps the old behaviour |
 
@@ -52,8 +54,10 @@ would read it as a 30 s replace): the preview and the when-idle wait are taken f
 
 `shutdown-alerts.svelte.ts` keeps one alert per host (`sm:shutdown-pending|cancelled|proceeding`, all host-wide);
 `ShutdownAlertBar.svelte` shows the terminals by state (name and cwd), a countdown — none for `untilIdle` — and
-Replace now — stops N terminals / Drain, then replace / Keep older server (Cancel for a stop)
-(`shutdown:announce`, `shutdown:cancel`, `shutdown:status` to the backend). It raises no per-terminal attention.
+Replace now — stops N terminals / Drain, then replace / Keep older server (Cancel for a stop), or for a live
+upgrade: Upgrade now — terminals keep running (or Upgrade now — restarts N terminals that cannot move) / Upgrade
+when idle / Keep older server (`shutdown:announce`, `shutdown:cancel`, `shutdown:status` to the backend). It
+raises no per-terminal attention.
 
 **An alert is one daemon's plan, live, and goes when the plan ends — whichever way.** Plans live only in their daemon's
 memory (nothing persists them), so a different daemon answering for the host proves the plan is over:
@@ -90,9 +94,11 @@ An `untilIdle` replace is one flow in three phases, with the plan id carried thr
   held renders it in place the way restore renders a terminal it did not spawn. The page sends the block's place with
   every inline spawn (`placement {desktopId, ownerProcessId, executionId}`) for this. If the session never comes back,
   the block's own recovery (`session-manager-gone`, rebind and resend) is what is left. Terminals the replace stopped
-  come back through the expected-replacement auto-restart, resumed from their OSC 7577 record when they have one,
-  restarted the standard way otherwise; one with neither keeps its restart tombstone. Every terminal Continue brought
-  back carries the note "Continued after the server update".
+  come back by the rule under "What comes back by itself": shells and agents' conversations do, a command stays ended
+  with **Run again**. A held terminal carries
+  the note "Started after the server update". One in a stopped terminal's place says how it came back: "Conversation
+  continued after the server restarted", or "Started again from the beginning after the server restarted" for a shell or a
+  command its starter asked to have run again.
 
 **Where held work lives: the GUI backend** (`ReplaceFlows.Default`, process-wide beside the connection managers). Not
 the page, which a reload ends; not the old daemon, which is the thing being replaced. Bounds: 32 per host, 128 in all,
@@ -112,8 +118,25 @@ Inbox row names the phase.
 
 ## What comes back by itself
 
-A replace (or stop) ends every terminal on the host. What was not already stopped comes back without the user typing
-anything (`Shutdown/ShutdownLedger.cs`, the daemon's decision; the window only carries it out):
+**A command never runs again by itself.** That holds after a server stop, a crash, an update and a restart of the
+computer. Running a command twice can publish, delete or send something twice, and only its user knows whether it would.
+The daemon decides (`Shutdown/ComesBack.cs`, the one owner of the rule); the window only carries it out:
+
+| What the stop cut off | `back` | What happens |
+|---|---|---|
+| A terminal that only opened a shell (`bash -l`, `pwsh -NoLogo`) | `shell` | A new shell opens in the same folder. An agent that ran in it is resumed there |
+| An agent whose conversation is known | `conversation` | That conversation is resumed. The recorded command line is not run again: it can hold the first prompt |
+| An operation started with `--rerun` | `asked` | It runs again from the start, unless `--once` or the list of commands that never repeat forbids it |
+| Any other command: a build, a test run, a lint, a script | `none` | It stays ended and shows **Run again**. It runs only when the user presses that |
+| An agent whose conversation is not known | `none` | It stays ended. `why` is `conversation-unknown` |
+
+A script that starts an agent (`./review.sh`) is a command, also while the agent runs in it: it does not come back.
+
+**After the first update from a version before this rule**, plain shells recorded by the older server show **Run again**
+once instead of opening by themselves. The older record does not say that the command was only a shell. The next update
+opens them as described above.
+
+How it works (`Shutdown/ShutdownLedger.cs`):
 
 - **Recorded at the announcement.** The daemon that is going records every live terminal with its activity state AT THE
   ANNOUNCEMENT - before the note makes an agent park - in `<data dir>/shutdown-ledger.json` (per instance; bounded, 512
@@ -122,8 +145,11 @@ anything (`Shutdown/ShutdownLedger.cs`, the daemon's decision; the window only c
   during the wait, and a stopped thing never comes back. A cancelled plan drops its records and tells each agent that was
   working to carry on. A stop with no plan (`server.shutdown {immediately}`) records at its final step.
 - **Decided by the next daemon.** Restore's `sm.reconcile` / `sm.listProcesses` (with `resumeFor`) answers
-  `continuable: { <old id>: { restart, continue, why, cut, action, cwd } }` beside `resumable`, for records stamped with another
-  daemon's instance id. `restart`: on (`BEAGLE_AUTO_RESTART`, default on) and re-runnable. `continue`: an agent that was
+  `continuable: { <old id>: { restart, continue, why, cut, action, ready, cwd, back } }` beside `resumable`, for records
+  stamped with another daemon's instance id. `restart`: on (`BEAGLE_AUTO_RESTART`, default on) and something that comes
+  back (`back` is not `none`). When it is false, `why` says which: `not-run-again` (a command), `conversation-unknown`,
+  `run-once`, `not-rerunnable`, `ends-with-parent` or `auto-restart-off`. A decision without `back` comes from an older
+  server; the window then does nothing by itself and offers the button. `continue`: an agent that was
   not idle at the announcement - working, waiting on the user, or unknown (a stray "continue" at an idle prompt costs
   little; a stranded agent is what this exists to end).
 - **Back where the work was.** Each record keeps the directory its work was in at the cut (`WorkCwd`, decided by
@@ -133,11 +159,20 @@ anything (`Shutdown/ShutdownLedger.cs`, the daemon's decision; the window only c
   was first STARTED, and `claude --continue` / `agy --continue` pick the newest conversation of the directory they start
   in. A directory that no longer exists falls back to the window's `cwd`. `cwd` on `continuable` spares the user the
   "Restart in..." question when the window recorded no start directory.
-- **Re-run by default.** Builds, test runs, lints and checks start over. Not re-run: a spawn with `once`
-  (`bctl op start --once`), and command lines matching `RerunPolicy` (`git push`, `gh pr merge`, `gh release create`,
-  `tman push-win`, `tman install-win`, `npm`/`pnpm`/`cargo publish`, `dotnet nuget push`, `docker push`, plus
-  `BEAGLE_NO_RERUN`, `;`-separated). Agents always come back (they resume their conversation).
-- **Carried out by the window.** A `daemon-restarted` casualty whose record says `restart` is restarted through the
+- **A re-run is asked for, never assumed.** `process.spawn {rerun: true}` (`bctl op start --rerun`, run_command `rerun`)
+  asks. `bctl serve run` and `serve_run` ask for servers only (a serve-like entry or the static server), not for the
+  other scripts on the same list. `once: true` (`--once`) wins over it, and so do command lines matching `RerunPolicy`
+  (`git push`, `gh pr merge`, `kubectl apply`, `terraform apply`, `docker push` and the like, any word that starts with
+  `deploy` or `publish`, plus `BEAGLE_NO_RERUN`, `;`-separated). **This reads the command line only.** A script with another
+  name that publishes something is not recognised, so ask for a re-run only of what is safe to run twice.
+- **Both still hold after Run again.** The record keeps `--once`, `--end-with-parent`, `--rerun` and `--report-to` for the
+  run the user starts.
+- **Only a window, the server itself, or the same command takes a record.** Any other spawn that names `continueOf` starts
+  as a new terminal, and the record stays.
+- **Never beside itself.** A server that dies after it wrote its records can leave the terminals running in the terminal
+  host. The next server drops the records of the ones it takes over. While one has not answered, its operation is `pending`:
+  nothing is started and nothing is said to be cut off.
+- **Carried out by the window.** A `daemon-restarted` casualty whose record says `restart` is brought back through the
   reporter's own restart / resume (the same path as the tombstone's button), with `continueOf: <old id>` on the spawn.
   The daemon takes the record (once - a second spawn naming it finds nothing) and, for `continue`, arms auto-continue
   (`AutoContinue.cs`): it types "BeagleTerm's session server was replaced by a newer build and is back. Continue what
@@ -166,20 +201,29 @@ Beyond terminals, the same ledger and the same rule cover the rest of what a rep
 records it beside the terminals (`IShutdownHost.OtherWork`); the next daemon decides; each item is taken once and
 logged with its reason. `BEAGLE_AUTO_RESTART=off` stops all of it.
 
-- **Operations** (`bctl op start`, `run_command`) that no desktop shows are re-run by the daemon itself
+- **Operations** (`bctl op start`, `run_command`) stay ended. The next daemon answers for the old id with the end state
+  `cut-off`: `exitCode` null, an outcome of `unknown` with cause `cut-off-not-run-again`, `cutOff {action, why, at}` and a
+  `note` that says how to start it again. It is neither a failed result nor an infrastructure alert. `operation.finished`
+  is sent for it. `bctl op wait` and `op start --wait` print what happened and exit 122. A `--report-to` parent gets
+  `[op <id> cut off]` in its mailbox; if the stop cut the parent off too, the message waits until it is back. It is kept
+  in memory, so another stop before that loses it.
+- **Operations that are not settled** (about to run again, or in a terminal that has not answered) answer with the state
+  `pending`, `done: false` and a `note`. A wait goes on with the run that follows. After ten minutes
+  nobody waits for nothing: one left to a window that has not opened becomes `cut-off` (`why: no-window`; the window can
+  still start it later), and so does one whose tile was closed (`not-run-again`), or that may be in a terminal nobody could
+  look at (`not-reached`: it may still run). None of them is started by a later server. One known to run is waited for.
+- **Operations started with `rerun`** that no desktop shows are run again by the daemon itself
   (`Shutdown/OperationRelaunch.cs`): the spawn as it was asked (command, args, template, cwd, env without the parent's
   report-to, secret NAMES - resolved again), through its own `process.spawn` with `continueOf`, so every spawn check
   applies again. Not re-run: `--once`, the `RerunPolicy` patterns, one that ended with its (gone) parent, or one a
-  desktop records (that window restarts it - never both; desktops that cannot be read re-run nothing). The new run's
+  desktop records (that window runs it again - never both; desktops that cannot be read re-run nothing). The new run's
   record says `attempt` / `restartedFrom` / `note: "restarted after server replace (attempt N)"` on `op get`,
   `op wait` and `operation_get`, and the ids of every earlier run redirect to it (`OperationStore.Redirect`), so a waiter
-  on the old id gets the new run's result. `bctl op wait` / `op start --wait` / `operation_wait` follow the daemon
-  across the replace: a dropped connection reconnects (bounded, 3 min) and asks again under the same id (`op_wait.go`).
-- **PowerShell tab commands** (`sm.exec`) still running at the announcement are recorded (`exec:<executionId>`). The
-  next daemon's `sm.getHistory` names them in `recovered.rerun` with the verdict; the window re-submits each one it may
-  (`sm:exec {rerunOf}`), the daemon takes the record (a second window is refused, `rerun-gone`) and writes a
-  `rerun-after-restart` System entry naming the run it replaces, and the block opens with "Run again automatically".
-  Never re-run: an interactive command (its terminal had user input, or was waiting on the user) or a no-rerun one.
+  on the old id gets the new run's result.
+- **Waits follow the daemon.** `bctl op wait` / `op start --wait` / `operation_wait` reconnect across the replace (bounded,
+  3 min) and ask again under the same id (`op_wait.go`). The answer is `cut-off`, or the new run's result.
+- **PowerShell tab commands** (`sm.exec`) still running at the stop never run again by themselves. The block says it was
+  cut off, and its own **Rerun** button is the user's to press.
 - **Agent chats.** `/acp` chats are recorded with their turn state and conversation id. A recovered chat
   whose verdict says `continue` (it was mid-turn or waiting on the user) resumes by itself through the chat's Resume,
   and the create that resumes the conversation takes the record and sends the continuation as its first prompt
@@ -189,7 +233,7 @@ logged with its reason. `BEAGLE_AUTO_RESTART=off` stops all of it.
 - **Only a proven resume is continued.** The continuation goes only to a conversation the agent took back: ACP after
   `session/load` answered (`AcpService.ContextRestoredOf`; `acp.created {contextRestored}` says which — `false` is a
   fresh session in place of the one asked for, and the chat says so above its first message), `/claude` once the CLI
-  resumed with `--resume` has announced itself (its init; a CLI that refuses the id exits first and the chat starts
+  resumed with `--resume` is up (it answered `initialize`, or sent its init; a CLI that refuses the id exits first and the chat starts
   fresh with the same notice). A fresh conversation told to "continue what you were doing" has nothing to continue
   and invents something. The record is taken either way. The user's setting (Settings > Shell > Agent chats >
   "Continue after an upgrade", `settings.agents.autoContinue`) is a fact on the restart, `autoContinue: false` on

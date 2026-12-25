@@ -15,7 +15,7 @@ const data = (over: Record<string, unknown> = {}) => ({
 
 const session = (over: Partial<InterviewSession> = {}): InterviewSession => ({
   round: 2, drafts: {}, timing: newTiming(0), sentRound: 0,
-  roundIdentity: '', content: '', summary: {}, summaryNote: '', ...over
+  roundIdentity: '', content: '', summary: {}, summaryNote: '', roundNote: '', ...over
 });
 
 describe('isInterview', () => {
@@ -35,6 +35,14 @@ describe('interviewChip', () => {
   it('counts what the drafts already answer', () => {
     const s = session({ drafts: { a: { text: 'Beagle' }, b: {}, c: {} } as never });
     expect(interviewChip({ data: data(), state: 'fresh' }, s).text).toBe('Questions · round 2 · 2 to answer');
+  });
+
+  it('an optional question is never one to answer', () => {
+    const d = data();
+    d.questions[2] = { ...d.questions[2], required: false } as never;
+    expect(interviewChip({ data: d, state: 'fresh' }, undefined).text).toBe('Questions · round 2 · 2 to answer');
+    const s = session({ drafts: { a: { text: 'Beagle' }, b: { text: 'X' }, c: {} } as never });
+    expect(interviewChip({ data: d, state: 'fresh' }, s).text).toBe('Questions · round 2 · ready to send');
   });
 
   it('sent this round: waiting for the agent, not needs-you', () => {

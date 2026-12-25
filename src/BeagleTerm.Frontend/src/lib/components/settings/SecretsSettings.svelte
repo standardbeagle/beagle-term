@@ -4,6 +4,7 @@
    * key once; every terminal on a host its scope allows starts with it. Values go out in one
    * `secret:put` and are never shown again — changing one means typing a new one.
    */
+  import { full } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import {
     secretsStore,
@@ -24,6 +25,7 @@
     type SecretInfo,
     type SecretDelivery,
   } from '$lib/stores/secrets.svelte';
+  import { secretConsentStore } from '$lib/stores/secret-consent.svelte';
   import { connectionStore, LOCAL_CONNECTION_KEY } from '$lib/stores/connection.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import SettingGroup from './kit/SettingGroup.svelte';
@@ -58,6 +60,14 @@
   let lastValueReplaced = false;
   /** "Keep current value" was pressed: focus goes back to the Replace value button it hid. */
   let focusReplace = $state(false);
+
+  /** Why the last "Answer now" could not ask. Its host may have left the list with it, so it is not said in the host's line. */
+  let askProblem = $state<{ name: string; text: string } | null>(null);
+  async function askAgain(name: string, host: string) {
+    askProblem = null;
+    const problem = await secretConsentStore.askAgain(host, name);
+    if (problem) askProblem = { name, text: `${hostLabelOf(host)}: ${problem}` };
+  }
 
   /** Focus an element as it appears, when asked to (the field Replace value reveals, and back). */
   function focusIf(node: HTMLElement, when: boolean) {
@@ -195,7 +205,7 @@
     if (entries.length === 0) return 'Not used yet';
     entries.sort((a, b) => b[1].localeCompare(a[1]));
     const [host, when] = entries[0];
-    return `Last lent to ${host === LOCAL_CONNECTION_KEY ? 'this computer' : hostLabelOf(host)}, ${new Date(when).toLocaleString()}`;
+    return `Last lent to ${host === LOCAL_CONNECTION_KEY ? 'this computer' : hostLabelOf(host)}, ${full(new Date(when).getTime())}`;
   }
 
   const protectionText = $derived(
@@ -237,7 +247,7 @@
   <div class="name-line">
     <code class="var">{s.name}</code>
     {#each s.aliases ?? [] as alias (alias)}<code class="var alias" title="Also set as {alias}">{alias}</code>{/each}
-    <span class="sk-badge">{s.delivery === 'on-request' ? 'only when asked' : 'every new terminal'}</span>
+    <span class="sk-badge">{s.delivery === 'on-request' ? 'only when asked' : s.delivery === 'auto-agents' ? 'new terminals and agents' : 'every new terminal'}</span>
     {#if !s.redacted}<span class="sk-badge warn" title="Values under 8 characters are not masked in terminal output">not masked</span>{/if}
   </div>
   {#if s.description}<div class="sk-muted">{s.description}</div>{/if}
@@ -247,6 +257,15 @@
   <div class="chips" aria-label="Allowed on">
     {#each s.scopes as scope (scope)}<span class="sk-chip">{describeScope(scope)}</span>{/each}
   </div>
+  {#each secretConsentStore.waiting.filter((w) => w.name === s.name) as w (w.connectionKey)}
+    {@const host = hostLabelOf(w.connectionKey)}
+    <div class="sk-warn waiting" data-testid="secret-waiting">
+      <span>{w.denied ? `Not on ${host}: you chose Deny there.` : `Not on ${host} yet: it waits for your answer.`}</span>
+      <button type="button" class="sk-btn" onclick={() => askAgain(s.name, w.connectionKey)}
+        aria-label={`${w.denied ? 'Ask again' : 'Answer now'}: ${s.name} on ${host}`}>{w.denied ? 'Ask again' : 'Answer now'}</button>
+    </div>
+  {/each}
+  {#if askProblem?.name === s.name}<div class="sk-error" role="alert">{askProblem.text}</div>{/if}
   <div class="sk-hint">{lastUsedText(s)}</div>
   {#if stale.length > 0}
     <div class="sk-warn" title={stale.map((p) => `${hostLabelOf(p.connectionKey)}: ${p.processId}`).join('\n')}>
@@ -337,7 +356,8 @@
         value={d.delivery}
         onChange={(v) => (d.delivery = v)}
         options={[
-          { value: 'auto', label: 'Every new terminal', hint: 'Set in the environment of each terminal started on an allowed host. Simplest; any program in that terminal can read it.' },
+          { value: 'auto', label: 'Every new terminal', hint: 'Set in the environment of each terminal started on an allowed host. Any program in that terminal can read it. A terminal started as an agent (claude, codex) does not get it, unless its host still runs an older session server.' },
+          { value: 'auto-agents', label: 'Every new terminal, agents too', hint: 'As above, and agents get it at their start. An agent can print a key or send it on.' },
           { value: 'on-request', label: 'Only when asked', hint: 'Not in any environment. A program gets it with bctl secret run. Better for keys that can change production.' },
         ]}
       />
@@ -354,7 +374,7 @@
         </label>
         <label class="check">
           <input type="checkbox" checked={all} onchange={() => toggleScope(d, SCOPE_ALL_HOSTS)} />
-          <span>Every remote host <span class="sk-hint">— all WSL and SSH hosts, including ones you connect to later</span></span>
+          <span>Every remote host <span class="sk-hint">— all WSL and SSH hosts, also ones you connect to later; you are asked once for each</span></span>
         </label>
         {#each [...new Set([...knownHosts, ...d.scopes.filter((s) => s.startsWith('host:')).map((s) => s.slice(5))])].sort() as key (key)}
           <label class="check host" class:covered={all}>
@@ -424,6 +444,7 @@
   .name-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .var { font-size: 0.92em; }
   .var.alias { color: var(--text-muted); }
+  .waiting { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .chips { display: flex; flex-wrap: wrap; gap: 4px; }
   .editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0 18px; }
   .value-line { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }

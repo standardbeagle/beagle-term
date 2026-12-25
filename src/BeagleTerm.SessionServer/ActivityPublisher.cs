@@ -56,7 +56,7 @@ internal sealed class ActivityPublisher : IDisposable
     private static readonly ManagedProcess.Surface EmptySurface = new(null, null, null);
     // Heard: the clients that have been told this state; a client in the audience that is not in it (a
     // new window, a new owner) is told on the next tick, and a change resets it to the audience.
-    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, int? Mail, ActivityQuiet.Quiet? Quiet, ActivityWhy.Why? Why, HashSet<string> Heard)> _sent = new();
+    private readonly Dictionary<string, (string State, bool InBackground, ManagedProcess.Surface Surface, ActivityClassifier.BackgroundWork? Background, TurnOutcome? Outcome, string? Agent, bool Ended, TerminalNaming.Result Name, string? Holder, TerminalPlace Place, int? Mail, ActivityQuiet.Quiet? Quiet, ActivityWhy.Why? Why, WaitAttention.View? Attention, HashSet<string> Heard)> _sent = new();
 
     /// <summary>
     /// A turn shorter than this is not news. The classifier reports working on ANY output, including the echo of
@@ -101,6 +101,14 @@ internal sealed class ActivityPublisher : IDisposable
         lock (_turnsLock) return _turns.TryGetValue(processId, out var t) && !t.SinceUnknown ? t.WorkingSince : null;
     }
 
+    /// <summary>
+    /// When the process entered <paramref name="state"/>, for the listing and the push (unix ms, <c>stateSince</c>); null
+    /// when nobody knows (<see cref="Capabilities.ProjectView.ActivityLedger"/>), or when the tick has yet to see it in
+    /// that state. A client keeps the time it had for the same state then, and never makes one up as if it were known.
+    /// </summary>
+    internal long? StateSince(string processId, string state) =>
+        Ledger?.Get(processId) is { StateSince: { } since } totals && totals.State == state ? WireMs(since) : null;
+
     private sealed class Turn
     {
         /// <summary>The state last tracked; null before the first.</summary>
@@ -133,6 +141,8 @@ internal sealed class ActivityPublisher : IDisposable
 
     private readonly object _turnsLock = new();
     private readonly Dictionary<string, Turn> _turns = new();
+    // What the user cleared or ignored of the terminals that need them (it has its own lock).
+    private readonly WaitAttention _waits = new();
     // The terminals whose activity flowed at the last tick (ActivityFlow), and the windows that have been told so.
     private readonly HashSet<string> _flowing = new();
     private readonly HashSet<string> _flowWindows = new();
@@ -153,15 +163,19 @@ internal sealed class ActivityPublisher : IDisposable
         processes.OutcomeOf = OutcomeOf;
         processes.DescribeTurn = Describe;
         processes.RestoreTurn = Restore;
+        processes.AttentionOf = id => _waits.Of(id);
+        processes.ClearAsk = (id, ask) => { var cleared = _waits.Clear(id, ask); if (cleared) Nudge(); return cleared; };
+        processes.IgnoreWaits = (id, ignored) => { _waits.Ignore(id, ignored); Nudge(); };
     }
 
     /// <summary>What this daemon keeps of a terminal's turns, for the daemon a live upgrade hands it to; null when never seen.</summary>
     internal LiveUpgrade.HandedTurn? Describe(string processId)
     {
         var totals = Ledger?.Get(processId);
+        var wait = _waits.Describe(processId, _processes.AnswersReadBy(processId));
         lock (_turnsLock)
         {
-            if (!_turns.TryGetValue(processId, out var turn)) return null;
+            if (!_turns.TryGetValue(processId, out var turn)) return wait is null ? null : new LiveUpgrade.HandedTurn { Wait = wait };
             return new LiveUpgrade.HandedTurn
             {
                 State = turn.State,
@@ -170,6 +184,7 @@ internal sealed class ActivityPublisher : IDisposable
                 WorkingSince = turn.WorkingSince,
                 WorkingSinceUnknown = turn.SinceUnknown,
                 Outcome = turn.Outcome is { } o ? new LiveUpgrade.HandedOutcome(o.At, o.Said) : null,
+                Wait = wait,
             };
         }
     }
@@ -178,8 +193,10 @@ internal sealed class ActivityPublisher : IDisposable
     /// The adopter's half, under <see cref="HoldTicks"/> and before the terminal is indexed. A null <paramref name="handed"/>
     /// is a donor that says nothing of turns: what it was doing began at a time this daemon does not know, and says so.
     /// </summary>
-    internal void Restore(string processId, LiveUpgrade.HandedTurn? handed, DateTime now)
+    /// <param name="answers">The adopted terminal's own count of answering keys (<see cref="ManagedProcess.AnswersRead"/>).</param>
+    internal void Restore(string processId, LiveUpgrade.HandedTurn? handed, DateTime now, long answers)
     {
+        _waits.Restore(processId, handed?.Wait, answers);
         var outcome = handed?.Outcome is { } o ? new TurnOutcome(o.At, o.Said) : null;
         lock (_turnsLock)
             _turns[processId] = new Turn
@@ -356,6 +373,8 @@ internal sealed class ActivityPublisher : IDisposable
                         bus.Emit(Events.EventTypes.ProcessNotify, _processes.EventSubjectOf(process),
                             new { title = Events.EventTypes.Bound(title, 256), body = Events.EventTypes.Bound(body) });
 
+                // Before the verdict: a key read in between then ends this ask at the next tick, never joins the next one to it.
+                var answers = process.AnswersRead;
                 if (process.CurrentActivity(now) is not { } verdict) continue;
 
                 if (process.FlowingAt(verdict, now)) flowingNow.Add(id);
@@ -364,6 +383,8 @@ internal sealed class ActivityPublisher : IDisposable
                 // Which agent CLI runs here (claude, codex, …), decided by the daemon's own rule.
                 var agent = process.DetectedAgent;
                 var outcome = TrackTurn(id, verdict, now);
+                // Whether its wait still asks for the user's attention: what they cleared or ignored (WaitAttention).
+                var attention = _waits.Observe(id, verdict, answers, now);
                 // How the terminal's time goes, by state, for the project view (ActivityLedger).
                 Ledger?.Observe(id, verdict.State, agent, now);
                 // An outcome nobody has heard yet that the user is reading as it lands: settled before it is sent.
@@ -406,12 +427,12 @@ internal sealed class ActivityPublisher : IDisposable
                 var same = had && previous.State == verdict.State && previous.InBackground == verdict.InBackground && previous.Surface == surface
                     && previous.Background == verdict.Background && previous.Outcome == outcome && previous.Agent == agent
                     && previous.Ended == ended && previous.Name == name && previous.Holder == holder && previous.Place == place
-                    && previous.Mail == mail && previous.Quiet == quiet && ActivityWhy.SameShown(previous.Why, why, now);
+                    && previous.Mail == mail && previous.Quiet == quiet && previous.Attention == attention && ActivityWhy.SameShown(previous.Why, why, now);
                 // A read-only terminal is announced before it draws anything: the window marks it read-only. A terminal
                 // that has said nothing is still announced once it is somewhere: a shell started after a window's listing
                 // (`/x pwsh` running a silent command) was never pushed, so the window never learned its name or project.
                 if (!had && verdict.State == ActivityClassifier.Unknown && surface == EmptySurface && agent is null && !process.IsReadOnly
-                    && place.Project is null && place.Folder is null && mail is null or 0) continue;
+                    && place.Project is null && place.Folder is null && attention is null && mail is null or 0) continue;
                 List<ServerClient> targets;
                 if (same)
                 {
@@ -423,7 +444,7 @@ internal sealed class ActivityPublisher : IDisposable
                 else
                 {
                     targets = audience;
-                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, mail, quiet, why, audience.Select(c => c.Id).ToHashSet());
+                    _sent[id] = (verdict.State, verdict.InBackground, surface, verdict.Background, outcome, agent, ended, name, holder, place, mail, quiet, why, attention, audience.Select(c => c.Id).ToHashSet());
                 }
                 if (targets.Count == 0) continue;
                 // One frame per way a recipient sees the holder: the rest of it is the same for all.
@@ -446,6 +467,9 @@ internal sealed class ActivityPublisher : IDisposable
                     // Is it stuck, and on what (ActivityWhy): level, headline, detail, and the time its age is measured
                     // from — the window formats the age on its own shared tick, so this is sent on change only.
                     why = why?.Wire(now),
+                    // Whether its wait still asks for attention (WaitAttention): the ask's id, and what the user cleared or
+                    // ignored. `state` stays needs-input either way. Null when it neither waits nor is ignored.
+                    attention = attention?.Wire(),
                     status = surface.Status,
                     progress = surface.Progress,
                     progressState = surface.ProgressState,
@@ -471,6 +495,8 @@ internal sealed class ActivityPublisher : IDisposable
                     // When the current turn began ("time on task"); null when it is not working.
                     turnStartedAt = TurnStartedAt(id) is { } began
                         ? new DateTimeOffset(DateTime.SpecifyKind(began, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : (long?)null,
+                    // When it entered `state`; null when nobody knows.
+                    stateSince = StateSince(id, verdict.State),
                     // The agent CLI the pane runs (AgentProcessDetector), or null: what the dock card's
                     // mark names. The window keeps no list of agents; it shows this word.
                     agent,
@@ -521,6 +547,7 @@ internal sealed class ActivityPublisher : IDisposable
             }
             Ledger?.Retain(seen);
             _processes.Waits.Retain(seen);
+            _waits.Retain(seen);
             foreach (var id in _emitted.Keys.Where(k => !seen.Contains(k)).ToList()) _emitted.TryRemove(id, out _);
             foreach (var id in _statusEmitted.Keys.Where(k => !seen.Contains(k)).ToList()) _statusEmitted.Remove(id);
             lock (_turnsLock)

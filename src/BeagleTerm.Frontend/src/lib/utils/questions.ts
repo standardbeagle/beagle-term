@@ -5,6 +5,7 @@
  * across every terminal and host (`QuestionsPill`, `QuestionQueueDialog`).
  *
  * Pure: the store (`questions.svelte.ts`) hands it what the posts, surfaces and Inbox stores hold.
+ * This is what the WINDOW sees asking; which of it counts is its daemon's list (`needs-you-list.ts`).
  * Nothing here decides whether something asks — the daemon did (`answerable`, a surface's pending
  * review, a terminal's needs-input), the prompt stores hold what the backend is asking. This only
  * collects them, drops the second copy of one question, and orders them oldest first (the one that
@@ -22,7 +23,9 @@
 import type { Post } from '$lib/stores/post-model';
 import type { Surface } from '$lib/stores/surfaces.svelte';
 import type { InboxEntry } from './inbox-items';
+import type { PlanAttentionItem } from './project-plan';
 import type { RailNode } from './rail-nodes';
+import { withLocalTimes } from './time-link';
 
 interface QuestionBase {
   key: string;
@@ -37,7 +40,9 @@ interface QuestionBase {
 export type QuestionItem =
   | (QuestionBase & { kind: 'post'; post: Post })
   | (QuestionBase & { kind: 'surface'; surface: Surface })
-  | (QuestionBase & { kind: 'request' | 'thread'; entry: InboxEntry });
+  | (QuestionBase & { kind: 'request' | 'thread'; entry: InboxEntry })
+  /** One its daemon lists and the window holds nothing of: an outage, a prompt it does not show (needs-you-list.ts). */
+  | (QuestionBase & { kind: 'listed'; item: PlanAttentionItem });
 
 export interface QuestionSources {
   /** Posts the daemon will take an answer to now. */
@@ -56,7 +61,7 @@ function sinceOf(text: string | null | undefined, fallback: number): number {
 
 function postTitle(p: Post): string {
   return p.title?.trim()
-    || p.body?.replace(/\s+/g, ' ').trim().slice(0, 80)
+    || (p.body && withLocalTimes(p.body))?.replace(/\s+/g, ' ').trim().slice(0, 80)
     || 'Question';
 }
 

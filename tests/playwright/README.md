@@ -4,8 +4,9 @@ End-to-end tests that run Chromium against the Vite dev server (`localhost:5273`
 
 ## Prerequisites
 
-- **Windows** (WebView2 / PowerShell SDK requirement)
+- **Windows or Linux**. On Linux, specs tagged `// e2e: linux` on their first line are known to run.
 - **pnpm** — package manager
+- **PowerShell 7** (`pwsh`): starts the test backend
 - **.NET 10 SDK** — to build and run the C# backend
 
 ### Optional: WSL Testing
@@ -34,7 +35,7 @@ cd tests/playwright/fixtures/ssh
 ./setup.sh
 ```
 
-This starts an OpenSSH server container with:
+This starts ten SSH containers, one per login or host case (key, password, passphrase, a host without .NET, and so on). The main container has:
 - **Host:** `localhost:2232`
 - **User:** `testuser`
 - **Password:** `testpass`
@@ -71,25 +72,21 @@ pnpm run install        # install Chromium browser
 
 ### Dev mode (recommended for iteration)
 
-Start both servers manually first:
+Start both servers manually from the repo root first:
 
 ```powershell
-# Terminal 1 — backend (from repo root)
-dotnet run --project src/BeagleTerm/BeagleTerm.csproj -p:SkipFrontend=true -- --dev-server --port 5280
+# Terminal 1: backend
+pwsh -NoProfile -File scripts/start-backend-e2e.ps1
 
-# Terminal 2 — frontend (from src/BeagleTerm.Frontend)
-pnpm dev
+# Terminal 2: frontend
+pnpm --dir src/BeagleTerm.Frontend dev --host 127.0.0.1
 ```
 
-For SSH fixture tests, opt the manually-started backend into the isolated state:
+`start-backend-e2e.ps1` uses its own instance named `e2e`, with its own database, session server, and logs.
 
-```powershell
-$env:BEAGLETERM_SSH_CONFIG = (Resolve-Path tests/playwright/.ssh-test-state/config.windows)
-$env:BEAGLETERM_SSH_KNOWN_HOSTS = (Resolve-Path tests/playwright/.ssh-test-state/known_hosts)
-dotnet run --project src/BeagleTerm/BeagleTerm.csproj -p:SkipFrontend=true -- --dev-server --port 5280
-```
+> **Warning:** Do not test against a backend started with a bare `dotnet run`. It uses the installed app's instance, and the tests end every session on the backend they drive.
 
-CI-mode Playwright supplies these variables to its backend web server automatically.
+For SSH fixture tests, you do not need to set anything manually. `start-backend-e2e.ps1` already points the backend at the SSH config and known hosts in `tests/playwright/.ssh-test-state/`. Playwright does the same for the backend it starts in CI mode.
 
 Then run tests (servers are reused, no rebuild):
 
@@ -118,6 +115,8 @@ pnpm exec playwright show-report
 ```
 
 ## What's Tested
+
+`tests/` holds more than 270 spec files, one per feature. The table below shows two basic specs to read first.
 
 | Spec | What it verifies |
 |------|-----------------|

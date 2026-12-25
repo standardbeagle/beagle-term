@@ -26,7 +26,8 @@ import { terminalPlaces } from '$lib/stores/terminal-places.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
-import type { DesktopProcess, ProcessSource } from '$lib/types/desktop';
+import type { DesktopProcess } from '$lib/types/desktop';
+import { connectionKindFromUri } from '$lib/utils/connection';
 import type { DesktopContext } from './desktop-shared';
 
 /**
@@ -126,8 +127,11 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
     // has had its turn — until then the tab keeps saying it is connecting, which it is.
     const showFailure = () => {
       if (failedConnects.get(processId) !== reportedAs) return;
-      ctx.updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${error}` }));
-      restoreStatus.reportConnectFailure({ processId, desktopId, message: error, retry: (byUser) => { void retry(byUser); } });
+      // On the desktop it is on now: the tab may have been moved since the connect failed.
+      const now = locate(processId)?.desktopId;
+      if (!now) return;
+      ctx.updateProcess(now, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${error}` }));
+      restoreStatus.reportConnectFailure({ processId, desktopId: now, message: error, retry: (byUser) => { void retry(byUser); } });
     };
     interruptions.report({
       sessionManagerId: proc.sessionManagerId ?? '',
@@ -253,6 +257,14 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
       errorTypes: [request.host ? 'workspace:error' : 'session:error'],
       timeoutMs: OPEN_SESSION_SILENCE_MS
     }).then((outcome) => {
+      const now = locate(processId)?.proc;
+      if (now?.sessionManagerId && now.sessionManagerId !== request.sessionManagerId) {
+        // The tab was connected again while this open was out, and that connect sent its own. This answer is about a
+        // session manager the tab has left: binding it would put the tab's keystrokes there, and close the newer session.
+        const late = outcome.ok ? outcome.value?.sessionId : undefined;
+        if (late && late !== now.sessionId && !request.host) send('closeSession', { sessionId: late });
+        return;
+      }
       if (outcome.ok) {
         if (outcome.value?.sessionId) bindCreatedSession(processId, outcome.value.sessionId);
         return;
@@ -286,14 +298,7 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
       return { source: { kind: sm.connectionKind, uri: sm.connectionUri, cwd } };
     }
     if (!host.includes('://')) return {};
-    const scheme = host.toLowerCase();  // case-insensitive, as the backend parses it
-    const kind: ProcessSource['kind'] =
-      scheme.startsWith('wsl://') ? 'wsl'
-      : scheme.startsWith('ssh://') ? 'ssh'
-      : scheme.startsWith('docker://') ? 'docker'
-      : scheme.startsWith('psremote://') ? 'psremote'
-      : 'workspace';
-    return { source: { kind, uri: host, cwd } };
+    return { source: { kind: connectionKindFromUri(host), uri: host, cwd } };
   }
 
   /**

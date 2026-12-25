@@ -64,6 +64,7 @@ jobs:
       relevant: ${{ steps.files.outputs.relevant }}
       scan: ${{ steps.files.outputs.scan }}
       windows: ${{ steps.windows.outputs.windows }}
+      bctl: ${{ steps.bctl.outputs.bctl }}
     steps:
       # The merge batch moves main to the commit it tested (merge-batch.yml), so that push has nothing left to test.
       # Any doubt runs the checks.
@@ -124,6 +125,24 @@ jobs:
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
           echo "scan=$scan" >> "$GITHUB_OUTPUT"
           echo "::notice title=.NET suite::relevant=$relevant scan=$scan: $reason"
+
+      # The Go check runs wherever the whole suite does, and on a pull request that touches bctl or this file.
+      - id: bctl
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          TESTED: ${{ steps.batch.outputs.tested }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          bctl=true
+          if [ "$TESTED" = true ]; then bctl=false
+          elif [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)') \
+             && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ] \
+             && ! grep -qE '^(tools/bctl/|\.github/workflows/dotnet-tests\.yml$)' <<< "$files"; then bctl=false
+          fi
+          echo "bctl=$bctl" >> "$GITHUB_OUTPUT"
+          echo "Go check of bctl: $bctl"
 
       - id: windows
         shell: bash
@@ -196,6 +215,52 @@ jobs:
           grep -qE 'Passed!|Failed!' scan.log
           ! grep -qE 'Total: +0,|No test matches' scan.log
 
+  # bctl is the one Go program in every package, and only release.yml built it: two pull requests that were each green
+  # left main without a function both used, and no check said so (2026-12-23). What one system's files break shows on that
+  # system only, so it is built for each one scripts/release-bctl.sh releases. On GitHub's machines: it needs nothing of ours.
+  bctl:
+    needs: changes
+    name: bctl (go)
+    # Only a clear "no" skips it: with no answer from `changes` it runs.
+    if: ${{ !cancelled() && needs.changes.outputs.bctl != 'false' && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: tools/bctl
+    steps:
+      - uses: actions/checkout@v4
+
+      # The same Go as release.yml: go.mod says which.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/bctl/go.mod
+          cache-dependency-path: tools/bctl/go.mod
+
+      - name: Build bctl for every system it is released for
+        timeout-minutes: 10
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            echo "== $target"
+            GOOS=${target%/*} GOARCH=${target#*/} go build ./...
+          done
+
+      # vet compiles the tests too, so a test that only builds on one system is found here.
+      - name: Vet bctl
+        timeout-minutes: 10
+        run: |
+          for goos in linux darwin windows; do
+            echo "== $goos"
+            CGO_ENABLED=0 GOOS=$goos go vet ./...
+          done
+
+      - name: Test bctl
+        timeout-minutes: 10
+        run: go test ./...
+
   # The Windows suite: built once here, then run in four shards at the same time on whichever Windows runners are free, and `test`
   # says whether every test of the build ran once and passed. One job did all of it before, in 24 minutes (2026-12-21): 4-6 of
   # build, then 14-29 of tests, of which most are in collections that run alone, so more threads do not shorten them and more
@@ -204,8 +269,9 @@ jobs:
     needs: changes
     name: ${{ needs.changes.outputs.windows == 'true' && 'test build' || 'test build (on the merge batch)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true'
-    # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
+    # A fork PR and a merge batch run on GitHub-hosted Windows; everything else on the self-hosted Windows runner. The batch goes back to
+    # ours with `gh variable set MERGE_BATCH_WINDOWS --body own`. See "CI runners" in CONTRIBUTING.md.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/merge-batch/') && vars.MERGE_BATCH_WINDOWS != 'own' && 'windows-2025' || fromJSON('["self-hosted", "Windows", "X64"]') }}
     # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
     defaults:
       run:
@@ -231,8 +297,9 @@ jobs:
       # Not on a self-hosted Windows runner: actions/cache cannot save there (no gzip for its tar), so every
       # restore missed. Those runners keep NUGET_PACKAGES and the pnpm store in persistent folders instead
       # (the fleet's runner setup), and the hosted and Linux legs keep this cache.
+      # Nor on a merge batch's Windows: each batch is a new branch, so nobody could restore what it saves (0.8 GB each time).
       - name: Cache NuGet packages
-        if: runner.environment == 'github-hosted' || runner.os != 'Windows'
+        if: (runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/merge-batch/')) || runner.os != 'Windows'
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
@@ -305,7 +372,7 @@ jobs:
       fail-fast: false     # what fails is read from every shard
       matrix:
         shard: [1, 2, 3, 4]     # as many as test-shards.txt names, and as -Shards in the `test` job
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/merge-batch/') && vars.MERGE_BATCH_WINDOWS != 'own' && 'windows-2025' || fromJSON('["self-hosted", "Windows", "X64"]') }}
     # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
     defaults:
       run:
@@ -352,6 +419,7 @@ jobs:
       # vstest on the built assembly: `dotnet test` on the project would look for obj/, which is not shared. Two processes, the
       # gate's tests and the rest, as the one job had: see test-shards.ps1. The second runs whatever the first did.
       - name: Run the shard
+        id: tests
         timeout-minutes: 40
         run: |
           $failed = 0
@@ -366,16 +434,19 @@ jobs:
           }
           exit $failed
 
+      # Only what this job's own tests wrote: a job that ends in "Set up runner" (no room on the machine) skips the checkout that
+      # empties the workspace, and always() alone then takes the results an earlier job left there (batch 150, 2026-12-25).
+      #
       # Budgets report and never fail (tests/BeagleTerm.Tests/Helpers/PerfBudget.cs): each overrun
       # becomes a warning annotation on the run, never a red check.
       - name: Perf budget overruns
-        if: always()
+        if: ${{ always() && steps.tests.outcome != 'skipped' }}
         run: |
           New-Item -ItemType File -Force "$env:RUNNER_TEMP/stop-sampler" | Out-Null
           pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
 
       - name: Upload test results
-        if: always()
+        if: ${{ always() && steps.tests.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           name: dotnet-test-results-${{ matrix.shard }}
@@ -463,6 +534,7 @@ jobs:
       # The filter is `test`'s "Run the rest of the suite" (change both together), plus the one test that reads the
       # published linux-x64 payloads: this build publishes them (the Windows job no longer does) and they are Linux's.
       - name: Run the rest of the suite
+        id: tests
         timeout-minutes: 20
         run: >
           dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
@@ -474,7 +546,7 @@ jobs:
           --results-directory ${{ github.workspace }}/test-results
 
       - name: Upload test results
-        if: always()
+        if: ${{ always() && steps.tests.outcome != 'skipped' }}     # as in test-shard
         uses: actions/upload-artifact@v4
         with:
           name: dotnet-linux-integration-results

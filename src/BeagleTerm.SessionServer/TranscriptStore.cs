@@ -35,6 +35,8 @@ internal sealed record TranscriptHeader
     public bool? Synthesized { get; init; }
     /// <summary>A resume record's model (written only by the removed Copilot SDK surface). Null otherwise.</summary>
     public string? Model { get; init; }
+    /// <summary>A chat queue's: why it was paused, or <see cref="ChatQueueStore.Running"/>. Null from a server that did not write it.</summary>
+    public string? QueueState { get; init; }
     public DateTime Created { get; init; } = DateTime.UtcNow;
 }
 
@@ -195,6 +197,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
         /// <summary>Completed when the writer has applied a control op, faulted if it failed.</summary>
         public TaskCompletionSource? Ack { get; init; }
+        /// <summary>The caller keeps trying until it lands, so a failure is its own and not the next flush's.</summary>
+        public bool CallerTriesAgain { get; init; }
     }
 
     /// <summary><paramref name="Bytes"/> is the final serialized record: escaped, newline-terminated, UTF-8.</summary>
@@ -297,11 +301,15 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// does — so a caller can take the reset's place in the queue under its own lock, and only
     /// then commit the state the rewrite describes. Not an async method for that reason.
     /// </summary>
+    /// <param name="callerTriesAgain">
+    /// The caller writes again until it lands: a failure is told to it alone. Else the next <see cref="FlushAsync"/> reports it too,
+    /// which may be somebody waiting for another transcript.
+    /// </param>
     public Task ResetAsync(string kind, string key, TranscriptHeader header, IReadOnlyList<string> lines,
-        CancellationToken ct = default)
+        CancellationToken ct = default, bool callerTriesAgain = false)
     {
         var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Enqueue(BuildReset(kind, key, header, lines) with { Ack = ack });
+        Enqueue(BuildReset(kind, key, header, lines) with { Ack = ack, CallerTriesAgain = callerTriesAgain });
         return ack.Task.WaitAsync(ct);
     }
 
@@ -364,8 +372,9 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// it could not be removed. Use this when the caller keeps state it can only drop once the
     /// delete has actually happened.
     /// </summary>
-    public Task DeleteAsync(string kind, string key, CancellationToken ct = default)
-        => EnqueueAcknowledged(new DeleteOp(PathFor(kind, key)), ct);
+    /// <param name="callerTriesAgain">As in <see cref="ResetAsync"/>.</param>
+    public Task DeleteAsync(string kind, string key, CancellationToken ct = default, bool callerTriesAgain = false)
+        => EnqueueAcknowledged(new DeleteOp(PathFor(kind, key)) { CallerTriesAgain = callerTriesAgain }, ct);
 
     /// <summary>
     /// Deletes the lines <paramref name="keep"/> answers false for, from the live file and its archive: the user cleared
@@ -391,7 +400,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// <summary>
     /// Waits for prior queued writes. Throws if the bounded queue cannot accept the barrier, and
     /// with the failure of any reset, delete or header update since the previous flush — a flush
-    /// that succeeds means those reached the disk.
+    /// that succeeds means those reached the disk. Not of one whose caller tries again itself.
     /// </summary>
     public async Task FlushAsync(CancellationToken ct = default)
     {
@@ -771,7 +780,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
                         case ReadOp read: read.Done.TrySetException(ex); break;
                         case ReadAllOp readAll: readAll.Done.TrySetException(ex); break;
                         case FlushOp flush: flush.Done.TrySetException(ex); break;
-                        case ResetOp or DeleteOp or UpdateHeaderOp or RemoveLinesOp: _controlFailure ??= ex; break;
+                        case ResetOp or DeleteOp or UpdateHeaderOp or RemoveLinesOp when !op.CallerTriesAgain: _controlFailure ??= ex; break;
                     }
                     op.Ack?.TrySetException(ex);
                     ServerLog.Log($"Transcript operation failed: {ex.GetType().Name}: {ex.Message}");

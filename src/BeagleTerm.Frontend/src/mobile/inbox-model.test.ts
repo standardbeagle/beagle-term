@@ -1,14 +1,17 @@
 import { describe, it, expect } from 'vitest';
 import { parsePost, type Post } from '$lib/stores/post-model';
+import { askingPostsOf } from '$lib/utils/post-placement';
 import {
   buildMobileInbox,
   dismissible,
   parseActivity,
-  clearAnswersAgent,
+  clearsByReading,
   hasPlaceFacts,
   postIsDone,
   postNeedsYou,
   postIsNotice,
+  questionWaits,
+  waitOf,
   projectMessageRows,
   splitMessageRows,
   unreadNotices,
@@ -101,6 +104,30 @@ describe('buildMobileInbox', () => {
     expect(inbox.needs.map((r) => r.key)).toEqual(['post:n-1']);
   });
 
+  it('a cleared question hides nothing its terminal asks later', () => {
+    const waiting = act({ processId: 'p-claude', state: 'needs-input', evidence: 'Overwrite it?', attention: { ask: 6, cleared: false, ignored: false } });
+    expect(build([asked({ readAt: iso(1) })], [waiting]).needs.map((r) => r.key)).toEqual(['term:p-claude']);
+  });
+
+  it('an opened question hides its own wait, and not what its terminal asks since', () => {
+    const opened = asked({ readAt: iso(1), cleared: false });
+    const waiting = (evidence: string) => act({ processId: 'p-claude', state: 'needs-input', evidence });
+    const keys = (evidence: string) => build([opened], [waiting(evidence)]).needs.map((r) => r.key).sort();
+    expect(keys('Waiting for your answer: Ship the migration?')).toEqual(['post:n-1']);
+    expect(keys('Overwrite it?')).toEqual(['post:n-1', 'term:p-claude']);
+  });
+
+  it('knows its terminal\'s wait for a question from another one', () => {
+    const wait = (evidence: string, over: Partial<TerminalActivity> = {}) =>
+      waitOf(asked(), act({ processId: 'p-claude', state: 'needs-input', evidence, attention: { ask: 5, cleared: false, ignored: false }, ...over }));
+    expect(wait('Waiting for your answer: Ship the migration?')).toBe(5);
+    expect(wait('Waiting for your answer: Ship the migration? · 2 shells running')).toBe(5);
+    expect(wait('Waiting for your answer: Ship the migration? Really?')).toBeNull();
+    expect(wait('Overwrite it?')).toBeNull();
+    expect(wait('Waiting for your answer: Ship the migration?', { processId: 'p-other' })).toBeNull();
+    expect(wait('Waiting for your answer: Ship the migration?', { attention: undefined })).toBeNull();
+  });
+
   it('lists a terminal waiting at a prompt that nobody posted about', () => {
     const inbox = build([], [act({ processId: 'p-2', state: 'needs-input', evidence: 'Continue? [Y/n]' })]);
     expect(inbox.needs).toHaveLength(1);
@@ -178,6 +205,25 @@ describe('postNeedsYou / postIsDone', () => {
     expect(postNeedsYou(post({ kind: 'update' }))).toBe(false);
   });
 
+  it('a question or call to act that was only opened, on any device, still needs you; what informs does not', () => {
+    const opened = { readAt: iso(1), cleared: false };
+    expect(postNeedsYou(asked(opened))).toBe(true);
+    expect(postNeedsYou(post({ kind: 'action', ...opened }))).toBe(true);
+    expect(postNeedsYou(post({ kind: 'update', readAt: iso(1), cleared: true }))).toBe(false);
+    const [row] = build([asked(opened)]).needs;
+    expect([dismissible(row), clearsByReading(row)]).toEqual([true, true]);
+    expect(postNeedsYou(asked({ readAt: iso(1), cleared: true }))).toBe(false);
+  });
+
+  it('a question cleared on any surface leaves Needs you unanswered, and stays findable and answerable', () => {
+    const cleared = asked({ readAt: iso(1) });
+    expect([postNeedsYou(asked()), postNeedsYou(cleared)]).toEqual([true, false]);
+    expect([postIsDone(cleared), postIsNotice(cleared), questionWaits(cleared)]).toEqual([false, true, true]);
+    // Its terminal stays marked until it is answered, with nothing moving (question-waits.kdl); the push follows `readAt` (PushNotifierTests).
+    const owner = [cleared.from.processId];
+    expect([asked(), cleared].map((p) => askingPostsOf([p], owner).map((q) => q.waits))).toEqual([['new'], ['seen']]);
+  });
+
   it("a console command's prompt needs you until it is answered (its host notice is an update, but blocked)", () => {
     const prompt = {
       kind: 'update', category: 'beagleterm.server', key: `beagleterm.server.prompt.${'a'.repeat(32)}`,
@@ -185,6 +231,11 @@ describe('postNeedsYou / postIsDone', () => {
     };
     expect(postNeedsYou(post(prompt))).toBe(true);
     expect(postNeedsYou(post({ ...prompt, resolved: { reason: 'answered', at: iso(1) } }))).toBe(false);
+    // Cleared here or in a window: read, not dismissed, so it stays answerable in its project's messages.
+    const [row] = build([post(prompt)]).needs;
+    expect([dismissible(row), clearsByReading(row)]).toEqual([true, true]);
+    const cleared = post({ ...prompt, readAt: iso(1) });
+    expect([postNeedsYou(cleared), postIsNotice(cleared)]).toEqual([false, true]);
     expect(postNeedsYou(post({ ...prompt, dismissedAt: iso(1), state: 'dismissed' }))).toBe(false);
   });
 
@@ -197,6 +248,29 @@ describe('postNeedsYou / postIsDone', () => {
 });
 
 describe('parseActivity', () => {
+  it('takes when a state began from the daemon, and keeps it when a later word does not know', () => {
+    const row = (over: Record<string, unknown>) => ({ processId: 'p', state: 'idle', ...over });
+    const first = parseActivity(row({ stateSince: 100 }), 5000)!;
+    expect([first.since, first.stateSince]).toEqual([100, 100]);
+    const lost = parseActivity(row({ stateSince: null }), 6000, first)!;
+    expect([lost.since, lost.stateSince]).toEqual([100, 100]);
+    // Another state: what is known of the last one says nothing of it.
+    const next = parseActivity(row({ state: 'working', stateSince: null }), 7000, lost)!;
+    expect([next.since, next.stateSince]).toEqual([7000, null]);
+    // An older daemon says nothing: counted from when this page saw it, and not claimed as known.
+    const old = parseActivity(row({}), 8000)!;
+    expect([old.since, old.stateSince]).toEqual([8000, null]);
+    // The page saw it first, then the daemon says when it was.
+    expect(parseActivity(row({ stateSince: 200 }), 9000, old)!.since).toBe(200);
+    // A plain shell nobody reads: its last output, not when it started.
+    const shell = { state: 'unknown', agent: null, stateSince: 100, lastOutputAt: new Date(5000).toISOString() };
+    expect(parseActivity(row(shell), 9000)!.since).toBe(5000);
+    expect(parseActivity(row({ ...shell, agent: 'claude' }), 9000)!.since).toBe(100);
+    const asked = { state: 'needs-input', stateSince: 100, attention: { ask: 1, cleared: true } };
+    expect(parseActivity(row(asked), 9000)).toMatchObject({ state: 'idle', waitPutAway: true, since: 100 });
+    expect(parseActivity(row({ ...asked, state: 'idle' }), 9000)!.waitPutAway).toBeUndefined();
+  });
+
   it('keeps what a row shows, and when the state began', () => {
     const first = parseActivity({ processId: 'p', state: 'working', sessionManagerId: 'sm', agent: 'claude', title: 'Fix the build' }, 100);
     expect(first).toMatchObject({ processId: 'p', state: 'working', agent: 'claude', title: 'Fix the build', since: 100 });
@@ -263,13 +337,13 @@ describe('clearing rows', () => {
     expect(dismissible(consent)).toBe(false);
   });
 
-  it('clearing a waiting question tells its agent (a swipe on it is held with Undo); Done rows tell nobody', () => {
+  it('clearing a waiting question only reads it (its agent hears nothing); Done rows are dismissed', () => {
     const inbox = build(
       [asked(), post({ id: 'n-2', state: 'answered', question: { options: [] }, answer: { at: iso(1000), via: 'event' } })],
       [act({ processId: 'p-done', agent: 'claude', outcome: { at: NOW - 1000, said: 'Done.', kind: 'finished' } })]
     );
-    expect(clearAnswersAgent(inbox.needs[0])).toBe(true);
-    for (const r of inbox.done) expect(clearAnswersAgent(r)).toBe(false);
+    expect(clearsByReading(inbox.needs[0])).toBe(true);
+    for (const r of inbox.done) expect(clearsByReading(r)).toBe(false);
   });
 
   it('a listed terminal names its project; a push keeps what the listing said', () => {

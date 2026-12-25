@@ -18,6 +18,7 @@
  * serialised (the count cap bounds those). Each output array's total is remembered, so appending a
  * flush costs the flush, not a re-count of the history before it.
  */
+import { count } from '$lib/utils/formats.svelte';
 import type { TerminalOutput } from '$lib/types';
 
 export const MAX_OUTPUTS = 10_000;
@@ -50,7 +51,8 @@ export function outputWeight(o: TerminalOutput): number {
   return textOf(o)?.length ?? 0;
 }
 
-function totalOf(outputs: readonly TerminalOutput[]): number {
+/** What an execution's output counts against {@link MAX_OUTPUT_CHARS}. */
+export function totalOf(outputs: readonly TerminalOutput[]): number {
   const known = totals.get(outputs);
   if (known !== undefined) return known;
   let sum = 0;
@@ -64,7 +66,7 @@ export function truncateOutput(o: TerminalOutput, maxChars = MAX_SINGLE_OUTPUT_C
   const text = textOf(o);
   if (text === null || text.length <= maxChars) return o;
   const cut = text.length - maxChars;
-  const kept = `[… ${cut.toLocaleString('en-US')} earlier characters of this output were trimmed]\n${text.slice(cut)}`;
+  const kept = `[… ${count(cut)} earlier characters of this output were trimmed]\n${text.slice(cut)}`;
   switch (o.type) {
     case 'text': return { ...o, block: { ...o.block, content: kept } };
     case 'error':

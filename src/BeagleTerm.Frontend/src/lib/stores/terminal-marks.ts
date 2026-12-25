@@ -12,9 +12,10 @@ import { processActivity } from './process-activity.svelte';
 import { processMessages } from './process-messages.svelte';
 import { projectSummaryStore } from './project-summary.svelte';
 import { surfaces, type Surface } from './surfaces.svelte';
-import { surfaceWaits } from './interview-popup.svelte';
-import { askingPostsOf } from '$lib/utils/post-placement';
-import { surfaceRoute } from '$lib/utils/post-open';
+import { interviewPopup, surfaceWaits } from './interview-popup.svelte';
+import { noticeColumn } from './notice-column.svelte';
+import { anyNew, askingPostsOf } from '$lib/utils/post-placement';
+import { openPostInColumn, surfaceRoute } from '$lib/utils/post-open';
 import { unreadWords } from '$lib/utils/unread-messages';
 
 /** The daemon process ids one desktop process stands for: its own terminal, and the live ones inside its transcript. */
@@ -28,6 +29,8 @@ export interface WaitingAsks {
   /** Questions on a host from before posts: its surfaces. */
   surfaces: Surface[];
   count: number;
+  /** One of them was not seen yet: the marks may move. */
+  fresh: boolean;
 }
 
 /** What a process asks that the user has not answered yet. One question is one, whichever form it has. */
@@ -35,7 +38,27 @@ export function asksWaiting(process: Pick<DesktopProcess, 'id' | 'daemonProcessI
   const asking = askingPostsOf(posts.all, [process.daemonProcessId]);
   const old = surfaces.forProcess(process.id, undefined, process.daemonProcessId)
     .filter((s) => surfaceWaits(s) && surfaceRoute(s) !== 'post');
-  return { posts: asking, surfaces: old, count: asking.length + old.length };
+  return { posts: asking, surfaces: old, count: asking.length + old.length, fresh: old.length > 0 || anyNew(asking) };
+}
+
+/**
+ * The user pressed the way to a terminal (its rail row, its Inbox card, its dock card): what it asks opens beside it.
+ * The terminal came forward alone, and a question posted while it was already on screen was never seen: the press that
+ * looked like the way to it changed nothing.
+ *
+ * The oldest question of these terminals (daemon process ids) opens; one of theirs that is open already stays. The
+ * keyboard goes where the press sent it, so nothing typed for the terminal lands in the question.
+ */
+export function revealAskOf(owners: readonly string[]): void {
+  const asking = askingPostsOf(posts.all, owners);
+  if (asking.length > 0) {
+    const desktopId = desktopStore.activeDesktopId;
+    if (!asking.some((p) => noticeColumn.isShown(desktopId, p))) void openPostInColumn(asking[0], { focus: false });
+    return;
+  }
+  // A host from before posts: its question is a surface, answered in its popup.
+  const old = surfaces.all.find((s) => owners.includes(s.ownerProcessId) && surfaceWaits(s) && surfaceRoute(s) !== 'post');
+  if (old) interviewPopup.open(old);
 }
 
 /** A terminal's own CPU and memory from its project's summary (the daemon measured its process tree). */

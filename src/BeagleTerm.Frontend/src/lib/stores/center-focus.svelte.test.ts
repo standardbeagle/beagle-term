@@ -228,6 +228,21 @@ describe('centerFocus requests', () => {
     uninstall();
   });
 
+  it('waits for a terminal whose session is still connecting, then gives it the keyboard', () => {
+    let now = 1000;
+    const store = createCenterFocus({ now: () => now, doc: () => document });
+    const root = center('d1');
+    store.request('d1');
+    const req = store.current!;
+    for (let waited = 0; waited < 6 * CENTER_FOCUS_WAIT_MS; waited += CENTER_FOCUS_WAIT_MS - 1) {
+      expect(store.attempt(req, root, { kind: 'xterm', executionId: null, connecting: true })).toBe('wait');
+      now += CENTER_FOCUS_WAIT_MS - 1;
+    }
+    const xterm = addXterm(root, 'e1');
+    expect(store.attempt(req, root, { kind: 'xterm', executionId: 'e1' })).toBe('done');
+    expect(document.activeElement).toBe(xterm);
+  });
+
   it('stops waiting once a connect has failed', () => {
     let now = 1000;
     const store = createCenterFocus({ now: () => now, doc: () => document });

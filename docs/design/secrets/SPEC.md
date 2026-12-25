@@ -129,7 +129,7 @@ Secret
   aliases       [OPENAI_KEY]          also set as these (at most 8, valid variable names, not the name)
   description?  "personal key, $20 cap"
   scopes        Scope[]               where it may be delivered (§6.1); empty = local only
-  delivery      auto | on-request     §5.3
+  delivery      auto | auto-agents | on-request     §5.3
   createdAt, updatedAt, rotatedAt
   lastUsed      { connectionKey -> epoch }   shown in the UI, never the value
   value         (ciphertext)
@@ -418,6 +418,17 @@ process.spawn { ..., secrets: ["GITHUB_TOKEN"] }     // the daemon resolves from
 
 so a value never passes through the frontend, the recorded command line, or the layout.
 
+**A terminal started as an agent does not get them.** An agent is the program most likely to print a key or
+send it on. The daemon decides from the command, before the start (`AgentStart`: `claude`, `codex`, `agy`…, also
+behind `env`, `nice`, `bctl secret run … --`, `tman run … --`, `npx` or `bash -c`). The tile's key badge names what was left out and
+how to get it, `bctl secret run` works as before, and `process.spawn {secrets}` still hands over what it names.
+A secret agents are meant to have is `auto-agents`: `auto`, in an agent's terminal too. On the lease it is
+`delivery: auto, agents: true`, and in the vault file and its backups too, because an older session server refuses a delivery it doesn't know, and so does an older restore; that session server
+then gives it to agents, as it does every `auto` secret. Model: `secret-agent-terminal`.
+
+Not covered: an agent typed into a shell that already runs has that shell's environment, and so has a shell an
+agent opens in a new pane. A secret no agent may read this way is `on-request`.
+
 **on-request — fetched by the program that needs it.** For a secret the user does not want in
 every process's environment (a cloud admin key), nothing is injected. A program gets it by asking:
 
@@ -441,6 +452,23 @@ on a miss, → `secret.request` up the bridge → the local daemon's policy → 
 policy has no answer for becomes a consent prompt (§6.2); the caller blocks under the same
 human-budget rules `CredentialPrompter` already uses (three minutes, the machine deadline
 suspended while a person is answering), and `$/progress` keeps the RPC alive across the wait.
+
+**Changing it.** Settings > Secrets, or `bctl secret delivery on-request NAME...` for several at once
+(`secret.setDelivery {names, delivery}`). The value is neither read nor sent, and all of the names
+change or none. On a host without a vault it is a request to the user over the exchange `secret set`
+uses: the windows are told `secret.deliveryRequested`, one dialog lists every name that would change,
+and the window it is approved in changes the vault (`SecretRpcHandler.Delivery.cs`, `SecretStoreRelay`,
+model `secret-delivery-request`). A caller told "nothing was changed" can rely on it; when the window
+that took the request could not say whether it was done, the caller is told to check instead.
+
+- A host changes, and is told about, only secrets it may use (`forHost` on `secret.list` and
+  `secret.setDelivery`).
+- A host can have windows of two computers, each with its own vault. A window that has nothing to ask
+  its user (no such name, delivered that way already) passes; the request ends that way only when
+  every window passed. A user's refusal ends it for all.
+- Every vault change is announced to the windows on that computer (`secret.vaultChanged`), which lend
+  the new answer to their hosts at once. A host no window is connected to keeps the old one until its
+  next connect or its lease's end (12 h).
 
 **Never via env tickets, never via the process environment.** How a session runspace reads and
 hands on a secret — through ps-bash's child-environment filter, not `$env:` — is §5.4.
@@ -522,7 +550,14 @@ it — an `auto` secret on a new host's first terminal, or an `on-request` fetch
 "Allow on this host" adds a `host:` scope; "Allow once" grants that one lease without changing
 policy; "Deny" is remembered for the session so a loop does not re-ask every second.
 
-The question is an Inbox request — a new `InboxRequestKind`, `'secret'`, beside `credential` and
+The dialog closes after three minutes, and a refusal lasts until the app exits; what is held back
+stays visible. The broker keeps, per connected host, the names it withheld and since when
+(`SecretBroker.Waiting`), until the connection ends, and sends the whole list as `secret:waitingChanged`. Settings > Secrets
+names each host still waiting ("Not on buildhost3 yet: it waits for your answer") with a button, and
+the Inbox lists an unanswered one under Needs you. Both buttons send `secret:askAgain`, which puts
+the dialog back and allows nothing by itself.
+
+The question is an Inbox request — an `InboxRequestKind`, `'secret'`, beside `credential` and
 `replace`, with the same "answered in its dialog, never by Enter on the row" rule. While it is
 unanswered the asking terminal shows `needs-input` in the shared activity vocabulary, because that
 is exactly what it is.
@@ -585,6 +620,8 @@ it comes, it re-prompts the OS (Windows Hello / the login password) first.
 | `secret:allow` / `secret:revoke` | name, connectionKey | metadata |
 | `secret:delete` | name | — |
 | `secret:consent` | requestId, allow-host / once / deny | — |
+| `secret:askAgain` | connectionKey, name? | — (or why it could not ask) |
+| `secret:waitingChanged` (GUI → frontend) | every `{connectionKey, name, denied, since, ask}` held back | — |
 | `secret:request` (GUI → frontend) | requestId, name, connectionKey, program?, process | — |
 
 All go through `lib/stores/rpc.ts` with correlation ids. The daemon methods mirror them as
@@ -689,8 +726,7 @@ two puts never race on the file; `secret.lease` / `secret.request` take none. No
    (every process on the host, agents included, gets it). Recommendation: `auto` for secrets
    scoped to `local` or one host, `on-request` forced for `hosts:*`.
 2. **Agents:** should a terminal running a detected agent (`AgentProcessDetector`) be excluded
-   from `auto` delivery unless the secret explicitly allows agents? Recommendation: yes — it is
-   the one consumer most likely to print or send a value somewhere.
+   from `auto` delivery unless the secret explicitly allows agents? Decided: yes (§5.3, `auto-agents`).
 3. **Hosts the user does not own** (a shared build box): should a scope be refusable per host
    from the host side, e.g. a `~/.config/beagleterm/paths.conf`-style `secrets = off` key the
    remote daemon honours? Cheap to add, and it lets an admin opt a shared machine out.

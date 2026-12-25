@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Buffers;
 
 namespace BeagleTerm.SessionServer;
@@ -41,6 +42,10 @@ namespace BeagleTerm.SessionServer;
 /// <c>_deliverGate</c>, so buffered output precedes live output with no gap and no duplicate. No
 /// await is ever held across <c>_lock</c>. A send into a dead transport releases the client and
 /// keeps the unsent tail for the next attach (the VPN-blip contract).</para>
+///
+/// <para><b>Notices that go first.</b> A notice the output must not overtake (a queued prompt was sent,
+/// before its answer) holds delivery from <see cref="HoldForNotice"/> until <see cref="NoticeSent"/>. The
+/// chunks wait in the ring; the read loop does not (docs/states/sent-notice-first.md).</para>
 ///
 /// <para><b>Flow control.</b> A holder that acknowledges what it has consumed
 /// (<see cref="AckOutput"/>) gets a credit window: the pump counts the bytes of every confirmed
@@ -113,6 +118,8 @@ internal sealed class PtyOutputPump
     private bool _acksEnabled;
     private long _unackedBytes;
     private TaskCompletionSource? _ackSignal;
+    // How much of what the holder still owes the reader does not wait for (StopWaitingForBacklog).
+    private long _passedOver;
 
     // The program's end (docs/states/last-output.md). Guarded by _lock.
     private bool _programEnded;
@@ -121,13 +128,17 @@ internal sealed class PtyOutputPump
     private bool _repaintLeftUnsaid; // the last repaint built lacks lines and does not say so
     private TaskCompletionSource? _resumesSettled;
 
+    // Notices on their way to the holder that the output must not overtake. Guarded by _lock.
+    private int _noticesOwed;
+    private TaskCompletionSource? _noticesSettled;
+
     /// <summary>Unacknowledged bytes past which the reader waits. Settable for tests.</summary>
     internal long OutputAckWindow { get; set; } = 512 * 1024;
 
     /// <summary>How long a held reader waits with no ack before flow control is turned off.</summary>
     internal TimeSpan OutputAckStallLimit { get; set; } = TimeSpan.FromSeconds(5);
 
-    /// <summary>The clock <see cref="OutputAckStallLimit"/> is measured on. Settable for tests.</summary>
+    /// <summary>The clock <see cref="OutputAckStallLimit"/> and <see cref="WindowReturnLimit"/> are measured on. Settable for tests.</summary>
     internal TimeProvider StallClock { get; set; } = TimeProvider.System;
 
     /// <summary>
@@ -166,6 +177,13 @@ internal sealed class PtyOutputPump
 
     public bool HasScreen => _hasScreen;
 
+    /// <summary>
+    /// What a screen's frames are numbered from: when this pump began, in microseconds. After a live upgrade or a crash the
+    /// terminal has a new pump and a new ring that counts from 0, and a reply still on its way to an earlier frame must not
+    /// carry the number of a new one (<see cref="AnsweredQuestions"/>). No terminal is read a million times a second, and the page counts exactly this far.
+    /// </summary>
+    private readonly long _firstFrameNumber = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000;
+
     /// <summary>See <see cref="PtyScreen.OscObserver"/>. Screen mode only: a pipe has no terminal to write OSC to.</summary>
     public Action<string>? OscObserver
     {
@@ -194,6 +212,49 @@ internal sealed class PtyOutputPump
 
     public bool HasClient => _client is not null;
 
+    /// <summary>How long a terminal handed over waits for the window that held it.</summary>
+    internal static readonly TimeSpan WindowReturnLimit = TimeSpan.FromMinutes(1);
+
+    private long? _keptForWindowSince; // guarded by _lock
+
+    /// <summary>
+    /// The user's window held this terminal in the daemon it was handed over from, and cannot have attached here yet: until a
+    /// client attaches, or for <see cref="WindowReturnLimit"/>, it is guarded as that window's (<see cref="GuardedBy"/>).
+    /// </summary>
+    internal void KeepForWindow()
+    {
+        lock (_lock) if (_client is null) _keptForWindowSince = StallClock.GetTimestamp();
+    }
+
+    private bool KeptForWindowLocked =>
+        _client is null && _keptForWindowSince is { } since && StallClock.GetElapsedTime(since) < WindowReturnLimit;
+
+    /// <summary>
+    /// Whom <see cref="OwnershipGuard"/> asks about: the attached client, else <see cref="OwnershipGuard.ReturningWindow"/>
+    /// while the terminal is kept for the window (<see cref="KeepForWindow"/>), else null.
+    /// </summary>
+    internal string? GuardedBy
+    {
+        get { lock (_lock) return _client?.Id ?? (KeptForWindowLocked ? OwnershipGuard.ReturningWindow : null); }
+    }
+
+    /// <summary>The same with a client whose connection has ended read as nobody.</summary>
+    internal string? LiveGuardedBy
+    {
+        get
+        {
+            lock (_lock)
+                return _client is { } holder ? holder.IsLiveHolder ? holder.Id : null
+                    : KeptForWindowLocked ? OwnershipGuard.ReturningWindow : null;
+        }
+    }
+
+    /// <summary>Whether the user's window holds it, or it is kept for one: what a successor is told.</summary>
+    internal bool IsWindowHeld
+    {
+        get { lock (_lock) return _client is { } holder ? holder.IsLiveHolder && (holder.IsWindow || holder.IsReturningWindow) : KeptForWindowLocked; }
+    }
+
     /// <summary>The attached client, or null. Read without the lock (the field is volatile): a holder for a side notification.</summary>
     internal ServerClient? Client => _client;
 
@@ -211,11 +272,28 @@ internal sealed class PtyOutputPump
 
     /// <summary>
     /// Binds the first holder of a brand-new PTY, with nothing to paint and nothing held. Null
-    /// starts with nobody attached (output buffers until someone claims it).
+    /// starts with nobody attached (output buffers until someone claims it). It is listed, and may have been
+    /// answered for, before its output is read: a window that has attached to it by then keeps it.
+    /// <paramref name="holdsSeed"/>: the holder already shows everything the ring holds so far (a chat
+    /// started again under its own id), so delivery begins after it.
     /// </summary>
-    public void BindInitial(ServerClient? client)
+    public void BindInitial(ServerClient? client, bool holdsSeed = false)
     {
-        lock (_lock) _client = client;
+        lock (_lock)
+        {
+            _client ??= client;
+            if (client is not null && ReferenceEquals(_client, client) && holdsSeed) _deliveredThroughSeq = _ring.NewestSeq;
+        }
+    }
+
+    /// <summary>Makes <paramref name="client"/> the holder of a PTY that is not read yet, unless someone has taken it.</summary>
+    public void HoldIfFree(ServerClient client)
+    {
+        lock (_lock)
+        {
+            _client ??= client;
+            _keptForWindowSince = null;
+        }
     }
 
     /// <summary>
@@ -248,6 +326,8 @@ internal sealed class PtyOutputPump
                     return false; // someone live holds it, and the caller did not name them
                 displaced = holder;
             }
+            // Kept for the user's window: no terminal's program takes it first.
+            if (KeptForWindowLocked && client.IsProcessCaller) return false;
 
             if (admit is not null && !admit())
             {
@@ -266,7 +346,9 @@ internal sealed class PtyOutputPump
                 _claimEpoch++; // a send already in flight belongs to the previous claim
             }
 
+            if (KeptForWindowLocked) client.TakeForReturningWindow(StallClock);
             _client = client;
+            _keptForWindowSince = null;
             _forwarding = true;
             _paintPending = holdForPaint;
             if (holdForPaint) _resumesOwed++;
@@ -342,6 +424,7 @@ internal sealed class PtyOutputPump
             {
                 // Clamped: an ack for bytes sent before the window opened is not credit to bank.
                 _unackedBytes = Math.Max(0, _unackedBytes - Math.Max(0, bytes));
+                _passedOver = Math.Max(0, _passedOver - Math.Max(0, bytes));
             }
             signal = _ackSignal;
             _ackSignal = null;
@@ -361,6 +444,32 @@ internal sealed class PtyOutputPump
         }
     }
 
+    private bool HeldLocked => _acksEnabled && _unackedBytes > OutputAckWindow && _passedOver == 0;
+
+    /// <summary>
+    /// The reader goes on without waiting for the holder until the holder has read what it was sent so far. For Ctrl+C: whoever
+    /// presses it wants out of the output, and the program only gets the key (Windows), or its last line is only reached, once
+    /// the rest has been read. What the holder's buffer then cannot keep is said in the terminal, with its current screen.
+    /// It counts too when the reader is not held at that instant: with a slow window it is held again a moment later, by the same
+    /// backlog.
+    /// </summary>
+    /// <returns>Whether the reader was held until now.</returns>
+    public bool StopWaitingForBacklog()
+    {
+        TaskCompletionSource? signal;
+        lock (_lock)
+        {
+            if (!_acksEnabled) return false;
+            var held = HeldLocked;
+            _passedOver = _unackedBytes;
+            if (!held) return false;
+            signal = _ackSignal;
+            _ackSignal = null;
+        }
+        signal?.TrySetResult();
+        return true;
+    }
+
     /// <summary>
     /// Completes at once unless more than <see cref="OutputAckWindow"/> is unacknowledged; then
     /// when acks bring it back under, flow control is turned off, or no ack arrives for
@@ -370,7 +479,7 @@ internal sealed class PtyOutputPump
     {
         lock (_lock)
         {
-            if (!_acksEnabled || _unackedBytes <= OutputAckWindow) return Task.CompletedTask;
+            if (!HeldLocked) return Task.CompletedTask;
         }
         return WaitForCreditAsync(cancellationToken);
     }
@@ -383,7 +492,7 @@ internal sealed class PtyOutputPump
             Task waiting;
             lock (_lock)
             {
-                if (!_acksEnabled || _unackedBytes <= OutputAckWindow) return;
+                if (!HeldLocked) return;
                 signal = _ackSignal ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 // Armed under the lock, so a reader seen waiting (ReaderAwaitingAck) has its timer running.
                 waiting = signal.Task.WaitAsync(OutputAckStallLimit, StallClock, cancellationToken);
@@ -419,6 +528,7 @@ internal sealed class PtyOutputPump
     {
         _acksEnabled = false;
         _unackedBytes = 0;
+        _passedOver = 0;
         var signal = _ackSignal;
         _ackSignal = null;
         signal?.TrySetResult(); // continuations run asynchronously, never under _lock
@@ -438,6 +548,28 @@ internal sealed class PtyOutputPump
             _resumesOwed++;
         }
         return ResumeAsync();
+    }
+
+    /// <summary>
+    /// Holds delivery for a notice that must reach the holder ahead of whatever is delivered from here on. Every call is
+    /// answered by one <see cref="NoticeSent"/>, whatever became of the notice, or the output stalls.
+    /// </summary>
+    internal void HoldForNotice()
+    {
+        lock (_lock) _noticesOwed++;
+    }
+
+    /// <summary>The notice was written, or never will be: what waited behind the last one goes out.</summary>
+    internal void NoticeSent()
+    {
+        lock (_lock)
+        {
+            if (--_noticesOwed > 0) return;
+            _noticesSettled?.TrySetResult();
+            _noticesSettled = null;
+        }
+        // Not awaited: a program that keeps printing would keep the next notice waiting behind its output.
+        _ = DeliverAsync();
     }
 
     /// <summary>
@@ -555,17 +687,26 @@ internal sealed class PtyOutputPump
         while (true)
         {
             Task settled;
+            bool notice;
             lock (_lock)
             {
                 _programEnded = true;
-                if (_resumesOwed == 0)
+                if (_resumesOwed == 0 && _noticesOwed == 0)
                 {
                     _ended = true;
                     if (_client is not null) _forwarding = true;
                     break;
                 }
-                _resumesSettled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                settled = _resumesSettled.Task;
+                notice = _noticesOwed > 0;
+                settled = notice
+                    ? (_noticesSettled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task
+                    : (_resumesSettled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            }
+            if (notice)
+            {
+                // No limit here: like the output's own, a notice's write is bounded by the client's send timeout.
+                await settled.ConfigureAwait(false);
+                continue;
             }
             try { await settled.WaitAsync(EndClaimLimit, StallClock).ConfigureAwait(false); }
             catch (TimeoutException)
@@ -736,7 +877,7 @@ internal sealed class PtyOutputPump
     /// </summary>
     private void ScheduleRedactorFlushLocked()
     {
-        _redactorFlush ??= new Timer(_ => FlushRedactor(), null, Timeout.Infinite, Timeout.Infinite);
+        _redactorFlush ??= new Timer(CallbackGuard.ForTimer("redactor flush", m => ServerLog.Log(m), () => FlushRedactor()), null, Timeout.Infinite, Timeout.Infinite);
         _redactorFlush.Change(150, Timeout.Infinite);
     }
 
@@ -849,11 +990,19 @@ internal sealed class PtyOutputPump
         lock (_lock) return (_screen.TryTailText(maxLines, maxChars), _screen.TryCursorLine());
     }
 
-    /// <summary>The line of input the cursor is in (<see cref="PtyScreen.TryInputLine"/>); null for a pipe.</summary>
+    /// <summary>The line of input the cursor is in (<see cref="PtyScreen.TryInputLine"/>); null for a pipe, and while the redactor holds output back from the screen.</summary>
     public (string? Line, bool TextAfter) TryInputLine()
     {
         if (!_hasScreen) return (null, false);
-        lock (_lock) return _screen.TryInputLine();
+        lock (_lock) return _redactor.HasHeld ? (null, false) : _screen.TryInputLine();
+    }
+
+    /// <summary>Where typing shows (<see cref="PtyScreen.TryAgentBox"/>, <see cref="PtyScreen.TryCommandLine"/>); null as for <see cref="TryInputLine"/>.</summary>
+    /// <param name="agent">The agent whose box it is; null for the shell's command line.</param>
+    public TypingField? TryTypingField(string? agent)
+    {
+        if (!_hasScreen) return null;
+        lock (_lock) return _redactor.HasHeld ? null : agent is not null ? _screen.TryAgentBox(agent) : _screen.TryCommandLine();
     }
 
     /// <summary>The program has taken the whole screen (the alternate buffer). False for a pipe.</summary>
@@ -999,7 +1148,7 @@ internal sealed class PtyOutputPump
 
     /// <summary>
     /// Drains the ring to the holder. A no-op while nobody holds it, while forwarding is paused,
-    /// and while a claim's hold is pending. A chunk counts as delivered only once its send is
+    /// while a claim's hold is pending, and while a notice goes first. A chunk counts as delivered only once its send is
     /// confirmed, so a send into a dead transport keeps the tail for the next attach.
     ///
     /// <para>
@@ -1107,6 +1256,8 @@ internal sealed class PtyOutputPump
                 return default; // detached, backgrounded or never attached: the ring keeps it
             if (_paintPending)
                 return default; // claimed but not yet resumed: the paint / reply must land first
+            if (_noticesOwed > 0)
+                return default; // NoticeSent drains
 
             // A truncation marker goes first, where the gap occurred. Only PEEKED here and
             // committed after a confirmed send, so a failed send does not swallow it.
@@ -1163,9 +1314,9 @@ internal sealed class PtyOutputPump
                     out var run, out var seq))
                 return new PendingSend(null, null, 0, -1, 0, 0, unannouncedPipeBytes);
 
-            // A pipes frame names the sequence of its last chunk (B11's output watermark); a screen
-            // frame does not.
-            var frame = _hasScreen ? _frame.Rent(run, out var frameLength) : _frame.Rent(run, seq, out frameLength);
+            // The frame names the sequence of its last chunk: B11's output watermark on a pipe, and on a screen what a
+            // window's reply to a question in it is told by (AnsweredQuestions). A repaint asks nothing and names none.
+            var frame = _frame.Rent(run, _hasScreen ? _firstFrameNumber + seq : seq, out var frameLength);
             return new PendingSend(client, frame, frameLength, seq, 0, _claimEpoch, unannouncedPipeBytes, run.Length);
         }
     }

@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -94,6 +95,9 @@ internal sealed class FleetHolds : IDisposable
     private readonly Func<string, TmanCaps> _capsOf;
     private readonly TimeProvider _time;
     private readonly object _gate = new();
+    private readonly CallbackGuard _expiryGuard = new("fleet hold expiry", m => ServerLog.Log(m));
+    // The launcher's output events: what escapes them ends the daemon.
+    private readonly CallbackGuard _lineGuard = new("fleet hold output line", m => ServerLog.Log(m));
     private readonly Dictionary<string, FleetHold> _holds = new(StringComparer.Ordinal);
 
     /// <summary>A hold changed: <c>queued</c>, <c>admitted</c>, <c>position</c>, <c>ended</c>.</summary>
@@ -158,10 +162,22 @@ internal sealed class FleetHolds : IDisposable
             lock (_gate) _holds.Remove(hold.Id);
             return (null, transport.ViaSsh ? "unreachable" : "no-tman");
         }
-        lock (_gate) hold.Process = process;
+        bool endedMeanwhile;
+        lock (_gate)
+        {
+            endedMeanwhile = hold.State == "ended";
+            if (!endedMeanwhile) hold.Process = process;
+        }
+        if (endedMeanwhile)
+        {
+            // Its holder went, or it was cancelled, while its tman was being started: that end had no process to stop.
+            try { process.Stop(); } catch (Exception ex) { ServerLog.Log($"fleet: stopping hold {hold.Id}: {ex.GetType().Name}"); }
+            process.Dispose();
+            return (hold, null);
+        }
         WatchExit(hold, process, generation: 0);
         if (spec.Ttl is { } ttl && ttl > TimeSpan.Zero)
-            hold.Expiry = _time.CreateTimer(_ => Release(hold.Id, "expired"), null, ttl, Timeout.InfiniteTimeSpan);
+            hold.Expiry = _time.CreateTimer(_ => _expiryGuard.Invoke(() => Release(hold.Id, "expired")), null, ttl, Timeout.InfiniteTimeSpan);
         Changed?.Invoke(hold, "queued");
         return (hold, null);
     }
@@ -172,7 +188,7 @@ internal sealed class FleetHolds : IDisposable
         // tman files a hold under the agent session it reads from the environment, as it does a run.
         if (!transport.ViaSsh && hold.Spec.AgentSession is { } session && TmanExec.IsPlainWord(session))
             env = new() { ["CLAUDE_CODE_SESSION_ID"] = session };
-        return _launcher.Start(cmd.File, cmd.Args, env, line => OnLine(hold, generation, line));
+        return _launcher.Start(cmd.File, cmd.Args, env, line => _lineGuard.Invoke(() => OnLine(hold, generation, line)));
     }
 
     private void WatchExit(FleetHold hold, IHoldProcess process, int generation) =>
@@ -746,7 +762,7 @@ internal sealed class ProcessHoldLauncher : IHoldLauncher
     public IHoldProcess? Start(string file, IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env, Action<string> onLine)
     {
         if (!FleetToolGate.Allows(file, args)) return null;
-        var psi = new ProcessStartInfo(file)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(file))
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,

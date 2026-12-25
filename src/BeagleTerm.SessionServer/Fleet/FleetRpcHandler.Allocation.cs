@@ -31,11 +31,13 @@ internal sealed partial class FleetRpcHandler
         {
             case "fleet.allocation":
                 // {since, instanceId}: the revision a reader that takes steps already holds. {watching: false}: a window that only shows the fleet in passing.
+                // {looking: false}: one nobody has touched for a while.
                 if (alloc.Aggregates)
                 {
                     long? since = request.GetParam("since") is { ValueKind: JsonValueKind.Number } n && n.TryGetInt64(out var rev) ? rev : null;
                     await client.ReplyAsync(request, alloc.SnapshotSince(since, request.GetStringParam("instanceId"),
-                        watching: request.GetParam("watching") is not { ValueKind: JsonValueKind.False }), ct);
+                        watching: request.GetParam("watching") is not { ValueKind: JsonValueKind.False },
+                        looking: request.GetParam("looking") is not { ValueKind: JsonValueKind.False }), ct);
                 }
                 else await ForwardFromHereAsync(client, request, method, needsHolder: false, ct);
                 return;
@@ -147,23 +149,33 @@ internal sealed partial class FleetRpcHandler
     }
 
     /// <summary>
-    /// <c>fleet.overuseReply {incident, action, note?}</c> → <c>{incident, stage, open}</c>: an agent's answer to an
-    /// over-use incident (FleetOveruse.Reply). The incident id, sent only to the agent told, is what lets the answer
-    /// through; who sent it is recorded (this daemon's terminal, or the window that relayed it).
+    /// <c>fleet.overuseReply {incident, action, note?}</c> → <c>{incident, stage, open}</c>: the answer to an over-use incident
+    /// (FleetOveruse.Reply) or about a lease that looks stuck (FleetStuckLeases.Reply). About a run, its own terminal may
+    /// answer, by the rule that lets it cancel the run (<see cref="IsCallersRun"/>), or the user's window; about a lease, its holder only.
+    /// Their reply to an incident that has ended is accepted and changes nothing.
     /// </summary>
     private async Task OveruseReplyAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
+        var (holder, byWindow, refusal) = Asker(client, request);
+        if (holder is null && !byWindow) { await FailAsync(client, request, refusal!, ct); return; }
+        var by = holder is null ? "the user" : holder.Host == FleetHolder.LocalHost ? holder.Name ?? holder.ProcessId : holder.Host + "/" + holder.ProcessId;
+        var (incident, action, note) = (request.GetStringParam("incident"), request.GetStringParam("action"), request.GetStringParam("note"));
+        if (incident?.StartsWith(FleetStuckLeases.IncidentPrefix, StringComparison.Ordinal) == true)
+        {
+            var said = Allocations!.StuckLeases?.Reply(incident, action, note, by, holder) ?? new FleetOveruse.ReplyOutcome(false, "not-found");
+            if (!said.Ok) await FailAsync(client, request, said.Reason switch { "not-found" => "no-incident", "not-yours" => "not-yours", _ => "bad-request" }, ct);
+            else await client.ReplyAsync(request, new { incident, stage = said.Stage, open = said.Open }, ct);
+            return;
+        }
         if (Allocations!.Overuse is not { } overuse) { await FailAsync(client, request, "not-here", ct); return; }
-        var pid = CallerIdentity.Of(client, request).ProcessId;
-        var by = pid is not null ? _nameOf(pid) ?? pid
-            // Believed from the desktop window only, as everywhere: anyone else could sign with another terminal's name.
-            : client.IsLocalWindow && request.GetParam("onBehalfOf") is { ValueKind: JsonValueKind.Object } ob
-              && ob.TryGetProperty("host", out var h) && h.ValueKind == JsonValueKind.String
-              && ob.TryGetProperty("processId", out var p) && p.ValueKind == JsonValueKind.String
-                ? h.GetString() + "/" + p.GetString()
-                : "relayed";
-        var incident = request.GetStringParam("incident");
-        var outcome = overuse.Reply(incident, request.GetStringParam("action"), request.GetStringParam("note"), by);
+        if (!byWindow && overuse.RunOf(incident) is { } about && !await IsCallersRunAsync(Allocations, about.Run, holder, ct).ConfigureAwait(false))
+        {
+            var whose = about.OwnerName is { Length: > 0 } name ? $"the terminal \"{name}\"" : "another terminal, or one BeagleTerm cannot trace";
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Refused: {whose} started that run; only it, or the user in the Fleet panel, may answer for it", new { reason = "not-yours" }, ct);
+            return;
+        }
+        var outcome = overuse.Reply(incident, action, note, by);
         if (!outcome.Ok) { await FailAsync(client, request, outcome.Reason == "not-found" ? "no-incident" : "bad-request", ct); return; }
         await client.ReplyAsync(request, new { incident, stage = outcome.Stage, open = outcome.Open }, ct);
     }
@@ -173,7 +185,7 @@ internal sealed partial class FleetRpcHandler
     {
         var pid = CallerIdentity.Of(client, request).ProcessId;
         if (pid is null) return Task.CompletedTask;
-        _forwardedReserves.TryRemove(pid, out _);
+        // Not forgotten: a reservation asked for meanwhile is still the exit's to end, and ending none is harmless.
         return ForwardAsync("fleet.unreserve", new System.Text.Json.Nodes.JsonObject { ["all"] = true }, pid, _nameOf(pid),
             ForwardTimeout, CancellationToken.None);
     }
@@ -212,8 +224,24 @@ internal sealed partial class FleetRpcHandler
             AgentLabel: EventTypes.Bound(request.GetStringParam("agentLabel") ?? who.Name, 64),
             Parent: EventTypes.Bound(request.GetStringParam("parent"), 128),
             Ttl: TtlOf(request));
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("fleet.reserve.proven");
+#endif
         var (hold, error) = alloc.Holds.Start(spec);
         if (hold is null) { await FailAsync(client, request, error ?? "failed", ct); return; }
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("fleet.reserve.started");
+#endif
+        // As for a lease: the holder was proven live before the hold existed, and an exit in between ended every hold it
+        // had, none yet. A reservation has no TTL of its own, so this one kept the machine's room until the daemon ended.
+        // One that a window passed on for another host's terminal has nobody to answer to once that window is gone.
+        var holderGone = holder is { Host: FleetHolder.LocalHost } ? !_isLive(holder.ProcessId) : client.DisconnectCleanupStarted;
+        if (holderGone)
+        {
+            alloc.Holds.Release(hold.Id, holder is { Host: FleetHolder.LocalHost } ? "holder-exited" : "window-closed");
+            await FailAsync(client, request, "no-identity", ct);
+            return;
+        }
 
         if (request.GetParam("wait") is { ValueKind: JsonValueKind.True })
         {

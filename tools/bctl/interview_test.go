@@ -81,6 +81,134 @@ func TestInterviewQuestions_DefaultsAreFilledAndMistakesAreErrorsNow(t *testing.
 	}
 }
 
+func TestInterviewQuestions_OptionalIsRequiredFalse_AndTheLastAnythingElseIsOptional(t *testing.T) {
+	const pick = `{"id":"pick","title":"Pick","options":["A","B"]},`
+	for q, want := range map[string]any{
+		`{"title":"More?","optional":true}`:                            false,
+		`{"title":"More?","optional":false}`:                           true,
+		`{"title":"More?","optional":true,"required":false}`:           false,
+		`{"title":"More?","required":false}`:                           false,
+		`{"title":"More?"}`:                                            nil,
+		`{"title":"Anything else?"}`:                                   false,
+		`{"title":"anything else I should know","kind":"text"}`:        false,
+		`{"title":"Anything else?","required":true}`:                   true,
+		`{"title":"Anything else?","optional":false}`:                  true,
+		`{"title":"Anything else to drop?","options":["Logs","None"]}`: nil,
+		`{"title":"Is there anything else to delete?"}`:                nil,
+	} {
+		qs, err := normalizeQuestions(mustJSON(t, `[`+pick+q+`]`))
+		if err != nil {
+			t.Errorf("%s: %v", q, err)
+			continue
+		}
+		if qs[1]["required"] != want {
+			t.Errorf("%s: required is %v, want %v", q, qs[1]["required"], want)
+		}
+		if _, left := qs[1]["optional"]; left {
+			t.Errorf("%s: the page reads required only", q)
+		}
+	}
+	qs, err := normalizeQuestions(mustJSON(t, `[{"title":"Anything else?"},{"title":"Pick","options":["A","B"]}]`))
+	if err != nil || qs[0]["required"] != nil {
+		t.Fatalf("only the round's last question is optional by its title: %v %v", qs, err)
+	}
+}
+
+func TestInterviewQuestions_AFieldNoQuestionHasIsRefused_NamingTheRightOne(t *testing.T) {
+	for bad, want := range map[string]string{
+		`{"title":"x","skippable":true}`:                  `use "optional"`,
+		`{"title":"x","Required":false}`:                  `use "required"`,
+		`{"title":"x","recomended":"o1"}`:                 `use "recommended"`,
+		`{"title":"x","allow_other":false}`:               `use "allowOther"`,
+		`{"title":"x","description":"y"}`:                 `use "body"`,
+		`{"title":"x","multiple":true}`:                   `kind: "multi"`,
+		`{"title":"x","colour":"red"}`:                    "a question takes id, title, kind",
+		`{"title":"x","optional":true,"required":true}`:   "contradict",
+		`{"title":"x","optional":false,"required":false}`: "contradict",
+		`{"title":"x","optional":"yes"}`:                  "true or false",
+	} {
+		if _, err := normalizeQuestions(mustJSON(t, `[`+bad+`]`)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: want an error saying %s, got %v", bad, want, err)
+		}
+	}
+	// Every field the schema offers is one the check knows.
+	for _, tool := range interviewMCPTools() {
+		if tool.Name != "interview_ask" {
+			continue
+		}
+		props := tool.InputSchema["properties"].(map[string]any)["questions"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
+		for k := range props {
+			if !contains(questionFields, k) {
+				t.Errorf("the schema offers %q, which is refused", k)
+			}
+		}
+		for _, k := range questionFields {
+			if props[k] == nil {
+				t.Errorf("%q is taken but not in the schema", k)
+			}
+		}
+	}
+}
+
+func TestInterview_AnOptionalQuestionLeftEmpty_IsSettled_NotAskedAgain(t *testing.T) {
+	const questions = `[{"id":"store","title":"Store?","options":["SQLite","JSONL"]},
+	  {"id":"name","title":"A name for it","required":false},{"id":"more","title":"Anything else?"}]`
+	for name, sent := range map[string]string{
+		"this window":      `{"leftEmpty":true,"seconds":0}`,
+		"an older window":  `{"text":"","seconds":0}`,
+		"an older partial": `{"skipped":true,"seconds":0}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("BEAGLE_PROCESS_ID", "p1")
+			c := &fakeCaller{answers: map[string][]string{
+				"surface.list": {`{"surfaces":[]}`},
+				"surface.waitEvent": {`{"events":[]}`, `{"events":[{"type":"action","actionId":"answer","values":{"round":1,
+				  "answers":{"store":{"choice":"o1","seconds":10},"name":{"leftEmpty":true,"note":"you name it","seconds":2},"more":` + sent + `}}}]}`},
+			}}
+			res, err := runInterview(c, interviewRequest{Questions: mustJSON(t, questions)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res["skipped"] != nil || res["hint"] != nil || fmt.Sprint(res["leftEmpty"]) != "[name more]" {
+				t.Fatalf("skipped %v, hint %v, leftEmpty %v", res["skipped"], res["hint"], res["leftEmpty"])
+			}
+			more := res["answers"].([]any)[2].(map[string]any)
+			if more["leftEmpty"] != true || more["skipped"] != nil || more["unanswered"] != nil {
+				t.Fatalf("answer: %v", more)
+			}
+			if text := res["text"].(string); !strings.Contains(text, "Anything else?: (left empty)") || !strings.Contains(text, "A name for it: (left empty) — you name it") ||
+				strings.Contains(text, "ask again") {
+				t.Fatalf("text: %q", text)
+			}
+			// It holds the next round back no more than an answered one: ten seconds a question asks for eight.
+			if res["nextRoundHint"] != maxRoundHint {
+				t.Fatalf("nextRoundHint %v", res["nextRoundHint"])
+			}
+			// A decision log line only where the user said something.
+			if h := c.last("surface.update")["data"].(map[string]any)["history"].([]any); len(h) != 2 {
+				t.Fatalf("history: %v", h)
+			}
+		})
+	}
+}
+
+func TestInterview_TheUsersOwnWordsComeBackAlsoAlone(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p1")
+	c := &fakeCaller{answers: map[string][]string{
+		"surface.list": {`{"surfaces":[]}`},
+		"surface.waitEvent": {`{"events":[]}`,
+			`{"events":[{"type":"action","surfaceId":"interview","actionId":"answer","values":{"round":1,` +
+				`"answers":{"store":{"skipped":true},"q2":{"skipped":true}},"note":"stop: use the old importer"}}]}`},
+	}}
+	res, err := runInterview(c, interviewRequest{Title: "Event log", Questions: mustJSON(t, twoQuestions)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["status"] != "answered" || res["note"] != "stop: use the old importer" || len(res["skipped"].([]string)) != 2 {
+		t.Fatalf("own words alone: %v", res)
+	}
+}
+
 func TestInterview_TheFirstRoundPostsThePage_AndTheAnswerComesBackResolved(t *testing.T) {
 	t.Setenv("BEAGLE_PROCESS_ID", "p1")
 	c := &fakeCaller{answers: map[string][]string{
@@ -308,6 +436,36 @@ func TestInterviewPage_SpeaksTheActionsGoHandles_AndLoadsNothing(t *testing.T) {
 	}
 }
 
+// What the user did to an optional question reaches the agent, finished or not. (The page's own side of it, that it sends such
+// an answer at all: interview-page.test.ts in the window's tests.)
+func TestInterview_AnOptionalQuestionBegun_IsNotCalledEmpty(t *testing.T) {
+	const chart = `{"id":"q","title":"Right?","kind":"chart","required":false,"chart":{"type":"bar","categories":["Mon","Tue"],"series":[{"id":"s","label":"Sales","values":[1,2]}]}}`
+	const sketch = `{"id":"q","title":"Draw it","kind":"sketch","required":false}`
+	for name, c := range map[string]struct{ question, sent, text string }{
+		"notes on a chart, no verdict": {chart, `{"annotations":[{"series":"s","from":1,"tag":"wrong","note":"too low"}]}`, "too low"},
+		"a sketch that is lost":        {sketch, `{"sketch":{"upload":"never-arrived"}}`, "(no answer)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("BEAGLE_PROCESS_ID", "p1")
+			f := &fakeCaller{answers: map[string][]string{
+				"surface.list":      {`{"surfaces":[]}`},
+				"surface.waitEvent": {`{"events":[]}`, answerEvent(1, `{"q":`+c.sent+`}`)},
+			}}
+			res, err := runInterview(f, interviewRequest{Questions: mustJSON(t, "["+c.question+"]")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := res["answers"].([]any)[0].(map[string]any)
+			if a["leftEmpty"] != nil || res["leftEmpty"] != nil || !strings.Contains(res["text"].(string), c.text) {
+				t.Fatalf("answer %v, text %q", a, res["text"])
+			}
+			if name == "a sketch that is lost" && (a["mediaErrors"] == nil || a["unanswered"] != true) {
+				t.Fatalf("the loss is not said: %v", a)
+			}
+		})
+	}
+}
+
 func TestInterview_ARankTheUserAddedTo_ComesBackLabelled_AndJunkIsDropped(t *testing.T) {
 	t.Setenv("BEAGLE_PROCESS_ID", "p1")
 	qs := `[{"id":"order","title":"Order these","kind":"rank","options":["Speed","Safety"],"recommended":["o1","o2"]}]`
@@ -411,7 +569,7 @@ func TestInterview_SendWhatIAnswered_SkipsComeBackToAskLater_WithTimesAndAHint(t
 	c := &fakeCaller{answers: map[string][]string{
 		"surface.list": {`{"surfaces":[]}`},
 		"surface.waitEvent": {`{"events":[]}`, `{"events":[{"type":"action","actionId":"answer","values":{"round":1,"partial":true,
-		  "answers":{"store":{"choice":"sqlite","seconds":40.4},"q2":{"skipped":true,"seconds":3}}}}]}`},
+		  "answers":{"store":{"choice":"sqlite","seconds":40.4},"q2":{"skipped":true,"note":"depends on the store","seconds":3}}}}]}`},
 	}}
 	res, err := runInterview(c, interviewRequest{Questions: mustJSON(t, twoQuestions)})
 	if err != nil {
@@ -434,7 +592,8 @@ func TestInterview_SendWhatIAnswered_SkipsComeBackToAskLater_WithTimesAndAHint(t
 	if h := c.last("surface.update")["data"].(map[string]any)["history"].([]any); len(h) != 1 {
 		t.Fatalf("a skipped question is not a decision: %v", h)
 	}
-	if !strings.Contains(res["text"].(string), "(skipped, ask again later)") {
+	// A note on a question left open is said all the same.
+	if a[1].(map[string]any)["note"] != "depends on the store" || !strings.Contains(res["text"].(string), "(skipped, ask again later) — depends on the store") {
 		t.Fatalf("text: %q", res["text"])
 	}
 }
@@ -470,5 +629,12 @@ func TestNextRoundHint_IsTwoMinutesOfAttention_CappedBySkips(t *testing.T) {
 		if got := nextRoundHint(tc.in); got != tc.want {
 			t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestClip_CountsCharacters_AndNeverCutsOne(t *testing.T) {
+	long := strings.Repeat("語", 4000)
+	if clip(long, 4000) != long || clip(long+"x", 4000) != long || clip("abc", 2) != "ab" || clip("語", 1) != "語" {
+		t.Fatal("clip")
 	}
 }

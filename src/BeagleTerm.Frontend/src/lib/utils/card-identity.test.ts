@@ -9,6 +9,9 @@ import {
   type CardFacts
 } from './card-identity';
 import { hostWorthShowing } from './card-identity';
+import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
+
+useFormats(resolveFormats({ locale: 'en-US', hourCycle: 'h23' }));
 
 const at = (h: number, m: number, s = 0) => new Date(2026, 11, 11, h, m, s).getTime();
 

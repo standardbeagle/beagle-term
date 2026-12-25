@@ -388,7 +388,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     const doc = deps.doc();
     // A session on its way is worth waiting for as long as it takes (a first connect to a remote host is most
     // of a minute): the wait is counted from when it is up, or has failed. Expiring here dropped the keys held.
-    if (!req.auto && spec.kind === 'input' && spec.connecting) req.at = deps.now();
+    if (!req.auto && (spec.kind === 'input' || spec.kind === 'xterm') && spec.connecting) req.at = deps.now();
     if (!doc || deps.now() - req.at > CENTER_FOCUS_WAIT_MS) {
       settle(req);
       return 'dropped';

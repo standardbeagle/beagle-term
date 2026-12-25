@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using BeagleTerm.App;
 using System.Text.Json;
 using BeagleTerm.Store;
@@ -8,7 +9,7 @@ namespace BeagleTerm.Web.Push;
 /// Decides when a paired phone is pushed, from what the web host already relays to devices (DESIGN.md "Push (W6)").
 /// It invents no classification of its own: the facts are the daemon's — a terminal's activity state and kept turn
 /// outcome (<c>process:activity</c>, the <c>resolveActivityState</c> vocabulary: <c>needs-input</c>), an agent's open
-/// question (<c>post:changed</c>, the same "needs you" rule the phone's inbox uses), and the session server's own
+/// question nobody has opened yet (<c>post:changed</c>, <see cref="PostNeedsYou"/>), and the session server's own
 /// questions (<c>surface:changed</c> under <c>beagle-</c>: consent) — across this computer and every remote host the
 /// web host watches (their frames carry <c>sessionId: "host:…"</c>).
 ///
@@ -45,7 +46,8 @@ internal sealed class PushNotifier : IDisposable
     /// <summary>The kinds, most pressing first.</summary>
     public static readonly string[] Kinds = ["consent", "ask", "needs-input", "turn-ended"];
 
-    private sealed record Fact(string Kind, string Signature, string? Name);
+    /// <param name="Words">What a waiting terminal asks, as the daemon read it: <see cref="Waiting"/> compares them.</param>
+    private sealed record Fact(string Kind, string Signature, string? Name, string? Words = null);
 
     private sealed class Item(string key)
     {
@@ -55,8 +57,8 @@ internal sealed class PushNotifier : IDisposable
         public string Route = LocalRoute;
         public readonly Dictionary<string, Fact> Facts = new(StringComparer.Ordinal);
         public DateTimeOffset Since;
-        /// <summary>The signature last pushed; kept while a host is down so a replay does not re-notify.</summary>
-        public string? Notified;
+        /// <summary>Each fact the user was last told of, by its key; kept while a host is down so a replay does not re-notify.</summary>
+        public readonly Dictionary<string, Fact> Notified = new(StringComparer.Ordinal);
         public ITimer? Timer;
         public long Touched;
     }
@@ -70,6 +72,7 @@ internal sealed class PushNotifier : IDisposable
     private readonly TimeProvider _time;
     private readonly List<Task> _inflight = [];
     private readonly ITimer _wakeTimer;
+    private readonly CallbackGuard _fireGuard;
     private ITimer? _catchUpTimer;
     private DateTimeOffset _lastWakeCheck;
     private long _touch;
@@ -81,7 +84,8 @@ internal sealed class PushNotifier : IDisposable
         _sender = sender;
         _time = time;
         _lastWakeCheck = time.GetUtcNow();
-        _wakeTimer = time.CreateTimer(_ => CheckForWake(_time.GetUtcNow()), null, WakeCheckEvery, WakeCheckEvery);
+        _fireGuard = new CallbackGuard("web push delay", m => DiagnosticLog.Log(m), time);
+        _wakeTimer = time.CreateTimer(CallbackGuard.ForTimer("web push wake check", m => DiagnosticLog.Log(m), () => CheckForWake(_time.GetUtcNow()), time), null, WakeCheckEvery, WakeCheckEvery);
         // Starting is the first bulk arrival: the session server replays every terminal's activity to a new window.
         BeginCatchUp("start");
     }
@@ -121,6 +125,9 @@ internal sealed class PushNotifier : IDisposable
     private static string? Str(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
+    private static bool Is(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+
     /// <summary>The host a frame came from: a remote host's route id, else this computer.</summary>
     private static string RouteOf(JsonElement p) =>
         Str(p, "sessionId") is { } s && s.StartsWith("host:", StringComparison.Ordinal) ? s : LocalRoute;
@@ -156,7 +163,12 @@ internal sealed class PushNotifier : IDisposable
                 var name = Str(p, "nameSource") is { Length: > 0 } && Str(p, "name") is { Length: > 0 } named
                     ? NameOf(named, null)
                     : NameOf(Str(p, "title"), Str(p, "agent"));
-                if (state == "needs-input") fact = new Fact("needs-input", "n", name);
+                // What the user cleared or ignored of it, as the daemon keeps it (WaitAttention): the state stays needs-input.
+                var attention = p.TryGetProperty("attention", out var at0) && at0.ValueKind == JsonValueKind.Object ? at0 : default;
+                if (Is(attention, "ignored")) fact = null;
+                else if (state == "needs-input")
+                    fact = Is(attention, "cleared") ? null
+                        : new Fact("needs-input", attention.ValueKind == JsonValueKind.Object && attention.TryGetProperty("ask", out var ask) ? "n:" + ask : "n", name, Str(p, "evidence"));
                 else if (state != "working" && p.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.Object)
                 {
                     var at = o.TryGetProperty("at", out var a) ? a.ToString() : "";
@@ -224,17 +236,38 @@ internal sealed class PushNotifier : IDisposable
 
     /// <summary>
     /// A post waits on the user: open, not dismissed or resolved, it asks (a question, a surface it waits on, a round,
-    /// or a reply in words), and the daemon says it takes an answer now — the phone inbox's <c>postNeedsYou</c>.
+    /// or a reply in words), the daemon says it takes an answer now, and nobody has opened it.
+    /// The phone's inbox lists it longer, until it is dealt with (its <c>postNeedsYou</c>): opening takes the alarm off, not the question.
     /// </summary>
     internal static bool PostNeedsYou(JsonElement post)
     {
         if (Str(post, "state") != "open") return false;
         if (post.TryGetProperty("dismissedAt", out var d) && d.ValueKind != JsonValueKind.Null) return false;
+        // Read is "seen or cleared", in any window or phone: a question the user knows of buzzes nobody.
+        if (post.TryGetProperty("readAt", out var read) && read.ValueKind == JsonValueKind.String) return false;
         if (post.TryGetProperty("resolved", out var r) && r.ValueKind == JsonValueKind.Object) return false;
         static bool Has(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Object;
         var asks = Has(post, "question") || Has(post, "surface") || Has(post, "round")
                    || (post.TryGetProperty("replyable", out var rp) && rp.ValueKind == JsonValueKind.True);
         return asks && post.TryGetProperty("answerable", out var a) && a.ValueKind == JsonValueKind.True;
+    }
+
+    /// <summary>
+    /// A waiting terminal, pushed once per ask. The daemon names a new ask at every key that may have answered the last, so
+    /// one that follows at once with the same words is the prompt still being typed at: the push it had stands. A question
+    /// that follows a cleared or finished wait is always news (<see cref="Set"/> forgot the last). An older daemon names no ask.
+    /// </summary>
+    private static bool SameNews(Fact a, Fact b) =>
+        a.Kind == b.Kind && (a.Signature == b.Signature || (a.Words is not null && a.Words == b.Words));
+
+    /// <summary>Whether an item has something the user was not told: one that only lost facts has not.</summary>
+    private static bool HasNews(Item item) =>
+        item.Facts.Any(f => !item.Notified.TryGetValue(f.Key, out var told) || !SameNews(told, f.Value));
+
+    private static void Told(Item item)
+    {
+        item.Notified.Clear();
+        foreach (var (key, fact) in item.Facts) item.Notified[key] = fact;
     }
 
     private static string TermKey(string route, string pid) => route + "|" + pid;
@@ -252,28 +285,35 @@ internal sealed class PushNotifier : IDisposable
             _items[key] = item;
             Bound();
         }
-        var before = Signature(item);
-        if (fact is null) item.Facts.Remove(factKey);
-        else item.Facts[factKey] = fact;
+        var last = item.Facts.GetValueOrDefault(factKey);
+        var needed = item.Facts.Count > 0;
+        var pushed = item.Notified.Count > 0;
         item.Ref = itemRef;
         item.Touched = ++_touch;
-        var after = Signature(item);
-        if (before == after) return;
-
-        if (after is null)
+        if (fact is not null)
         {
+            item.Facts[factKey] = fact;
+            // The push it had stands, now for the ask as it is: a replay of this one is not news either.
+            if (item.Notified.TryGetValue(factKey, out var told) && SameNews(told, fact)) item.Notified[factKey] = fact;
+            if (last is not null && SameNews(last, fact)) return;
+        }
+        else if (!item.Facts.Remove(factKey) & !item.Notified.Remove(factKey)) return;
+
+        if (item.Facts.Count == 0)
+        {
+            // Its host was away and has only begun to say what still holds.
+            if (item.Notified.Count > 0) return;
             // Answered (or no longer needs anyone): nothing more is pushed, and a later need is news again. One that
             // WAS pushed is taken back off the phone's lock screen — answered at the computer, in another window or
             // on another phone — by a clear under the same tag (and Topic, so an undelivered push is replaced).
             Cancel(item);
-            if (item.Notified is not null) Clear(item);
-            item.Notified = null;
+            if (pushed) Clear(item);
             _items.Remove(key);
             return;
         }
-        if (before is null) item.Since = _time.GetUtcNow();
-        if (after == item.Notified) { Cancel(item); return; }
-        Schedule(item);
+        if (!needed) item.Since = _time.GetUtcNow();
+        if (!HasNews(item)) { Cancel(item); return; }
+        if (fact is not null) Schedule(item);   // what is left of one that lost a fact keeps its own delay
     }
 
     private void RemoveFactEverywhere(string route, string factKey)
@@ -287,7 +327,7 @@ internal sealed class PushNotifier : IDisposable
     {
         if (!_items.Remove(key, out var item)) return;
         Cancel(item);
-        if (item.Notified is not null && item.Facts.Count > 0) Clear(item);
+        if (item.Notified.Count > 0 && item.Facts.Count > 0) Clear(item);
     }
 
     /// <summary>The kind of push that takes a shown notification back (the worker closes the item's tag).</summary>
@@ -299,13 +339,6 @@ internal sealed class PushNotifier : IDisposable
         Dispatch(ClearKind, item.Ref, null, PushSender.TopicFor(item.Key.Split('|', 2)[1]));
     }
 
-    /// <summary>The item's kind and what it is about, or null when it needs nobody.</summary>
-    private static string? Signature(Item item)
-    {
-        if (item.Facts.Count == 0) return null;
-        return string.Join(";", item.Facts.OrderBy(f => f.Key, StringComparer.Ordinal).Select(f => f.Value.Kind + "=" + f.Value.Signature));
-    }
-
     private static Fact? Lead(Item item) =>
         item.Facts.Values.OrderBy(f => Array.IndexOf(Kinds, f.Kind)).FirstOrDefault();
 
@@ -314,7 +347,7 @@ internal sealed class PushNotifier : IDisposable
         Cancel(item);
         if (_catchUpTimer is not null) return;   // the catch-up push will carry it
         var key = item.Key;
-        item.Timer = _time.CreateTimer(_ => Fire(key), null, Delay, Timeout.InfiniteTimeSpan);
+        item.Timer = _time.CreateTimer(_ => _fireGuard.Invoke(() => Fire(key)), null, Delay, Timeout.InfiniteTimeSpan);
     }
 
     private static void Cancel(Item item)
@@ -330,9 +363,8 @@ internal sealed class PushNotifier : IDisposable
         {
             if (_disposed || !_items.TryGetValue(key, out var item)) return;
             Cancel(item);
-            var sig = Signature(item);
-            if (sig is null || sig == item.Notified || _catchUpTimer is not null) return;
-            item.Notified = sig;
+            if (!HasNews(item) || _catchUpTimer is not null) return;
+            Told(item);
             var lead = Lead(item)!;
             Dispatch(lead.Kind, item.Ref, lead.Name, PushSender.TopicFor(item.Key.Split('|', 2)[1]));
         }
@@ -350,7 +382,7 @@ internal sealed class PushNotifier : IDisposable
         {
             if (_disposed || _catchUpTimer is not null) return;
             foreach (var item in _items.Values) Cancel(item);
-            _catchUpTimer = _time.CreateTimer(_ => EndCatchUp(), null, CatchUpWindow, Timeout.InfiniteTimeSpan);
+            _catchUpTimer = _time.CreateTimer(_ => _fireGuard.Invoke(EndCatchUp), null, CatchUpWindow, Timeout.InfiniteTimeSpan);
             DiagnosticLog.Log($"[WebPush] catching up ({why})");
         }
     }
@@ -363,19 +395,18 @@ internal sealed class PushNotifier : IDisposable
             _catchUpTimer?.Dispose();
             _catchUpTimer = null;
             var fresh = _items.Values
-                .Select(i => (Item: i, Sig: Signature(i)))
-                .Where(x => x.Sig is not null && x.Sig != x.Item.Notified)
-                .OrderBy(x => x.Item.Since)
+                .Where(HasNews)
+                .OrderBy(i => i.Since)
                 .ToList();
             if (fresh.Count == 0) return;
-            foreach (var (item, sig) in fresh) item.Notified = sig;
+            foreach (var item in fresh) Told(item);
             if (fresh.Count == 1)
             {
-                var only = fresh[0].Item;
+                var only = fresh[0];
                 var lead = Lead(only)!;
                 Dispatch(lead.Kind, only.Ref, lead.Name, PushSender.TopicFor(only.Key.Split('|', 2)[1]));
             }
-            else Dispatch("catch-up", fresh[0].Item.Ref, null, CatchUpTopic);
+            else Dispatch("catch-up", fresh[0].Ref, null, CatchUpTopic);
         }
     }
 

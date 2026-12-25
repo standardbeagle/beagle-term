@@ -68,6 +68,28 @@ public sealed class BacklogRpcTests : IDisposable
         reply.TryGetProperty("error", out var e) ? e.GetProperty("data").GetProperty("reason").GetString() : null;
 
     [Fact]
+    public async Task An_add_from_a_window_is_remembered_and_one_from_an_agent_is_not()
+    {
+        var window = NewPeer(window: true);
+        await CallAsync(window, "backlog.list", new { });
+        await CallAsync(window, "backlog.add",
+            new { project = "beagle-term", prompt = "y", agent = "agy", priority = "high", source = new { kind = "window" } });
+        await CallAsync(window, "backlog.choseHost", new { host = "dev@build:22" });
+        // Whatever an agent says its item came from, and whichever host it names.
+        var agent = NewPeer();
+        await CallAsync(agent, "backlog.add",
+            new { project = "beagle-term", prompt = "x", agent = "claude", priority = "low", source = new { kind = "window" } });
+        Assert.Equal("window-only", Reason(await CallAsync(agent, "backlog.choseHost", new { host = "local" })));
+
+        var choices = (await CallAsync(window, "backlog.list", new { })).GetProperty("result").GetProperty("choices");
+
+        var one = Assert.Single(choices.GetProperty("projects").EnumerateArray());
+        Assert.Equal(("agy", "high"), (one.GetProperty("agent").GetString(), one.GetProperty("priority").GetString()));
+        Assert.Equal("dev@build:22", choices.GetProperty("host").GetProperty("host").GetString());
+        Assert.Equal("bad-request", Reason(await CallAsync(window, "backlog.choseHost", new { host = "a\nb" })));
+    }
+
+    [Fact]
     public async Task Add_resolves_a_project_by_name_and_queues_a_claude_session_by_default()
     {
         var reply = await CallAsync(NewPeer(), "backlog.add", new { project = "beagle-term", prompt = "Fix the login bug\nDetails…" });
@@ -81,6 +103,28 @@ public sealed class BacklogRpcTests : IDisposable
         Assert.Equal("Fix the login bug", item.GetProperty("title").GetString());
         Assert.Equal("client", item.GetProperty("source").GetProperty("kind").GetString());
         Assert.StartsWith("bl_", item.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task An_item_removed_as_another_change_to_it_is_announced_is_last_said_gone()
+    {
+        var window = NewPeer();
+        await CallAsync(window, "backlog.list", new { subscribe = true });
+        var added = await CallAsync(NewPeer(), "backlog.add", new { project = "beagle-term", prompt = "x" });
+        var id = added.GetProperty("result").GetProperty("item").GetProperty("id").GetString()!;
+        window.Sink.SetLength(0);
+        var say = _handler.Service.Changed!;
+        _handler.Service.Changed = i =>
+        {
+            _handler.Service.Changed = say;
+            Assert.Equal(BacklogService.Outcome.Done, _handler.Service.Remove(id));
+            say(i);
+        };
+
+        await CallAsync(NewPeer(), "backlog.update", new { id, prompt = "y" });
+
+        var last = Frames(window).Last(f => f.GetProperty("method").GetString() is "backlog.changed" or "backlog.removed");
+        Assert.Equal("backlog.removed", last.GetProperty("method").GetString());
     }
 
     [Fact]
@@ -99,6 +143,37 @@ public sealed class BacklogRpcTests : IDisposable
         Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.add",
             new { project = "beagle-term", prompt = "x", source = new { kind = "Not A Kind" } })));
         Assert.Empty(_handler.Service.List());
+    }
+
+    [Fact]
+    public async Task A_change_that_cannot_be_saved_is_refused_with_the_reason()
+    {
+        var file = Path.Combine(_root, "backlog.db");
+        _ = new BacklogStore(file);
+        using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={file};Pooling=False"))
+        {
+            db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "PRAGMA user_version = 99";
+            cmd.ExecuteNonQuery();
+        }
+        using var service = new BacklogService(new BacklogStore(file), _time, maxRunning: 2) { NudgeOnChange = false };
+        var handler = new BacklogRpcHandler(service, _projects);
+        var peer = NewPeer();
+        foreach (var (method, args) in new (string, object)[]
+                 {
+                     ("backlog.add", new { project = "beagle-term", prompt = "x" }),
+                     ("backlog.pause", new { }),
+                     ("backlog.resume", new { project = "beagle-term" }),
+                 })
+        {
+            peer.Sink.SetLength(0);
+            await handler.HandleAsync(method, peer.Client, JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, args))!, CancellationToken.None);
+            var reply = Frames(peer).First(f => f.TryGetProperty("id", out _));
+            Assert.Equal("not-saved", Reason(reply));
+            Assert.Equal("Can't save the backlog: its file was written by a newer version of BeagleTerm. Nothing was changed",
+                reply.GetProperty("error").GetProperty("message").GetString());
+        }
     }
 
     /// <summary>
@@ -205,6 +280,30 @@ public sealed class BacklogRpcTests : IDisposable
         Assert.Equal(0, _handler.SubscriberCountForTest);
     }
 
+    private sealed class FullMachine : IBacklogCapacity
+    {
+        public string Name => "fake";
+        public BacklogRoom Check(BacklogItem item) => new(BacklogRoom.Full, "2 of 2 slots busy");
+        public Task<IBacklogGrant?> AcquireAsync(BacklogItem item, CancellationToken ct) => Task.FromResult<IBacklogGrant?>(null);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_plan_says_there_is_no_room_only_when_the_machine_said_so(bool full)
+    {
+        var peer = NewPeer();
+        var service = _handler.Service;
+        service.Start = (item, _, _, _) => Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+        for (var i = 0; i < 3; i++) await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "a" + i });
+        if (full) service.Capacity = new FullMachine();
+        // Without a provider both places fill and the third item waits for the running cap, which the plan counts itself.
+        for (var i = 0; i < 3; i++) await service.TickAsync(CancellationToken.None);
+        var assumed = (await CallAsync(peer, "backlog.plan", new { })).GetProperty("result").GetProperty("assumptions").ToString();
+        Assert.Equal(full, assumed.Contains("There is no room now (2 of 2 slots busy)", StringComparison.Ordinal));
+        Assert.DoesNotContain("room when an item", assumed, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Reorder_and_update_check_their_arguments_and_resume_clears_a_global_pause()
     {
@@ -215,6 +314,31 @@ public sealed class BacklogRpcTests : IDisposable
         Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.reorder", new { id = b })));
         await CallAsync(peer, "backlog.reorder", new { id = b, position = "top" });
         Assert.Equal([b, a], BacklogOrder.WithinProject(_handler.Service.List()).Select(i => i.Id));
+
+        // Trying a move says what it makes later, and leaves the order alone.
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.plan", new { move = new { id = a } })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.plan", new { move = new { id = a, beforeId = b, priority = "low" } })));
+        Assert.Equal("not-found", Reason(await CallAsync(peer, "backlog.plan", new { move = new { id = "bl_gone", position = "top" } })));
+        var c = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "c" })).GetProperty("result").GetProperty("item").GetProperty("id").GetString()!;
+        var plan = (await CallAsync(peer, "backlog.plan", new { move = new { id = c, position = "top" } })).GetProperty("result");
+        // Two places are free: b still starts at once from the second place, so the move does nothing to it.
+        Assert.Equal([(c, "earlier"), (b, null), (a, "later")], plan.GetProperty("items").EnumerateArray()
+            .Select(i => (i.GetProperty("id").GetString()!, i.TryGetProperty("effect", out var e) ? e.GetString() : null)));
+        Assert.Equal([b, a, c], BacklogOrder.WithinProject(_handler.Service.List()).Select(i => i.Id));
+        await CallAsync(peer, "backlog.remove", new { id = c });
+        // The queue is no longer the one that plan showed.
+        Assert.Equal("changed", Reason(await CallAsync(peer, "backlog.reorder", new { id = a, position = "top", order = plan.GetProperty("order").GetString() })));
+
+        // A move answers with the one that puts it back.
+        var undo = (await CallAsync(peer, "backlog.reorder", new { id = a, position = "top", priority = "high" })).GetProperty("result").GetProperty("undo");
+        await CallAsync(peer, "backlog.reorder", undo);
+        Assert.Equal([(b, "normal"), (a, "normal")], BacklogOrder.WithinProject(_handler.Service.List()).Select(i => (i.Id, i.Priority)));
+        Assert.Equal("changed", Reason(await CallAsync(peer, "backlog.reorder", undo)));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.reorder", new { id = a, rank = 5 })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.reorder", new { id = a, rank = 5, priority = "high" })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.reorder", new { id = a, rank = 5, priority = "high", from = new { priority = "high" } })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.reorder", new { id = a, rank = "5", priority = "high" })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.reorder", new { id = a, rank = 5, priority = "high", beforeId = b })));
 
         var updated = await CallAsync(peer, "backlog.update", new { id = a, priority = "urgent" });
         Assert.Equal("urgent", updated.GetProperty("result").GetProperty("item").GetProperty("priority").GetString());

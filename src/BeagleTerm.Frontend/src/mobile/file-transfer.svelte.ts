@@ -13,6 +13,7 @@
  */
 import { flushSync } from 'svelte';
 import { formatBytes } from '$lib/utils/format-bytes';
+import { count } from '$lib/utils/formats.svelte';
 import type { RpcOptions, RpcOutcome } from '$lib/stores/rpc';
 import {
   attachToHost,
@@ -36,6 +37,8 @@ export interface FileTransferStatus {
   paths?: string[];
   /** Stops it, while it is busy and can be stopped. */
   cancel?: () => void;
+  /** Types the paths at the prompt after all, when that was refused. */
+  typePaths?: () => void;
 }
 
 export interface FileTransferTarget {
@@ -45,8 +48,11 @@ export interface FileTransferTarget {
 }
 
 export interface FileTransferDeps {
-  /** Types text at the terminal's prompt the way the view's key bar does; resolves to whether it was typed. */
-  type(text: string): Promise<boolean>;
+  /**
+   * Types text at the terminal's prompt the way the view's key bar does; resolves to whether it was typed. `onTyped` runs
+   * when it goes in, also when that is only after the user's "Type anyway".
+   */
+  type(text: string, onTyped: () => void): Promise<boolean>;
   save?: SaveFile;
 }
 
@@ -72,7 +78,7 @@ export function transferRefusalText(err: unknown): string {
 /** How far a file is: its share once there is one to tell, and its sizes. */
 function progressText(sent: number, total: number): string {
   if (total <= 0) return '';
-  return `${Math.floor((sent / total) * 100)}% of ${formatBytes(total)}`;
+  return `${count(Math.floor((sent / total) * 100))}% of ${formatBytes(total)}`;
 }
 
 export function createFileTransfer(
@@ -122,6 +128,29 @@ export function createFileTransfer(
     return done;
   }
 
+  /** Types where the files went. Refused, that can be tried again from the status line: another send may take the place of its "Type anyway". */
+  async function typePaths(attached: AttachedFile[]): Promise<boolean> {
+    const paths = attached.map((a) => a.path);
+    const many = attached.length > 1;
+    set({ kind: 'busy', text: many ? 'Typing their paths…' : 'Typing its path…', paths });
+    // The line saying the path is not typed yet; when it goes in later, only that line is replaced, never another transfer's.
+    let notYet: FileTransferStatus | null = null;
+    const typed = await deps.type(insertTextFor(attached), () => {
+      if (notYet && status !== notYet) return;
+      set({ kind: 'done', text: many ? 'Attached. Their paths are at the prompt.' : 'Attached. Its path is at the prompt.', paths });
+    });
+    if (!typed) {
+      set({
+        kind: 'error',
+        text: many ? 'Sent to the computer, but their paths are not typed here yet.' : 'Sent to the computer, but its path is not typed here yet.',
+        paths,
+        typePaths: () => void typePaths(attached)
+      });
+      notYet = status;
+    }
+    return typed;
+  }
+
   return {
     get status(): FileTransferStatus | null {
       return status;
@@ -140,12 +169,7 @@ export function createFileTransfer(
         set({ kind: 'error', text: transferRefusalText(err) });
         return false;
       }
-      const paths = attached.map((a) => a.path);
-      const typed = await deps.type(insertTextFor(attached));
-      set(typed
-        ? { kind: 'done', text: attached.length > 1 ? 'Attached. Their paths are at the prompt.' : 'Attached. Its path is at the prompt.', paths }
-        : { kind: 'error', text: 'Sent to the computer, but its path could not be typed here (see above).', paths });
-      return typed;
+      return typePaths(attached);
     },
 
     /** Puts the files on the terminal's computer and says where, typing nothing. */
@@ -178,7 +202,7 @@ export function createFileTransfer(
           signal: stop.signal,
           onProgress: (sent, total, name) => busy(`Saving ${name}… ${progressText(sent, total)}`)
         });
-        if (shown()) set({ kind: 'done', text: `${file.name} is in your browser's downloads (${formatBytes(file.size)}). ${grewNote(file.asOf)}`.trim() });
+        if (shown()) set({ kind: 'done', text: `${file.name} was sent to your browser's downloads (${formatBytes(file.size)}); its list shows when it is complete. ${grewNote(file.asOf)}`.trim() });
         return true;
       } catch (err) {
         if (!shown()) return false;

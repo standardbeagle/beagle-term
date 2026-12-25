@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Terminal;
@@ -103,7 +104,8 @@ internal sealed partial class MessageRpcHandler
         GiveUpOld();
         TellGiven();
         TellSenders();
-        _giveUp ??= store.Time.CreateTimer(_ => { GiveUpOld(); TellSenders(); _ = SweepNeverTakenOverAsync(); }, null, GiveUpEvery, GiveUpEvery);
+        _giveUp ??= store.Time.CreateTimer(CallbackGuard.ForTimer("message delivery give-up", m => ServerLog.Log(m),
+            () => { GiveUpOld(); TellSenders(); _ = SweepNeverTakenOverAsync(); }, store.Time), null, GiveUpEvery, GiveUpEvery);
     }
 
     internal void StopDeliveries() => Interlocked.Exchange(ref _giveUp, null)?.Dispose();
@@ -322,15 +324,15 @@ internal sealed partial class MessageRpcHandler
     /// <summary>
     /// A note from BeagleTerm itself into a terminal on another host (<paramref name="host"/> as a window names it), signed
     /// <paramref name="senderName"/>. It is about now: it is sent only to a host that is connected, and withdrawn when the wait for its
-    /// answer ends. True when it arrived.
+    /// answer ends. True when it arrived, false when nobody has it, null when nobody can say.
     ///
     /// <para>
     /// Whether it can still be withdrawn is judged by the claim (<see cref="HandleClaim"/>), which a courier needs before it hands such a
     /// note over and gets only while this waits. Not claimed: nobody has it, and nobody will. Claimed: a courier has it in hand, so its
-    /// report is waited for a little longer (<see cref="InHandFor"/>). No report, and nobody can say: false, and it is never handed over again.
+    /// report is waited for a little longer (<see cref="InHandFor"/>). No report, and nobody can say: null, and it is never handed over again.
     /// </para>
     /// </summary>
-    internal async Task<bool> SendFromDaemonToHostAsync(string host, string processId, string senderName, string text, CancellationToken ct)
+    internal async Task<bool?> SendFromDaemonToHostAsync(string host, string processId, string senderName, string text, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(host) || string.IsNullOrEmpty(processId) || processId.Length > MaxAddressChars) return false;
         if (Deliveries is not { } store || HostNamed(store, host).Host is not { } peer || !Reach(peer.HostId).Reached) return false;
@@ -340,7 +342,7 @@ internal sealed partial class MessageRpcHandler
             new("beagleterm", null, null, senderName, null, Verified: true), liveFor: DaemonId);
         var ended = item is null ? refused : await NowOrNeverAsync(store, item, ct).ConfigureAwait(false);
         ServerLog.Log($"msg.daemonNote: {item?.Id} -> {peer.Label}/{processId} {ended}");
-        return ended == DeliveryStore.Delivered;
+        return ended == DeliveryStore.Delivered ? true : ended == DeliveryStore.Uncertain ? null : false;
     }
 
     /// <summary>What a daemon says to a process of another host: no process of its own sends it.</summary>

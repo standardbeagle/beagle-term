@@ -1,0 +1,63 @@
+// A request that reaches the new daemon of a live upgrade before it has the terminals (SessionServer.LiveUpgrade, WaitForAdoptionAsync).
+// It binds the path first and registers what it was handed after that, 60 terminals in half a second. A client that connects in
+// between was told that nothing runs, and whoever starts what is missing started a second copy.
+//
+// The protection: from before the path is bound until every handed terminal is registered, only `auth` and `health` are answered. The
+// others wait; one whose client leaves meanwhile is not done, as a client that asks again would get it twice. When the take-over fails the new daemon stops and
+// their connections end with no answer (`bctl` reports that and does not ask again by itself); the old daemon serves.
+//
+// Safety: `no-answer-without-the-terminals`, and none waits once it is decided who serves (`nobody-waits-for-ever`). Without the
+// protection (unprotected/requests-before-adoption.kdl) statewalk check finds: askEarly.
+// Checked only: LiveUpgradeRequestTests asks a successor that is bound and has nothing yet, in a real hand-over. Not in the model: the
+// time between a failed take-over and the end of its connections, and a program's question, which has a socket of its own.
+model "requests-before-adoption"
+fixture "a-successor-that-is-bound"
+
+actor "daemon" role="daemon"
+actor "client" role="client"
+
+machine "Successor" {
+    state "Bound" initial=#true observe="it has the path; health answers, and no handed terminal is registered"
+    state "Serving" terminal=#true observe="every handed terminal is registered"
+    state "Failed" terminal=#true observe="it stops, and the old daemon serves"
+    instance "s"
+
+    action "adopt" environment=#true description="every handed terminal is registered" {
+        move from="Bound" to="Serving"
+        roles "daemon"
+        effect machine="Request" from="Waiting" to="Answered"
+    }
+    action "fail" environment=#true description="the terminals could not be taken over: its connections end with it" {
+        move from="Bound" to="Failed"
+        roles "daemon"
+        effect machine="Request" from="Waiting" to="Dropped"
+    }
+}
+
+machine "Request" {
+    state "Unsent" initial=#true terminal=#true observe="nothing asked"
+    state "Waiting" observe="no answer yet"
+    state "Answered" terminal=#true observe="answered with what runs"
+    state "AnsweredEmpty" terminal=#true observe="told that nothing runs, while it does"
+    state "Dropped" terminal=#true observe="the connection ended with no answer; only asking again reaches the old daemon"
+    instance "list"
+    instance "start"
+
+    action "askEarly" description="operation.list, or a start that looks for a running copy first" {
+        move from="Unsent" to="Waiting"
+        roles "client"
+        requires "s is Bound" bound=#true
+    }
+    action "leave" description="the client goes away with no answer" {
+        move from="Waiting" to="Dropped"
+        roles "client"
+    }
+    action "ask" description="the same once it serves" {
+        move from="Unsent" to="Answered"
+        roles "client"
+        requires "s is Serving" bound=#true
+    }
+}
+
+invariant "no-answer-without-the-terminals" "count(Request, AnsweredEmpty) == 0"
+invariant "nobody-waits-for-ever" "not (s in (Serving, Failed) and count(Request, Waiting) > 0)"

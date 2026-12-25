@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { processActivity, readInferred } from './process-activity.svelte';
+import { createProcessActivityStore, processActivity, readInferred } from './process-activity.svelte';
+import { clearedAsks } from './cleared-asks.svelte';
 
 describe('processActivity', () => {
   beforeEach(() => processActivity.reset());
@@ -31,6 +32,17 @@ describe('processActivity', () => {
     expect(readInferred({ state: 'busy', title: 'x' })).toBeUndefined();
     expect(readInferred({ state: 'idle', title: '  ' })).toBeUndefined();
     expect(readInferred('idle')).toBeUndefined();
+  });
+
+  it('knows a prompt by the daemon\'s own word, also under a question the window holds there', () => {
+    processActivity.apply({ processId: 'p1', state: 'needs-input', evidence: 'Do you want to proceed?' });
+    processActivity.apply({ processId: 'p2', state: 'working' });
+    processActivity.hold('p1', 'Asking whether KEY may be used on this host', 'q1');
+    processActivity.hold('p2', 'Asking whether KEY may be used on this host', 'q1');
+    expect(processActivity.atPrompt()).toEqual(['p1']);
+    processActivity.apply({ processId: 'p1', state: 'working' });
+    expect(processActivity.atPrompt()).toEqual([]);
+    expect(processActivity.get('p1')?.state).toBe('needs-input');
   });
 
   it('keeps the daemon\'s background phase, and its other-task count, only on a working state', () => {
@@ -90,7 +102,7 @@ describe('processActivity', () => {
     const seen: (string | undefined)[] = [];
     const off = processActivity.subscribe({ activity: (_id, next) => seen.push(next?.state) });
     processActivity.apply({ processId: 'p1', state: 'working' });
-    processActivity.hold('p1', 'Asking whether KEY may be used on this host');
+    processActivity.hold('p1', 'Asking whether KEY may be used on this host', 'q1');
     expect(processActivity.get('p1')).toMatchObject({ state: 'needs-input', evidence: 'Asking whether KEY may be used on this host' });
     expect(processActivity.statusCell('p1')?.state).toBe('needs-input');
     processActivity.apply({ processId: 'p1', state: 'idle' });
@@ -100,12 +112,50 @@ describe('processActivity', () => {
     processActivity.release('p1');
     expect(processActivity.get('p1')?.state).toBe('idle');
     expect(processActivity.heldIds()).toEqual([]);
-    processActivity.hold('p2', 'x');
+    processActivity.hold('p2', 'x', 'q2');
     processActivity.release('p2');
     expect(processActivity.get('p2')).toBeUndefined();
     expect(processActivity.statusCell('p2')).toBeUndefined();
     off();
     expect(seen).toEqual(['working', 'needs-input', 'idle', 'needs-input', undefined]);
+  });
+
+  it('a cleared hold shows the daemon\'s word again: on every terminal it holds, also after a reload, for that question only', () => {
+    clearedAsks.reset();
+    const words = 'Asking whether KEY may be used on this host';
+    const page = () => {
+      const store = createProcessActivityStore();
+      store.apply({ processId: 'p1', state: 'working' });
+      store.hold('p1', words, 'q1');
+      store.hold('p2', words, 'q1');
+      return store;
+    };
+    const store = page();
+    expect(store.clearHold('p1')).toBe(true);
+    expect([store.get('p1')?.state, store.get('p2')]).toEqual(['working', undefined]);
+    expect(store.clearHold('p1')).toBe(false);
+    expect(page().get('p1')?.state).toBe('working');
+    // Another question with the same words, with no gap between them.
+    store.hold('p1', words, 'q3');
+    expect(store.get('p1')?.state).toBe('needs-input');
+    store.release('p1');
+    expect(store.get('p1')?.state).toBe('working');
+  });
+
+  it('an ask the user put away reads as idle, whatever the daemon repeats; a new ask and other states are untouched', () => {
+    const store = createProcessActivityStore();
+    const report = (state: string, attention?: unknown) => {
+      store.apply({ processId: 'p1', state, attention } as never);
+      return store.get('p1')?.state;
+    };
+    expect(report('needs-input', { ask: 1, cleared: false, ignored: false })).toBe('needs-input');
+    expect(report('needs-input', { ask: 1, cleared: true, ignored: false })).toBe('idle');
+    expect(report('needs-input', { ask: 2, cleared: false, ignored: false })).toBe('needs-input');
+    expect(report('needs-input', { ask: 2, cleared: false, ignored: true })).toBe('idle');
+    expect(store.ignoredIds()).toEqual(['p1']);
+    expect(report('working', { ask: null, cleared: false, ignored: true })).toBe('working');
+    expect(report('needs-input')).toBe('needs-input');
+    expect(store.ignoredIds()).toEqual([]);
   });
 
   it('keeps the agent the daemon named, even under an unknown state, and drops an empty one', () => {

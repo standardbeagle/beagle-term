@@ -7,6 +7,8 @@
  *
  * Pure and DOM-free, so the rules are tested without a component tree.
  */
+import { dayTime } from '$lib/utils/formats.svelte';
+import { askText } from '$lib/utils/ask-text';
 import { resolveActivityState, ACTIVITY_STATE_LABEL, type ActivityState } from './activity-state';
 import { readWhy, type ActivityWhy } from './activity-why';
 import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
@@ -22,9 +24,12 @@ export const BACKLOG_PRIORITIES: readonly BacklogPriority[] = ['urgent', 'high',
 export const MAX_PROMPT_CHARS = 16_000;
 export const MAX_TITLE_CHARS = 120;
 
-/** The daemon's account of an idle agent's slot (DESIGN.md §5.2). `held: false`: done, its terminal waits for the user. */
+/** The daemon's account of an idle agent's slot (DESIGN.md §5.2). `held: false`: it does not count; `finished`: it is done and waits for the user. */
 export interface BacklogSlot {
+  /** It counts towards the running cap. */
   held: boolean;
+  /** Its agent is done. One that only waits, for you or for work elsewhere, can be free without being done. */
+  finished: boolean;
   idleSince: string | null;
   text: string | null;
 }
@@ -60,8 +65,10 @@ export interface BacklogItem {
   host: string | null;
   /** The folder its terminal ran in: the project's checkout, or its worktree. */
   ranIn: string | null;
-  /** The worktree it got because another item of the project held the checkout (DESIGN.md §5.1). */
+  /** The worktree it got because another item or an agent worked in the checkout (DESIGN.md §5.1). */
   worktree: BacklogWorktree | null;
+  /** Worktrees of its earlier starts that were kept, oldest first. */
+  keptWorktrees: BacklogWorktree[];
   /** Where it came from: a window, a client, or an external tracker it was imported from (DESIGN.md §8). */
   source: BacklogItemSource | null;
   /** Its lease in that tracker, once claimed. */
@@ -136,12 +143,34 @@ export interface BacklogCapacity {
 }
 
 /** What one host's daemon said about its backlog as a whole. */
+/** The agent and priority the user last chose for a project on a host, from any window or phone. */
+export interface BacklogChoice {
+  /** The daemon's project key. */
+  project: string;
+  agent: BacklogAgent;
+  priority: BacklogPriority;
+  /** Epoch ms. */
+  at: number;
+}
+
+/** What an Add form starts with, as the host's daemon remembers it. */
+export interface BacklogChoices {
+  /** The latest first. */
+  projects: BacklogChoice[];
+  /** The host last added to from a window of that computer, by its connection key. */
+  host: { host: string; at: number } | null;
+}
+
 export interface BacklogHostState {
+  /** Absent: a daemon that remembers none. */
+  choices?: BacklogChoices;
   paused: BacklogPaused;
   maxRunning: number;
   running: number;
   /** Running items whose agent is done and no longer counts: their terminals wait for the user. */
   finishedWaiting: number;
+  /** Threads of `/claude` chats among `running`: they share the limit. Absent: none, or an older daemon. */
+  threads?: number;
   capacity: BacklogCapacity | null;
 }
 
@@ -187,6 +216,7 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     host: str(r.host),
     ranIn: str(r.ranIn),
     worktree: parseWorktree(r.worktree),
+    keptWorktrees: (Array.isArray(r.keptWorktrees) ? r.keptWorktrees : []).map(parseWorktree).filter((w) => w !== null),
     source: parseItemSource(r.source),
     lease: parseLease(r.lease)
   };
@@ -309,18 +339,25 @@ function parseWorktree(raw: unknown): BacklogWorktree | null {
   return path && branch ? { path, branch, state: str(w.state) } : null;
 }
 
-/** "worktree bl/…" while it works there, then what became of it ("worktree kept: 2 unpushed commits"). */
+/**
+ * "worktree bl/…" while it works there, then what became of it ("worktree kept: 2 unpushed commits"). Those of earlier starts
+ * are named by their branch: nothing else leads back to the work in them.
+ */
 export function worktreeText(item: BacklogItem): string | null {
   const w = item.worktree;
-  if (!w) return null;
-  if (!w.state || w.state === 'active') return `worktree ${w.branch}`;
-  return w.state === 'removed' ? 'worktree removed' : `worktree ${w.state}`;
+  const now = !w ? null
+    : !w.state || w.state === 'active' ? `worktree ${w.branch}`
+    : w.state === 'removed' ? 'worktree removed' : `worktree ${w.state}`;
+  const earlier = item.keptWorktrees.length > 0 ? `kept from earlier starts: ${item.keptWorktrees.map((k) => k.branch).join(', ')}` : null;
+  return [now, earlier].filter(Boolean).join('; ') || null;
 }
 
 function parseSlot(raw: unknown): BacklogSlot | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
-  return { held: r.held !== false, idleSince: str(r.idleSince), text: str(r.text) };
+  const held = r.held !== false;
+  // An older daemon freed only a finished agent's slot, and does not say so.
+  return { held, finished: typeof r.finished === 'boolean' ? r.finished : !held, idleSince: str(r.idleSince), text: str(r.text) };
 }
 
 /** Whether the item has ended (what "Clear finished" forgets). */
@@ -329,10 +366,58 @@ export function isEnded(item: BacklogItem): boolean {
 }
 
 /** `backlog.list`'s / `backlog.state`'s whole-backlog fields, with safe defaults. */
+export function parseBacklogChoices(raw: unknown): BacklogChoices | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const time = (v: unknown) => (typeof v === 'string' ? Date.parse(v) || 0 : 0);
+  const projects = (Array.isArray(r.projects) ? r.projects : []).flatMap((x): BacklogChoice[] => {
+    const c = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+    const project = str(c.project);
+    const agent = BACKLOG_AGENTS.find((a) => a === c.agent);
+    const priority = BACKLOG_PRIORITIES.find((p) => p === c.priority);
+    return project && agent && priority ? [{ project, agent, priority, at: time(c.at) }] : [];
+  }).sort((a, b) => b.at - a.at);
+  const h = (r.host && typeof r.host === 'object' ? r.host : {}) as Record<string, unknown>;
+  const host = str(h.host);
+  return { projects, host: host ? { host, at: time(h.at) } : null };
+}
+
+/** What an Add form opens with; empty `project` when nothing was ever chosen on the host. */
+export interface LastChosen {
+  hostKey: string;
+  project: string;
+  agent: BacklogAgent;
+  priority: BacklogPriority;
+}
+
+/**
+ * The host, project, agent and priority the user last chose. The host is the one this computer's daemon says was last
+ * added to, also when it is away now; without that, the host with the latest choice, else the first. `at` pins the host,
+ * or host and project, of a form that already knows them. A project `gone` says its host no longer offers (its folder was
+ * deleted) is passed over for the one chosen before it.
+ */
+export function lastChosen(
+  hosts: ReadonlyArray<{ hostKey: string; choices?: BacklogChoices }>,
+  at: { hostKey?: string; project?: string } = {},
+  gone: (hostKey: string, project: string) => boolean = () => false
+): LastChosen {
+  const newest = (h: { choices?: BacklogChoices }) => h.choices?.projects[0]?.at ?? 0;
+  const hostKey = at.hostKey
+    ?? hosts.find((h) => h.hostKey === 'local')?.choices?.host?.host
+    ?? [...hosts].sort((a, b) => newest(b) - newest(a))[0]?.hostKey
+    ?? 'local';
+  const choices = hosts.find((h) => h.hostKey === hostKey)?.choices?.projects ?? [];
+  const project = at.project ?? choices.find((c) => !gone(hostKey, c.project))?.project ?? '';
+  const last = choices.find((c) => c.project === project) ?? choices[0];
+  return { hostKey, project, agent: last?.agent ?? 'claude', priority: last?.priority ?? 'normal' };
+}
+
 export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): BacklogHostState {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const p = (r.paused && typeof r.paused === 'object' ? r.paused : null) as Record<string, unknown> | null;
   const c = (r.capacity && typeof r.capacity === 'object' ? r.capacity : null) as Record<string, unknown> | null;
+  const threads = num(r.threads, prior?.threads ?? 0);
+  const choices = parseBacklogChoices(r.choices) ?? prior?.choices;
   return {
     paused: p
       ? { global: p.global === true, projects: Array.isArray(p.projects) ? p.projects.filter((x): x is string => typeof x === 'string') : [] }
@@ -340,6 +425,8 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
     maxRunning: num(r.maxRunning, prior?.maxRunning ?? 0),
     running: num(r.running, prior?.running ?? 0),
     finishedWaiting: num(r.finishedWaiting, prior?.finishedWaiting ?? 0),
+    ...(threads > 0 ? { threads } : {}),
+    ...(choices ? { choices } : {}),
     capacity: c ? { provider: str(c.provider), state: str(c.state), text: str(c.text) } : (r.capacity === null ? null : (prior?.capacity ?? null))
   };
 }
@@ -474,7 +561,7 @@ export function backlogOrb(item: Pick<BacklogItem, 'state' | 'activity'> & Parti
     case 'failed': return 'fail';
     case 'finished': return 'done';
     case 'running':
-      if (item.slot && !item.slot.held) return 'done';
+      if (item.slot?.finished) return 'done';
       return item.activity === 'needs-input' ? 'needs' : item.activity === 'working' ? 'working' : 'running';
   }
 }
@@ -518,16 +605,16 @@ export function backlogDetail(item: BacklogItem): string | null {
 /** What a running item's agent is asking the user; null when it asks nothing, or its host cannot say what. */
 export function backlogAsk(item: Pick<BacklogItem, 'state' | 'activity' | 'why'>): string | null {
   return item.state === 'running' && item.activity === 'needs-input' && item.why?.level === 'needs-you'
-    ? item.why.detail ?? null : null;
+    ? askText(item.why.detail) : null;
 }
 
 /** The daemon's words about an idle agent's slot, and since when: "finished, waiting for you since Dec 21, 14:05". */
-export function slotText(slot: BacklogSlot): string | null {
+export function slotText(slot: BacklogSlot, now = Date.now()): string | null {
   if (!slot.text) return null;
   const at = slot.idleSince ? new Date(slot.idleSince) : null;
   if (!at || Number.isNaN(at.getTime())) return slot.text;
-  const when = at.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-  return slot.held ? `${slot.text} (idle since ${when})` : `${slot.text} since ${when}`;
+  const when = dayTime(at.getTime(), now);
+  return slot.finished ? `${slot.text} since ${when}` : `${slot.text} (idle since ${when})`;
 }
 
 /** "2 attempts" — only once it has been tried more than once; a first try says nothing. */
@@ -543,8 +630,9 @@ export function backlogItemLabel(item: BacklogItem): string {
 }
 
 /** "running 2 of 3": the host's line under its header. A max of 0 means the daemon gave none. */
-export function runningText(s: Pick<BacklogHostState, 'running' | 'maxRunning'> & Partial<Pick<BacklogHostState, 'finishedWaiting'>>): string {
-  const running = s.maxRunning > 0 ? `running ${s.running} of ${s.maxRunning}` : `running ${s.running}`;
+export function runningText(s: Pick<BacklogHostState, 'running' | 'maxRunning'> & Partial<Pick<BacklogHostState, 'finishedWaiting' | 'threads'>>): string {
+  const count = s.maxRunning > 0 ? `running ${s.running} of ${s.maxRunning}` : `running ${s.running}`;
+  const running = s.threads ? `${count} (${s.threads} in chat threads)` : count;
   return s.finishedWaiting ? `${running} · ${s.finishedWaiting} waiting for you` : running;
 }
 

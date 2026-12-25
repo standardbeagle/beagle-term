@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json.Nodes;
+using BeagleTerm.PtyHost.Protocol;
 using Porta.Pty;
 
 namespace BeagleTerm.SessionServer.PtyHost;
@@ -38,6 +39,9 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
     private long _consumed;
     private long _received;
     private long _lost;
+    private long _queued;
+    private bool _overfullSaid;
+    private bool _reading;
     private bool _taken;
     private bool _released;
     private bool _eof;
@@ -75,6 +79,47 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
             _lost = 0;
             return lost;
         }
+    }
+
+    /// <summary>
+    /// Output waiting to be read past which <see cref="Overfull"/> is asked. Only a host from before acknowledgements gets here:
+    /// it sends what the pipe takes. One that knows them never has more under way than its ring.
+    /// </summary>
+    internal const long MostQueued = 8 * 1024 * 1024;
+
+    /// <summary>
+    /// Called when more than <see cref="MostQueued"/> waits to be read: the reader is to read on. True when it was waiting for
+    /// its window until now.
+    /// </summary>
+    internal Func<bool>? Overfull { get; set; }
+
+    /// <summary>
+    /// Output is here that the screen does not show yet: it waits to be read (behind a slow window, for as long as that takes),
+    /// or was read a moment ago. A gap is not output: nothing comes to draw for it.
+    /// </summary>
+    internal bool HoldsUndrawn => DrawnUpTo is null;
+
+    /// <summary>How much output the screen shows, when it shows all there is; null while it does not (<see cref="HoldsUndrawn"/>).</summary>
+    internal long? DrawnUpTo { get { lock (_lock) return _reading || _queued > 0 ? null : _consumed; } }
+
+    /// <summary>
+    /// Everything the reads so far returned is in the screen and in the buffer for the window: the host need not keep it any
+    /// longer, and reads on. Called after every read, whether a window is attached or not.
+    /// A possible start of a secret counts too: the redactor holds it for 150 ms, and a server that goes in that time leaves it to
+    /// the next one, which replays the output since the last note.
+    /// </summary>
+    internal void Stored()
+    {
+        long upTo;
+        lock (_lock)
+        {
+            _reading = false;
+            if (!_client.Has(PtyHostProtocol.Features.Ack)) return;
+            if (_taken || _released) return; // the next holder says it now
+            upTo = _consumed;
+        }
+        try { _client.SendControl(new JsonObject { ["op"] = "ack", ["session"] = Session, ["offset"] = upTo }); }
+        catch (IOException) { /* the host is gone, and the terminal with it */ }
     }
 
     /// <summary>Passes a gap that is next in line now, as the next read would.</summary>
@@ -185,6 +230,7 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
 
     internal void Deliver(long offset, ReadOnlyMemory<byte> data)
     {
+        bool full;
         lock (_lock)
         {
             if (_released || _taken || _eof) return;
@@ -193,9 +239,17 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
             var skip = offset < _received ? (int)(_received - offset) : 0;
             MissLocked(offset);
             _pending.Enqueue((data[skip..].ToArray(), 0));
+            _queued += data.Length - skip;
             _received = end;
+            full = _queued > MostQueued;
         }
         _signal.Release();
+        if (full && Overfull?.Invoke() == true && !_overfullSaid)
+        {
+            _overfullSaid = true;
+            ServerLog.Log($"ptyhost: session {Session} has {MostQueued / (1024 * 1024)} MiB waiting for a window that reads slowly; " +
+                "reading on without it, which may leave a gap there");
+        }
     }
 
     internal void OnTaken()
@@ -205,6 +259,7 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
             if (_released) return;
             _taken = true;
             _pending.Clear();
+            _queued = 0;
             _head = null;
             _received = _consumed;
         }
@@ -217,6 +272,7 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
         {
             _taken = false;
             _pending.Clear();
+            _queued = 0;
             _head = null;
             _received = _consumed;
             MissLocked(offset);
@@ -272,6 +328,9 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
                         _headAt += n;
                         if (_headAt == head.Length) _head = null;
                         _consumed += n;
+                        _queued -= n;
+                        _reading = true;
+                        if (_queued == 0) _overfullSaid = false;
                         return n;
                     }
                     if (_eof || _released) return 0;

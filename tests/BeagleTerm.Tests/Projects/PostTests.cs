@@ -109,6 +109,28 @@ public sealed class PostTests : IDisposable
     };
 
     /// <summary>A window that was connected gave the answer and did not hear so; the same answer then comes by the courier too.</summary>
+    /// <summary>Every question takes the user's own words, with an option or alone, unless its asker said options only.</summary>
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task A_question_takes_the_users_own_words_unless_its_asker_wants_options_only(bool? freeText, bool takesWords)
+    {
+        var rig = NewRig();
+        var options = new[] { new { id = "pg", label = "Postgres" }, new { id = "sqlite", label = "SQLite" } };
+        object question = freeText is { } said ? new { options, recommended = "pg", freeText = said } : new { options, recommended = "pg" };
+        var post = Result(await CallAsync(rig, rig.Agent, "post.post", new { project = Repo("app"), kind = "action", title = "Which database?", question })).GetProperty("post");
+        Assert.Equal(takesWords, post.GetProperty("question").GetProperty("freeText").GetBoolean());
+        var (id, seen) = (post.GetProperty("id").GetString()!, post.GetProperty("updatedAt").GetDateTime());
+
+        var given = await rig.Handler.AnswerAsync(new(id, null, null, [], "neither, use the file", seen, Origin: "h-x"), CancellationToken.None);
+
+        if (!takesWords) { Assert.Equal(PostRpcHandler.BadAnswer, given.Reason); return; }
+        var answer = rig.Handler.Store.Get(id)!.Answer!;
+        Assert.Equal("neither, use the file", answer.Text);
+        Assert.Empty(answer.Choices); // Never the recommendation nobody chose.
+    }
+
     [Fact]
     public async Task An_answer_that_came_live_is_not_given_again_when_the_courier_brings_it()
     {
@@ -341,6 +363,69 @@ public sealed class PostTests : IDisposable
     }
 
     [Fact]
+    public async Task A_reply_mailed_while_its_notice_was_replaced_is_not_recorded_on_the_new_one()
+    {
+        var rig = NewRig();
+        var cwd = Repo("app");
+        object Ask(string title) => new { cwd, kind = "action", key = "q", title };
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", Ask("Squash the commits?"))).GetProperty("notice").GetProperty("id").GetString()!;
+        rig.Handler.MailReply = async (pid, _, text, _, _) =>
+        {
+            rig.Mail.Add((pid, text));
+            if (rig.Mail.Count == 1) Result(await CallAsync(rig, rig.Agent, "notice.post", Ask("Delete the branch?"))); // within one tick of the clock
+            return true;
+        };
+
+        var told = await CallAsync(rig, rig.Window, "notice.answer", new { id, text = "yes" });
+
+        Assert.Contains("superseded", told.ToString());
+        Assert.Contains("Squash the commits?", rig.Mail[0].Text);
+        Assert.Contains("Squash the commits?", rig.Mail[1].Text); // which of the two it answers
+        Assert.Equal(2, rig.Mail.Count);
+        var now = rig.Handler.Store.Get(id)!;
+        Assert.Equal(("Delete the branch?", Post.Open), (now.Title, now.State));
+        Assert.Null(now.Answer);
+    }
+
+    [Fact]
+    public void An_answer_to_a_round_that_closed_meanwhile_is_not_recorded()
+    {
+        var store = new PostStore(null, _time);
+        var (asked, _) = store.Add(new Post("", "folder:/w/app", "app", "action", "info", null, null, "First?", null, null, [],
+            new PostFrom(Agent, "claude", "claude"), default, default, null, null, Ask: new PostAsk([new PostOption("a", "A", null)], [], false, false)));
+        store.Update(asked.Id, p => p with { Resolved = new PostResolved("expired", default) });
+        Assert.Null(store.RecordAnswer(asked.Id, new PostAnswer("answer", ["a"], null, null, "event", default), asked));
+        Assert.Null(store.Get(asked.Id)!.Answer);
+    }
+
+    [Fact]
+    public void An_answer_is_recorded_only_on_the_version_it_was_checked_against()
+    {
+        var store = new PostStore(null, _time);
+        var (first, _) = store.Add(new Post("", "folder:/w/app", "app", "action", "info", null, null, "First?", null, null, [],
+            new PostFrom(Agent, "claude", "claude"), default, default, null, null, Ask: new PostAsk([new PostOption("a", "A", null)], [], false, false)));
+        var answer = new PostAnswer("answer", ["a"], null, null, "event", default);
+        var second = store.Update(first.Id, p => p with { Title = "Second?" })!; // within one tick of the clock
+
+        Assert.Null(store.RecordAnswer(first.Id, answer, first));
+        Assert.Null(store.Get(first.Id)!.Answer);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        store.Update(first.Id, p => p); // posted again word for word: still the question that was answered
+        store.MarkRead([first.Id], null);
+        Assert.Equal(["a"], store.RecordAnswer(first.Id, answer, second)!.Answer!.Choices);
+    }
+
+    // 0 was read as "not given", which waits ten minutes.
+    [Fact]
+    public async Task A_wait_of_zero_for_an_answer_only_looks()
+    {
+        var rig = NewRig();
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), kind = "action", title = "Merge the fix?" }))
+            .GetProperty("notice").GetProperty("id").GetString()!;
+        await CallAsync(rig, rig.Agent, "notice.waitAction", new { id, timeoutMs = 0 }).WaitAsync(Bound);
+    }
+
+    [Fact]
     public async Task A_reply_to_an_action_without_options_reaches_the_posters_wait_and_its_mailbox_once()
     {
         var rig = NewRig();
@@ -375,6 +460,296 @@ public sealed class PostTests : IDisposable
         alive = false;
         Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.answer", new { id, choices = new[] { "pg" } })));
         Assert.Null(rig.Handler.Store.Get(id)!.Answer);
+    }
+
+    private static object FileAlert(string cwd) => new
+    {
+        cwd, kind = "action", title = "The nightly check found a problem", actions = new[] { new { id = "show", label = "Show details", effect = "open-file:/w/app/report.md" } },
+    };
+
+    private static async Task<JsonElement> ListedAsync(Rig rig, string id) =>
+        Result(await CallAsync(rig, rig.Window, "post.list", new { })).GetProperty("posts").EnumerateArray().Single(p => p.GetProperty("id").GetString() == id);
+
+    [Fact]
+    public async Task A_notice_whose_terminal_ended_offers_no_reply_and_leaves_once_it_is_read()
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", FileAlert(Repo("app")))).GetProperty("notice").GetProperty("id").GetString()!;
+        Assert.True((await ListedAsync(rig, id)).GetProperty("replyable").GetBoolean());
+
+        alive = false;
+        var gone = await ListedAsync(rig, id);
+        Assert.False(gone.GetProperty("replyable").GetBoolean());
+        Assert.False(gone.GetProperty("answerable").GetBoolean());
+        // Nobody has seen it, and its button still opens the file: it waits for the user until it is read.
+        Assert.True(InboxRule.IsOpen(rig.Handler.Store.Get(id)!));
+
+        Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { id } }));
+        Assert.Equal(InboxRule.PosterGoneReason, rig.Handler.Store.Get(id)!.Resolved?.Reason);
+        // It is the record now, and the button on it still works.
+        Result(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "show" }));
+        Result(await CallAsync(rig, rig.Window, "post.dismiss", new { ids = new[] { id } }));
+        Assert.DoesNotContain(rig.Handler.Store.List(), p => p.Id == id && p.InQueue);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_reply_is_still_offered_while_the_agent_can_be_resumed_or_may_not_have_ended(bool resumable)
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", FileAlert(Repo("app")))).GetProperty("notice").GetProperty("id").GetString()!;
+        alive = false;
+        rig.Handler.Store.AwaitsResume = _ => resumable;
+        rig.Handler.Store.Settled = () => resumable;
+
+        Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { id } }));
+        Assert.True((await ListedAsync(rig, id)).GetProperty("replyable").GetBoolean());
+        Assert.True(InboxRule.IsOpen(rig.Handler.Store.Get(id)!));
+
+        var frame = await CallAsync(rig, rig.Window, "post.answer", new { id, text = "run it again" });
+        if (resumable) Assert.Equal(InboxRule.Answered, Closing(frame));
+        else Assert.Equal(PostRpcHandler.StillStarting, Reason(frame));
+        Assert.Equal(!resumable, InboxRule.IsOpen(rig.Handler.Store.Get(id)!));
+
+        string? Closing(JsonElement f) { Result(f); return rig.Handler.Store.Get(id)!.Resolved?.Reason; }
+    }
+
+    [Fact]
+    public async Task A_button_that_only_tells_a_terminal_that_ended_goes_and_its_press_is_refused()
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = Repo("app"), kind = "update", title = "The nightly check is done", actions = new object[]
+            {
+                new { id = "again", label = "Run it again" }, new { id = "show", label = "Show details", effect = "open-file:/w/app/report.md" },
+            },
+        })).GetProperty("notice").GetProperty("id").GetString()!;
+        async Task<string[]> OfferedAsync() => [.. (await ListedAsync(rig, id)).GetProperty("actions").EnumerateArray().Select(a => a.GetProperty("id").GetString()!)];
+        Assert.Equal(["again", "show"], await OfferedAsync());
+
+        alive = false;
+        rig.Handler.Store.Settled = () => false;
+        Assert.Equal(["again", "show"], await OfferedAsync());
+        Assert.Equal(PostRpcHandler.StillStarting, Reason(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "again" })));
+
+        rig.Handler.Store.Settled = () => true;
+        var told = new List<string>();
+        rig.Handler.Store.Changed = p => told.Add(p.Id);
+        rig.Handler.Store.PosterGone(Agent);
+        Assert.Contains(id, told);
+        Assert.Equal(["show"], await OfferedAsync());
+        Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "again" })));
+        Assert.Null(rig.Handler.Store.Get(id)!.Pressed);
+        Result(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "show" }));
+    }
+
+    [Fact]
+    public async Task A_press_is_not_reported_as_delivered_when_the_terminal_ends_before_it_is_told()
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = Repo("app"), kind = "action", title = "Run it again?", actions = new object[] { new { id = "again", label = "Run it again" } },
+        })).GetProperty("notice").GetProperty("id").GetString()!;
+        rig.Handler.Pressed = _ => { alive = false; return false; };
+
+        Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "again" })));
+        Assert.False(InboxRule.IsOpen(rig.Handler.Store.Get(id)!));
+    }
+
+    [Fact]
+    public async Task What_the_window_tells_a_draft_by_changes_only_when_a_post_is_posted_again()
+    {
+        var rig = NewRig();
+        async Task<string> PostAsync() => Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = Repo("app"), kind = "action", key = "nightly", title = "The nightly check failed",
+        })).GetProperty("notice").GetProperty("id").GetString()!;
+        async Task<(DateTime Created, DateTime Posted)> TimesAsync(string post)
+        {
+            var wire = await ListedAsync(rig, post);
+            return (wire.GetProperty("createdAt").GetDateTime(), wire.GetProperty("postedAt").GetDateTime());
+        }
+        var id = await PostAsync();
+        var first = await TimesAsync(id);
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+        Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { id } }));
+        Assert.Equal(first, await TimesAsync(id));
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(id, await PostAsync());
+        var again = await TimesAsync(id);
+        Assert.Equal(first.Created, again.Created);
+        Assert.Equal(first.Posted + TimeSpan.FromMinutes(2), again.Posted);
+    }
+
+    [Fact]
+    public async Task A_reply_typed_while_the_terminal_ended_is_refused_and_the_notice_stops_asking()
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", FileAlert(Repo("app")))).GetProperty("notice").GetProperty("id").GetString()!;
+        alive = false;
+
+        Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.answer", new { id, text = "run it again" })));
+        var kept = rig.Handler.Store.Get(id)!;
+        Assert.Null(kept.Answer);
+        Assert.Equal(InboxRule.PosterGoneReason, kept.Resolved?.Reason);
+        Assert.Empty(rig.Mail);
+        // The next one, from a window that has not heard, is told the same and not that it was no question.
+        Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.answer", new { id, text = "run it again" })));
+    }
+
+    private static async Task<string?> WaitsAsync(Rig rig, string id) =>
+        (await ListedAsync(rig, id)).GetProperty("waits").GetString();
+
+    /// <summary>A question marks its terminal until it is dealt with: being opened only takes the alarm off.</summary>
+    [Theory]
+    [InlineData("answer")]
+    [InlineData("dismiss")]
+    [InlineData("withdraw")]
+    [InlineData("poster-gone")]
+    public async Task A_question_that_was_opened_still_waits_on_the_user_until_it_is_dealt_with(string end)
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var posted = Result(await CallAsync(rig, rig.Agent, "post.post", Question(Repo("app"))));
+        var id = posted.GetProperty("post").GetProperty("id").GetString()!;
+        Assert.Equal("new", posted.GetProperty("post").GetProperty("waits").GetString());
+
+        Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { id } }));
+        Assert.Equal("seen", await WaitsAsync(rig, id));
+
+        switch (end)
+        {
+            case "answer": Result(await CallAsync(rig, rig.Window, "post.answer", new { id, choices = new[] { "pg" } })); break;
+            case "dismiss": Result(await CallAsync(rig, rig.Window, "post.dismiss", new { ids = new[] { id } })); break;
+            case "withdraw": rig.Handler.Store.Dismiss([id], null, reason: "withdrawn"); break;
+            default: alive = false; rig.Handler.Store.PosterGone(Agent); break;
+        }
+        Assert.Equal("none", await WaitsAsync(rig, id));
+    }
+
+    private static async Task<bool> ClearedAsync(Rig rig, string id) =>
+        (await ListedAsync(rig, id)).GetProperty("cleared").GetBoolean();
+
+    /// <summary>Opening a question takes it off no list; the user's own "Mark read" does, and leaves it open to an answer.</summary>
+    [Fact]
+    public async Task A_question_stays_listed_when_it_is_opened_until_the_user_puts_it_away()
+    {
+        var rig = NewRig();
+        var id = Result(await CallAsync(rig, rig.Agent, "post.post", Question(Repo("app")))).GetProperty("post").GetProperty("id").GetString()!;
+        Assert.False(await ClearedAsync(rig, id));
+
+        Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { id } }));
+        Assert.False(await ClearedAsync(rig, id));
+
+        // Already read: putting it away is still news.
+        Assert.Equal(1, Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { id }, clear = true })).GetProperty("read").GetInt32());
+        Assert.True(await ClearedAsync(rig, id));
+        Assert.Equal("seen", await WaitsAsync(rig, id));
+
+        Result(await CallAsync(rig, rig.Window, "post.answer", new { id, choices = new[] { "pg" } }));
+        Assert.True(await ClearedAsync(rig, id));
+    }
+
+    /// <summary>What a call to act asks, and what only informs: the first stays until it is pressed, the second goes when it is read.</summary>
+    [Fact]
+    public async Task Reading_takes_off_what_only_informs_and_not_a_call_to_act()
+    {
+        var rig = NewRig();
+        async Task<string> PostAsync(string kind, string title) => Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = Repo("app"), kind, title, actions = new[] { new { id = "go", label = "Go" } },
+        })).GetProperty("notice").GetProperty("id").GetString()!;
+        var news = await PostAsync("update", "Built in 40 s");
+        var act = await PostAsync("action", "Deploy?");
+
+        Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { news, act } }));
+        Assert.Equal((true, false), (await ClearedAsync(rig, news), await ClearedAsync(rig, act)));
+
+        Result(await CallAsync(rig, rig.Window, "notice.action", new { id = act, actionId = "go" }));
+        Assert.True(await ClearedAsync(rig, act));
+    }
+
+    /// <summary>News that says its terminal is blocked stays listed while that terminal is there, and does not outlive it.</summary>
+    [Fact]
+    public void Blocked_news_that_was_read_goes_with_its_terminal()
+    {
+        var alive = true;
+        var store = new PostStore(null, _time) { IsLive = _ => alive };
+        var id = store.Add(new Post("", "folder:/w/app", "app", "update", "info", null, null, "Waiting for a key", null, null, [],
+            new PostFrom(Agent, "claude", null), default, default, null, null) { Demand = "blocked" }).Item1.Id;
+        store.MarkRead([id], null);
+        Assert.False(store.Cleared(store.Get(id)!));
+
+        alive = false;
+        Assert.True(store.Cleared(store.Get(id)!));
+    }
+
+    /// <summary>A file from before <c>ClearedAt</c> says only that a question was read: it is listed again, and what informs is not.</summary>
+    [Fact]
+    public void A_question_opened_before_the_update_is_listed_again()
+    {
+        var db = Path.Combine(_root, "posts.db");
+        var before = new PostStore(db, _time);
+        Post Add(string kind, PostAsk? ask) => before.Add(new Post("", "folder:/w/app", "app", kind, "info", null, null, "One", null, null, [],
+            new PostFrom(Agent, "claude", "claude"), default, default, null, null, Ask: ask)).Item1;
+        var question = Add("action", new PostAsk([new PostOption("a", "A", null)], [], false, false));
+        var news = Add("update", null);
+        before.MarkRead([question.Id, news.Id], null);
+        using (var file = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={db};Pooling=False"))
+        {
+            file.Open();
+            using var row = file.CreateCommand();
+            row.CommandText = "UPDATE posts SET post_json = json_remove(post_json, '$.clearedAt', '$.ClearedAt')";
+            Assert.Equal(2, row.ExecuteNonQuery());
+        }
+
+        var after = new PostStore(db, _time);
+        Assert.NotNull(after.Get(question.Id)!.ReadAt);
+        Assert.False(after.Cleared(after.Get(question.Id)!));
+        Assert.True(after.Cleared(after.Get(news.Id)!));
+
+        after.MarkRead([question.Id], null, clear: true);
+        Assert.True(new PostStore(db, _time) is { } again && again.Cleared(again.Get(question.Id)!));
+    }
+
+    /// <summary>A question asked again under its key is a new one: listed, whatever was done with the one before.</summary>
+    [Fact]
+    public void A_question_asked_again_is_listed_again()
+    {
+        var store = new PostStore(null, _time);
+        Post Ask() => store.Add(new Post("", "folder:/w/app", "app", "action", "info", null, "db", "Which?", null, null, [],
+            new PostFrom(Agent, "claude", "claude"), default, default, null, null, Ask: new PostAsk([new PostOption("a", "A", null)], [], false, false))).Item1;
+        store.MarkRead([Ask().Id], null, clear: true);
+        Assert.False(store.Cleared(Ask()));
+    }
+
+    [Theory]
+    [InlineData("""{"ids":["n1"]}""", false)]
+    [InlineData("""{"ids":["n1"],"clear":true}""", true)]
+    [InlineData("""{"ids":["n1"],"clear":"yes"}""", false)]
+    public void The_window_passes_on_whether_a_post_was_opened_or_put_away(string payload, bool clear)
+    {
+        var args = BeagleTerm.App.Handlers.ProjectMessageHandler.ReadArgs(JsonDocument.Parse(payload).RootElement)!;
+        Assert.Equal(new[] { "n1" }, (IEnumerable<string>)args["ids"]!);
+        Assert.Equal(clear, args.ContainsKey("clear"));
+    }
+
+    [Fact]
+    public async Task A_notice_that_only_informs_never_marks_its_terminal()
+    {
+        var rig = NewRig();
+        var posted = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), kind = "update", title = "Built in 40 s" }));
+        Assert.Equal("none", await WaitsAsync(rig, posted.GetProperty("notice").GetProperty("id").GetString()!));
     }
 
     [Fact]
@@ -498,6 +873,32 @@ public sealed class PostTests : IDisposable
     // ---- surfaces that ask -----------------------------------------------------------------------
 
     [Fact]
+    public async Task A_surface_answered_as_another_window_dismisses_it_is_answered_and_not_dismissed_too()
+    {
+        var rig = NewRig();
+        var surfaces = new SurfaceRpcHandler(_ => null, rig.Surfaces, rig.Handler.Store);
+        rig.Handler.UseDelivery(surfaces.Delivery);
+        rig.Handler.Delivery.IsLive = _ => true;
+        var record = new SurfaceRecord("plan", Agent, new SurfaceEmitter(Agent, "claude", "%1"), "cli", "markdown", "Ship it?", "panel",
+            JsonSerializer.SerializeToElement(new { markdown = "# Plan" }),
+            [new SurfaceAction("approve", "Approve", null, new SurfaceEffect("event", null, null), null)], "fresh", rig.Surfaces.NextSeq(),
+            DateTime.UtcNow, 512);
+        Assert.Equal(SurfaceStore.PutResult.Ok, rig.Surfaces.Put(record));
+        var post = rig.Handler.Delivery.Opened(record, Repo("app"), null, null)!;
+        var removed = rig.Surfaces.Removed;
+        rig.Surfaces.Removed = (owner, id, reason) =>
+        {
+            Assert.Equal(AnswerDelivery.Result.Delivered, rig.Handler.Delivery.Deliver(owner, id, "approve", null, postId: post.Id).Result);
+            removed?.Invoke(owner, id, reason);
+        };
+
+        Assert.True(rig.Handler.Delivery.Dismiss(Agent, "plan"));
+
+        Assert.Equal("approve", Assert.Single(await rig.Surfaces.TakeEventsAsync(Agent, "plan", Bound, CancellationToken.None)).ActionId);
+        Assert.Equal(Post.Answered, rig.Handler.Store.Get(post.Id)!.State);
+    }
+
+    [Fact]
     public async Task A_surface_its_emitter_waits_on_is_a_post_answered_from_the_post_list()
     {
         var rig = NewRig();
@@ -531,6 +932,60 @@ public sealed class PostTests : IDisposable
         var kept = await rig.Handler.AnswerAsync(new(post.Id, "approve", null, [], null, post.UpdatedAt, Id: "d-" + new string('3', 32), Origin: "h-" + new string('a', 32), Seq: 1), CancellationToken.None);
         Assert.Equal((null, "answered"), (kept.Via, kept.Reason));
         Assert.Equal(0, rig.Surfaces.EventCount(Agent));
+
+        // Asked again on the same panel: an act on it is about that question, not the first one.
+        _time.Advance(TimeSpan.FromMinutes(1));
+        var again = record with { Title = "Ship it now?", Seq = rig.Surfaces.NextSeq() };
+        Assert.Equal(SurfaceStore.PutResult.Ok, rig.Surfaces.Put(again));
+        var second = rig.Handler.Delivery.Opened(again, Repo("app"), null, null)!;
+        Assert.NotEqual(post.Id, second.Id);
+        Assert.Equal(second.Id, rig.Handler.Delivery.PostOf(Agent, new SurfaceEvent("e-1", "plan", "action", "approve", null, DateTime.UtcNow))!.Id);
+    }
+
+    private SurfaceRecord Plan(Rig rig)
+    {
+        rig.Handler.UseDelivery(new SurfaceRpcHandler(_ => null, rig.Surfaces, rig.Handler.Store).Delivery);
+        rig.Handler.Delivery.IsLive = _ => true;
+        var record = new SurfaceRecord("plan", Agent, new SurfaceEmitter(Agent, "claude", "%1"), "cli", "markdown", "Ship it?", "panel",
+            JsonSerializer.SerializeToElement(new { markdown = "# Plan" }),
+            [new SurfaceAction("approve", "Approve", null, new SurfaceEffect("event", null, null), null)], "fresh", rig.Surfaces.NextSeq(),
+            DateTime.UtcNow, 512, new SurfaceReview(SurfaceReview.Pending, DateTime.UtcNow, null, null));
+        Assert.Equal(SurfaceStore.PutResult.Ok, rig.Surfaces.Put(record));
+        return rig.Surfaces.Get(Agent, "plan")!;
+    }
+
+    /// <summary>tests/Statewalk/models/checked/answer-on-a-surface.kdl: another window dismisses it once this one's press was checked.</summary>
+    [Fact]
+    public async Task An_answer_to_a_surface_dismissed_meanwhile_is_refused_and_its_terminal_hears_only_the_dismissal()
+    {
+        var rig = NewRig();
+        var shown = Plan(rig);
+        Assert.True(rig.Handler.Delivery.Dismiss(Agent, "plan"));
+
+        Assert.Equal(AnswerDelivery.Result.Changed, rig.Handler.Delivery.Deliver(Agent, "plan", "approve", null, shown: shown).Result);
+
+        var heard = Assert.Single(await rig.Surfaces.TakeEventsAsync(Agent, "plan", Bound, CancellationToken.None));
+        Assert.Equal("dismissed", heard.Type);
+    }
+
+    /// <summary>The user answers the surface while its wait is still making the post that asks it.</summary>
+    [Fact]
+    public async Task A_surface_answered_before_its_post_is_made_is_not_asked_again()
+    {
+        var rig = NewRig();
+        var shown = Plan(rig);
+        var delivery = rig.Handler.Delivery;
+        var projectOf = delivery.ProjectOf;
+        delivery.ProjectOf = (cwd, launch) =>
+        {
+            Assert.Equal(AnswerDelivery.Result.Delivered, delivery.Deliver(Agent, "plan", "approve", null, shown: shown).Result);
+            return projectOf(cwd, launch);
+        };
+
+        Assert.Null(delivery.Opened(shown, Repo("app"), null, null));
+
+        Assert.Null(rig.Handler.Store.OpenIn(Agent, "plan"));
+        Assert.Equal("approve", Assert.Single(await rig.Surfaces.TakeEventsAsync(Agent, "plan", Bound, CancellationToken.None)).ActionId);
     }
 
     // ---- migration -------------------------------------------------------------------------------

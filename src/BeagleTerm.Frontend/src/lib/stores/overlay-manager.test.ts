@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /**
  * Detaching a desktop must not end its agent chats.
@@ -73,6 +73,8 @@ function emit(type: string, payload: unknown) {
 }
 
 import { tick } from 'svelte';
+import { editedFile } from '$lib/utils/editor-file';
+import { editRounds } from './edit-rounds.svelte';
 import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRestore, chatsToRecheck } from './overlay-manager.svelte';
 import { createDesktopOverlayState, agentChatLabel } from './desktop-overlay.svelte';
 import { chatActivityState, chatNeedsClock } from './ai-chat.svelte';
@@ -80,6 +82,9 @@ import { STALL_AFTER_MS } from '$lib/utils/activity-state';
 import { heardDisconnect, resetHeardDisconnects } from './user-open';
 import { desktopStore } from './desktop.svelte';
 import { agentProcesses } from './agent-processes.svelte';
+
+// Ends the requests a test leaves open, which would otherwise run out during a later test or file.
+afterEach(() => desktopStore.cleanup());
 
 function restoreTwoDesktops() {
   emit('desktop:restored', {
@@ -266,6 +271,25 @@ describe('overlay lifetime across detach and shutdown', () => {
    * process when no owner is given, so opening the same path from the file tree with another
    * tab in front used to reset editorContent/editorDirty — silently dropping the dirty buffer.
    */
+  it('opens a thread behind the chat it came from, under its own title; a typed /claude comes to the front', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    const desktop = () => desktopStore.desktops.find((d) => d.id === 'd1')!;
+    manager.handlePtyRequest(overlay, { type: 'claude', args: [] });
+    const front = desktop().foregroundProcessId;
+    expect(front).toBe(overlay.chatsOf('claude')[0].processId);
+
+    manager.handlePtyRequest(overlay, {
+      type: 'claude', args: [], ownerProcessId: front,
+      thread: { threadOf: 'chat-1', threadItem: 'item-1', title: 'rename the flag' }
+    });
+
+    const thread = overlay.chatsOf('claude')[1];
+    expect(thread.processId).toBeTruthy();
+    expect(desktop().foregroundProcessId).toBe(front);
+    expect(desktop().processes.find((p) => p.id === thread.processId)?.name).toBe('rename the flag');
+  });
+
   it('keeps the dirty buffer when the same file is reopened under another owner', () => {
     const manager = createOverlayManager(() => {});
     const overlay = manager.getOrCreateOverlay('d1');
@@ -509,6 +533,72 @@ describe('overlay lifetime across detach and shutdown', () => {
     expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: keptId });
   });
 
+  it('opening another file over unsaved edits keeps them for the next open, as closing does', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openEditor(overlay, '/notes.md', { ownerProcessId: 'p' });
+    manager.updateEditorBuffer(overlay, 'half-written', true);
+
+    manager.openEditor(overlay, '/other.md', { ownerProcessId: 'p' });
+    expect(overlay.editorContent).toBeNull();
+    expect(overlay.editorDirty).toBe(false);
+    expect(mockSend).toHaveBeenCalledWith('desktop:recordAttachment', expect.objectContaining({
+      desktopId: 'd1', payload: expect.objectContaining({ path: '/notes.md', draft: 'half-written', kept: true })
+    }));
+
+    manager.openEditor(overlay, '/notes.md', { ownerProcessId: 'p' });
+    expect(overlay.editorContent).toBe('half-written');
+    expect(overlay.editorDirty).toBe(true);
+  });
+
+  /** An editor opened on /a.txt, saved as /b.txt, then edited further. */
+  function savedAsAnother() {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openEditor(overlay, '/a.txt', { ownerProcessId: 'p' });
+    manager.updateEditorIdentity(overlay, { resolvedPath: '/b.txt', baseVersion: 'sha256:b', textEncoding: null, newline: null, savedAs: true });
+    manager.updateEditorBuffer(overlay, 'more for b', true);
+    return { manager, overlay };
+  }
+
+  it('text written after Save As belongs to the new file: closing keeps it there, not under the first one', () => {
+    const { manager, overlay } = savedAsAnother();
+    expect(editedFile(overlay)).toBe('/b.txt');
+    manager.closeEditor(overlay);
+
+    manager.openEditor(overlay, '/a.txt', { ownerProcessId: 'p' });
+    expect(overlay.editorIdentity).toBeNull();
+    expect(overlay.editorContent).toBeNull();
+
+    manager.openEditor(overlay, '/b.txt', { ownerProcessId: 'p' });
+    expect(overlay.editorContent).toBe('more for b');
+    expect(overlay.editorIdentity).toMatchObject({ resolvedPath: '/b.txt', baseVersion: 'sha256:b' });
+  });
+
+  it('opening the first file again after Save As opens that file, in an editor that starts afresh', () => {
+    const { manager, overlay } = savedAsAnother();
+    const generation = overlay.editorGeneration;
+    manager.openEditor(overlay, '/a.txt', { ownerProcessId: 'p' });
+    expect(editedFile(overlay)).toBe('/a.txt');
+    expect(overlay.editorIdentity).toBeNull();
+    expect(overlay.editorContent).toBeNull();
+    expect(overlay.editorGeneration).toBe(generation + 1);
+  });
+
+  it('a program waiting for the first file goes on waiting when the editor returns to it, and hears when it does not', () => {
+    const closed = vi.spyOn(editRounds, 'closed');
+    const back = savedAsAnother();
+    back.manager.openEditor(back.overlay, '/a.txt', { ownerProcessId: 'p' });
+    expect(closed).not.toHaveBeenCalled();
+
+    const away = savedAsAnother();
+    closed.mockClear();
+    away.manager.openEditor(away.overlay, '/b.txt', { ownerProcessId: 'p' });
+    expect(closed).toHaveBeenCalledExactlyOnceWith('d1', '/a.txt');
+    expect(away.overlay.editorContent).toBe('more for b');
+    closed.mockRestore();
+  });
+
   it('a clean editor keeps nothing when it closes', () => {
     const manager = createOverlayManager(() => {});
     const overlay = manager.getOrCreateOverlay('d1');
@@ -522,9 +612,10 @@ describe('overlay lifetime across detach and shutdown', () => {
   it('a kept draft restored after a reload is not opened, and comes back when its file is', () => {
     const manager = createOverlayManager(() => {});
     const overlay = manager.getOrCreateOverlay('d1');
-    manager.restoreKeptDraft('d1', { kind: 'editor', path: '/notes.md', draft: 'from before the reload', ownerProcessId: 'p', kept: true });
+    manager.restoreKeptDraft('d1', { kind: 'editor', path: '/notes.md', draft: 'from before the reload', ownerProcessId: 'p', kept: true, attachmentId: 'editor-kept:d1:as-recorded' });
     expect(overlay.editingFilePath).toBeNull();
     manager.openEditor(overlay, '/notes.md', { ownerProcessId: 'p' });
+    expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'editor-kept:d1:as-recorded' });
     expect(overlay.editorContent).toBe('from before the reload');
     expect(overlay.editorDirty).toBe(true);
   });

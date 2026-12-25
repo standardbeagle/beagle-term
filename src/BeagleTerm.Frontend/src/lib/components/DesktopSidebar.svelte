@@ -8,10 +8,16 @@
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { messagesMenuItem, terminalIdsOf } from '$lib/stores/terminal-marks';
   import { railStore, railGraph } from '$lib/stores/rail.svelte';
-  import { send } from '$lib/stores/messages';
+  import { onConnectionChange, send } from '$lib/stores/messages';
   import { loadUiPrefs } from '$lib/stores/ui-prefs';
+  import {
+    RAIL_HOME_TAB, RAIL_PREF_TABS, arrangeRail, moveTab, noArrangement, orderTabs, parseArrangement, resetArrangement, setTabHidden,
+    type RailArrangement
+  } from '$lib/utils/rail-arrange';
+  import { contributeLeaderGroup } from '$lib/leader/tree';
   import DesktopTree from './rail/DesktopTree.svelte';
   import LensTabs, { type RailLens } from './rail/LensTabs.svelte';
+  import RailArrange from './rail/RailArrange.svelte';
   import RailIcon from './rail/rail-icons.svelte';
   import NotOpenSection from './rail/NotOpenSection.svelte';
   import EndedSurfacesSection from './rail/EndedSurfacesSection.svelte';
@@ -98,6 +104,135 @@
     { id: 'fleet', label: 'Fleet', icon: 'fleet', tip: 'Fleet — shared machines: load per host, what agents hold or wait for' }
   ]);
 
+  /** Aborted when the sidebar goes: its preference requests answer nobody. */
+  const lifetime = new AbortController();
+
+  // --- The user's arrangement of them (rail-arrange.ts) ---------------------------------------------
+  /** The open tab. */
+  let lens = $state('sessions');
+  let arrangement = $state<RailArrangement>(noArrangement());
+  /** What the user did before the saved arrangement arrived: done again to that one, and only then saved. */
+  let early: ((arr: RailArrangement) => RailArrangement)[] = [];
+  let arrangementLoad: 'loading' | 'loaded' | 'failed' = 'loading';
+  const tabs = $derived(arrangeRail(LENSES, arrangement, { selected: lens, needsUser: (t) => !!t.count }));
+  let arrangeAt = $state<DOMRect | null>(null);
+  let arrangeFrom: HTMLElement | null = null;
+
+  function arrange(edit: (arr: RailArrangement) => RailArrangement) {
+    arrangement = edit(arrangement);
+    if (arrangementLoad === 'loaded') return saveArrangement();
+    early.push(edit);
+    if (arrangementLoad === 'failed') loadArrangement();
+  }
+
+  function saveArrangement() {
+    send('ui:pref:set', { key: RAIL_PREF_TABS, value: JSON.stringify(arrangement) });
+  }
+
+  function loadArrangement() {
+    arrangementLoad = 'loading';
+    void loadUiPrefs([RAIL_PREF_TABS], (_key, value) => {
+      arrangementLoad = 'loaded';
+      arrangement = early.reduce((arr, edit) => edit(arr), parseArrangement(value));
+      if (early.length > 0) saveArrangement();
+      early = [];
+    }, { signal: lifetime.signal, label: 'sidebar-tabs' }).then((ok) => { if (!ok) arrangementLoad = 'failed'; });
+  }
+
+  // What was done while the saved arrangement could not be read is on screen and not saved: read it once the wire is back.
+  onMount(() => onConnectionChange(({ status }) => {
+    if (status === 'connected' && arrangementLoad === 'failed' && early.length > 0) loadArrangement();
+  }));
+
+  function hideTab(id: string, hidden: boolean) {
+    arrange((arr) => setTabHidden(arr, id, hidden));
+    if (!hidden) return;
+    // The open tab is always in the bar, so hiding it goes to the desktops.
+    if (lens === id) selectLens(RAIL_HOME_TAB);
+    const tab = LENSES.find((l) => l.id === id);
+    if (tab?.count) railStore.notice(`${tab.label} will stay visible until you’ve dealt with the waiting items.`);
+  }
+
+  /** One step past the tab the user sees beside it: in the bar one that is shown, in the panel any. */
+  function stepTab(id: string, step: 1 | -1, where: 'bar' | 'panel') {
+    const all = LENSES;
+    const known = all.map((l) => l.id);
+    const now = { selected: lens, needsUser: (t: RailLens) => !!t.count };
+    // Asked of the arrangement it is done to: a saved one that arrives later can hide another neighbour.
+    const seenIn = (arr: RailArrangement) => (where === 'panel' ? all : arrangeRail(all, arr, now).shown);
+    arrange((arr) => moveTab(known, arr, id, step, seenIn(arr).map((l) => l.id)));
+    const among = seenIn(arrangement);
+    const at = orderTabs(among, arrangement).findIndex((l) => l.id === id);
+    railStore.say(`${among.find((l) => l.id === id)?.label} moved to position ${at + 1} of ${among.length}.`);
+  }
+
+  async function openArrange() {
+    const at = document.activeElement as HTMLElement | null;
+    arrangeFrom = at?.closest('.context-menu') ? menuOpener : at;
+    setCollapsed(false);
+    await tick();
+    const header = navEl?.querySelector('.sidebar-header')?.getBoundingClientRect();
+    const button = navEl?.querySelector('.new-btn')?.getBoundingClientRect();
+    if (!header || !button) return;
+    // Below where the tabs' own line goes (this one, its gap, that one, the padding): the bar it changes stays in
+    // sight, and the panel doesn't jump under the pointer when hiding a tab makes room for the words.
+    const bottom = Math.max(header.bottom, button.bottom + button.height + 14);
+    arrangeAt = new DOMRect(header.left, header.top, header.width, bottom - header.top);
+  }
+
+  function closeArrange(returnFocus: boolean) {
+    arrangeAt = null;
+    if (!returnFocus) return;
+    // What opened it can be gone: the More button, once every tab is back.
+    if (arrangeFrom?.isConnected && arrangeFrom !== document.body) arrangeFrom.focus();
+    else navEl?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+  }
+
+  const arrangeItem = (): ContextMenuItem => ({ label: 'Arrange tabs…', action: () => void openArrange(), separatorBefore: true });
+
+  let moreOpen = $state(false);
+
+  function openMore(button: HTMLButtonElement) {
+    const at = button.getBoundingClientRect();
+    button.focus();
+    moreOpen = true;
+    openContextMenu({
+      x: at.left, y: at.bottom + 4,
+      items: [...tabs.more.map((t) => ({ label: t.label, title: t.tip, action: () => showTab(t.id) })), arrangeItem()]
+    });
+  }
+
+  /** A tab chosen under More joins the bar, and the keyboard goes to it: the More button can go with the choice. */
+  function showTab(id: string) {
+    selectLens(id);
+    void tick().then(() => navEl?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
+  }
+
+  function openTabMenu(e: MouseEvent, id: string) {
+    e.preventDefault();
+    const at = tabs.shown.findIndex((t) => t.id === id);
+    const hidden = arrangement.hidden.includes(id);
+    openContextMenu({
+      x: e.clientX, y: e.clientY,
+      items: [
+        { label: 'Move left', disabled: at <= 0, action: () => stepTab(id, -1, 'bar') },
+        { label: 'Move right', disabled: at === tabs.shown.length - 1, action: () => stepTab(id, 1, 'bar') },
+        hidden
+          ? { label: 'Keep in the sidebar', action: () => hideTab(id, false) }
+          : { label: 'Hide', disabled: id === RAIL_HOME_TAB, action: () => hideTab(id, true) },
+        arrangeItem()
+      ]
+    });
+  }
+
+  $effect(() => contributeLeaderGroup({
+    id: 'view', label: 'view', mnemonic: 'v',
+    items: [{
+      id: 'rail:arrange', label: 'Arrange sidebar tabs', detail: 'Order them, or put some under More', mnemonic: 'a', seed: 0.5,
+      run: () => void openArrange()
+    }]
+  }));
+
   let overlayManager: ReturnType<typeof getOverlayManager> | undefined;
   try {
     overlayManager = getOverlayManager();
@@ -141,8 +276,9 @@
 
   /** Ctrl+PageUp / Ctrl+PageDown anywhere in the rail (§5.1). */
   function stepLens(step: 1 | -1) {
-    const at = LENSES.findIndex((l) => l.id === lens);
-    selectLens(LENSES[(at + step + LENSES.length) % LENSES.length].id);
+    const bar = tabs.shown;
+    const at = bar.findIndex((l) => l.id === lens);
+    selectLens(bar[(at + step + bar.length) % bar.length].id);
     void tick().then(() => focusRail());
   }
 
@@ -171,7 +307,7 @@
       return false;
     }
     if (entry.open && actGoes(entry.open)) {
-      performInboxAct(entry.open, { chats: overlayManager, focusWork: onFocusWork, say: (t) => railStore.say(t) });
+      performInboxAct(entry.open, { chats: overlayManager, focusWork: onFocusWork, say: (t) => railStore.say(t), notice: (t) => railStore.notice(t) });
       return true;
     }
     setCollapsed(false);
@@ -223,6 +359,9 @@
   let prefsLoaded = $state(false);
   /** The user's choice, stored (`sidebar.collapsed`). */
   let collapsedPref = $state(false);
+  /** Changed here before the stored one arrived: the user's stands, and is saved once it has. */
+  let widthTouched = false;
+  let collapsedTouched = false;
   /** The window's width, for {@link railCrowdsWork}. */
   let windowWidth = $state(typeof window === 'undefined' ? 0 : window.innerWidth);
   /** Opened over the work while the window is too narrow to give the rail its width. Never stored. */
@@ -233,7 +372,10 @@
   const overlaid = $derived(crowded && openOver);
   function setCollapsed(value: boolean) {
     if (crowded) openOver = !value;
-    else collapsedPref = value;
+    else {
+      collapsedTouched = true;
+      collapsedPref = value;
+    }
   }
   // A window that stops (or starts) being narrow drops an opening made for the other width.
   $effect(() => {
@@ -241,15 +383,18 @@
     untrack(() => { openOver = false; });
   });
   // Opened over the work, it goes when the user goes back to the work: another desktop chosen, a press outside it.
+  // The first desktop to arrive at start is nobody's choice: a rail opened while they loaded stays open.
+  let desktopBefore: string | null = null;
   $effect(() => {
-    void desktopStore.activeDesktopId;
-    untrack(() => { openOver = false; });
+    const now = desktopStore.activeDesktopId;
+    if (desktopBefore !== null && now !== desktopBefore) untrack(() => { openOver = false; });
+    desktopBefore = now;
   });
   let navEl: HTMLElement | undefined = $state();
   function closeOverOnOutsidePress(e: PointerEvent) {
     if (!overlaid || !navEl || !(e.target instanceof Node) || navEl.contains(e.target)) return;
     // A menu or popover the rail opened is drawn outside it (ContextMenu, ConnectionsPopover): still the rail's.
-    if (contextMenu || connectionsOpen) return;
+    if (contextMenu || connectionsOpen || arrangeAt) return;
     openOver = false;
   }
 
@@ -265,7 +410,8 @@
   /**
    * The keyboard goes back to the row the menu was opened on, unless the item already sent it
    * somewhere: it was on the menu, which is gone, and was left on nothing. A focus the item asked
-   * for and that has yet to land (center-focus.svelte.ts) still lands.
+   * for and that has yet to land (center-focus.svelte.ts) still lands. A tab (or More) that went with
+   * the choice leaves it to the open tab.
    */
   function closeContextMenu() {
     const back = menuOpener;
@@ -274,9 +420,15 @@
       const at = document.activeElement;
       return !at || at === document.body || !!at.closest('.context-menu');
     };
-    const giveBack = () => { if (lost() && back?.isConnected) back.focus({ preventScroll: true }); };
+    const ofBar = !!back?.closest('.lens-bar');
+    const giveBack = () => {
+      if (!lost()) return;
+      const to = back?.isConnected ? back : ofBar ? navEl?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') : null;
+      to?.focus({ preventScroll: true });
+    };
     giveBack();
     contextMenu = null;
+    moreOpen = false;
     // Docking can move the row in the list, and a moved element loses the focus.
     void tick().then(giveBack);
   }
@@ -286,7 +438,6 @@
   /** A new profile to start Manage Connections on: the host the picker's "Save as profile…" named. */
   let editorDraft = $state<Partial<ConnectionProfile> | null>(null);
   let newBtnEl: HTMLButtonElement | undefined = $state();
-  let lens = $state('sessions');
 
 
   // --- Hosts (§4.2): the footer strip, its popover, and the doctor a Diagnose… opens -------------
@@ -411,22 +562,22 @@
     // arrived. A key that fails or goes silent leaves it false (nothing is persisted this
     // session) rather than overwriting a stored value nobody read; the requests are correlated
     // and bounded, so that is now an outcome instead of a wait that never ends.
-    const lifetime = new AbortController();
     void loadUiPrefs([PREF_KEY_INTRO], (_key, value) => {
       introLoaded = true;
       // Switched before the answer came: already retired, and now persisted.
       if (introSeen && value !== 'true' && lens !== 'sessions') send('ui:pref:set', { key: PREF_KEY_INTRO, value: 'true' });
       else introSeen = value === 'true';
     }, { signal: lifetime.signal, label: 'sidebar-intro' });
+    loadArrangement();
     void loadUiPrefs([PREF_KEY_WIDTH, PREF_KEY_COLLAPSED], (key, value) => {
       if (value == null) return;
       if (key === PREF_KEY_WIDTH) {
         // A stored width is the user's choice and is kept, clamped to today's range (§7.7): the
         // 264 default is for a fresh install, not a reason to override a width someone dragged.
         const w = clampStoredRailWidth(value);
-        if (w !== null) sidebarWidth = w;
+        if (w !== null && !widthTouched) sidebarWidth = w;
       } else if (key === PREF_KEY_COLLAPSED) {
-        collapsedPref = value === 'true';
+        if (!collapsedTouched) collapsedPref = value === 'true';
       }
     }, { signal: lifetime.signal, label: 'sidebar' }).then((complete) => {
       if (complete) prefsLoaded = true;
@@ -461,6 +612,7 @@
         finish();
         return;
       }
+      widthTouched = true;
       sidebarWidth = Math.min(MAX_WIDTH, rawWidth);
     }
 
@@ -480,6 +632,7 @@
   $effect(() => () => stopDrag?.());
 
   function handleResizeDblClick() {
+    widthTouched = true;
     sidebarWidth = DEFAULT_WIDTH;
   }
 
@@ -534,7 +687,14 @@
     <div class="sidebar-header">
       {@render menuButton?.()}
       {#if !collapsed}
-        <LensTabs lenses={LENSES} selected={lens} onSelect={selectLens} />
+        <LensTabs
+          lenses={tabs.shown}
+          selected={lens}
+          onSelect={selectLens}
+          onMore={tabs.more.length > 0 ? openMore : undefined}
+          {moreOpen}
+          onTabMenu={openTabMenu}
+        />
       {/if}
       <button
         type="button"
@@ -632,6 +792,7 @@
             bind:this={projectsLens}
             {onFocusWork}
             onLeave={onLeaveRail}
+            onPlanOpen={() => { openOver = false; }}
             onMenu={(x, y, items) => openContextMenu({ x, y, items })}
           />
         </div>
@@ -741,6 +902,18 @@
   />
 {/if}
 
+{#if arrangeAt}
+  <RailArrange
+    tabs={orderTabs(LENSES, arrangement)}
+    {arrangement}
+    anchorRect={arrangeAt}
+    onHide={hideTab}
+    onMove={(id, step) => stepTab(id, step, 'panel')}
+    onReset={() => arrange((arr) => resetArrangement(LENSES.map((l) => l.id), arr))}
+    onClose={closeArrange}
+  />
+{/if}
+
 {#if connectionsOpen && stripEl}
   <ConnectionsPopover
     rows={hostRows}
@@ -825,6 +998,12 @@
     align-items: center;
     gap: 6px;
     padding: 8px 8px 6px;
+    /* The tabs take a line of their own when their words fit there and not beside the buttons (LensTabs). */
+    flex-wrap: wrap;
+  }
+
+  .new-btn {
+    margin-left: auto;
   }
 
   /* Five tab icons between the menu and New: at the usual spacing they touch in the narrowest rail, and the Inbox's
@@ -836,9 +1015,13 @@
     }
   }
 
+  .sidebar.collapsed .new-btn {
+    margin-left: 0;
+  }
+
   .sidebar.collapsed .sidebar-header {
     /* 48px holds one button across: the menu stacks over New. */
-    flex-direction: column;
+    flex-flow: column nowrap;
     justify-content: center;
     padding: 8px 0 6px;
   }

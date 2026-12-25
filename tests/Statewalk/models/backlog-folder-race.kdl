@@ -1,0 +1,91 @@
+// Where a backlog item works when somebody may already be in its project's folder (BacklogService.TryStartNextAsync;
+// docs/design/backlog/DESIGN.md §5.1, docs/design/chat-threads.md §3.6). Two agents in one folder overwrite each other's edits.
+//
+// The protection: every agent on the host counts, whoever started it (another item, a chat, a terminal), and the folder is
+// looked at last, just before the item starts. Asking the item's source and booking capacity take seconds, and an agent
+// opened in that time counts too. With somebody in the folder, a git project gives the item a copy of its own; without git
+// there is no copy, so the item waits and is tried again; that is also asked first, before anything is claimed for it.
+//
+// Safety: the backlog never starts an item beside another agent (`one-agent-per-folder`). An agent the user opens where an
+// item already works is the user's own choice and is not refused.
+// Without the protection only other items are counted, and statewalk check finds: opens, begin, startsBeside.
+//
+// Driven with one pause point, none in the product: the item's source (BacklogService.Claim) answers when the step says so.
+model "backlog-folder-race"
+fixture "two-items-in-one-project"
+
+actor "daemon" role="daemon"
+
+machine "Project" {
+    state "Git" initial=#true terminal=#true observe="the folder is in git"
+    state "Plain" terminal=#true observe="the folder is not in git"
+    instance "project"
+
+    action "withoutGit" environment=#true description="the project is not in git" {
+        move from="Git" to="Plain"
+        roles "daemon"
+        requires "count(Item, Queued) == 2 and mine is Away" bound=#true
+    }
+}
+
+machine "Agent" {
+    state "Away" initial=#true terminal=#true observe="no agent of the user's works in the folder"
+    state "There" terminal=#true observe="an agent the user started works in the folder"
+    instance "mine"
+
+    action "opens" environment=#true description="the user starts an agent in the folder" {
+        move from="Away" to="There"
+        roles "daemon"
+    }
+    action "closes" environment=#true description="that agent ends" {
+        move from="There" to="Away"
+        roles "daemon"
+    }
+}
+
+machine "Item" {
+    state "Queued" initial=#true terminal=#true observe="it waits in the backlog"
+    state "Starting" observe="its source is being asked; nothing runs yet"
+    state "InFolder" terminal=#true observe="it works in the project's folder, and nobody else was there when it started"
+    state "InCopy" terminal=#true observe="it works in a copy of its own"
+    state "Beside" terminal=#true observe="it was started in the folder with another agent in it"
+    state "Ended" terminal=#true observe="it is over"
+    instance "one"
+    instance "two"
+
+    action "begin" environment=#true description="its turn comes, and its source is asked" {
+        move from="Queued" to="Starting"
+        roles "daemon"
+        requires "count(Item, Starting) == 0 and (project is Git or (mine is Away and count(Item, InFolder) == 0))" bound=#true
+    }
+    action "putOff" environment=#true description="its turn comes, but somebody is in a folder that cannot be copied: its source is not asked" {
+        move from="Queued" to="Queued"
+        roles "daemon"
+        requires "count(Item, Starting) == 0 and project is Plain and (mine is There or count(Item, InFolder) > 0)" bound=#true
+    }
+    action "startsInFolder" environment=#true description="nobody is in the folder: it works there" {
+        move from="Starting" to="InFolder"
+        roles "daemon"
+        requires "mine is Away and count(Item, InFolder) == 0" bound=#true
+    }
+    action "startsInCopy" environment=#true description="somebody is in the folder: it gets a copy" {
+        move from="Starting" to="InCopy"
+        roles "daemon"
+        requires "project is Git and (mine is There or count(Item, InFolder) > 0)" bound=#true
+    }
+    action "waits" environment=#true description="somebody came to the folder meanwhile and it cannot be copied: it goes back and says why" {
+        move from="Starting" to="Queued"
+        roles "daemon"
+        requires "project is Plain and (mine is There or count(Item, InFolder) > 0)" bound=#true
+    }
+    action "endsInFolder" environment=#true description="its agent ends, and the folder is free of it" {
+        move from="InFolder" to="Ended"
+        roles "daemon"
+    }
+    action "endsInCopy" environment=#true description="its agent ends" {
+        move from="InCopy" to="Ended"
+        roles "daemon"
+    }
+}
+
+invariant "one-agent-per-folder" "count(Item, Beside) == 0"

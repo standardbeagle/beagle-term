@@ -9,8 +9,9 @@
  *   dismissed yet. The daemon decides those facts (`answerable`, `readAt`, `resolved`, `dismissedAt`), so an
  *   answer given anywhere (another window, the phone, the post column) takes the card out here too
  *   (docs/design/shared-attention.md);
- * - its live displays (pinned notes, panels — surfaces whose `ownerProcessId` is one of those ids) that do not
- *   ask anything: a surface that asks is a post, and is shown as one.
+ * - its live displays (pinned notes — surfaces whose `ownerProcessId` is one of those ids) that do not ask
+ *   anything: a surface that asks is a post, and is shown as one. Its panels are its pane's tabs (PaneTabs):
+ *   AgentCarousel leaves them out before it asks here.
  *
  * Ownership is the existing linkage, nothing new: the same owner ids the pane's surface strip and post marker
  * already use (`surfaceOwnersOf` in Terminal.svelte).

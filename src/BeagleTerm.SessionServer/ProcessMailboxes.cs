@@ -69,6 +69,9 @@ internal sealed class ProcessMailboxes
     /// </summary>
     internal sealed record Receipt(string To, string? ToProcessId, string State, DateTime At, string? Via);
 
+    /// <summary>How a message was read when the agent itself said so (<c>bctl msg ack</c>, <c>message_ack</c>), not the reader that handed it over.</summary>
+    internal const string ByName = "ack";
+
     internal const string Queued = "queued";
     internal const string Read = "read";
     internal const string Dropped = "dropped";
@@ -103,9 +106,10 @@ internal sealed class ProcessMailboxes
 
     /// <summary>
     /// <c>Duplicate</c>: this recipient was already sent this id; nothing is added. <c>NotSaved</c>: it could not be
-    /// written to disk. <c>Upgrading</c>: this daemon is handing over to its successor.
+    /// written to disk. <c>Upgrading</c>: this daemon is handing over to its successor. <c>BeingGiven</c>: an answer that is being
+    /// written to a wait (<see cref="HoldAnswers"/>): it is mailed when that reply is lost.
     /// </summary>
-    internal enum EnqueueResult { Ok, MailboxFull, StoreFull, Duplicate, NotSaved, Upgrading }
+    internal enum EnqueueResult { Ok, MailboxFull, StoreFull, Duplicate, NotSaved, Upgrading, BeingGiven }
 
     /// <summary>Who is reading: its connection, and whether a reply can still reach it.</summary>
     internal sealed record Reader(string Id, Func<bool> IsAlive);
@@ -230,6 +234,14 @@ internal sealed class ProcessMailboxes
     internal Func<string, bool> Keeps { get; set; } = _ => false;
 
     /// <summary>
+    /// Whether what the user says to this process is kept once it has ended, though nobody can resume its agent: what it asked
+    /// stays open (<see cref="ConversationFollow.KeepAsked"/>). What a process sent it is not: that one is told it was not read.
+    /// </summary>
+    internal Func<string, bool> KeepsUsers { get; set; } = _ => false;
+
+    private bool IsKept(Message m) => MailboxStore.KeyOf(m) is var process && (Keeps(process) || (m.From?.ProcessId is null && KeepsUsers(process)));
+
+    /// <summary>
     /// Raised, outside the lock, with the processes that ended with mail whose sender can be told: that mail is held until it
     /// was (<see cref="DropHeld"/>), so a daemon that goes down in between still tells. Null: it is dropped at once.
     /// </summary>
@@ -252,6 +264,7 @@ internal sealed class ProcessMailboxes
         {
             if (StateLocked(message) is Queued or Read) return EnqueueResult.Duplicate;
             if (_frozen) return EnqueueResult.Upgrading;
+            if (IsGivenLocked(message)) return EnqueueResult.BeingGiven;
             if (!HasRoomLocked(message)) return EnqueueResult.StoreFull;
             _boxes.TryGetValue(message.To, out var box);
             if (box is null && _boxes.Count >= MaxMailboxes) return EnqueueResult.StoreFull;
@@ -469,19 +482,20 @@ internal sealed class ProcessMailboxes
                 removed += read.Count;
             }
         if (removed > 0) Changed?.Invoke();
+        TellHeard();
         return removed;
     }
 
     /// <summary>
     /// Removes the named messages (or all, when <paramref name="ids"/> is null), recording each as read
-    /// <paramref name="via"/> (<c>ack</c>, or how the reader says it took them: <c>recv</c>, <c>hook</c>, <c>socket</c>).
+    /// <paramref name="via"/> (<see cref="ByName"/>, or how the reader says it took them: <c>recv</c>, <c>hook</c>, <c>socket</c>).
     /// </summary>
     public int Ack(string address, IReadOnlyCollection<string>? ids, string via = "ack")
     {
         int removed;
         lock (_lock)
         {
-            removed = _boxes.TryGetValue(address, out var box) ? ReadLocked(box, i => ids is null || ids.Contains(i.Message.Id), via) : 0;
+            removed = _boxes.TryGetValue(address, out var box) ? ReadLocked(box, i => ids is null || ids.Contains(i.Message.Id), via, named: ids is not null) : 0;
         }
         if (removed > 0) Changed?.Invoke();
         TellHeard();
@@ -509,19 +523,25 @@ internal sealed class ProcessMailboxes
 
     /// <summary>
     /// Read, as the reader says. An answer handed to an agent that says when its turns end is only <see cref="Item.Shown"/>, however
-    /// it read it (a hook, <c>message_read</c>): a turn that is interrupted, crashes or is compacted away has not heard it. An
-    /// agent without such hooks has heard it when it reads it.
+    /// it read it (a hook, <c>message_read</c>): a turn that crashes or is compacted away has not heard it. An
+    /// agent without such hooks has heard it when it reads it. An agent that acks an answer itself (<see cref="ByName"/>), by its id
+    /// (<paramref name="named"/>) or with all it was shown, says it has it: heard, whatever becomes of the turn.
     /// </summary>
-    private int ReadLocked(Box box, Predicate<Item> which, string via)
+    private int ReadLocked(Box box, Predicate<Item> which, string via, bool named = false)
     {
-        var shown = 0;
-        if (box.SaysTurnEnds)
-            foreach (var i in box.Items.Where(i => AnswerOf(i.Message) is not null && which(i)))
-            {
-                if (!i.Shown) shown++;
-                (i.Shown, i.OfferedTo, i.WillAck) = (true, null, false);
-            }
-        return shown + RemoveLocked(box, i => which(i) && !i.Shown, Read, via);
+        var byName = via == ByName;
+        List<Item> unsettled = box.SaysTurnEnds
+            ? box.Items.FindAll(i => AnswerOf(i.Message) is not null && which(i) && !(byName && (named || i.Shown)))
+            : [];
+        var read = RemoveLocked(box, i => which(i) && !unsettled.Contains(i), Read, via);
+        // Left of an ack of everything: answers this agent was never shown. They stay unread.
+        if (byName) return read;
+        foreach (var i in unsettled)
+        {
+            if (!i.Shown) read++;
+            (i.Shown, i.OfferedTo, i.WillAck) = (true, null, false);
+        }
+        return read;
     }
 
     /// <summary>This agent says when its turns end.</summary>
@@ -550,7 +570,7 @@ internal sealed class ProcessMailboxes
         TellHeard();
     }
 
-    /// <summary>The turn that was shown them did not end (interrupted, crashed), or its context was compacted: unread again.</summary>
+    /// <summary>The conversation that was shown them starts anew (a crash, a resume, a compaction): unread again.</summary>
     internal void ShowAgain(string address)
     {
         lock (_lock)
@@ -559,6 +579,37 @@ internal sealed class ProcessMailboxes
             foreach (var i in box.Items) i.Shown = false;
         }
         Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// These answers are being written to a wait: until the result is disposed no reader is handed them too, and none is added. What
+    /// <see cref="Withdraw"/> did not take by then is mail again.
+    /// </summary>
+    internal IDisposable HoldAnswers(IReadOnlyCollection<string> eventIds)
+    {
+        var hold = new AnswerHold(this);
+        lock (_lock)
+        {
+            _given[hold.Id] = [.. eventIds];
+            foreach (var i in _boxes.Values.SelectMany(b => b.Items))
+                if (i.Free && AnswerOf(i.Message) is { } a && eventIds.Contains(a.EventId)) (i.OfferedTo, i.WillAck) = (hold.Id, false);
+        }
+        return hold;
+    }
+
+    /// <summary>The answers now being written to a wait, by <see cref="AnswerHold.Id"/>.</summary>
+    private readonly Dictionary<string, HashSet<string>> _given = new(StringComparer.Ordinal);
+
+    private bool IsGivenLocked(Message m) => AnswerOf(m) is { } a && _given.Values.Any(ids => ids.Contains(a.EventId));
+
+    private sealed class AnswerHold(ProcessMailboxes store) : IDisposable
+    {
+        public readonly string Id = Guid.NewGuid().ToString("N");
+        public void Dispose()
+        {
+            lock (store._lock) store._given.Remove(Id);
+            store.Release(Id);
+        }
     }
 
     /// <summary>A wait took these answers: they are not mail any more.</summary>
@@ -596,6 +647,12 @@ internal sealed class ProcessMailboxes
     internal string? StateOf(string id, string process)
     {
         lock (_lock) return _receipts.TryGetValue(id, out var by) && by.TryGetValue(process, out var r) ? r.State : null;
+    }
+
+    /// <summary>Whether its reader was shown this message and has not said it has it (<see cref="Item.Shown"/>): delivered, not read.</summary>
+    internal bool WasShown(string id)
+    {
+        lock (_lock) return _boxes.Values.Any(b => b.Items.Exists(i => i.Shown && i.Message.Id == id));
     }
 
     private int RemoveLocked(Box box, Predicate<Item> which, string state, string? via)
@@ -680,7 +737,7 @@ internal sealed class ProcessMailboxes
                 foreach (var i in box.Items.ToList())
                 {
                     var process = MailboxStore.KeyOf(i.Message);
-                    if (!Keeps(process))
+                    if (!IsKept(i.Message))
                     {
                         if (EndedUnread is null || i.Message.From is not { ProcessId: { } from } sender
                             || (sender.Host is null ? from == process : sender.HostId is null)) continue;
@@ -772,9 +829,10 @@ internal sealed class ProcessMailboxes
         lock (_lock)
         {
             var process = MailboxStore.KeyOf(message);
-            if (!stillRunning && !Keeps(process)) return null;
+            if (!stillRunning && !IsKept(message)) return null;
             if (StateLocked(message) is Queued or Read) return EnqueueResult.Duplicate;
             if (_frozen || _stopping) return EnqueueResult.Upgrading;
+            if (IsGivenLocked(message)) return EnqueueResult.BeingGiven;
             if (_held.TryGetValue(process, out var items) && items.Count >= MaxMessagesPerMailbox) return EnqueueResult.MailboxFull;
             if (!HasRoomLocked(message)) return EnqueueResult.StoreFull;
             var seq = ++_order;
@@ -797,13 +855,13 @@ internal sealed class ProcessMailboxes
     /// <summary>What is held for a process this daemon does not have and nobody will resume, and no reader is being handed.</summary>
     internal IReadOnlyList<Message> HeldFor(string process)
     {
-        lock (_lock) return _frozen || _stopping || Keeps(process) ? [] : [.. (_held.GetValueOrDefault(process) ?? []).Where(i => i.OfferedTo is null).Select(i => i.Message)];
+        lock (_lock) return _frozen || _stopping ? [] : [.. (_held.GetValueOrDefault(process) ?? []).Where(i => i.OfferedTo is null && !IsKept(i.Message)).Select(i => i.Message)];
     }
 
     /// <summary>The processes held mail waits for that no agent will resume (what <see cref="HeldFor"/> would answer for).</summary>
     internal IReadOnlyList<string> HeldProcesses()
     {
-        lock (_lock) return _frozen || _stopping ? [] : [.. _held.Keys.Where(p => !Keeps(p))];
+        lock (_lock) return _frozen || _stopping ? [] : [.. _held.Where(h => h.Value.Exists(i => !IsKept(i.Message))).Select(h => h.Key)];
     }
 
     /// <summary>The process of these held messages ended: they are dropped, as an exited process's are.</summary>
@@ -812,8 +870,8 @@ internal sealed class ProcessMailboxes
         lock (_lock)
         {
             // Its agent can be resumed after all, as is known by now: the mail is that one's.
-            if (_frozen || _stopping || Keeps(process) || !_held.TryGetValue(process, out var items)) return;
-            var gone = items.FindAll(i => i.OfferedTo is null && messages.Contains(i.Message));
+            if (_frozen || _stopping || !_held.TryGetValue(process, out var items)) return;
+            var gone = items.FindAll(i => i.OfferedTo is null && !IsKept(i.Message) && messages.Contains(i.Message));
             items.RemoveAll(gone.Contains);
             if (items.Count == 0) _held.Remove(process);
             foreach (var i in gone) NoteLocked(i.Message, Dropped, null);
@@ -822,10 +880,10 @@ internal sealed class ProcessMailboxes
         Changed?.Invoke();
     }
 
-    /// <summary>Messages waiting for a process that has ended; null when the file could not be read, so nobody can say.</summary>
+    /// <summary>Messages kept for a process that has ended; null when the file could not be read, so nobody can say.</summary>
     internal int? WaitingFor(string process)
     {
-        lock (_lock) return _unread ? null : ItemsOfLocked(process).Count;
+        lock (_lock) return _unread ? null : ItemsOfLocked(process).Count(i => IsKept(i.Message));
     }
 
     private List<Item> ItemsOfLocked(string process) =>
@@ -928,7 +986,7 @@ internal sealed class ProcessMailboxes
     private void BoundHeldLocked()
     {
         // What an agent will still read when it is resumed goes last: a sender that cannot be told must not cost it its mail.
-        var all = _held.SelectMany(h => h.Value).OrderBy(i => Keeps(MailboxStore.KeyOf(i.Message))).ThenBy(i => i.Seq).ToList();
+        var all = _held.SelectMany(h => h.Value).OrderBy(i => IsKept(i.Message)).ThenBy(i => i.Seq).ToList();
         var chars = all.Sum(i => (long)i.Message.Text.Length);
         var count = all.Count;
         var oldest = _time.GetUtcNow().UtcDateTime - MaxHeldAge;

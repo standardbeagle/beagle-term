@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { THREAD_MODES, type ThreadMode } from '$lib/stores/chat-queue';
   import { settingsStore, type ClaudeTui, type PsbashrcMode, type SmartCdMode } from '$lib/stores/settings.svelte';
   import SettingGroup from './kit/SettingGroup.svelte';
   import SettingRow from './kit/SettingRow.svelte';
@@ -139,6 +140,36 @@
           { value: 'off', label: "Claude Code's own setting", hint: 'Set nothing; Claude Code decides (/tui)' },
         ]}
       />
+    {/snippet}
+  </SettingRow>
+  <SettingRow
+    label="Separate work in /claude"
+    description="What a chat does with a message you type while Claude works, when it looks like separate work. A small model checks each one. This is for projects without a choice of their own, which you make in the chat's header; it applies when the session next connects."
+    stacked
+    modified={settingsStore.claudeThreads !== 'ask'}
+    onReset={() => settingsStore.setClaudeThreads('ask')}
+    defaultText="Ask me"
+  >
+    {#snippet control({ labelId, describedBy })}
+      <RadioList
+        labelledBy={labelId}
+        {describedBy}
+        value={settingsStore.claudeThreads}
+        onChange={(v: ThreadMode) => settingsStore.setClaudeThreads(v)}
+        options={[...THREAD_MODES]}
+      />
+    {/snippet}
+  </SettingRow>
+  <SettingRow
+    label="Hint while you type in /claude"
+    description="When you pause for a second, a small model checks what you have typed so far. If it looks like separate work, a line above the box says that Alt+Enter runs it in its own thread. This sends text you have not sent yet to your Claude account, and each check uses some of its quota. Projects where separate work is Off are not checked."
+    modified={settingsStore.claudeThreadHint}
+    onReset={() => settingsStore.setClaudeThreadHint(false)}
+    defaultText="Off"
+  >
+    {#snippet control({ labelId, describedBy })}
+      <Switch checked={settingsStore.claudeThreadHint} labelledBy={labelId} {describedBy}
+        onChange={(on) => settingsStore.setClaudeThreadHint(on)} />
     {/snippet}
   </SettingRow>
 </SettingGroup>

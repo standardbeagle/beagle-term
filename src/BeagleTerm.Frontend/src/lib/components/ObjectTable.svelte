@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { count } from '$lib/utils/formats.svelte';
   import { flushSync, onMount } from 'svelte';
   import type { ObjectData, ChildrenResultPayload, ColumnDef } from '$lib/types';
   import { send, on } from '$lib/stores/messages';
@@ -10,9 +11,10 @@
   import FileListing from './file-listing/FileListing.svelte';
   import FileTransferStatus from './file-listing/FileTransferStatus.svelte';
   import { isFileKind } from './file-listing/file-entry';
-  import { VIRTUAL_MIN_ROWS, covers, scrollParentOf, windowAround, windowFor, type RowWindow } from './file-listing/row-window';
+  import { inputMode } from '$lib/stores/input-mode.svelte';
+  import { VIRTUAL_MIN_ROWS, covers, keepInPlace, scrollParentOf, windowAround, windowFor, type RowWindow } from './file-listing/row-window';
   import {
-    EMPTY_VIEW, MAX_GROUPED_ROWS, applyView, cellText as gridCellText, formatCellValue, groupRows, isDefaultView,
+    EMPTY_VIEW, MAX_GROUPED_ROWS, applyView, cellText as gridCellText, cellTitle, formatCellValue, groupRows, isDefaultView,
     nextSort, type GridView
   } from './object-grid/grid-view';
   import { editableCells, planEdit, prefillInput, runOnProducer, selectRows, type EditableCell } from './object-grid/grid-client';
@@ -153,8 +155,10 @@
     flushSync();
   }
 
-  function pipeSelection() {
-    void prefillInput(producingSessionManagerId(), '$sel | ');
+  async function pipeSelection() {
+    if (await prefillInput(producingSessionManagerId(), '$sel | ')) return;
+    selectionNote = 'The session these rows came from is not connected';
+    flushSync();
   }
 
   // Which cells can be edited, by row type: the daemon is asked once per type, with a row of that type — and
@@ -459,6 +463,8 @@
   const virtual = $derived(!grouped && visibleRows.length > VIRTUAL_MIN_ROWS);
   let win = $state<RowWindow>({ start: 0, end: 160 });
   let rowH = $state(0);
+  /** The input mode `rowH` was measured in: rows are taller for a finger. */
+  let rowTouch = false;
   // @ts-ignore bound via bind:this in template
   let topSpacer = $state<HTMLDivElement>(undefined!);
   const winStart = $derived(virtual ? Math.min(win.start, visibleRows.length) : 0);
@@ -468,10 +474,15 @@
   /** Moves the window to what the scroller shows, when it has scrolled past the rendered part. */
   function placeWindow() {
     if (!virtual || !topSpacer || !gridEl) return;
-    if (!rowH) {
+    if (!rowH || rowTouch !== inputMode.touch) {
       const r = gridEl.querySelector<HTMLElement>('.row[data-tree-row], .fallback-row');
       const h = r?.getBoundingClientRect().height ?? 0;
-      if (h > 0) rowH = h;
+      if (r && h > 0) {
+        rowTouch = inputMode.touch;
+        // The spacer above is sized with it: without the scroll the view would land hundreds of rows away.
+        if (rowH && h !== rowH) keepInPlace(r, () => flushSync(() => { rowH = h; }));
+        else rowH = h;
+      }
     }
     const scroller = scrollParentOf(gridEl);
     const view = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
@@ -500,7 +511,7 @@
     };
   });
   // The table grew (it streams) or a row expanded: the terminal may have followed it without a scroll event here.
-  $effect(() => { if (virtual) { void visibleRows; queuePlace(); } });
+  $effect(() => { if (virtual) { void visibleRows; void inputMode.touch; queuePlace(); } });
 
   // Row that owns the single tab stop (roving tabindex). Falls back to the
   // first row so the tree is reachable via Tab before anything is focused.
@@ -638,7 +649,7 @@
   // Get live CPU value for a process
   function getLiveCpu(obj: ObjectData): string | null {
     const cpu = liveUpdate(obj)?.cpuPercent;
-    return cpu == null ? null : cpu.toFixed(1);
+    return cpu == null ? null : count(cpu, 1);
   }
 
   function getLiveMemory(obj: ObjectData): string | null {
@@ -773,7 +784,7 @@
         <div
           class="cell {getAlignClass(col.align)}"
           class:editable={!!editCell}
-          title={editCell ? 'Double-click to edit' : undefined}
+          title={editCell ? 'Double-click to edit' : cellTitle(obj, col)}
           ondblclick={editCell ? () => startEdit(obj, col, editCell) : undefined}
         >{cellValue(obj, col)}</div>
       {/if}

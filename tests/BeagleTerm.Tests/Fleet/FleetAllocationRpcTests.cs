@@ -449,6 +449,56 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.Null(alloc.Holds.Get(wid));
     }
 
+    /// <summary>Runs <see cref="OnStart"/> while a hold's tman is being started: the hold is listed, and has no process yet.</summary>
+    private sealed class LauncherThatIsInterrupted : IHoldLauncher
+    {
+        public Action? OnStart { get; set; }
+        public FakeHold? Started { get; private set; }
+        public IHoldProcess? Start(string file, IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env, Action<string> onLine)
+        {
+            OnStart?.Invoke();
+            return Started = new FakeHold { Say = onLine, Args = args };
+        }
+    }
+
+    /// <summary>
+    /// A reservation has no TTL of its own: one made for a terminal whose exit was already handled held the machine's room until
+    /// the daemon ended. The exit lands once the caller was proved live, or while tman is being started.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATerminalThatExitsWhileItReserves_LeavesNoReservation(bool beforeTheHold)
+    {
+        var fake = new FakeLauncher();
+        var interrupted = new LauncherThatIsInterrupted();
+        using var known = await NewAllocations(fake);
+        var alloc = new FleetAllocations(aggregates: true, inventoryPath: null, interrupted, transportOf: s => new FakeTransport(s.Name),
+            startPolling: false, localName: "testbox");
+        var poller = alloc.Poller(alloc.LocalMachine)!;
+        poller.Run = known.Poller(known.LocalMachine)!.Run;
+        await poller.PollOnceAsync(CancellationToken.None);
+        FleetRpcHandler? h = null;
+        var token = Terminal();
+        var pid = _issued[^1];
+        void Exit()
+        {
+            if (_live.Remove(pid)) h!.OnProcessGone(pid);
+        }
+        if (!beforeTheHold) interrupted.OnStart = Exit;
+        h = new FleetRpcHandler(new FleetLeaseTable(), null, new DesktopChangeFeed(), p =>
+        {
+            var live = _live.Contains(p);
+            if (beforeTheHold) Exit();
+            return live;
+        }, _ => null, allocations: alloc);
+        using var _h = h;
+
+        Assert.Equal("no-identity", Reason(await Call(h, NewPeer(), "fleet.reserve", new { kind = "build", callerToken = token })));
+        Assert.Empty(alloc.Holds.List());
+        Assert.True(interrupted.Started!.Stopped, "its tman hold was left running");
+    }
+
     [Fact]
     public async Task TheSnapshot_IsTheReply_AndASubscriberGetsItsRev()
     {
@@ -659,5 +709,41 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.Equal("{}", FleetHostRead.TmanResultOf((await asking.WaitAsync(Bound))!.Result!.Value)!.Stdout);
         var late = await Call(h, window, "fleet.forwardResult", answer);
         Assert.False(late.GetProperty("result").GetProperty("settled").GetBoolean());
+    }
+
+    private static FleetHolds ThrowingHolds(FakeLauncher launcher, TimeProvider time, string on)
+    {
+        var caps = new TmanCaps("ok", new HashSet<string> { "agents" }, new HashSet<string> { "agents" }, HoldJson: false, Watch: false);
+        return new FleetHolds(launcher, m => new FakeTransport(m), _ => caps, time)
+        {
+            Changed = (_, change) => { if (change == on) throw new InvalidOperationException("listener"); },
+        };
+    }
+
+    [Fact]
+    public void AHoldsOutputLine_WhoseListenerThrows_DoesNotEscapeTheOutputEvent()
+    {
+        var launcher = new FakeLauncher();
+        using var holds = ThrowingHolds(launcher, TimeProvider.System, "admitted");
+        var (hold, error) = holds.Start(new ReserveSpec("testbox", "agents", "agent", Slots: 1));
+        Assert.Null(error);
+
+        launcher.Last().Say("tman: holding 1 slot in agents");
+
+        Assert.Equal("held", hold!.State);
+    }
+
+    [Fact]
+    public void AHoldsExpiry_WhoseListenerThrows_DoesNotEscapeTheTimer()
+    {
+        var launcher = new FakeLauncher();
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        using var holds = ThrowingHolds(launcher, time, "ended");
+        var (hold, error) = holds.Start(new ReserveSpec("testbox", "agents", "agent", Slots: 1, Ttl: TimeSpan.FromMinutes(5)));
+        Assert.Null(error);
+
+        time.Advance(TimeSpan.FromMinutes(5));
+
+        Assert.Null(holds.Get(hold!.Id));
     }
 }

@@ -37,6 +37,7 @@
   import type { ActivityState } from '$lib/utils/activity-state';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import { motion } from '$lib/stores/motion.svelte';
+  import { turnInView } from '$lib/utils/turn-in-view';
   import StateOrb, { type OrbState } from './rail/StateOrb.svelte';
 
   /** The still icon each state wears in the static tier: told apart by shape, colour confirming it. */
@@ -76,9 +77,9 @@
     still?: boolean;
     /**
      * Something here wants the user's eyes whatever the state: `hold` throbs until it is dealt with
-     * (an unanswered question), `brief` three times and then rests (it failed, or was lost).
+     * (an unanswered question), `seen` is that question once the user has opened it (lit, and still), `brief` three times and then rests (it failed, or was lost).
      */
-    alert?: 'hold' | 'brief';
+    alert?: 'hold' | 'seen' | 'brief';
     /**
      * The working light turns while true and holds still, lit where it stopped, while false. Callers pass true for a
      * working terminal (processRingFlow); undefined turns it too.
@@ -109,14 +110,16 @@
   const text = $derived(label ?? ACTIVITY_STATE_LABEL[state]);
   /** The turning light, in the unmasked build: working, on a card or icon with an opaque body. */
   const light = $derived(body && state === 'working' && !still && !alert);
+  /** The masked build of the same light: the ring's own ::before turns. */
+  const turning = $derived(!light && state === 'working' && !still && !alert);
   const flowAttr = $derived(flow === undefined ? undefined : flow ? 'on' : 'off');
   const phase = $derived(background && state === 'working' ? 'background' : undefined);
 </script>
 
 {#if light}
-  <div class="ring-light" data-flow={flowAttr} data-phase={phase} aria-hidden="true"></div>
+  <div class="ring-light" data-flow={flowAttr} data-phase={phase} aria-hidden="true" {@attach turnInView}></div>
 {/if}
-<div class="state-ring" data-state={state} data-still={still || undefined} data-alert={alert} data-lit={light || undefined} data-flow={light ? undefined : flowAttr} data-phase={light ? undefined : phase} data-seen={seen && state === 'needs-input' ? '' : undefined} title={tooltip ? text : undefined} aria-hidden="true"></div>
+<div class="state-ring" data-state={state} data-still={still || undefined} data-alert={alert} data-lit={light || undefined} data-flow={light ? undefined : flowAttr} data-phase={light ? undefined : phase} data-seen={seen && state === 'needs-input' ? '' : undefined} title={tooltip ? text : undefined} aria-hidden="true" {@attach turning && turnInView}></div>
 {#if showGlyph}
   <span class="ring-glyph" data-state={state} aria-hidden="true"><StateOrb state={GLYPH[state]} flow={state === 'working'} size={12} /></span>
 {/if}
@@ -275,6 +278,10 @@
     --ring-color: color-mix(in srgb, var(--accent-orange) 45%, transparent);
     box-shadow: inset 0 0 0 2px var(--ring-color);
     animation-iteration-count: 3;
+  }
+
+  .state-ring[data-alert='seen'] {
+    animation: none;
   }
 
   /* One message at a time: an alert is not also spinning. */

@@ -122,6 +122,9 @@ and makes the choice sticky; the polite live region says so.
 
 Every dispatch claims its accepted row (`waiting → started`) before it runs, so a command runs once.
 
+Ctrl+C takes back a line that was not sent yet (being accepted, or waiting for its machine): it shows as cancelled, runs
+nowhere, and its row is cancelled with the daemon. The states: [ctrl-c-before-sent](../states/ctrl-c-before-sent.md).
+
 ## The list
 
 While the CLI is in front, its list is one feed of every command it ran, on any of its machines, sorted by the
@@ -182,9 +185,9 @@ trail:
 - The CLI has no `✕`, no Dock button and no grip, and no `Move to`: its `⋯` offers **Close desktop** (detach, as the
   tab's close) and **Shut down desktop…** (the existing confirmed shutdown). It can still be split beside, zoomed and
   resized.
-- **New process** (`Shift+Alt+N`, prefix `C`) opens a terminal pane to the right of the CLI running `pwsh` on the
-  CLI's target machine, in the folder the CLI's shell there is in — never a second console. With no CLI yet it opens
-  the Connection picker, as before.
+- **New process** (`Shift+Alt+N`, or **New terminal** in the leader menu) opens a terminal pane to the right of
+  the CLI running `pwsh` on the CLI's target machine, in the folder the CLI's shell there is in — never a second
+  console. If there is no CLI yet, it opens the Connection picker.
 - `/wsl [distro]` and `/workspace user@host` add the machine to the CLI and target it, instead of opening a shell tab.
   Against a daemon without console ops they open a tab, as before.
 - Extra shells from before the migration stay as panes with their own minimal entry (see above).

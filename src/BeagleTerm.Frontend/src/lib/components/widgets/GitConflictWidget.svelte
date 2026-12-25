@@ -1,13 +1,15 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
   import { refillOnChange } from './git-watch';
+  import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
     parseConflicts,
     applyResolutions,
     type ConflictParseResult,
   } from '$lib/utils/merge-conflict';
-  import { extractMergeState } from './git-conflict';
+  import { conflictSides, extractMergeState, operationInProgress } from './git-conflict';
+  import { ConfirmGate } from './git-ops';
 
   interface Props {
     data: Record<string, unknown>;
@@ -16,7 +18,7 @@
     /** False while the hosting panel is frozen. */
     connected?: boolean;
     /** Hand refreshed merge/rebase state back to the panel, which owns `data`. */
-    onData?: (data: Record<string, unknown>) => void;
+    onData?: OnPanelData;
     /** Re-derive on repository changes (off when another widget already watches). */
     autoRefresh?: boolean;
   }
@@ -27,7 +29,7 @@
   $effect(() => {
     if (!connected || !autoRefresh || !onData) return;
     const push = onData;
-    return refillOnChange('gitConflict', client, () => data, (next) => push(next));
+    return refillOnChange('gitConflict', client, () => data, (next, read) => push(next, read));
   });
 
 
@@ -41,6 +43,7 @@
   const mergeHead = $derived(merge.mergeHead);
   const message = $derived(merge.message);
   const conflictedFilePaths = $derived(merge.conflictedFiles);
+  const sides = $derived(conflictSides(merge));
 
   // Rebase state
   const rebaseStep = $derived(merge.rebase?.currentStep ?? 0);
@@ -63,12 +66,59 @@
 
   onDestroy(() => {
     if (feedbackTimer) clearTimeout(feedbackTimer);
+    if (armTimer) clearTimeout(armTimer);
   });
+
+  // Abort and Skip throw away conflict answers, so each takes a second press.
+  const gate = new ConfirmGate();
+  let armed = $state<string | null>(null);
+  let armTimer: ReturnType<typeof setTimeout> | null = null;
+  function disarm() {
+    if (armTimer) clearTimeout(armTimer);
+    armTimer = null;
+    armed = null;
+    gate.disarm();
+  }
+  function confirmed(key: 'abort' | 'skip'): boolean {
+    if (gate.press(key, Date.now())) {
+      disarm();
+      return true;
+    }
+    armed = key;
+    if (armTimer) clearTimeout(armTimer);
+    armTimer = setTimeout(disarm, 4000);
+    return false;
+  }
+
   let resolvedFiles = $state<Set<string>>(new Set());
+
+  // Which stop this is. A file can conflict again at a later commit, so what was chosen for one stop
+  // says nothing about the next.
+  const operationStep = $derived(
+    `${operationLabel}:${merge.mergeHead}:${merge.rebase?.currentCommit ?? ''}:${rebaseStep}`
+  );
+  $effect(() => {
+    void operationStep;
+    untrack(() => {
+      selectedFilePath = null;
+      conflictParsed = null;
+      disarm();
+    });
+  });
+  // Fresh state is the truth about what is still unresolved: a file it lists is, whatever was
+  // pressed here before.
+  $effect(() => {
+    void data;
+    untrack(() => { resolvedFiles = new Set(); });
+  });
 
   // Rebase todo editing
   let editingTodo = $state(false);
   let editableTodo = $state<Array<{ action: string; hash: string; subject: string }>>([]);
+  /** The plan as it stood when Edit was pressed: the host saves the edit only over this one. */
+  let todoAsOpened: Array<{ action: string; hash: string; subject: string }> = [];
+  // An edit belongs to one rebase; the next one starts from its own plan.
+  $effect(() => { if (!isRebasing) editingTodo = false; });
 
   function showFeedback(msg: string, type: 'success' | 'error') {
     feedback = { msg, type };
@@ -97,7 +147,12 @@
       return false;
     }
     if (outcome.value.success === false) {
-      showFeedback(outcome.value.error ?? `${label} failed`, 'error');
+      // Continue and Skip also "fail" when the next commit conflicts: the state has moved on, and
+      // the view must show the new conflict rather than the one just answered.
+      const before = operationStep;
+      await refreshMergeState();
+      if (method !== 'git:rebase:editTodo' && hasOperation && operationStep !== before) showFeedback('Stopped at the next commit that conflicts', 'error');
+      else showFeedback(outcome.value.error ?? `${label} failed`, 'error');
       return false;
     }
     onSuccess?.();
@@ -112,13 +167,14 @@
    * kept claiming a merge was in progress after it had been aborted.
    */
   async function refreshMergeState(): Promise<void> {
+    const asked = nextRead();
     const outcome = await client.call<Record<string, unknown>>('git:mergeState');
     if (!outcome.ok) return;
     // Replaced, not merged over the old payload: a PowerShell-spawned panel's `data` is PascalCase
     // and the reply camelCase, so a merge kept both spellings side by side and the stale one could
     // still be read — the banner went on saying "Merge" after the merge was aborted.
     const repoPath = data.RepoPath;
-    onData?.(repoPath === undefined ? outcome.value : { RepoPath: repoPath, ...outcome.value });
+    onData?.(repoPath === undefined ? outcome.value : { RepoPath: repoPath, ...outcome.value }, { asked });
   }
 
   async function loadConflictFile(path: string) {
@@ -202,11 +258,11 @@
 
   // A revert has no abort/continue route on the wire, so its buttons must say so rather than do
   // nothing when clicked.
-  const hasOperation = $derived(isMerging || isRebasing || isCherryPicking);
+  const hasOperation = $derived(operationInProgress(merge));
 
   function abortOperation() {
     const op = currentOperation();
-    if (op) void act(op.abort, {}, `${op.label} abort`);
+    if (op && confirmed('abort')) void act(op.abort, {}, `${op.label} abort`);
   }
 
   function continueOperation() {
@@ -215,11 +271,12 @@
   }
 
   function skipRebaseStep() {
-    void act('git:rebase:skip', {}, 'Rebase skip');
+    if (confirmed('skip')) void act('git:rebase:skip', {}, 'Rebase skip');
   }
 
   function startEditTodo() {
     editableTodo = rebaseTodo.map(e => ({ ...e }));
+    todoAsOpened = rebaseTodo.map(e => ({ ...e }));
     editingTodo = true;
   }
 
@@ -238,7 +295,7 @@
   }
 
   async function saveTodo() {
-    const ok = await act('git:rebase:editTodo', { entries: editableTodo }, 'Todo list updated');
+    const ok = await act('git:rebase:editTodo', { entries: editableTodo, expected: todoAsOpened }, 'Todo list updated');
     if (ok) editingTodo = false;
   }
 
@@ -246,8 +303,11 @@
     conflictParsed ? conflictParsed.regions.filter(r => r.resolution === null).length : 0
   );
 
-  const allFilesResolved = $derived(
-    conflictedFilePaths.length > 0 && conflictedFilePaths.every(p => resolvedFiles.has(p))
+  // True for an empty list too: a file leaves the list when it is resolved, so after the last one
+  // there is nothing left but to continue.
+  const allFilesResolved = $derived(conflictedFilePaths.every(p => resolvedFiles.has(p)));
+  const editorOpen = $derived(
+    selectedFilePath !== null && conflictedFilePaths.includes(selectedFilePath) && !resolvedFiles.has(selectedFilePath)
   );
 </script>
 
@@ -268,8 +328,8 @@
     </div>
     <div class="header-actions">
       {#if isRebasing}
-        <button type="button" class="action-btn" onclick={skipRebaseStep} disabled={actionInProgress || !connected} title="Skip this commit">
-          Skip
+        <button type="button" class="action-btn" onclick={skipRebaseStep} disabled={actionInProgress || !connected} title="Leave this commit out of the branch and go on">
+          {armed === 'skip' ? 'Confirm skip' : 'Skip'}
         </button>
       {/if}
       <button type="button" class="action-btn continue-btn" onclick={continueOperation}
@@ -278,8 +338,8 @@
         Continue
       </button>
       <button type="button" class="action-btn abort-btn" onclick={abortOperation} disabled={actionInProgress || !connected || !hasOperation}
-        title={hasOperation ? 'Abort' : 'No merge, rebase or cherry-pick to abort here'}>
-        Abort
+        title={hasOperation ? `Stop the ${operationLabel.toLowerCase()} and go back to before it started. Conflict answers so far are lost.` : 'No merge, rebase or cherry-pick to abort here'}>
+        {armed === 'abort' ? 'Confirm abort' : 'Abort'}
       </button>
     </div>
   </div>
@@ -376,11 +436,11 @@
           <span class="conflict-file-path">{filePath}</span>
         </button>
         <div class="conflict-file-actions">
-          <button type="button" class="quick-resolve-btn ours" onclick={() => acceptOurs(filePath)} title="Accept ours" disabled={actionInProgress || !connected}>
-            Ours
+          <button type="button" class="quick-resolve-btn ours" onclick={() => acceptOurs(filePath)} title={`Take the whole file from ${sides.ours.name}${sides.ours.detail ? `: ${sides.ours.detail}` : ''}`} disabled={actionInProgress || !connected}>
+            Use {sides.ours.name}
           </button>
-          <button type="button" class="quick-resolve-btn theirs" onclick={() => acceptTheirs(filePath)} title="Accept theirs" disabled={actionInProgress || !connected}>
-            Theirs
+          <button type="button" class="quick-resolve-btn theirs" onclick={() => acceptTheirs(filePath)} title={`Take the whole file from ${sides.theirs.name}${sides.theirs.detail ? `: ${sides.theirs.detail}` : ''}`} disabled={actionInProgress || !connected}>
+            Use {sides.theirs.name}
           </button>
         </div>
       </div>
@@ -388,7 +448,7 @@
   </div>
 
   <!-- Conflict resolution editor -->
-  {#if selectedFilePath && !resolvedFiles.has(selectedFilePath)}
+  {#if editorOpen}
     <div class="conflict-editor">
       {#if conflictLoading}
         <div class="editor-loading">Loading conflicts for {selectedFilePath}...</div>
@@ -410,15 +470,15 @@
                 <div class="region-actions">
                   <button type="button" class="resolve-btn" class:active={region.resolution === 'ours'}
                     onclick={() => resolveRegion(i, 'ours')}>
-                    Accept Current
+                    Use {sides.ours.name}
                   </button>
                   <button type="button" class="resolve-btn" class:active={region.resolution === 'theirs'}
                     onclick={() => resolveRegion(i, 'theirs')}>
-                    Accept Incoming
+                    Use {sides.theirs.name}
                   </button>
                   <button type="button" class="resolve-btn" class:active={region.resolution === 'both'}
                     onclick={() => resolveRegion(i, 'both')}>
-                    Accept Both
+                    Use both
                   </button>
                 </div>
               </div>
@@ -426,9 +486,9 @@
               <div class="region-content">
                 <div class="side ours-side" class:chosen={region.resolution === 'ours' || region.resolution === 'both'}>
                   <div class="side-label">
-                    <span class="side-tag ours-tag">Current</span>
-                    {#if region.oursLabel}
-                      <span class="side-ref">{region.oursLabel}</span>
+                    <span class="side-tag ours-tag">From {sides.ours.name}</span>
+                    {#if sides.ours.detail || region.oursLabel}
+                      <span class="side-ref" title={sides.ours.detail || region.oursLabel}>{sides.ours.detail || region.oursLabel}</span>
                     {/if}
                   </div>
                   <pre class="side-code">{region.ours || '(empty)'}</pre>
@@ -445,9 +505,9 @@
 
                 <div class="side theirs-side" class:chosen={region.resolution === 'theirs' || region.resolution === 'both'}>
                   <div class="side-label">
-                    <span class="side-tag theirs-tag">Incoming</span>
-                    {#if region.theirsLabel}
-                      <span class="side-ref">{region.theirsLabel}</span>
+                    <span class="side-tag theirs-tag">From {sides.theirs.name}</span>
+                    {#if sides.theirs.detail || region.theirsLabel}
+                      <span class="side-ref" title={sides.theirs.detail || region.theirsLabel}>{sides.theirs.detail || region.theirsLabel}</span>
                     {/if}
                   </div>
                   <pre class="side-code">{region.theirs || '(empty)'}</pre>
@@ -793,6 +853,10 @@
     font-family: var(--font-mono);
     cursor: pointer;
     transition: all 0.1s;
+    max-width: 18em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .quick-resolve-btn.ours:hover {
@@ -954,8 +1018,7 @@
     border-radius: 2px;
     font-size: 0.75em;
     font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
+    white-space: nowrap;
   }
 
   .ours-tag {

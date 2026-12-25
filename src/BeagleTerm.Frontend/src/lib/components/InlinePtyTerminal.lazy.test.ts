@@ -45,12 +45,15 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
     static unmeasured = false;
     /** Set by a test: the rows the next terminal's buffer holds, as plain cells. */
     static screen: string[] | null = null;
+    /** The rows of `screen`, when the test set them. */
+    rowTexts: string[] | null = null;
     renderListeners = new Set<() => void>();
     constructor(options: Record<string, unknown>) {
       this.options = { ...options };
       if (FakeTerminal.unmeasured) this._core = { _renderService: { dimensions: undefined } };
       if (FakeTerminal.screen) {
         const rows = FakeTerminal.screen;
+        this.rowTexts = rows;
         const cellOf = (ch: string) => ({
           getWidth: () => 1, getChars: () => ch, getFgColor: () => 0, getBgColor: () => 0,
           isFgRGB: () => false, isBgRGB: () => false, isFgPalette: () => false, isBgPalette: () => false,
@@ -108,7 +111,11 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
   class Addon { terminal?: FakeTerminal; }
   /** The screen as replayable bytes: here, everything the terminal was given. */
   class SerializeAddon extends Addon {
-    serialize() { return this.terminal?.written.join('') ?? ''; }
+    serialize(options?: { range?: { start: number; end: number } }) {
+      const rows = this.terminal?.rowTexts;
+      if (rows) return rows.slice(options?.range?.start ?? 0, (options?.range?.end ?? rows.length - 1) + 1).join('\r\n');
+      return this.terminal?.written.join('') ?? '';
+    }
   }
 
   /** The GPU renderer: counts what is live, so a block's context is seen being handed back. */
@@ -184,11 +191,12 @@ afterEach(async () => {
 // suite (gpu-renderer.ts); these tests are about the app, so opt in the way a GPU spec would.
 (globalThis as { __beagleGpuTerminals?: boolean }).__beagleGpuTerminals = true;
 
-function mountBlock(props: Record<string, unknown> = {}) {
+function mountBlock(props: Record<string, unknown> = {}, context?: Map<unknown, unknown>) {
   const host = document.createElement('div');
   document.body.appendChild(host);
   const instance = mount(InlinePtyTerminal as never, {
     target: host,
+    context,
     props: { sessionManagerId: 'sm-1', command: 'htop', executionId: 'exec-1', ...props }
   }) as Record<string, unknown>;
   mounted.push({ instance, host });
@@ -554,6 +562,8 @@ describe('an inline terminal\'s screen across a remount', () => {
     expect(term.written.join('')).toBe('git version 2.35.3\r\n');
     expect(term.cols).toBe(120);
     expect(term.options.disableStdin).toBe(true);
+    // Room for every line the ended terminal held, however many rows it had more than this one.
+    expect(term.options.scrollback).toBeGreaterThanOrEqual(2000);
     // A record never streams: restoring a desktop of them must not cost live terminals their contexts.
     expect(FakeTerminal.WebglAddon.live).toBe(0);
     expect(host.querySelector('.inline-pty')?.classList.contains('exited')).toBe(true);
@@ -563,6 +573,21 @@ describe('an inline terminal\'s screen across a remount', () => {
     expect(sent('process:attach')).toHaveLength(0);
     // The replay is not mistaken for new contents: what was kept is kept.
     expect(renderStates.get('exec-done')?.screen).toEqual({ data: 'git version 2.35.3\r\n', cols: 120 });
+  });
+
+  it('keeps the rows with output, not the blank ones below them', async () => {
+    FakeTerminal.screen = ['first', '', 'last', '', '', ''];
+    renderStates.set('exec-blank-tail', { shrunkHeight: '18px', screen: { data: 'first\r\n\r\nlast', cols: 80 } });
+    try {
+      mountBlock({ executionId: 'exec-blank-tail', command: 'git', completed: true });
+
+      await vi.waitFor(() => expect(FakeTerminal.instances[0]?.rows).toBe(3));
+      // The 21 rows given up are scrollback now, so a full buffer loses nothing (2,000: a replay's own).
+      expect(FakeTerminal.instances[0].options.scrollback).toBe(2021);
+      expect(renderStates.get('exec-blank-tail')?.screen?.data).toBe('first\r\n\r\nlast');
+    } finally {
+      FakeTerminal.screen = null;
+    }
   });
 
   it('keeps what a running terminal showed when it is unmounted, for a block that ends meanwhile', async () => {
@@ -582,6 +607,47 @@ describe('an inline terminal\'s screen across a remount', () => {
     await vi.waitFor(() =>
       expect(renderStates.get('exec-running')?.screen).toEqual({ data: 'building...\r\n', cols: 99 })
     );
+  });
+
+  it('keeps the height of a full-screen program\'s screen, and replays it at that height', async () => {
+    const { instance, host } = mountBlock({ executionId: 'exec-tall', attachSessionId: 'proc-tall' });
+    await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+    const live = FakeTerminal.instances[0];
+    live.rows = 50;
+    (live.buffer.active as { type?: string }).type = 'alternate';
+    deliver('process:output', { processId: 'proc-tall', data: btoa('frame') });
+    await unmount(instance);
+    mounted.splice(mounted.findIndex((m) => m.instance === instance), 1);
+    host.remove();
+    await vi.waitFor(() => expect(renderStates.get('exec-tall')?.screen).toEqual({ data: 'frame', cols: 99, rows: 50 }));
+
+    const resize = vi.spyOn(FakeTerminal.prototype, 'resize');
+    try {
+      mountBlock({ executionId: 'exec-tall', command: 'htop', completed: true });
+      await vi.waitFor(() => expect(FakeTerminal.instances).toHaveLength(2));
+      await vi.waitFor(() => expect(FakeTerminal.instances[1].written).toEqual(['frame']));
+      expect(resize.mock.calls[0]).toEqual([99, 50]);
+    } finally {
+      resize.mockRestore();
+    }
+  });
+
+  it('never makes a full-screen program\'s screen shorter than its cursor\'s row', async () => {
+    FakeTerminal.screen = ['title', 'body', '', '', ''];
+    renderStates.set('exec-low-cursor', { shrunkHeight: '18px', screen: { data: 'frame', cols: 80, rows: 5 } });
+    // The write is what switches a real terminal to the alternate screen.
+    const write = vi.spyOn(FakeTerminal.prototype, 'write').mockImplementation(function (this: InstanceType<typeof FakeTerminal>, _data, done) {
+      Object.assign(this.buffer.active, { type: 'alternate', cursorY: 4 });
+      done?.();
+    });
+    try {
+      mountBlock({ executionId: 'exec-low-cursor', command: 'htop', completed: true });
+      await vi.waitFor(() => expect(renderStates.get('exec-low-cursor')?.screen?.rows).toBe(5));
+      await vi.waitFor(() => expect(FakeTerminal.instances[0]?.rows).toBe(5));
+    } finally {
+      write.mockRestore();
+      FakeTerminal.screen = null;
+    }
   });
 
   it('shows a completed block as selectable text over its hidden canvas, and the text is what a copy takes', async () => {
@@ -616,6 +682,41 @@ describe('an inline terminal\'s screen across a remount', () => {
     }
   });
 
+  it.each([[false, 24], [true, 60]])(
+    'a completed block of 60 lines draws its terminal in full only in full screen (full screen: %s)', async (isFullscreen, rows) => {
+      renderStates.set('exec-long', { shrunkHeight: '10px', screen: { data: 'x', cols: 40 } });
+      FakeTerminal.screen = Array.from({ length: 60 }, (_, i) => `line ${i}`);
+      try {
+        const { host } = mountBlock({ executionId: 'exec-long', command: 'log', completed: true, isFullscreen });
+        await vi.waitFor(() => expect(renderStates.get('exec-long')?.shrunkHeight).not.toBe('10px'));
+        expect(FakeTerminal.instances[0].rows).toBe(rows);
+        // Out of full screen the text holds every line (its height: pty-finished-text-selection.spec.ts).
+        const text = host.querySelector('.pty-text')?.textContent;
+        if (isFullscreen) expect(text).toBeUndefined();
+        else for (const line of ['line 0', 'line 24', 'line 59']) expect(text).toContain(line);
+      } finally {
+        FakeTerminal.screen = null;
+      }
+    });
+
+  it('on a touch display the links button finds the links of the whole finished output, not only of its first rows', async () => {
+    const { linkMenu } = await import('$lib/stores/link-open.svelte');
+    const pick = vi.spyOn(linkMenu, 'pick').mockImplementation(() => {});
+    const media = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true, addEventListener() {}, removeEventListener() {} } as never);
+    renderStates.set('exec-links', { shrunkHeight: '10px', screen: { data: 'x', cols: 40 } });
+    FakeTerminal.screen = Array.from({ length: 60 }, (_, i) => (i === 55 ? 'see https://a.example/late' : `line ${i}`));
+    try {
+      const { host } = mountBlock({ executionId: 'exec-links', command: 'log', completed: true });
+      await vi.waitFor(() => expect(host.querySelector('.pty-text')).not.toBeNull());
+      host.querySelector<HTMLElement>('[data-testid="pty-links-button"]')!.click();
+      expect(JSON.stringify(pick.mock.calls[0]?.[0])).toContain('https://a.example/late');
+    } finally {
+      FakeTerminal.screen = null;
+      media.mockRestore();
+      pick.mockRestore();
+    }
+  });
+
   it('a completed block with nothing kept still mounts, as an empty record', async () => {
     mountBlock({ executionId: 'exec-legacy', command: 'git', completed: true });
     await pastFirstLayout();
@@ -625,10 +726,46 @@ describe('an inline terminal\'s screen across a remount', () => {
 });
 
 describe('an inline terminal with no box on screen', () => {
-  const box = (width: number, height: number) => vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+  const measured = (width: number, height: number) => vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
     { x: 0, y: 0, top: 0, left: 0, right: width, bottom: height, width, height, toJSON: () => ({}) } as DOMRect);
-  beforeEach(() => { box(0, 0); });
-  afterEach(() => { box(808, 300); });
+  let size = { width: 0, height: 0 };
+  const observers = new Set<{ report(): void }>();
+  /** The box every element has from now on, reported to whoever observes one, as the browser does. */
+  const box = (width: number, height: number) => {
+    size = { width, height };
+    const spy = measured(width, height);
+    for (const observer of [...observers]) observer.report();
+    return spy;
+  };
+  beforeEach(() => {
+    size = { width: 0, height: 0 };
+    measured(0, 0);
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: (entries: unknown[]) => void) {}
+      report() { this.callback([{ contentRect: size }]); }
+      observe() { observers.add(this); queueMicrotask(() => { if (observers.has(this)) this.report(); }); }
+      unobserve() {}
+      disconnect() { observers.delete(this); }
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    observers.clear();
+    measured(808, 300);
+  });
+
+  it('does not measure itself again until the browser reports a box, and has its size by the end of that report', async () => {
+    mountBlock({ executionId: 'exec-unseen-idle', attachSessionId: 'proc-idle' });
+    await vi.waitFor(() => expect(observers.size).toBeGreaterThan(0));
+    await pastFirstLayout();
+    const spy = measured(0, 0);
+    spy.mockClear();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(spy).not.toHaveBeenCalled();
+    box(808, 300);
+    // At once, so before this frame is painted.
+    expect(FakeTerminal.instances.at(-1)).toMatchObject({ cols: 99, rows: 18 });
+  });
 
   it('starts its program all the same, and tells it the real size once it is seen', async () => {
     mountBlock({ executionId: 'exec-unseen' });
@@ -693,23 +830,15 @@ describe('an inline terminal with no box on screen', () => {
   });
 
   it('follows a pane dragged right after it is first seen', async () => {
-    const observers: Array<(entries: unknown[]) => void> = [];
-    vi.stubGlobal('ResizeObserver', class {
-      constructor(callback: (entries: unknown[]) => void) { observers.push(callback); }
-      observe() {} unobserve() {} disconnect() {}
-    });
-    try {
-      mountBlock({ executionId: 'exec-unseen-drag' });
-      await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1), { timeout: 3000 });
-      const before = observers.length;
-      deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-drag', pid: 9, sessionManagerId: 'sm-1' });
-      await vi.waitFor(() => expect(observers.length).toBeGreaterThan(before), { timeout: 4000 });
-      box(808, 300);
-      await vi.waitFor(() => expect(sent('process:resize').at(-1)).toMatchObject({ cols: 99 }));
-      box(1010, 300);
-      for (const notify of observers) notify([{ contentRect: { width: 1010, height: 300 } }]);
-      await vi.waitFor(() => expect(sent('process:resize').at(-1)).toMatchObject({ processId: 'proc-drag', cols: 125 }));
-    } finally { vi.unstubAllGlobals(); }
+    mountBlock({ executionId: 'exec-unseen-drag' });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1), { timeout: 3000 });
+    const before = observers.size;
+    deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-drag', pid: 9, sessionManagerId: 'sm-1' });
+    await vi.waitFor(() => expect(observers.size).toBeGreaterThan(before), { timeout: 4000 });
+    box(808, 300);
+    await vi.waitFor(() => expect(sent('process:resize').at(-1)).toMatchObject({ cols: 99 }));
+    box(1010, 300);
+    await vi.waitFor(() => expect(sent('process:resize').at(-1)).toMatchObject({ processId: 'proc-drag', cols: 125 }));
   });
 
   it('attaches to nothing until it is seen: the program runs already', async () => {
@@ -720,6 +849,118 @@ describe('an inline terminal with no box on screen', () => {
     box(808, 300);
     await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
   });
+
+  // Switching to its desktop fits it at once, before the browser reports the box.
+  it.each(['the browser reports its box', 'its desktop is shown'])('out of sight long enough to lose the GPU, it is measured with the GPU\'s cells and asks again whether it is in view: %s', async (how) => {
+    const shows: Array<() => void> = [];
+    const desktop = { isActive: true, onHide: () => () => {}, onShow: (cb: () => void) => { shows.push(cb); return () => {}; } };
+    const seen: Array<{ cb: IntersectionObserverCallback; asked: number }> = [];
+    vi.stubGlobal('IntersectionObserver', class {
+      private rec: { cb: IntersectionObserverCallback; asked: number };
+      constructor(cb: IntersectionObserverCallback) { this.rec = { cb, asked: 0 }; seen.push(this.rec); }
+      observe() { this.rec.asked++; }
+      unobserve() {}
+      disconnect() {}
+    });
+    const inView = (isIntersecting: boolean, side: number) => {
+      for (const o of seen) o.cb([{ isIntersecting, boundingClientRect: { width: side, height: side } } as IntersectionObserverEntry], {} as IntersectionObserver);
+    };
+    mountBlock({ executionId: 'exec-unseen-gpu', attachSessionId: 'proc-gpu-unseen' }, new Map([['desktop-lifecycle', desktop]]));
+    await vi.waitFor(() => expect(observers.size).toBeGreaterThan(1));
+    await pastFirstLayout();
+    vi.useFakeTimers();
+    try {
+      inView(false, 0);
+      vi.advanceTimersByTime(6000);
+      expect(FakeTerminal.WebglAddon.live).toBe(0);
+      const asked = seen.map((o) => o.asked);
+      const terminal = FakeTerminal.instances.at(-1)!;
+      const live: number[] = [];
+      const resize = terminal.resize.bind(terminal);
+      terminal.resize = (cols, rows) => { live.push(FakeTerminal.WebglAddon.live); resize(cols, rows); };
+      if (how === 'its desktop is shown') {
+        measured(808, 300);
+        expect(shows).toHaveLength(1);
+        shows[0]();
+      } else box(808, 300);
+      expect(live).toEqual([1]);
+      expect(seen.some((o, i) => o.asked > asked[i])).toBe(true);
+      // Scrolled out all the same: the context goes back.
+      inView(false, 300);
+      vi.advanceTimersByTime(6000);
+      expect(FakeTerminal.WebglAddon.live).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('unmounted while it waits, it stops watching and asks for nothing', async () => {
+    const { instance } = mountBlock({ executionId: 'exec-unseen-gone', attachSessionId: 'proc-gone' });
+    await vi.waitFor(() => expect(observers.size).toBeGreaterThan(1));
+    await pastFirstLayout();
+    await unmount(instance);
+    mounted.splice(mounted.findIndex((m) => m.instance === instance), 1);
+    expect(observers.size).toBe(0);
+    box(808, 300);
+    await pastFirstLayout();
+    expect(sent('process:attach')).toHaveLength(0);
+  });
+
+  it('a program that ended before it was seen is not told a size', async () => {
+    mountBlock({ executionId: 'exec-unseen-ended' });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1), { timeout: 3000 });
+    deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-ended', pid: 9, sessionManagerId: 'sm-1' });
+    deliver('process:exited', { processId: 'proc-ended', exitCode: 0 });
+    await tick();
+    mockSend.mockClear();
+    box(808, 300);
+    await pastFirstLayout();
+    expect(sent('process:resize')).toHaveLength(0);
+    expect(sent('process:spawn')).toHaveLength(0);
+  });
+
+  it('given its box while a font loads, it is measured once the font is there', async () => {
+    let loaded!: () => void;
+    const fonts = { status: 'loaded', ready: new Promise<void>((resolve) => { loaded = resolve; }) };
+    const before = Object.getOwnPropertyDescriptor(document, 'fonts');
+    Object.defineProperty(document, 'fonts', { configurable: true, value: fonts });
+    try {
+      mountBlock({ executionId: 'exec-unseen-font', attachSessionId: 'proc-font' });
+      await vi.waitFor(() => expect(observers.size).toBeGreaterThan(1));
+      await pastFirstLayout();
+      fonts.status = 'loading';
+      box(808, 300);
+      await pastFirstLayout();
+      expect(sent('process:attach')).toHaveLength(0);
+      fonts.status = 'loaded';
+      loaded();
+      await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+      expect(sent('process:attach')[0]).toMatchObject({ cols: 99, rows: 18 });
+    } finally {
+      if (before) Object.defineProperty(document, 'fonts', before);
+      else delete (document as unknown as { fonts?: unknown }).fonts;
+    }
+  });
+});
+
+it('a new terminal font fits the terminal on screen again and tells its program', async () => {
+  const { typographyStore } = await import('$lib/theme/typography.svelte');
+  const size = typographyStore.current.terminalSize;
+  mountBlock({ executionId: 'exec-font' });
+  await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1));
+  deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-refont', pid: 9, sessionManagerId: 'sm-1' });
+  await tick();
+  mockSend.mockClear();
+  const terminal = FakeTerminal.instances.at(-1)!;
+  terminal._core = { _renderService: { dimensions: { css: { cell: { width: 10, height: 20 }, canvas: { height: 64 } } } } };
+  try {
+    typographyStore.update({ terminalSize: size + 4 });
+    await tick();
+    expect(terminal).toMatchObject({ cols: 79, rows: 15 });
+    expect(sent('process:resize')).toEqual([expect.objectContaining({ processId: 'proc-refont', cols: 79, rows: 15 })]);
+  } finally {
+    typographyStore.update({ terminalSize: size });
+  }
 });
 
 describe('an inline terminal whose first fit had to estimate the cell size', () => {

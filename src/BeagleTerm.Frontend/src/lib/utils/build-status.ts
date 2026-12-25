@@ -9,6 +9,7 @@
  * Silent by rule: the chip changes its text and colour, and nothing else ever happens — no toast, no notice. It is
  * plain (the short commit) unless changes wait or an update needs the user, then it takes the accent.
  */
+import { day, dayTime } from '$lib/utils/formats.svelte';
 import type { UpdateState } from '$lib/stores/update.svelte';
 import { updateNeedsUser } from './app-menu';
 
@@ -18,6 +19,8 @@ export interface BuildInfo {
   shortCommit: string | null;
   /** ISO date of the commit the build was made from, when the package stamped it. */
   commitDate: string | null;
+  /** What kind of build it is, when it is not a public release: "development" follows main by itself. */
+  channel?: string | null;
 }
 
 export interface DeployChange {
@@ -84,7 +87,8 @@ export function parseBuildInfo(v: unknown): BuildInfo | null {
     version,
     commit,
     shortCommit: str(o.shortCommit) ?? (commit ? commit.slice(0, 7) : null),
-    commitDate: str(o.commitDate)
+    commitDate: str(o.commitDate),
+    channel: str(o.channel)
   };
 }
 
@@ -136,8 +140,18 @@ export function runningBuild(s: BuildStatus | null): BuildInfo | null {
   return s?.app ?? s?.daemon ?? null;
 }
 
+/** "Development build, today 11:20 AM": the kind of build and when its commit was made; null for a public release. */
+export function channelLine(b: BuildInfo | null, now = Date.now()): string | null {
+  if (b?.channel !== 'development') return null;
+  const at = shortDate(b.commitDate, now);
+  if (!at) return 'Development build';
+  return `Development build, ${day(Date.parse(b.commitDate!)) === day(now) ? 'today ' : ''}${at}`;
+}
+
 /** The update state in words, or null when this install does not update itself (a dev or pushed build). */
-export function updateLine(u: UpdateState): string | null {
+export function updateLine(u: UpdateState, b: BuildInfo | null = null): string | null {
+  // Never a public release: it could be older than this build whatever its number says.
+  if (b?.channel === 'development') return 'Follows development by itself';
   if (u.manualUpgradeCommand && u.availableVersion) return `${u.availableVersion} is available — run the installer again to upgrade`;
   switch (u.phase) {
     case 'idle': return 'Up to date';
@@ -164,7 +178,9 @@ export function chipModel(s: BuildStatus | null, u: UpdateState): ChipModel {
   const base = build?.shortCommit ?? build?.version ?? (u.currentVersion || 'build');
   const waiting = s?.deploy?.pending.length ?? 0;
   const lines = [`Running BeagleTerm ${build?.version ?? u.currentVersion ?? ''}${build?.shortCommit ? ` (${build.shortCommit})` : ''}`.trim()];
-  const upd = updateLine(u);
+  const channel = channelLine(build);
+  if (channel) lines.push(channel);
+  const upd = updateLine(u, build);
   if (upd) lines.push(upd);
   if (waiting > 0) lines.push(`${waiting} change${waiting === 1 ? '' : 's'} waiting to deploy`);
   lines.push('Click for details');
@@ -215,12 +231,12 @@ export function ago(iso: string | null, now = Date.now()): string | null {
   return `${Math.round(h / 24)}d ago`;
 }
 
-/** A date for the build line ("Dec 13, 09:12"), in the user's locale. */
-export function shortDate(iso: string | null): string | null {
+/** A time for the build line ("Dec 13, 09:12"; today, only "09:12"). */
+export function shortDate(iso: string | null, now = Date.now()): string | null {
   if (!iso) return null;
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return null;
-  return new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return dayTime(t, now);
 }
 
 /** Whether the window and its session server run different builds (shown, since it explains odd behaviour). */

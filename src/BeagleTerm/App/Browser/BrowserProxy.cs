@@ -5,6 +5,8 @@ using System.Net.WebSockets;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
+using BeagleTerm.PowerShell.Network;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App.Browser;
 
@@ -21,7 +23,7 @@ namespace BeagleTerm.App.Browser;
 /// rewriting, which is why it is not one path-prefixed proxy for everything. It relays WebSockets, so a
 /// dev server's hot reload keeps working. Binding is loopback only, a request whose Host is not this
 /// listener is refused (DNS rebinding), and the target is fixed at construction: this is never an open
-/// relay.
+/// relay. It checks its own connections (<see cref="LoopbackPeer"/>).
 ///
 /// Content-Security-Policy is removed from the pages it serves, because a page policy would block the
 /// injected script and the panel exists to drive the page. That is a trade made for developer pages the
@@ -62,10 +64,14 @@ internal sealed class BrowserProxy : IDisposable
         return reader.ReadToEnd();
     });
 
-    private readonly HttpListener _listener = new();
+    private HttpListener _listener = new();
     private readonly HttpClient _client;
     private readonly CancellationTokenSource _cts = new();
     private readonly string _targetOrigin;
+    private int _otherUserLogged, _unprovenLogged, _unreadableLogged;
+
+    /// <summary>Whose process a client is, asked for every request.</summary>
+    internal Func<IPEndPoint, IPEndPoint, LoopbackPeer.Owner> OwnerOf { get; }
 
     /// <summary>The origin this proxy serves, e.g. <c>http://localhost:5173</c>.</summary>
     public Uri Target { get; }
@@ -75,8 +81,9 @@ internal sealed class BrowserProxy : IDisposable
     /// <summary>Where the iframe points, e.g. <c>http://127.0.0.1:53412</c>.</summary>
     public string BaseUrl => $"http://127.0.0.1:{Port}";
 
-    private BrowserProxy(Uri target, HttpMessageHandler? handler)
+    private BrowserProxy(Uri target, HttpMessageHandler? handler, Func<IPEndPoint, IPEndPoint, LoopbackPeer.Owner>? ownerOf)
     {
+        OwnerOf = ownerOf ?? SystemsOwnerOf;
         Target = target;
         _targetOrigin = target.GetLeftPart(UriPartial.Authority);
         _client = new HttpClient(handler ?? CreateHandler(target), disposeHandler: true)
@@ -85,17 +92,25 @@ internal sealed class BrowserProxy : IDisposable
         };
     }
 
+    /// <summary>The system's own word.</summary>
+    internal static LoopbackPeer.Owner SystemsOwnerOf(IPEndPoint client, IPEndPoint server) =>
+        LoopbackPeer.Of(client, server, SockDiag.HolderOf);
+
     public static bool IsProxyable(Uri uri) => uri.IsAbsoluteUri && (uri.Scheme is "http" or "https");
 
     /// <summary>Starts a proxy for <paramref name="target"/>'s origin on a free loopback port.</summary>
-    public static BrowserProxy Start(Uri target, HttpMessageHandler? handler = null)
+    public static BrowserProxy Start(Uri target, HttpMessageHandler? handler = null) => Start(target, handler, FreePort);
+
+    /// <summary><paramref name="choosePort"/> is asked again whenever the port it gave turns out to be taken.</summary>
+    /// <param name="ownerOf">Whose process a client is; the kernel's word when omitted.</param>
+    internal static BrowserProxy Start(Uri target, HttpMessageHandler? handler, Func<int> choosePort,
+        Func<IPEndPoint, IPEndPoint, LoopbackPeer.Owner>? ownerOf = null)
     {
         if (!IsProxyable(target)) throw new ArgumentException("only http and https pages can be shown", nameof(target));
-        var proxy = new BrowserProxy(target, handler);
+        var proxy = new BrowserProxy(target, handler, ownerOf);
         for (var attempt = 0; ; attempt++)
         {
-            proxy.Port = FreePort();
-            proxy._listener.Prefixes.Clear();
+            proxy.Port = choosePort();
             proxy._listener.Prefixes.Add($"http://127.0.0.1:{proxy.Port}/");
             try
             {
@@ -104,7 +119,10 @@ internal sealed class BrowserProxy : IDisposable
             }
             catch (HttpListenerException) when (attempt < 8)
             {
-                // The port was taken between choosing it and binding it: choose again.
+                // The port was taken between choosing it and binding it: choose again. With a new listener: a Start
+                // that fails can leave the old one disposed (it does off Windows), and every later use of it throws.
+                proxy._listener.Close();
+                proxy._listener = new HttpListener();
             }
         }
         _ = Task.Run(() => proxy.AcceptLoopAsync(proxy._cts.Token));
@@ -131,7 +149,7 @@ internal sealed class BrowserProxy : IDisposable
         return handler;
     }
 
-    private static int FreePort()
+    internal static int FreePort()
     {
         var l = new TcpListener(IPAddress.Loopback, 0);
         l.Start();
@@ -154,17 +172,39 @@ internal sealed class BrowserProxy : IDisposable
     {
         try
         {
+            var owner = OwnerOf(ctx.Request.RemoteEndPoint, ctx.Request.LocalEndPoint);
+            if (owner is not (LoopbackPeer.Owner.Ours or LoopbackPeer.Owner.NotChecked))
+            {
+                // Each said once: a page the user left closes its connections early, and that must not hide the other.
+                if (owner == LoopbackPeer.Owner.AnotherUsers)
+                {
+                    if (Interlocked.Exchange(ref _otherUserLogged, 1) == 0)
+                        DiagnosticLog.Log("[BrowserProxy] refused a connection: not this user's process");
+                }
+                else if (owner == LoopbackPeer.Owner.Unreadable)
+                {
+                    if (Interlocked.Exchange(ref _unreadableLogged, 1) == 0)
+                        DiagnosticLog.Log("[BrowserProxy] refused a connection: the system's connection table could not be read");
+                }
+                else if (Interlocked.Exchange(ref _unprovenLogged, 1) == 0)
+                    DiagnosticLog.Log("[BrowserProxy] refused a connection: the system's connection table does not name it");
+                await RefuseAsync(ctx, 403, owner == LoopbackPeer.Owner.Unreadable
+                    ? "BeagleTerm could not read this computer's connection table, so it did not load this page."
+                    : "Not allowed");
+                return;
+            }
+
             var host = ctx.Request.Headers["Host"];
             if (host != $"127.0.0.1:{Port}" && host != $"localhost:{Port}")
             {
-                await WriteTextAsync(ctx, 421, "Misdirected request");
+                await RefuseAsync(ctx, 421, "Misdirected request");
                 return;
             }
 
             var path = ctx.Request.Url?.AbsolutePath ?? "/";
             if (path == BridgePath) { await WriteBridgeAsync(ctx); return; }
             if (path == GotoPath) { await WriteGotoAsync(ctx); return; }
-            if (path.StartsWith(ControlPrefix, StringComparison.Ordinal)) { await WriteTextAsync(ctx, 404, "Not found"); return; }
+            if (path.StartsWith(ControlPrefix, StringComparison.Ordinal)) { await RefuseAsync(ctx, 404, "Not found"); return; }
 
             if (ctx.Request.IsWebSocketRequest) { await RelayWebSocketAsync(ctx, ct); return; }
             await ProxyAsync(ctx, ct);
@@ -385,6 +425,14 @@ internal sealed class BrowserProxy : IDisposable
         ctx.Response.ContentLength64 = bytes.Length;
         await ctx.Response.OutputStream.WriteAsync(bytes);
         ctx.Response.Close();
+    }
+
+    /// <summary>Answers without reading the request's body, and ends the connection: kept alive, the listener would wait for
+    /// the rest of that body on a pool thread.</summary>
+    private static Task RefuseAsync(HttpListenerContext ctx, int status, string text)
+    {
+        ctx.Response.KeepAlive = false;
+        return WriteTextAsync(ctx, status, text);
     }
 
     private static async Task WriteTextAsync(HttpListenerContext ctx, int status, string text)

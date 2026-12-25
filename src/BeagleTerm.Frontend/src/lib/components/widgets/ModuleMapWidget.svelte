@@ -9,11 +9,13 @@
    * selects it and shows its stats and one-line summary; "Summary" opens a Code Summary panel
    * scoped to it.
    */
+  import { count } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import type { CodeEdgeKind, CodeIntelClient, CodeModuleNode } from '$lib/stores/code-intel.svelte';
   import { relativeToProject, scopeOf } from '$lib/stores/code-intel.svelte';
   import type { PanelArgs } from '$lib/stores/widget-panel-kinds.svelte';
   import { getConnectionKind, getHostname } from '$lib/utils/source';
+  import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import { EDGE_KINDS, parseKinds, readModulesData } from './code-panels';
   import { fitView, layoutModuleMap, neighbourhood, zoomAt, type SizeMetric } from './module-map-layout';
   import CodeIntelEmpty from './CodeIntelEmpty.svelte';
@@ -22,7 +24,7 @@
     data: Record<string, unknown>;
     client: CodeIntelClient;
     connected?: boolean;
-    onData?: (data: Record<string, unknown>) => void;
+    onData?: OnPanelData;
     onOpen?: (path: string, line?: number) => void;
     onSpawn?: (kind: string, args: PanelArgs | null) => void;
   }
@@ -91,9 +93,10 @@
 
   async function reload(): Promise<void> {
     if (!connected) return;
+    const asked = nextRead();
     const outcome = await client.modules({ depth: graph?.depth ?? undefined, path: graph?.path ?? undefined });
     if (destroyed || !outcome.ok) return;
-    onData?.({ ...outcome.value, ...(graph?.depth ? { depth: graph.depth } : {}), ...(graph?.path ? { path: graph.path } : {}), ...(data.kinds ? { kinds: data.kinds } : {}) });
+    onData?.({ ...outcome.value, ...(graph?.depth ? { depth: graph.depth } : {}), ...(graph?.path ? { path: graph.path } : {}), ...(data.kinds ? { kinds: data.kinds } : {}) }, { asked });
   }
 
   function onWheel(e: WheelEvent): void {
@@ -227,7 +230,7 @@
           <button type="button" class="link" aria-label="Clear selection" onclick={() => { selectedId = null; detail = null; }}>✕</button>
         </div>
         <div class="muted">
-          {selected.node.language || 'unknown'} · {selected.node.files} files · {selected.node.symbols} symbols · {selected.node.loc.toLocaleString()} lines
+          {selected.node.language || 'unknown'} · {selected.node.files} files · {selected.node.symbols} symbols · {count(selected.node.loc)} lines
         </div>
         {#if detail?.id === selected.id}
           {#if detail.loading}<div class="muted">Summarising…</div>

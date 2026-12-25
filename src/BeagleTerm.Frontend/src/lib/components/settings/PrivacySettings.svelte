@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { full } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { telemetryStore, type TelemetryLogEntry } from '$lib/stores/telemetry.svelte';
@@ -57,7 +58,7 @@
   }
   function describe(e: TelemetryLogEntry): string {
     const what = e.kind === 'batch' ? `Summary for ${e.day}` : e.kind === 'delete' ? 'Delete my data' : 'Feedback';
-    return `${new Date(e.at).toLocaleString()} · ${what} · ${e.outcome}${e.status ? ` (${e.status})` : ''}`;
+    return `${full(new Date(e.at).getTime())} · ${what} · ${e.outcome}${e.status ? ` (${e.status})` : ''}`;
   }
 </script>
 
@@ -107,6 +108,7 @@
   {/if}
 {/snippet}
 
+{#if telemetryStore.offered}
 <SettingGroup title="Usage statistics">
   <SettingRow
     label="Send usage statistics"
@@ -169,7 +171,11 @@
     {/snippet}
     {#snippet footer()}{#if tNotice}<p class="muted" role="status">{tNotice}</p>{/if}{/snippet}
   </SettingRow>
-  <SettingRow label="Feedback" description="Tell us what works and what does not. You read the message before it goes anywhere, and pick where it goes.">
+</SettingGroup>
+{/if}
+
+<SettingGroup title="Feedback">
+  <SettingRow label="Send feedback" description="Tell us what works and what does not. You read the message before it goes anywhere, and pick where it goes.">
     {#snippet control({ describedBy })}
       <button type="button" class="sk-btn" aria-describedby={describedBy} onclick={() => feedbackDialog.show()}>Send feedback…</button>
     {/snippet}

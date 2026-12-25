@@ -27,7 +27,7 @@ namespace BeagleTerm.SessionServer;
 /// <c>ActivityClassifierTests</c>; a real capture should replace a synthetic one when a CLI changes.
 /// </para>
 /// </summary>
-internal static class ActivityClassifier
+internal static partial class ActivityClassifier
 {
     public const string NeedsInput = "needs-input";
     public const string Working = "working";
@@ -94,12 +94,6 @@ internal static class ActivityClassifier
         string? Source = null, DateTime? ReportedAt = null)
     {
         public static readonly Verdict UnknownVerdict = new(Unknown);
-
-        /// <summary>
-        /// The screen was not read to its end within the time a match may take (compared by reference; to everybody else it is unknown).
-        /// That time is the clock's, so it also runs out for a thread that was not scheduled: it says nothing about the screen.
-        /// </summary>
-        public static readonly Verdict UnreadVerdict = new(Unknown);
     }
 
     /// <summary>
@@ -114,11 +108,17 @@ internal static class ActivityClassifier
         /// <summary>The agents it lists, top first; it may list fewer than <see cref="Agents"/>.</summary>
         public IReadOnlyList<Subagent> Subagents { get; init; } = [];
 
+        /// <summary>Those among <see cref="Other"/> that are no agent at work on this host: cloud sessions and MCP tasks.</summary>
+        public int Apart { get; init; }
+
+        /// <summary>What the agent called its first job that is no agent, quoted, and how many more there are; null when it did not say.</summary>
+        public string? Waits { get; init; }
+
         public bool Any => Agents > 0 || Shells > 0 || Monitors > 0 || Other > 0 || Subagents.Count > 0;
 
         public bool Equals(BackgroundWork? other) =>
             other is not null && Agents == other.Agents && Shells == other.Shells && Monitors == other.Monitors
-            && Other == other.Other && Subagents.SequenceEqual(other.Subagents);
+            && Other == other.Other && Apart == other.Apart && Waits == other.Waits && Subagents.SequenceEqual(other.Subagents);
 
         public override int GetHashCode() => HashCode.Combine(Agents, Shells, Monitors, Other, Subagents.Count);
 
@@ -170,8 +170,9 @@ internal static class ActivityClassifier
     /// </summary>
     internal static BackgroundWork? FromReportedTasks(IEnumerable<ReportedTask> tasks)
     {
-        int agents = 0, shells = 0, monitors = 0, other = 0;
+        int agents = 0, shells = 0, monitors = 0, other = 0, apart = 0;
         var listed = new List<Subagent>();
+        string? waits = null;
         foreach (var t in tasks)
         {
             if (IsEndedStatus(t.Status)) continue;
@@ -189,18 +190,37 @@ internal static class ActivityClassifier
             {
                 case "shell" or "bash" or "local_bash":
                     shells++;
+                    waits ??= JobName(t.Description);
                     break;
                 case "monitor":
                     monitors++;
+                    waits ??= JobName(t.Description);
+                    break;
+                case "cloud session" or "cloud_session" or "mcp task" or "mcp_task":
+                    other++;
+                    apart++;
+                    waits ??= JobName(t.Description);
                     break;
                 default:
                     other++;
                     break;
             }
         }
-        var work = new BackgroundWork(agents, shells, monitors, other) { Subagents = listed };
+        var more = shells + monitors + apart - 1;
+        var work = new BackgroundWork(agents, shells, monitors, other)
+        {
+            Subagents = listed,
+            Apart = apart,
+            Waits = waits is not null && more > 0 ? $"“{waits}” and {more} more job{(more == 1 ? "" : "s")}" : waits is null ? null : $"“{waits}”",
+        };
         return work.Any ? work : null;
     }
+
+    private const int MaxJobNameChars = 80;
+
+    /// <summary>What an agent called a job of its, on one short line. It may be a command line, so what has the shape of a credential is masked.</summary>
+    private static string? JobName(string? description) =>
+        OscSignals.Clean(StateSummary.ScreenRedactor.Redact(description ?? ""), MaxJobNameChars) is { Length: > 0 } name ? name : null;
 
     /// <summary>
     /// How long a turn whose background work has just ended is still held working: the agent wakes to read
@@ -263,12 +283,15 @@ internal static class ActivityClassifier
     /// more of the same type folded into the row, two spaces, its line — and, right-aligned after a wide
     /// gap, its running time and tokens ("32m 19s · ↓ 291.6k tokens"), which is not what it is doing.
     /// </summary>
-    private static readonly Regex SubagentRow = R(@"^\s*[◯○◌]\s+(\S+)(?:\s\(\+(\d+)\))?(?:\s{2,}(\S.*?))?\s*$");
+    [GeneratedRegex(@"^\s*[◯○◌]\s+(\S+)(?:\s\(\+(\d+)\))?(?:\s{2,}(\S(?:.*\S)?))?\s*$", Exact)]
+    private static partial Regex SubagentRow { get; }
 
     /// <summary>The gap before a panel row's right-aligned columns.</summary>
-    private static readonly Regex WideGap = R(@"\s{3,}");
+    [GeneratedRegex(@"\s{3,}", Exact)]
+    private static partial Regex WideGap { get; }
 
-    private static readonly Regex WaitingOnPart = R(@"^waiting on (.+)$", RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"^waiting on (.+)$", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex WaitingOnPart { get; }
 
     private const int MaxSubagents = 8;
 
@@ -308,8 +331,64 @@ internal static class ActivityClassifier
     /// </param>
     private sealed record Rule(Regex Question, Regex Choice, int Reach = InspectedLines);
 
-    private static Regex R(string pattern, RegexOptions extra = RegexOptions.None) =>
-        new(pattern, RegexOptions.Compiled | RegexOptions.CultureInvariant | extra, TimeSpan.FromMilliseconds(250));
+    /// <summary>
+    /// Every pattern here is compiled at build time and has no time limit. A limit is the clock's: it also runs out for a
+    /// thread a busy machine does not schedule, or while code is first compiled, and a question waiting on the user then
+    /// read as unknown. What bounds a match is the pattern: a run is given back to nothing that could take it another way
+    /// (an atomic group where two runs of blanks meet) and a gap between two words has a limit or ends with its row, so
+    /// a hostile screen is never gone over again and again. <c>ScreenPatternTests</c> holds each one to that and to the
+    /// answers of the linear-time engine.
+    /// <para>They ran on that engine itself. It keeps tables of 0.1 to 2.5 MB per pattern for the daemon's life, 22 MB
+    /// for the ones here, most of it for <c>\b</c> and for ignoring case.</para>
+    /// </summary>
+    private const RegexOptions Exact = RegexOptions.CultureInvariant;
+
+    [GeneratedRegex(@"\besc to interrupt\b", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex EscToInterrupt { get; }
+
+    [GeneratedRegex(@"\(esc to cancel, \d+s\)", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex EscToCancelClock { get; }
+
+    [GeneratedRegex(@"\b(\d+) (?:background )?agents?\b", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex AgentCount { get; }
+
+    [GeneratedRegex(@"\b(\d+) (?:background )?shells?\b", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex ShellCount { get; }
+
+    [GeneratedRegex(@"\b(\d+) (?:background )?monitors?\b", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex MonitorCount { get; }
+
+    [GeneratedRegex(@"\b(\d+) background tasks?\b", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex TaskCount { get; }
+
+    [GeneratedRegex(@"^\s*[●⏺]\s+(\S.*)$", Exact)]
+    private static partial Regex ReplyBullet { get; }
+
+    [GeneratedRegex(@"\bDo you want to\b[^\n]*\?", Exact)]
+    private static partial Regex DoYouWantTo { get; }
+
+    [GeneratedRegex(@"\bWould you like to\b[^\n]*\?", Exact)]
+    private static partial Regex WouldYouLikeTo { get; }
+
+    [GeneratedRegex(@"\b(?:Allow execution|Apply this change|Do you want to)\b[^\n]*\?", Exact)]
+    private static partial Regex GeminiQuestion { get; }
+
+    [GeneratedRegex(@"^(?>\s*)(?:[│|](?>\s*))?(?:[❯>›●](?>\s*))?1\.\s+Yes\b", Exact)]
+    private static partial Regex FirstChoiceYes { get; }
+
+    [GeneratedRegex(@"\bYes, proceed\b|\(y\)\s*$|^(?>\s*)(?:[│|](?>\s*))?(?:[❯>›●](?>\s*))?1\.\s+Yes\b", Exact)]
+    private static partial Regex CodexChoice { get; }
+
+    [GeneratedRegex(@"\bAllow (?:once|always|for this session)\b|^(?>\s*)(?:[│|](?>\s*))?(?:[❯>›●](?>\s*))?1\.\s+Yes\b", Exact)]
+    private static partial Regex GeminiChoice { get; }
+
+    [GeneratedRegex(@"(?m)^(?>[ \t│|]*)(?:☐|☒|✔|□|■)?(?>[ \t]*)([^ \t│|\n?][^\n?]{1,239}\?)[ \t│|]*$", Exact)]
+    private static partial Regex QuestionRow { get; }
+
+    // A footer's words are a few characters apart ("to navigate · Esc to cancel"). Without a limit a row that repeats
+    // "to navigate" is read to its end each time, and that once more for each question above it.
+    [GeneratedRegex(@"\bEnter to (?:select|confirm)\b|\bto navigate\b[^\n]{0,80}\bEsc to cancel\b", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex DialogFooter { get; }
 
     /// <summary>
     /// What an agent CLI draws while a turn is in progress, keyed like <see cref="Rules"/>. On the live
@@ -324,11 +403,11 @@ internal static class ActivityClassifier
         {
             // Claude Code: "esc to interrupt" in the footer ("⏵⏵ bypass permissions on · esc to interrupt")
             // or, in older builds, the spinner line ("✻ Cooking… (12s · esc to interrupt)").
-            ["claude"] = R(@"\besc to interrupt\b", RegexOptions.IgnoreCase),
+            ["claude"] = EscToInterrupt,
             // Codex CLI: "• Working (12s • Esc to interrupt)".
-            ["codex"] = R(@"\besc to interrupt\b", RegexOptions.IgnoreCase),
+            ["codex"] = EscToInterrupt,
             // Gemini CLI: "⠏ Thinking… (esc to cancel, 12s)".
-            ["gemini"] = R(@"\(esc to cancel, \d+s\)", RegexOptions.IgnoreCase),
+            ["gemini"] = EscToCancelClock,
         };
 
     /// <summary>
@@ -346,7 +425,7 @@ internal static class ActivityClassifier
     private static readonly IReadOnlyDictionary<string, Regex> BackgroundMarkers =
         new Dictionary<string, Regex>(StringComparer.OrdinalIgnoreCase)
         {
-            ["claude"] = R(@"\b(\d+) (?:background )?agents?\b", RegexOptions.IgnoreCase),
+            ["claude"] = AgentCount,
         };
 
     /// <summary>
@@ -356,9 +435,7 @@ internal static class ActivityClassifier
     private static readonly IReadOnlyDictionary<string, (Regex Shells, Regex Monitors, Regex Tasks)> BackgroundTasks =
         new Dictionary<string, (Regex, Regex, Regex)>(StringComparer.OrdinalIgnoreCase)
         {
-            ["claude"] = (R(@"\b(\d+) (?:background )?shells?\b", RegexOptions.IgnoreCase),
-                          R(@"\b(\d+) (?:background )?monitors?\b", RegexOptions.IgnoreCase),
-                          R(@"\b(\d+) background tasks?\b", RegexOptions.IgnoreCase)),
+            ["claude"] = (ShellCount, MonitorCount, TaskCount),
         };
 
     /// <summary>
@@ -369,11 +446,14 @@ internal static class ActivityClassifier
     private static readonly IReadOnlyDictionary<string, Regex> ReplyMarkers =
         new Dictionary<string, Regex>(StringComparer.OrdinalIgnoreCase)
         {
-            ["claude"] = R(@"^\s*[●⏺]\s+(\S.*)$"),
+            ["claude"] = ReplyBullet,
         };
 
     /// <summary>A row that is only a horizontal rule: the edges of an agent CLI's input box.</summary>
-    private static readonly Regex RuleLine = R(@"^\s*[─━]{8,}\s*$");
+    internal static bool IsRule(string line) => RuleLine.IsMatch(line);
+
+    [GeneratedRegex(@"^\s*[─━]{8,}\s*$", Exact)]
+    private static partial Regex RuleLine { get; }
 
     /// <summary>
     /// A line-oriented program waiting for the user to type: the prompt is the END of the cursor's row,
@@ -381,26 +461,28 @@ internal static class ActivityClassifier
     /// same words anywhere else — prose, a log line, a TUI's footer, a menu entry — are not a prompt, and
     /// an answer typed after the prompt ("[Y/n] y") ends the match before Enter is pressed.
     /// </summary>
-    private static readonly Regex GenericPrompt = R(
+    [GeneratedRegex(
         // apt, dnf, pip, npm init, rm -i, ssh's host-key question, a PowerShell Read-Host "…[Y/n]: "
         @"(?:\[(?:Y/n|y/N|y/n|Y/N|yes/no)\]|\((?:Y/n|y/N|y/n|Y/N|yes/no)(?:/\[fingerprint\])?\)|\byes/no\b|\by/n\b)\s*[:?]?$" +
         // sudo, su, ssh, ssh-keygen, gpg, a database client
         @"|\b(?:password|passphrase)(?: for [^:]{1,120})?\s*:$" +
         // pause, read -n1, an installer ("Press any key to continue . . .")
         @"|\bPress any key(?: to continue)?(?:\s*\.){0,3}$",
-        RegexOptions.IgnoreCase);
+        Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex GenericPrompt { get; }
 
     /// <summary>
     /// A program asking for a secret on the cursor's row: a password, passphrase, PIN, one-time or verification
     /// code, token or key, where the program left the cursor to read it. Broader than the password half of
     /// <see cref="GenericPrompt"/> on purpose: this one only ever REFUSES (a paired phone never types into a
     /// terminal showing it, DESIGN.md "Approvals"), so a false match costs a refusal and a missed one could put
-    /// a secret on a phone's screen and keyboard.
+    /// a secret on a phone's screen and keyboard. It is still that prompt once it shows a sign for each letter given.
     /// </summary>
-    private static readonly Regex SecretPromptLine = R(
+    [GeneratedRegex(
         @"\b(?:password|passphrase|passcode|pin|otp|one[- ]time (?:code|password)|verification code|2fa code|" +
-        @"authenticat(?:ion|or) code|security code|token|secret|api key|private key)\b[^\n]{0,160}?:\s*$",
-        RegexOptions.IgnoreCase);
+        @"authenticat(?:ion|or) code|security code|token|secret|api key|private key)\b[^\n]{0,160}?:[\s*#•●○◦·▪■]*$",
+        Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex SecretPromptLine { get; }
 
     /// <summary>
     /// Whether the cursor's row (<see cref="PtyScreen.TryCursorLine"/>) is a prompt for a secret. Null or a long
@@ -411,8 +493,7 @@ internal static class ActivityClassifier
         if (string.IsNullOrWhiteSpace(cursorLine)) return false;
         var line = cursorLine.TrimEnd();
         if (line.Length > 400) return false;
-        try { return SecretPromptLine.IsMatch(line); }
-        catch (RegexMatchTimeoutException) { return true; }
+        return SecretPromptLine.IsMatch(line);
     }
 
     /// <summary>
@@ -429,34 +510,29 @@ internal static class ActivityClassifier
             // numbered list whose first choice is "Yes".
             ["claude"] =
             [
-                new(R(@"\bDo you want to\b[^\n]*\?"), R(@"^(?>\s*)[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                new(DoYouWantTo, FirstChoiceYes),
                 // Plan mode's hand-back: "Would you like to proceed?" over "1. Yes, and auto-accept edits".
-                new(R(@"\bWould you like to\b[^\n]*\?"), R(@"^(?>\s*)[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                new(WouldYouLikeTo, FirstChoiceYes),
                 // A question Claude asks the user (AskUserQuestion): the question on a line of its own,
                 // its options, and the dialog's own footer, "Enter to select · ↑/↓ to navigate · Esc to
                 // cancel". The footer is Claude's chrome, never prose, and it is drawn only while the
                 // dialog is up — which is what lets the question be any line ending in "?".
-                // The indent is taken atomically: right-aligned chrome (a status line padded across a wide
-                // terminal) left hundreds of leading blanks that the indent, the gap and the question all could
-                // match, and the backtracking over every split cost ~10 ms a screen at 300 columns and ran past the
-                // 250 ms timeout on wider ones — a question no one saw, every tick of a busy agent. Only a question
-                // of one character would have needed a blank of the indent; there is none.
-                new(R(@"(?m)^(?>[ \t│|]*)(?:☐|☒|✔|□|■)?[ \t]*([^\n?]{2,240}\?)[ \t│|]*$"),
-                    R(@"\bEnter to (?:select|confirm)\b|\bto navigate\b[^\n]*\bEsc to cancel\b", RegexOptions.IgnoreCase),
+                // The question starts at its first character that is neither blank nor border: right-aligned
+                // chrome (a status line padded across a wide terminal) is no question made of its own padding.
+                new(QuestionRow, DialogFooter,
                     Reach: 40),
             ],
 
             // Codex CLI: "Would you like to run the following command?" with "Yes, proceed (y)".
             ["codex"] =
             [
-                new(R(@"\bWould you like to\b[^\n]*\?"), R(@"\bYes, proceed\b|\(y\)\s*$|^(?>\s*)[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                new(WouldYouLikeTo, CodexChoice),
             ],
 
             // Gemini CLI: "Allow execution of: 'x'?" / "Apply this change?" with Allow once/always.
             ["gemini"] =
             [
-                new(R(@"\b(?:Allow execution|Apply this change|Do you want to)\b[^\n]*\?"),
-                    R(@"\bAllow (?:once|always|for this session)\b|^(?>\s*)[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                new(GeminiQuestion, GeminiChoice),
             ],
         };
 
@@ -503,13 +579,32 @@ internal static class ActivityClassifier
         string first;
         if (trimmed[0] is '"' or '\'' && trimmed.IndexOf(trimmed[0], 1) is var close and > 0)
             first = trimmed[1..close];
-        else if (Regex.Match(trimmed, @"^.*?\.(?:exe|cmd|bat|com)(?=\s|$)", RegexOptions.IgnoreCase,
-                     TimeSpan.FromMilliseconds(250)) is { Success: true } ext)
-            first = ext.Value; // an unquoted path with spaces ends at its executable extension
+        else if (ExecutableEnd(trimmed) is var end and > 0)
+            first = trimmed[..end]; // an unquoted path with spaces ends at its executable extension
         else
             first = trimmed.Split(' ', 2)[0];
         var name = Path.GetFileNameWithoutExtension(first.Replace('\\', '/'));
         return name.Length == 0 ? null : name;
+    }
+
+    private static readonly string[] ExecutableExtensions = [".exe", ".cmd", ".bat", ".com"];
+
+    /// <summary>
+    /// Where the first word ending in an executable extension ends, on the first line; -1 for none. A plain
+    /// scan: it needs no pattern.
+    /// </summary>
+    private static int ExecutableEnd(string line)
+    {
+        var stop = line.IndexOf('\n') is var newline and >= 0 ? newline : line.Length;
+        for (var dot = line.IndexOf('.', 0, stop); dot >= 0; dot = line.IndexOf('.', dot + 1, stop - dot - 1))
+        {
+            var end = dot + 4;
+            if (end > stop) return -1;
+            if (end < line.Length && !char.IsWhiteSpace(line[end])) continue;
+            foreach (var ext in ExecutableExtensions)
+                if (string.Compare(line, dot, ext, 0, ext.Length, StringComparison.OrdinalIgnoreCase) == 0) return end;
+        }
+        return -1;
     }
 
     /// <summary>
@@ -532,73 +627,65 @@ internal static class ActivityClassifier
         }
         if (string.IsNullOrEmpty(screenTail)) return Verdict.UnknownVerdict;
 
-        try
+        var lines = screenTail.Split('\n');
+        // The live end is the last InspectedLines rows ABOVE the agent's bottom rule plus everything
+        // below it (footer, background panel): a long panel must not push the footer out of view.
+        var bottomRule = LastIndex(lines, l => RuleLine.IsMatch(l));
+        var liveFrom = bottomRule >= 0
+            ? Math.Max(0, Math.Min(bottomRule - InspectedLines + 1, lines.Length - InspectedLines))
+            : Math.Max(0, lines.Length - InspectedLines);
+        var live = lines[liveFrom..];
+        var text = string.Join('\n', live);
+
+        // The LAST question wins (an old, answered prompt scrolled up does not count), and a busy
+        // marker drawn below it means the agent has moved on and is working.
+        Match? lastQuestion = null;
+        foreach (var rule in rules)
         {
-            var lines = screenTail.Split('\n');
-            // The live end is the last InspectedLines rows ABOVE the agent's bottom rule plus everything
-            // below it (footer, background panel): a long panel must not push the footer out of view.
-            var bottomRule = LastIndex(lines, l => RuleLine.IsMatch(l));
-            var liveFrom = bottomRule >= 0
-                ? Math.Max(0, Math.Min(bottomRule - InspectedLines + 1, lines.Length - InspectedLines))
-                : Math.Max(0, lines.Length - InspectedLines);
-            var live = lines[liveFrom..];
-            var text = string.Join('\n', live);
+            var questions = rule.Question.Matches(text);
+            if (questions.Count == 0) continue;
+            var candidate = questions[^1];
+            if (lastQuestion is null || candidate.Index > lastQuestion.Index) lastQuestion = candidate;
+        }
 
-            // The LAST question wins (an old, answered prompt scrolled up does not count), and a busy
-            // marker drawn below it means the agent has moved on and is working.
-            Match? lastQuestion = null;
-            foreach (var rule in rules)
+        var chromeFrom = LastIndex(live, l => RuleLine.IsMatch(l));
+        var background = BackgroundOf(program, live, chromeFrom);
+        var marked = BusyMarkers.TryGetValue(program, out var busy);
+
+        var busyFrom = lastQuestion is null ? 0 : lastQuestion.Index + lastQuestion.Length;
+        if (marked && busy!.IsMatch(text[busyFrom..]))
+            return new Verdict(Working, Marked: true, Background: background, Busy: true);
+
+        // The question must be matched on the same live region as its OWN rule's choices. Each rule
+        // is asked on its own, the latest question with its choices below it winning: a loose rule
+        // (any line ending in "?", answered by a dialog footer) must not stand in front of a
+        // permission prompt whose question another rule matched.
+        Match? asked = null;
+        var askedOffset = 0;
+        foreach (var rule in rules)
+        {
+            // A rule that reaches further reads a longer tail; its choices must still be on the live end.
+            var region = rule.Reach <= live.Length ? text : string.Join('\n', lines.Length > rule.Reach ? lines[^rule.Reach..] : lines);
+            var offset = region.Length - text.Length;
+            if (offset > 0 && !rule.Choice.IsMatch(text) && !ChoiceOnAnyLine(rule.Choice, text)) continue;
+            var questions = rule.Question.Matches(region);
+            for (var i = questions.Count - 1; i >= 0; i--)
             {
-                var questions = rule.Question.Matches(text);
-                if (questions.Count == 0) continue;
-                var candidate = questions[^1];
-                if (lastQuestion is null || candidate.Index > lastQuestion.Index) lastQuestion = candidate;
-            }
-
-            var chromeFrom = LastIndex(live, l => RuleLine.IsMatch(l));
-            var background = BackgroundOf(program, live, chromeFrom);
-            var marked = BusyMarkers.TryGetValue(program, out var busy);
-
-            var busyFrom = lastQuestion is null ? 0 : lastQuestion.Index + lastQuestion.Length;
-            if (marked && busy!.IsMatch(text[busyFrom..]))
-                return new Verdict(Working, Marked: true, Background: background, Busy: true);
-
-            // The question must be matched on the same live region as its OWN rule's choices. Each rule
-            // is asked on its own, the latest question with its choices below it winning: a loose rule
-            // (any line ending in "?", answered by a dialog footer) must not stand in front of a
-            // permission prompt whose question another rule matched.
-            Match? asked = null;
-            var askedOffset = 0;
-            foreach (var rule in rules)
-            {
-                // A rule that reaches further reads a longer tail; its choices must still be on the live end.
-                var region = rule.Reach <= live.Length ? text : string.Join('\n', lines.Length > rule.Reach ? lines[^rule.Reach..] : lines);
-                var offset = region.Length - text.Length;
-                if (offset > 0 && !rule.Choice.IsMatch(text) && !ChoiceOnAnyLine(rule.Choice, text)) continue;
-                var questions = rule.Question.Matches(region);
-                for (var i = questions.Count - 1; i >= 0; i--)
+                var q = questions[i];
+                var after = region[q.Index..];
+                if (!rule.Choice.IsMatch(after) && !ChoiceOnAnyLine(rule.Choice, after)) continue;
+                if (asked is null || q.Index - offset > asked.Index - askedOffset)
                 {
-                    var q = questions[i];
-                    var after = region[q.Index..];
-                    if (!rule.Choice.IsMatch(after) && !ChoiceOnAnyLine(rule.Choice, after)) continue;
-                    if (asked is null || q.Index - offset > asked.Index - askedOffset)
-                    {
-                        asked = q;
-                        askedOffset = offset;
-                    }
-                    break;
+                    asked = q;
+                    askedOffset = offset;
                 }
+                break;
             }
-            if (asked is not null)
-                return new Verdict(NeedsInput, QuestionText(asked), Marked: marked, Background: background);
+        }
+        if (asked is not null)
+            return new Verdict(NeedsInput, QuestionText(asked), Marked: marked, Background: background);
 
-            return new Verdict(Idle, LastReply(program, live, chromeFrom), Marked: marked, Background: background);
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            // A pathological screen must cost a bounded 250ms. So does any screen on a machine too busy to run this thread.
-            return Verdict.UnreadVerdict;
-        }
+        return new Verdict(Idle, LastReply(program, live, chromeFrom), Marked: marked, Background: background);
     }
 
     /// <summary>
@@ -669,13 +756,39 @@ internal static class ActivityClassifier
     }
 
     /// <summary>Claude Code's line under a finished turn: "✻ Cooked for 2m 51s", "※ recap: …".</summary>
-    private static readonly Regex TurnFooter = R(@"^[✻✽✶✳✢·※]\s");
+    [GeneratedRegex(@"^[✻✽✶✳✢·※]\s", Exact)]
+    private static partial Regex TurnFooter { get; }
 
     /// <summary>The most rows an input box may span before two rules are taken for something else.</summary>
     internal const int MaxInputBoxRows = 24;
 
+    /// <summary>
+    /// Words that stand near a field for a secret, in names such as <c>ANTHROPIC_API_KEY</c> too. Not in a path
+    /// (<c>~/code/app</c>), and not "Claude Code" or a count of tokens ("1.2k tokens"), which an agent's own status line shows.
+    /// English only. A match only ever takes letters off the window.
+    /// </summary>
+    [GeneratedRegex(
+        @"pass[ _-]?(?:word|phrase|code|key|wd)|token|secret|credential|(?:api|access)[ _-]?key|(?:^|[^a-z0-9])(?:pin|t?otp|pwd|2fa|mfa|key|code)s?(?:$|[^a-z0-9])",
+        Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex SecretWord { get; }
+
+    [GeneratedRegex(
+        @"\b(?-i:Claude Code)\b|\d[km]? tokens(?:$|[^\w:])|(?:^|[\s(\[:])(?:(?:~|\.{1,2}|[a-z]:)[/\\]|[/\\][^\s/\\]+[/\\])\S*",
+        Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex NoSecretWord { get; }
+
+    internal static bool MentionsSecret(string? text) =>
+        !string.IsNullOrEmpty(text) && SecretWord.IsMatch(text) && SecretWord.IsMatch(NoSecretWord.Replace(text, " "));
+
+    /// <summary>
+    /// The agents whose message box is known well enough to show typed letters in the window before the agent does, with the
+    /// sign in front of it. Any other agent's box gets a count only.
+    /// </summary>
+    internal static bool IsMessageSign(string? agent, string sign) => sign == "❯" && string.Equals(agent, "claude", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>A prompt glyph at the start of an input box's first row.</summary>
-    private static readonly Regex InputBoxPrompt = R(@"^[❯>›▌]\s?");
+    [GeneratedRegex(@"^[❯>›▌]\s?", Exact)]
+    private static partial Regex InputBoxPrompt { get; }
 
     /// <summary>
     /// The text in an agent CLI's input box: the rows between the last two horizontal rules (the box's top
@@ -688,8 +801,7 @@ internal static class ActivityClassifier
     internal static string? InputBoxText(string? screenTail)
     {
         if (string.IsNullOrEmpty(screenTail)) return null;
-        try { return InputBoxOf(screenTail.Split('\n')); }
-        catch (RegexMatchTimeoutException) { return null; }
+        return InputBoxOf(screenTail.Split('\n'));
     }
 
     private static string? InputBoxOf(string[] lines)
@@ -726,16 +838,9 @@ internal static class ActivityClassifier
         // the same words, and it is not worth a regex over a 4K-column line to find out.
         var line = cursorLine.TrimEnd();
         if (line.Length > 400) return Verdict.UnknownVerdict;
-        try
-        {
-            return GenericPrompt.IsMatch(line)
-                ? new Verdict(NeedsInput, line.Trim(), Generic: true)
-                : Verdict.UnknownVerdict;
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            return Verdict.UnreadVerdict;
-        }
+        return GenericPrompt.IsMatch(line)
+            ? new Verdict(NeedsInput, line.Trim(), Generic: true)
+            : Verdict.UnknownVerdict;
     }
 
     private static bool ChoiceOnAnyLine(Regex choice, string text) =>

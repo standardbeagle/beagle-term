@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { statusMenu, textarea } from './index';
+import { countAttachments, waitForLayoutPersisted } from './layout-signals';
 
 /** What the dock specs share: a second process to dock, the dock's own parts, and its row's menu. */
 export const dockSidebar = (page: Page) => page.locator('aside.dock-sidebar');
@@ -65,6 +66,26 @@ export async function unfoldDock(page: Page): Promise<void> {
     dockStore.setView('both');
   });
   await expect(dockSidebar(page)).not.toHaveClass(/collapsed/, { timeout: 5_000 });
+}
+
+/**
+ * Ends the /acp chat in front, as a user does: its × only docks it, the agent still running (panel-close.ts), and
+ * Shut down on its dock card, after one question, ends it. Fails when another agent is docked too, or
+ * when the host did not end the agent: only its answer forgets the chat's record (agent-close.ts). `hosts`: the URI of
+ * the host whose desktop the chat is on. The page needs installBackendSocketSeam.
+ */
+export async function shutDownChat(page: Page, chat: Locator, closeBtn: Locator, hosts: readonly string[] = []): Promise<void> {
+  const recorded = countAttachments(
+    await waitForLayoutPersisted(page, (ds) => countAttachments(ds, 'acp') > 0, undefined, hosts), 'acp');
+  await closeBtn.click();
+  await expect(chat, 'the × did not close the chat\'s view').not.toBeVisible({ timeout: 5_000 });
+  await unfoldDock(page); // folded, or showing icons only, a card has no buttons
+  const docked = page.locator('[data-testid="dock-card"][data-process-type="agent"]');
+  await expect(docked, 'the closed chat is on the dock, alone').toHaveCount(1, { timeout: 5_000 });
+  page.once('dialog', (d) => void d.accept());
+  await docked.getByTestId('dock-shutdown').click();
+  await expect(chat, 'the chat that was shut down is still there').toHaveCount(0, { timeout: 10_000 });
+  await waitForLayoutPersisted(page, (ds) => countAttachments(ds, 'acp') < recorded, undefined, hosts);
 }
 
 /**

@@ -46,7 +46,7 @@ Paths are relative to the repository root.
 - **MessageGate** in `MessageDispatcher`: deny by default, including the fallback handler. A per-device scope allowlist:
   - **observe** (on approval): inbox, screen watch and preview, notices, surface reads.
   - **respond** (default on): compose and quick answers into agent terminals, and the agent's own `surface_ask` actions. Writes use a new `InputPolicy.RemoteUserKeys` (ownership passes only with the holder named in force; `DraftRule.WaitIfSubmits`; `LogName "input.remote"`).
-  - **approve:** `UserConsent` cards, with WebAuthn user verification.
+  - **approve:** `UserConsent` cards, and turning on **chats** for the device itself, each with WebAuthn user verification.
   - **terminal** (default off): the raw key bar into plain shells.
   - **agents** ("Start agents", default off): `backlog:add` — queue a claude or agy session in a project on its host. The device names a project KEY, an agent, an optional prompt and a priority; never a folder, a command, a desktop or an estimate (`DeviceGate.Refuse`). Its own scope rather than Full terminal's, so a user can allow agents without plain shells; it adds no power Full terminal lacks (a shell in the project can run `claude`). Reading the queue (`backlog:list`, the `backlog:*` pushes) is observe.
   - **files** ("Transfer files", default off; revised 2026-12-11 at the user's request): `files:*` — attach a file to a terminal's host and save one from it, and browse and view the host's files (see "Files"). Saving an edited file (`files:write`) needs **terminal** as well. Typing the attached path is typing, under respond / terminal and the daemon's device rules. Its replies go to the asking socket only.
@@ -351,8 +351,13 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
 - **A device refuses any byte beside a desktop draft**, not only an Enter (W1's `WaitIfSubmits`): Esc or ^C would
   clear an agent's input box just as surely. A draft that is never sent or cleared at the computer keeps the phone
   out of that terminal; that is deliberate — the phone says why, and the user clears it at the computer.
-- **Held terminals** keep W1's rule: only with the holder named. The phone offers "Type anyway", which resends with
-  `force: <holderClientId>`; the desktop window keeps the terminal and shows every key. It is asked **once per
+- **Held terminals** keep W1's rule: only with the holder named. Wherever the phone types (the terminal view, an
+  inbox card's quick reply or one-tap answer, the path of an attached file) it says the same and offers the same "Type
+  anyway" (`mobile/typing.ts`, `HeldNotice.svelte`), which resends exactly what was refused with
+  `force: <holderClientId>`; the desktop window keeps the terminal and its size, and shows every key. The notice shows
+  the words it would type. An accept that meets another window than the one asked about is refused and asked anew; an
+  answer from a card, or to a menu, is not sent once the terminal asks something else; and the
+  compose box keeps its words until they are typed (`docs/states/phone-held-accept.md`). It is asked **once per
   terminal per signed-in session**, not per entry: the web host's hub records the grant when a device's typing frame
   names a holder (`HeldTerminalGrants`, keyed by the session's id — a digest of its cookie — the route and the process
   id), and marks that session's later typing into that terminal `typeWhileHeld` (stripping any the device sent);
@@ -454,6 +459,17 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   Python's `cryptography` (`WebAuthnVectorTests`) and end to end with a hand-written authenticator (`WebApprovalsApiTests`).
 - **The scope** is granted on the approval card ("Approve") or per device in Settings › Remote access, off by default,
   revocable; the host re-reads the device row on every consent request.
+- **Agent chats, turned on from the phone** (revised 2026-12-24 at the user's request). A device with the approve scope
+  may give itself ONE more scope, **chats**, with the same fresh assertion (`/api/scope/*`, `WebApprovals.ScopeGrant`;
+  the button is `ChatsOff.svelte`, in the Chats tab and in "Start agent"). Why approve is the condition: it is the user
+  saying, at the computer, that this phone's Face ID counts as them. Full terminal, Start agents, Transfer files and
+  Approve itself are still turned on at the computer only: a phone cannot give itself plain shells, starting agents or
+  the host's files. Chats is a real grant all the same: prompts to an `/acp` agent, and answers to its permission
+  requests, need no Face ID once it is on. Turning anything off stays at the computer, and turning Approve off leaves
+  chats on. The scope is added in one write that checks approve in the row as it is at
+  that moment (`AddWebDeviceScope`), so it undoes nothing the computer changed meanwhile, and one Face ID turns it on
+  once: an old answer does not turn it on again (`docs/states/phone-turns-on-chats.md`). Settings and the approval card
+  say that Approve includes this.
 - **Remote hosts:** not answerable from the phone. The design gives the phone consent cards and is silent on a remote
   daemon's; W5 kept those at that computer, and so does this (`remote-host`). An older remote daemon would also not know
   `approvedBy`.
@@ -485,11 +501,15 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   and shows the path), and Save a file from the computer by its path as printed — the host resolves it
   (`process.resolvePath`, the same rule a desktop click uses) and serves it in 1 MB slices (`file.serve {offset, length}`).
   Any size: a page would have to hold the whole file, so the browser's own download takes the bytes (`WebDownloads`,
-  `mobile/device-download.ts`). The page asks for the file (`POST /api/files/download/begin`) and gets a token for this
-  device, this sign-in and this one file, good once and for a minute; a form posts it (`…/start`, never a URL, so it is
-  in no log, history or Referer) and the page asks `…/status` how far it is. The host sends `Content-Length` first and
-  breaks the connection on any failure, so a browser never keeps a part as the file; a resume is refused. A slow browser
-  holds the reading back to one slice, and ends after five minutes of taking nothing. Revoking the device, taking the
+  `mobile/device-download.ts`). The page asks for the file (`POST /api/files/download/begin`) and gets a link for this
+  device and this one file, opened in a hidden frame (`GET …/file/<link>`), and asks `…/status` how far it is. A GET is the
+  only request a browser repeats by itself after a lost connection. The link opens nothing alone: every request needs the
+  signed-in device's cookie and the files scope, and one another site caused is refused. It must be opened within a minute
+  by the sign-in that asked, works for a day after that, and is in none of our logs. The host sends `Content-Length` first and breaks
+  the connection on any failure, so a browser never keeps a part as the file. A part (206) is sent only for a range that
+  names the version the browser has, and only while the host still finds that file unchanged; anything else
+  gets the whole file as it is now. A slow browser holds the reading back to one slice; after five minutes of taking
+  nothing its connection ends, and it can go on later. Revoking the device, taking the
   scope away or signing out ends it at once. `TerminalView.openFiles(path)` is the hook a tapped path uses.
 - **Scope.** All of it is the per-device **files** scope ("Transfer files"), off until granted in Settings › Remote
   access (`remote:setFiles`, and `remote:hostSetScope` for another computer's web host). Typing the path is the typing

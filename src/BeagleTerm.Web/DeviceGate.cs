@@ -39,7 +39,8 @@ namespace BeagleTerm.Web;
 /// <c>files:read</c>) are reads of the same kind; SAVING an opened file (<c>files:write</c>, always against the version it
 /// read) needs <see cref="Terminal"/> as well. The replies carry file bytes and paths, so the hub sends them to the
 /// asking socket alone.</item>
-/// <item><b>chats</b> ("Agent chats"; off unless the user turns it on for the device in Settings): the <c>/acp</c> chats of
+/// <item><b>chats</b> ("Agent chats"; off unless the user turns it on for the device in Settings, or on the device itself with a
+/// verified assertion when it has <see cref="Approve"/>, <c>WebApprovals.ScopeGrant</c>): the <c>/acp</c> chats of
 /// the user's hosts — list them, watch one (its conversation so far, then live; never an attach, so the window keeps
 /// the chat), and take part as the user: a prompt, Stop, an answer to the agent's permission request or question, a
 /// model or mode, its permission level (Allow all and reviews need <see cref="Terminal"/> too). A chat's transcript carries what the agent read and ran, which is more than the inbox shows, so
@@ -238,6 +239,8 @@ internal static partial class DeviceGate
             "notice:list", "notice:get", "post:list", "post:get", "project:list",
             // The project view's data (each host's project.summary), for the mobile project screen.
             "project:summary",
+            // The planning pages' reads. Making a move (plan:move) is on no list, as backlog:reorder is on none.
+            "plan:overview", "plan:attention", "plan:work", "plan:machines", "plan:accounts", "plan:backlog",
             // What the user gave for a host that is away, and what became of it (answers only: the daemon gives a phone no settings).
             "delivery:given",
         }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).Concat(PromptReads).Concat(AddonReads)
@@ -256,6 +259,8 @@ internal static partial class DeviceGate
             // Reading an agent's ended turn (the inbox's "Finished its turn" row): the same clear the desktop window
             // makes, so a row cleared on the phone is gone there too and after a reload. It changes no terminal.
             "process:settle-outcome",
+            // Clearing a terminal's ask, or ignoring the terminal, as the desktop window does. It answers and changes no terminal.
+            "process:set-attention",
         }.Concat(AgentInput).ToFrozenSet(StringComparer.Ordinal),
         [Approve] = FrozenSet<string>.Empty,
         [Terminal] = AnyTerminalInput.Concat(NewTerminal).Concat(AddonSwitch).ToFrozenSet(StringComparer.Ordinal),

@@ -7,8 +7,8 @@ namespace BeagleTerm.Tests.Hygiene;
 /// <summary>
 /// Structural guard against the flake classes this suite has actually suffered from. Each rule is a
 /// source scan of <c>tests/BeagleTerm.Tests/**/*.cs</c> (comments and string literals stripped
-/// first), and each is its own <c>[Fact]</c> so a failure names the rule. See
-/// <c>.claude/rules/test-hygiene.md</c> for the why.
+/// first), and each is its own <c>[Fact]</c> so a failure names the rule. The failure message carries the
+/// fix and the incident behind the rule; <c>.claude/rules/test-hygiene.md</c> keeps one line per rule.
 ///
 /// <para>xUnit runs test collections in parallel (xunit.runner.json). A class with no
 /// <c>[Collection]</c> is its own collection, and a <c>[Collection("X")]</c> with no matching
@@ -75,7 +75,9 @@ public class TestHygieneInvariantTests
         AssertClean("R1", violations,
             "Environment variables are process-wide. Put the class in a collection defined with " +
             "[CollectionDefinition(\"X\", DisableParallelization = true)] (e.g. \"ProcessEnvironment\"), " +
-            "or set the variable from a [ModuleInitializer].");
+            "or set the variable from a [ModuleInitializer] (runs once, before any test). Why: SocketPathBuilderTests " +
+            "deleted the XDG_RUNTIME_DIR it had pointed the whole process at, and TerminalSocketTests and " +
+            "EventBridgeDisposeTests, running beside it, failed.");
     }
 
     [Fact]
@@ -140,8 +142,10 @@ public class TestHygieneInvariantTests
 
         AssertClean("R3", violations,
             "Under full-suite load the thread pool stalls for 8-20s, so an upper bound on elapsed time fails " +
-            "for reasons unrelated to the code. Prefer a LOWER bound plus an outcome only the mechanism under test " +
-            "can produce; otherwise put the class in [Collection(\"TimingSensitive\")].");
+            "for reasons unrelated to the code: ConnectionTimeoutTests asserted < 2.5s and measured 13.7s. Report the " +
+            "duration with PerfBudget.Check(name, elapsed, budget), which never fails, and assert a LOWER bound plus an " +
+            "outcome only the mechanism under test can produce (ConnectionTimeoutTests.Bootstrap_ThatNeverCompletes). " +
+            "[Collection(\"TimingSensitive\")] also satisfies this rule, but makes the whole suite wait for the class.");
     }
 
     // ReadLineAsync() counts only when the statement awaits it: `var read = r.ReadLineAsync();`
@@ -208,6 +212,7 @@ public class TestHygieneInvariantTests
     // ClearAllPools() clears every Microsoft.Data.Sqlite pool in the process, and a pool Clear() that
     // lands while another thread is activating a pooled connection disposes that connection's native
     // handle: the other test's Open() succeeds and its first command throws ObjectDisposedException.
+    // (Microsoft.Data.Sqlite marks the connection active before it records the owner, so it reads as leaked.)
     [Fact]
     public void R6_ClearAllSqlitePools_RequiresSerialCollection()
     {
@@ -228,7 +233,9 @@ public class TestHygieneInvariantTests
         }
 
         AssertClean("R6", violations,
-            "SqliteConnection.ClearAllPools() can dispose a handle another test is opening. Open the test's own " +
+            "SqliteConnection.ClearAllPools() clears every pool in the process and can dispose a handle another test is " +
+            "opening: that test's Open() succeeds and its first command throws ObjectDisposedException " +
+            "'SQLitePCL.sqlite3' (AttachmentTests, once). Open the test's own " +
             "connections with Pooling=False (closing them then releases the file), or clear only your own pool " +
             "with SqliteConnection.ClearPool(conn); otherwise put the class in a DisableParallelization collection.");
     }
@@ -260,7 +267,9 @@ public class TestHygieneInvariantTests
 
         AssertClean("R7", violations,
             "Never construct SessionStore(), SessionRegistry() or SessionServer() with no arguments in a test: each opens " +
-            "(and the stores migrate) the developer's real files. Use TempStore.Create() / a temp path overload, or " +
+            "(and the stores migrate) the developer's real files. Test runs migrated the live databases this way, and once " +
+            "a newer build had moved desktops.db past this tree's schema, every in-process suite failed at fixture setup. " +
+            "Do not allowlist it. Use TempStore.Create() / a temp path overload, or " +
             "BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests() for an in-process remote-mode daemon.");
     }
 
@@ -469,7 +478,10 @@ public class TestHygieneInvariantTests
         "Take the test's own directory and keep everything it writes inside it: `using var dir = TestTempDir.Create(\"x\")` " +
         "(C#), `const dir = useTestTempDir()` (vitest, src/test-setup/temp-dir.ts), `testTempDir(testInfo)` (Playwright, " +
         "fixtures/temp.ts), `t.TempDir()` (Go; `shortTempDir(t)` for a socket). A product location goes through BeagleTermPaths, which the test host already " +
-        "points at its private root. A fake path that is never opened is a neutral one (\"/work/x\"), not /tmp.";
+        "points at its private root. A fake path that is never opened is a neutral one (\"/work/x\"), not /tmp. A path on a " +
+        "remote host is made there with `mktemp -d` and removed. Why: the CI runners' shared /tmp held about 4,500 test " +
+        "leftovers, and a test that listed it failed five runs in a row. An entry in the allowlist covers a whole class or " +
+        "file, so a second use there goes unseen.";
 
     [Fact]
     public void R9_DotnetTests_NeverUseTheSharedTempDirectory()
@@ -580,7 +592,8 @@ public class TestHygieneInvariantTests
         }
 
         AssertClean("R9-fixed", violations,
-            "Give each use its own path: TestTempDir.Create(\"prefix\"), or TestTemp.NewPath(\"prefix-\") (not created), " +
+            "A path made only of literals is the same path for every test host and class of the run, or for every run on the " +
+            "machine: one deletes what another is writing. Give each use its own path: TestTempDir.Create(\"prefix\"), or TestTemp.NewPath(\"prefix-\") (not created), " +
             "removed when the test is done. A log a failure needs goes under the tree's test-results/, which the run keeps.");
     }
 
@@ -640,7 +653,34 @@ public class TestHygieneInvariantTests
 
         AssertClean("R10", violations,
             "Dispose every in-process daemon a test makes: `await using var server = ...`, or `await _server.DisposeAsync()` " +
-            "in the class's DisposeAsync. Its state root (desktops.db, transcripts, ...) is removed only there.");
+            "in the class's DisposeAsync. Its state root (desktops.db, transcripts, ...) is removed only there: " +
+            "SessionEnvironmentContractTests disposed everything but the daemon, and every run left twelve roots of ~560 KB.");
+    }
+
+    private static readonly Regex CompiledPath = new(@"\bCallerFilePath(?:Attribute)?\b");
+
+    // [CallerFilePath] is a path on the machine that COMPILED the tests. CI compiles once and runs the shards on other
+    // machines, so a test that read the source tree through it failed wherever the checkout has another folder.
+    [Fact]
+    public void R11_SourceFiles_AreNeverFoundByACompiledPath()
+    {
+        var corpus = Corpus.Instance;
+        var violations = new List<Violation>();
+        foreach (var file in corpus.Files)
+        {
+            if (file.RelPath == TestRootRelPath + "/Helpers/PerfBudget.cs") continue; // takes the file's name from it, never opens it
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Match m in CompiledPath.Matches(file.Skeleton))
+            {
+                var owner = corpus.OwnerOf(file, m.Index);
+                AddOnce(seen, violations, "R11", file, m.Index, $"class {owner?.Name ?? "<top-level>"}",
+                    "uses [CallerFilePath] — a path on the machine that compiled the tests");
+            }
+        }
+
+        AssertClean("R11", violations,
+            "Find source files from Helpers/SourceTree.Root, never through [CallerFilePath]: CI compiles the tests once and " +
+            "runs them on machines whose checkout is in another folder.");
     }
 
     // ------------------------------------------------------------------ reporting

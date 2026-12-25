@@ -43,7 +43,11 @@ Call it again to update it. Use a different `id` for a second note.
 The title is the question itself (under ~80 characters), the recommended choice first.
 
 `surface_ask` posts the question, waits up to `wait_seconds` (default and max 600), and returns
-`{answer, values}`. The answer is the pressed action's id, `dismissed`, or `timeout`.
+`{answer, values}`. The answer is the pressed action's id, `dismissed`, or `timeout`. A markdown body or a form ends with
+a field for the user's own words: read `values.comment` with every answer, and `own-words` as the answer means they wrote
+and pressed none of your actions. A form whose last field is a textarea already keeps that one; a table, chart, list or
+frame has no fields, so put the question in a markdown body or a form when their words matter. Pass `comment: false`
+only when you cannot use them.
 
     surface_ask {id: "plan", title: "Ship the migration?", markdown: "## Plan\n1. ..."}
     -> {"answer": "approve"}       # Approve / Request changes when you give no actions
@@ -56,7 +60,12 @@ For a choice inside a review, give one action per option (a standalone choice is
       actions: [{id: "ok", label: "Use it", style: "primary"}]}
 
 On `timeout` the question stays up, and `surface_wait_event {surface_id: "plan", wait_seconds: 600}`
-keeps waiting. Close it with `surface_close` once it is answered and no longer useful.
+keeps waiting.
+
+An answered page closes itself after two minutes (an interview after an hour), also when your agent has ended;
+the answer stays in the history. So don't close it, and post again rather than update it later. Posting
+it again asks anew, and it stays; a wait on a closed one is refused (`answered-closed`). Only if the user still needs the page itself, or its buttons are controls,
+pass `keep: "<why>"` (`--keep`); they see the reason. A page nobody answered stays.
 
 A surface you wait on asks, so it is a post (beagleterm-notices): it is listed in its project's
 queue and in the user's inbox until answered, and the user can answer it from the queue's card as
@@ -77,7 +86,7 @@ the answer reaches you the same way. The `data` shape depends on the kind:
 
 | kind | data |
 |---|---|
-| markdown | `{markdown}`; raw HTML shows as text and images are not loaded |
+| markdown | `{markdown}`; raw HTML shows as text and images are not loaded; a time is `[19:55 UTC](time:2026-12-23T19:55:00Z)`, shown in each user's own zone |
 | table | `{columns: [{key, label}], rows: [{...}]}`, up to 500 rows shown |
 | chart | `{type: line, bar, area, scatter or pie, x: {label}, y: {label}, series: [{name, points: [[x, y], ...]}]}`; a string x is a category; a pie draws the first series |
 | list | `{items: [{id, label, detail?, badge?}]}` |
@@ -140,7 +149,8 @@ when the data changed.
 
 Each action is `{id, label, key?, style?: primary or danger, effect?}`. The effect decides what a press does:
 
-- `{type: "event"}` (the default): the press comes back to you through `surface_wait_event` or `surface_ask`.
+- `{type: "event"}` (the default): the press comes back to you through `surface_wait_event` or `surface_ask`,
+  once. The button stays marked; if the user changes their answer you get a second event, and the last one counts. Post a new page to ask again.
 - `{type: "open", target: "https://..."}`: opens the page for the user, in their browser or a browser
   panel as their setting says. The host's localhost ports are forwarded.
 - `{type: "open", target: "/path/on/your/host.png"}`: a path on YOUR host (WSL or SSH included; absolute,
@@ -169,7 +179,7 @@ the other fields; a new `html` reloads it. Pages are capped at 512 KiB and every
     bctl surface pin "**3/5** suites green"
     bctl surface post results --kind table --data - < rows.json
     bctl surface ask plan - --choice ship=Ship --choice wait=Wait --comment < plan.md
-    # prints the choice id, then the comment; exit 0 answered, 2 dismissed, 124 timed out
+    # prints the choice id, then the user's words (without --comment they go to stderr); exit 0 answered, 2 dismissed, 124 timed out
 
 ## Ready-made apps
 

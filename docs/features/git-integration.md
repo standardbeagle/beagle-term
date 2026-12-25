@@ -61,8 +61,9 @@ The panel has six tabs. Number keys `1` to `6` switch between them when the pane
 - **Branches:**
   - Local branches, plus remote ones when **Remote** is ticked.
   - **+ New branch** creates a branch from HEAD or from any start point you type.
-  - Each branch other than the current one has **Merge** (merge it into the current branch) and
-    **Rebase onto** (rebase the current branch onto it).
+  - Each branch other than the current one has **Preview rebase** (see the result first),
+    **Merge** (merge it into the current branch) and **Rebase onto** (rebase the current branch
+    onto it).
 - **Stash:**
   - Stash the working tree, with an optional message and optionally including untracked files.
   - Each stash has **Pop**, **Apply** and **Drop**.
@@ -87,12 +88,34 @@ These actions are:
 - Cherry-pick
 - Stash Drop
 - Tag Delete
+- Abort and Skip in the conflict view
+
+### A rebase does not start over your ignored files
+
+Git replaces an ignored file (`.env`, a local config, a build log) without a word when the new
+history has something at the same path, and still says the rebase succeeded. BeagleTerm looks first.
+If a file that git does not track is in the way, the rebase does not start, no file is changed, and
+the message names the file. Move or rename it, then try again. This covers **Rebase onto**,
+`Start-GitRebase` and `Pull-Git -Rebase`. It looks once, before the start: a file made while a
+rebase is stopped on a conflict is not covered, and neither is `git rebase` typed at a prompt.
+
+### No time limit on a rebase
+
+A rebase, cherry-pick or merge runs until git is done, however many commits there are. Other git
+commands stop after 60 seconds, and fetch, pull and push after 120. `Pull-Git -Rebase` fetches first,
+so a remote that does not answer still ends it.
 
 ### Conflicts take over
 
 A merge, rebase, cherry-pick or stash pop can stop on conflicts. When it does, the status panel
 reloads the merge state, and the conflict view opens in a banner at the top of the panel. From
-there you resolve each file (ours, theirs, or edited) and then continue or abort.
+there you resolve each file (one side, the other, or edited) and then continue or abort.
+
+The two sides are named by where they come from. In a rebase they read **From main** (the branch
+your commits are moving onto, with the ones already moved) and **From your commit**, each with the
+commit's hash and subject. Git's own words, "ours" and "theirs", mean the opposite there from what
+they mean in a merge, so the view does not use them. When no branch, or more than one, is at that
+commit, the first side reads **From the new base**.
 
 ### Keys
 
@@ -109,6 +132,62 @@ typing. They are also listed in the F1 help under **Git panel**.
 | `C` | Go to the commit message |
 | `S` | Stash the working tree |
 | `B` | New branch |
+
+## See a rebase before you do it
+
+In the status panel's **Branches** tab, **Preview rebase** on a branch opens the **rebase preview**: your
+branch as it is now on the left, and as it would be on top of that branch on the right. Nothing in the
+repository changes: no branch, no file and nothing you staged. The preview cannot apply the result yet; to
+do the rebase, use **Rebase onto** or `git rebase`.
+
+Above the two columns, the bar says:
+
+- **Conflicts:** none, or that there is at least one. The first commit that conflicts names its files.
+  The commits after it depend on how you resolve it, so they say so instead of guessing.
+- **Final files:** which files would differ from what you have committed now.
+- **Not committed:** how many changed or untracked files you have. The preview is about commits only: git
+  itself can still refuse to start a rebase because of these files.
+- **Also on these commits:** other branches that point at commits the rebase would replace.
+- **Already pushed:** commits a remote already has, which would need a force push afterwards.
+
+### Try out changes in the preview
+
+Choose a commit to change what the rebase would do with it. The result and the conflicts are worked out again
+after every change, still without touching the repository.
+
+| Key | Button | What it does |
+|-----|--------|--------------|
+| `J` / `K` or the arrow keys | | Go to the commit below or above |
+| `Alt+J` / `Alt+K` | **Move down** / **Move up** | Change the order. You can also drag a commit on the right |
+| `F` | **Fold into the one below** | Make one commit of the two, with the message of the one below |
+| `S` | **Fold and join messages** | The same, with both messages. Lines such as `Signed-off-by:` go to the end, each once |
+| `Shift+F` | **Fold into…** | Then choose any other commit: click it, or go to it and press `Enter`. That one keeps its place and message |
+| `R` | **Edit message** | Write a new message. `Ctrl+Enter` saves it, `Escape` leaves it as it was |
+| `D` | **Drop** | Leave the commit out. It stays on the left, crossed out, with **Put back** |
+| `Shift+J` / `Shift+K` | `Shift`+click | Select several commits next to each other on the right. The keys and buttons above, and dragging, then act on all of them |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | **Undo** / **Redo** | Go back and forward through your changes |
+
+Two keys help you look around. `/` (or **Find**, on longer branches) finds a commit by its message or the start of
+its hash; `Enter` goes to the next one and `Escape` closes it. While you hold `B`, the right side shows your
+branch without your changes.
+
+On a long branch, more than eight commits in a row that you did not change are one line. Click it to see them. The
+newest eight commits, conflicts and commits with another branch on them always have their own line.
+
+Every change is also a button in the row of versions above the columns, so you can go back to any of them;
+**As it is now** is your branch without changes. To take a folded commit out again, choose it on the left.
+**Where it started** keeps your commits on the base they have now, for when you only want to tidy them up.
+
+The session server of the repository's host keeps this draft (`history-drafts.db`), one for each branch in each
+worktree, so it is still there after a restart. New commits on the branch are added to it, and commits that left
+the branch leave it too. When two windows change the same draft, the second one is told and nothing is
+overwritten: it shows the first one's version and offers **Use mine instead**.
+
+A commit whose change is already in the new base is crossed out, because git leaves it out. Type another
+branch, tag or commit to put your commits on that instead. The preview needs git 2.38 or newer on the
+host. It does not work for a branch with merge commits of its own, or with more than 200 commits.
+With git 2.49 or newer one git process does the whole branch; an older git on Windows can need several
+seconds for a long branch.
 
 ## Panels follow the repository
 
@@ -148,6 +227,9 @@ fetches its contents fresh:
 | Conflicts | `git:mergeState` | none |
 | Commit graph | `git:dag` | `count`, `all` |
 | Blame | `git:blame` | `path`, `startLine`, `endLine` |
+| Rebase preview | `git:historyPreview` | `onto` (nothing when the host picks the main branch) |
+| Edit the rebase preview | `git:historyEdit` | `version`, `name`, `steps`, `dropped`, `messages`, `branch` |
+| Go to a version of it | `git:historyGoTo` | `version`, `at`, `branch` |
 
 A blame object that names no file can't be refilled, so it is not stored. A panel you
 disconnected comes back disconnected.

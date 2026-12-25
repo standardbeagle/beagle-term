@@ -18,10 +18,11 @@ const h = vi.hoisted(() => ({
   vault: [] as Record<string, unknown>[],
   calls: [] as { method: string; payload: Record<string, unknown> | undefined }[],
   failNext: null as string | null,
+  handlers: new Map<string, (p: unknown) => void>(),
 }));
 
 vi.mock('$lib/stores/messages', () => ({
-  on: () => () => {},
+  on: (type: string, fn: (p: unknown) => void) => { h.handlers.set(type, fn); return () => {}; },
   send: () => {},
   onConnectionChange: () => () => {},
   discardQueued: () => {},
@@ -74,6 +75,8 @@ import SettingsOverlay from '../SettingsOverlay.svelte';
 import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { secretsStore } from '$lib/stores/secrets.svelte';
+import { secretConsentStore } from '$lib/stores/secret-consent.svelte';
+import { telemetryStore, type TelemetryStatus } from '$lib/stores/telemetry.svelte';
 
 let host: HTMLElement;
 let mounted: Record<string, unknown> | null = null;
@@ -122,6 +125,7 @@ beforeEach(async () => {
   h.calls = [];
   h.failNext = null;
   secretsStore.secrets = [];
+  telemetryStore._setStatus(null);
   onClose = vi.fn();
   host = document.createElement('div');
   document.body.appendChild(host);
@@ -203,6 +207,42 @@ describe('Settings → Secrets on the collection editor', () => {
     await settle();
     expect(q('[data-sk-editor] .save-error')?.textContent).toContain('vault is locked');
     expect(field('Value').value).toBe('');
+  });
+
+  it('names a host that still waits for an answer, and asks again without allowing anything', async () => {
+    h.vault = [{ name: 'DEV_KEY', aliases: [], delivery: 'auto', scopes: ['hosts:*'], lastUsed: {}, redacted: true }];
+    const off = secretConsentStore.subscribe();
+    await openSecrets();
+    const say = (denied: boolean) => h.handlers.get('secret:waitingChanged')!({
+      waiting: [{ connectionKey: 'beagle@buildhost3:22', name: 'DEV_KEY', denied, since: '2026-12-08T10:00:00Z' }] });
+    say(false);
+    await settle();
+    expect(q('[data-testid="secret-waiting"]')!.textContent).toContain('Not on buildhost3 yet: it waits for your answer.');
+
+    h.calls = [];
+    h.failNext = 'That host is not connected right now.';
+    button('Answer now').click();
+    // The host is gone, and its line with it; why nothing was asked is still said.
+    h.handlers.get('secret:waitingChanged')!({ waiting: [] });
+    await settle();
+    expect(h.calls).toEqual([{ method: 'secret:askAgain', payload: { connectionKey: 'beagle@buildhost3:22', name: 'DEV_KEY' } }]);
+    expect(byText('[role="alert"]', /not connected right now/)).toBeTruthy();
+
+    h.handlers.get('secret:consentRequested')!({ correlationId: 'c1', connectionKey: 'beagle@buildhost3:22', names: ['DEV_KEY'], timeoutMs: 60_000 });
+    key(document.body, 'Escape');
+    expect(onClose, 'Escape belongs to the question above Settings').not.toHaveBeenCalled();
+    secretConsentStore.close({ correlationId: 'c1' });
+
+    say(true);
+    await settle();
+    expect(q('[data-testid="secret-waiting"]')!.textContent).toContain('you chose Deny there');
+    button('Ask again');
+
+    h.handlers.get('secret:waitingChanged')!({ waiting: [] });
+    await settle();
+    expect(q('[data-testid="secret-waiting"]')).toBeNull();
+    off();
+    secretConsentStore.reset();
   });
 
   it('edits in place: name fixed, value kept unless replaced, Save only once something changed', async () => {
@@ -490,5 +530,32 @@ describe('scalar settings', () => {
     settingsDialog.open({ category: 'general' });
     await settle();
     expect(qa('[role="switch"]').length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('usage statistics in Privacy', () => {
+  const backendSays = (over: Partial<TelemetryStatus>) => telemetryStore._setStatus({
+    mode: 'disabled', reason: null, dryRun: false, collectorLive: false, endpoint: 'https://x/', installId: null,
+    decidedAt: null, queued: 0, schemaVersion: 1, ...over,
+  });
+
+  it('a build that does not offer them shows nothing of them, and keeps the clipboard settings', async () => {
+    settingsDialog.open({ category: 'privacy' });
+    await settle();
+    backendSays({ reason: 'unavailable' });
+    await settle();
+    expect(host.textContent).not.toMatch(/usage statistics/i);
+    expect(q('[data-testid="telemetry-settings-log"]')).toBeNull();
+    expect(q('[data-testid="telemetry-delete"]')).toBeNull();
+    expect(host.textContent).toContain('Programs setting the clipboard');
+    expect(host.textContent).toContain('Send feedback');
+  });
+
+  it('a build that offers them shows the setting', async () => {
+    settingsDialog.open({ category: 'privacy' });
+    await settle();
+    backendSays({ mode: 'off' });
+    await settle();
+    expect(host.textContent).toContain('Send usage statistics');
   });
 });

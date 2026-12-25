@@ -205,7 +205,7 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
                 await Task.Delay(50);
 
             Assert.True(File.Exists(target), "the write must not be cancelled by the disconnect");
-            Assert.Equal("keep-me-intact", await File.ReadAllTextAsync(target));
+            Assert.Equal("keep-me-intact", SharedFile.ReadAllText(target));
         }
         finally
         {
@@ -326,7 +326,8 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
         {
             using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
-                FileName = "node",
+                WorkingDirectory = AppContext.BaseDirectory,
+                FileName = BeagleTerm.Utilities.LaunchDirectory.Program("node"),
                 Arguments = "--version",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,

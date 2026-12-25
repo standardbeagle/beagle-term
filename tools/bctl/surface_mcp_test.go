@@ -71,13 +71,13 @@ func TestSurfaceToolsAreListed(t *testing.T) {
 func TestSurfacePostSendsNoIdentityOfItsOwn_AndAcceptsDataAsAJSONString(t *testing.T) {
 	sock, calls := surfaceDaemon(t, "")
 	r := runMCP(t, sock, call(1, "surface_post",
-		`{"id":"build","kind":"table","placement":"pinned","data":"{\"rows\":[{\"a\":1}]}"}`))
+		`{"id":"build","kind":"table","placement":"pinned","keep":"for tomorrow","data":"{\"rows\":[{\"a\":1}]}"}`))
 	if text, isErr := toolText(t, r["1"]); isErr {
 		t.Fatalf("%q", text)
 	}
 	p := paramsOf(calls(), "surface.post")
 	data, _ := p["data"].(map[string]any)
-	if p["as"] != "" || p["carrier"] != "mcp" || p["kind"] != "table" || p["placement"] != "pinned" || data["rows"] == nil {
+	if p["as"] != "" || p["carrier"] != "mcp" || p["kind"] != "table" || p["placement"] != "pinned" || p["keep"] != "for tomorrow" || data["rows"] == nil {
 		t.Fatalf("params %v", p)
 	}
 }
@@ -124,7 +124,7 @@ func TestSurfaceAskDrainsPostsThenWaits_AndReturnsTheAnswer(t *testing.T) {
 	}
 	post := paramsOf(c, "surface.post")
 	actions, _ := post["actions"].([]any)
-	if len(actions) != 2 {
+	if len(actions) != 3 { // approve, reject, and the user's words alone
 		t.Fatalf("default actions %v", post["actions"])
 	}
 	if w := c[2]["params"].(map[string]any)["waitMs"]; w != float64(30000) {

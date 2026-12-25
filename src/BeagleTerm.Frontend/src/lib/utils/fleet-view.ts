@@ -6,6 +6,7 @@
  * physical host, splitting a bar into the segments the snapshot already accounts for, filtering
  * and sorting rows the user asked to see.
  */
+import { count, dayTime, compareNames, upTo } from '$lib/utils/formats.svelte';
 import type {
   FleetAgent, FleetAllocation, FleetAction, FleetCapacity, FleetHost, FleetMachine, FleetQueue,
   FleetRunDay, FleetSnapshot, FleetTime
@@ -44,12 +45,18 @@ export function ageText(since: FleetTime | null | undefined, now: number): strin
 
 /** "21:52", or "Dec 18, 21:52" on another day. */
 export function clockText(at: number, now: number): string {
-  const d = new Date(at);
-  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  return d.toDateString() === new Date(now).toDateString() ? time : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+  return dayTime(at, now);
 }
 
 type Contact = Pick<FleetMachine, 'state' | 'downSince' | 'answeredAt' | 'polledAt'>;
+
+/**
+ * Whether a machine is merely silent: it was asked and does not answer. That is normal (switched off, out of reach) and never drawn as a
+ * fault. One the daemon has no way to ask reads `unreachable` too, but without a `downSince`: that one is a fault of the setup.
+ */
+export function isSilent(m: Pick<FleetMachine, 'state' | 'downSince'>): boolean {
+  return (m.state === 'unreachable' || m.state === 'stale') && toMs(m.downSince) !== undefined;
+}
 
 /** "offline 1h 2m": how long a machine has not answered, where there is room for little. Null while it answers, or when the daemon does not say. */
 export function offlineShort(m: Pick<FleetMachine, 'state' | 'downSince'>, now: number): string | null {
@@ -72,7 +79,7 @@ export function offlineText(m: Contact, now: number): string | null {
 export function memText(mb: number | undefined | null): string {
   if (mb === undefined || mb === null || !Number.isFinite(mb)) return '';
   if (Math.abs(mb) < 1024) return `${Math.round(mb)} MB`;
-  return `${(mb / 1024).toFixed(1)} GB`;
+  return `${count(mb / 1024, 1)} GB`;
 }
 
 /** "1.2 GB", "340 MB", "12 KB". */
@@ -82,13 +89,13 @@ export function bytesText(bytes: number | undefined | null): string {
   let v = bytes;
   let i = 0;
   while (Math.abs(v) >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-  return i === 0 ? `${v} B` : `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
+  return i === 0 ? `${v} B` : `${count(v, v >= 100 ? 0 : 1)} ${units[i]}`;
 }
 
 /** Cores with at most one decimal: 3, 0.5, 2.3. */
 export function coresText(c: number | undefined | null): string {
   if (c === undefined || c === null || !Number.isFinite(c)) return '';
-  return String(Math.round(c * 10) / 10);
+  return upTo(c, 1);
 }
 
 // --- Hosts ---------------------------------------------------------------------------------------
@@ -314,6 +321,12 @@ export function allocationTitle(a: FleetAllocation): string {
   return a.name || a.program || a.labels?.kind || a.kind || a.id;
 }
 
+/** What a run is a part of: "inside unit tests", or '' when it runs on its own or the run around it is not listed. */
+export function allocationInside(a: FleetAllocation, all: readonly FleetAllocation[]): string {
+  const outer = a.tmanParentId ? all.find((x) => x.machine === a.machine && (x.tmanId || x.id) === a.tmanParentId && x !== a) : undefined;
+  return outer ? `inside ${outer.agentLabel || allocationTitle(outer)}` : '';
+}
+
 /** The agent a run belongs to, by the labels the daemon attached. */
 export function allocationAgent(a: FleetAllocation): string {
   return a.agentLabel || a.labels?.agent || a.owner?.name || '';
@@ -357,6 +370,38 @@ export function overuseText(a: FleetAllocation): string {
   // `auto`: BeagleTerm handled it without asking anyone (the daemon's AutoHandlingOf); the marker says so.
   const stage = (OVERUSE_STAGE[o.stage] ?? o.stage) + (o.auto && o.stage === 'raised' ? ' automatically' : '');
   return `${parts.join(' ')} · ${o.stage === 'replied' && o.reply ? `${stage}: ${o.reply}` : stage}`;
+}
+
+const STUCK_STAGE: Record<string, string> = {
+  started: 'its agent could not be told yet',
+  told: 'its agent was told',
+  replied: 'its agent replied',
+  asked: 'asked you',
+  left: 'you left it held',
+};
+
+/** "looks stuck for 9h · its agent was told · 2 waiting": a lease the daemon marked, for its chip. '' when not marked. */
+export function stuckText(a: FleetAllocation, now: number): string {
+  const s = a.stuck;
+  if (!s) return '';
+  const parts = [`looks stuck for ${ageText(s.since, now)}`, STUCK_STAGE[s.stage] ?? s.stage];
+  if (s.stage === 'replied' && s.reply) parts[1] += `: ${s.reply}`;
+  if (s.waiting) parts.push(`${s.waiting} waiting`);
+  return parts.join(' · ');
+}
+
+/** The chip's tooltip: who holds it, what was seen and since when, and its agent's answer. */
+export function stuckTitle(a: FleetAllocation, now: number): string {
+  const s = a.stuck;
+  if (!s) return '';
+  const lines = [s.measured
+    ? `The command holding ${a.machine} has done nothing since ${clockText(s.since, now)}: no CPU, nothing read or written, no run of its own`
+    : `Nothing has run on ${a.machine} since ${clockText(s.since, now)}`];
+  if (a.owner) lines.push(`held by ${a.owner.name ?? a.owner.processId ?? 'an unknown terminal'} on ${a.owner.host}`);
+  if (s.replyNote) lines.push(`"${s.replyNote}"`);
+  if (s.escalated) lines.push(`asked you: ${OVERUSE_ESCALATED[s.escalated] ?? s.escalated}`);
+  lines.push(`incident ${s.incident}`);
+  return lines.join('\n');
 }
 
 /** The marker's tooltip: the incident, its agent's answer and why it reached the user. */
@@ -472,7 +517,7 @@ export function sortAllocations(
     }
     const vx = sortValue(x.a, key, now);
     const vy = sortValue(y.a, key, now);
-    const c = typeof vx === 'number' && typeof vy === 'number' ? vx - vy : String(vx).localeCompare(String(vy));
+    const c = typeof vx === 'number' && typeof vy === 'number' ? vx - vy : compareNames(String(vx), String(vy));
     return (dir === 'asc' ? c : -c) || x.i - y.i;
   });
   return indexed.map(({ a }) => a);
@@ -480,7 +525,7 @@ export function sortAllocations(
 
 /** The distinct values of a field, sorted, for a filter's options. */
 export function distinct(values: Array<string | undefined>): string[] {
-  return [...new Set(values.filter((v): v is string => !!v))].sort((a, b) => a.localeCompare(b));
+  return [...new Set(values.filter((v): v is string => !!v))].sort(compareNames);
 }
 
 /** "Cancel “tman gate” (agent fleet-panel) on buildhost3?" — what the confirm names. */
@@ -543,7 +588,7 @@ const WAITING = new Set(['waiting', 'queued']);
 
 /**
  * The dock's line: "hub 3/4 agents · buildhost3 2 running · 1 waiting". A machine with an agent slot
- * budget says its slots; one with live runs says how many; a machine that cannot be read says so;
+ * budget says its slots; one with live runs says how many, else that it is leased; a machine that cannot be read says so;
  * an idle healthy one says nothing. Null when there is nothing to say.
  */
 export function fleetSummary(snapshot: FleetSnapshot | null, now: number = Date.now()): string | null {
@@ -559,19 +604,22 @@ export function fleetSummary(snapshot: FleetSnapshot | null, now: number = Date.
       parts.push(`${m.name} ${coresText(surfaceBooked(m, 'slots'))}/${coresText(slotBudget)} agents`);
       continue;
     }
-    const running = snapshot.allocations.filter((a) => a.machine === m.name && LIVE.has(a.state)).length;
+    const running = snapshot.allocations.filter((a) => a.machine === m.name && a.group && LIVE.has(a.state)).length;
     if (running > 0) parts.push(`${m.name} ${running} running`);
+    else if (snapshot.allocations.some((a) => a.machine === m.name && a.source === 'lease' && LIVE.has(a.state))) parts.push(`${m.name} leased`);
   }
-  const waiting = snapshot.allocations.filter((a) => WAITING.has(a.state)).length;
+  // An agent waiting for a slot is no run, but it is waiting all the same.
+  const waiting = snapshot.allocations.filter((a) => (a.group || a.kind === 'agent' || a.kind === 'subagent') && WAITING.has(a.state)).length;
   if (waiting > 0) parts.push(`${waiting} waiting`);
   return parts.length > 0 ? parts.join(' · ') : 'all idle';
 }
 
+/** The runs of a machine: what the daemon put in a group (not a container's standing hold, a service, or a run inside another). */
 export function machineRunCounts(snapshot: FleetSnapshot, machine: string): { running: number; waiting: number } {
   let running = 0;
   let waiting = 0;
   for (const a of snapshot.allocations) {
-    if (a.machine !== machine) continue;
+    if (a.machine !== machine || !a.group) continue;
     if (LIVE.has(a.state)) running++;
     else if (WAITING.has(a.state)) waiting++;
   }
@@ -622,7 +670,7 @@ export function causesText(causes: Record<string, number> | undefined): string {
 
 /** 2.14 → "2.1x" (booked over used); "–" when unknown. */
 export function ratioText(v: number | undefined | null): string {
-  return v === undefined || v === null || !Number.isFinite(v) ? '–' : `${Math.round(v * 10) / 10}x`;
+  return v === undefined || v === null || !Number.isFinite(v) ? '–' : `${upTo(v, 1)}x`;
 }
 
 export interface StatsChartBar {

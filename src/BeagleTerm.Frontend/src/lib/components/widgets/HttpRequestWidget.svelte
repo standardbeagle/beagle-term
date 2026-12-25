@@ -7,11 +7,13 @@
    * the daemon's (`http.*` on the panel's host). It edits a definition, renders a reply, says which
    * typed credentials came back blank, and hands the panel store its data so the binding persists.
    */
+  import { count } from '$lib/utils/formats.svelte';
+  import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import { onMount, untrack } from 'svelte';
   import HttpJsonNode from './HttpJsonNode.svelte';
   import {
     applyDisplayUrl, displayUrl, formatCurl, historyEntry, listCollections,
-    listEnvironments, listHistory, normalizePanelData, saveCollection, sendHttp, withoutRedactionMarks,
+    listEnvironments, listHistory, normalizePanelData, saveRequest, sendHttp, withoutRedactionMarks,
     type HttpCollection, type HttpHistoryEntry, type HttpKeyValue, type HttpPanelClient, type HttpPanelData,
     type HttpRequestSpec, type HttpResponseView
   } from '$lib/stores/http-client';
@@ -21,7 +23,7 @@
     /** The panel's client: every call goes to the panel's host. */
     client: HttpPanelClient;
     connected?: boolean;
-    onData?: (data: Record<string, unknown>) => void;
+    onData?: OnPanelData;
   }
 
   let { data, client, connected = true, onData }: Props = $props();
@@ -83,7 +85,8 @@
   function emit(snap: HttpPanelData): void {
     const next = { request: snap.request, response: snap.response } as Record<string, unknown>;
     emitted = next;
-    onData?.(next);
+    // Newer than a restored panel's refill that is still out: that one has the request before the edit.
+    onData?.(next, { asked: nextRead() });
   }
 
   function edit(mutate: (r: HttpRequestSpec) => void): void {
@@ -170,10 +173,7 @@
     const name = saveName.trim();
     const collectionName = saveCollectionName.trim();
     if (!name || !collectionName) { flash('Name the request and its collection'); return; }
-    const existing = collections.find((c) => c.name === collectionName);
-    const items = (existing?.items ?? []).filter((i) => i.name !== name);
-    const next: HttpCollection = { name: collectionName, items: [...items, { id: '', name, folder: '', request: snapshot().request }] };
-    const outcome = await saveCollection(http, next);
+    const outcome = await saveRequest(http, collectionName, { id: '', name, folder: '', request: snapshot().request });
     if (destroyed) return;
     if (!outcome.ok) { flash(outcome.error.message); return; }
     const blanked = outcome.value.redacted?.length
@@ -212,8 +212,8 @@
 
   function formatSize(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    if (bytes < 1024 * 1024) return `${count(bytes / 1024, 1)} KB`;
+    return `${count(bytes / 1024 / 1024, 1)} MB`;
   }
 
   onMount(() => {

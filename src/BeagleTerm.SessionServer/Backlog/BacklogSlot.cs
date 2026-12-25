@@ -15,9 +15,18 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <param name="OpenQuestion">A question or review it posted waits for the user.</param>
 /// <param name="AutoContinue">The daemon is about to continue it: a restart cut its turn.</param>
 /// <param name="IdleSince">When it went idle by its own word, or null.</param>
+/// <param name="Behind">A background job or a terminal it started still runs, whatever the agent itself is doing.</param>
+/// <param name="Helpers">Some of that are agents of their own (subagents, teammates, an agent in a terminal it started): they
+/// work on next to no CPU, so a quiet host says nothing about them.</param>
+/// <param name="QuietSince">Since when all it has running uses next to nothing of this host (<see cref="HostUse"/>); null: it
+/// uses the host, or that cannot be told.</param>
+/// <param name="WaitsFor">What its background job is, in the agent's words, or null.</param>
+/// <param name="Unmeasured">This host never says what processes use (macOS).</param>
 internal sealed record BacklogAgentFacts(string? Activity, bool InBackground = false, bool OwnWord = false,
     bool TurnEnded = false, int? WakeUps = null, bool? Asked = null, int Subtasks = 0, int Children = 0,
-    bool OpenQuestion = false, bool AutoContinue = false, DateTime? IdleSince = null);
+    bool OpenQuestion = false, bool AutoContinue = false, DateTime? IdleSince = null,
+    bool Behind = false, bool Helpers = false, DateTime? QuietSince = null, string? WaitsFor = null,
+    bool Unmeasured = false);
 
 /// <summary>What a running item's agent is doing, as far as its slot goes.</summary>
 internal enum BacklogSlotKind
@@ -44,7 +53,8 @@ internal static class BacklogSlotRule
         switch (f?.Activity)
         {
             case "needs-input": return (BacklogSlotKind.Waiting, "it is waiting for your answer");
-            case "working" when f.InBackground: return (BacklogSlotKind.Waiting, "a background job of its still runs");
+            case "working" when f.InBackground:
+                return (BacklogSlotKind.Waiting, f.WaitsFor is { } job ? $"it waits for {job}" : "a background job of its still runs");
             case "ready": break;
             default: return (BacklogSlotKind.Working, null);
         }
@@ -58,22 +68,49 @@ internal static class BacklogSlotRule
         if (!f.TurnEnded || f.WakeUps is null || f.Asked is null) return (BacklogSlotKind.Unsure, "it did not say whether it goes on by itself or asked something");
         return (BacklogSlotKind.Done, null);
     }
+
+    /// <summary>
+    /// How long an agent that waits like this keeps its slot, or null for one that keeps it: a slot counts work that uses this
+    /// host. Work of its own frees the slot only when it is seen to be quiet here, and never while other agents do it. A question
+    /// may stand over a turn that is still under way (<see cref="ActivityClassifier.OverUserWait"/>), so there too the host is
+    /// asked; one that can never say does not make the question last for ever.
+    /// </summary>
+    internal static TimeSpan? WaitGrace(BacklogAgentFacts f, DateTime now)
+    {
+        if (f.Helpers || f.AutoContinue) return null;
+        var quiet = f.QuietSince is { } since && now - since >= BacklogSlot.QuietGrace;
+        if (!quiet && (f.Behind || f.Activity == "needs-input" && !f.Unmeasured)) return null;
+        if (AsksUser(f)) return BacklogSlot.AnswerGrace;
+        return f.Subtasks > 0 ? null : BacklogSlot.QuietGrace;
+    }
+
+    /// <summary>Whether it is the user the agent waits for, as opposed to work of its own.</summary>
+    internal static bool AsksUser(BacklogAgentFacts? f) =>
+        f?.Activity == "needs-input" || (f?.Activity == "ready" && (f.OpenQuestion || f.Asked == true));
 }
 
 /// <summary>
-/// A running item whose agent is not working. <paramref name="SeenAt"/> is when this daemon first saw it done in this
-/// rest, which the grace counts from (a daemon that just took over starts it afresh); <paramref name="Since"/> is when
-/// it went idle, for people.
+/// A running item whose agent is not working. <paramref name="SeenAt"/> is when this daemon first saw it rest like this
+/// (<paramref name="Asks"/>: for the user), which the grace counts from (a daemon that just took over starts it afresh);
+/// <paramref name="Since"/> is when it went idle, for people. <paramref name="Free"/>: it does not count towards the
+/// running cap, because it is <paramref name="Finished"/> or has long been waiting for something that is not work here.
 /// </summary>
-internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime Since, DateTime SeenAt, bool Finished)
+internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime Since, DateTime SeenAt, bool Finished,
+    bool Free = false, bool Asks = false)
 {
+    /// <summary>How long an agent that only waits for work elsewhere keeps its slot, and how long this host must be quiet.</summary>
+    internal static readonly TimeSpan QuietGrace = TimeSpan.FromMinutes(5);
+    /// <summary>How long an agent that waits for the user keeps its slot.</summary>
+    internal static readonly TimeSpan AnswerGrace = TimeSpan.FromMinutes(15);
+
     internal const string FinishedText = "finished, waiting for you";
 
     /// <summary>What every client shows beside the item.</summary>
     internal string? Text => Kind switch
     {
-        BacklogSlotKind.Done => Finished ? FinishedText : null,
+        BacklogSlotKind.Done => Finished ? FinishedText : Free ? "its turn is over; its slot is free" : null,
         BacklogSlotKind.Working => null,
+        _ when Free => $"{Why}; its slot is free",
         _ => $"idle, keeps its slot: {Why}",
     };
 
@@ -86,7 +123,13 @@ internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime S
         // Work it did between two reads ended in a newer rest: that one is measured from its own beginning.
         var newRest = facts!.IdleSince is { } idle && idle > since;
         if (newRest) since = facts.IdleSince!.Value;
-        var seen = !newRest && was is { Kind: BacklogSlotKind.Done } ? was.SeenAt : now;
-        return new BacklogSlot(kind, why, since, seen, kind == BacklogSlotKind.Done && now - seen >= grace);
+        var asks = BacklogSlotRule.AsksUser(facts);
+        var seen = !newRest && was is not null && was.Kind == kind && was.Asks == asks ? was.SeenAt : now;
+        var finished = kind == BacklogSlotKind.Done && now - seen >= grace;
+        var wait = kind switch { BacklogSlotKind.Done => grace, BacklogSlotKind.Waiting => BacklogSlotRule.WaitGrace(facts, now), _ => null };
+        // A free slot is not taken back because the same rest goes on for another reason: a question dismissed (its agent then
+        // says nothing of how the turn ended), a job that ended.
+        var free = was is { Free: true } && !newRest ? wait is not null || kind == BacklogSlotKind.Unsure : now - seen >= wait;
+        return new BacklogSlot(kind, why, since, seen, finished, free, asks);
     }
 }

@@ -10,11 +10,11 @@ vi.mock('$lib/stores/rpc', () => ({
 }));
 
 import {
-  applyAttachedQueue, applyQueueNotification, chatQueueStateOf, createChatQueueState, runQueueOp
+  applyAttachedQueue, applyQueueNotification, askForThread, chatQueueStateOf, createChatQueueState, runQueueOp, takeReadyThreads
 } from './chat-queue-state.svelte';
 import type { ChatQueueTarget } from './chat-queue';
 
-const item = (id: string, text: string, state = 'queued') => ({ id, text, state, createdAt: 1, interrupt: false });
+const item = (id: string, text: string, state = 'queued') => ({ id, text, state, createdAt: 1, interrupt: false, threadReady: false });
 
 describe('chat queue state — one store for both adapters', () => {
   beforeEach(() => { calls.length = 0; replies.length = 0; });
@@ -45,6 +45,53 @@ describe('chat queue state — one store for both adapters', () => {
     applyAttachedQueue(st, undefined);
     expect(st.queueSupported).toBe(false);
     expect(st.queue.items).toEqual([]);
+  });
+
+  describe('threads this window asked for', () => {
+    const target: ChatQueueTarget = { kind: 'process', processId: 'p1' };
+    const moving = (id: string, text: string, ready = false) =>
+      ({ ...item(id, text, 'moving'), ...(ready ? { thread: { cwd: '/w', branch: 'thread/' + id, uncommitted: 0 } } : {}) });
+
+    it('hands back a waiting message once its folder is ready, once', async () => {
+      const st = createChatQueueState();
+      replies.push({ ok: true, value: { queue: { items: [moving('a', 'x')] } } });
+      expect(await askForThread(st, target, { itemId: 'a' }, () => target)).toBe(true);
+      expect(calls[0].payload).toEqual({ processId: 'p1', op: 'thread', itemId: 'a' });
+      expect(takeReadyThreads(st)).toEqual([]);
+      applyQueueNotification(st, { queue: { items: [moving('a', 'x', true)] } });
+      expect(takeReadyThreads(st).map((i) => i.id)).toEqual(['a']);
+      expect(takeReadyThreads(st)).toEqual([]);
+    });
+
+    it('knows typed text by the message its answer added, even if a notification showed it first', async () => {
+      const st = createChatQueueState();
+      applyQueueNotification(st, { queue: { items: [moving('old', 'x')] } });
+      replies.push({ ok: true, value: { queue: { items: [moving('old', 'x'), moving('new', 'x', true)] } } });
+      const asked = askForThread(st, target, { text: 'x' }, () => target);
+      applyQueueNotification(st, { queue: { items: [moving('old', 'x'), moving('new', 'x')] } });
+      await asked;
+      expect(takeReadyThreads(st).map((i) => i.id)).toEqual(['new']);
+    });
+
+    it('opens one that moves by itself once, and only while it holds the chat', () => {
+      const st = createChatQueueState();
+      const queue = { items: [{ ...moving('a', 'x', true), auto: 'Release changelog' }], judge: { mode: 'auto', restsUntil: null } };
+      applyQueueNotification(st, { queue });
+      expect(st.queue.judge).toEqual({ mode: 'auto', restsUntil: null });
+      expect(takeReadyThreads(st)).toEqual([]);
+      expect(takeReadyThreads(st, true).map((i) => i.auto)).toEqual(['Release changelog']);
+      applyQueueNotification(st, { queue });
+      expect(takeReadyThreads(st, true)).toEqual([]);
+    });
+
+    it('never opens a thread another window asked for, or one that was refused', async () => {
+      const st = createChatQueueState();
+      replies.push({ ok: false, error: { message: 'This folder is not in git.' } });
+      expect(await askForThread(st, target, { itemId: 'a' }, () => target)).toBe(false);
+      expect(st.queueError).toBe('This folder is not in git.');
+      applyQueueNotification(st, { queue: { items: [moving('a', 'x', true), moving('b', 'y', true)] } });
+      expect(takeReadyThreads(st)).toEqual([]);
+    });
   });
 
   it('applies an answer for the chat it is still on, and shows a refusal', async () => {

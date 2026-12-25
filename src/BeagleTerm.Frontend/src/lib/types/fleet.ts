@@ -212,6 +212,20 @@ export interface FleetOwner {
 /** `start-now` and `prio`: tman 0.24's queue controls, offered on a waiting tman run. */
 export type FleetAction = 'cancel' | 'unreserve' | 'start-now' | 'prio';
 
+/** A lease that looks stuck: since when nothing has happened, and how far its holder and the user have been asked. */
+export interface FleetStuck {
+  since: number;
+  /** Its command's own activity is measured; false: only its machine's idleness is known. */
+  measured: boolean;
+  stage: 'started' | 'told' | 'replied' | 'asked' | 'left' | string;
+  incident: string;
+  /** How many wait for the machine. */
+  waiting?: number;
+  reply?: string;
+  replyNote?: string;
+  escalated?: 'no-agent' | 'no-reply' | 'not-killed' | 'needs-user' | string;
+}
+
 export interface FleetAllocation {
   id: string;
   machine: string;
@@ -235,6 +249,8 @@ export interface FleetAllocation {
   currentCores?: number;
   /** Set while the daemon's over-use check finds the run well over its booking. */
   overuse?: FleetOveruse;
+  /** Set while the daemon's check finds the lease held by a command that does nothing (FleetStuckLeases). */
+  stuck?: FleetStuck;
   queuedAt?: FleetTime;
   admittedAt?: FleetTime;
   position?: number;
@@ -242,8 +258,10 @@ export interface FleetAllocation {
   service?: boolean;
   exclusive?: boolean;
   source?: 'tman' | 'lease' | 'beagleterm' | string;
-  /** The booking's id in tman, when it differs from `id` (a hold BeagleTerm supervises). */
+  /** The booking's id in tman. It differs from `id` on a hold BeagleTerm supervises. */
   tmanId?: string;
+  /** The tman run on the same machine this one runs inside: a part of that run, not another one. */
+  tmanParentId?: string;
   /** Why it was booked, as its booker said (a reservation's reason, a lease's). */
   reason?: string;
   /** What the window may do to it, when the daemon says. See `allocationActions`. */
@@ -257,6 +275,8 @@ export interface FleetAllocation {
   attention?: 'stalled';
   /** The run's repository: its `repo` label, else its project root's last segment. */
   repo?: string;
+  /** `repo` is only the folder it started in: nobody said which project it is, and a project priority does not reach it. */
+  repoIsFolder?: boolean;
   /** Which terminal started it, once the daemon has traced it (docs/features/provenance.md). */
   origin?: FleetOrigin;
   /** Why a waiting run is not admitted yet, in the daemon's words ("memory full", "cores full", "behind earlier runs"). */
@@ -267,6 +287,8 @@ export interface FleetAllocation {
   /** When the daemon expects it to end (running) or start (waiting), from that history; absent without one. */
   estimatedEndAt?: number;
   estimatedStartAt?: number;
+  /** It has been under way for longer than its usual length. */
+  pastUsual?: boolean;
   /** A waiter's priority, -9..9 (`tman prio`): each step places it 5 minutes earlier or later in line. */
   priority?: number;
   /** Since when it fits the room the machine really has but waits on bookings (a false bottleneck). */
@@ -448,6 +470,8 @@ export interface FleetRunDay {
   /** Of `bookedCoreHours`: work whose CPU tman could not see, in how many runs. Not in `cpuHours`, the ratios or `utilisation`. */
   unmeasuredCoreHours?: number;
   unmeasuredRuns?: number;
+  /** `other` runs of hours counted while a container's standing hold was one too: up to that many of `runs` are not work. */
+  otherMayBeHolds?: number;
 }
 
 export interface FleetRunHostStats {

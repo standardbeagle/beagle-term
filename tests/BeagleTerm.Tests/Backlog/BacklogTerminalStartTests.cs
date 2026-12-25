@@ -1,0 +1,278 @@
+using System.Collections.Concurrent;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.Sessions;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Porta.Pty;
+using Xunit;
+
+namespace BeagleTerm.Tests.Backlog;
+
+/// <summary>What the backlog is told about a terminal it asked for, when opening it goes wrong half way.</summary>
+public sealed class BacklogTerminalStartTests : IDisposable
+{
+    private readonly TestTempDir _dir = TestTempDir.Create("backlog-start");
+    private readonly ProcessRpcHandler _processes = new(new(), new ConcurrentDictionary<string, ServerClient>());
+    private readonly BacklogItem _item = new() { Id = "bl_1", Project = "a", ProjectName = "a", Title = "t", Prompt = "do it", Agent = "claude", ProcessId = "p-bl" };
+
+    public void Dispose() => _dir.Dispose();
+
+    [Fact]
+    public async Task A_terminal_that_opened_is_a_start_whatever_fails_after_it()
+    {
+        _processes.Indexed = _ => throw new InvalidOperationException("a listener failed");
+        _processes.SpawnBacklogOverride = (command, _, _, _) => Task.FromResult(new ManagedProcess(new ProcessModel
+        {
+            Id = "p-bl", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = command, Name = command,
+            StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+        }, new EndedPty(), onExited: null, hasScreen: true));
+
+        var result = await _processes.StartBacklogItemAsync(_item, "a: t", _dir.Path, CancellationToken.None);
+
+        Assert.Equal("p-bl", result.ProcessId);
+        Assert.Contains("backlog:bl_1", _processes.TagsOf("p-bl"));
+    }
+
+    [Fact]
+    public async Task A_program_that_could_be_neither_used_nor_ended_may_be_running()
+    {
+        _processes.SpawnBacklogOverride = (_, _, _, _) =>
+            throw new AggregateException(new InvalidOperationException("not published"), new IOException("not ended"));
+
+        var result = await _processes.StartBacklogItemAsync(_item, "a: t", _dir.Path, CancellationToken.None);
+
+        Assert.True(result is { ProcessId: null, Final: true, MayBeRunning: true });
+        Assert.StartsWith("start-unsure: ", result.Reason);
+    }
+
+    [Fact]
+    public async Task A_host_that_did_not_say_whether_it_started_it_is_not_asked_again()
+    {
+        _processes.SpawnBacklogOverride = (_, _, _, _) =>
+            throw new BeagleTerm.SessionServer.PtyHost.PtyHostSpawnUnsureException(new TimeoutException("no answer"));
+
+        var result = await _processes.StartBacklogItemAsync(_item, "a: t", _dir.Path, CancellationToken.None);
+
+        Assert.True(result is { ProcessId: null, Final: true, MayBeRunning: true });
+        Assert.StartsWith("start-unsure: ", result.Reason);
+    }
+
+    [Fact]
+    public async Task A_program_that_did_not_start_is_tried_again()
+    {
+        _processes.SpawnBacklogOverride = (_, _, _, _) => throw new IOException("no");
+        var result = await _processes.StartBacklogItemAsync(_item, "a: t", _dir.Path, CancellationToken.None);
+        Assert.True(result is { Final: false, MayBeRunning: false });
+    }
+
+    /// <summary>
+    /// A program's end is known before its last output has been read, and told with its exit code only after that. A tick in between left
+    /// the item finished without a result, and gave its task back to the tracker as not done
+    /// (tests/Statewalk/models/checked/backlog-end.kdl).
+    /// </summary>
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(3, false)]
+    public async Task A_tick_while_the_last_output_is_read_leaves_the_end_to_the_exit_report(int exitCode, bool succeeded)
+    {
+        await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var processes = daemon.ProcessHandlerForTests;
+        var backlog = daemon.BacklogForTests;
+        backlog.NudgeOnChange = false;
+        backlog.HasSession = () => true;
+        backlog.Capacity = null;
+        backlog.Claim = (_, _) => Task.FromResult(new BacklogClaim(new BacklogLease("me", null, null, 60, DateTime.UtcNow, null, BacklogLease.Held)));
+        backlog.ProjectRoot = _ => _dir.Path;
+        var told = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        backlog.LeaseEnded = (_, ok, _) => told.TrySetResult(ok);
+        var pty = new EndingPty(exitCode);
+        backlog.Start = (_, _, _, _) =>
+        {
+            var process = new ManagedProcess(new ProcessModel
+            {
+                Id = "p-bl", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
+                StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+            }, pty, onExited: processes.OnProcessExited, hasScreen: true) { DrainClock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider() };
+            processes.SeedProcessForTest(process);
+            process.AttachAndStartReading(null);
+            return Task.FromResult(BacklogStartResult.Started("p-bl"));
+        };
+        var id = backlog.Add(new("a", "a", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        await backlog.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, backlog.Store.Get(id)!.State);
+
+        pty.End();
+        Assert.False(processes.TryGetLiveProcess("p-bl", out _)); // its end is known
+        await backlog.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, backlog.Store.Get(id)!.State);
+        Assert.False(told.Task.IsCompleted);
+
+        pty.LastOutputRead();
+        Assert.Equal(succeeded, await told.Task.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal((BacklogStates.Finished, exitCode), (backlog.Store.Get(id)!.State, backlog.Store.Get(id)!.ExitCode));
+    }
+
+    /// <summary>
+    /// A server that is told to end takes the agents down with it: one started now would be killed at its start, and its item
+    /// would be over (tests/Statewalk/models/checked/backlog-ending.kdl).
+    /// </summary>
+    [Fact]
+    public async Task A_server_that_ends_starts_no_waiting_item()
+    {
+        await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var (backlog, started) = QuietBacklog(daemon);
+        var id = AddTo(backlog, "a");
+        var states = new List<string>();
+        backlog.Changed = item => states.Add(item.State);
+
+        daemon.RecordAndSaveOnSignal();
+        await backlog.TickAsync(CancellationToken.None);
+
+        Assert.Empty(started);
+        Assert.DoesNotContain(BacklogStates.Starting, states); // not even taken and put back
+        Assert.Equal((BacklogStates.Queued, 0), (backlog.Store.Get(id)!.State, backlog.Store.Get(id)!.Attempts));
+    }
+
+    [Fact]
+    public async Task An_item_that_gets_ready_when_the_server_is_told_to_end_goes_back_to_the_queue_and_gives_its_task_back()
+    {
+        await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var (backlog, started) = QuietBacklog(daemon);
+        var tracker = new TaskCompletionSource<BacklogClaim>(TaskCreationOptions.RunContinuationsAsynchronously);
+        backlog.Claim = (_, _) => tracker.Task;
+        var given = new List<bool>();
+        backlog.LeaseEnded = (_, ok, _) => given.Add(ok);
+        var id = AddTo(backlog, "a");
+        var tick = backlog.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Starting, backlog.Store.Get(id)!.State);
+
+        daemon.RecordAndSaveOnSignal();
+        tracker.SetResult(new BacklogClaim(new BacklogLease("me", null, null, 60, DateTime.UtcNow, null, BacklogLease.Held)));
+        await tick.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Empty(started);
+        Assert.Equal([false], given);
+        Assert.Equal((BacklogStates.Queued, 0), (backlog.Store.Get(id)!.State, backlog.Store.Get(id)!.Attempts));
+    }
+
+    /// <summary>The stop came after the last look, and the session manager it took down opened no terminal any more.</summary>
+    [Fact]
+    public async Task A_terminal_the_ending_server_refused_is_no_failed_try()
+    {
+        await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var (backlog, _) = QuietBacklog(daemon);
+        backlog.IsLive = _ => false;
+        backlog.Start = (_, _, _, _) =>
+        {
+            daemon.RecordAndSaveOnSignal();
+            return Task.FromResult(BacklogStartResult.Failed("spawn-failed: the session manager is stopping"));
+        };
+        var id = AddTo(backlog, "a");
+        await backlog.TickAsync(CancellationToken.None);
+
+        var item = backlog.Store.Get(id)!;
+        Assert.Equal((BacklogStates.Queued, 0, null), (item.State, item.Attempts, item.ProcessId));
+    }
+
+    /// <summary>The stop calls a live upgrade off, and the backlog goes on: with what ended meanwhile, not with new work.</summary>
+    [Fact]
+    public async Task A_hand_over_that_a_stop_calls_off_records_what_ended_and_starts_nothing()
+    {
+        await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var (backlog, started) = QuietBacklog(daemon);
+        var running = AddTo(backlog, "a");
+        await backlog.TickAsync(CancellationToken.None);
+        Assert.Equal([running], started);
+        var waiting = AddTo(backlog, "b");
+        Assert.True(await backlog.FreezeAsync(TestTimeouts.Hang));
+        backlog.OnExited("p-" + running, 0);
+
+        daemon.RecordAndSaveOnSignal();
+        backlog.ResumeAfterHandover();
+        await backlog.TickAsync(CancellationToken.None);
+
+        Assert.Equal([running], started);
+        Assert.Equal((BacklogStates.Finished, 0), (backlog.Store.Get(running)!.State, backlog.Store.Get(running)!.ExitCode));
+        Assert.Equal(BacklogStates.Queued, backlog.Store.Get(waiting)!.State);
+    }
+
+    /// <summary>A daemon's own backlog that ticks only when told to, and starts nothing real.</summary>
+    private (BacklogService Backlog, List<string> Started) QuietBacklog(BeagleTerm.SessionServer.SessionServer daemon)
+    {
+        var backlog = daemon.BacklogForTests;
+        var started = new List<string>();
+        backlog.NudgeOnChange = false;
+        backlog.HasSession = () => true;
+        backlog.IsLive = _ => true;
+        backlog.Capacity = null;
+        backlog.Claim = null;
+        backlog.ProjectRoot = _ => _dir.Path;
+        backlog.Worktrees = null;
+        backlog.Start = (item, _, _, _) =>
+        {
+            started.Add(item.Id);
+            return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+        };
+        return (backlog, started);
+    }
+
+    private static string AddTo(BacklogService backlog, string project) =>
+        backlog.Add(new(project, project, BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+
+    /// <summary>Says that its program has ended while its output is still open.</summary>
+    private sealed class EndingPty(int exitCode) : IPtyConnection
+    {
+        private readonly OpenStream _output = new();
+        private volatile bool _ended;
+        public Stream ReaderStream => _output;
+        public Stream WriterStream { get; } = new MemoryStream();
+        public int Pid => 0;
+        public int ExitCode => exitCode;
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+        public bool WaitForExit(int ms) => _ended;
+        public void End()
+        {
+            _ended = true;
+            ProcessExited?.Invoke(this, (PtyExitedEventArgs)Activator.CreateInstance(typeof(PtyExitedEventArgs),
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
+                binder: null, args: [exitCode], culture: null)!);
+        }
+        public void LastOutputRead() => _output.Close();
+        public void Kill() => _output.Close();
+        public void Resize(int c, int r) { }
+        public void Dispose() => _output.Close();
+    }
+
+    private sealed class OpenStream : Stream
+    {
+        private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override void Close() => _closed.TrySetResult();
+        public override async ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken ct = default) { await _closed.Task.WaitAsync(ct); return 0; }
+        public override int Read(byte[] b, int o, int c) => ReadAsync(b.AsMemory(o, c)).AsTask().GetAwaiter().GetResult();
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => 0;
+        public override long Position { get => 0; set { } }
+        public override void Flush() { }
+        public override long Seek(long o, SeekOrigin w) => 0;
+        public override void SetLength(long v) { }
+        public override void Write(byte[] b, int o, int c) { }
+    }
+
+    private sealed class EndedPty : IPtyConnection
+    {
+        public Stream ReaderStream { get; } = new MemoryStream();
+        public Stream WriterStream { get; } = new MemoryStream();
+        public int Pid => 0;
+        public int ExitCode => 0;
+#pragma warning disable CS0067
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+#pragma warning restore CS0067
+        public bool WaitForExit(int ms) => true;
+        public void Kill() { }
+        public void Resize(int c, int r) { }
+        public void Dispose() { }
+    }
+}

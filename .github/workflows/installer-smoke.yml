@@ -5,14 +5,16 @@ name: Installer smoke
 # scripts/installer-smoke.sh installs with install.sh on machines with NO .NET, starts the app, waits for
 # its local session server, runs a PowerShell command through it with `bctl exec`, and runs the
 # standalone bctl and its installer. Windows runs install.ps1 in Windows PowerShell 5.1 and in
-# PowerShell 7 (silent Velopack install, then an upgrade over it), checks bctl on the user PATH, and
-# checks the standalone bctl-windows-amd64.exe.
+# PowerShell 7 (silent Velopack install, then an upgrade over it), checks bctl on the user PATH, runs
+# verify-package.ps1 on what was installed, starts the app and waits for its session server, and checks
+# the standalone bctl-windows-amd64.exe.
 #
 # Give it ONE of:
 #   tag     a published release on standardbeagle/beagle-term-releases (downloaded like a user would)
-#   run_id  a Release workflow run whose `release-unix` artifact to test (a dry run: Actions >
-#           Release > Run workflow)
-# release.yml calls it too: on a dry run with its own run id, and on a tag after publishing.
+#   run_id  a Release workflow run whose artifacts to test, `release-unix` and `release-all` (a dry run:
+#           Actions > Release > Run workflow)
+# release.yml calls it too: with its own run id before anything is published (and on a dry run), and with
+# the tag after publishing.
 #
 # No secrets. The only token is this run's own GITHUB_TOKEN, read-only, to fetch another run's
 # artifact. No pull_request trigger: nothing from a fork reaches it.
@@ -27,7 +29,7 @@ on:
         description: "Release tag on standardbeagle/beagle-term-releases (e.g. v1.2.0)"
         required: false
       run_id:
-        description: "Or: a Release workflow run id whose release-unix artifact to test"
+        description: "Or: a Release workflow run id whose artifacts to test"
         required: false
       version:
         description: "Version every binary must report (optional; derived from tag when given)"
@@ -175,43 +177,97 @@ jobs:
           tag: ${{ inputs.tag }}
           run_id: ${{ inputs.run_id }}
           version: ${{ inputs.version }}
+          artifact: release-all
           files: bctl-windows-amd64.exe install.ps1 SHA256SUMS
 
       # The README's Windows one-liner (`irm .../install.ps1 | iex`), with this run's install.ps1, first in
-      # Windows PowerShell 5.1 and then again in PowerShell 7 (the second run is an upgrade over the first).
-      # A dry run builds no Setup.exe, so it installs the newest published release's; a tag installs its own.
+      # Windows PowerShell 5.1 and then again in PowerShell 7. A run that is not published yet first installs the
+      # newest PUBLISHED release, as a user has it, and then its own Setup.exe over it: a real upgrade. A tag
+      # installs itself twice.
+      # The tag is looked up with the run's token: install.ps1 asks GitHub without one, and hosted runners share
+      # addresses whose anonymous allowance is often used up (403, dry run of 2026-12-24).
+      - name: The release to install first
+        id: first
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          $tag = $env:TAG
+          if (-not $tag) {
+            $releases = gh api 'repos/standardbeagle/beagle-term-releases/releases?per_page=30' | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw 'could not read the release list' }
+            $tag = ($releases | Where-Object { -not $_.draft -and ($_.assets.name -match 'win-Setup\.exe$') } | Select-Object -First 1).tag_name
+            if (-not $tag) { throw 'no published release has a Windows installer' }
+          }
+          "installing $tag first"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
       - name: install.ps1 in Windows PowerShell 5.1
         shell: powershell -NoProfile -NonInteractive -Command ". '{0}'"
         env:
           ASSETS: ${{ steps.assets.outputs.dir }}
-          BEAGLETERM_VERSION: ${{ inputs.tag }}
+          BEAGLETERM_VERSION: ${{ steps.first.outputs.tag }}
           BEAGLETERM_NO_LAUNCH: "1"
         run: |
           $ErrorActionPreference = 'Stop'
           Get-Content -Raw (Join-Path $env:ASSETS 'install.ps1') | Invoke-Expression
+      # A user upgrades with the app open and work in it: the released app runs, with a desktop of its own and a
+      # program running, while the new Setup.exe goes over it. Its session server keeps running (from its own image,
+      # not from the install directory) until the new app upgrades it; desktop and program have to be there then.
+      - name: The published release runs, with a desktop and a program in it
+        if: ${{ !inputs.tag }}
+        env:
+          BEAGLE_UPDATE: "off"
+        run: |
+          $current = Join-Path $env:LOCALAPPDATA 'BeagleTerm\current'
+          $ctl = Get-ChildItem $current -Include bctl.exe, beaglectl.exe -File -Recurse -Depth 0 | Sort-Object Name -Descending | Select-Object -First 1
+          $app = Start-Process (Join-Path $current 'BeagleTerm.exe') -WorkingDirectory $env:USERPROFILE -PassThru
+          $caps = ''
+          $deadline = (Get-Date).AddMinutes(3)
+          while ((Get-Date) -lt $deadline -and $caps -notmatch '"reachable": *true') {
+            if ($app.HasExited) { throw "the published BeagleTerm.exe exited with code $($app.ExitCode)" }
+            Start-Sleep 2
+            $caps = (& $ctl.FullName capabilities --json 2>&1 | Out-String)
+          }
+          if ($caps -notmatch '"reachable": *true') { throw "the published release's session server was not reachable: $caps" }
+          & $ctl.FullName desktop new upgrade-check
+          if ($LASTEXITCODE -ne 0) { throw 'could not make a desktop in the published release' }
+          $op = (& $ctl.FullName op start -- ping -t 127.0.0.1 | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $op -notmatch 'op-[0-9a-f]{32}') { throw "could not start a program in the published release: $op" }
+          "started $($Matches[0])"
+          "KEPT_OP=$($Matches[0])" >> $env:GITHUB_ENV
+          "KEPT_DESKTOP=upgrade-check" >> $env:GITHUB_ENV
       - name: install.ps1 in PowerShell 7 (upgrade over the first)
-        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         env:
           ASSETS: ${{ steps.assets.outputs.dir }}
           BEAGLETERM_VERSION: ${{ inputs.tag }}
           BEAGLETERM_NO_LAUNCH: "1"
-          EXPECT: ${{ inputs.tag != '' && steps.assets.outputs.version || '' }}
+          RUN_ID: ${{ inputs.run_id }}
+          EXPECT: ${{ steps.assets.outputs.version }}
         run: |
-          Get-Content -Raw (Join-Path $env:ASSETS 'install.ps1') | Invoke-Expression
+          $server = $null
+          if ($env:RUN_ID) {
+            # This run's own Setup.exe, over http because Invoke-WebRequest in PowerShell 7 reads no file:// address.
+            $setup = Get-ChildItem $env:ASSETS -Filter 'BeagleTerm-*win-Setup.exe' | Select-Object -First 1
+            if (-not $setup) { throw "the run's artifact has no Setup.exe" }
+            $server = Start-Process python -ArgumentList '-m', 'http.server', '8791', '--bind', '127.0.0.1', '--directory', $env:ASSETS -PassThru
+            $env:BEAGLETERM_BASE_URL = 'http://127.0.0.1:8791'
+            $env:BEAGLETERM_ASSET = $setup.Name
+            foreach ($i in 1..30) { try { Invoke-WebRequest "$env:BEAGLETERM_BASE_URL/SHA256SUMS" -OutFile (New-TemporaryFile); break } catch { Start-Sleep 1 } }
+          }
+          try { Get-Content -Raw (Join-Path $env:ASSETS 'install.ps1') | Invoke-Expression }
+          finally { if ($server) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue } }
           $current = Join-Path $env:LOCALAPPDATA 'BeagleTerm\current'
           if (-not (Test-Path (Join-Path $current 'BeagleTerm.exe'))) { throw "no BeagleTerm.exe in $current" }
           $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
           if (($userPath -split ';') -notcontains $current) { throw "install.ps1 did not put $current on the user PATH: $userPath" }
           $env:Path = "$userPath;$env:Path"
-          # bctl, and beaglectl (its old name, a shim that runs it). A dry run installs the newest published
-          # release, which may predate the rename and carry beaglectl only; a tag's own build must have both.
-          $tools = if ($env:EXPECT -or (Get-Command bctl -ErrorAction SilentlyContinue)) { 'bctl', 'beaglectl' } else { 'beaglectl' }
-          foreach ($tool in $tools) {
+          # bctl, and beaglectl (its old name, a shim that runs it).
+          foreach ($tool in 'bctl', 'beaglectl') {
             $v = (& $tool version | Out-String).Trim()
             "$tool on PATH: $v ($((Get-Command $tool).Source))"
             if ($env:EXPECT -and $v -ne $env:EXPECT) { throw "installed $tool is $v, expected $env:EXPECT" }
           }
-          # Signed or unsigned as a whole: once Azure Trusted Signing is on (docs/release/signing.md), an
+          # Signed or unsigned as a whole: once Microsoft Artifact Signing is on (docs/release/signing.md), an
           # executable that is not validly signed fails the run; an unsigned build is recorded, not judged.
           $sigs = foreach ($f in 'BeagleTerm.exe', 'BeagleTerm.SessionServer.exe', 'bctl.exe', 'beaglectl.exe', 'beagle-web.exe', '..\Update.exe') {
             $p = Join-Path $current $f
@@ -220,6 +276,111 @@ jobs:
           $valid = @($sigs | Where-Object Status -eq 'Valid')
           if ($valid.Count -gt 0 -and $valid.Count -ne @($sigs).Count) { throw "a signed build has executables that are not validly signed" }
           if ($valid.Count -eq 0) { "::notice title=Authenticode::this build is unsigned" }
+
+      # Every file Windows would load, with its signer: what a company's publisher rule has to cover.
+      - name: Every program file of a signed build is signed
+        run: |
+          New-Item -ItemType Directory -Force "${{ runner.temp }}\smoke-out" | Out-Null
+          ./scripts/check-signatures.ps1 -Path (Join-Path $env:LOCALAPPDATA 'BeagleTerm\current') -Out "${{ runner.temp }}\smoke-out\signatures.tsv"
+
+      - name: The installed package is whole and its session server runs PowerShell
+        run: pwsh -NoProfile -File scripts/verify-package.ps1 -Path (Join-Path $env:LOCALAPPDATA 'BeagleTerm\current') -Rid win-x64
+
+      # The app itself, as the Start menu starts it: the window stays up and its session server answers.
+      - name: The installed app starts
+        env:
+          SMOKE_OUT: ${{ runner.temp }}\smoke-out
+          BEAGLE_UPDATE: "off"
+          EXPECT: ${{ steps.assets.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force $env:SMOKE_OUT | Out-Null
+          $env:BEAGLE_LOG_DIR = Join-Path $env:SMOKE_OUT 'logs'
+          $env:BEAGLE_CRASH_DIR = Join-Path $env:SMOKE_OUT 'crash'
+          $current = Join-Path $env:LOCALAPPDATA 'BeagleTerm\current'
+          $app = Start-Process (Join-Path $current 'BeagleTerm.exe') -WorkingDirectory $env:USERPROFILE -PassThru
+          $caps = ''
+          # Reachable is not enough: over a running older release it is that release's server until the app upgrades it.
+          $ready = $false
+          $deadline = (Get-Date).AddMinutes(3)
+          while ((Get-Date) -lt $deadline) {
+            if ($app.HasExited) { throw "BeagleTerm.exe exited with code $($app.ExitCode) while its session server was starting" }
+            $caps = (& (Join-Path $current 'bctl.exe') capabilities --json 2>&1 | Out-String)
+            try { $daemon = ($caps | ConvertFrom-Json).daemon } catch { $daemon = $null }
+            $ready = $daemon.reachable -and (-not $env:EXPECT -or ($daemon.version -split '\+')[0] -eq $env:EXPECT)
+            if ($ready) { break }
+            Start-Sleep 2
+          }
+          $caps | Set-Content (Join-Path $env:SMOKE_OUT 'capabilities.json')
+          if (-not $ready) { throw "no session server of version '$env:EXPECT' within 3 minutes: $caps" }
+          Start-Sleep 5
+          $app.Refresh()
+          if ($app.HasExited) { throw "BeagleTerm.exe exited with code $($app.ExitCode) after its session server was up" }
+          if ($env:KEPT_DESKTOP) {
+            $desktops = (& (Join-Path $current 'bctl.exe') desktop list 2>&1 | Out-String)
+            if ($desktops -notmatch $env:KEPT_DESKTOP) { throw "the desktop made before the upgrade is gone: $desktops" }
+            $op = (& (Join-Path $current 'bctl.exe') op get $env:KEPT_OP 2>&1 | Out-String)
+            if ($op -notmatch '"state": *"running"') { throw "the program started before the upgrade is not running: $op" }
+            # What a stop cut off is started again by itself; what kept running must not get a second copy beside it.
+            $copies = @(Get-CimInstance Win32_Process -Filter "Name='ping.exe'" | Where-Object CommandLine -like '*127.0.0.1*')
+            if ($copies.Count -ne 1) { throw "expected one ping, there are $($copies.Count): $($copies | Select-Object ProcessId, CreationDate, CommandLine | Out-String)" }
+            "the desktop and the program from before the upgrade are still there, on session server $($daemon.version)"
+          }
+          "app running (pid $($app.Id)), window '$($app.MainWindowTitle)', session server reachable"
+
+      # "Restart to update" in the app: Velopack's Update.exe replaces the install directory while the session server runs from
+      # its own copy. The feed of this run is not signed with the release key, so the app's button itself cannot take it.
+      - name: The in-app update's swap keeps a program running
+        if: ${{ inputs.run_id }}
+        env:
+          ASSETS: ${{ steps.assets.outputs.dir }}
+        run: |
+          $root = Join-Path $env:LOCALAPPDATA 'BeagleTerm'
+          $current = Join-Path $root 'current'
+          $bctl = Join-Path $current 'bctl.exe'
+          $package = Get-ChildItem $env:ASSETS -Filter 'BeagleTerm-*-full.nupkg' | Select-Object -First 1
+          if (-not $package) { throw "the run's artifact has no update package" }
+          $op = (& $bctl op start -- ping -t 127.0.0.2 | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $op -notmatch 'op-[0-9a-f]{32}') { throw "could not start a program: $op" }
+          $id = $Matches[0]
+          $before = (& $bctl capabilities --json | Out-String | ConvertFrom-Json).daemon
+          # The app asks the server's loaded files where it runs from (InstallHolders): they must say so for a real one.
+          $server = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'BeagleTerm\.SessionServer' -and $_.CommandLine -match '--local' }
+          if (@($server).Count -ne 1) { throw "expected one session server: $($server | Select-Object ProcessId, CommandLine | Out-String)" }
+          $dir = if ($server.CommandLine -match '([A-Za-z]:[^"]*)\\BeagleTerm\.SessionServer\.dll') { $Matches[1] -replace '^.* (?=[A-Za-z]:\\)' } else { throw "no folder in: $($server.CommandLine)" }
+          $files = (Get-Process -Id $server.ProcessId).Modules.FileName
+          if ($dir -like "$root*") { throw "the session server runs from the install directory: $dir" }
+          if (-not ($files -like "$dir\*")) { throw "none of the session server's loaded files is in $dir, where it runs from" }
+          if ($files -like "$root\*") { throw "the session server has a file of the install loaded: $($files -like "$root\*")" }
+          Set-Content (Join-Path $current 'before-the-swap.txt') 'gone once the directory was replaced'
+          & (Join-Path $current 'BeagleTerm.exe') --exit | Out-Null
+          $deadline = (Get-Date).AddSeconds(60)
+          while ((Get-Process BeagleTerm -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
+          if (Get-Process BeagleTerm -ErrorAction SilentlyContinue) { throw 'the app did not close' }
+          $update = Start-Process (Join-Path $root 'Update.exe') -ArgumentList 'apply', '--norestart', '--package', "`"$($package.FullName)`"" -PassThru -Wait
+          if ($update.ExitCode -ne 0) { Get-ChildItem (Join-Path $env:LOCALAPPDATA 'velopack') -Filter '*.log' -ErrorAction SilentlyContinue | Get-Content -Tail 60; throw "Update.exe exited with $($update.ExitCode)" }
+          if (Test-Path (Join-Path $current 'before-the-swap.txt')) { throw 'Update.exe did not replace the install directory' }
+          $after = (& $bctl capabilities --json | Out-String | ConvertFrom-Json).daemon
+          if (-not $after.reachable) { throw 'the session server is gone after the swap' }
+          if (-not (Get-Process -Id $server.ProcessId -ErrorAction SilentlyContinue)) { throw 'the session server of before the swap has ended' }
+          $state = (& $bctl op get $id 2>&1 | Out-String)
+          if ($state -notmatch '"state": *"running"') { throw "the program ended with the swap: $state" }
+          # The app starts again, as it does after the button: it has to find that program, not start it a second time.
+          $app = Start-Process (Join-Path $current 'BeagleTerm.exe') -WorkingDirectory $env:USERPROFILE -PassThru
+          Start-Sleep 45
+          $app.Refresh()
+          if ($app.HasExited) { throw "BeagleTerm.exe exited with code $($app.ExitCode) after the swap" }
+          $copies = @(Get-CimInstance Win32_Process -Filter "Name='ping.exe'" | Where-Object CommandLine -like '*127.0.0.2*')
+          if ($copies.Count -ne 1) { throw "expected one ping after the app started again, there are $($copies.Count): $($copies | Select-Object ProcessId, CreationDate, CommandLine | Out-String)" }
+          & (Join-Path $current 'BeagleTerm.exe') --exit | Out-Null
+          "the install directory was replaced, and $id still runs, on session server $($after.version) (before: $($before.version))"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-smoke-win-x64
+          path: ${{ runner.temp }}/smoke-out
+          if-no-files-found: ignore
+
       - name: bctl-windows-amd64.exe
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         env:

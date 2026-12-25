@@ -8,6 +8,7 @@
  * failure, which outranks silence. Ready and working have no mark — the ring already says them,
  * and a mark on the resting state is decoration a user learns to ignore.
  */
+import { count } from '$lib/utils/formats.svelte';
 import type { ActivityState } from './activity-state';
 import type { HoverRow } from './dock-hover';
 import { unreadWords } from './unread-messages';
@@ -56,8 +57,8 @@ export function dockStatusMark(f: DockStatusFacts): DockStatusMark | null {
  * alarm until it is answered; a failure or a lost terminal says so and then rests, its mark staying.
  * Nothing else throbs: working, quiet and finished are business as usual.
  */
-export function dockRingAlert(f: { asks: number; status?: DockStatusMark['key'] }): 'hold' | 'brief' | undefined {
-  if (f.asks > 0 && f.status !== 'exited') return 'hold';
+export function dockRingAlert(f: { asks: number; fresh: boolean; status?: DockStatusMark['key'] }): 'hold' | 'seen' | 'brief' | undefined {
+  if (f.asks > 0 && f.status !== 'exited') return f.fresh ? 'hold' : 'seen';
   return f.status === 'error' || f.status === 'interrupted' ? 'brief' : undefined;
 }
 
@@ -88,7 +89,7 @@ export function badgeCount(n: number): string {
 
 export function formatMem(bytes: number): string {
   const mb = bytes / (1024 * 1024);
-  if (mb >= 1024) return `${(mb / 1024).toFixed(mb >= 10 * 1024 ? 0 : 1)}G`;
+  if (mb >= 1024) return `${count(mb / 1024, mb >= 10 * 1024 ? 0 : 1)}G`;
   return `${Math.max(1, Math.round(mb))}M`;
 }
 
@@ -105,7 +106,7 @@ export function dockStatusBadges(f: Pick<DockBadgeFacts, 'status'>): DockBadge[]
 export function dockFigures(f: Pick<DockBadgeFacts, 'cpuPercent' | 'rssBytes'>): DockBadge[] {
   const out: DockBadge[] = [];
   if (typeof f.cpuPercent === 'number' && Number.isFinite(f.cpuPercent)) {
-    out.push({ kind: 'cpu', text: `${Math.round(f.cpuPercent)}%`, title: `CPU ${f.cpuPercent.toFixed(1)}% of a core` });
+    out.push({ kind: 'cpu', text: `${Math.round(f.cpuPercent)}%`, title: `CPU ${count(f.cpuPercent, 1)}% of a core` });
   }
   if (typeof f.rssBytes === 'number' && Number.isFinite(f.rssBytes) && f.rssBytes > 0) {
     out.push({ kind: 'memory', text: formatMem(f.rssBytes), title: `Memory ${formatMem(f.rssBytes)}` });

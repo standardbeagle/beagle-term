@@ -39,7 +39,10 @@
   import { questionsStore } from '$lib/stores/questions.svelte';
   import { railStore } from '$lib/stores/rail.svelte';
   import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
+  import { actsOnQuestion, askedAs, createQuestionHold, ownActs } from '$lib/utils/question-hold.svelte';
+  import QuestionChanged from '$lib/components/QuestionChanged.svelte';
   import PostCard from '$lib/components/posts/PostCard.svelte';
+  import { given } from '$lib/stores/given.svelte';
   import {
     noticeColumn, NOTICE_COLUMN_MIN_WIDTH, NOTICE_COLUMN_MAX_WIDTH, NOTICE_COLUMN_DEFAULT_WIDTH,
     NOTICE_COLUMN_MIN_HEIGHT, NOTICE_COLUMN_MAX_HEIGHT
@@ -49,6 +52,7 @@
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { KIND_WORD, noticeHeadline } from '$lib/utils/notice-acts';
+  import { ACCEPTED_MS, acceptedWord } from '$lib/utils/post-answer';
   import { questionKeys, questionTakingOver } from '$lib/utils/post-placement';
   import { closePanel } from '$lib/utils/panel-close';
 
@@ -92,6 +96,43 @@
       : gone ? gone.reason : ref && notices.listed(ref.hostKey) ? 'missing' : 'waiting'
   );
 
+  /** Another post opens here by itself, and the user may be pressing on the one before still. */
+  const hold = createQuestionHold();
+  // Asked anew under the same id: the card stays, the question does not.
+  let liveAs: { id: string; as: string } | null = null;
+  $effect(() => {
+    const now = live && (live.answerable || live.actions.length > 0) ? { id: `${live.hostKey}\u0000${live.id}`, as: askedAs(live) } : null;
+    untrack(() => {
+      if (now && liveAs && now.id === liveAs.id && now.as !== liveAs.as) hold.replaced(false);
+      liveAs = now;
+    });
+  });
+
+  /**
+   * A button of the notice shown was accepted while it was open here: the card says so (`acceptedWord`) for a moment, then
+   * the notice goes by itself. Not for one opened again later, which keeps its line and stays.
+   */
+  let confirming = $state(false);
+  let unpressedAt: string | null = null;
+  let confirmingAt: string | null = null;
+  $effect(() => {
+    const at = ref ? `post:${ref.hostKey}:${ref.noticeId}` : null;
+    const waits = !!live && !live.pressed;
+    // An agent's buttons can be pressed again: its notice says it and stays.
+    const said = live && !live.from.processId ? acceptedWord(live) : null;
+    untrack(() => {
+      if (waits) {
+        unpressedAt = at;
+        confirming = false;
+      } else if (said && at && unpressedAt === at) {
+        unpressedAt = null;
+        confirmingAt = at;
+        confirming = true;
+        announcement = said;
+      } else if (at !== confirmingAt) confirming = false;
+    });
+  });
+
   // A new question takes over a column left on a finished one (a finished interview stayed on screen
   // while the next one waited only in the Inbox). Only one that arrives after the column last changed:
   // `known` is the questions there were then. Plain, not reactive: read by the effect that writes it.
@@ -101,16 +142,21 @@
     const at = ref ? `${ref.hostKey}\u0000${ref.noticeId}` : null;
     const questions = notices.questions;
     const current = shown;
+    const says = confirming;
     untrack(() => {
       if (at !== knownFor) {
         knownFor = at;
         known = questionKeys(questions);
         return;
       }
+      if (says) return;
       // A question that arrived while the shown one was still live is new to it too: it takes over
       // once the shown one finishes.
       const next = questionTakingOver(current, questions, known);
-      if (next) noticeColumn.open(desktopId, next);
+      if (next) {
+        hold.replaced(!caughtUp && !!current && ownActs.has(askedAs(current)), false);
+        noticeColumn.open(desktopId, next);
+      }
     });
   });
 
@@ -120,6 +166,16 @@
   const questionKeyOf = (p: { hostKey: string; id: string }) => `post:${p.hostKey}:${p.id}`;
   /** The shown notice asks and can still be answered. */
   const asking = $derived(!!live && live.answerable);
+  /**
+   * The answer given here has not arrived: it waits for its computer (and can be taken back), or came too late.
+   * The column stays on it, or the user would never read how it ended. Dismissing the question after that is
+   * the user's word that it has been read.
+   */
+  const undelivered = $derived.by(() => {
+    if (!shown || shown.answer || shown.state === 'dismissed' || gone?.reason === 'dismissed') return false;
+    const sent = given.find('answer', shown.hostKey, shown.id);
+    return !!sent && sent.state !== 'delivered';
+  });
   /** Nothing else waits after the last question here was answered or dismissed. */
   let caughtUp = $state(false);
   /** The binding "All caught up" was said for: opening anything else takes it back. */
@@ -157,18 +213,31 @@
 
   // The question on screen was answered or dismissed (here, or anywhere else): the next one opens.
   let wasAsking: string | null = null;
+  /** The binding whose answer was seen on its way: one opened again from the Inbox never asked here. */
+  let wasOnItsWay: string | null = null;
+  let wasAskedAs = '';
   $effect(() => {
     const key = live && live.answerable ? questionKeyOf(live) : null;
+    const as = live ? askedAs(live) : '';
     const at = ref ? `post:${ref.hostKey}:${ref.noticeId}` : null;
+    const waits = undelivered;
+    const says = confirming;
     untrack(() => {
+      if (says) return;
       if (key) {
         wasAsking = key;
+        wasOnItsWay = null;
+        wasAskedAs = as;
         caughtUp = false;
         return;
       }
-      if (wasAsking && wasAsking === at) {
-        const from = wasAsking;
+      const arrived = !waits && !!at && wasOnItsWay === at && !caughtUp;
+      wasOnItsWay = waits ? at : null;
+      if (at && (wasAsking === at || arrived)) {
+        const from = at;
         wasAsking = null;
+        // An answer that arrived for a question opened again is nobody's press here.
+        hold.replaced(!arrived && ownActs.has(wasAskedAs));
         if (!advance(from)) {
           // No question left: the project's next notice, else nothing is waiting and the column goes.
           const rest = panels.filter((n) => questionKeyOf(n) !== from && inQueue(n));
@@ -179,7 +248,7 @@
           }
           caughtUp = true;
           caughtUpAt = at;
-          announcement = 'All caught up';
+          announcement = waits ? 'Answered' : 'All caught up';
         } else {
           announcement = `Answered, ${notices.questions.length} left`;
         }
@@ -187,6 +256,22 @@
         wasAsking = null;
       }
     });
+  });
+
+  // The accepted press was said: the next one, as after an answer or a dismissal, else the column goes.
+  $effect(() => {
+    if (!confirming) return;
+    const from = confirmingAt;
+    const t = setTimeout(() => {
+      confirming = false;
+      // One that asked, too: the effect above opens what is next.
+      if (wasAsking === from) return;
+      const rest = panels.filter((n) => questionKeyOf(n) !== from && inQueue(n));
+      if (!rest.length) return close();
+      hold.replaced(false, false);
+      openPost(rest[0]);
+    }, ACCEPTED_MS);
+    return () => clearTimeout(t);
   });
 
   // Nothing left: say so, briefly, then go. Anything opened meanwhile keeps the column.
@@ -197,6 +282,7 @@
       caughtUp = false;
       return;
     }
+    if (undelivered) return;
     const t = setTimeout(close, CAUGHT_UP_MS);
     return () => clearTimeout(t);
   });
@@ -248,7 +334,8 @@
   function markReadAndNext() {
     const p = live;
     if (!p) return;
-    if (!p.readAt) void posts.markRead([p]).then(report);
+    if (!p.cleared) void posts.clear([p]).then(report);
+    hold.replaced(true);
     const rest = panels.filter((n) => !(n.hostKey === p.hostKey && n.id === p.id));
     if (!rest.length) {
       close();
@@ -278,6 +365,7 @@
   /** Dismissed (the card's Dismiss, or D): a question's next one is opened by the effect above; a notice's next is the queue's. */
   function afterDismiss(p: Post) {
     if (asks(p)) return;
+    hold.replaced(true);
     const rest = panels.filter((n) => !(n.hostKey === p.hostKey && n.id === p.id));
     if (rest.length) openPost(rest[0]);
     else close();
@@ -293,6 +381,11 @@
       dismissible: !!live
     });
     if (!action) return;
+    if (actsOnQuestion(action.type) && hold.blocks(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const multiple = !!shown.question?.multiple;
     let handled = true;
     switch (action.type) {
@@ -372,10 +465,10 @@
 
   const onTop = $derived(placement === 'top');
   /** On top: the tallest it may be here, as high as its content or at the height the user chose. */
-  const maxHeight = $derived(areaHeight === null ? null : noticePanelMaxHeight(areaHeight, noticeColumn.height !== null));
+  const maxHeight = $derived(areaHeight === null ? null : noticePanelMaxHeight(areaHeight, { chosen: noticeColumn.height !== null, asking }));
   /** The height a user may drag it to here. */
   const maxChosenHeight = $derived(Math.max(NOTICE_COLUMN_MIN_HEIGHT,
-    areaHeight === null ? NOTICE_COLUMN_MAX_HEIGHT : Math.min(NOTICE_COLUMN_MAX_HEIGHT, noticePanelMaxHeight(areaHeight, true))));
+    areaHeight === null ? NOTICE_COLUMN_MAX_HEIGHT : Math.min(NOTICE_COLUMN_MAX_HEIGHT, noticePanelMaxHeight(areaHeight, { chosen: true, asking }))));
   const tight = $derived(areaHeight !== null && Math.min(areaHeight, onTop ? Math.min(maxHeight!, noticeColumn.height ?? Infinity) : Infinity) < TIGHT_HEIGHT);
   /** The height on screen, for the handle on top: fitting its content, only the layout knows it. */
   let drawnHeight = $state(0);
@@ -409,6 +502,10 @@
 
   function report(refused: string | null) {
     error = refused;
+    // Refused after all: the reason stays.
+    if (!refused) return;
+    confirming = false;
+    unpressedAt = null;
   }
 
   function close() {
@@ -498,6 +595,7 @@
     tabindex="-1"
     bind:this={columnEl}
     onkeydown={onKey}
+    onclickcapture={(e) => { if ((e.target as Element).closest('[data-testid="post-card"]')) hold.stopClick(e); }}
   >
     <!-- The ARIA window-splitter pattern, as the split panes' handles are. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -554,7 +652,7 @@
       </dl>
     {/if}
     <p class="sr-only" role="status" aria-live="polite">{announcement}</p>
-    {#if caughtUp}
+    {#if caughtUp && !undelivered}
       <p class="caught-up" role="status" data-testid="notice-column-caught-up">&#x2713; All caught up</p>
     {/if}
 
@@ -569,6 +667,7 @@
       <PostCard post={shown} live={status === 'live'} {overlays} onError={report}
         onDismissed={() => afterDismiss(shown)} onMarkRead={markReadAndNext} />
     {/if}
+    <QuestionChanged {hold} />
   </aside>
 {/if}
 

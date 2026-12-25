@@ -567,6 +567,7 @@ export function unplaced(q: InterviewQuestion, d: Draft): string[] {
 /** choice, multi, confirm: presses option `id` (a second press on a choice clears it). */
 export function pickOption(q: InterviewQuestion, d: Draft, id: string): void {
   delete d.delegated;
+  d.touched = true;
   if (q.kind === 'multi') {
     const l = d.choices ?? [];
     d.choices = l.includes(id) ? l.filter((x) => x !== id) : [...l, id];
@@ -724,7 +725,8 @@ export function secondsOn(t: Timing | undefined, questionId: string): number {
 /**
  * The round's answers, keyed by question id, as `interview.html` sends them. With `partial`, a
  * question not answered yet goes as `{skipped: true}` (bctl asks it in a later round) rather
- * than as an empty answer. Every answer carries the active `seconds` spent on it.
+ * than as an empty answer. An optional one goes as `{leftEmpty: true}` either way: settled, not to be
+ * asked again. Every answer carries the active `seconds` spent on it.
  */
 export function collectAnswers(
   questions: readonly InterviewQuestion[],
@@ -737,8 +739,9 @@ export function collectAnswers(
     const d = drafts[q.id] ?? {};
     let a: Record<string, unknown>;
     if (d.delegated) a = { delegated: true };
+    else if (isOptional(q) && !hasOwnAnswer(q, d)) a = { leftEmpty: true };
     // A slider or a ranking always holds a value; untouched, it is still not the user's answer.
-    else if (partial && (!isAnswered(q, d) || !d.touched)) a = { skipped: true };
+    else if (partial && !isOptional(q) && (!isAnswered(q, d) || !d.touched)) a = { skipped: true };
     else a = KIND_LOGIC[q.kind]?.collect(q, d) ?? {};
     if (trimmed(d.note)) a.note = trimmed(d.note);
     a.seconds = secondsOn(timing, q.id);
@@ -747,21 +750,54 @@ export function collectAnswers(
   return out;
 }
 
-/** How many questions are answered, and whether every required one is. */
-export function progress(questions: readonly InterviewQuestion[], drafts: Record<string, Draft>): {
-  answered: number; /** answered by the user's own hand: what a partial send would send */ touched: number; total: number; complete: boolean;
-} {
+/** The round is sent without an answer to it. The one reading of `required`; the asker's tool decides it. */
+export const isOptional = (q: Pick<InterviewQuestion, 'required'>): boolean => q.required === false;
+
+/** Answered by the user's own hand: what a partial send goes by. */
+export const answeredByHand = (q: InterviewQuestion, d: Draft): boolean => isAnswered(q, d) && (!!d.touched || !!d.delegated);
+
+/**
+ * Whether an optional question holds something of the user's: a slider or a ranking has a value before they touch it, and
+ * what is begun and not finished (notes on a chart without a verdict, half a tree) is theirs too, and is sent.
+ */
+export const hasOwnAnswer = (q: InterviewQuestion, d: Draft): boolean =>
+  q.kind === 'scale' || q.kind === 'rank' ? answeredByHand(q, d)
+    : isAnswered(q, d) || [d.order, d.added, d.path, d.annotations].some((l) => !!l?.length);
+
+/**
+ * An optional last question that is only a title and a text box ("Anything else?"): drawn as the round's quiet last
+ * field, in place of the page's own one, not as a card that looks like one more thing to do.
+ */
+export function closingField(questions: readonly InterviewQuestion[]): InterviewQuestion | null {
+  const last = questions.at(-1);
+  return last && last.kind === 'text' && isOptional(last) && !last.body && !last.why && !hasRecommendation(last) ? last : null;
+}
+
+export interface RoundProgress {
+  /** Of the required questions, how many are answered. An optional one is never something left to do. */
+  answered: number;
+  total: number;
+  /** Every required one is answered: the main button sends. */
+  complete: boolean;
+  /** Something is answered by the user's own hand, but not every required question: a partial send has something to send. */
+  partial: boolean;
+}
+
+export function progress(questions: readonly InterviewQuestion[], drafts: Record<string, Draft>): RoundProgress {
   let answered = 0;
-  let touched = 0;
-  let complete = true;
+  let total = 0;
+  let own = 0;
+  let ownRequired = 0;
   for (const q of questions) {
     const d = drafts[q.id] ?? {};
-    const ok = isAnswered(q, d);
-    if (ok) answered++;
-    else if (q.required !== false) complete = false;
-    if (ok && (d.touched || d.delegated)) touched++;
+    const mine = answeredByHand(q, d);
+    if (mine) own++;
+    if (isOptional(q)) continue;
+    total++;
+    if (isAnswered(q, d)) answered++;
+    if (mine) ownRequired++;
   }
-  return { answered, touched, total: questions.length, complete };
+  return { answered, total, complete: answered === total, partial: own > 0 && ownRequired < total };
 }
 
 /** The summary's edits: each line the user changed, from what the agent wrote to what they wrote. */

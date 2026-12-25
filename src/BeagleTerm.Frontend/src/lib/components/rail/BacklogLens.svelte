@@ -42,6 +42,7 @@
     worktreeText,
     runningText,
     leaseText,
+    lastChosen,
     sourceBadge,
     sourceStatusText,
     type BacklogSourceInfo,
@@ -50,6 +51,9 @@
     type BacklogPriority,
     type BacklogSection
   } from '$lib/utils/backlog';
+  import { pickerProjectsOf } from '$lib/stores/picker-projects';
+  import type { PickerChoice, PickerHost } from '$lib/utils/project-picker';
+  import ProjectPicker from '../ProjectPicker.svelte';
   import StateRing from '../StateRing.svelte';
   import StateOrb from './StateOrb.svelte';
   import RailIcon from './rail-icons.svelte';
@@ -78,6 +82,8 @@
     prompt: string;
     agent: BacklogAgent;
     priority: BacklogPriority;
+    /** The user chose the agent or the priority in this form: another project no longer changes them. */
+    setByHand: boolean;
     title: string;
     busy: boolean;
     error: string | null;
@@ -89,32 +95,38 @@
   let busy = $state<Record<string, boolean>>({});
   let rootEl: HTMLDivElement | undefined = $state();
 
-  function projectsOn(hostKey: string) {
-    return projectRegistry.all.filter((p) => p.hostKey === hostKey).sort((a, b) => a.name.localeCompare(b.name));
+  /** The hosts with a backlog, and the last one added to when it is away now. */
+  function pickerHosts(chosen: string): PickerHost[] {
+    const keys = hosts.map((h) => h.hostKey);
+    return (keys.includes(chosen) ? keys : [...keys, chosen])
+      .map((key) => ({ key, label: hostLabelOf(key), reachable: keys.includes(key) }));
   }
 
-  function openForm(at: string, hostKey: string, project: string) {
-    form = { at, hostKey, project, prompt: '', agent: 'claude', priority: 'normal', title: '', busy: false, error: null };
+  /** Listed by its host, which does not offer it any more. One the registry has not heard of (its host is away) is kept. */
+  const notOffered = (hostKey: string, project: string) =>
+    projectRegistry.all.some((p) => p.hostKey === hostKey && p.daemonKey === project && !p.offered);
+
+  /** Opens as the user last chose; a section's own Add names its host and project. */
+  function openForm(at: string, place?: PickerChoice) {
+    form = { at, ...lastChosen(hosts, place, notOffered), setByHand: false, prompt: '', title: '', busy: false, error: null };
     void tick().then(() => rootEl?.querySelector<HTMLTextAreaElement>('[data-testid="backlog-add-prompt"]')?.focus());
   }
 
-  function openTopForm() {
-    const hostKey = hosts[0]?.hostKey ?? 'local';
-    openForm('top', hostKey, projectsOn(hostKey)[0]?.daemonKey ?? '');
+  /** The project chosen in the form, with the agent and priority last used for it. */
+  function choosePlaceOf(c: PickerChoice) {
+    if (form) Object.assign(form, form.setByHand || !c.project ? c : lastChosen(hosts, c));
   }
 
-  function setFormHost(hostKey: string) {
-    if (!form) return;
-    form.hostKey = hostKey;
-    form.project = projectsOn(hostKey)[0]?.daemonKey ?? '';
+  function openTopForm() {
+    openForm('top');
   }
 
   function setFormAgent(value: string) {
-    if (form && (BACKLOG_AGENTS as readonly string[]).includes(value)) form.agent = value as BacklogAgent;
+    if (form && (BACKLOG_AGENTS as readonly string[]).includes(value)) Object.assign(form, { agent: value, setByHand: true });
   }
 
   function setFormPriority(value: string) {
-    if (form && (BACKLOG_PRIORITIES as readonly string[]).includes(value)) form.priority = value as BacklogPriority;
+    if (form && (BACKLOG_PRIORITIES as readonly string[]).includes(value)) Object.assign(form, { priority: value, setByHand: true });
   }
 
   async function submit(e: SubmitEvent) {
@@ -217,13 +229,15 @@
   }
 
   let sourceForm = $state<SourceForm | null>(null);
+
+  const pickerProjects = $derived(form || sourceForm ? pickerProjectsOf(hosts) : []);
   /** Hosts whose Sources list is open. */
   let sourcesOpen = $state<Record<string, boolean>>({});
 
   function openSourceForm(h: BacklogHost) {
     sourceForm = {
       hostKey: h.hostKey,
-      project: projectsOn(h.hostKey)[0]?.daemonKey ?? '',
+      project: lastChosen(hosts, { hostKey: h.hostKey }, notOffered).project,
       kind: h.sourceKinds[0]?.kind ?? '',
       settings: {},
       agent: 'claude',
@@ -537,7 +551,7 @@
               aria-label={`Add to ${s.name}`}
               title={`Add to ${s.name}`}
               data-testid="backlog-add-project"
-              onclick={() => openForm(s.key, s.hostKey, s.project)}
+              onclick={() => openForm(s.key, { hostKey: s.hostKey, project: s.project })}
             ><RailIcon name="plus" /></button>
           </div>
           {#if s.paused}<p class="host-line indent">paused</p>{/if}
@@ -624,7 +638,7 @@
                     {#if hasTerminal(item)}
                       <button type="button" class="link" data-testid="backlog-open-terminal"
                         class:answer={asks}
-                        title="Show its terminal" onclick={() => openTerminal(item)}><RailIcon name="open" /> {asks ? 'Answer in its terminal' : 'Terminal'}</button>
+                        title="Show its terminal" onclick={() => openTerminal(item)}><RailIcon name="open" /> {asks ? 'Open its terminal' : 'Terminal'}</button>
                     {/if}
                     <button type="button" class="icon" aria-label={`Remove ${item.title}`} title="Remove from the backlog" data-testid="backlog-remove"
                       disabled={busy[item.id] || item.state === 'starting'} onclick={() => remove(s, item)}><RailIcon name="x" /></button>
@@ -642,16 +656,10 @@
 {#snippet addSourceForm(h: BacklogHost)}
   {#if sourceForm}
     <form class="add" data-testid="backlog-source-form" onsubmit={(e) => void submitSource(e, h)}>
-      <label>
-        <span>Project</span>
-        <select data-testid="backlog-source-project" value={sourceForm.project}
-          onchange={(e) => { if (sourceForm) sourceForm.project = (e.currentTarget as HTMLSelectElement).value; }}>
-          {#each projectsOn(h.hostKey) as p (p.daemonKey)}<option value={p.daemonKey}>{p.name}</option>{/each}
-        </select>
-      </label>
-      {#if projectsOn(h.hostKey).length === 0}
-        <p class="host-line">This host has seen no projects yet. Open a terminal in one first.</p>
-      {/if}
+      <ProjectPicker hosts={[{ key: h.hostKey, label: hostLabelOf(h.hostKey), reachable: true }]}
+        projects={pickerProjects.filter((p) => p.hostKey === h.hostKey)}
+        selected={{ hostKey: h.hostKey, project: sourceForm.project }}
+        onselect={(c) => { if (sourceForm) sourceForm.project = c.project; }} />
       <div class="pair">
         <label>
           <span>From</span>
@@ -689,23 +697,8 @@
   {#if form}
     <form class="add" data-testid="backlog-add-form" onsubmit={(e) => void submit(e)}>
       {#if choosePlace}
-        {#if hosts.length > 1}
-          <label>
-            <span>Host</span>
-            <select data-testid="backlog-add-host" value={form.hostKey} onchange={(e) => setFormHost((e.currentTarget as HTMLSelectElement).value)}>
-              {#each hosts as h (h.hostKey)}<option value={h.hostKey}>{hostLabelOf(h.hostKey)}</option>{/each}
-            </select>
-          </label>
-        {/if}
-        <label>
-          <span>Project</span>
-          <select data-testid="backlog-add-project-select" value={form.project} onchange={(e) => { if (form) form.project = (e.currentTarget as HTMLSelectElement).value; }}>
-            {#each projectsOn(form.hostKey) as p (p.daemonKey)}<option value={p.daemonKey}>{p.name}</option>{/each}
-          </select>
-        </label>
-        {#if projectsOn(form.hostKey).length === 0}
-          <p class="host-line">This host has seen no projects yet. Open a terminal in one first.</p>
-        {/if}
+        <ProjectPicker hosts={pickerHosts(form.hostKey)} projects={pickerProjects} selected={{ hostKey: form.hostKey, project: form.project }}
+          onselect={choosePlaceOf} />
       {/if}
       <label>
         <span>Prompt</span>
@@ -1102,8 +1095,7 @@
     gap: 6px;
   }
 
-  .add .error,
-  .add .host-line {
+  .add .error {
     margin: 0;
     padding: 0;
   }

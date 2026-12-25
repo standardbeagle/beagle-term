@@ -1,0 +1,101 @@
+// UNPROTECTED VARIANT of ../backlog-removed-import.kdl, for evidence only: only an item that never started is noted.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// Checked only: BacklogSourcesTests (RemovingAQueuedImport, RemovingAStartedImport, RemovingAnImportThatFinishedWell,
+// AFailedImportThatIsForgotten, ARemovedImport_IsNotBroughtBackByAnotherSource) drives the cases.
+//
+// A task of an outside tracker is imported into the backlog, runs under a lease and ends. When its item leaves the backlog
+// unfinished (removed, cleared, or over the limit on ended items), the lease is given back and the task is ready again in
+// the tracker. The next pull must not import it once more, for a second agent would start on work that was taken out. So the
+// item leaves in the same write that puts its ref on the list of what is not imported.
+//
+// Left out: a removal while the lease is being given back, a write that fails (backlog-tracker-lease), and the list's limit.
+// The unprotected variant (unprotected/backlog-removed-import.kdl) notes only an item that never started, as before.
+model "unprotected-backlog-removed-import"
+fixture "one-ready-task"
+
+actor "server" role="server"
+actor "user" role="user"
+actor "tracker" role="tracker"
+
+machine "Item" {
+    state "Absent" initial=#true terminal=#true observe="the task has not been imported"
+    state "Queued" terminal=#true observe="it waits in the backlog"
+    state "Running" observe="its agent works on it"
+    state "Failed" terminal=#true observe="its run ended badly"
+    state "Finished" terminal=#true observe="its run ended well"
+    state "Left" terminal=#true observe="it left the backlog"
+    instance "item"
+
+    action "pull" description="the source is asked what is ready" {
+        move from="Absent" to="Queued"
+        move from="Left" to="Queued"
+        roles "server"
+        requires "task is Ready and noted is No" bound=#true
+    }
+    action "start" description="claimed, then started" {
+        move from="Queued" to="Running"
+        roles "server"
+        requires "task is Ready" bound=#true
+        effect instance="task" from="Ready" to="Held"
+    }
+    action "end-badly" environment=#true {
+        move from="Running" to="Failed"
+        roles "server"
+        effect instance="task" from="Held" to="Ready"
+    }
+    action "end-well" environment=#true {
+        move from="Running" to="Finished"
+        roles "server"
+        effect instance="task" from="Held" to="Closed"
+    }
+    action "remove-queued" {
+        move from="Queued" to="Left"
+        roles "user"
+        requires "noted is No" bound=#true
+        effect instance="noted" from="No" to="Yes"
+        effect instance="out" from="No" to="Yes"
+    }
+    action "remove-running" description="its lease is given back" {
+        move from="Running" to="Left"
+        roles "user"
+        requires "noted is No" bound=#true
+        effect instance="task" from="Held" to="Ready"
+        effect instance="out" from="No" to="Yes"
+    }
+    action "forget-failed" description="removed, cleared, or over the limit" {
+        move from="Failed" to="Left"
+        roles "user" "server"
+        requires "noted is No" bound=#true
+        effect instance="out" from="No" to="Yes"
+    }
+    action "forget-finished" {
+        move from="Finished" to="Left"
+        roles "user" "server"
+    }
+}
+
+machine "Task" {
+    state "Ready" initial=#true terminal=#true observe="the tracker offers it"
+    state "Held" observe="the item's lease holds it"
+    state "Closed" terminal=#true observe="it is done there"
+    instance "task"
+
+    action "reopen" environment=#true description="somebody opens it again" {
+        move from="Closed" to="Ready"
+        roles "tracker"
+    }
+}
+
+machine "Noted" {
+    state "No" initial=#true terminal=#true observe="its ref may be imported"
+    state "Yes" terminal=#true observe="its ref is on the list of what is not imported"
+    instance "noted"
+}
+
+machine "Out" {
+    state "No" initial=#true terminal=#true observe="nobody took it out unfinished"
+    state "Yes" terminal=#true observe="it was taken out unfinished"
+    instance "out"
+}
+
+invariant "taken-out-stays-out" "out is Yes => not (item is Queued or item is Running)"

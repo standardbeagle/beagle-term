@@ -5,6 +5,7 @@
  */
 import { windowKeyOf } from '$lib/utils/rail-projects';
 import { parseRound, type PostRound } from '$lib/utils/post-round';
+import { withLocalTimes } from '$lib/utils/time-link';
 
 /** The kind of client the user settled a post on, as the daemon recorded it (`ClientKinds`). */
 export type ClientKind = 'desktop' | 'web';
@@ -73,6 +74,23 @@ export type PostState = 'open' | 'answered' | 'dismissed' | 'withdrawn';
 /** What a post asks of the user (daemon `Post.Demand`); null: from its kind. */
 export type PostDemand = 'ambient' | 'outcome' | 'decide' | 'blocked';
 
+/** `new`: not seen yet. `seen`: read, and still waiting. `none`: it asks nothing, or no longer does. */
+export type PostWait = 'new' | 'seen' | 'none';
+const WAITS = new Set<PostWait>(['new', 'seen', 'none']);
+
+/** For a daemon from before it said `waits`: the same rule, from the facts it did send. */
+function waitOfOldDaemon(r: Record<string, unknown>): PostWait {
+  if (r.answerable !== true || typeof r.dismissedAt === 'string') return 'none';
+  return typeof r.readAt === 'string' ? 'seen' : 'new';
+}
+
+/**
+ * This client's own act, shown before the daemon confirms it: opened, or with `clear` taken off the user's lists. Read, it still
+ * waits; it only stops being new, and one that asks something stays listed (the daemon's `PostStore.Cleared`).
+ */
+export const asRead = <P extends Post>(p: P, at: string, clear = false): P =>
+  ({ ...p, readAt: p.readAt ?? at, cleared: p.cleared || clear || !needsUser(p), waits: p.waits === 'new' ? 'seen' : p.waits });
+
 export interface Post {
   id: string;
   /** `host`: about the machine as a whole (its server, its disk), filed in the host's own queue. */
@@ -99,8 +117,16 @@ export interface Post {
   from: { processId: string | null; name: string | null; agent: string | null };
   createdAt: string;
   updatedAt: string;
+  /** When what it says now was posted: one posted again under its key keeps `createdAt`. Drafts belong to it. */
+  postedAt: string;
   readAt: string | null;
-  pressed: { actionId: string; at: string } | null;
+  /**
+   * Off the user's lists, the daemon's word (`PostStore.Cleared`): what only informs once it was read; what asks for an answer or
+   * an act not by being opened, only by the user's "Mark read" or "Clear". A daemon from before it said so: read.
+   */
+  cleared: boolean;
+  /** `said`: what came of the press, in the daemon's words, where it asked the question itself. */
+  pressed: { actionId: string; at: string; said?: string } | null;
   /**
    * What it asked for no longer applies, and why — the daemon's verdict (`InboxRule`): `pressed` (an action
    * was pressed), `answered` (the user typed into, or answered, its terminal after it was posted),
@@ -122,6 +148,11 @@ export interface Post {
   replyable: boolean;
   /** The daemon will take an answer to it now (open, unanswered, its poster may still hear). */
   answerable: boolean;
+  /**
+   * How it waits on the user, the daemon's word (`PostStore.Waits`): what its terminal is marked with. `seen` was read and
+   * still waits: it stays marked, with nothing moving, until it is answered, dismissed or withdrawn.
+   */
+  waits: PostWait;
   /** Set by the page, never on the wire: the user's answer waits on their own computer for this post's host (`given-list.svelte.ts`). */
   answerWaits?: boolean;
   /** Its agent has ended and can be resumed: an answer is kept for the process that resumes it. */
@@ -232,8 +263,10 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     from: { processId: str(from.processId), name: str(from.name), agent: str(from.agent) },
     createdAt: str(r.createdAt) ?? '',
     updatedAt: str(r.updatedAt) ?? str(r.createdAt) ?? '',
+    postedAt: str(r.postedAt) ?? str(r.createdAt) ?? '',
     readAt: str(r.readAt),
-    pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '' } : null,
+    cleared: typeof r.cleared === 'boolean' ? r.cleared : typeof r.readAt === 'string',
+    pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '', ...(str(pressed.said) ? { said: str(pressed.said)! } : {}) } : null,
     resolved: resolved && typeof resolved.reason === 'string'
       ? { reason: resolved.reason, at: str(resolved.at) ?? '', ...(clientKindOf(resolved.on) ? { on: clientKindOf(resolved.on)! } : {}) }
       : null,
@@ -247,6 +280,7 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     surface: parseSurface(r.surface),
     replyable: r.replyable === true,
     answerable: r.answerable === true,
+    waits: WAITS.has(r.waits as PostWait) ? (r.waits as PostWait) : waitOfOldDaemon(r),
     awaitsResume: r.awaitsResume === true,
     cwd: str(r.cwd),
     repo: objOf(r.repo),
@@ -260,6 +294,8 @@ export interface PostAnswerInput {
   text?: string;
   actionId?: string;
   values?: Record<string, unknown>;
+  /** A piece of an answer still being sent (an interview's upload): it does not complete it. */
+  partial?: boolean;
   /** A Program Question round's answers: `{questionId: {choices, text}}`. */
   answers?: Record<string, { choices: string[]; text: string | null }>;
   /** An edit round's (or offer's) outcome, reported when the editor closes. */
@@ -270,7 +306,7 @@ export interface PostAnswerInput {
 export function noticeHeadline(n: Notice): string {
   if (n.title) return n.title;
   if (n.summary) return n.summary;
-  const text = (n.body ?? '').replace(/\s+/g, ' ').trim();
+  const text = withLocalTimes(n.body ?? '').replace(/\s+/g, ' ').trim();
   if (text) return text.length > 80 ? `${text.slice(0, 79)}…` : text;
   return n.hasHtml ? 'Page' : 'Notice';
 }

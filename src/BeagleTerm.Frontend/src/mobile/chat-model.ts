@@ -10,6 +10,7 @@
  * when the turn ends — the agent takes one prompt at a time (`AcpService.StartTurn` refuses a second), so the queue
  * is the client's, as on the desktop.
  */
+import { compareNames } from '$lib/utils/formats.svelte';
 import { readElicitation, type AcpElicitation } from '$lib/utils/acp-elicitation';
 import type { AcpConfigOption } from '$lib/stores/acp-chat-state.svelte';
 import { foldTerminal, type AcpTerminalState } from '$lib/utils/acp-terminal';
@@ -84,6 +85,8 @@ export interface ChatModel {
   /** Before the attach statement: history, whose questions are not open until the statement says so. */
   replaying: boolean;
   question: ChatQuestion | null;
+  /** The question whose answer is on its way: open again only if that fails while nothing else has closed it. */
+  answering: ChatQuestion | null;
   /** The last question the replay carried: live only if the statement names it. */
   replayedQuestion: ChatQuestion | null;
   queue: QueuedPrompt[];
@@ -119,7 +122,7 @@ export function createChat(chatId: string, agent: string | null = null, now = Da
   return {
     chatId, agent, items: [], tools: {}, terminals: {}, plan: [], thinking: '', options: [], permission: null, skipsQuestions: null,
     busy: false, exited: false,
-    recovered: false, closed: false, replaying: true, question: null, replayedQuestion: null, queue: [],
+    recovered: false, closed: false, replaying: true, question: null, answering: null, replayedQuestion: null, queue: [],
     lastActivityAt: now, turnTools: null, dropped: 0
   };
 }
@@ -171,6 +174,26 @@ function applyTerminals(chat: ChatModel, list: unknown): void {
 /** Whether a command of the agent's is still running: the chat is then working, turn or no turn. */
 export function hasRunningTerminal(chat: Pick<ChatModel, 'terminals'>): boolean {
   return Object.values(chat.terminals).some((t) => t.state === 'running');
+}
+
+/** The host has this prompt: it is not waiting to be sent, whatever became of the reply that would have said so. */
+function hostHas(chat: ChatModel, promptId: string | undefined): void {
+  if (promptId && chat.queue.some((q) => q.promptId === promptId)) chat.queue = chat.queue.filter((q) => q.promptId !== promptId);
+}
+
+/** Nothing the agent asked is open any more. */
+function closeQuestions(chat: ChatModel): void {
+  chat.question = null;
+  chat.answering = null;
+}
+
+/** This one question is closed: answered here, at another window, or by the level. */
+function closeQuestion(chat: ChatModel, requestId: string | undefined): boolean {
+  if (!requestId) return false;
+  if (chat.answering?.requestId === requestId) chat.answering = null;
+  if (chat.question?.requestId !== requestId) return false;
+  chat.question = null;
+  return true;
 }
 
 function userText(chat: ChatModel, text: string, id?: string): void {
@@ -272,8 +295,10 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
         // that one is passed over — asking the same thing again later is a prompt of its own.
         const content = isObj(update.content) ? update.content : update;
         const text = str(content.text);
+        const promptId = str(p.promptId);
+        hostHas(chat, promptId);
         const last = chat.items[chat.items.length - 1];
-        if (text && !(last?.type === 'user' && last.text === text)) userText(chat, text);
+        if (text && (promptId || !(last?.type === 'user' && last.text === text))) userText(chat, text, promptId);
         return;
       }
       if (TURN_KINDS.has(kind)) {
@@ -314,10 +339,7 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
       return;
     }
     case 'acp.permissionResolved':
-      if (chat.question && chat.question.requestId === str(p.requestId)) {
-        chat.question = null;
-        chat.lastActivityAt = now;
-      }
+      if (closeQuestion(chat, str(p.requestId))) chat.lastActivityAt = now;
       return;
     case 'acp.created':
       chat.permission = parseAcpPermission(p.permission) ?? chat.permission;
@@ -333,13 +355,14 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
       if (level === 'review' && str(p.reason)) system(chat, `Allowed by BeagleTerm: ${str(p.reason)} — ${str(p.subject)?.trim() || what}`);
       else system(chat, `Approved automatically (${level ? ACP_PERMISSION_WORDS[level].label : 'permission level'}): `
         + `${what}${option ? ` — “${option}”` : ''}`);
-      if (chat.question?.requestId === str(p.requestId)) chat.question = null;
+      closeQuestion(chat, str(p.requestId));
       if (chat.replayedQuestion?.requestId === str(p.requestId)) chat.replayedQuestion = null;
       chat.lastActivityAt = now;
       return;
     }
     case 'acp.prompted':
       if (typeof p.content === 'string') {
+        hostHas(chat, str(p.promptId));
         userText(chat, p.content, str(p.promptId));
         chat.busy = true;
         chat.lastActivityAt = now;
@@ -351,7 +374,7 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
       return;
     case 'acp.idle':
       endTurn(chat);
-      chat.question = null;
+      closeQuestions(chat);
       return;
     case 'acp.error': {
       const text = str(p.error) ?? str(p.message);
@@ -368,13 +391,13 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
       if (chat.replaying) return;   // restated by the attach statement
       endTurn(chat);
       chat.exited = true;
-      chat.question = null;
+      closeQuestions(chat);
       return;
     case 'acp.closed':
       endTurn(chat);
       chat.exited = true;
       chat.closed = true;
-      chat.question = null;
+      closeQuestions(chat);
       return;
     case 'acp.configOptions':
       chat.options = Array.isArray(p.options) ? (p.options.filter(isObj) as unknown as AcpConfigOption[]) : [];
@@ -549,5 +572,5 @@ export function groupChats(chats: readonly ChatSummary[]): { key: string; name: 
   const rank = (c: ChatSummary) => (c.waiting > 0 ? 0 : c.busy ? 1 : c.exited ? 3 : 2);
   const out = [...groups.values()];
   for (const g of out) g.chats.sort((a, b) => rank(a) - rank(b) || (b.lastActivity ?? '').localeCompare(a.lastActivity ?? ''));
-  return out.sort((a, b) => (a.name === 'Other chats' ? 1 : 0) - (b.name === 'Other chats' ? 1 : 0) || a.name.localeCompare(b.name));
+  return out.sort((a, b) => (a.name === 'Other chats' ? 1 : 0) - (b.name === 'Other chats' ? 1 : 0) || compareNames(a.name, b.name));
 }

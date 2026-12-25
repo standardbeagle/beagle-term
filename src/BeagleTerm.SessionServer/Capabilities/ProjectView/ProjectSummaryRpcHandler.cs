@@ -7,7 +7,11 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
 
 /// <summary>A live terminal as the summary needs it; the daemon maps its <see cref="ManagedProcess"/> onto this.</summary>
 internal sealed record LiveTerminal(string ProcessId, string Name, string? Agent, string State, DateTime StartedAt, int? Pid, string? LaunchCwd,
-    ActivityWhy.Why? Why = null, PromptView? Prompt = null);
+    ActivityWhy.Why? Why = null, PromptView? Prompt = null)
+{
+    /// <summary>Where it stands is what its slow folder said earlier: it may have changed branch since.</summary>
+    public bool PlacedEarlier { get; init; }
+}
 
 /// <summary>
 /// <c>project.summary {key?}</c> and <c>turn.report</c> — the project view's data, decided on the host that runs
@@ -36,6 +40,10 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     internal const int MaxCommitReads = 8;
     internal static readonly TimeSpan CommitTtl = TimeSpan.FromSeconds(60);
     internal static readonly TimeSpan CommitBudget = TimeSpan.FromSeconds(3);
+    /// <summary>How long an answer waits to learn where the terminals stand.</summary>
+    internal static readonly TimeSpan PlaceBudget = TimeSpan.FromSeconds(2);
+    /// <summary>How long what a folder said after that still places its terminals: until a view that asks once a minute asks again.</summary>
+    internal static readonly TimeSpan LateFor = TimeSpan.FromMinutes(2);
 
     public override string CapabilityId => CapabilityIds.ProjectSummary;
 
@@ -47,13 +55,20 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     private readonly ResourceSampler _sampler;
     private readonly TimeProvider _time;
     private readonly Lock _commitGate = new();
+    private readonly Lock _placeGate = new();
+    /// <summary>The directories being looked at now.</summary>
+    private readonly Dictionary<string, (Task<(ProjectRef Project, RepoIdentity Repo)?> Look, long Began)> _placing = new(StringComparer.Ordinal);
+    /// <summary>What the slow ones said, and when.</summary>
+    private readonly Dictionary<string, (Task<(ProjectRef Project, RepoIdentity Repo)?> Said, long At)> _late = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (ProjectCommit? Commit, DateTimeOffset At)> _commits = new(StringComparer.Ordinal);
 
     // ---- sources, wired by the daemon (SessionServer.WireProjectSummary); empty by default --------------------
 
     internal Func<IEnumerable<LiveTerminal>> Live { get; set; } = () => [];
-    /// <summary>The project a directory is in, or null when it is in none worth listing (the home directory, say).</summary>
-    internal Func<string?, (ProjectRef Project, RepoIdentity Repo)?> ResolveProject { get; set; } = _ => null;
+    /// <summary>The project a directory is in, or null when it is in none worth listing (the home directory, say). True re-reads its repository.</summary>
+    internal Func<string?, bool, (ProjectRef Project, RepoIdentity Repo)?> ResolveProject { get; set; } = (_, _) => null;
+    /// <summary>Told where an agent stands when it takes a prompt and when its turn ends, with the branch read then; nulls where that is in no project or could not be read.</summary>
+    internal Action<LiveTerminal, ProjectRef?, RepoIdentity?> Stood { get; set; } = (_, _, _) => { };
     internal Func<IReadOnlyList<CheckRun>> CheckRuns { get; set; } = () => [];
     internal Func<IReadOnlyList<OperationStore.Operation>> Operations { get; set; } = () => [];
     internal Func<string, int> UnreadNotices { get; set; } = _ => 0;
@@ -116,23 +131,12 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
             readings = Read(live, snapshot);
         }
 
-        var resolved = new Dictionary<string, (ProjectRef Project, RepoIdentity Repo)?>(StringComparer.Ordinal);
-        (ProjectRef Project, RepoIdentity Repo)? Resolve(string? dir)
-        {
-            if (string.IsNullOrEmpty(dir)) return null;
-            if (resolved.TryGetValue(dir, out var hit)) return hit;
-            (ProjectRef, RepoIdentity)? r;
-            try { r = ResolveProject(dir); }
-            catch (Exception) { r = null; }
-            return resolved[dir] = r;
-        }
-
+        var Resolve = Resolver();
         var terminals = new List<TerminalFact>();
         foreach (var t in live)
         {
             var reading = readings.GetValueOrDefault(t.ProcessId);
-            var cwd = t.Pid is > 0 ? SafeCwd(t.Pid.Value, snapshot) : null;
-            if (Resolve(cwd ?? t.LaunchCwd) is not { } where) continue;
+            if (Resolve(StandsIn(t, snapshot)) is not { } where) continue;
             var rate = reading is null ? null : _sampler.Rate(t.ProcessId, reading.CpuTime);
             terminals.Add(new TerminalFact(t.ProcessId, t.Name, t.Agent, t.State, t.StartedAt, where.Project,
                 where.Repo.Root, where.Repo.Branch, where.Repo.IsLinkedWorktree, reading is not null, rate,
@@ -142,7 +146,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
         var operations = new List<OperationFact>();
         foreach (var op in Operations())
             if (op.Launched && Resolve(op.Cwd) is { } where)
-                operations.Add(new OperationFact(op.Id, where.Project, op.State, op.ExitCode, op.StartedAt, op.FinishedAt, op.Command));
+                operations.Add(new OperationFact(op.Id, where.Project, op.State, op.ExitCode, op.StartedAt, op.FinishedAt, op.Command, op.NeverRan, op.Stopped, op.UnknownExit));
 
         var checks = new List<CheckFact>();
         foreach (var run in CheckRuns())
@@ -163,6 +167,108 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
         return new ProjectSummaryResponse(ProjectSummaryAggregator.Ms(Now), SessionServer.InstanceId,
             ProjectSummaryAggregator.Build(facts), window, key is not null);
     }
+
+    /// <summary>
+    /// Every live terminal of this host with the project (null outside any) and the working tree it stands in, placed as the
+    /// summary places them but with the branch read for this answer: joining by a branch that was left a minute ago would put a
+    /// terminal on somebody else's work. Only a folder that is slow has an earlier answer stand in for it, and its terminals say so.
+    /// <para>It takes at most <see cref="PlaceBudget"/>. A terminal in a folder that has not answered by then (a network drive that hangs)
+    /// is in no project, with a repository in error, and nobody waits for it again until it has. What it says late is kept for
+    /// <see cref="LateFor"/>: the next answer has that at once (<see cref="LiveTerminal.PlacedEarlier"/>), and has the folder looked at
+    /// again behind it.</para>
+    /// </summary>
+    internal async Task<IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)>> EveryTerminalAsync(CancellationToken ct)
+    {
+        var live = Live().ToList();
+        if (live.Count == 0) return [];
+        using var budget = new CancellationTokenSource(PlaceBudget, _time);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, budget.Token);
+        var stands = Task.Run(() =>
+        {
+            var snapshot = Snapshot();
+            return live.Select(t => StandsIn(t, snapshot)).ToList();
+        }, CancellationToken.None);
+        Dictionary<string, Task<(ProjectRef Project, RepoIdentity Repo)?>> places = [];
+        List<Task> waitedFor = [];
+        HashSet<string> earlier = new(StringComparer.Ordinal);
+        try
+        {
+            foreach (var dir in await stands.WaitAsync(stop.Token).ConfigureAwait(false))
+            {
+                if (string.IsNullOrEmpty(dir) || places.ContainsKey(dir)) continue;
+                (places[dir], var hangs, var isEarlier) = PlaceAsync(dir);
+                if (!hangs) waitedFor.Add(places[dir]);
+                if (hangs || isEarlier) earlier.Add(dir);
+            }
+            await Task.WhenAll(waitedFor).WaitAsync(stop.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            ServerLog.Log($"projects: {waitedFor.Count(p => !p.IsCompleted)} folder(s) of terminals did not answer within {PlaceBudget.TotalSeconds:0} s");
+        }
+        // WaitAsync does not look at the token when what it waits for has ended already.
+        ct.ThrowIfCancellationRequested();
+        var known = stands.IsCompletedSuccessfully ? stands.Result : null;
+        return live.Select((t, i) =>
+            known is null ? (t, null, RepoIdentity.Failed)
+            : string.IsNullOrEmpty(known[i]) ? (t, null, RepoIdentity.NoRepo)
+            : places.GetValueOrDefault(known[i]!) is not { IsCompletedSuccessfully: true } place ? (t, null, RepoIdentity.Failed)
+            : place.Result is { } where ? (t with { PlacedEarlier = earlier.Contains(known[i]!) }, (ProjectRef?)where.Project, where.Repo) : (t, null, RepoIdentity.NoRepo)).ToList();
+    }
+
+    /// <summary>
+    /// The project and repository of a directory, read now. While one read of a directory runs, everybody who asks gets that
+    /// one: a folder that never answers holds one thread, however often it is asked about, and one answer
+    /// (<c>Hangs</c>: that read has had its time, and is not worth waiting for). What a slow one said last is given meanwhile
+    /// (<c>Earlier</c>).
+    /// </summary>
+    private (Task<(ProjectRef Project, RepoIdentity Repo)?> Look, bool Hangs, bool Earlier) PlaceAsync(string dir)
+    {
+        lock (_placeGate)
+        {
+            var late = _late.TryGetValue(dir, out var last) && _time.GetElapsedTime(last.At) < LateFor ? last.Said : null;
+            if (_placing.TryGetValue(dir, out var running))
+                return (late ?? running.Look, late is null && _time.GetElapsedTime(running.Began) >= PlaceBudget, late is not null);
+            var began = _time.GetTimestamp();
+            var look = Task.Run(() =>
+            {
+                Task<(ProjectRef, RepoIdentity)?>? said = null;
+                try { return (said = Task.FromResult<(ProjectRef, RepoIdentity)?>(ResolveProject(dir, true))).Result; }
+                catch (Exception) { return null; }
+                finally
+                {
+                    lock (_placeGate)
+                    {
+                        _placing.Remove(dir);
+                        _late.Remove(dir);
+                        foreach (var old in _late.Where(l => _time.GetElapsedTime(l.Value.At) >= LateFor).Select(l => l.Key).ToList()) _late.Remove(old);
+                        if (said is not null && _time.GetElapsedTime(began) >= PlaceBudget) _late[dir] = (said, _time.GetTimestamp());
+                    }
+                }
+            });
+            _placing[dir] = (look, began);
+            return (late ?? look, false, late is not null);
+        }
+    }
+
+    /// <summary><see cref="ResolveProject"/> for one answer: each directory is looked up once, and one that fails is in no project.</summary>
+    private Func<string?, (ProjectRef Project, RepoIdentity Repo)?> Resolver(bool fresh = false)
+    {
+        var resolved = new Dictionary<string, (ProjectRef Project, RepoIdentity Repo)?>(StringComparer.Ordinal);
+        return dir =>
+        {
+            if (string.IsNullOrEmpty(dir)) return null;
+            if (resolved.TryGetValue(dir, out var hit)) return hit;
+            (ProjectRef, RepoIdentity)? r;
+            try { r = ResolveProject(dir, fresh); }
+            catch (Exception) { r = null; }
+            return resolved[dir] = r;
+        };
+    }
+
+    /// <summary>Where a terminal's deepest process is, else where it was started.</summary>
+    private string? StandsIn(LiveTerminal t, ProcessTreeProbe.HostSnapshot? snapshot) =>
+        (t.Pid is > 0 ? SafeCwd(t.Pid.Value, snapshot) : null) ?? t.LaunchCwd;
 
     private static Dictionary<string, ProcessTreeProbe.Reading?> Read(List<LiveTerminal> live, ProcessTreeProbe.HostSnapshot? snapshot)
     {
@@ -201,6 +307,22 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
         return commit;
     }
 
+    /// <summary>The project a terminal stands in now, or null; <see cref="Stood"/> hears where.</summary>
+    private Task<ProjectRef?> StandAsync(LiveTerminal terminal, CancellationToken ct) => Task.Run(() =>
+    {
+        try
+        {
+            var where = Resolver(fresh: true)(StandsIn(terminal, terminal.Pid is > 0 ? Snapshot() : null));
+            Stood(terminal, where?.Project, where?.Repo);
+            return where?.Project;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"turn.report: where {terminal.ProcessId} stands was not read ({ex.GetType().Name})");
+            return (ProjectRef?)null;
+        }
+    }, ct);
+
     // ---- turn.report ------------------------------------------------------------------------------------------
 
     private async Task HandleReportTurn(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -222,10 +344,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
             case "prompt":
                 var prompt = request.GetStringParam("prompt");
                 if (prompt is { Length: > MaxReportPromptChars }) prompt = prompt[..MaxReportPromptChars];
-                var cwd = terminal.Pid is > 0 ? SafeCwd(terminal.Pid.Value, await Task.Run(Snapshot, ct).ConfigureAwait(false)) : null;
-                ProjectRef? project;
-                try { project = ResolveProject(cwd ?? terminal.LaunchCwd)?.Project; }
-                catch (Exception) { project = null; }
+                var project = await StandAsync(terminal, ct).ConfigureAwait(false);
                 recorded = project is not null;
                 if (project is not null) Turns.Prompt(terminal.ProcessId, project.Key, terminal.Agent, prompt, Now);
                 break;
@@ -241,6 +360,8 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
                 break;
             case "stop":
                 recorded = Turns.Stop(terminal.ProcessId, Now);
+                // A turn often makes the branch it works on, so the end of one knows more than its start.
+                await StandAsync(terminal, ct).ConfigureAwait(false);
                 if (request.GetParam("canContinue") is { ValueKind: JsonValueKind.True }
                     && Posts.TextQuestion.Find(request.GetStringParam("said")) is { } asked
                     && !HasOpenQuestion(terminal.ProcessId))

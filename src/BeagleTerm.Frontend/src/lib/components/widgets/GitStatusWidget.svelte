@@ -1,6 +1,8 @@
 <script lang="ts">
+  import When from '$lib/components/When.svelte';
   import { onDestroy, tick } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
+  import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import type { RpcOutcome } from '$lib/stores/rpc';
   import {
     extractGitStatusData,
@@ -19,6 +21,7 @@
   import GitCommitForm from './GitCommitForm.svelte';
   import GitRefsPanel from './GitRefsPanel.svelte';
   import { ConfirmGate, refNameProblem, readStartOutcome } from './git-ops';
+  import { extractMergeState, operationInProgress } from './git-conflict';
   import { keybindingsStore, type GitAction } from '$lib/stores/keybindings.svelte';
   import { watchGitRepo } from './git-watch';
 
@@ -29,10 +32,12 @@
     /** False while the hosting panel is frozen. */
     connected?: boolean;
     /** Push a refreshed status payload back to the panel, which owns `data`. */
-    onData?: (data: Record<string, unknown>) => void;
+    onData?: OnPanelData;
+    /** Open another panel on the same repository. */
+    onSpawn?: (kind: string, args: Record<string, string> | null) => void;
   }
 
-  let { data, client, connected = true, onData }: Props = $props();
+  let { data, client, connected = true, onData, onSpawn }: Props = $props();
 
   // Extract typed data
   const status = $derived(extractGitStatusData(data));
@@ -123,6 +128,7 @@
     // Never touches `committing`: every mutation (stage, push, pull, fetch) refreshes through here,
     // and clearing it here re-enabled Commit while a commit was still in flight. Each operation
     // owns its own flag and clears it in its own finally.
+    const asked = nextRead();
     const outcome = await client.call<GitStatusReply>('git:statusRefresh');
     if (!outcome.ok) {
       // An aborted call is the panel being frozen or closed, which is not a failure to report.
@@ -131,7 +137,7 @@
     }
     // The RPC reply is camelCase with ordinal enums; `data` is the PowerShell object shape.
     // Handing the reply straight through would blank every field the template reads.
-    onData?.(normalizeStatusReply(outcome.value));
+    onData?.(normalizeStatusReply(outcome.value), { asked });
   }
 
   /** Run a mutation, report its failure, and re-read the repository on success. */
@@ -477,7 +483,7 @@
    */
   async function followRepository(): Promise<void> {
     await refreshStatus();
-    if (hasConflicts) await loadMergeState();
+    if (hasConflicts || mergeState) await loadMergeState();
     if (activeTab === 'log') await loadLog();
     else if (activeTab === 'branches') await loadBranches(showRemoteBranches);
     else if (refsPanel) await refsPanel.reload();
@@ -589,7 +595,8 @@
   {/if}
 
   <!-- Merge/Rebase conflict banner -->
-  {#if hasConflicts && mergeState}
+  <!-- Stays after the last file is resolved: that is when Continue is needed. -->
+  {#if mergeState && (hasConflicts || operationInProgress(extractMergeState(mergeState)))}
     {#await import('./GitConflictWidget.svelte') then { default: GitConflictWidget }}
       <!-- Same repository, so the same bound client: the nested view must never resolve conflicts
            in a different working tree from the status above it. -->
@@ -714,7 +721,7 @@
                 <div class="log-entry-header">
                   <span class="log-expand-icon">{isExpanded ? '▾' : '▸'}</span>
                   <span class="log-hash">{commit.shortHash}</span>
-                  <span class="log-date">{formatRelativeTime(commit.authorDate)}</span>
+                  <span class="log-date"><When at={commit.authorDate}>{formatRelativeTime(commit.authorDate)}</When></span>
                 </div>
                 <div class="log-subject">{commit.subject}</div>
                 <div class="log-author">{commit.author}</div>
@@ -877,6 +884,12 @@
 
 {#snippet branchActions(name: string)}
   <span class="branch-actions">
+    {#if onSpawn}
+      <button type="button" class="row-btn" disabled={!connected} onclick={() => onSpawn('gitHistory', { onto: name })}
+        title="See what a rebase onto {name} would do, without changing anything">
+        Preview rebase
+      </button>
+    {/if}
     <button type="button" class="row-btn" disabled={!connected || operating} onclick={() => mergeBranch(name)}
       title="Merge {name} into the current branch">
       {armed === `merge:${name}` ? 'Confirm merge' : 'Merge'}
@@ -923,12 +936,18 @@
   .log-actions {
     margin: 4px 0;
   }
+  /* Faded, never visibility: hidden: a hidden button cannot take focus, so no key could reach it. */
   .branch-actions {
-    visibility: hidden;
+    opacity: 0;
   }
   .branch-row:hover .branch-actions,
   .branch-row:focus-within .branch-actions {
-    visibility: visible;
+    opacity: 1;
+  }
+  @media (hover: none) {
+    .branch-actions {
+      opacity: 1;
+    }
   }
   .row-btn {
     background: var(--bg-secondary);

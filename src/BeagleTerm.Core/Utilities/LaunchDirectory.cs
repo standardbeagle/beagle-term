@@ -27,6 +27,30 @@ public static class LaunchDirectory
     }
 
     /// <summary>
+    /// The file to start for a program named without a folder ("git"). On Unix .NET looks for it beside the running
+    /// program, in this process's current folder, then on PATH, whatever folder the child is given: that fails when the
+    /// current folder is gone, and otherwise can start a file of that name in the user's project. This is the same
+    /// lookup without the current folder. A program found nowhere is named beside the running program, so that the start
+    /// fails with "no such file" instead of searching again.
+    /// </summary>
+    public static string Program(string name)
+    {
+        if (OperatingSystem.IsWindows() || name.Length == 0 || name.Contains('/')) return name;
+        const UnixFileMode execute = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
+        var beside = Path.Combine(Path.GetDirectoryName(Environment.ProcessPath) ?? "/", name);
+        var onPath = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(':')
+            .Where(dir => dir.StartsWith('/')) // a relative or empty entry means the current folder again
+            .Select(dir => Path.Combine(dir, name));
+        return onPath.Prepend(beside).FirstOrDefault(IsProgram) ?? beside;
+
+        static bool IsProgram(string file)
+        {
+            try { return File.Exists(file) && !OperatingSystem.IsWindows() && (File.GetUnixFileMode(file) & execute) != 0; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        }
+    }
+
+    /// <summary>
     /// The working directory of the session server daemon and the helper processes it keeps beside it (runspace
     /// hosts, a live upgrade's successor): <c>/</c> on Unix, the system drive's root on Windows. Outside every user
     /// project, on purpose.

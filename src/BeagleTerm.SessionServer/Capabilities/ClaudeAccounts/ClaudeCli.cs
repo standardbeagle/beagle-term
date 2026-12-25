@@ -1,7 +1,6 @@
 using System.Diagnostics;
-using System.Text;
 using System.Text.Json;
-using BeagleTerm.Acp;
+using BeagleTerm.SessionServer.Capabilities.AiUsage;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Capabilities.ClaudeAccounts;
@@ -42,12 +41,10 @@ internal interface IClaudeCli
 /// </summary>
 internal sealed class ClaudeCli(Func<string, string?>? find = null) : IClaudeCli
 {
-    private readonly Func<string, string?> _find = find ?? Find;
+    private readonly Func<string, string?> _find = find ?? HostTool.Find;
 
     internal static readonly TimeSpan StatusBudget = TimeSpan.FromSeconds(20);
-    internal static readonly TimeSpan UsageBudget = TimeSpan.FromSeconds(90);
     internal static readonly TimeSpan LinkBudget = TimeSpan.FromSeconds(30);
-    private const int MaxOutputChars = 512 * 1024;
 
     /// <summary>
     /// Windows: read by bctl as <c>$BROWSER</c> (tools/bctl/open.go): the address goes into this file and to no window.
@@ -58,83 +55,22 @@ internal sealed class ClaudeCli(Func<string, string?>? find = null) : IClaudeCli
     private static readonly string[] NotTheFolders =
         ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDECODE"];
 
-    /// <summary>E2E: a folder holding a stand-in claude and ai-usage. Ignored by the installed app (the default instance).</summary>
-    internal const string TestToolsVariable = "BEAGLE_E2E_CLAUDE_TOOLS";
-
-    private static string? Find(string name)
-    {
-        if (!BeagleTermPaths.IsDefaultInstance && Environment.GetEnvironmentVariable(TestToolsVariable) is { Length: > 0 } tools)
-        {
-            var fake = Path.Combine(tools, OperatingSystem.IsWindows() ? name + ".cmd" : name);
-            return File.Exists(fake) ? fake : null;
-        }
-        var found = AgentExecutableResolver.Resolve(name);
-        return Path.IsPathFullyQualified(found) && File.Exists(found) ? found : null;
-    }
-
     public bool Installed => _find("claude") is not null;
 
-    internal static ProcessStartInfo StartInfo(string file, ClaudeFolder? folder, params string[] args)
+    internal static ProcessStartInfo StartInfo(string file, ClaudeFolder folder, params string[] args)
     {
-        var psi = new ProcessStartInfo(file)
-        {
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        if (folder is null) return psi;
+        var psi = HostTool.StartInfo(file, args);
         foreach (var name in NotTheFolders) psi.Environment.Remove(name);
         if (folder.IsDefault) psi.Environment.Remove("CLAUDE_CONFIG_DIR");
         else psi.Environment["CLAUDE_CONFIG_DIR"] = folder.Dir;
         return psi;
     }
 
-    /// <summary>Standard output, or null when it could not start or did not end in time. The exit code is the caller's to ignore:
-    /// both commands say what they mean in their JSON.</summary>
-    private static async Task<string?> RunAsync(ProcessStartInfo psi, TimeSpan budget, CancellationToken ct)
-    {
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        stop.CancelAfter(budget);
-        Process? process = null;
-        try
-        {
-            process = Process.Start(psi);
-            if (process is null) return null;
-            process.StandardInput.Close();
-            var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, stop.Token);
-            var text = new StringBuilder();
-            var buffer = new char[8192];
-            int n;
-            while ((n = await process.StandardOutput.ReadAsync(buffer, stop.Token).ConfigureAwait(false)) > 0)
-            {
-                if (text.Length + n > MaxOutputChars) return null;
-                text.Append(buffer, 0, n);
-            }
-            await process.WaitForExitAsync(stop.Token).ConfigureAwait(false);
-            await errors.ConfigureAwait(false);
-            return text.ToString();
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or InvalidOperationException) { return null; }
-        finally
-        {
-            if (process is not null) { KillTree(process); process.Dispose(); }
-        }
-    }
-
-    private static void KillTree(Process process)
-    {
-        try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
-    }
-
     public async Task<ClaudeWho> WhoAsync(ClaudeFolder folder, CancellationToken ct)
     {
         if (_find("claude") is not { } claude) return ClaudeWho.Unread;
-        var text = await RunAsync(StartInfo(claude, folder, "auth", "status", "--json"), StatusBudget, ct).ConfigureAwait(false);
-        return text is null ? ClaudeWho.Unread : ParseWho(text);
+        var said = await HostTool.RunAsync(StartInfo(claude, folder, "auth", "status", "--json"), StatusBudget, ct).ConfigureAwait(false);
+        return said is null ? ClaudeWho.Unread : ParseWho(said.Text);
     }
 
     /// <summary>The account in <c>claude auth status --json</c>: its email and nothing else.</summary>
@@ -152,8 +88,7 @@ internal sealed class ClaudeCli(Func<string, string?>? find = null) : IClaudeCli
         catch (JsonException) { return ClaudeWho.Unread; }
     }
 
-    public Task<string?> UsageAsync(CancellationToken ct) =>
-        _find("ai-usage") is { } tool ? RunAsync(StartInfo(tool, null, "pace", "--json"), UsageBudget, ct) : Task.FromResult<string?>(null);
+    public Task<string?> UsageAsync(CancellationToken ct) => new AiUsageCli(_find).PaceAsync(ct);
 
     public IClaudeLoginProcess StartLogin(ClaudeFolder folder, string email)
     {
@@ -234,7 +169,7 @@ internal sealed class ClaudeCli(Func<string, string?>? find = null) : IClaudeCli
             return _process.ExitCode;
         }
 
-        public void Kill() => KillTree(_process);
+        public void Kill() => HostTool.KillTree(_process);
 
         public void Dispose()
         {

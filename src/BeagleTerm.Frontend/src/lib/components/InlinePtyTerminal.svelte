@@ -47,6 +47,8 @@
   import { attachFilesText } from '$lib/stores/file-attach';
   import { createGpuVisibility, type GpuVisibility } from '$lib/terminal/gpu-renderer';
   import { createOutputFlow, type OutputFlow } from '$lib/terminal/output-flow';
+  import { questionAnswersOf, type AnswerName } from '$lib/terminal/question-answers';
+  import { hasTerminalBox, onFirstBox } from '$lib/terminal/first-box';
   import { createOutputGate, type OutputGate, type OutputGateMode } from '$lib/terminal/output-gate';
   import { isUserTyping } from '$lib/terminal/input-activity';
   import { inputLatency, registerOutputGate } from '$lib/terminal/input-latency-reporter';
@@ -63,6 +65,9 @@
   import DrainHoldStrip from './DrainHoldStrip.svelte';
   import UnreadTypingStrip from './UnreadTypingStrip.svelte';
   import { TYPIST, unreadTyping } from '$lib/stores/unread-typing.svelte';
+  import { listenForTyping, typingQueues, type InputRefusal } from '$lib/stores/typing-queues.svelte';
+  import { saidByTerminal } from '$lib/terminal/typing-queue';
+  import TypingAtCursor from './TypingAtCursor.svelte';
   import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { spawnedLaunch, type SpawnedLaunch } from '$lib/stores/launch';
   import { on } from '$lib/stores/messages';
@@ -76,7 +81,7 @@
   import { secretBadges } from '$lib/stores/secret-badges.svelte';
   import type { ExecutionRenderState } from '$lib/types';
   import { bufferText, registerCopySource } from '$lib/utils/block-copy';
-  import { screenRuns, type ScreenRow } from '$lib/terminal/screen-text';
+  import { screenRuns, textPieces, type TextPiece } from '$lib/terminal/screen-text';
   import { themeStore } from '$lib/theme/theme.svelte';
   import { typographyStore } from '$lib/theme/typography.svelte';
   import { isInlinePtyExitWatched, publishInlinePtyExited } from '$lib/stores/inline-pty-exits';
@@ -168,16 +173,22 @@
    */
   const inputCorrelations = new Set<string>();
   const INPUT_CORRELATIONS_MAX = 64;
-  function sendTyped(id: string, data: string) {
+  function sendTyped(id: string, data: string, answers?: AnswerName) {
     const manager = routeManager(id);
     unreadTyping.noteTyped({ executionId: _executionId, processId: id, ownerProcessId, sessionManagerId: manager, program: programName });
-    const correlationId = processStore.sendInput(id, data, manager, { typist: TYPIST });
+    // What the user types goes through the terminal's queue. What the terminal says by itself is never kept.
+    if (!answers && !saidByTerminal(data)) return typingQueues.type(id, data);
+    if (typingQueues.dropsReport(id, data)) return;
+    const correlationId = processStore.sendInput(id, data, manager, { typist: TYPIST, answers });
     inputCorrelations.add(correlationId);
     if (inputCorrelations.size > INPUT_CORRELATIONS_MAX) {
       const oldest = inputCorrelations.values().next().value;
       if (oldest !== undefined) inputCorrelations.delete(oldest);
     }
   }
+  /** Bound to its process: the letters of a late one are drawn over this terminal. */
+  let boundTerminal = $state.raw<PtyInstance['terminal'] | null>(null);
+  let unbindTyping: (() => void) | null = null;
   secretBadges.ensureSubscribed();
   let exited = $state(false);
 
@@ -193,11 +204,11 @@
   let finalScreen = $state(0);
   /** The terminal's row height, so the text's rows sit where the canvas drew them. */
   let textLineHeight = $state(0);
-  const textRows: ScreenRow[] | null = $derived.by(() => {
+  const pieces: TextPiece[] | null = $derived.by(() => {
     if (!exited || finalScreen === 0 || !pty || pty.hasImages()) return null;
-    return screenRuns(pty.terminal.buffer.active, themeStore.getXtermTheme());
+    return textPieces(screenRuns(pty.terminal.buffer.active, themeStore.getXtermTheme()));
   });
-  const textShown = $derived(exited && !isFullscreen && textRows !== null);
+  const textShown = $derived(exited && !isFullscreen && pieces !== null);
   const textTheme = $derived(themeStore.getXtermTheme());
 
   /*
@@ -315,7 +326,9 @@
   let boxObserver: ResizeObserver | null = null;
   let gpuVisibility: GpuVisibility | null = null;
   let resizeTimeoutId: ReturnType<typeof setTimeout> | null = null;
-  let layoutRetryTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  /** Waiting for a first box (first-box.ts), and for the program to start without one. */
+  let stopBoxWait: (() => void) | null = null;
+  let unseenStartTimeoutId: ReturnType<typeof setTimeout> | null = null;
   /** Fallback kick for the first layout pass when rAF is suspended (hidden document). */
   let layoutKickTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let resizeObserverDelayId: ReturnType<typeof setTimeout> | null = null;
@@ -481,7 +494,7 @@
   function linksButton(event: MouseEvent) {
     if (!pty) return;
     const r = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    showScreenLinks(visibleRows(pty.terminal), { x: r.left, y: r.bottom }, event.currentTarget as HTMLElement);
+    showScreenLinks(visibleRows(pty.terminal, textShown), { x: r.left, y: r.bottom }, event.currentTarget as HTMLElement);
   }
   const touchFirst = isTouchFirst();
 
@@ -522,16 +535,19 @@
       if (h) desktopStore.updateExecutionRenderState(_executionId, { shrunkHeight: h });
     }
   };
+  /** Fit with the cell size measured afresh, and tell the program if its size changed. */
+  function refitAndTell() {
+    const result = refitMeasured();
+    if (!result || (result.cols === lastCols && result.rows === lastRows)) return;
+    lastCols = result.cols;
+    lastRows = result.rows;
+    if (processId) processStore.resizeProcess(processId, lastCols, lastRows);
+  }
   const onDesktopShow = () => {
     if (!pty || !containerRef || destroyed || exited) return;
-    const result = refitMeasured();
-    if (result && (result.cols !== lastCols || result.rows !== lastRows)) {
-      lastCols = result.cols;
-      lastRows = result.rows;
-      if (processId) {
-        processStore.resizeProcess(processId, lastCols, lastRows);
-      }
-    }
+    // This runs before the browser reports the box, so before the box observer.
+    takeGpuForBox();
+    refitAndTell();
     pty?.terminal.refresh(0, pty.terminal.rows - 1);
   };
   $effect(() => {
@@ -564,18 +580,20 @@
             wrapperRef.style.minHeight = 'auto';
           }
         } else {
-          const result = refitMeasured();
-          if (result && (result.cols !== lastCols || result.rows !== lastRows)) {
-            lastCols = result.cols;
-            lastRows = result.rows;
-            if (processId) {
-              processStore.resizeProcess(processId, lastCols, lastRows);
-            }
-          }
+          refitAndTell();
           pty?.terminal.refresh(0, pty.terminal.rows - 1);
         }
       }, 50);
     }
+  });
+
+  // A new terminal font changes the size of a cell and not the box, so no observer reports it: the terminal kept its
+  // columns and drew past its right edge, or short of it, until its box changed.
+  $effect(() => {
+    void typographyStore.current;
+    untrack(() => {
+      if (pty && processId && lastCols && !exited && !destroyed) refitAndTell();
+    });
   });
 
   /**
@@ -595,32 +613,62 @@
       cellHeight = dims.height;
     }
     const buf = pty.terminal.buffer.active;
-    const { usedLines } = computeShrinkHeight(buf, cellHeight, 0, maxCursorY);
-    pty.terminal.resize(pty.terminal.cols, usedLines);
+    let { usedLines } = computeShrinkHeight(buf, cellHeight, 0, maxCursorY);
+    // The alternate screen has no scrollback: made shorter than its cursor's row, it drops rows from the top for good.
+    if (buf.type === 'alternate') usedLines = Math.max(usedLines, buf.cursorY + 1);
+    // Behind the text the terminal is not seen, so it keeps its own rows: given all of them it drew the whole output
+    // a second time, unseen. drawEveryRow gives them when it is what is looked at.
+    const behindText = exited && !isFullscreen && !pty.hasImages();
+    if (usedLines < pty.terminal.rows) {
+      // Fewer rows hold fewer lines, and xterm would drop the oldest: the rows given up become scrollback.
+      pty.terminal.options.scrollback = (pty.terminal.options.scrollback ?? 1000) + pty.terminal.rows - usedLines;
+    }
+    if (!behindText || usedLines < pty.terminal.rows) pty.terminal.resize(pty.terminal.cols, usedLines);
     pty.terminal.scrollToTop();
-    const core = (pty.terminal as any)?._core;
-    const canvasH: number = core?._renderService?.dimensions?.css?.canvas?.height || usedLines * cellHeight;
+    const dims = (pty.terminal as any)?._core?._renderService?.dimensions;
+    // The row's exact height: css.cell.height is the canvas' rounded one shared out, which adds up over many rows.
+    const rowHeight: number = dims?.device?.cell?.height / window.devicePixelRatio || cellHeight;
+    const canvasH: number = behindText ? usedLines * rowHeight : dims?.css?.canvas?.height || usedLines * cellHeight;
     const style = getComputedStyle(wrapperRef);
     const borderH = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
     const h = `${Math.ceil(canvasH + borderH)}px`;
     wrapperRef.style.height = h;
     wrapperRef.style.minHeight = 'auto';
     // Persist to store so height AND contents survive component destroy/recreate
-    const screen = captureScreen();
+    // Only the rows with output: where the cursor sat higher, fitting added blank rows below, and each remount would
+    // keep more of them until they pushed the output out.
+    const screen = captureScreen(buf.type === 'alternate' ? undefined : Math.min(usedLines, buf.length));
     desktopStore.updateExecutionRenderState(_executionId, screen ? { shrunkHeight: h, screen } : { shrunkHeight: h });
     if (screen) screenSaved = true;
     if (exited) {
-      textLineHeight = cellHeight;
+      textLineHeight = rowHeight;
       finalScreen++;
     }
   }
 
-  /** The terminal's screen as replayable bytes (see ExecutionRenderState.screen). */
-  function captureScreen(): ExecutionRenderState['screen'] | undefined {
+  /** A finished block opened to the full screen shows its terminal, with every row there is to scroll through. */
+  function drawEveryRow() {
+    if (!pty || destroyed) return;
+    const { usedLines } = computeShrinkHeight(pty.terminal.buffer.active, cellHeight, 0, maxCursorY);
+    if (usedLines > pty.terminal.rows) pty.terminal.resize(pty.terminal.cols, usedLines);
+    pty.terminal.scrollToTop();
+  }
+  $effect(() => {
+    if (exited && isFullscreen && finalScreen > 0) untrack(drawEveryRow);
+  });
+
+  /** The terminal's screen as replayable bytes (see ExecutionRenderState.screen): its first `lines` rows, or all of it. */
+  function captureScreen(lines?: number): ExecutionRenderState['screen'] | undefined {
     if (!pty) return undefined;
     try {
       const marks = pty.promptMarks();
-      return { data: pty.serializeAddon.serialize(), cols: pty.terminal.cols, ...(marks.length ? { marks } : {}) };
+      const range = lines ? { start: 0, end: lines - 1 } : undefined;
+      return {
+        data: pty.serializeAddon.serialize({ range }),
+        cols: pty.terminal.cols,
+        ...(pty.terminal.buffer.active.type === 'alternate' ? { rows: pty.terminal.rows } : {}),
+        ...(marks.length ? { marks } : {})
+      };
     } catch (err) {
       console.warn('[pty] could not serialize the terminal screen', err);
       return undefined;
@@ -639,7 +687,10 @@
     pty = createPtyInstance(xterm, containerRef, undefined, linkContext(), false);
     pty.terminal.options.disableStdin = true;
     // The width it was drawn at, so nothing re-wraps; shrinkToContent sets the rows.
-    if (screen.cols > 1) pty.terminal.resize(screen.cols, pty.terminal.rows);
+    if (screen.cols > 1) pty.terminal.resize(screen.cols, Math.max(pty.terminal.rows, screen.rows ?? 0));
+    // What was kept is all the terminal held: its scrollback and the rows below it. This terminal can have fewer rows
+    // than that one had, and would drop the oldest lines to fit, for good: the screen is kept again after the replay.
+    pty.terminal.options.scrollback = (pty.terminal.options.scrollback ?? 1000) + 1000;
     pendingWrites++;
     pty.terminal.write(screen.data, () => {
       pendingWrites--;
@@ -727,14 +778,30 @@
       if (destroyed) return;
       const r = entries[entries.length - 1].contentRect;
       const noBox = r.width === 0 || r.height === 0;
-      if (hadNoBox && !noBox) pty?.remeasure();
+      if (hadNoBox && !noBox) {
+        takeGpuForBox();
+        pty?.remeasure();
+      }
       hadNoBox = noBox;
     });
     boxObserver.observe(containerRef);
   }
 
+  /**
+   * Given a box again, the terminal takes WebGL back before anything measures it: WebGL's cells are whole pixels and
+   * the DOM renderer's are not, so a size measured first was corrected in a later frame. Whether it is really in view
+   * (it may be scrolled out) the IntersectionObserver is asked again: it reports only a change.
+   */
+  function takeGpuForBox() {
+    if (!gpuVisibility || !gpuObserver || !containerRef || !hasTerminalBox(containerRef)) return;
+    gpuVisibility.setVisible(true);
+    gpuObserver.unobserve(containerRef);
+    gpuObserver.observe(containerRef);
+  }
+
   function gateMode(): OutputGateMode {
-    if (!onScreen || !pageVisibility.isVisible()) return 'hidden';
+    if (!onScreen) return 'hidden';
+    if (!pageVisibility.isVisible()) return pageVisibility.onlyLocked() ? 'resting' : 'hidden';
     return focused ? 'live' : 'visible';
   }
 
@@ -1016,7 +1083,9 @@
       estimateRefit?.dispose();
       estimateRefit = null;
       if (resizeTimeoutId !== null) clearTimeout(resizeTimeoutId);
-      if (layoutRetryTimeoutId !== null) clearTimeout(layoutRetryTimeoutId);
+      stopBoxWait?.();
+      stopBoxWait = null;
+      if (unseenStartTimeoutId !== null) clearTimeout(unseenStartTimeoutId);
       if (layoutKickTimeoutId !== null) clearTimeout(layoutKickTimeoutId);
       if (resizeObserverDelayId !== null) clearTimeout(resizeObserverDelayId);
       if (effectRefitTimeoutId !== null) clearTimeout(effectRefitTimeoutId);
@@ -1052,6 +1121,8 @@
       unsubSpawnResent?.();
       unsubProcessOutput?.();
       unsubReattach?.();
+      unbindTyping?.();
+      unbindTyping = null;
       if (unpaintedResyncId !== null) clearTimeout(unpaintedResyncId);
       unpaintedResyncId = null;
       resizeObserver?.disconnect();
@@ -1154,8 +1225,10 @@
         },
       });
       watchGpuVisibility();
+      /** Names the terminal's own replies, so that with several windows open the program gets each one once. */
+      const questionAnswers = questionAnswersOf(pty.terminal);
       outputGate = createOutputGate({
-        write: (data) => writeOutputData(data),
+        write: (chunks) => { for (const c of chunks) writeOutputData(c.data, c.seq); },
         // Dropped unparsed: acknowledged at once, so the daemon never stalls a hidden program.
         discard: (bytes) => flowFor(processId)?.parsed(bytes),
         resync: () => { if (processId) resyncFromScreen(processId, 'gap'); },
@@ -1166,9 +1239,9 @@
       updateGateMode();
 
       /** Every chunk of this terminal's output enters here, and the gate decides when xterm sees it. */
-      function receiveOutput(data: Uint8Array) {
-        if (outputGate) outputGate.push(data);
-        else writeOutputData(data);
+      function receiveOutput(data: Uint8Array, seq?: number) {
+        if (outputGate) outputGate.push(data, seq);
+        else writeOutputData(data, seq);
       }
 
       let spawnCorrelationId: string | null = null;
@@ -1197,6 +1270,11 @@
         if (newIgnoreUntil > ignoreResizeUntil) ignoreResizeUntil = newIgnoreUntil;
         setupResizeObserver();
         if (processId && !exited) {
+          const id = processId;
+          listenForTyping();
+          unbindTyping?.();
+          unbindTyping = typingQueues.bind(id, { program: programName, manager: () => routeManager(id), refused: inputRefused });
+          boundTerminal = pty?.terminal ?? null;
           const held = pendingInput.take();
           if (held.data) sendTyped(processId, held.data);
           if (held.dropped) writeNotice('\x1b[90m[some input typed before the terminal started was not kept]\x1b[0m');
@@ -1269,6 +1347,7 @@
         // terminal that overflowed has no screen left to resync from, so it says what it skipped.
         if (outputGate?.end()) writeNotice('\x1b[90m[output while hidden was skipped]\x1b[0m');
         exited = true;
+        if (processId) typingQueues.ended(processId);
         // The program is gone: no reader left to free, and nothing more streams in.
         outputFlow?.end(false);
         outputFlow = null;
@@ -1363,6 +1442,7 @@
         attachCorrelationId = reason === 'reattach'
           ? processStore.attachProcess(id, undefined, lastCols, lastRows)
           : processStore.resyncProcess(id, lastCols, lastRows);
+        if (reason === 'reattach') typingQueues.reattached(id);
         softAttachCorrelationId = soft ? attachCorrelationId : null;
       }
 
@@ -1394,7 +1474,7 @@
         unsubReattach = ptyReattach.on(id, (o) => resyncFromScreen(id, 'reattach', o.soft));
       }
 
-      function writeOutputData(data: Uint8Array) {
+      function writeOutputData(data: Uint8Array, seq?: number) {
         if (!pty) return;
         // Two distinct latencies: "echo" is bytes-arrived (what the backend can also see the
         // tail of), "paint" is xterm's write callback — the first moment the character is
@@ -1405,7 +1485,9 @@
         perfOutputReceived(sid);
         pendingWrites++;
         const flow = flowFor(processId);
+        questionAnswers?.written(seq);
         pty.terminal.write(data, () => {
+          questionAnswers?.parsed();
           pendingWrites--;
           flow?.parsed(data.length);
           inputLatency.outputParsed(sid);
@@ -1419,31 +1501,29 @@
       /** When the first layout was asked for: how long this terminal has been without a box. */
       const layoutAskedAt = Date.now();
 
-      async function waitForLayoutAndCreate() {
-        if (!pty || !containerRef) return;
-        try { await document.fonts.ready; } catch {}
+      async function sizeAndCreate() {
+        // Awaited only while a font loads: a box is reported before its first paint, and the size belongs in that frame.
+        if (document.fonts?.status === 'loading') {
+          try { await document.fonts.ready; } catch {}
+        }
+        if (!pty || !containerRef || destroyed || exited) return;
+        if (!hasTerminalBox(containerRef)) {
+          waitForBox();
+          return;
+        }
         cellWidth = 0;
         cellHeight = 0;
-        const rect = containerRef.getBoundingClientRect();
-        if (rect.width < 100 || rect.height < 30) {
-          if (destroyed || exited) return;
-          // A pane drawn as a strip or as text, a docked tile, a desktop nobody looks at: no box may ever come, and the
-          // program was asked for all the same. It used to start only when the user went there.
-          if (Date.now() - layoutAskedAt >= UNSEEN_START_MS && !attachSessionId && !spawnCorrelationId) startUnseen();
-          layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
-          return;
-        }
         const result = fitTerminal();
-        if (!result) {
-          if (!destroyed) layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
-          return;
-        }
+        if (!result) return;
+        if (unseenStartTimeoutId !== null) clearTimeout(unseenStartTimeoutId);
+        unseenStartTimeoutId = null;
+        const { height } = containerRef.getBoundingClientRect();
         lastCols = result.cols;
         lastRows = result.rows;
         if (cellsEstimated) refitOnceMeasured();
         // A program that runs already (started unseen) follows every size from here on.
         if (!ourSessionCreated) ignoreResizeUntil = Date.now() + 2000;
-        beginLiveFit(rect.height);
+        beginLiveFit(height);
 
         if (ourSessionCreated || spawnCorrelationId) {
           // Started unseen: the program learns its real size now, or once its spawn is answered (spawnAdopted).
@@ -1473,6 +1553,22 @@
         } else {
           startProgram();
         }
+      }
+
+      /**
+       * A pane drawn as a strip or as text, a docked tile, a desktop nobody looks at: no box may ever come. The browser
+       * says when one does, and the program is asked for all the same (it used to start only when the user went there).
+       */
+      function waitForBox() {
+        if (destroyed || exited || stopBoxWait || !containerRef) return;
+        stopBoxWait = onFirstBox(containerRef, () => {
+          stopBoxWait = null;
+          if (!exited) void sizeAndCreate();
+        });
+        if (unseenStartTimeoutId !== null) return;
+        unseenStartTimeoutId = setTimeout(() => {
+          if (!destroyed && !exited && !attachSessionId && !spawnCorrelationId) startUnseen();
+        }, Math.max(0, layoutAskedAt + UNSEEN_START_MS - Date.now()));
       }
 
       /** Ask for the program at `lastCols` x `lastRows`. */
@@ -1531,7 +1627,7 @@
       function startLayout() {
         if (layoutStarted || destroyed) return;
         layoutStarted = true;
-        void waitForLayoutAndCreate();
+        void sizeAndCreate();
       }
       requestAnimationFrame(startLayout);
       layoutKickTimeoutId = setTimeout(startLayout, 100);
@@ -1586,6 +1682,25 @@
         }
       });
 
+      /** What a refused input says about the program. The keys themselves are the queue's (typing-queues.svelte.ts). */
+      function inputRefused(payload: InputRefusal) {
+        const target = processId ?? attachSessionId;
+        if (!target || exited) return;
+        const verdict = classifyInputError(payload);
+        if (verdict === 'gone') {
+          pty?.terminal.writeln(`\x1b[90m[process no longer running]\x1b[0m`);
+          handleExit(-1);
+          unreadTyping.ended(target, false);
+        } else if (verdict === 'ended') {
+          unreadTyping.ended(target, false);
+        } else if (verdict === 'restarted') {
+          unreadTyping.ended(target, true);
+          desktopStore.reportProcessesLostWithDaemon([target]);
+        } else if (verdict === 'undelivered') {
+          desktopStore.reportInlineAttachFailure(_executionId, target, `Input was not delivered: ${payload.error}`);
+        }
+      }
+
       // Spawn failure. Without this the terminal waits forever for a process:spawned
       // that never arrives, leaving an empty PTY pane with no exit code and no
       // explanation — the same blank block for an unknown command, an unregistered
@@ -1594,23 +1709,7 @@
       unsubProcessError = on<{ error: string; correlationId?: string; code?: string; processId?: string }>('process:error', (payload) => {
         // A refusal of something typed here. Never silent: a pane that takes focus and drops every
         // key reads as a hung program. What it means is decided once (classifyInputError).
-        if (payload.correlationId && inputCorrelations.delete(payload.correlationId)) {
-          const target = processId ?? attachSessionId;
-          if (!target || exited) return;
-          const verdict = classifyInputError(payload);
-          if (verdict === 'gone') {
-            pty?.terminal.writeln(`\x1b[90m[process no longer running]\x1b[0m`);
-            handleExit(-1);
-            unreadTyping.ended(target, false);
-          } else if (verdict === 'ended') {
-            unreadTyping.ended(target, false);
-          } else if (verdict === 'restarted') {
-            desktopStore.reportProcessesLostWithDaemon([target]);
-          } else if (verdict === 'undelivered') {
-            desktopStore.reportInlineAttachFailure(_executionId, target, `Input was not delivered: ${payload.error}`);
-          }
-          return;
-        }
+        if (payload.correlationId && inputCorrelations.delete(payload.correlationId)) return inputRefused(payload);
         // An attach's refusal. It used to be ignored (this handler only knew spawns), so a block
         // re-attaching to a process that died while it was unmounted sat live and empty for good.
         // A spawned block attaches too once a reconnect re-attaches it (listenForReattach).
@@ -1626,6 +1725,8 @@
           if (verdict === 'restarted') {
             // Its daemon was replaced (the backend retired the manager it ran under): a casualty,
             // not an exit — a tombstone with Restart, and the record kept.
+            typingQueues.ended(attachTarget);
+            unreadTyping.ended(attachTarget, true);
             desktopStore.reportProcessesLostWithDaemon([attachTarget]);
           } else if (verdict === 'gone') {
             // The owning host says the process does not exist: end the block, and (through
@@ -1678,6 +1779,7 @@
       });
 
       pty.terminal.onData((data: string) => {
+        const answers = questionAnswers?.nameOf(data);
         if (exited) return;
         // The block is up before its process is: hold what is typed until the spawn names it,
         // rather than dropping it (a command typed straight after `/x bash` never ran).
@@ -1695,7 +1797,7 @@
         // onData also carries xterm's own replies to terminal queries (DA, CPR), which a hidden
         // terminal's batch can provoke: only input from a focused terminal under a key counts.
         if (focused && isUserTyping()) inputLatency.inputSent(processId);
-        sendTyped(processId, data);
+        sendTyped(processId, data, answers);
       });
 
       // Typed-ahead keys the focus owner held for this terminal go to its program.
@@ -1882,6 +1984,7 @@
   class:card-glance={cardShown === 'glance'}
   data-card-size={cardShown ?? undefined}
   style:--pty-bg={textTheme.background}
+  style:--pty-fg={textTheme.foreground}
   bind:this={wrapperRef}
   onclick={handleContainerClick}
   onfocusin={handleFocusIn}
@@ -1896,11 +1999,15 @@
     <PaneInterruptionMarker sessionId={processId} {sessionManagerId} />
   {/if}
   <!-- SPEC §8.2: the secrets this process was started with (names only, from the daemon). -->
-  {#if secretBadges.namesFor(processId).length > 0}
+  {#if secretBadges.namesFor(processId).length + secretBadges.withheldFor(processId).length > 0}
     {@const secretNames = secretBadges.namesFor(processId)}
-    <span class="secret-badge" role="img" data-testid="pty-secret-badge"
-      aria-label={`Started with secrets: ${secretNames.join(', ')}`}
-      title={`Started with ${secretNames.join(', ')}`}>🔑</span>
+    {@const withheld = secretBadges.withheldFor(processId)}
+    {@const secretText = [
+      secretNames.length > 0 ? `Started with secrets: ${secretNames.join(', ')}.` : '',
+      withheld.length > 0 ? `Not given to this agent: ${withheld.join(', ')}. It can use one with bctl secret run; to give it to agents always, change its delivery in Settings > Secrets.` : ''
+    ].filter(Boolean).join(' ')}
+    <span class="secret-badge" class:withheld={secretNames.length === 0} role="img" data-testid="pty-secret-badge"
+      aria-label={secretText} title={secretText}>🔑</span>
   {/if}
   <!-- In the flow, above the terminal: the live fit counts what sits above the terminal, so the
        block grows to show it, and it is gone the moment the program draws. -->
@@ -1916,13 +2023,16 @@
   {/if}
   <div class="pty-container" class:behind-text={textShown} class:readonly={!!readonlyState}
     data-readonly={readonlyState} bind:this={containerRef}></div>
+  {#if processId && boundTerminal && !exited}
+    <TypingAtCursor {processId} terminal={boundTerminal} wrapper={wrapperRef} />
+  {/if}
   {#if touchFirst && !isFullscreen && cardShown !== 'glance'}
     <!-- A touch-first display has no hover and no right click: this is its way to the screen's links and their menu.
          A 3-line glance is lower than the button, and its first tap opens it to its full size: the button comes then. -->
     <button type="button" class="pty-links-button" data-testid="pty-links-button" aria-label="Links on this screen"
       title="Links on this screen" onclick={(e) => { e.stopPropagation(); linksButton(e); }}>⋯</button>
   {/if}
-  {#if textShown && textRows}
+  {#if textShown && pieces}
     <!-- One terminal row per line; the breaks are text nodes so a selection's text has them. A break
          the terminal made by wrapping is marked, so a copy rejoins the line (block-copy.ts). -->
     <pre
@@ -1933,21 +2043,21 @@
       style:line-height={textLineHeight > 0 ? `${textLineHeight}px` : null}
       style:background={textTheme.background}
       style:color={textTheme.foreground}
-    >{#each textRows as row, i}{#if i > 0}{#if row.wrapped}<span class="pty-wrap">{'\n'}</span>{:else}{'\n'}{/if}{/if}{#each row.runs as run}{#if run.href}<a
-      href={run.href}
-      style={run.style || null}
+    >{#each pieces as piece}{#if piece.wrap}<span class="pty-wrap">{'\n'}</span>{:else if piece.href}<a
+      href={piece.href}
+      style={piece.style || null}
       draggable="false"
-      onclick={(e) => openTextLink(e, run.href!)}
-      oncontextmenu={(e) => textLinkMenu(e, run.href!)}
-    >{run.text}</a>{:else if run.path}<a
-      href="file://{run.path.path}"
+      onclick={(e) => openTextLink(e, piece.href!)}
+      oncontextmenu={(e) => textLinkMenu(e, piece.href!)}
+    >{piece.text}</a>{:else if piece.path}<a
+      href="file://{piece.path.path}"
       class="pty-path"
-      style={run.style || null}
+      style={piece.style || null}
       draggable="false"
-      title="Open {run.path.path}"
-      onclick={(e) => openTextPath(e, run.path!)}
-      oncontextmenu={(e) => textPathMenu(e, run.path!)}
-    >{run.text}</a>{:else if run.style}<span style={run.style}>{run.text}</span>{:else}{run.text}{/if}{/each}{/each}</pre>
+      title="Open {piece.path.path}"
+      onclick={(e) => openTextPath(e, piece.path!)}
+      oncontextmenu={(e) => textPathMenu(e, piece.path!)}
+    >{piece.text}</a>{:else if piece.style}<span style={piece.style}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</pre>
   {/if}
   {#if spawnFailure}
     <div class="spawn-failure" role="alert">{spawnFailure}</div>
@@ -1989,6 +2099,7 @@
     cursor: default;
     user-select: none;
   }
+  .secret-badge.withheld { filter: grayscale(1); }
 
   /* Inside a selection that runs across blocks: the canvas cannot show the highlight, so the block does. */
   .inline-pty:global(.copy-selected)::after {

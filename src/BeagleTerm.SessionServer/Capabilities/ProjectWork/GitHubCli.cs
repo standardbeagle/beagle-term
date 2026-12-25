@@ -1,0 +1,28 @@
+namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
+
+/// <summary>GitHub's own command line on this host; tests fake it.</summary>
+internal interface IGitHubCli
+{
+    /// <summary>Null when <c>gh</c> is not on this host or could not be started.</summary>
+    Task<CliAnswer?> RunAsync(IReadOnlyList<string> args, CancellationToken ct);
+}
+
+/// <summary>
+/// Runs <c>gh</c> with the login the user gave it. BeagleTerm never sees the token: it asks <c>gh</c> to make the request,
+/// and never for the token itself.
+/// </summary>
+internal sealed class GitHubCli(Func<string?>? find = null) : IGitHubCli
+{
+    internal static readonly TimeSpan Budget = TimeSpan.FromSeconds(30);
+
+    /// <summary>It must neither ask a question nobody sees nor mix its own notes into the answer.</summary>
+    private static readonly Dictionary<string, string> Quiet = new()
+    {
+        ["GH_PROMPT_DISABLED"] = "1", ["GH_NO_UPDATE_NOTIFIER"] = "1", ["GH_DEBUG"] = "", ["NO_COLOR"] = "1", ["CLICOLOR_FORCE"] = "0",
+        ["GH_FORCE_TTY"] = "", ["GH_PAGER"] = "",
+    };
+
+    private readonly Func<string?> _find = find ?? (() => HostCli.Find("gh"));
+
+    public Task<CliAnswer?> RunAsync(IReadOnlyList<string> args, CancellationToken ct) => HostCli.RunAsync(_find(), args, Quiet, Budget, ct);
+}

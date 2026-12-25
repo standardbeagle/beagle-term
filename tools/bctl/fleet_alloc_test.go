@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -24,13 +27,13 @@ func TestFleetTop_ShowsMachinesQueuesAndAllocations(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, errOut)
 	}
 	s := out.String()
-	for _, want := range []string{"agents 2/4 slots +1", "fa-1", "wait#1", "lead", "claude@hub 10s"} {
+	for _, want := range []string{"agents 2/4 slots +1", "fa-1", "wait#1", "lead", "waiting 10s · claude@hub", "1 slot"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("top lacks %q:\n%s", want, s)
 		}
 	}
 	// The table keeps its columns whatever the error says; the error has its own line, with since when.
-	since := clockText(time.UnixMilli(1764586680000), time.UnixMilli(1764590400000))
+	since := userFormats().clock(time.UnixMilli(1764586680000), time.UnixMilli(1764590400000))
 	for _, want := range []string{"buildhost3           runner   offline 1h2m  buildhost3", "buildhost3 offline since " + since + " (1h2m): ssh: connect to host buildhost3 port 22: Connection timed out"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("top lacks %q:\n%s", want, s)
@@ -43,10 +46,94 @@ func TestFleetTop_RoundsWhatItPrints(t *testing.T) {
 	  "queues":[{"name":"default","budget":{"cores":5.9507068776808,"memMb":1},"booked":{"cores":1.9000000000000008,"memMb":1},"free":{"cores":3,"memMb":1}}]}],
 	  "allocations":[{"id":"r1","machine":"hub","kind":"test","state":"running","cores":0.30000000000000004,"memMb":100},{"id":"s1","machine":"hub","kind":"other","state":"running","cores":0.04,"memMb":64}]}`
 	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
-	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "default 1.9/6") || !strings.Contains(out.String(), "0.3c 100M") || !strings.Contains(out.String(), "0.04c 64M") {
+	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "default 1.9/6") || !strings.Contains(out.String(), "0.3c 100 MB") || !strings.Contains(out.String(), "0.04c 64 MB") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 }
+
+// What the panel says of a run, the table says too: its booking (tman sends slots 0 for a run that books none, which used to
+// stand in for its cores and memory), when it should end or start, and why it waits.
+func TestFleetTop_SaysWhatARunBooks_WhenItEnds_AndWhyItWaits(t *testing.T) {
+	const now = int64(1764590400000)
+	at := func(min int64) string { return userFormats().clock(time.UnixMilli(now+min*60000), time.UnixMilli(now)) }
+	snap := `{"rev":1,"at":1764590400000,"machines":[],"allocations":[
+	 {"id":"run-ends","machine":"m","kind":"test","state":"running","agentLabel":"unit","cores":6,"memMb":4096,"slots":0,"queuedAt":1764590000000,"admittedAt":1764590280000,
+	  "predictedWallSeconds":600,"estimatedEndAt":1764590700000,"origin":{"method":"label","host":"hub","processId":"p","agent":"claude","name":"story"}},
+	 {"id":"run-late","machine":"m","kind":"test","state":"running","cores":1,"memMb":512,"slots":0,"admittedAt":1764589800000,"predictedWallSeconds":300,"pastUsual":true,
+	  "owner":{"host":"far","processId":"p9"},"origin":{"method":"label","host":"hub","processId":"p9","agent":"codex"}},
+	 {"id":"run-new","machine":"m","kind":"test","state":"running","cores":1,"memMb":512,"slots":0,"admittedAt":1764590280000,"predictedWallSeconds":600},
+	 {"id":"run-in","machine":"m","kind":"test","state":"running","source":"tman","name":"vitest","repo":"shop","repoIsFolder":true},
+	 {"id":"w-false","machine":"m","kind":"build","state":"waiting","position":2,"cores":2,"memMb":2048,"slots":0,"queuedAt":1764590220000,"estimatedStartAt":1764590520000,
+	  "waitReason":"cores full","bottleneck":"false","priority":3},
+	 {"id":"w-short","machine":"m","kind":"build","state":"waiting","position":1,"cores":2,"memMb":2048,"slots":1,"queuedAt":1764589200000,
+	  "waitReason":"memory full","bottleneck":"shortage","startNowAt":1764590340000,"waitingOn":"memory pressure","attention":"stalled","overuse":{"stage":"asked"}}]}`
+	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
+	cli.now = func() time.Time { return time.UnixMilli(now) }
+	if code := cli.run([]string{"top"}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	rows := map[string]string{}
+	for _, l := range strings.Split(out.String(), "\n") {
+		if id, rest, ok := strings.Cut(l, " "); ok {
+			rows[id] = strings.TrimSpace(rest)
+		}
+	}
+	for id, want := range map[string][]string{
+		"run-ends": {"6c 4.0 GB ", "2m · ends about " + at(5) + " · story@hub"},
+		"run-in":   {"books nothing", "vitest folder shop"},
+		"run-late": {"10m · past its usual 5m · codex@hub"},
+		"w-false":  {"wait#2", "waiting 3m · starts about " + at(2) + " · not enough cores left unbooked · but there is room for it now (the user can start it) · priority +3"},
+		"w-short":  {"2c 2.0 GB 1 slot", "waiting 20m · memory pressure · start-now asked for · a long wait · using more than it booked"},
+	} {
+		for _, w := range want {
+			if !strings.Contains(rows[id], w) {
+				t.Errorf("%s lacks %q: %q", id, w, rows[id])
+			}
+		}
+	}
+	if strings.Contains(out.String(), "0 slot") || !strings.HasSuffix(rows["run-new"], " 2m") {
+		t.Errorf("a run with no slots and no end to give:\n%s", out)
+	}
+}
+
+// A run inside another one has that run's labels, so it read as the same run listed twice.
+func TestFleetTop_ListsARunInsideAnother_UnderIt_ByItsOwnName(t *testing.T) {
+	snap := `{"rev":1,"at":1764590400000,"machines":[],"allocations":[
+	 {"id":"deepest","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"unit","program":"dotnet","tmanParentId":"inner"},
+	 {"id":"other","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"lint","cores":1,"memMb":512},
+	 {"id":"inner","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"unit","name":"testf","tmanParentId":"outer"},
+	 {"id":"outer","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"unit","cores":6,"memMb":4096},
+	 {"id":"held","tmanId":"t-held","machine":"m","kind":"agent","state":"held","source":"beagleterm","agentLabel":"slot"},
+	 {"id":"in-slot","machine":"m","kind":"build","state":"running","source":"tman","agentLabel":"slot","program":"make","tmanParentId":"t-held"},
+	 {"id":"orphan","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"left","tmanParentId":"ended"},
+	 {"id":"elsewhere","machine":"n","kind":"test","state":"running","source":"tman","agentLabel":"far","tmanParentId":"outer"},
+	 {"id":"ring-a","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"ra","tmanParentId":"ring-b"},
+	 {"id":"ring-b","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"rb","tmanParentId":"ring-a"}]}`
+	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
+	if code := cli.run([]string{"top"}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	var ids []string
+	rows := map[string]string{}
+	_, table, _ := strings.Cut(out.String(), "WHEN / WHO\n")
+	for _, l := range strings.Split(strings.TrimSpace(table), "\n") {
+		id, rest, _ := strings.Cut(l, " ")
+		ids, rows[id] = append(ids, id), rest
+	}
+	if got := strings.Join(ids, " "); got != "held in-slot other outer inner deepest orphan elsewhere ring-a ring-b" {
+		t.Errorf("order %q", got)
+	}
+	for id, want := range map[string]string{"outer": " unit ", "inner": " - testf ", "in-slot": " - make ", "orphan": " left ", "elsewhere": " far "} {
+		if !strings.Contains(rows[id], want) {
+			t.Errorf("%s lacks %q: %q", id, want, rows[id])
+		}
+	}
+	if in, deeper := strings.Index(out.String(), "- testf"), strings.Index(out.String(), "- dotnet"); column(out.String(), deeper) != column(out.String(), in)+2 {
+		t.Errorf("a run two deep is not set in further:\n%s", out)
+	}
+}
+
+func column(s string, at int) int { return at - strings.LastIndex(s[:max(at, 0)], "\n") }
 
 func TestFleetTop_Json_IsTheSnapshot(t *testing.T) {
 	f := &fakeFleet{replies: map[string][]string{"fleet.allocation": {allocSnapshot}}}
@@ -160,12 +247,12 @@ func TestFleetStats_PrintsEachHostsDays_TheTrend_AndWhatWasNotRead(t *testing.T)
 		t.Fatalf("asked %v %v", f.calls, f.params)
 	}
 	s := out.String()
-	for _, want := range []string{"BUILDHOST3 (32 cores)", "2026-12-03", "build 10, test 5", "13%", "5m", "not enough history yet",
+	for _, want := range []string{"BUILDHOST3 (32 cores)", "Fleet runs Thu 3 Dec to Fri 4 Dec (UTC)", "Thu 3 Dec ", "build 10, test 5", "13%", "5m", "not enough history yet",
 		"2 stored hours, kept 400 days.",
 		// what is missing from the figures comes before them, with how old each machine's last reading is
 		"UTC)\nMissing recent work: mac (tman: unknown flag --all; never read); buildhost4 (last read 3h0m ago); buildhost5 (never read); hub (exit 1; last read under a minute ago)\n",
 		// a daemon from before outcomes: its failures cannot be split, so they print as "+N?", never as fleet faults
-		"RUNS   INFRA INFRA% VERDICT CANCL", "2026-12-03    15    0+1?      -       0     4", "+N?: failures recorded before"} {
+		"RUNS   INFRA INFRA% VERDICT CANCL", "Thu 3 Dec     15    0+1?      -       0     4", "+N?: failures recorded before"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("stats lacks %q:\n%s", want, s)
 		}
@@ -176,7 +263,7 @@ const statsOutcomeReply = `{"days":1,"from":"2026-12-04","to":"2026-12-04","time
  "hosts":[],
  "fleet":{"host":"fleet","machines":["build-x"],"capacityCores":32,"days":[],"total":{"date":"total","runs":40,"kinds":{"test":40},"failures":5,"cancelled":2,
    "cpuHours":10,"wallHours":4,"bookedCoreHours":21,"waited":15,"passed":20,"verdicts":15,"infraFailures":4,"infraCauses":{"queue-timeout":3,"lost":1},
-   "cancelledBySystem":1,"fleetFaults":5,"infraFailureRate":0.119,"unclassifiedRuns":0,"unclassifiedFailures":0,"bookedOverUsedCores":2.1,"bookedOverPeakMem":3.4,"unknown":7,"unmeasuredCoreHours":9.5,"unmeasuredRuns":3}},
+   "cancelledBySystem":1,"fleetFaults":5,"infraFailureRate":0.119,"unclassifiedRuns":0,"unclassifiedFailures":0,"bookedOverUsedCores":2.1,"bookedOverPeakMem":3.4,"unknown":7,"unmeasuredCoreHours":9.5,"unmeasuredRuns":3,"otherMayBeHolds":12}},
  "trend":{"verdict":"steady","windowDays":3},"collection":[],"storedHours":1,"retentionDays":400}`
 
 func TestFleetStats_ShowsFleetFaultsApartFromVerdicts_AndTheirCauses(t *testing.T) {
@@ -188,13 +275,33 @@ func TestFleetStats_ShowsFleetFaultsApartFromVerdicts_AndTheirCauses(t *testing.
 	s := out.String()
 	for _, want := range []string{"total         40       5    12%      15     2", "2.1x   3.4x", "fleet faults by cause: lost 1, queue-timeout 3",
 		"9.5 of the booked hours are 3 runs whose CPU tman cannot see (Windows jobs booked from WSL): not in BK/CPU or UTIL",
+		"up to 12 of the \"other\" runs may be containers' holds, not work: hours counted before those were left out",
 		"7 runs ended without an exit status anybody saw: neither passed nor failed"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("stats lacks %q:\n%s", want, s)
 		}
 	}
+	f.replies["fleet.stats"] = []string{strings.Replace(statsOutcomeReply, `"otherMayBeHolds":12`, `"otherMayBeHolds":0`, 1)}
+	cli, out, _ = newFleetCLI(f)
+	if code := cli.run([]string{"stats"}); code != 0 || strings.Contains(out.String(), "containers' holds") {
+		t.Errorf("exit %d, holds named where none can be counted:\n%s", code, out)
+	}
 	if strings.Contains(s, "+N?") {
 		t.Errorf("a classified day was called unsplit:\n%s", s)
+	}
+}
+
+func TestFleetStats_OverTwoYears_SaysWhichYearADayIsIn(t *testing.T) {
+	reply := strings.NewReplacer(`"from":"2026-12-04"`, `"from":"2025-12-04"`, `"days":[],"total"`, `"days":[{"date":"2025-12-04","runs":1,"kinds":{}}],"total"`).Replace(statsOutcomeReply)
+	f := &fakeFleet{replies: map[string][]string{"fleet.stats": {reply}}}
+	cli, out, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"stats", "--days", "366"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	for _, want := range []string{"Fleet runs Thu 4 Dec 2025 to Fri 4 Dec 2026 (UTC)", "  Thu 4 Dec 2025      1 ", "  total              40 "} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("stats lacks %q:\n%s", want, out)
+		}
 	}
 }
 
@@ -266,29 +373,6 @@ func TestFleetHookIdsTakenUnderTheOldNameAreFound(t *testing.T) {
 	}
 }
 
-func TestFleetStartNow_SendsTheRun_AndSaysWhatItStillWaitsOn(t *testing.T) {
-	f := &fakeFleet{replies: map[string][]string{"fleet.startNow": {`{"changed":[{"id":"w-1","machine":"build-a"}],"waitingOn":"memory pressure"}`}}}
-	cli, out, errOut := newFleetCLI(f)
-	if code := cli.run([]string{"start-now", "w-1", "--machine", "build-a", "--reason", "false bottleneck"}); code != 0 {
-		t.Fatalf("exit %d: %s", code, errOut)
-	}
-	p := f.callsOf("fleet.startNow")[0]
-	if p["allocationId"] != "w-1" || p["machine"] != "build-a" || p["reason"] != "false bottleneck" {
-		t.Fatalf("params %v", p)
-	}
-	if !strings.Contains(out.String(), "waiting on: memory pressure") {
-		t.Fatalf("out %q", out)
-	}
-}
-
-func TestFleetStartNow_SomeoneElses_PrintsTheDaemonsRefusal(t *testing.T) {
-	f := &fakeFleet{replies: map[string][]string{"fleet.startNow": {"!not-yours"}}}
-	cli, _, errOut := newFleetCLI(f)
-	if code := cli.run([]string{"start-now", "w-9"}); code != 1 || !strings.Contains(errOut.String(), "not-yours") {
-		t.Fatalf("exit %d: %s", code, errOut)
-	}
-}
-
 func TestFleetPrio_ARunOrAProject_AndARangeCheckBeforeAsking(t *testing.T) {
 	f := &fakeFleet{replies: map[string][]string{"fleet.prio": {
 		`{"changed":[{"id":"w-1","machine":"build-a","priority":-3}]}`,
@@ -321,19 +405,19 @@ func TestFleetPrio_ARunOrAProject_AndARangeCheckBeforeAsking(t *testing.T) {
 	}
 }
 
-func TestFleetQueueMCPTools_SendTheRPCs(t *testing.T) {
-	var start, prio *mcpTool
+func TestFleetQueueMCPTools_OfferPrio_AndNoStartNow(t *testing.T) {
+	var prio *mcpTool
 	tools := fleetMCPTools()
 	for i := range tools {
 		switch tools[i].Name {
 		case "fleet_start_now":
-			start = &tools[i]
+			t.Error("starting a waiting run now is the user's, not an agent's")
 		case "fleet_prio":
 			prio = &tools[i]
 		}
 	}
-	if start == nil || prio == nil {
-		t.Fatal("fleet_start_now and fleet_prio must be listed")
+	if prio == nil {
+		t.Fatal("fleet_prio must be listed")
 	}
 	req, _ := prio.InputSchema["required"].([]string)
 	if len(req) != 1 || req[0] != "priority" {
@@ -396,4 +480,54 @@ func TestFleetStatus_SaysWhenTheMachinesCannotBeRead(t *testing.T) {
 	if code := cli.run([]string{"status"}); code != 0 || !strings.Contains(out.String(), "Machines: could not be read (") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
+}
+
+func TestKeepAlive_SaysWhetherTheCommandWorked_AndKeepsWhatItCouldNotSay(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.renew": {lease("l1", "held", "box-win", 0), lease("l1", "held", "box-win", 0)}}}
+	cli, _, _ := newFleetCLI(f)
+	active := true
+	cli.worked = func() (bool, bool) { return active, true }
+	l := fleetLease{ID: "l1", Resource: "box-win", State: "held"}
+
+	cli.c = failingFleet{}
+	cli.keepAlive(l)
+	active = false
+	cli.c = f
+	cli.keepAlive(l)
+	cli.keepAlive(l)
+	renews := f.callsOf("fleet.renew")
+	if len(renews) != 2 || renews[0]["active"] != true || renews[1]["active"] != false {
+		t.Fatalf("renews %v", renews)
+	}
+	cli.worked = func() (bool, bool) { return false, false }
+	cli.keepAlive(l)
+	if _, said := f.callsOf("fleet.renew")[2]["active"]; said {
+		t.Fatal("it claimed to know what it cannot measure")
+	}
+}
+
+func TestStuckLeases_ArePrintedWithWhoWhatAndSince(t *testing.T) {
+	now := time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)
+	var out bytes.Buffer
+	renderStuckLeases(&out, []fleetAllocation{
+		{ID: "l1", Machine: "box-win", Owner: &fleetOwnerView{Host: "hub", ProcessID: "p-1", Name: "agent a"},
+			Stuck: &fleetStuck{Since: now.Add(-9 * time.Hour).UnixMilli(), Measured: true, Stage: "told", Incident: "sl-1", Waiting: 2}},
+		{ID: "l2", Machine: "box2-win"},
+	}, now)
+	got := out.String()
+	for _, want := range []string{"box-win: the lease held by agent a@hub looks stuck", "has done nothing since", "2 waiting", "its agent was told", "[sl-1]"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("no %q in %s", want, got)
+		}
+	}
+	if strings.Contains(got, "box2-win") {
+		t.Fatalf("a lease that is not stuck is named: %s", got)
+	}
+}
+
+// failingFleet is a connection that is gone.
+type failingFleet struct{}
+
+func (failingFleet) Call(string, any) (json.RawMessage, error) {
+	return nil, errors.New("connection lost")
 }

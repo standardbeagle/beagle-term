@@ -1,0 +1,139 @@
+// A terminal's program that never starts (ProgramNeverRan.cs, ManagedProcess.CheckStarted). The process of a terminal is first a copy of
+// its parent and then becomes the program. A copy that is stuck before that (its folder is on a drive that does not answer) has a pid,
+// prints nothing and never ends, and its window waited for it for ever. The daemon looks 30 seconds after the start, and once more a
+// second later, and ends what is still a copy as a start that failed.
+//
+// Safety: a program that runs by the last look is never ended, however quiet it is (`a-program-that-runs-is-left-alone`); once it was
+// said that a program never ran, the end of the killed process does not turn that into a program's end (`what-was-said-stays`); a
+// program that ends by itself has its own end (`a-programs-end-is-its-own`).
+// A program that starts between the last look and the kill is ended too: it did not start in time, which is what the window is told.
+// A process the kill cannot end (it waits in the kernel) stays, and the terminal is over all the same: `NeverRan` waits for nothing.
+// A script without a `#!` line runs in the copy bash made of itself: that is `Running` here, told by what the process is doing.
+// Not modelled: a live upgrade that is called off (the check waits and looks later); macOS and Windows, where nothing is judged.
+// Unprotected variant: unprotected/start-never-ran.kdl goes by silence instead of by what the process is.
+//
+// Checked only: the driver cannot make a start that gets stuck. ProgramNeverRanTests runs the check on a fake terminal and the look on
+// real processes.
+model "start-never-ran"
+fixture "a-terminal-that-was-just-started"
+
+actor "program" role="program"
+actor "daemon" role="daemon"
+
+machine "Program" {
+    state "Copy" initial=#true terminal=#true observe="the process is a copy of its parent; its program has not started"
+    state "Running" terminal=#true observe="the program runs"
+    state "StartedLate" terminal=#true observe="the program started after the last look at it"
+    state "Over" terminal=#true observe="the process has ended"
+    instance "p"
+
+    action "starts" environment=#true description="the copy becomes its program" {
+        move from="Copy" to="Running"
+        roles "program"
+        requires "not (k is Found or k is Ended)" bound=#true
+    }
+    action "startsLate" environment=#true description="the copy becomes its program between the last look and the kill" {
+        move from="Copy" to="StartedLate"
+        roles "program"
+        requires "k is Found or k is Ended" bound=#true
+    }
+    action "ends" environment=#true description="the program ends by itself" {
+        move from="Running" to="Over"
+        roles "program"
+        effect instance="w" from="None" to="Said"
+    }
+    action "isKilled" environment=#true description="the kill lands on the copy, which may take for ever in a process that waits for a drive" {
+        move from="Copy" to="Over"
+        roles "program"
+        requires "k is Ended" bound=#true
+        effect instance="w" from="None" to="Said"
+    }
+    action "isKilledLate" environment=#true description="the kill lands on the program that started late" {
+        move from="StartedLate" to="Over"
+        roles "program"
+        requires "k is Ended" bound=#true
+        effect instance="w" from="None" to="Said"
+    }
+}
+
+machine "Word" {
+    state "None" initial=#true terminal=#true observe="the daemon has been told of no end"
+    state "Said" observe="the word that the process ended is on its way"
+    state "Heard" terminal=#true observe="the daemon has heard that the process ended"
+    instance "w"
+
+    action "tells" description="the daemon hears that the process ended, with its exit code" {
+        move from="Said" to="Heard"
+        roles "daemon"
+        requires "e is Open" bound=#true
+        effect instance="e" from="Open" to="ProgramEnded"
+    }
+    action "tellsOfTheKilled" description="the daemon hears that what it ended is gone: nothing changes" {
+        move from="Said" to="Heard"
+        roles "daemon"
+        requires "e is NeverRan" bound=#true
+    }
+}
+
+machine "Check" {
+    state "Waiting" initial=#true observe="the time the program has to start is not over"
+    state "Suspect" observe="it looked once and saw a copy; it looks again a second later"
+    state "Found" observe="it saw a copy both times and is about to say so"
+    state "Left" terminal=#true observe="it is done: the program is left alone"
+    state "Ended" terminal=#true observe="it has said that the program never ran, and kills the process"
+    state "Handed" terminal=#true observe="a live upgrade gave the terminal to another daemon, which does not judge it"
+    instance "k"
+
+    action "looks" description="the time is over and the process is still a copy" {
+        move from="Waiting" to="Suspect"
+        roles "daemon"
+        requires "p is Copy and e is Open" bound=#true
+    }
+    action "looksAgain" description="a second later it is still a copy" {
+        move from="Suspect" to="Found"
+        roles "daemon"
+        requires "p is Copy and e is Open" bound=#true
+    }
+    action "leavesIt" description="the time is over and the program runs, or has ended" {
+        move from="Waiting" to="Left"
+        roles "daemon"
+        requires "not (p is Copy)" bound=#true
+    }
+    action "leavesTheSuspect" description="a second later the program runs, or has ended" {
+        move from="Suspect" to="Left"
+        roles "daemon"
+        requires "not (p is Copy)" bound=#true
+    }
+    action "endsIt" description="it says that the program never ran, for good, and kills the process without waiting for it" {
+        move from="Found" to="Ended"
+        roles "daemon"
+        requires "e is Open" bound=#true
+        effect instance="e" from="Open" to="NeverRan"
+    }
+    action "handsOver" environment=#true description="a live upgrade gives the terminal to another daemon" {
+        move from="Waiting" to="Handed"
+        roles "daemon"
+        requires "e is Open" bound=#true
+    }
+    action "handsOverTheSuspect" environment=#true description="a live upgrade gives the terminal to another daemon" {
+        move from="Suspect" to="Handed"
+        roles "daemon"
+        requires "e is Open" bound=#true
+    }
+    action "handsOverTheFound" environment=#true description="a live upgrade gives the terminal to another daemon" {
+        move from="Found" to="Handed"
+        roles "daemon"
+        requires "e is Open" bound=#true
+    }
+}
+
+machine "End" {
+    state "Open" initial=#true terminal=#true observe="the terminal has not ended"
+    state "ProgramEnded" terminal=#true observe="the window shows how the program ended"
+    state "NeverRan" terminal=#true observe="the window says that the program did not start, and offers Start again"
+    instance "e"
+}
+
+invariant "a-program-that-runs-is-left-alone" "e is NeverRan => not (p is Running)"
+invariant "what-was-said-stays" "k is Ended => e is NeverRan"
+invariant "a-programs-end-is-its-own" "e is ProgramEnded => (w is Heard and not (k is Ended))"

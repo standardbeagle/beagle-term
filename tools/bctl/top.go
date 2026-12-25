@@ -320,8 +320,7 @@ func cmdTop(args []string) {
 func runTop(c caller, s *topSampler, args []string,
 	sleep func(time.Duration), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	asJSON := hasFlag(args, "--json")
 	args = dropFlag(args, "--json")

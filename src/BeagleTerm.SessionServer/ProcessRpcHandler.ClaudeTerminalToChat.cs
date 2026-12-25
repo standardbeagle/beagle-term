@@ -49,7 +49,7 @@ internal sealed partial class ProcessRpcHandler
             return;
         }
         // Ending the program in a terminal is its holder's decision, as process.input and process.kill are.
-        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, terminal.AttachedClientId, ct, SubjectOf(terminal)))
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, terminal.GuardedBy, ct, SubjectOf(terminal)))
             return;
 
         if (ClaudeTerminalToChat.HostCheck(TerminalToChatInspector) is { } unsupported)
@@ -126,10 +126,17 @@ internal sealed partial class ProcessRpcHandler
                     catch (Exception kill) { RpcErrorScrub.LogFault("process.handover chat end", kill); }
                 }
                 RpcErrorScrub.LogFault("process.handover terminal-to-chat", ex);
-                var why = ex is ExecutableNotFoundException notFound ? notFound.Message : "Claude could not be started in a chat.";
-                await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
-                    $"{why} The conversation is kept: claude --resume {sessionId} continues it.",
-                    new { reason = "chat-failed", processId = terminalId, sessionId }, ct);
+                var (reason, message) = ex switch
+                {
+                    PtyHost.PtyHostSpawnUnsureException unsure => (PtyHost.PtyHostSpawnUnsureException.Reason,
+                        $"{unsure.Message} The conversation is kept: once you are sure that it isn't running, claude --resume {sessionId} continues it."),
+                    ExecutableNotFoundException notFound => ("chat-failed",
+                        $"{notFound.Message} The conversation is kept: claude --resume {sessionId} continues it."),
+                    _ => ("chat-failed",
+                        $"Claude could not be started in a chat. The conversation is kept: claude --resume {sessionId} continues it."),
+                };
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, message,
+                    new { reason, processId = terminalId, sessionId }, ct);
                 return;
             }
 

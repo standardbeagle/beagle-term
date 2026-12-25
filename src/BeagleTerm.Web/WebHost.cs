@@ -170,7 +170,7 @@ internal sealed class WebHost : IAsyncDisposable
         var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses ?? [];
         _boundPort = addresses.Select(a => Uri.TryCreate(a, UriKind.Absolute, out var u) ? u.Port : 0).FirstOrDefault(p => p > 0);
         if (_boundPort == 0) _boundPort = _options.Port;
-        _sweep = _auth.Time.CreateTimer(_ => _auth.Sweep(), null, WebAuth.SweepEvery, WebAuth.SweepEvery);
+        _sweep = _auth.Time.CreateTimer(CallbackGuard.ForTimer("web session sweep", m => DiagnosticLog.Log(m), () => _auth.Sweep(), _auth.Time), null, WebAuth.SweepEvery, WebAuth.SweepEvery);
     }
 
     /// <summary>Where a page asks which build of the phone app this host serves (<see cref="MobileBuild"/>).</summary>

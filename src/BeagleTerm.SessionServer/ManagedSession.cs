@@ -88,6 +88,15 @@ internal sealed class ManagedSession : IExitedPtyHolder
     public DateTime LastAttached { get; private set; } = DateTime.UtcNow;
     public string? AttachedClientId => _pump.AttachedClientId;
 
+    /// <summary>What <see cref="OwnershipGuard"/> is asked with (<see cref="PtyOutputPump.GuardedBy"/>).</summary>
+    public string? GuardedBy => _pump.GuardedBy;
+
+    /// <summary>Whether the user's window holds it (<see cref="PtyOutputPump.IsWindowHeld"/>).</summary>
+    internal bool IsWindowHeld => _pump.IsWindowHeld;
+
+    /// <summary>See <see cref="PtyOutputPump.KeepForWindow"/>.</summary>
+    internal void KeepForWindow() => _pump.KeepForWindow();
+
     /// <summary>Decoded bytes currently held in the detach buffer (diagnostics/tests).</summary>
     internal long BufferedBytes => _pump.BufferedBytes;
 
@@ -116,7 +125,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
     /// </param>
     /// <param name="rows">PTY height, for the same reason.</param>
     public ManagedSession(string id, string name, string command, string cwd,
-        IPtyConnection connection, int cols = 80, int rows = 24)
+        IPtyConnection connection, int cols = 80, int rows = 24, bool agent = false)
     {
         Id = id;
         Name = name;
@@ -132,7 +141,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
             new OutputNotificationFrame("output", "sessionId", id));
         _pump.ScreenOwners = PtyScreenOwners.For(_connection);
         _connection.ProcessExited += OnProcessExited;
-        Secrets.SecretUsage.Process.Track(id, Secrets.SecretUsage.AutoNamesNow(), DateTimeOffset.UtcNow);
+        Secrets.SecretUsage.Process.Track(id, Secrets.SecretUsage.AutoNamesNow(agent: agent), DateTimeOffset.UtcNow);
         _cols = cols;
         _rows = rows;
     }
@@ -294,7 +303,11 @@ internal sealed class ManagedSession : IExitedPtyHolder
 
     internal IPtyConnection Connection => _connection;
     internal (int Cols, int Rows) Geometry => (Volatile.Read(ref _cols), Volatile.Read(ref _rows));
-    internal int? CollectedExitCode => PendingExitCode;
+    internal int? CollectedExitCode => ExitCodeKnown ? PendingExitCode : null;
+    private bool ExitCodeKnown => _connection is not IExitStatusKnowledge k || k.ExitCodeKnown;
+    /// <summary>The program's own code, for a reply: null while it runs, and where nobody knows it.</summary>
+    internal int? ReportedExitCode => ExitCodeKnown ? ExitCode : null;
+    internal bool IsFrozen => Volatile.Read(ref _frozen) == 1;
 
     internal async Task<bool> FreezeAsync(TimeSpan timeout)
     {
@@ -385,6 +398,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
                 // Every chunk goes through the ring (and the screen), then is drained to the
                 // attached client, if any — see PtyOutputPump.
                 _pump.Append(buffer, bytesRead);
+                (_connection as PtyHost.HostPtyConnection)?.Stored();
                 await _pump.DeliverAsync();
             }
         }
@@ -440,7 +454,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         finally { _exitSettled.TrySetResult(); }
     }
 
-    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => OnExited(e.ExitCode);
+    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => OnExited(UnheardExit.Of(e));
 
     /// <summary>Its program has ended. Runs twice when the event comes as the missed exit is found; the second changes nothing.</summary>
     private void OnExited(int exitCode)

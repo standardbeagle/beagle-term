@@ -8,13 +8,14 @@
    * Live from the checks store; the panel's own `data` (a `check:list` reply, re-derived on restore) is
    * only the fallback for a host this window has not listed yet.
    */
+  import When from '$lib/components/When.svelte';
   import { onMount } from 'svelte';
   import StateRing from '$lib/components/StateRing.svelte';
   import { checksStore } from '$lib/stores/checks.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import type { ChecksClient } from './checks-panel';
   import {
-    agoLabel, checkActivityState, countsLabel, durationLabel, groupDiagnostics, latestPerTool, locationLabel,
+    agoLabel, checkActivityState, checkStateWords, countsLabel, durationLabel, groupDiagnostics, latestPerTool, locationLabel,
     openPathFor, parseCheckRun, relativeToRoot, samePath, type CheckRun
   } from '$lib/utils/checks';
   import { outcomeTone } from '$lib/utils/run-outcome';
@@ -68,7 +69,7 @@
   {#each rows as r (key(r))}
     <section class="check-row" data-kind={r.kind} data-state={r.state} data-tone={outcomeTone(r.outcome)} data-testid="check-row">
       <header>
-        <StateRing state={checkActivityState(r)} label="{r.kind} {r.state}" />
+        <StateRing state={checkActivityState(r)} label="{r.kind} {checkStateWords(r.state)}" />
         <button class="name" type="button" onclick={() => (expanded = { ...expanded, [key(r)]: !isOpen(r) })}
           aria-expanded={isOpen(r)}>
           <span class="kind">{r.kind}</span>
@@ -77,7 +78,7 @@
         <span class="counts" data-testid="check-counts">{countsLabel(r)}</span>
         <span class="meta">
           {#if r.durationMs != null}<span>{durationLabel(r.durationMs)}</span>{/if}
-          <span title={r.endedAt ?? r.startedAt}>{agoLabel(r.endedAt ?? r.startedAt, now)}</span>
+          <When at={r.endedAt ?? r.startedAt}>{agoLabel(r.endedAt ?? r.startedAt, now)}</When>
         </span>
         <button class="rerun" type="button" data-testid="check-rerun" disabled={!connected || r.state === 'running' || !(r.command || r.argv?.length)}
           title={r.command ? `Run again: ${r.command}` : 'Nothing recorded to run'} onclick={() => rerun(r)}>Rerun</button>

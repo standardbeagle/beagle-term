@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 
 const tryRequest = vi.fn();
 const attachOwnedDesktop = vi.fn();
@@ -216,9 +217,11 @@ describe('knownConnections', () => {
 });
 
 describe('lastSeenText', () => {
-  it('reads as a 24-hour clock time', () => {
-    expect(lastSeenText(new Date(2026, 10, 23, 14, 2).getTime())).toBe('last seen 14:02');
-    expect(lastSeenText(new Date(2026, 10, 23, 9, 5).getTime())).toBe('last seen 09:05');
+  it('reads as a clock time, with the date on another day', () => {
+    useFormats(resolveFormats({ locale: 'en-US', hourCycle: 'h23' }));
+    const now = new Date(2026, 10, 23, 15, 0).getTime();
+    expect(lastSeenText(new Date(2026, 10, 23, 9, 5).getTime(), now)).toBe('last seen 09:05');
+    expect(lastSeenText(new Date(2026, 10, 22, 14, 2).getTime(), now)).toBe('last seen Nov 22, 14:02');
   });
 });
 

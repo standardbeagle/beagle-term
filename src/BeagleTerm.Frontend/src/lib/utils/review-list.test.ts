@@ -103,13 +103,14 @@ describe('answerLines', () => {
   it("names an interview's answers by question, and options by label", () => {
     const lines = answerLines({
       ...archived({ actionId: 'answer', actionLabel: null,
-        values: { answers: { db: 'pg', tests: { skipped: true } }, round: 2 } }),
-      data: { questions: [{ id: 'db', title: 'Which database?', options: [{ id: 'pg', label: 'Postgres' }] }, { id: 'tests', title: 'Tests?' }] }
+        values: { answers: { db: 'pg', tests: { skipped: true }, more: { leftEmpty: true } }, round: 2 } }),
+      data: { questions: [{ id: 'db', title: 'Which database?', options: [{ id: 'pg', label: 'Postgres' }] }, { id: 'tests', title: 'Tests?' }, { id: 'more', title: 'Anything else?' }] }
     });
     expect(lines).toEqual([
       { label: 'Answer', value: 'answer' },
       { label: 'Which database?', value: 'Postgres' },
-      { label: 'Tests?', value: '(skipped)' }
+      { label: 'Tests?', value: '(skipped)' },
+      { label: 'Anything else?', value: '(left empty)' }
     ]);
   });
 

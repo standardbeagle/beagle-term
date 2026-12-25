@@ -7,6 +7,7 @@
 #   tman push-win [--no-build] <host>
 #
 #   scripts/push-windows.sh --build-only        # build and verify the package; touch no machine
+#   scripts/push-windows.sh --allow-older <host>   # go back to an older build, or install one that is not on main
 #
 # <host> is the ssh alias of the machine's WSL distro, not its Windows sshd: the Windows side is
 # driven through WSL interop (powershell.exe), which runs as the logged-in user IN their desktop
@@ -26,11 +27,24 @@
 # target only: the build reads this checkout, so pushes run from one shared checkout still race on it.
 # Push a given commit from a worktree of its own:
 #   wt=$(mktemp -d) && git worktree add --detach "$wt" <commit> && (cd "$wt" && tman push-win <host>); git worktree remove --force "$wt"
+#
+# A push never goes back by accident (push-windows-commit.sh): the package carries its commit, and under that lock
+# the push goes on only when the installed commit is the same or an ancestor. The package must be a commit of main,
+# built as committed. A commit this checkout does not know is looked for once in main as it is now; if that does not
+# settle it, nothing is sent. --allow-older is for doing any of this on purpose. The install checks again, right
+# before it replaces anything, that what the push compared is still what is there (install-windows.ps1
+# -ExpectInstalled): the lock ends with this script, and an install it started can outlive it. For the same reason the
+# package's commit file is taken away before the folder changes and sent last: an install still staging from the
+# folder then sees that its package was replaced (-ExpectSource), and installs no mix of two builds.
+# An install that carries no commit is let through; it carries one from then on. A checkout from before this rule
+# compares nothing and installs a package without a commit, so the push after it is let through as well.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=push-windows-lock.sh
 . "$REPO_ROOT/scripts/push-windows-lock.sh"
+# shellcheck source=push-windows-commit.sh
+. "$REPO_ROOT/scripts/push-windows-commit.sh"
 # shellcheck source=deploy-steps.sh
 . "$REPO_ROOT/scripts/deploy-steps.sh"
 # shellcheck source=deploy-cache.sh
@@ -41,23 +55,27 @@ export BEAGLE_BUILD_CACHE="${BEAGLE_BUILD_CACHE:-$HOME/.cache/beagle-build}"
 if [ "$BEAGLE_BUILD_CACHE" = off ]; then unset BEAGLE_BUILD_CACHE; fi
 build=1
 push=1
+allow_older=0
 host="${BEAGLE_PUSH_HOST:-}"
 for arg in "$@"; do
     case "$arg" in
         --no-build) build=0 ;;
         --build-only) push=0 ;;
-        -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
+        --allow-older) allow_older=1 ;;
+        -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
         -*) echo "unknown option: $arg" >&2; exit 2 ;;
         *) host="$arg" ;;
     esac
 done
 if [ "$push" = 1 ] && [ -z "$host" ]; then
-    echo "usage: scripts/push-windows.sh [--no-build] <host> | --build-only   (or set BEAGLE_PUSH_HOST)" >&2
+    echo "usage: scripts/push-windows.sh [--no-build] [--allow-older] <host> | --build-only   (or set BEAGLE_PUSH_HOST)" >&2
     exit 2
 fi
 
 pkg="$REPO_ROOT/publish/win-x64"
 if [ "$build" = 1 ]; then
+    # Shown in the window, and a development build is never offered a public release as an update (BuildInfo.Channel).
+    export BEAGLE_BUILD_CHANNEL=development
     # The Windows app plus the Linux payloads it deploys to WSL/SSH hosts; nothing else.
     BEAGLE_RIDS=win-x64 BEAGLE_SERVER_RIDS=linux-x64 bash "$REPO_ROOT/scripts/build.sh"
 fi
@@ -65,6 +83,21 @@ fi
 if [ "$push" = 0 ]; then
     step "Built and verified $pkg; not pushed (--build-only)"
     exit 0
+fi
+
+# refuse_unless_allowed <why>: ends the push, unless --allow-older was given.
+refuse_unless_allowed() {
+    if [ "$allow_older" = 1 ]; then echo "==> $1; going on (--allow-older)"; return 0; fi
+    echo "ERROR: $1; nothing was sent. To install it anyway: --allow-older" >&2
+    exit 1
+}
+if ! push_commit_package "$pkg"; then
+    echo "ERROR: the package at $pkg does not name its commit ($PUSH_COMMIT_FILE); build it again from a git checkout" >&2
+    exit 1
+fi
+if ! push_commit_on_main; then
+    if [ "$PC_CHANGED" = 1 ]; then refuse_unless_allowed "the package was built from ${PC_COMMIT:0:9} with changes that are not committed"
+    else refuse_unless_allowed "the package's commit ${PC_COMMIT:0:9} is not known to be on main"; fi
 fi
 
 # Runs on the WSL side. An ssh login has no WSL_INTEROP, so Windows binaries fail with "Invalid
@@ -92,19 +125,40 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 push_lock_acquire "$host" "${BEAGLE_PUSH_LOCK_WAIT:-1200}" || exit 1
 
+# Only now, under the lock: before it, another push could still install something newer.
+if ! push_commit_installed "$host" "$profile"; then
+    echo "ERROR: could not read which build is installed on $host; nothing was sent" >&2
+    exit 1
+fi
+if ! push_commit_follows; then
+    if [ "$PC_INSTALLED" = unreadable ]; then refuse_unless_allowed "the installed build's $PUSH_COMMIT_FILE on $host cannot be read"
+    elif ! pc_known "$PC_INSTALLED"; then refuse_unless_allowed "$host runs commit ${PC_INSTALLED:0:9}, which neither this checkout nor main knows"
+    elif pc_ancestor "$PC_COMMIT" "$PC_INSTALLED"; then refuse_unless_allowed "$host runs ${PC_INSTALLED:0:9}, which is newer than this package (${PC_COMMIT:0:9})"
+    else refuse_unless_allowed "$host runs ${PC_INSTALLED:0:9}, which this package (${PC_COMMIT:0:9}) does not contain"; fi
+fi
+case "$PC_INSTALLED" in none|unmarked|unreadable) was="$PC_INSTALLED" ;; *) was="${PC_INSTALLED:0:9}" ;; esac
+step "Installed on $host: $was; pushing ${PC_COMMIT:0:9}"
+
 step "Syncing $pkg -> $host:$incoming"
 # Only what changed is sent. The build gives every file a time made from its content, so rsync's size-and-time
 # check finds the changed files without reading the 460 MB already there (by checksum: 16s on a tablet), and
 # -z compresses what does go. drvfs has no Unix owners or modes, so none are copied.
 deploy_stamp_content_times "$pkg"
-ssh -o BatchMode=yes "$host" "mkdir -p '$incoming' '$tools'"
-rsync -rltz --delete --no-perms --no-owner --no-group --exclude '*.pdb' --info=stats1 \
+ssh -o BatchMode=yes "$host" "mkdir -p '$incoming' '$tools' && rm -f '$incoming/$PUSH_COMMIT_FILE'"
+rsync -rltz --delete --no-perms --no-owner --no-group --exclude '*.pdb' --exclude "/$PUSH_COMMIT_FILE" --info=stats1 \
     "$pkg/" "$host:$incoming/"
 rsync -rt --no-perms --no-owner --no-group \
     "$REPO_ROOT/scripts/install-windows.ps1" "$REPO_ROOT/scripts/verify-package.ps1" \
     "$REPO_ROOT/scripts/push-windows-apply.ps1" "$REPO_ROOT/scripts/windows-gui-close.ps1" \
     "$REPO_ROOT/scripts/windows-appdir-processes.ps1" "$host:$tools/"
 
+rsync -t --no-perms --no-owner --no-group "$pkg/$PUSH_COMMIT_FILE" "$host:$incoming/"
+
+# Without the lock another push may be writing into .incoming too, and a sync can take minutes.
+if ! push_lock_held; then
+    echo "ERROR: lost $host's push lock during the sync; nothing was installed. Push again" >&2
+    exit 1
+fi
 step "Installing and restarting on $host"
-ssh -o BatchMode=yes "$host" "$interop; \$PS -NoProfile -ExecutionPolicy Bypass -File \"\$(wslpath -w '$tools/push-windows-apply.ps1')\" -Source \"\$(wslpath -w '$incoming')\" 2>&1 | tr -d '\r'; exit \${PIPESTATUS[0]}" |
+ssh -o BatchMode=yes "$host" "$interop; \$PS -NoProfile -ExecutionPolicy Bypass -File \"\$(wslpath -w '$tools/push-windows-apply.ps1')\" -Source \"\$(wslpath -w '$incoming')\" -ExpectInstalled $PC_INSTALLED -ExpectSource $PC_COMMIT 2>&1 | tr -d '\r'; exit \${PIPESTATUS[0]}" |
     while IFS= read -r line; do printf '[%ss] %s\n' "$(step_elapsed)" "$line"; done

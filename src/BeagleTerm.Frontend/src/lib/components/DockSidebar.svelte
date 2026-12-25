@@ -35,7 +35,7 @@
   import DockCard from './DockCard.svelte';
   import DockIcon from './DockIcon.svelte';
   import { processTitle } from '$lib/stores/process-title';
-  import { messagesMenuItem, terminalIdsOf } from '$lib/stores/terminal-marks';
+  import { messagesMenuItem, revealAskOf, terminalIdsOf } from '$lib/stores/terminal-marks';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import {
     DOCK_COLUMN_COLLAPSED_WIDTH,
@@ -64,11 +64,10 @@
   import { dockedAsks } from '$lib/stores/docked-kind';
   import { workFindings } from '$lib/stores/work-findings.svelte';
   import { dockWork } from '$lib/stores/dock-work.svelte';
-  import { canReach, canShow, removeWork, showTerminal, stopWork } from '$lib/stores/work-actions';
+  import { canShow, removeWork, routeTo, showTerminal, stopWork } from '$lib/stores/work-actions';
   import { itemLines, itemState, orderItems, type WorkView } from '$lib/utils/work-items';
   import { isWorkColumn, placeWork } from '$lib/utils/work-columns';
   import { userPresent } from '$lib/stores/user-present.svelte';
-  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import { processLineOf, processRingState } from '$lib/stores/process-identity';
   import { tellApart } from '$lib/utils/process-line';
@@ -110,6 +109,7 @@
   function undockToFront(proc: DesktopProcess) {
     // The keyboard follows the process to the front; Esc has nothing to go back to any more.
     dockStore.rememberReturn(null);
+    revealAskOf(terminalIdsOf(proc));
     if (proc.type === 'pty' && desktopStore.canMergeTerminal(desktop.id, proc.id)) {
       // The card goes with the tile (the reconcile below drops ids no process has). It comes back
       // as an ordinary block in the transcript, not filling the view, and takes the keyboard: the
@@ -274,13 +274,12 @@
 
   function workMenu(e: WorkEntry): ContextMenuItem[] {
     const { commandKey, running } = e.item;
-    const unreachable = e.source === 'terminal' && !canReach(e);
-    const why = unreachable ? { disabled: true, title: 'Open a terminal on its host first' } : {};
+    const why = e.source === 'terminal' && !routeTo(e) ? { disabled: true, title: 'This window is not connected to its host' } : {};
     const now = dockStore.itemView(e.item);
     const other: WorkView = now === 'mini' ? 'icon' : 'mini';
     return [
       ...(e.source !== 'terminal' ? [{ label: 'Open its output', testId: 'dock-work-open', action: () => { openWorkId = e.item.id; } }]
-        : e.process.usePty ? [{ label: 'Show on this desktop', testId: 'dock-work-show', action: () => showTerminal(desktop.id, e), ...why }] : []),
+        : e.process.usePty ? [{ label: 'Show on this desktop', testId: 'dock-work-show', action: () => showTerminal(desktop.id, e) }] : []),
       ...(commandKey ? [{ label: `Always show ${commandKey} as ${other === 'mini' ? 'a mini' : 'an icon'}`, testId: 'dock-work-view',
         action: () => dockStore.setItemView(commandKey, other) }] : []),
       running ? { label: e.source === 'terminal' ? 'End…' : 'Stop', testId: 'dock-work-stop', action: () => stopWork(e), ...why }
@@ -904,7 +903,7 @@
           view={column.type === 'compact' ? 'icon' : 'mini'}
           collapsed={collapsedCol}
           sessionManagerId={entry.source === 'terminal' && entry.host.uri !== null
-            ? sessionManagerStore.getSessionManager(entry.process.sessionManagerId)?.id : undefined}
+            ? routeTo(entry) : undefined}
           tabIndex={entry.item.id === tabStop ? 0 : -1}
           describedBy="dock-keys-{desktop.id}"
           onOpen={entry.source !== 'terminal' || canShow(entry) ? () => open(entry) : undefined}
@@ -1098,8 +1097,8 @@
     opacity: 0.75;
     font-size: 12px;
     padding: 1px 4px;
-    min-width: 22px;
-    min-height: 22px;
+    min-width: max(22px, var(--tap));
+    min-height: max(22px, var(--tap));
     line-height: 1;
   }
 

@@ -56,7 +56,7 @@ describe('output gate', () => {
     resyncs = 0;
     typing = false;
     gate = createOutputGate({
-      write: (d) => written.push(text(d)),
+      write: (chunks) => written.push(chunks.map((c) => text(c.data)).join('')),
       discard: (n) => { discarded += n; },
       resync: () => { resyncs++; },
       isTyping: () => typing,
@@ -80,6 +80,19 @@ describe('output gate', () => {
     expect(written).toEqual([]);
     t.advance(VISIBLE_FLUSH_MS);
     expect(written).toEqual(['abc']);
+  });
+
+  it('keeps the frames of one batch apart, each with its number', () => {
+    const batches: Array<Array<[string, number | undefined]>> = [];
+    const g = createOutputGate({
+      write: (chunks) => batches.push(chunks.map((c) => [text(c.data), c.seq])),
+      discard: () => {}, resync: () => {}, isTyping: () => false, now: t.now, timers: t.timers
+    });
+    g.setMode('visible');
+    g.push(new TextEncoder().encode('a'), 4);
+    g.push(new TextEncoder().encode('b'), 6);
+    g.flush();
+    expect(batches).toEqual([[['a', 4], ['b', 6]]]);
   });
 
   it('slows a visible terminal while the user types elsewhere', () => {
@@ -130,6 +143,25 @@ describe('output gate', () => {
     gate.push(bytes('screen'));
     t.advance(VISIBLE_FLUSH_MS);
     expect(written).toEqual(['screen']);
+  });
+
+  it('behind the lock screen it writes once a second, and a burst past the cap is written, never dropped', () => {
+    gate.setMode('resting');
+    gate.push(bytes('12'));
+    t.advance(HIDDEN_FLUSH_MS - 1);
+    expect(written).toEqual([]);
+    t.advance(1);
+    expect(written).toEqual(['12']);
+    gate.push(bytes('123456'));
+    gate.push(bytes('7890AB')); // 12 > cap 10
+    expect(written).toEqual(['12', '1234567890AB']);
+    expect(gate.lost).toBe(false);
+    expect(discarded).toBe(0);
+    expect(t.pendingCount()).toBe(0);
+    gate.push(bytes('more'));
+    gate.setMode('visible');
+    expect(written).toEqual(['12', '1234567890AB', 'more']);
+    expect(resyncs).toBe(0);
   });
 
   it('shows held output at once when the terminal is seen again', () => {

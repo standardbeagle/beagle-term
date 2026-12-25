@@ -123,8 +123,36 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
         var q = h.GetProperty("protocols").GetProperty("question");
         Assert.Equal("0.1", q.GetProperty("revision").GetString());
         Assert.Contains("beagleterm.scale", q.GetProperty("kinds").EnumerateArray().Select(k => k.GetString()));
-        Assert.True(q.GetProperty("limits").GetProperty("messageBytes").GetInt32() >= 65536);
         Assert.Equal("file", h.GetProperty("protocols").GetProperty("edit").GetProperty("views")[0].GetString());
+    }
+
+    // A program reads a limit by the published name, so each limit the schema names is there and no lower than it says.
+    [Theory]
+    [InlineData("question")]
+    [InlineData("edit")]
+    public async Task Hello_CarriesEveryLimitThePublishedSchemaNames(string protocol)
+    {
+        using var schema = JsonDocument.Parse(System.IO.File.ReadAllText(SchemaPath()));
+        var limits = Ok(await Call(new PqConnection(), "hello")).GetProperty("protocols").GetProperty(protocol).GetProperty("limits");
+        var named = schema.RootElement.GetProperty("$defs").GetProperty("helloResult").GetProperty("properties").GetProperty("protocols")
+            .GetProperty("properties").GetProperty(protocol).GetProperty("properties").GetProperty("limits").GetProperty("properties");
+        Assert.NotEmpty(named.EnumerateObject());
+        foreach (var limit in named.EnumerateObject())
+        {
+            Assert.True(limits.TryGetProperty(limit.Name, out var sent), $"{protocol}: no {limit.Name}");
+            if (limit.Value.TryGetProperty("minimum", out var least))
+                Assert.True(sent.GetInt32() >= least.GetInt32(), $"{protocol}.{limit.Name}: {sent} is below {least}");
+        }
+    }
+
+    private static string SchemaPath()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var path = Path.Combine(dir.FullName, "docs", "protocols", "program-question.schema.json");
+            if (System.IO.File.Exists(path)) return path;
+        }
+        throw new FileNotFoundException("docs/protocols/program-question.schema.json is not above the test directory");
     }
 
     [Fact]
@@ -320,11 +348,11 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
 
     /// <summary>bctl asks from a shell the agent ran it in; that shell ends at once, and the agent is who waits.</summary>
     [Fact]
-    public async Task ARoundTheAgentAsked_IsBoundToTheAgent_AndOutlivesItOnlyWhileItsConversationIsKnown()
+    public async Task ARoundTheAgentAsked_StaysWhileItsTerminalRuns_AndThenWhileItsQuestionsAreKept()
     {
-        var known = true;
+        var kept = new HashSet<string>();
+        _posts.Delivery.AwaitsResume = kept.Contains;
         _pq.AgentAsking = (_, asker) => asker == 501 ? 500 : null;
-        _pq.KnowsConversation = _ => known;
         _pids[500] = 1; _pids[501] = 1; _pids[777] = 1;
         async Task<string> Ask(int pid) =>
             Ok(await Call(new PqConnection(), "question.ask", Choice(extra: new { bind = "process", pid }))).GetProperty("id").GetString()!;
@@ -337,9 +365,47 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
         Assert.Equal("open", RoundState.Of(PostOf(agents)));
         Assert.Equal("owner-gone", RoundState.Of(PostOf(scripts)));
 
-        known = false;
+        // The terminal is gone, and this looks before anybody was told: its end is told first (ConversationFollow.KeepAsked).
+        _posts.Delivery.Ended = pid => kept.Add(pid);
+        _live.Remove("p-a");
+        _pq.Sweep();
+        Assert.Equal("open", RoundState.Of(PostOf(agents)));
+
+        _posts.Delivery.Ended = null;
+        kept.Clear();
         _pq.Sweep();
         Assert.Equal("owner-gone", RoundState.Of(PostOf(agents)));
+    }
+
+    /// <summary>Its questions stay open after an agent has quit to its shell; the next agent there is not refused for them.</summary>
+    [Fact]
+    public async Task RoundsOfAnAgentThatQuit_StayOpen_AndLeaveTheNextOneItsPlaces()
+    {
+        _pq.AgentAsking = (_, asker) => asker;
+        _pids[500] = 1; _pids[600] = 1;
+        async Task<JsonElement> Ask(int pid) => await Call(new PqConnection(), "question.ask", Choice(extra: new { bind = "process", pid }));
+        for (var i = 0; i < ProgramQuestionService.MaxOpenRounds; i++) Ok(await Ask(500));
+        Assert.Equal((-32005, "rate-limited"), Err(await Ask(600)));
+
+        _pids.Remove(500);
+        for (var i = 0; i < ProgramQuestionService.MaxOpenRounds; i++) Ok(await Ask(600));
+        Assert.Equal((-32005, "rate-limited"), Err(await Ask(600)));
+        _pq.Sweep();
+        Assert.Equal(2 * ProgramQuestionService.MaxOpenRounds, _posts.Store.List(filter: PostStore.StillWaits).Count);
+    }
+
+    /// <summary>The user forgets the project of an open round: whoever waits on it hears that it is over, then and afterwards.</summary>
+    [Fact]
+    public async Task ForgettingARound_EndsTheWaitOnIt()
+    {
+        var conn = new PqConnection();
+        var id = Ok(await Call(conn, "question.ask", Choice())).GetProperty("id").GetString()!;
+        var waiting = Call(conn, "question.wait", new { id });
+        Assert.False(waiting.IsCompleted);
+
+        Assert.Equal(1, _posts.Store.Forget([PostOf(id).Id]));
+
+        Assert.Equal("dismissed", Ok(await waiting).GetProperty("state").GetString());
     }
 
     [Fact]
@@ -359,6 +425,20 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
         await waiting;
         var fresh = Ok(await Call(conn, "question.ask", Choice("Third", new { key = "deploy-target" })));
         Assert.NotEqual(first.GetProperty("id").GetString(), fresh.GetProperty("id").GetString());
+    }
+
+    /// <summary>What the user put away was the question they saw: another one under its key is new to them, the same one again is not.</summary>
+    [Fact]
+    public async Task TheSameKey_WithAnotherQuestion_IsNewToTheUser()
+    {
+        var conn = new PqConnection();
+        var id = Ok(await Call(conn, "question.ask", Choice("First", new { key = "deploy-target" }))).GetProperty("id").GetString()!;
+        _posts.Store.MarkRead([PostOf(id).Id], null, clear: true);
+        Ok(await Call(conn, "question.ask", Choice("First", new { key = "deploy-target" })));
+        Assert.True(_posts.Store.Cleared(PostOf(id)));
+        Ok(await Call(conn, "question.ask", Choice("Second", new { key = "deploy-target" })));
+        Assert.False(_posts.Store.Cleared(PostOf(id)));
+        Assert.Null(PostOf(id).ReadAt);
     }
 
     [Fact]
@@ -386,6 +466,25 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
         Assert.Equal("answered", Ok(await asking).GetProperty("state").GetString());
     }
 
+    [Fact]
+    public async Task AChoiceWithFreeText_TakesTheUsersWords_WithAnOptionOrAlone()
+    {
+        var conn = new PqConnection();
+        foreach (var choices in new[] { new[] { "staging" }, [] })
+        {
+            var asked = Ok(await Call(conn, "question.ask", new
+            {
+                title = "Deploy where?",
+                questions = new[] { new { id = "env", kind = "choice", freeText = true, options = new[] { new { id = "staging", label = "Staging" }, new { id = "prod", label = "Production" } } } },
+            }));
+            var id = asked.GetProperty("id").GetString()!;
+            Ok(await Answer(id, new { answers = new { env = new { choices, text = "after lunch" } } }));
+            var got = Ok(await Call(conn, "question.wait", new { id, timeout = 5 })).GetProperty("answer").GetProperty("questions").GetProperty("env");
+            Assert.Equal(choices, got.GetProperty("choices").EnumerateArray().Select(c => c.GetString()));
+            Assert.Equal("after lunch", got.GetProperty("text").GetString());
+        }
+    }
+
     // ---- Edit -------------------------------------------------------------------------------------------
 
     private string File(string name, string content)
@@ -393,6 +492,17 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
         var path = Path.Combine(_root, name);
         System.IO.File.WriteAllText(path, content);
         return path;
+    }
+
+    [Fact]
+    public async Task OpenEdits_HaveTheirOwnLimit_SoAToolCanOpenEveryChangedFile()
+    {
+        var conn = new PqConnection();
+        for (var i = 0; i < ProgramQuestionService.MaxOpenEdits; i++)
+            Ok(await Call(conn, "edit.request", new { path = File($"f{i}.md", "x\n"), title = "Edit" }));
+        Assert.Equal((-32005, "rate-limited"), Err(await Call(conn, "edit.request", new { path = File("more.md", "x\n"), title = "Edit" })));
+        // Edits leave the questions their own allowance.
+        Ok(await Call(conn, "question.ask", Choice()));
     }
 
     [Fact]

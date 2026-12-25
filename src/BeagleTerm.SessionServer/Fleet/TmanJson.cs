@@ -46,6 +46,7 @@ internal sealed record TmanEntry(
         {
             MeasuredSince = TmanJson.Moved(q.MeasuredSince, by), StartNowAt = TmanJson.Moved(q.StartNowAt, by),
             PredictedStartAt = TmanJson.Moved(q.PredictedStartAt, by), PredictedEndAt = TmanJson.Moved(q.PredictedEndAt, by),
+            ReservedUntil = TmanJson.Moved(q.ReservedUntil, by),
         } : null,
     };
 }
@@ -69,7 +70,12 @@ internal sealed record TmanQueueing(
     DateTimeOffset? PredictedStartAt = null,
     DateTimeOffset? PredictedEndAt = null,
     long? ToComeMb = null,
-    long? RestPeakMb = null)
+    long? RestPeakMb = null,
+    // This tman gives the one start it shows people (`expectedStartAt`): PredictedStartAt is that, and null means it has none.
+    bool SaysStart = false,
+    // It holds the queue's reservation (later arrivals that would delay it wait), and until when at the latest.
+    bool Reserved = false,
+    DateTimeOffset? ReservedUntil = null)
 {
     public bool IsEmpty => this == new TmanQueueing();
 }
@@ -139,7 +145,9 @@ internal sealed record TmanQueueReport(
     IReadOnlyList<TmanQueue> Queues,
     TmanPhysical? Physical = null,
     TmanPressure? Pressure = null,
-    DateTimeOffset? Now = null)      // the machine's own clock when it answered
+    DateTimeOffset? Now = null,      // the machine's own clock when it answered
+    string? HostName = null,         // what the machine calls itself: a window's grant for a run there names it
+    bool TakesWindowGrants = false)  // it holds a window's public key, and lets only that window start a run past a protected waiter
 {
     /// <summary>The report with every time in it moved by <paramref name="by"/>: a machine whose clock is wrong wrote them all by it.</summary>
     public TmanQueueReport Shifted(TimeSpan by) => this with
@@ -180,6 +188,8 @@ internal static class TmanJson
         double? hostCores = null;
         long? hostMem = null;
         TmanCost? reserve = null;
+        string? hostName = null;
+        var takesGrants = false;
         TmanPhysical? physical = null;
         TmanPressure? pressure = null;
         if (root.TryGetProperty("host", out var host) && host.ValueKind == JsonValueKind.Object)
@@ -187,6 +197,8 @@ internal static class TmanJson
             hostCores = Num(host, "cores");
             hostMem = Long(host, "memMb");
             reserve = Cost(host, "userReserve");
+            hostName = Bound(Str(host, "name"), 255);
+            takesGrants = Bool(host, "takesWindowGrants");
             if (Prop(host, "pressure") is { ValueKind: JsonValueKind.Object } pr)
                 pressure = new TmanPressure(Bool(pr, "memory"), Bool(pr, "cpu"));
             if (Prop(host, "physical") is { ValueKind: JsonValueKind.Object } ph)
@@ -229,6 +241,8 @@ internal static class TmanJson
                     foreach (var e in holds.EnumerateArray())
                         if (e.ValueKind == JsonValueKind.Object && Str(e, "queue") == name && Entry(e, "admitted", name) is { } he)
                             entries.TryAdd(he.Id, he);
+                if (Prop(q, "reservation") is { ValueKind: JsonValueKind.Object } held && Str(held, "holderId") is { } holder && entries.TryGetValue(holder, out var first))
+                    entries[holder] = first with { Queueing = (first.Queueing ?? new TmanQueueing()) with { Reserved = true, ReservedUntil = When(held, "lapsesAt") } };
                 queues.Add(new TmanQueue(name,
                     Cost(q, "budget") ?? new TmanCost(0, 0),
                     Cost(q, "booked") ?? new TmanCost(0, 0),
@@ -242,7 +256,7 @@ internal static class TmanJson
                     MeasuredOf(q)));
             }
         }
-        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues, physical, pressure, Time(root, "now"));
+        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues, physical, pressure, Time(root, "now"), hostName, takesGrants);
     }
 
     /// <summary><c>tman ls --json</c>: the live runs and holds (finished ones are dropped).</summary>
@@ -343,6 +357,7 @@ internal static class TmanJson
     internal static TmanQueueing? QueueingOf(JsonElement e)
     {
         var predicted = Prop(e, "predicted") is { ValueKind: JsonValueKind.Object } p ? p : (JsonElement?)null;
+        var saysStart = Prop(e, "expectedStartAt") is not null;
         var q = new TmanQueueing(
             WaitedSeconds: Num(e, "waitedSeconds") is { } w and >= 0 ? w : null,
             Priority: Int(e, "priority") is int prio and >= -9 and <= 9 ? prio : null,
@@ -352,10 +367,12 @@ internal static class TmanJson
             WaitingOn: Bound(Str(e, "waitingOn"), 200),
             PredictedMemMb: predicted is { } pm && Long(pm, "memMb") is long mm and > 0 ? mm : null,
             PredictedCores: predicted is { } pc && Num(pc, "cores") is { } cc and > 0 ? cc : null,
-            PredictedStartAt: When(e, "predictedStartAt"),
+            PredictedStartAt: When(e, saysStart ? "expectedStartAt" : "predictedStartAt"),
             PredictedEndAt: When(e, "predictedEndAt"),
             ToComeMb: Long(e, "toComeMb") is long tc and >= 0 ? tc : null,
-            RestPeakMb: Long(e, "restPeakMb") is long rp and >= 0 ? rp : null);
+            RestPeakMb: Long(e, "restPeakMb") is long rp and >= 0 ? rp : null,
+            SaysStart: saysStart,
+            Reserved: Bool(e, "holdsReservation"));
         return q.IsEmpty ? null : q;
     }
 
@@ -407,17 +424,21 @@ internal static class TmanJson
 
     /// <summary>
     /// A run's repository for the window: its <c>repo</c> label (fleet-run and CI set one), else the last
-    /// segment of its project root or working directory — a name, never the path.
+    /// segment of its project root or working directory — a name, never the path, and only a folder's
+    /// (<see cref="NamesRepo"/>). None for an agent's place on a machine, whose folder is where BeagleTerm runs.
     /// </summary>
     internal static string? RepoOf(IReadOnlyDictionary<string, string> labels, string? projectRoot)
     {
-        if (labels.TryGetValue("repo", out var repo) && repo.Length > 0) return Bound(repo, 128);
-        if (string.IsNullOrWhiteSpace(projectRoot)) return null;
+        if (NamesRepo(labels)) return Bound(labels["repo"], 128);
+        if (string.IsNullOrWhiteSpace(projectRoot) || labels.ContainsKey("agentkind") || labels.GetValueOrDefault("kind") is "agent" or "subagent") return null;
         var trimmed = projectRoot.TrimEnd('/', '\\');
         var cut = trimmed.LastIndexOfAny(['/', '\\']);
         var name = cut >= 0 ? trimmed[(cut + 1)..] : trimmed;
         return name.Length > 0 ? Bound(name, 128) : null;
     }
+
+    /// <summary>Whether a run says which project it is: what tman's <c>prio --label repo=</c> finds it by.</summary>
+    internal static bool NamesRepo(IReadOnlyDictionary<string, string> labels) => labels.TryGetValue("repo", out var repo) && repo.Length > 0;
 
     /// <summary>The executable a command line starts with, without directory or extension.</summary>
     internal static string? ProgramOf(string? command) => Bound(ActivityClassifier.ProgramName(command), 64);

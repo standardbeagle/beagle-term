@@ -44,7 +44,14 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
     /// prompt ends the pipeline, so an execution that holds one is reported cancelled whether or not the engine saw the
     /// stop in time. Null for any other cancel, which carries none.
     /// </summary>
-    public volatile string? CancelReason;
+    public string? CancelReason => Volatile.Read(ref _cancelReason);
+    private string? _cancelReason;
+
+    /// <summary>
+    /// Records why the command was stopped. The first reason stays: a command that goes on after its prompt ended (a
+    /// <c>catch</c>, a <c>finally</c>) can ask again, and how that ends is not why it was stopped.
+    /// </summary>
+    public void RecordCancelReason(string reason) => Interlocked.CompareExchange(ref _cancelReason, reason, null);
 
     /// <summary>
     /// The folder the command's turn started in, set by the drain loop just before it runs; null while queued (and for
@@ -98,6 +105,18 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
     // transcript and on the wire. Reports and the settlement both run under this lock instead.
     private readonly object _reportLock = new();
 
+    // Under the report lock, so "it has ended" and "it is given up as still running" have one order.
+    private bool _ended;
+
+    /// <summary>
+    /// The command is over, its cleanup too, and the session is free again. From here nobody may report it as still
+    /// running (<see cref="TrySettle"/>'s <c>givingUp</c>); whoever calls this reports the ending next.
+    /// </summary>
+    public void MarkEnded()
+    {
+        lock (_reportLock) _ended = true;
+    }
+
     /// <summary>
     /// Runs <paramref name="report"/> (a transcript append and its notification) unless the
     /// execution has been settled, atomically with respect to <see cref="TrySettle"/>: no report
@@ -134,10 +153,15 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
     /// <see cref="TryReport"/> takes, so it is the last thing reported about this execution.
     /// False: someone already made it, and <paramref name="report"/> did not run.
     /// </summary>
-    public bool TrySettle(Action report)
+    /// <param name="report">The report, made under the lock.</param>
+    /// <param name="givingUp">The report says the command is still running. It is not made once the command has ended
+    /// (<see cref="MarkEnded"/>): looking before the report is not enough, because the report reads the disk first and
+    /// the command can end meanwhile. False then, with nothing settled: the command's own report follows.</param>
+    public bool TrySettle(Action report, bool givingUp = false)
     {
         lock (_reportLock)
         {
+            if (givingUp && _ended) return false;
             if (Interlocked.Exchange(ref _settled, 1) != 0) return false;
             report();
             return true;

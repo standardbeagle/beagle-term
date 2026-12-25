@@ -8,11 +8,27 @@ namespace BeagleTerm.SessionServer.Posts;
 /// <summary>A button on a post. <see cref="Effect"/>: <c>event</c>, <c>open-panel:&lt;id&gt;</c>, <c>open-file:&lt;path&gt;[:&lt;line&gt;]</c>, <c>command:&lt;line&gt;</c>.</summary>
 internal sealed record PostAction(string Id, string Label, string Effect);
 
-/// <summary>Who posted: the terminal its token proved, by name, the agent running in it, and its pane.</summary>
-internal sealed record PostFrom(string? ProcessId, string? Name, string? Agent, string? PaneId = null);
+/// <summary>
+/// Who posted: the terminal its token proved, by name, the agent running in it, and its pane; and the owner it proved by a
+/// secret, for a program that is another process next time.
+/// </summary>
+internal sealed record PostFrom(string? ProcessId, string? Name, string? Agent, string? PaneId = null, NoticeOwner? Owner = null);
 
-/// <summary>The user pressed one of a post's actions.</summary>
-internal sealed record PostPressed(string ActionId, DateTime At);
+/// <summary>
+/// The user pressed one of a post's actions. <see cref="Said"/>: what came of it, in words for the user, where the daemon asked the
+/// question itself (<see cref="PressOutcome"/>); null where the press only tells the poster.
+/// </summary>
+internal sealed record PostPressed(string ActionId, DateTime At, string? Said = null);
+
+/// <summary>
+/// What came of a press on a question this daemon asked itself: what to tell the user, or why nothing was done. A refused press is not
+/// recorded, so the question stands with its buttons.
+/// </summary>
+internal sealed record PressOutcome(string? Said, string? Refused)
+{
+    internal static PressOutcome Done(string said) => new(said, null);
+    internal static PressOutcome Refuse(string why) => new(null, why);
+}
 
 /// <summary>
 /// What a post asked for no longer applies, and why (<see cref="InboxRule"/> decides): <c>pressed</c>,
@@ -47,7 +63,12 @@ internal sealed record PostAsk(IReadOnlyList<PostOption> Options, IReadOnlyList<
 /// sent them. A frame's page (<c>data.html</c>) is held once per distinct page by <see cref="PageHash"/>, never in
 /// <see cref="Data"/>: every interview round is the same page.
 /// </summary>
-internal sealed record PostSurface(string Id, string Kind, string Placement, JsonElement Data, JsonElement Actions, string? PageHash = null);
+internal sealed record PostSurface(string Id, string Kind, string Placement, JsonElement Data, JsonElement Actions, string? PageHash = null)
+{
+    /// <summary>Whether <paramref name="other"/> shows the same, wherever it is placed.</summary>
+    internal bool Shows(PostSurface other) => Kind == other.Kind && PageHash == other.PageHash
+        && Data.GetRawText() == other.Data.GetRawText() && Actions.GetRawText() == other.Actions.GetRawText();
+}
 
 /// <summary>
 /// The user's answer: the action pressed (<c>answer</c> for a question, a surface action's id), the option ids
@@ -72,7 +93,7 @@ internal sealed record PostAnswer(string? ActionId, IReadOnlyList<string> Choice
 /// <item>Asking: <see cref="Actions"/> (buttons), a simple <see cref="Ask"/> (options and/or free text), or the
 /// surface's own actions and fields.</item>
 /// <item>Lifecycle: <see cref="State"/> <c>open</c> → <c>answered</c> | <c>dismissed</c> | <c>withdrawn</c>;
-/// <see cref="ReadAt"/>; <see cref="Resolved"/> (<see cref="InboxRule"/>); the <see cref="Answer"/>;
+/// <see cref="ReadAt"/>; <see cref="ClearedAt"/>; <see cref="Resolved"/> (<see cref="InboxRule"/>); the <see cref="Answer"/>;
 /// <see cref="DismissedAt"/> — out of the queue, kept as a record (a post that asked).</item>
 /// <item>Where: its project (<see cref="ProjectKey"/>), its poster (<see cref="From"/>), its
 /// <see cref="Thread"/> — the id its answer is queued under, shared by every round of one interview.</item>
@@ -109,8 +130,35 @@ internal sealed record Post(
     DateTime? DismissedAt = null,
     ProgramQuestion.PostRound? Round = null,
     string? Scope = null,
-    string? Demand = null)
+    string? Demand = null,
+    DateTime? PostedAt = null)
 {
+    /// <summary>
+    /// When the user took it off their lists without answering ("Mark read", "Clear"). Unlike <see cref="ReadAt"/>, which opening it
+    /// sets too: a question that was opened is still to be answered (<see cref="PostStore.Cleared"/>). Null in a file from before it
+    /// was kept, so a question that was open then is listed again.
+    /// </summary>
+    public DateTime? ClearedAt { get; init; }
+
+    /// <summary>
+    /// The client a question was dismissed on (<see cref="ClientKinds"/>). Its own field, because <see cref="Resolved"/> keeps the first
+    /// reason: of a question whose terminal had ended first, nothing said that the user took it away, or where.
+    /// </summary>
+    public string? DismissedOn { get; init; }
+
+    /// <summary>
+    /// The processes that asked under its <see cref="Key"/> before the one that does now: one that still waits is told that its question
+    /// was replaced, however late it comes. Null when there were none.
+    /// </summary>
+    public IReadOnlyList<string>? AskedBefore { get; init; }
+
+    /// <summary>
+    /// When what it says now was posted: a post replaced under its <see cref="Key"/> keeps its id and <see cref="CreatedAt"/>, and what the
+    /// user was writing was for the one before. Unlike <see cref="UpdatedAt"/> it stands when the post is read or settled. Null in a file
+    /// from before it was kept.
+    /// </summary>
+    public DateTime? PostedAt { get; init; } = PostedAt;
+
     /// <summary><see cref="Scope"/>: about the host as a whole (a server, a disk), not one project. Filed under <see cref="HostProjectKey"/>.</summary>
     internal const string HostScope = "host";
 
@@ -147,6 +195,30 @@ internal sealed record Post(
 
     [JsonIgnore]
     public string AnswerThread => Thread ?? PostAsks.ThreadOf(Id);
+
+    /// <summary>
+    /// Whether an answer to <paramref name="asked"/>, this post as it was read before, is one to what it asks now: it says the same and
+    /// is as open. By what it says, not by when it was written: one that a program posts again word for word is the same question, and
+    /// two that follow each other within one tick of the clock are not. Who hears the answer, how long it stands, where it is shown
+    /// and whether it was read may differ.
+    /// </summary>
+    internal bool StillAsks(Post asked)
+    {
+        if (ReferenceEquals(this, asked)) return true;
+        if (State != asked.State || (Asks && Resolved is null != asked.Resolved is null)) return false;
+        return Said(this) == Said(asked);
+
+        string Said(Post p) => JsonSerializer.Serialize(p with
+        {
+            From = asked.From, ReadAt = null, ClearedAt = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null, DismissedAt = null,
+            Answer = null, Cwd = null, Repo = null, Routing = null, AskedBefore = null,
+            Surface = p.Surface is null ? null : p.Surface with { Placement = "" },
+            Round = p.Round is null ? null : p.Round with
+            {
+                App = null, ExpiresAt = null, Bind = "", Pid = null, PidStart = null, WithdrawReason = null, OfAgent = false,
+            },
+        }, PostStore.Json);
+    }
 
     /// <summary>What it costs the store's byte bound (a surface's page is counted once per page, by the store).</summary>
     [JsonIgnore]

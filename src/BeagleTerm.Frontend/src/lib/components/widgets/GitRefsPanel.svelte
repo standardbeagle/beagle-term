@@ -5,6 +5,7 @@
    * tag) take a second press to confirm; a stash pop or apply that conflicts hands over to the
    * status panel's conflict view through `onChanged`.
    */
+  import When from '$lib/components/When.svelte';
   import type { GitClient } from '$lib/stores/git';
   import { formatRelativeTime } from './git-status';
   import {
@@ -101,13 +102,13 @@
   }
 
   function stashApply(s: GitStashEntry, pop: boolean) {
-    void run(pop ? 'git:stash:pop' : 'git:stash:apply', { index: s.index },
+    void run(pop ? 'git:stash:pop' : 'git:stash:apply', { index: s.index, hash: s.hash || undefined },
       pop ? `Popped stash@{${s.index}}` : `Applied stash@{${s.index}}`, 'The stash did not apply cleanly');
   }
 
   function stashDrop(s: GitStashEntry) {
     if (!confirmed(`drop:${s.hash || s.index}`)) return;
-    void run('git:stash:drop', { index: s.index }, `Dropped stash@{${s.index}}`, 'Drop failed');
+    void run('git:stash:drop', { index: s.index, hash: s.hash || undefined }, `Dropped stash@{${s.index}}`, 'Drop failed');
   }
 
   async function tagCreate() {
@@ -143,7 +144,7 @@
         <div class="ref-row">
           <span class="ref-name">stash@&#123;{s.index}&#125;</span>
           <span class="ref-subject" title={s.message}>{s.message}</span>
-          <span class="ref-date">{formatRelativeTime(s.date)}</span>
+          <span class="ref-date"><When at={s.date}>{formatRelativeTime(s.date)}</When></span>
           <button type="button" class="row-btn" disabled={!connected || busy} onclick={() => stashApply(s, true)} title="Apply and remove (git stash pop)">Pop</button>
           <button type="button" class="row-btn" disabled={!connected || busy} onclick={() => stashApply(s, false)} title="Apply and keep (git stash apply)">Apply</button>
           <button type="button" class="row-btn danger" disabled={!connected || busy} onclick={() => stashDrop(s)}>
@@ -169,7 +170,7 @@
           <span class="ref-name">{t.name}</span>
           <span class="ref-hash">{t.hash.slice(0, 7)}</span>
           <span class="ref-subject" title={t.message ?? ''}>{t.message ?? (t.isAnnotated ? '' : 'lightweight')}</span>
-          {#if t.date}<span class="ref-date">{formatRelativeTime(t.date)}</span>{/if}
+          {#if t.date}<span class="ref-date"><When at={t.date}>{formatRelativeTime(t.date)}</When></span>{/if}
           <button type="button" class="row-btn danger" disabled={!connected || busy} onclick={() => tagDelete(t)}>
             {armed === `tag:${t.name}` ? 'Confirm delete' : 'Delete'}
           </button>
@@ -187,7 +188,7 @@
           <span class="ref-hash">{e.shortHash}</span>
           <span class="ref-action">{e.action}</span>
           <span class="ref-subject" title={e.message}>{e.message}</span>
-          <span class="ref-date">{formatRelativeTime(e.date)}</span>
+          <span class="ref-date"><When at={e.date}>{formatRelativeTime(e.date)}</When></span>
           {#if onBranchAt}
             <button type="button" class="row-btn" disabled={!connected} onclick={() => onBranchAt?.(e.hash)} title="Create a branch at this commit">Branch here</button>
           {/if}

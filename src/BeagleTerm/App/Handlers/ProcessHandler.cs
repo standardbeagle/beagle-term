@@ -61,6 +61,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             ["process.output"] = "process:output",
             ["process.exited"] = "process:exited",
+            // How far a window's numbered keys have been shown by the program, sent ahead of the output that shows them.
+            ["process.typed"] = "process:typed",
             // An agent terminal waiting in tman's queue for an agent slot before its program starts
             // (docs/features/fleet-allocation.md); carries the spawn's correlationId and the program name only.
             ["process.slotWaiting"] = "process:slotWaiting",
@@ -108,6 +110,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // A /claude chat handed over to a terminal or came back (design §4.5, D8): the daemon's handover state,
             // including whether Back to chat may run now (`canReturn`).
             ["process.handover"] = "process:handover",
+            // A finished thread whose CLI the daemon stopped, or started again (chat-threads.md §4.3).
+            ["process.rest"] = "process:rest",
             // Where a /claude chat works changed (a turn's end, a git state that moved): §6.3.
             ["process.placeChanged"] = "process:placeChanged",
         }, registry: registry);
@@ -122,6 +126,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:spawn", HandleProcessSpawnAsync);
         register("process:input", HandleProcessInputAsync);
         register("process:take-unread", HandleTakeUnreadAsync);
+        register("process:typing", HandleTypingAsync);
         register("process:resize", HandleProcessResizeAsync);
         register("process:ack-output", HandleAckOutputAsync);
         register("process:kill", HandleProcessKillAsync);
@@ -140,6 +145,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:describe-work", HandleDescribeWorkAsync);
         register("process:resolve-path", HandleResolvePathAsync);
         register("process:settle-outcome", HandleSettleOutcomeAsync);
+        register("process:set-attention", HandleSetAttentionAsync);
         register("process:spawnInProject", HandleSpawnInProjectAsync);
         register("shell:list", HandleShellListAsync);
         register("process:look", HandleLookAsync);
@@ -148,6 +154,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:messages", HandleMessagesAsync);
         register("process:press-badge", HandlePressBadgeAsync);
         register("process:queue", HandleQueueAsync);
+        register("process:thread-diff", HandleThreadDiffAsync);
+        register("process:thread-hint", HandleThreadHintAsync);
         register("process:handover", HandleHandoverAsync);
         register("process:place", HandlePlaceAsync);
     }
@@ -314,6 +322,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (JsonPayload.String(payload, "kind") is { Length: > 0 and <= 32 } kind) rpcParams["kind"] = kind;
         // Declared long-lived (a watcher, a local server): the daemon books it as a service (LaunchBooking).
         if (payload.TryGetProperty("longLived", out var longLived) && longLived.ValueKind == JsonValueKind.True) rpcParams["longLived"] = true;
+        // Meant to keep running (a server started from Serve): run again by itself after the session server stopped it. The
+        // daemon decides (ComesBack); this hop only carries it.
+        if (payload.TryGetProperty("rerun", out var rerun) && rerun.ValueKind == JsonValueKind.True) rpcParams["rerun"] = true;
         // The page's word that the user clicked this launch (a template, a rerun): it starts without waiting for an agent
         // slot (SpawnAdmission). The page sets it on a click only; this hop only carries it.
         if (payload.TryGetProperty("byUser", out var byUser) && byUser.ValueKind == JsonValueKind.True) rpcParams["byUser"] = true;
@@ -322,7 +333,11 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (JsonPayload.String(payload, "respawnOf") is { Length: > 0 and <= 64 } respawnOf) rpcParams["respawnOf"] = respawnOf;
         // A restart of a terminal a stop or replace cut off: the daemon takes its ledger record and decides whether to
         // type the continuation once the agent is back at its prompt (ShutdownLedger). This hop only carries it.
-        if (JsonPayload.String(payload, "continueOf") is { Length: > 0 and <= 64 } continueOf) rpcParams["continueOf"] = continueOf;
+        if (JsonPayload.String(payload, "continueOf") is { Length: > 0 and <= 64 } continueOf)
+        {
+            rpcParams["continueOf"] = continueOf;
+            Window.Into(rpcParams); // only a window may go on as a cut-off terminal under another command
+        }
         // The tile this starts, and the process it takes the place of: the daemon starts a tile's command once, whichever
         // window asks (TileStarts). This hop only carries it.
         if (JsonPayload.String(payload, "startOf") is { Length: > 0 and <= 128 } startOf) rpcParams["startOf"] = startOf;
@@ -333,6 +348,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // A restart of a recovered /claude chat takes over that chat's prompt queue; the daemon decides whether it
         // drains (its --resume proven) or pauses. This hop only carries it.
         if (JsonPayload.String(payload, "adoptQueueOf") is { Length: > 0 and <= 64 } adoptQueueOf) rpcParams["adoptQueueOf"] = adoptQueueOf;
+        // A /claude chat's thread: the chat and the waiting message it is for. The daemon decides the folder and hands the
+        // message over (docs/design/chat-threads.md). This hop only carries them.
+        if (JsonPayload.String(payload, "threadOf") is { Length: > 0 and <= 64 } threadOf) rpcParams["threadOf"] = threadOf;
+        if (JsonPayload.String(payload, "threadItem") is { Length: > 0 and <= 64 } threadItem) rpcParams["threadItem"] = threadItem;
         // The user's auto-continue setting, a fact: false keeps the daemon from continuing what it restarts.
         if (payload.TryGetProperty("autoContinue", out var autoContinue) && autoContinue.ValueKind == JsonValueKind.False)
             rpcParams["autoContinue"] = false;
@@ -649,10 +668,18 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         var turnStart = payload.TryGetProperty("turnStart", out var turnEl) && turnEl.ValueKind == JsonValueKind.True;
         // typist: the terminal block that typed it, which may get unread keys back (process:take-unread).
         var typist = TypistOf(payload);
-        object rpcParams = turnStart ? new { processId, data, turnStart }
+        // answers: the program's question a terminal's own reply answers; the daemon passes one reply to each on.
+        // typed: the key's number, so the page may send it again when no answer came; its answer goes back to the page.
+        var numbered = typist is not null && payload.TryGetProperty("typed", out var typed) && typed.ValueKind == JsonValueKind.Object;
+        object rpcParams = numbered ? new { processId, data, typist, typed = payload.GetProperty("typed") }
+            : turnStart ? new { processId, data, turnStart }
+            : payload.TryGetProperty("answers", out var answers) && answers.ValueKind == JsonValueKind.Object ? new { processId, data, typist, answers }
             : typist is not null ? new { processId, data, typist }
             : new { processId, data };
-        var reply = await _pipeline.CallAsync(bridge, "process.input", rpcParams, scope);
+        // No answer to a write that went out: the program may have it. Without a code the chat took it for not sent, and
+        // asked the user a question the program had the answer to. A numbered key goes again under its number, and is typed once.
+        var reply = await _pipeline.CallAsync(bridge, "process.input", rpcParams, scope,
+            unansweredCode: numbered ? BridgeRequestPipeline.Unreachable : BridgeRefusals.DeliveryUncertainCode);
         // The daemon's own refusal names the process: the daemon reached it and said no. Its code
         // and holder ride along as the attach path's do, so the chat can say WHY it was not sent.
         if (reply.IsRefused)
@@ -660,10 +687,53 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             var holder = BridgeRefusals.HolderClientId(reply.Refusal);
             var code = holder is not null ? BridgeRefusals.HeldElsewhereCode
                 : BridgeRefusals.IsProcessNotFound(reply.Refusal, processId) ? BridgeRefusals.ProcessNotFoundCode
-                : BridgeRefusals.InputRefusalCode(reply.Refusal);
+                : BridgeRefusals.InputRefusalCode(reply.Refusal)
+                // The page sends a numbered key again after a lost link, or an upgrade that did nothing with it; after no other refusal.
+                ?? (!numbered ? null : BridgeRefusals.IsUpgrading(reply.Refusal) ? BridgeRefusals.UpgradingCode : BridgeRefusals.RefusedCode);
             scope.Error(reply.Refusal!.Message ?? "process.input failed", code,
-                Fields(("processId", processId), ("holderClientId", holder)));
+                Fields(("processId", processId), ("holderClientId", holder), ("typedThrough", BridgeRefusals.TypedThrough(reply.Refusal))));
         }
+        else if (numbered && !reply.Answered && reply.TryGetResult(out var result))
+        {
+            // Without `typed` in it, the session server is an older one that does not know the number: never sent again.
+            _sender.ReplyAs("process:input-ack", ids, new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["processId"] = processId,
+                ["typed"] = result.TryGetProperty("typed", out var taken) && taken.ValueKind == JsonValueKind.Object ? (object)taken : null,
+            });
+        }
+    }
+
+    /// <summary>What a key typed now would show and go to (<c>process.typing</c>). Behind the keys already sent.</summary>
+    private async Task HandleTypingAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:typing", ids);
+        var processId = ProcessIdOf(payload);
+        if (processId is null)
+        {
+            scope.Error("Missing required 'processId' parameter");
+            return;
+        }
+        var bridge = await GetConnectedBridgeForInputAsync(sessionManagerId, processId, scope);
+        if (bridge is null) return;
+        var reply = await _pipeline.CallAsync(bridge, "process.typing", new { processId, typist = TypistOf(payload) }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result))
+        {
+            scope.Error("process.typing failed",
+                BridgeRefusals.IsProcessNotFound(reply.Refusal, processId) ? BridgeRefusals.ProcessNotFoundCode : BridgeRefusals.RefusedCode);
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId,
+            ["shows"] = result.TryGetProperty("shows", out var shows) ? shows.GetString() : null,
+            ["place"] = result.TryGetProperty("place", out var place) ? place.GetString() : null,
+            ["at"] = result.TryGetProperty("at", out var at) && at.ValueKind == JsonValueKind.Object ? (object)at : null,
+            ["shown"] = result.TryGetProperty("shown", out var shown) && shown.ValueKind == JsonValueKind.Object ? (object)shown : null,
+        });
     }
 
     private static string? TypistOf(JsonElement payload) =>
@@ -928,7 +998,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             var code = holder is not null ? BridgeRefusals.HeldElsewhereCode
                 : answeredByNamedHost && BridgeRefusals.IsProcessNotFound(reply.Refusal, processId)
                     ? BridgeRefusals.ProcessNotFoundCode
-                    : null;
+                    : BridgeRefusals.InputRefusalCode(reply.Refusal) == BridgeRefusals.ChatRestingCode
+                        ? BridgeRefusals.ChatRestingCode : null;
             scope.Error(reply.Refusal!.Message ?? "process.attach failed", code,
                 Fields(("holderClientId", holder)));
             return;
@@ -1125,11 +1196,12 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (Str("processId") is { Length: > 0 and <= 128 } processId) args["processId"] = processId;
         if (Str("fallbackCwd") is { Length: > 0 and <= 4096 } fallback) args["fallbackCwd"] = fallback;
 
-        var reply = await _pipeline.SendAsync(sessionManagerId, "process.resolvePath", args, scope);
+        var reply = await _pipeline.SendHostWorkAsync(sessionManagerId, "process.resolvePath", args, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
-            scope.Error(reply.Refusal!.Message ?? "process.resolvePath failed");
+            // With its code: a caller goes on with the path as typed unless it is told the folder is on another host.
+            scope.Error(reply.Refusal!.Message ?? "process.resolvePath failed", BridgeRefusals.DataString(reply.Refusal, "code"));
             return;
         }
         if (!reply.TryGetResult(out var result))
@@ -1171,6 +1243,39 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId });
+    }
+
+    /// <summary>
+    /// <c>process:set-attention {processId, clear}</c> or <c>{processId, ignored}</c> → <c>process.setAttention</c> on the
+    /// host the terminal is on: the user cleared the ask they were shown, or ignores the terminal. The daemon decides what
+    /// that hides (its <c>WaitAttention</c>); the reply carries the <c>attention</c> that holds now.
+    /// </summary>
+    private async Task HandleSetAttentionAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.ForMethod(_sender, "process:set-attention", ids);
+        var processId = ProcessIdOf(payload);
+        var args = new Dictionary<string, object?> { ["processId"] = processId };
+        if (payload.TryGetProperty("clear", out var c) && c.ValueKind == JsonValueKind.Number && c.TryGetInt64(out var ask)) args["clear"] = ask;
+        if (payload.TryGetProperty("ignored", out var i) && i.ValueKind is JsonValueKind.True or JsonValueKind.False) args["ignored"] = i.GetBoolean();
+        if (processId is null || args.Count != 2)
+        {
+            scope.Error("Missing 'processId', or not one of 'clear' and 'ignored'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(SessionManagerIdOf(ids), "process.setAttention", Window.Into(args), scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "process.setAttention failed", reply.Refusal.Code == -32601 ? "unsupported" : null);
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId,
+            ["cleared"] = reply.Result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("cleared", out var done) && done.ValueKind == JsonValueKind.True,
+            ["attention"] = reply.Result is { ValueKind: JsonValueKind.Object } a && a.TryGetProperty("attention", out var now) ? now : null,
+        });
     }
 
     /// <summary>
@@ -1264,6 +1369,55 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             scope.Error(reply.Refusal?.Message ?? "process.place failed",
                 reply.Refusal?.Code == -32601 ? "unsupported" : null);
+            return;
+        }
+        scope.Result(MessageSenderReplyExtensions.Flatten(result));
+    }
+
+    /// <summary>
+    /// <c>process:thread-diff {processId, itemId}</c> → <c>process.threadDiff</c> on the chat's host: what the thread of that
+    /// chat changed in its own folder. Answered <c>{diff, truncated, branch}</c>.
+    /// </summary>
+    private async Task HandleThreadDiffAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:thread-diff", ids);
+        if (ProcessIdOf(payload) is not { } processId || JsonPayload.String(payload, "itemId") is not { Length: > 0 } itemId)
+        {
+            scope.Error("Missing required 'processId' and/or 'itemId' parameter");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.threadDiff",
+            new Dictionary<string, object?> { ["processId"] = processId, ["itemId"] = itemId }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(reply.Refusal?.Message ?? "The changes could not be read.");
+            return;
+        }
+        scope.Result(MessageSenderReplyExtensions.Flatten(result));
+    }
+
+    /// <summary>
+    /// <c>process:thread-hint {processId, text}</c> → <c>process.threadHint</c> on the chat's host: whether text still being
+    /// typed looks like separate work. Answered <c>{title}</c>. Cancellable: the page asks again when the text changes.
+    /// </summary>
+    private async Task HandleThreadHintAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.ForMethod(_sender, "process:thread-hint", ids);
+        if (ProcessIdOf(payload) is not { } processId || JsonPayload.String(payload, "text") is not { Length: > 0 } text)
+        {
+            scope.Error("Missing required 'processId' and/or 'text' parameter");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(SessionManagerIdOf(ids), "process.threadHint",
+            new Dictionary<string, object?> { ["processId"] = processId, ["text"] = text }, scope, GuiRequestCancellation.Token);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(reply.Refusal?.Message ?? "The text could not be checked.");
             return;
         }
         scope.Result(MessageSenderReplyExtensions.Flatten(result));
@@ -1410,7 +1564,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// <c>nameSource</c> reads as an old daemon's spawn name, and the phone fell back to naming the terminal itself.
     /// </summary>
     internal static readonly string[] ActivityRowFields =
-        ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "phase",
+        ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "stateSince", "phase",
          "startedAt", "lastOutputAt", "evidence", "background", "tags", "readonly", "ended", "badges", "programStatus", "agent",
          "title", "mail", "status", "progress", "progressState", "userVars", "outcome", "project", "folder", "pane",
          // Who holds it, as THIS window sees it (the daemon's ProcessHolding): a "held in another window" card re-checks it.
@@ -1420,7 +1574,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
          // Its activity is flowing (ActivityFlow): the working ring turns. process:flow carries the changes after this.
          "flowing",
          // Is it stuck, and on what (the daemon's ActivityWhy), and the newest sign of life it is measured from.
-         "why", "lastActivityAt"];
+         "why", "lastActivityAt",
+         // What the user cleared or ignored of its wait (WaitAttention): without it a reload brings a cleared entry back.
+         "attention"];
 
     /// <summary>
     /// <c>process:messages {processId}</c> → <c>msg.waiting</c>: the messages that wait unread in a terminal's mailbox,

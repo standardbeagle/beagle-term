@@ -18,8 +18,8 @@ public sealed class LocalServerStartTests
     private static DetachedProcess SlowServer(string go)
     {
         var psi = OperatingSystem.IsWindows()
-            ? new ProcessStartInfo("powershell.exe") { ArgumentList = { "-NoProfile", "-Command", $"while (-not (Test-Path -LiteralPath '{go}')) {{ Start-Sleep -Milliseconds 50 }}; 'the-socket'; Start-Sleep 60" } }
-            : new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", $"while [ ! -e '{go}' ]; do sleep 0.05; done; echo the-socket; exec sleep 60" } };
+            ? new ProcessStartInfo("powershell.exe") { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "-NoProfile", "-Command", $"while (-not (Test-Path -LiteralPath '{go}')) {{ Start-Sleep -Milliseconds 50 }}; 'the-socket'; Start-Sleep 60" } }
+            : new ProcessStartInfo("/bin/sh") { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "-c", $"while [ ! -e '{go}' ]; do sleep 0.05; done; echo the-socket; exec sleep 60" } };
         psi.RedirectStandardOutput = psi.RedirectStandardError = psi.RedirectStandardInput = true;
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
@@ -64,6 +64,59 @@ public sealed class LocalServerStartTests
         }
     }
 
+    /// <summary>One that says its problem until <paramref name="go"/> exists, then serves, or ends when <paramref name="serves"/> is false.</summary>
+    private static DetachedProcess HeldServer(string go, bool serves)
+    {
+        var line = BeagleTerm.Store.StoreProblemLine.Write("close the other program");
+        var psi = OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("powershell.exe") { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "-NoProfile", "-Command", $"while (-not (Test-Path -LiteralPath '{go}')) {{ '{line}'; Start-Sleep -Milliseconds 100 }}; {(serves ? "'the-socket'; Start-Sleep 60" : "exit 5")}" } }
+            : new ProcessStartInfo("/bin/sh") { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "-c", $"while [ ! -e '{go}' ]; do echo '{line}'; sleep 0.1; done; {(serves ? "echo the-socket; exec sleep 60" : "exit 5")}" } };
+        psi.RedirectStandardOutput = psi.RedirectStandardError = psi.RedirectStandardInput = true;
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        return DetachedProcess.FromManaged(psi);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OneThatSaysWhatItWaitsFor_IsWaitedFor_AndItsReasonIsKeptUntilOneServes(bool serves)
+    {
+        using var dir = TestTempDir.Create("held");
+        var go = dir.File("go");
+        var starts = new LocalServerStart(() => HeldServer(go, serves));
+        var said = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        starts.Changed += (_, _) => { if (starts.Problem is not null) said.TrySetResult(); };
+        var server = starts.GetOrStart();
+        try
+        {
+            var waiting = starts.WaitAsync(server, TestTimeouts.Hang, default);
+            await said.Task.WaitAsync(TestTimeouts.Hang);
+            Assert.Equal("close the other program", starts.Problem);
+            Assert.False(waiting.IsCompleted);
+
+            await File.WriteAllTextAsync(go, "");
+            var (line, mine) = await waiting;
+            Assert.True(mine);
+            if (serves)
+            {
+                Assert.Equal("the-socket", LocalSessionBridge.SocketPathOf(server.Process, line, server.Said.Problem));
+                Assert.Null(starts.Problem);
+                return;
+            }
+            var why = Assert.Throws<LocalServerUnavailableException>(() => LocalSessionBridge.SocketPathOf(server.Process, line, server.Said.Problem));
+            Assert.Equal("close the other program", why.Message);
+            Assert.Equal("close the other program", starts.Problem);
+            starts.Served();
+            Assert.Null(starts.Problem);
+        }
+        finally
+        {
+            try { server.Process.Kill(); } catch (InvalidOperationException) { }
+            server.Process.Dispose();
+        }
+    }
+
     [Fact]
     public async Task TheUsersRestart_EndsThatOne_AndTheNextAttemptStartsAnother()
     {
@@ -94,8 +147,8 @@ public sealed class LocalServerStartTests
     {
         var starts = new LocalServerStart(() =>
         {
-            var psi = OperatingSystem.IsWindows() ? new ProcessStartInfo("cmd.exe") { ArgumentList = { "/c", "exit 1" } }
-                : new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", "exit 1" } };
+            var psi = OperatingSystem.IsWindows() ? new ProcessStartInfo("cmd.exe") { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "/c", "exit 1" } }
+                : new ProcessStartInfo("/bin/sh") { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "-c", "exit 1" } };
             psi.RedirectStandardOutput = psi.RedirectStandardError = psi.RedirectStandardInput = true;
             psi.UseShellExecute = false;
             return DetachedProcess.FromManaged(psi);

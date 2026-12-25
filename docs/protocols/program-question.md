@@ -259,7 +259,7 @@ One `hello` serves every protocol on the endpoint:
 
 ```
 → {"jsonrpc":"2.0","id":1,"method":"hello","params":{"token":"…"}}
-← {"jsonrpc":"2.0","id":1,"result":{"terminal":"BeagleTerm","protocols":{"question":{"revision":"0.1","kinds":["choice","multi","text","confirm","beagleterm.scale","beagleterm.rank"],"limits":{"message":65536,"body":16384,"questions":8,"options":8,"open":16,"expires":604800}},"edit":{"revision":"0.1","views":["file","diff"],"diffAgainst":["path","git"],"limits":{"editBytes":1048576,"inlineBytes":1048576,"open":8}}}}}
+← {"jsonrpc":"2.0","id":1,"result":{"terminal":"BeagleTerm","protocols":{"question":{"revision":"0.1","kinds":["choice","multi","text","confirm","beagleterm.scale","beagleterm.rank"],"limits":{"message":1048576,"body":16384,"questions":8,"options":8,"open":4,"expires":604800}},"edit":{"revision":"0.1","views":["file","diff"],"diffAgainst":["path","git"],"limits":{"editBytes":1048576,"inlineBytes":262144,"open":8}}}}}
 ```
 
 - `protocols`: one entry for each protocol the endpoint implements,
@@ -366,8 +366,8 @@ Each element of `questions`:
 
 The kinds:
 
-- **`choice`**: one option. With `freeText`, the user can choose an option
-  or write their own answer instead.
+- **`choice`**: one option. With `freeText`, the user can choose an option,
+  write their own answer instead, or add text to the option they choose.
 - **`multi`**: any number of options between `min` and `max`. With
   `freeText`, the user can add text as well.
 - **`text`**: free text only.
@@ -1251,9 +1251,13 @@ The draft's open questions were settled on review as follows:
 
 ## Appendix A: BeagleTerm reference implementation
 
-This appendix is informative. It describes how BeagleTerm will implement
-the protocol on top of the post model (PR #63) and what has to change.
-None of it is required of other terminals.
+This appendix is informative. It describes how BeagleTerm implements the
+protocol using posts. Each daemon provides a separate listener for
+`question.*` and `edit.*`, authenticated with a per-process token.
+BeagleTerm ships `program-ask` and `bctl ask` and sets
+`PROGRAM_QUESTION_SOCKET`, `PROGRAM_QUESTION_TOKEN` and
+`PROGRAM_QUESTION_ASK` in daemon-managed terminals. Other terminals need
+not use this implementation.
 
 ### Where it lives
 
@@ -1271,7 +1275,9 @@ so they get no variables and fall back as described in
 
 ### Mapping
 
-| Protocol | BeagleTerm today | Change needed |
+The last column states the design BeagleTerm implements, not open work: the listener, the second token, rounds, and expiry are shipped. One difference: rounds use their own `PostRound` record beside `PostAsk`, and `PostAsk` holds a single question.
+
+| Protocol | Baseline | Design |
 | --- | --- | --- |
 | Endpoint | The daemon socket speaks the full RPC behind a `.key` handshake. | A **separate listener** per daemon that speaks only `hello`, `question.*` and `edit.*`, and authenticates by token alone. It refuses peers it can identify as forwarders. Its path comes from `BeagleTermPaths` / `SocketPathBuilder` (per instance, within the `sun_path` limits). The Windows local daemon uses a named pipe. The full RPC never becomes reachable with only a question token. |
 | Token | `BEAGLE_PROCESS_TOKEN`, per process (`ProcessTokens`), redacted live from output. | A **second token per process**, `PROGRAM_QUESTION_TOKEN`, issued and revoked together with the process token, and added to the same redaction. It is separate because the process token carries far more authority: mailbox, typing into terminals, surfaces. `PtyEnvironment` sets both variables. |

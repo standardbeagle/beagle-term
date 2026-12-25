@@ -14,6 +14,7 @@
    * here. The daemon of the posting terminal's host owns every notice; this only renders and sends
    * the user's acts.
    */
+  import When from '$lib/components/When.svelte';
   import { tick, untrack } from 'svelte';
   import { notices, type Notice } from '$lib/stores/posts.svelte';
   import { noticeColumn } from '$lib/stores/notice-column.svelte';
@@ -91,8 +92,8 @@
     <span class="name">{name}</span>
     <span class="count">{unread.length ? `${unread.length} unread` : list.length || lists.earlier.length ? 'all read' : 'no notices'}</span>
     <span class="grow"></span>
-    {#if unread.length}
-      <button type="button" class="link" onclick={() => void notices.markRead(list).then(report)}>Mark all read</button>
+    {#if list.some((n) => !n.cleared)}
+      <button type="button" class="link" onclick={() => void notices.clear(list).then(report)}>Mark all read</button>
     {/if}
     {#if list.length}
       <button type="button" class="link" data-testid="notices-dismiss-all" onclick={() => void notices.dismiss(list).then(report)}>Dismiss all</button>
@@ -138,7 +139,7 @@
             <span class="dot" aria-hidden="true"></span>
             <span class="kind" class:warn={n.severity !== 'info'}>{KIND_WORD[n.kind]}</span>
             <span class="grow"></span>
-            <span class="when">{ago(n.updatedAt, railClock.now)}</span>
+            <span class="when"><When at={n.updatedAt}>{ago(n.updatedAt, railClock.now)}</When></span>
           </span>
           <span class="t">{headline}</span>
           {#if tldr}<span class="tldr" data-testid="notice-tldr">{tldr}</span>{/if}

@@ -13,8 +13,11 @@ namespace BeagleTerm.Tests.Hygiene;
 /// source to the shape that makes it true: every mention of the seams sits inside <c>#if STATEWALK_SEAMS</c>, and only
 /// the Statewalk configuration defines the symbol.
 /// </summary>
-public class StatewalkSeamsAbsentTests
+public partial class StatewalkSeamsAbsentTests
 {
+    [GeneratedRegex(@"\bStatewalkSeams\.At\(\s*""([^""]+)""\s*\)")]
+    private static partial Regex PausePoint();
+
     private static Assembly Daemon => typeof(BeagleTerm.SessionServer.SessionServer).Assembly;
 
     [Fact]
@@ -29,7 +32,17 @@ public class StatewalkSeamsAbsentTests
     {
         // Metadata names are UTF-8, string literals (the pause points' names) UTF-16: neither may be in the file.
         var bytes = File.ReadAllBytes(Daemon.Location);
-        foreach (var needle in new[] { "StatewalkSeams", "fleet.own.beforeRestore", "fleet.route.owned", "fleet.lease.proven", "post.answer.addressed", "process.spawn.claimed", "process.spawn.recorded", "surface.action.checked" })
+        var points = Directory.EnumerateFiles(Path.Combine(RepoRoot(), "src", "BeagleTerm.SessionServer"), "*.cs", SearchOption.AllDirectories)
+            .Where(f => Path.GetFileName(f) != "StatewalkSeams.cs" && !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
+            .SelectMany(f =>
+            {
+                var source = File.ReadAllText(f);
+                var named = PausePoint().Matches(source);
+                Assert.True(named.Count == Regex.Count(source, "StatewalkSeams"), $"{f} names StatewalkSeams other than as `StatewalkSeams.At(\"name\")`, so this test cannot look for that pause point.");
+                return named;
+            }).Select(m => m.Groups[1].Value).Distinct(StringComparer.Ordinal).ToList();
+        Assert.True(points.Count > 0, "found no pause points in the source: this test is no longer looking where they are");
+        foreach (var needle in points.Prepend("StatewalkSeams"))
         {
             Assert.Equal(-1, bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(needle)));
             Assert.Equal(-1, bytes.AsSpan().IndexOf(Encoding.Unicode.GetBytes(needle)));

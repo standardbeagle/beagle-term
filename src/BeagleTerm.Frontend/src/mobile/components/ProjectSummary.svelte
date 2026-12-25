@@ -9,6 +9,8 @@
    * for a thumb: whole rows are the targets (at least 44px), the time split and run history are drawn wide enough to
    * read, and an agent or a prompt's turn opens its terminal in one tap.
    */
+  import { ASKS_UNKNOWN, askText } from '$lib/utils/ask-text';
+  import When from '$lib/components/When.svelte';
   import { cardAgent } from '$lib/utils/card-identity';
   import { onDestroy, untrack } from 'svelte';
   import type { ProjectView, PromptChoice } from '$lib/types/project-summary';
@@ -133,12 +135,12 @@
             data-testid="mobile-summary-ask" data-process-id={term.processId}>
             <span class="ring" aria-hidden="true"><StateRing state="needs-input" announce={false} /></span>
             <span class="who">
-              <span class="ask">{prompt?.question ?? term.why?.detail ?? 'It asks something in its terminal.'}</span>
+              <span class="ask">{prompt?.question ?? askText(term.why?.detail) ?? ASKS_UNKNOWN}</span>
               <span class="muted small">
                 {term.name}{term.agent ? ` · ${cardAgent(term.agent).label}` : ''}{term.stateSinceMs !== null ? ` · waiting ${durationText(now - term.stateSinceMs)}` : ''}
                 {#if term.hostKey !== 'local'} · {hostLabelOf(term.hostKey, term.hostLabel)}{/if}
               </span>
-              <span class="answer" class:quiet={prompt !== null}>{prompt ? 'Open its terminal' : 'Answer in its terminal'}</span>
+              <span class="answer" class:quiet={prompt !== null}>Open its terminal</span>
             </span>
             <span class="go" aria-hidden="true">›</span>
           </button>
@@ -159,7 +161,7 @@
             {#if t.needsInputSinceMs !== null}
               <strong class="attention">now, for {durationText(now - t.needsInputSinceMs)}</strong>
             {:else if t.lastNeedsInputAtMs !== null}
-              last {agoText(t.lastNeedsInputAtMs, now)}
+              last <When at={t.lastNeedsInputAtMs}>{agoText(t.lastNeedsInputAtMs, now)}</When>
             {:else}
               not since the session server started
             {/if}
@@ -243,28 +245,28 @@
       {:else}
         <div class="spark"><ProjectRunSparkline runs={view.checks.recent} width={300} height={48} /></div>
         <ul class="plain">
-          {#each view.checks.trends as tr (tr.kind + '/' + tr.tool)}
+          {#each view.checks.trends as tr (tr.hostKey + '/' + tr.kind + '/' + tr.tool)}
             <li class="line" data-testid="mobile-summary-trend" data-direction={tr.direction}>
               <span class="name">{tr.kind}{tr.tool ? ` (${tr.tool})` : ''}</span>
               <span class="dots" aria-hidden="true">{#each tr.outcomes as o, i (i)}<span class="dot state-{o}"></span>{/each}</span>
-              <span class="muted small">{tr.passedRuns}/{tr.runs} passed · median {durationText(tr.medianDurationMs)} · {TREND_WORD[tr.direction]}</span>
+              <span class="muted small">{tr.passedRuns}/{tr.runs} passed · median {durationText(tr.medianDurationMs)} · {TREND_WORD[tr.direction]}{tr.hostKey !== 'local' ? ` · ${hostLabelOf(tr.hostKey, tr.hostLabel)}` : ''}</span>
             </li>
           {/each}
         </ul>
         {#if view.checks.flaky.length > 0}
           <h4>Flaky suspects</h4>
           <ul class="plain">
-            {#each view.checks.flaky as f (f.tool + '/' + f.name)}
+            {#each view.checks.flaky as f (f.hostKey + '/' + f.tool + '/' + f.name)}
               <li class="line"><span class="mono name">{f.name}</span>
-                <span class="muted small">failed {f.failures} of {f.runs} runs · last {agoText(f.lastFailedAtMs, now)}</span></li>
+                <span class="muted small">failed {f.failures} of {f.runs} runs · last <When at={f.lastFailedAtMs}>{agoText(f.lastFailedAtMs, now)}</When>{f.hostKey !== 'local' ? ` · ${hostLabelOf(f.hostKey, f.hostLabel)}` : ''}</span></li>
             {/each}
           </ul>
         {/if}
         <h4>Recent runs</h4>
         <ul class="plain">
-          {#each view.checks.recent.slice(0, 5) as r (r.id)}
+          {#each view.checks.recent.slice(0, 5) as r (r.hostKey + '/' + r.id)}
             <li class="line state-{r.state}" data-testid="mobile-summary-run">
-              <span class="name">{runText(r)}</span><span class="muted small">{agoText(r.startedAtMs, now)}</span>
+              <span class="name">{runText(r)}</span><span class="muted small"><When at={r.startedAtMs}>{agoText(r.startedAtMs, now)}</When>{r.hostKey !== 'local' ? ` · ${hostLabelOf(r.hostKey, r.hostLabel)}` : ''}</span>
             </li>
           {/each}
         </ul>
@@ -279,7 +281,7 @@
           <span class="muted small">{plural(f.agents, 'agent')}, {plural(f.terminals, 'terminal')}{f.hostKey !== 'local' ? ` · ${hostLabelOf(f.hostKey, f.hostLabel)}` : ''}</span>
           {#if f.lastCommit}
             <span class="small"><span class="mono">{f.lastCommit.sha.slice(0, 7)}</span> {f.lastCommit.subject}
-              <span class="muted">{agoText(f.lastCommit.atMs, now)}</span></span>
+              <span class="muted"><When at={f.lastCommit.atMs}>{agoText(f.lastCommit.atMs, now)}</When></span></span>
           {/if}
         </div>
       {:else}
@@ -304,7 +306,7 @@
             <button type="button" class="row" aria-expanded={expanded} onclick={() => toggle(id)}>
               <span class="who">
                 <span class="name prompt">{promptHeadline(turn.prompt)}</span>
-                <span class="muted small">{turn.agent ?? 'agent'} · {agoText(turn.promptAtMs, now)} · {TURN_OUTCOME_WORD[turn.outcome]}</span>
+                <span class="muted small">{turn.agent ?? 'agent'} · <When at={turn.promptAtMs}>{agoText(turn.promptAtMs, now)}</When> · {TURN_OUTCOME_WORD[turn.outcome]}</span>
               </span>
               <span class="go" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
             </button>
@@ -349,7 +351,7 @@
       {/if}
     </section>
 
-    {#if answeredAt !== null}<p class="muted small as-of">Updated {agoText(answeredAt, now)}</p>{/if}
+    {#if answeredAt !== null}<p class="muted small as-of">Updated <When at={answeredAt}>{agoText(answeredAt, now)}</When></p>{/if}
   {/if}
 </div>
 

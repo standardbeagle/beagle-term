@@ -14,6 +14,7 @@
 import type { Component } from 'svelte';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import { loadWithRetry } from '$lib/utils/load-retry';
+import type { OnPanelData } from '$lib/utils/read-order';
 import { createGitClient, type GitTarget } from '$lib/stores/git';
 import { createCodeIntelClient } from '$lib/stores/code-intel.svelte';
 import { createHttpPanelClient, HTTP_RESTORE_METHOD, HTTP_WIDGET_KIND, restoreArgs } from '$lib/stores/http-client';
@@ -52,7 +53,7 @@ export interface PanelWidgetProps {
   data: Record<string, unknown>;
   client: PanelClient;
   connected?: boolean;
-  onData?: (data: Record<string, unknown>) => void;
+  onData?: OnPanelData;
   /** Open a file on the panel's host (relative paths are the widget's to resolve). */
   onOpen?: (path: string, line?: number) => void;
   /** Open another panel on the same binding: a module's summary from the module map. */
@@ -86,7 +87,8 @@ const GIT_TITLES: Record<string, string> = {
   gitDag: 'git graph',
   gitBlame: 'git blame',
   gitBisect: 'git bisect',
-  gitConflict: 'git conflicts'
+  gitConflict: 'git conflicts',
+  gitHistory: 'rebase preview'
 };
 
 const GIT_LOADERS: Record<string, () => Promise<{ default: PanelWidgetComponent }>> = {
@@ -94,7 +96,8 @@ const GIT_LOADERS: Record<string, () => Promise<{ default: PanelWidgetComponent 
   gitDag: () => import('$lib/components/widgets/GitDagWidget.svelte'),
   gitBlame: () => import('$lib/components/widgets/GitBlameWidget.svelte'),
   gitBisect: () => import('$lib/components/widgets/GitBisectWidget.svelte'),
-  gitConflict: () => import('$lib/components/widgets/GitConflictWidget.svelte')
+  gitConflict: () => import('$lib/components/widgets/GitConflictWidget.svelte'),
+  gitHistory: () => import('$lib/components/widgets/GitHistoryWidget.svelte')
 };
 
 function gitKind(kind: string): PanelKindDef {

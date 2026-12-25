@@ -110,7 +110,7 @@ internal sealed class AcpConnection : IDisposable
 
         var startInfo = new ProcessStartInfo
         {
-            FileName = executable,
+            FileName = BeagleTerm.Utilities.LaunchDirectory.Program(executable),
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -122,8 +122,7 @@ internal sealed class AcpConnection : IDisposable
         };
         foreach (var arg in args)
             startInfo.ArgumentList.Add(arg);
-        if (!string.IsNullOrEmpty(cwd))
-            startInfo.WorkingDirectory = cwd;
+        startInfo.WorkingDirectory = string.IsNullOrEmpty(cwd) ? BeagleTerm.Utilities.LaunchDirectory.ForChildren() : cwd;
 
         // The process environment (the host's terminal environment, or what this process inherited),
         // then the registry's variables and the agent's identity (AcpLaunchEnvironment). One builder, so
@@ -207,7 +206,7 @@ internal sealed class AcpConnection : IDisposable
         catch (InvalidOperationException) { return; }
         if (Interlocked.Exchange(ref _exitRaised, 1) == 1) return;
 
-        FailAllPending(new IOException($"ACP agent exited with code {code}"));
+        FailAllPending(new AcpAgentGoneException($"ACP agent exited with code {code}"));
         try { Exited?.Invoke(code); }
         catch (Exception ex) { AcpLog($"exit handler error: {ex.Message}"); }
     }
@@ -231,11 +230,12 @@ internal sealed class AcpConnection : IDisposable
         {
             WriteMessage(envelope);
         }
-        catch
+        catch (Exception ex)
         {
             // The request never reached the agent, so no reply will ever match it. Without this
             // the entry sat in _pending until exit, and a caller retrying got a leak per attempt.
             _pending.TryRemove(id, out _);
+            if (ex is IOException or ObjectDisposedException) throw new AcpAgentGoneException("ACP agent input closed", ex);
             throw;
         }
 
@@ -358,7 +358,7 @@ internal sealed class AcpConnection : IDisposable
             AcpLog($"read loop ended: {ex.Message}");
         }
 
-        FailAllPending(new IOException("ACP agent output closed"));
+        FailAllPending(new AcpAgentGoneException("ACP agent output closed"));
         if (Volatile.Read(ref _disposed) == 0)
         {
             try { await StopAsync().ConfigureAwait(false); }
@@ -514,7 +514,7 @@ internal sealed class AcpConnection : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
         _subscriptions.Dispose();
-        FailAllPending(new ObjectDisposedException(nameof(AcpConnection)));
+        FailAllPending(new AcpAgentGoneException("ACP connection closed"));
         lock (_writeLock)
         {
             try { _stdin.Dispose(); } catch { }

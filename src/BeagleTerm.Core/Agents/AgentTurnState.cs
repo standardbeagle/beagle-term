@@ -276,6 +276,12 @@ public sealed class AgentTurnState
         }
     }
 
+    /// <summary>A turn is open, or a prompt is being written that will open one.</summary>
+    public bool RunningOrStarting
+    {
+        get { lock (_lock) return Running || _startPending; }
+    }
+
     /// <summary>The write returned: the prompt is with the agent.</summary>
     public void CommitTurnStart(bool overlapped, Action<AgentTurnAnnouncement>? sink)
     {

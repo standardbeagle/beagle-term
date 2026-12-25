@@ -50,16 +50,20 @@ if (interactive) {
   process.stdin.on('end', () => process.exit(0));
 }
 
-// Emit system init
-if (!interactive) process.stdout.write(JSON.stringify({
+// The init. A CLI driven by a host over stream-json sends it with each turn, never before the first prompt; until
+// then only its answers to the host's control requests say it is up (measured with the real CLI 2.1.354 to 2.1.357).
+const initWithEachTurn = process.argv.includes('--permission-prompt-tool');
+let permissionMode = 'default';
+const emitInit = () => process.stdout.write(JSON.stringify({
   type: 'system',
   subtype: 'init',
   session_id: sessionId,
   model: model,
   tools: ['Read', 'Write', 'Bash'],
   mcp_servers: [],
-  permissionMode: 'default',
+  permissionMode,
 }) + '\n');
+if (!interactive && !initWithEachTurn && !process.argv.includes('-p')) emitInit();
 
 function emitResponse(content, prefix) {
   const response = (prefix || 'Echo: ') + content;
@@ -175,6 +179,17 @@ function onControlResponse(response) {
 
 function onControlRequest(msg) {
   const subtype = msg.request && msg.request.subtype;
+  if (subtype === 'initialize') {
+    emit({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } });
+    return;
+  }
+  if (subtype === 'set_permission_mode') {
+    // As the real CLI: the answer, then a status with the mode it is in now.
+    permissionMode = msg.request.mode;
+    emit({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { mode: permissionMode } } });
+    emit({ type: 'system', subtype: 'status', status: null, permissionMode, session_id: sessionId });
+    return;
+  }
   if (subtype !== 'interrupt') {
     emit({ type: 'control_response', response: { subtype: 'error', request_id: msg.request_id, error: 'unsupported: ' + subtype } });
     return;
@@ -193,6 +208,7 @@ function onControlRequest(msg) {
 const lines = (text) => Array.from({ length: 60 }, (_, i) => `${text} ${i + 1}`).join('\n');
 
 function onUserMessage(content) {
+  if (initWithEachTurn) emitInit();
   turnOpen = true;
   if (hostPrompts && content === '/permission') {
     askHost('permission', 'Write', { file_path: '/tmp/mock-file.txt', content: 'x' });
@@ -285,6 +301,15 @@ if (hasStreamInput) {
 } else if (printPrompt) {
   emitResponse(printPrompt);
   process.exit(0);
+} else if (process.argv.includes('-p')) {
+  // The question whether a waiting message is separate work (ThreadJudge), on stdin: it is, when it says so.
+  let asked = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => { asked += chunk; });
+  process.stdin.on('end', () => {
+    const message = (asked.match(/<new_message>([\s\S]*)<\/new_message>/) || [])[1] || '';
+    process.stdout.write(JSON.stringify(message.includes('separate') ? { to: 'new', title: 'Separate work' } : { to: 'here' }));
+  });
 } else if (!interactive) {
   process.exit(0);
 }

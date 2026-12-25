@@ -59,11 +59,15 @@ public sealed partial class SessionServer
     /// <summary>The last note written for a terminal: its description without the screen (compared), and that screen with its offset.</summary>
     private sealed record WrittenNote(uint Session, string Facts, string? Screen, long Offset);
 
+    /// <summary>Notes are written only when a test asks for one; its first <see cref="WriteCrashNotesAsync"/> waits for a pass that runs.</summary>
+    internal void StopCrashNotesForTests() => _crashNoteTimer?.Dispose();
+
     private void StartCrashNotes()
     {
         if (!CrashRecovery || !CrashNotes.Enabled || !PtyHostRouting.Enabled) return;
         _servingSince = Environment.TickCount64;
         _crashNoteTimer ??= new Timer(_ => _ = WriteCrashNotesAsync(skipIfRunning: true), null, CrashNotes.Interval, CrashNotes.Interval);
+        _processHandler.AttentionChanged = WriteCrashNotesOnceMoreAsync;
         // A live upgrade's successor never looked at the host for anyone else's terminals (its donor's were handed to it):
         // it looks once, after it serves, so a server beside it — or one that ended without a word — is not left unseen.
         if (!TakesCrashLeftovers) ScheduleHostScan();
@@ -74,13 +78,14 @@ public sealed partial class SessionServer
     /// The timer skips its turn while a pass runs. Anyone else waits for that one and then makes its own, so what it was
     /// called for is written when it returns.
     /// </summary>
-    internal async Task WriteCrashNotesAsync(bool skipIfRunning = false)
+    internal async Task WriteCrashNotesAsync(bool skipIfRunning = false, Action? started = null)
     {
         // A handover in progress (or done) owns the terminals' state.
         if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver) return;
         if (!await _crashNoteGate.WaitAsync(skipIfRunning ? TimeSpan.Zero : Timeout.InfiniteTimeSpan).ConfigureAwait(false)) return;
         try
         {
+            started?.Invoke();
             var live = new HashSet<string>(StringComparer.Ordinal);
             foreach (var p in _processHandler.HandoverCandidates())
             {
@@ -100,9 +105,39 @@ public sealed partial class SessionServer
         finally { _crashNoteGate.Release(); }
     }
 
+    internal SemaphoreSlim CrashNoteGateForTests => _crashNoteGate;
+
+    private readonly object _nextNotesLock = new();
+    private Task? _nextNotes;
+
+    /// <summary>
+    /// A pass that starts after this call, shared by every caller until it starts: "Clear all" is one press per terminal,
+    /// and each needs its own state written, not a pass of its own.
+    /// </summary>
+    internal Task WriteCrashNotesOnceMoreAsync()
+    {
+        lock (_nextNotesLock) return _nextNotes ??= Task.Run(PassAsync);
+
+        async Task PassAsync()
+        {
+            var next = true;
+            void Taken()
+            {
+                lock (_nextNotesLock)
+                {
+                    if (next) _nextNotes = null;
+                    next = false;
+                }
+            }
+            try { await WriteCrashNotesAsync(started: Taken).ConfigureAwait(false); }
+            finally { Taken(); }
+        }
+    }
+
     private async Task WriteCrashNoteAsync(ManagedProcess p, HostPtyConnection host, PtyHostClient client)
     {
-        var manager = ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault();
+        var manager = ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault() is { } handed
+            ? handed with { WindowHeld = false } : null; // as the terminal's (NoteOf)
         // Its runspace is on another machine: nothing here can give the terminal its session back.
         if (manager?.ConnectionKind == nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote)) return;
 
@@ -152,12 +187,14 @@ public sealed partial class SessionServer
 
     /// <summary>
     /// The user's unsent line moves with every key and is gone by the time a crash is over; and how long it is may be how
-    /// long a password is, which no note keeps. A held resume line may be typed after the note was written.
+    /// long a password is, which no note keeps; how many keys were taken says the same. A held resume line may be typed after the note was written.
     /// </summary>
     internal static HandedProcess ForNote(HandedProcess p) => p with
     {
         Activity = p.Activity is { Draft: not null } activity ? activity with { Draft = null } : p.Activity,
         HeldResume = p.HeldResume is { } held ? held.LeftToUser() : null,
+        TypedKeys = null,
+        WindowHeld = false, // who held it when the note was written says little about when it is read
     };
 
     /// <summary>
@@ -287,8 +324,9 @@ public sealed partial class SessionServer
         get
         {
             ReadingLeftForTests?.Invoke();
+            var unread = _hostUnread; // first: a pass names what is left before it clears this
             var ids = _left.Values.ToList();
-            return ([.. ids.OfType<string>()], _hostUnread || ids.Any(i => i is null));
+            return ([.. ids.OfType<string>()], unread || ids.Any(i => i is null));
         }
     }
 
@@ -344,6 +382,7 @@ public sealed partial class SessionServer
                     {
                         var all = _left.ToArray(); // gone, with all it held
                         _hostUnread = false;
+                        if (scan) HostScanned();
                         NoteLeft([], [.. all.Select(l => l.Key)]);
                         await _messageHandler.OnNeverTakenOverAsync([.. all.Select(l => l.Value).OfType<string>()]).ConfigureAwait(false);
                     }
@@ -387,7 +426,7 @@ public sealed partial class SessionServer
                 foreach (var l in tried.OfType<Left>()) _left[l.Session] = l.ProcessId ?? _left.GetValueOrDefault(l.Session);
                 NoteHeldElsewhere(client, listed);
                 if (unread) _hostUnread = false;
-                if (scan) _scanHost = false;
+                if (scan) HostScanned();
                 // One another server holds now has not ended.
                 var ended = gone.Except(listed.Select(s => s.Session)).Concat(tried.OfType<Ended>().Select(t => t.Session))
                     .Select(s => _left.GetValueOrDefault(s)).OfType<string>().ToList();
@@ -412,6 +451,8 @@ public sealed partial class SessionServer
     private Timer? _heldTimer;
     private Timer? _scanTimer;
     private volatile bool _scanHost;
+    /// <summary>That look is still to come: terminals nobody named may run in the host until then.</summary>
+    private volatile bool _hostScanDue;
 
     /// <summary>How often the host is asked whether another server let its terminals go.</summary>
     internal TimeSpan HeldElsewhereRetryEvery { get; set; } = TimeSpan.FromSeconds(30);
@@ -441,7 +482,21 @@ public sealed partial class SessionServer
     private void ScheduleHostScan()
     {
         lock (_leftLock)
-            _scanTimer ??= new Timer(_ => { _scanHost = true; _ = TakeOverLeftAsync(); }, null, HostScanDelay, Timeout.InfiniteTimeSpan);
+        {
+            // Again until one look came about: a host may not answer, and another pass may be under way.
+            _scanTimer ??= new Timer(_ => { _scanHost = true; _ = TakeOverLeftAsync(); }, null, HostScanDelay, HostScanDelay);
+            _hostScanDue = true;
+        }
+    }
+
+    private void HostScanned()
+    {
+        lock (_leftLock)
+        {
+            _scanHost = _hostScanDue = false;
+            _scanTimer?.Dispose();
+            _scanTimer = null;
+        }
     }
 
     private void StopHostWatches()
@@ -456,7 +511,7 @@ public sealed partial class SessionServer
     }
 
     private abstract record TakeOver(uint Session);
-    private sealed record Recovered(uint Session, CrashNote Note, HostPtyConnection Connection, IReadOnlyList<ReplayPiece> Replay) : TakeOver(Session);
+    private sealed record Recovered(uint Session, CrashNote Note, HostPtyConnection Connection, IReadOnlyList<ReplayPiece> Replay, bool Exited) : TakeOver(Session);
     /// <summary>Cannot be taken over, now or later: its terminal is ended.</summary>
     private sealed record Ended(uint Session) : TakeOver(Session);
     /// <summary>Did not answer in time: left running, and tried again (<see cref="TakeOverLeftAsync"/>).</summary>
@@ -497,7 +552,7 @@ public sealed partial class SessionServer
             if (!session.Exited) note = note with { Attempts = note.Attempts + 1 };
             await client.NoteAsync(session.Session, note.Write(), step.Token).ConfigureAwait(false);
 
-            // What the last server had been sent is replayed onto the screen here, silently, before anything observes the
+            // What the last server had put into its screen is replayed onto the screen here, silently, before anything observes the
             // terminal: its bells and notifications were raised once already. What came after it is read live.
             var replay = new List<ReplayPiece>();
             var output = new MemoryStream();
@@ -507,8 +562,8 @@ public sealed partial class SessionServer
             {
                 connection.SkipGap();
                 PassWhatIsMissing();
-                if (connection.Consumed >= kept.SentTo) break;
-                var want = (int)Math.Min(buffer.Length, kept.SentTo - connection.Consumed);
+                if (connection.Consumed >= kept.StoredTo) break;
+                var want = (int)Math.Min(buffer.Length, kept.StoredTo - connection.Consumed);
                 var n = await connection.ReaderStream.ReadAsync(buffer.AsMemory(0, want), step.Token).ConfigureAwait(false);
                 PassWhatIsMissing();
                 if (n == 0) break;
@@ -529,7 +584,7 @@ public sealed partial class SessionServer
                 output.SetLength(0);
                 missing = 0;
             }
-            return new Recovered(session.Session, note, connection, replay);
+            return new Recovered(session.Session, note, connection, replay, session.Exited);
         }
         catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or PtyHostRequestException or InvalidDataException)
         {
@@ -561,13 +616,14 @@ public sealed partial class SessionServer
         return new AdoptionPackage(manifest, [.. taken.Select(r => r.Connection)], [], [])
         {
             Replays = [.. taken.Select(r => r.Replay)],
+            Ended = taken.Where(r => r.Exited).Select(r => r.Note.Process!.Id).ToHashSet(StringComparer.Ordinal),
         };
     }
 
     /// <summary>Test seam: this server stops as a killed process does. Nothing is closed, saved or said; the host keeps its terminals.</summary>
     internal async Task CrashForTestsAsync()
     {
-        _crashNoteTimer?.Dispose();
+        StopCrashNotesForTests();
         lock (_leftLock) _leftTimer?.Dispose();
         StopHostWatches();
         await ReleaseEndpointAsync().ConfigureAwait(false);

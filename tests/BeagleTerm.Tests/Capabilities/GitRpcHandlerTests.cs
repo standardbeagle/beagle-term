@@ -16,9 +16,9 @@ public sealed class GitRpcHandlerTests
     [Fact]
     public void RegistersTheCompleteLegacyGitMessageSurface()
     {
-        // 45 migrated legacy operations, the version probe, the 7 worktree/branch methods, and the
-        // task review inventory (changesSinceBase).
-        Assert.Equal(55, GitRpcHandler.AllMethods.Count);
+        // 45 migrated legacy operations, the version probe, the 7 worktree/branch methods, the
+        // task review inventory (changesSinceBase), and the rebase preview with its draft (history.*).
+        Assert.Equal(58, GitRpcHandler.AllMethods.Count);
         Assert.Contains(GitCapabilityMethods.Dag, GitRpcHandler.AllMethods);
         Assert.Equal(GitRpcHandler.AllMethods.Count, GitRpcHandler.AllMethods.Distinct().Count());
         Assert.Contains(GitCapabilityMethods.Status, GitRpcHandler.AllMethods);
@@ -444,6 +444,83 @@ public sealed class GitRpcHandlerTests
         finally { DeleteTree(top); }
     }
 
+    [Theory]
+    [InlineData(GitCapabilityMethods.StashDrop, "drop")]
+    [InlineData(GitCapabilityMethods.StashPop, "pop")]
+    [InlineData(GitCapabilityMethods.StashApply, "apply")]
+    public async Task StashCommand_ActsOnTheStashThatWasShown_WhereverItHasMoved(string method, string verb)
+    {
+        var acted = new List<string>();
+        var handler = StashHandler(acted, "newer", "shown");
+
+        var result = await InvokeAsync(handler, method, new GitIndexRequest("/repo", 0, "shown"));
+
+        Assert.True(result.GetProperty("success").GetBoolean());
+        Assert.Equal([$"{verb} stash@{{1}}"], acted);
+    }
+
+    [Fact]
+    public async Task StashDrop_OfAStashThatIsGone_DropsNothing()
+    {
+        var acted = new List<string>();
+        var handler = StashHandler(acted, "another");
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.StashDrop, new GitIndexRequest("/repo", 0, "shown"));
+
+        Assert.False(result.GetProperty("success").GetBoolean());
+        Assert.Contains("no longer in the list", result.GetProperty("error").GetString());
+        Assert.Empty(acted);
+    }
+
+    /// <summary>A repository holding these stashes, newest first; what is done to them is noted in <paramref name="acted"/>.</summary>
+    private static GitRpcHandler StashHandler(List<string> acted, params string[] hashes) => new(
+        new GitService((_, args, _, _) =>
+        {
+            var at = args.ToList().IndexOf("stash");
+            if (at < 0) return Task.FromResult(("", "", 0));
+            if (args[at + 1] != "list")
+            {
+                acted.Add(string.Join(' ', args.Skip(at + 1)));
+                return Task.FromResult(("", "", 0));
+            }
+            // The separator is read from the format asked for, so the fake answers what git would.
+            var format = args.First(a => a.StartsWith("--format=%H", StringComparison.Ordinal))["--format=".Length..];
+            var lines = hashes.Select((h, i) => format.Replace("%H", h).Replace("%gd", $"stash@{{{i}}}")
+                .Replace("%gs", $"WIP on main: {h}").Replace("%aI", "2026-01-02T03:04:05+00:00"));
+            return Task.FromResult((string.Join('\n', lines) + "\n", "", 0));
+        }),
+        (_, _, _, _) => Task.FromResult((true, (string?)null)),
+        (_, _) => Task.FromResult("/repo"));
+
+    [Theory]
+    [InlineData("pick bbb second\npick ccc third\n", true)]
+    [InlineData("pick ccc third\n", false)]
+    public async Task RebaseEditTodo_SavesOnlyOverThePlanItWasMadeFrom(string planNow, bool saved)
+    {
+        using var rootTmp = TestTempDir.Create("git-todo-stale");
+        var root = rootTmp.Path;
+        try
+        {
+            var state = Directory.CreateDirectory(Path.Combine(root, ".git", "rebase-merge")).FullName;
+            var todo = Path.Combine(state, "git-rebase-todo");
+            await File.WriteAllTextAsync(todo, planNow);
+            var handler = new GitRpcHandler(
+                new GitService((_, args, _, _) => Task.FromResult((args.Contains("rev-parse") ? Path.Combine(root, ".git") + "\n" : "", "", 0))),
+                (_, _, _, _) => Task.FromResult((true, (string?)null)),
+                (_, _) => Task.FromResult(root));
+
+            var result = await InvokeAsync(handler, GitCapabilityMethods.RebaseEditTodo, new GitRebaseTodoRequest(root,
+                [new GitRebaseTodoItem("pick", "ccc", "third"), new GitRebaseTodoItem("pick", "bbb", "second")],
+                [new GitRebaseTodoItem("pick", "bbb", "second"), new GitRebaseTodoItem("pick", "ccc", "third")]));
+
+            Assert.Equal(saved, result.GetProperty("success").GetBoolean());
+            var written = (await File.ReadAllTextAsync(todo)).ReplaceLineEndings("\n");
+            Assert.Equal(saved ? "pick ccc third\npick bbb second\n" : planNow, written);
+            if (!saved) Assert.Contains("moved on", result.GetProperty("error").GetString());
+        }
+        finally { DeleteTree(root); }
+    }
+
     [Fact]
     public async Task RebaseEditTodo_MissingTargetIsNotCreated()
     {
@@ -629,7 +706,7 @@ public sealed class GitRpcHandlerTests
         var fifo = Path.Combine(root, "pipe.txt");
         try
         {
-            using (var mk = System.Diagnostics.Process.Start("mkfifo", fifo))
+            using (var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("mkfifo"), [fifo]) { WorkingDirectory = AppContext.BaseDirectory })!)
                 Assert.True(mk.WaitForExit(TestTimeouts.Hang));
             Assert.True(File.Exists(fifo));
 
@@ -1126,6 +1203,24 @@ public sealed class GitRpcHandlerTests
         finally { DeleteTree(root); }
     }
 
+    [Theory]
+    [InlineData("rev-parse", "was not found")] // our own words, which name what to do
+    [InlineData("rebase", "Git command failed")] // git's words, which never reach a client
+    public async Task Rebase_SendsOurOwnRefusal_AndNeverGitsStderr(string failing, string expected)
+    {
+        using var rootTmp = TestTempDir.Create("git-rebase-refusal");
+        var handler = new GitRpcHandler(new GitService((_, args, _, _) => Task.FromResult(
+            args.Contains(failing) ? ("", "fatal: PRIVATE detail", 1)
+            : args.Contains("rev-parse") ? (rootTmp.Path, "", 0) : ("", "", 0))));
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.Rebase,
+            new { cwd = rootTmp.Path, onto = "main", interactive = false });
+
+        Assert.False(result.GetProperty("success").GetBoolean());
+        Assert.Contains(expected, result.GetProperty("error").GetString());
+        Assert.DoesNotContain("PRIVATE", result.GetRawText());
+    }
+
     [Fact]
     public async Task RebaseContinue_HasExactLegacyShapeAndCompletionFlag()
     {
@@ -1258,6 +1353,84 @@ public sealed class GitRpcHandlerTests
             // The authority is the worktree ROOT, not the requesting subdirectory: porcelain
             // paths are root-relative and stage/unstage run against this cwd.
             AssertSamePath(root, actual);
+        }
+        finally { DeleteTree(root); }
+    }
+
+    [SkippableFact]
+    public async Task HistoryPreview_AnswersFromASubdirectory_AndSaysWhyItCannot()
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        using var rootTmp = TestTempDir.Create("git-history");
+        var root = rootTmp.Path;
+        try
+        {
+            InitGit(root);
+            var child = Directory.CreateDirectory(Path.Combine(root, "child")).FullName;
+            var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+
+            var result = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(child));
+
+            Assert.Equal(HistoryPreviewRefusal.NoCommits, result.GetProperty("refusal").GetString());
+        }
+        finally { DeleteTree(root); }
+    }
+
+    [SkippableFact]
+    public async Task HistoryEdit_IsShownByThePreview_AndRefusedOnceTheDraftMoved()
+    {
+        InstalledGit.SkipUnlessItPreviews();
+        using var rootTmp = TestTempDir.Create("git-history-edit");
+        var root = rootTmp.Path;
+        try
+        {
+            InitGit(root);
+            foreach (var name in new[] { "base", "one", "two" })
+                RunGit(root, $"-c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m {name}");
+            var child = Directory.CreateDirectory(Path.Combine(root, "child")).FullName;
+            var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+            var look = new GitHistoryPreviewRequest(child, "HEAD~2");
+            var before = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, look);
+            var branch = before.GetProperty("branch").GetString();
+            var hashes = before.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("hash").GetString()!).ToArray();
+            Assert.Equal(0, before.GetProperty("draft").GetProperty("version").GetInt64());
+
+            var edit = new GitHistoryEditRequest(root, 0, "Moved one up", [[hashes[1]], [hashes[0]]], [], branch,
+                [new GitHistoryMessage(hashes[1], "Two\n\nWhy.")]);
+            var saved = await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit);
+            var again = await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit);
+            var after = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, look);
+            var version = saved.GetProperty("draft").GetProperty("version").GetInt64();
+            var back = await InvokeAsync(handler, GitCapabilityMethods.HistoryGoTo, new GitHistoryGoToRequest(root, version, 0, branch));
+
+            Assert.True(saved.GetProperty("accepted").GetBoolean());
+            Assert.False(again.GetProperty("accepted").GetBoolean());
+            Assert.Equal(version, again.GetProperty("draft").GetProperty("version").GetInt64());
+            Assert.Equal([hashes[1], hashes[0]], after.GetProperty("steps").EnumerateArray().Select(s => s[0].GetString()!));
+            Assert.Equal("Two\n\nWhy.", Assert.Single(after.GetProperty("messages").EnumerateArray()).GetProperty("text").GetString());
+            Assert.Equal("two", after.GetProperty("rows")[1].GetProperty("message").GetString());
+            Assert.Equal("Moved one up", after.GetProperty("draft").GetProperty("versions")[0].GetString());
+            Assert.Equal(0, back.GetProperty("draft").GetProperty("at").GetInt32());
+
+            var latest = back.GetProperty("draft").GetProperty("version").GetInt64();
+            foreach (var bad in new[] { "HEAD", "--output=x", hashes[0].ToUpperInvariant(), hashes[1] })
+            {
+                var refused = await DispatchAsync(handler, GitCapabilityMethods.HistoryEdit,
+                    edit with { Version = latest, Steps = [[hashes[1]], [bad]] }, CancellationToken.None);
+                Assert.Equal(-32602, refused.GetProperty("error").GetProperty("code").GetInt32());
+            }
+            foreach (var bad in new GitHistoryMessage[][]
+            {
+                [new(new string('1', 40), "x")], [new(hashes[0], "x"), new(hashes[0], "y")], [new(hashes[0], " \n")],
+                [new(hashes[0], "a\0b")], [new(hashes[0], new string('x', 64 * 1024 + 1))], [new(null!, "x")], [null!],
+            })
+            {
+                var refused = await DispatchAsync(handler, GitCapabilityMethods.HistoryEdit,
+                    edit with { Version = latest, Messages = bad }, CancellationToken.None);
+                Assert.Equal(-32602, refused.GetProperty("error").GetProperty("code").GetInt32());
+            }
+            var untouched = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, look);
+            Assert.Equal(latest, untouched.GetProperty("draft").GetProperty("version").GetInt64());
         }
         finally { DeleteTree(root); }
     }
@@ -1671,7 +1844,7 @@ public sealed class GitRpcHandlerTests
         try
         {
             using var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junction}\" \"{outside}\"")
-            { CreateNoWindow = true, UseShellExecute = false, RedirectStandardError = true });
+            { WorkingDirectory = AppContext.BaseDirectory, CreateNoWindow = true, UseShellExecute = false, RedirectStandardError = true });
             process!.WaitForExit();
             Skip.If(process.ExitCode != 0, $"Junction creation unavailable: {process.StandardError.ReadToEnd()}");
             Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, Path.Combine("junction", "file.txt")));
@@ -1700,7 +1873,7 @@ public sealed class GitRpcHandlerTests
     /// <summary>Runs a real git command in <paramref name="directory"/> and fails the test if it errors.</summary>
     private static void RunGit(string directory, string arguments)
     {
-        using var process = Process.Start(new ProcessStartInfo("git", arguments)
+        using var process = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("git"), arguments)
         {
             WorkingDirectory = directory,
             RedirectStandardError = true,
@@ -1762,10 +1935,15 @@ public sealed class GitRpcHandlerTests
         try
         {
             InitGit(root);
+            RunGit(root, "-c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit --quiet --allow-empty -m base");
+            RunGit(root, "branch -M main");
+            var commit = File.ReadAllText(Path.Combine(root, ".git", "refs", "heads", "main")).Trim();
             var stateDir = Directory.CreateDirectory(Path.Combine(root, ".git", "rebase-merge")).FullName;
             File.WriteAllText(Path.Combine(stateDir, "interactive"), "");
             File.WriteAllText(Path.Combine(stateDir, "msgnum"), "2");
             File.WriteAllText(Path.Combine(stateDir, "end"), "5");
+            File.WriteAllText(Path.Combine(stateDir, "stopped-sha"), commit);
+            File.WriteAllText(Path.Combine(stateDir, "onto"), commit);
             var handler = new GitRpcHandler(new GitService());
 
             var result = await InvokeAsync(handler, GitCapabilityMethods.RebaseState,
@@ -1776,6 +1954,10 @@ public sealed class GitRpcHandlerTests
             Assert.Equal(2, result.GetProperty("currentStep").GetInt32());
             Assert.Equal(5, result.GetProperty("totalSteps").GetInt32());
             Assert.False(result.TryGetProperty("state", out _));
+            // Both replies that describe a rebase name its sides.
+            Assert.Equal("base", result.GetProperty("currentSubject").GetString());
+            Assert.Equal("base", result.GetProperty("ontoSubject").GetString());
+            Assert.Equal("main", result.GetProperty("ontoName").GetString());
         }
         finally { DeleteTree(root); }
     }

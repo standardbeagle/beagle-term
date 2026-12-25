@@ -22,6 +22,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
+import { clearQuestions } from '../fixtures/questions';
 
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
@@ -69,6 +70,8 @@ test.describe('the question panel goes with one act', () => {
       await closeAllSessions();
       await page.goto('/?auto-session');
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      // A question an earlier spec left open would be the one the panel moves on to.
+      await clearQuestions(page);
 
       const ctl = `& ${psQuote(bc)}`;
       const ask = (name: string) => `(${ctl} notice post --project ${psQuote(project)} --kind action --key ${token}-${name}`
@@ -123,8 +126,10 @@ test.describe('the question panel goes with one act', () => {
         writeFileSync(go2, '');
         await expect.poll(() => terminalText(page), { timeout: 30_000 }).toContain(`asked2-${token}`);
         expect(await terminalText(page), 'bctl refused the second question').not.toContain(`post-failed-${token}`);
-        await page.locator(active).getByTestId('post-marker').first().click();
-        await expect(card).toContainText(`Pick for two ${token}?`, { timeout: 15_000 });
+        // The way to the terminal shows what it asks, though the terminal is in front already (terminal-press-shows-question).
+        if (size.name === 'desktop') await processRows(page).last().click();
+        else await page.locator(active).getByTestId('post-marker').first().click();
+        await expect(card, 'the press on the terminal did not show its question').toContainText(`Pick for two ${token}?`, { timeout: 15_000 });
         await panel.getByTestId('post-send').click();
         await expect(panel.getByTestId('notice-column-caught-up')).toBeVisible({ timeout: 15_000 });
         await expect(panel, 'the panel stayed open after the last answer').toHaveCount(0, { timeout: 10_000 });

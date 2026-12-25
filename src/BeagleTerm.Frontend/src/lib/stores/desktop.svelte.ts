@@ -22,7 +22,7 @@ import { summarizeLost, summarizeReconnected } from '$lib/utils/restart-messages
 import { hostLabelOf } from '$lib/utils/host-name';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import { isViewProcess } from '$lib/types/desktop';
-import type { RepoIdentity, TileStart } from '$lib/types/terminal';
+import type { FailedLaunch, RepoIdentity, TileStart } from '$lib/types/terminal';
 import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
 import { frontKindOf, type FrontKind } from '$lib/utils/placeholder';
 import { createDefaultTabState, type DesktopContext, type PendingAgentRestore,
@@ -44,7 +44,7 @@ import { noteDesktopEdit } from './desktop-edits';
 import type { ShutdownFailure, ShutdownOptions, ShutdownResult } from '$lib/utils/desktop-shutdown';
 import { sendToDock, type DockChordTarget } from './dock-chord';
 import { processStore, type SpawnPlacement } from './process.svelte';
-import { CONTINUED_NOTE } from '$lib/utils/replace-flow';
+import { HELD_STARTED_NOTE } from '$lib/utils/replace-flow';
 import { createProcessSessions } from './process-session';
 import { createDesktopMembership } from './desktop-membership';
 import { createProcessRuntime } from './process-runtime';
@@ -54,7 +54,7 @@ import type { FrontendNotification } from '$lib/types/notification-types';
 import { createInlinePtyDock } from './inline-pty-dock';
 import { createTmuxPanes } from './tmux-panes';
 import { processSuspension } from './process-suspension.svelte';
-import { sendLayoutCommand } from './layout-commands';
+import { ownEditId, sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
 import { interruptions } from './interruptions.svelte';
 import { createHeldElsewhereWatch, type HolderFact } from './held-elsewhere-watch';
@@ -153,7 +153,7 @@ function createDesktopStore() {
     activeDesktopId ? desktops.find((d) => d.id === activeDesktopId) : undefined
   );
 
-  let unsubscribes: (() => void)[] = [];
+  const unsubscribes: (() => void)[] = [];
 
   /**
    * Tracks a one-shot subscription so cleanup() can drop it if its reply never comes, and drops
@@ -482,6 +482,7 @@ function createDesktopStore() {
     const transcript = processStates.get(processId)?.executions.map((e) => e.id) ?? [];
     runtime.retireProcess(processId, transcript);
     processStates.delete(processId);
+    restoreStatus.clearVerifyFailureOf(processId);
   }
 
   /** Serializes a frontend process to the backend desktop:* process payload. */
@@ -948,6 +949,10 @@ function createDesktopStore() {
     },
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
+    connectStarted: (processId) => restore.connectStarted(processId),
+    connectSettled: (processId, connected) => restore.connectSettled(processId, connected),
+    closedWhileConnecting: (tile) => restore.closedWhileConnecting(tile),
+    standingOf: (desktopId, processId) => restore.standingOf(desktopId, processId),
     dock: (desktopId, processId, opts) => dockStore.dock(desktopId, processId, opts),
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
@@ -977,6 +982,11 @@ function createDesktopStore() {
     ctx,
     findDaemonProcessOwner,
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
+    // The user has just asked for this terminal, so its tile must not vanish without a word, as a reload's may.
+    bringUp: (desktopId, tile) => {
+      void restore.bringBackDesktopPty(desktopId, tile.id, () =>
+        notificationStore.showToast(`Could not show “${tile.name}”`, 'It ended before it could be opened here.', 'warning'));
+    },
     panes,
     createDesktop: (name, host, opts) => core.createDesktop(name, host, opts),
     moveProcess: moveProcessToDesktop,
@@ -1001,9 +1011,11 @@ function createDesktopStore() {
   // reconnected under a new one (the backend retires the old) — so the restart was asked of a
   // manager that no longer exists.
   const restartInline = (ownerProcessId: string, rec: RestartRecord, sessionManagerId?: string, choice?: RestartChoice) =>
-    restartInlinePty({
+    // Said first: with no tab there is no session to ask what the line runs, and none to connect again.
+    !membership.ownerOf(ownerProcessId) ? { ok: false as const, message: RESTART_OWNER_GONE } : restartInlinePty({
       rules: () => settingsStore.effectiveResumeRules,
       spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info),
+      reconnect: (owner) => restore.rebindProcess(owner),
       cwd: { suggest: suggestRestartCwd }
     }, ownerProcessId, rec, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId, choice);
   // Resume (OSC 7577): the program's own command, as its daemon recorded it — same owner, same
@@ -1046,7 +1058,16 @@ function createDesktopStore() {
     // What was running there, from the rail's children (B6a), whichever path closed it: the row,
     // a key, the menu or a window command. Computed before the desktop leaves the graph.
     const summary = closeSummary ?? (desktop ? railSources.closeSummaryOf(id) ?? undefined : undefined);
+    rememberClosed(id, desktop);
+    core.closeDesktop(id, summary);
+    if (desktop) railSources.noteClosed({ id, name: desktop.name, summary: summary ?? null });
+  }
+
+  /** What a tab leaves behind when its desktop is detached, by this window or another one. */
+  function rememberClosed(id: string, desktop: Desktop | undefined) {
     if (desktop) {
+      // A reattach checks its tiles again; until then a report's Retry would find none of them.
+      for (const p of desktop.processes) restoreStatus.clearVerifyFailureOf(p.id);
       restore.rememberDetached(desktop);
       membership.rememberDetached(desktop);
     }
@@ -1055,8 +1076,6 @@ function createDesktopStore() {
     // appendOutputToExecution). The dock and the split stay: they are how the desktop is shown,
     // and a reattach brings back the same processes under the same ids.
     clearDesktopUnread(id);
-    core.closeDesktop(id, summary);
-    if (desktop) railSources.noteClosed({ id, name: desktop.name, summary: summary ?? null });
   }
 
   function clearDesktopUnread(id: string) {
@@ -1069,6 +1088,32 @@ function createDesktopStore() {
   /** Forgets a desktop's split preference, in this page and in the browser profile. */
   function forgetSplitPref(desktopId: string) {
     try { localStorage.removeItem('beagle.split.' + desktopId); } catch { /* best effort */ }
+  }
+
+  /** What this page holds for a desktop that is gone, whichever window ended it. The tab itself is the caller's. */
+  function forgetEndedDesktop(id: string, desktop: Desktop | undefined) {
+    widgetPanelStore.closeDesktop(id);
+    // A detached one's too: a page nobody can reach would stay open and watched.
+    // Not one that was moved to another desktop since this one was closed: it runs on there.
+    const elsewhere = new Set(desktops.filter((d) => d.id !== id).flatMap((d) => d.processes.map((p) => p.id)));
+    const processIds = (desktop ? desktop.processes.map((p) => p.id) : membership.detachedProcessIds(id))
+      .filter((pid) => !elsewhere.has(pid));
+    browserPanelStore.closeDesktop(processIds);
+    // Nothing on this desktop can wait on the user any more, so its attention bookkeeping goes
+    // too — otherwise a pending prompt on a forgotten desktop keeps the taskbar flashing.
+    attentionStore.forgetDesktop(id);
+    // Everything else the page keyed by this desktop: its dock rail (persisted, so it used to be
+    // written back on every save for a desktop that no longer exists), its tab badge, its split.
+    dockStore.forgetDesktop(id);
+    taskOrderStore.forgetDesktop(id);
+    clearDesktopUnread(id);
+    forgetSplitPref(id);
+    // Its processes are gone, tab or detached: so is everything the page held for them. A shut
+    // down desktop used to leave every process's transcript, routes and terminal bindings behind.
+    for (const processId of processIds) retireProcessRuntime(processId);
+    restore.forgetDesktop(id);
+    taskStore.forgetDesktop(id);
+    membership.forgetDetached(id);
   }
 
   /**
@@ -1087,32 +1132,12 @@ function createDesktopStore() {
     const bindings = desktop
       ? desktop.processes.map((p) => ({ id: p.id, sessionId: p.sessionId, sessionManagerId: p.sessionManagerId }))
       : restore.shutdownBindings(id);
-    const outcome = await tryRequest('desktop:shutdown', { id, bindings, ...options });
+    const outcome = await tryRequest('desktop:shutdown', { id, bindings, ...options, originRequestId: ownEditId() });
     if (!outcome.ok) {
       const said = (outcome.error.payload ?? {}) as { code?: string; failures?: ShutdownFailure[] };
       return { ok: false, code: said.code ?? 'failed', message: outcome.error.message, failures: said.failures ?? [] };
     }
-    widgetPanelStore.closeDesktop(id);
-    browserPanelStore.closeDesktop(
-      (desktop?.processes ?? []).filter((p) => p.type === 'browser').map((p) => p.id));
-    // Nothing on this desktop can wait on the user any more, so its attention bookkeeping goes
-    // too — otherwise a pending prompt on a forgotten desktop keeps the taskbar flashing.
-    attentionStore.forgetDesktop(id);
-    // Everything else the page keyed by this desktop: its dock rail (persisted, so it used to be
-    // written back on every save for a desktop that no longer exists), its tab badge, its split.
-    dockStore.forgetDesktop(id);
-    taskOrderStore.forgetDesktop(id);
-    clearDesktopUnread(id);
-    forgetSplitPref(id);
-    // Its processes are gone, tab or detached: so is everything the page held for them. A shut
-    // down desktop used to leave every process's transcript, routes and terminal bindings behind.
-    const processIds = desktop
-      ? desktop.processes.map((p) => p.id)
-      : membership.detachedProcessIds(id);
-    for (const processId of processIds) retireProcessRuntime(processId);
-    restore.forgetDesktop(id);
-    taskStore.forgetDesktop(id);
-    membership.forgetDetached(id);
+    forgetEndedDesktop(id, desktop);
     core.forgetDesktop(id);
     noteDesktopEdit({ kind: 'gone', id });
     return { ok: true };
@@ -1551,15 +1576,15 @@ function createDesktopStore() {
     return { desktopId: owner.desktopId, ownerProcessId, executionId };
   }
 
-  /** The note a terminal carries when the server update's Continue brought it back. */
-  function noteContinued(executionId: string): boolean {
+  /** The note a held terminal carries once the server update's Continue has started it. */
+  function noteHeldStarted(executionId: string): boolean {
     const processId = ctx.getExecutionProcess(executionId);
     if (!processId) return false;
     let noted = false;
     updateProcessStateFn(processId, (s) => {
       const e = s.executions.find((x) => x.id === executionId);
-      if (!e || e.outputs.some((o) => o.type === 'info' && o.message === CONTINUED_NOTE)) return;
-      e.outputs = [...e.outputs, { type: 'info', message: CONTINUED_NOTE }];
+      if (!e || e.outputs.some((o) => o.type === 'info' && o.message === HELD_STARTED_NOTE)) return;
+      e.outputs = [...e.outputs, { type: 'info', message: HELD_STARTED_NOTE }];
       noted = true;
     });
     return noted;
@@ -1568,7 +1593,7 @@ function createDesktopStore() {
   /**
    * A held spawn started on the new server (Continue). The block that asked for it — still here — bound it from
    * `process:spawned`; a page that no longer has it (a reload while it was held) renders it in place now, the way restore
-   * renders a terminal it did not spawn. Either way the block says it continued after the update.
+   * renders a terminal it did not spawn. Either way the block says it started after the update.
    */
   function adoptContinuedSpawn(p: {
     processId?: string; sessionManagerId?: string; ownerProcessId?: string; executionId?: string;
@@ -1578,7 +1603,7 @@ function createDesktopStore() {
     const own = processStore.getProcess(p.processId);
     if (own) {
       const executionId = p.executionId && ctx.getExecutionProcess(p.executionId) ? p.executionId : undefined;
-      return executionId ? noteContinued(executionId) : false;
+      return executionId ? noteHeldStarted(executionId) : false;
     }
     if (!membership.ownerOf(p.ownerProcessId) || !p.sessionManagerId) return false;
     processStore.adoptProcess(p.processId, p.sessionManagerId, p.command ?? '');
@@ -1588,7 +1613,7 @@ function createDesktopStore() {
       sessionManagerId: p.sessionManagerId,
       ...(p.cwd ? { cwd: p.cwd } : {})
     });
-    return executionId ? noteContinued(executionId) : false;
+    return executionId ? noteHeldStarted(executionId) : false;
   }
 
   /**
@@ -1606,16 +1631,24 @@ function createDesktopStore() {
     const note = block.outputs.find((o): o is Extract<typeof o, { type: 'info' }> => o.type === 'info' && !!o.startAgain);
     const pty = block.outputs.find((o): o is Extract<typeof o, { type: 'pty' }> => o.type === 'pty');
     if (!note?.startAgain) return { ok: false, message: 'Nothing to start again.' };
-    const sessionManagerId = membership.ownerOf(owner)?.process.sessionManagerId ?? pty?.sessionManagerId ?? block.sessionManagerId;
+    const { replaces, launch } = note.startAgain;
+    const held = membership.ownerOf(owner);
+    const tile = replaces && held?.process.type === 'pty' ? held : undefined;
+    const sessionManagerId = held?.process.sessionManagerId ?? pty?.sessionManagerId ?? block.sessionManagerId;
     const id = exec.createPtyExecutionForProcess(owner, block.command, {
-      command: pty?.command,
-      args: pty?.args ?? [],
+      ...(pty?.command || !launch ? { command: pty?.command, args: pty?.args ?? [] } : { command: launch.command, args: launch.args ?? [] }),
       sessionManagerId,
-      cwd: pty?.cwd,
-      ...(note.startAgain.respawnId ? { respawnOf: note.startAgain.respawnId } : { cwdOf: pty?.cwdOf, continueOf: pty?.continueOf }),
-      ...(pty?.tileStart ? { tileStart: pty.tileStart } : {})
+      cwd: pty?.cwd ?? launch?.cwd ?? undefined,
+      // What the process that never ran was to continue is taken by it: the daemon would answer with that one's end.
+      ...(note.startAgain.respawnId ? { respawnOf: note.startAgain.respawnId }
+        : { cwdOf: pty?.cwdOf, ...(replaces ? {} : { continueOf: pty?.continueOf }) }),
+      ...(tile ? { tileStart: { startOf: tile.process.id, replaces } } : pty?.tileStart ? { tileStart: pty.tileStart } : {})
     });
     if (!id) return { ok: false, message: 'Not started: the tab this terminal belonged to is no longer open.' };
+    if (tile) {
+      updateProcess(tile.desktopId, owner, (p) => ({ ...p, state: 'running', exitCode: undefined, exitOutcome: undefined }));
+      setForeground(tile.desktopId, owner);
+    }
     exec.removeExecutions(owner, (e) => e.id !== executionId);
     flushSync();
     return { ok: true };
@@ -1655,6 +1688,7 @@ function createDesktopStore() {
         for (const executionId of [...pendingInlineSpawns.keys()]) {
           failInlineSpawn(executionId, 'The terminal did not start — the link to the backend dropped.');
         }
+        exec.settleUnanswered();
       }),
       on<{ processId?: string; sessionManagerId?: string; ownerProcessId?: string; executionId?: string; command?: string; args?: string[]; cwd?: string }>('process:drainContinued', (payload) => {
         if (adoptContinuedSpawn(payload ?? {})) flushSync();
@@ -1700,15 +1734,15 @@ function createDesktopStore() {
       // stayed live for good: the block never ended, its restore record was never forgotten, and
       // the remount sent `process:attach` to a dead process. The store outlives the component,
       // so the store ends the block. A mounted terminal then hears it too and finds it done.
-      on<{ processId?: string; outcome?: unknown } & ExitReport>('process:exited', (payload) => {
+      on<{ processId?: string; outcome?: unknown; failedStart?: string | null; launch?: FailedLaunch | null } & ExitReport>('process:exited', (payload) => {
         if (!payload.processId) return;
         const exitCode = reportedExitCode(payload);
         // How it ended, as the daemon classified it: failing tests are a verdict, never the terminal's failure.
         const outcome = parseRunOutcome(payload.outcome);
         // The turn ends by its work key: an inline block's and an adopted tile's by one line.
         turnIndex.finishedByWorkKey(ptyWorkKey(payload.processId),
-          { exit: exitCode ?? undefined, reason: 'pty-exit', outcome });
-        if (settleExitedInlinePty(payload.processId, exitCode, outcome)) flushSync();
+          { exit: exitCode ?? undefined, reason: payload.failedStart ? 'failed-start' : 'pty-exit', outcome });
+        if (settleExitedInlinePty(payload.processId, exitCode, outcome, payload.failedStart ? { message: payload.failedStart, launch: payload.launch ?? undefined } : undefined)) flushSync();
       }),
       // The daemon restarted under these processes: NOT an exit, so not the path above (which
       // forgets the layout record). See inline-pty-interruption.ts.
@@ -1778,13 +1812,19 @@ function createDesktopStore() {
    * Ends every still-open block bound to `sessionId` — by its live spawn, or by the process a
    * restore made it attach to — and forgets the session's restore record. True when it found one.
    */
-  function settleExitedInlinePty(sessionId: string, exitCode: number | null, outcome?: RunOutcome): boolean {
+  function settleExitedInlinePty(sessionId: string, exitCode: number | null, outcome?: RunOutcome, failedStart?: { message: string; launch?: FailedLaunch }): boolean {
     const held = openBlocksHolding(sessionId);
     const blocks = held.map((b) => b.executionId);
     const owners = new Set(held.map((b) => b.ownerId));
     const live = runtime.isLiveSession(sessionId);
     if (blocks.length === 0 && !live) return false;
-    for (const executionId of blocks) exec.completePtyExecution(executionId, exitCode, 'pty-exit', outcome);
+    // Its program never ran (the daemon says so, in words): the block ends as any failed start, and can ask again.
+    if (failedStart) for (const { executionId, ownerId } of held) updateProcessStateFn(ownerId, (s) => {
+      const e = s.executions.find((x) => x.id === executionId);
+      if (e) e.outputs = [...e.outputs, { type: 'error', message: failedStart.message },
+        { type: 'info', message: 'Not started.', startAgain: { replaces: sessionId, ...(failedStart.launch ? { launch: failedStart.launch } : {}) } }];
+    });
+    for (const executionId of blocks) exec.completePtyExecution(executionId, exitCode, failedStart ? 'failed-start' : 'pty-exit', outcome);
     forgetInlinePtySession(sessionId);
     // The tile is done only when nothing runs in it any more. A restart puts a new terminal in the
     // same tile, and the replaced process's exit can land after it: a server replace at startup
@@ -1890,10 +1930,10 @@ function createDesktopStore() {
     completePtyExecution: (executionId, exitCode) => exec.completePtyExecution(executionId, exitCode, 'lost'),
     dropFromReverify: (sessionId) => restore.dropInlinePty(sessionId),
     forgetRecord: (sessionId) => forgetInlinePtySession(sessionId),
-    spawnInline: (ownerProcessId, commandLine, sessionManagerId, sessionId, choice) => {
+    spawnInline: (ownerProcessId, commandLine, sessionManagerId, sessionId, choice, byItself) => {
       const rec = sessionId ? restore.recordedPty(sessionId) : undefined;
       return restartInline(ownerProcessId, { command: commandLine, argv: rec?.argv, cwd: rec?.cwd,
-        ...(sessionId ? { continueOf: sessionId } : {}) }, sessionManagerId, choice);
+        ...(sessionId ? { continueOf: sessionId } : {}), ...(byItself ? { byItself } : {}) }, sessionManagerId, choice);
     },
     resumeInline: (ownerProcessId, cmd, sessionManagerId, sessionId) => resumeInline(ownerProcessId, cmd, sessionManagerId, sessionId),
     spawnTerminal: (ownerProcessId, label, info) => exec.createPtyExecutionForProcess(ownerProcessId, label, info),
@@ -2477,8 +2517,8 @@ function createDesktopStore() {
   }
 
   function cleanup() {
-    unsubscribes.forEach((unsub) => unsub());
-    unsubscribes = [];
+    // Emptied first: a one-shot subscription takes itself off the list, which made a walk over it skip the next one.
+    for (const unsub of unsubscribes.splice(0)) unsub();
     runtime.reset();
     turnIndex.reset();
     restoreResults.reset();
@@ -2664,14 +2704,20 @@ function createDesktopStore() {
       },
       /** Opens a daemon's desktop as a tab, without activating it. */
       open(id: string, records: unknown[]) {
+        restore.noteChangedElsewhere(id);
         ctx.renderReattachedDesktop(id, records as any[], { activate: false });
       },
-      /** A tab closed (or ended) elsewhere stops being a tab here; its sessions are not touched. */
-      dropTab(id: string, detached: { name: string; detachedAt: string; processCount: number } | null) {
+      /** A tab closed (or, with no `detached`, ended) elsewhere stops being a tab here; its sessions are not touched. */
+      dropTab(id: string, detached: { name: string; detachedAt: string; processCount: number; closeSummary?: DesktopCloseSummary | null } | null) {
         // The window's last tab went elsewhere: the window makes its own replacement. No daemon
         // does any more — each sees only its own host's desktops (see core.forgetDesktop).
         if (desktops.length === 1 && desktops[0].id === id) core.createDesktop();
         const idx = desktops.findIndex((d) => d.id === id);
+        if (!detached) forgetEndedDesktop(id, desktops[idx]);
+        else if (idx !== -1) {
+          rememberClosed(id, desktops[idx]);
+          restore.noteChangedElsewhere(id);
+        }
         flushSync(() => {
           if (idx !== -1) {
             const updated = desktops.filter((d) => d.id !== id);
@@ -2679,13 +2725,14 @@ function createDesktopStore() {
             desktops = updated;
           }
           const others = detachedDesktops.filter((d) => d.id !== id);
-          detachedDesktops = detached ? [...others, { id, ...detached, closeSummary: null }] : others;
+          detachedDesktops = detached ? [...others, { id, ...detached, closeSummary: detached.closeSummary ?? null }] : others;
         });
       },
       /** A process moved to a desktop that is no tab here: off its tab. Nothing it runs is touched. */
       leaveProcess(processId: string) {
         const from = desktops.find((d) => d.processes.some((p) => p.id === processId));
         if (!from) return;
+        restore.movedOffTabs(processId);
         panes.forgetProcess(from.id, processId);
         paneTabs.processLeft(from.id, processId);
         flushSync(() => updateDesktop(from.id, (d) => {
@@ -2829,6 +2876,7 @@ function createDesktopStore() {
     resolveExecutionTarget: exec.resolveTarget,
     /** `execute` on a captured target instead of whatever is active when it is called. */
     executeOn: exec.executeOn,
+    addWithdrawn: exec.addWithdrawn,
     createPtyExecutionOn: exec.createPtyExecutionOn,
     /**
      * Shows a terminal the daemon already started (a `/claude` chat's handover, D8) as an inline block in
@@ -2891,8 +2939,6 @@ function createDesktopStore() {
     /** Where an inline block lives, sent with its spawn (a held spawn is brought back there after a reload). */
     inlineSpawnPlacement,
     tileStartOf,
-    /** Marks a block "continued after the server update" (the replace flow's Continue). */
-    noteContinued,
     startAgainAfterSlotWait,
     onInlineSpawnFailed,
     onInlineSpawnResent,

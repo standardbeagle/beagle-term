@@ -1,0 +1,171 @@
+name: Batch browser (trial)
+
+# The browser specs a merge batch's change touches, and the Linux smoke specs, on one of our Linux runners. No other check
+# runs a Linux browser spec before a change lands: five of them were red on main on 2026-12-23 and nobody had been told.
+#
+# A trial week: it reports and blocks nothing. It is a workflow of its own, not a job merge-batch.yml calls, so the batch
+# neither waits for it nor fails with it, and the Windows jobs are as they were. After the trial it becomes a job there and
+# joins batch-gate, or it goes.
+#
+# One try per test: a spec that fails here and passes elsewhere is a finding, to be fixed or named, never run again until green.
+#
+# Which specs: tests/playwright/scripts/specs-for-change.mjs. Its reasons, and what did not fit, are in the job's summary.
+
+on:
+  push:
+    branches: ["merge-batch/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  # Before the batch can land: what its change is measured from, and that its own job on that machine has its runner.
+  turn:
+    name: what to run, and when
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 30
+    outputs:
+      base: ${{ steps.base.outputs.base }}
+      go: ${{ steps.go.outputs.go }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: What the batch stands on
+        id: base
+        run: |
+          # A batch can stand on the one before it, which has its own run: the nearest of main and the other batches it holds.
+          head=$(git rev-parse HEAD)
+          base=$(git merge-base origin/main HEAD)
+          if [ "$base" = "$head" ]; then
+            echo "::error::the batch was on main before this run could read what it stands on"; exit 1
+          fi
+          for b in $(git for-each-ref --format='%(objectname)' 'refs/remotes/origin/merge-batch/'); do
+            if [ "$b" != "$head" ] && git merge-base --is-ancestor "$b" HEAD && git merge-base --is-ancestor "$base" "$b"; then base=$b; fi
+          done
+          echo "base=$base" | tee -a "$GITHUB_OUTPUT"
+
+      - name: The batch's own Linux job first
+        id: go
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # It asks for the same runners. Waiting is over once it has one, or needs none. One request a minute, 20 at most.
+          run=
+          for _ in $(seq 20); do
+            sleep 60
+            if [ -z "$run" ]; then
+              run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/merge-batch.yml/runs?head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].id // empty') || run=
+              continue
+            fi
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.name | contains("linux integration"))][0].status // "absent"') || continue
+            echo "run $run: $state"
+            case $state in in_progress|completed) echo go=true >> "$GITHUB_OUTPUT"; exit 0 ;; esac
+          done
+          echo "::error::the batch's Linux job had no runner in 20 minutes; this one leaves it the room"; exit 1
+
+  browser:
+    name: browser (linux, trial)
+    needs: turn
+    if: needs.turn.outputs.go == 'true'
+    # One at a time: it never holds more than one of the machine's runners, for a quarter of an hour at most, so a later
+    # batch's Linux job finds another. A batch that waits here is dropped when a newer one comes, and shows as cancelled.
+    concurrency:
+      group: batch-browser
+      cancel-in-progress: false
+    # An unfinished or empty run is red on this job, as a failed test is, and the summary says which. Green on the run: what watches this repository's runs (the fleet's CI watch) files nothing for a trial.
+    continue-on-error: true
+    runs-on: [self-hosted, Linux, X64, buildhost3]
+    # The runner's own booking may wait for room on the machine first; the steps bound the work.
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # All history: the change is measured from what the batch stands on.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The job's own temp directory, emptied by the runner after the job (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
+
+      - uses: actions/setup-dotnet@v4
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
+        with:
+          dotnet-version: "10.0.x"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # Specs that use bctl build it from this tree.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/bctl/go.mod
+          cache-dependency-path: tools/bctl/go.mod
+
+      - name: Choose the specs
+        env:
+          BASE: ${{ needs.turn.outputs.base }}
+        run: |
+          node tests/playwright/scripts/specs-for-change.mjs --base "$BASE" --max 12 --json "$RUNNER_TEMP/specs.json" \
+            > "$RUNNER_TEMP/specs.txt" 2> >(tee "$RUNNER_TEMP/why.txt" >&2)
+
+      - name: Run them
+        id: tests
+        # The wait for the machine (5), then build, setup and tests (10); past that something hangs.
+        timeout-minutes: 17
+        env:
+          # No CI=true here: playwright.config.ts gives a failed test a second try under it.
+          CI: ""
+          BEAGLE_E2E_BATCH: "4"
+          BEAGLE_E2E_STOP_AFTER_MIN: "10"
+          BEAGLE_E2E_LOCK_WAIT_MIN: "5"
+          BEAGLE_FIXTURE_WAIT_MIN: "2"
+        run: |
+          IFS=, read -ra specs < "$RUNNER_TEMP/specs.txt"
+          pwsh -NoProfile -File scripts/run-e2e-linux.ps1 "${specs[@]/#/tests/}" --retries=0
+
+      # The script removes its fixtures itself; a cancelled or timed-out step ends it before it can. Its mark says that it
+      # set some up and has not removed them: without it, the containers on the machine are someone else's.
+      # An earlier job's mark is not this one's to act on (dotnet-tests.yml, test-shard).
+      - name: Remove the fixtures
+        if: ${{ always() && steps.tests.outcome != 'skipped' }}
+        run: |
+          for mark in test-results/e2e/*/fixtures-up; do
+            [ -e "$mark" ] || continue
+            for f in ssh docker; do bash "tests/playwright/fixtures/$f/teardown.sh"; done
+          done
+
+      # Only this run's own: dotnet-tests.yml, test-shard.
+      - name: Report
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        run: pwsh -NoProfile -File scripts/ci/batch-browser-report.ps1 "$RUNNER_TEMP/why.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      # The week's numbers are read from these, and a failure's trace is in it.
+      - name: Keep the run
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: batch-browser
+          path: |
+            test-results/e2e/*/run.json
+            test-results/e2e/*/batches.jsonl
+            test-results/e2e/*/batch-*-artifacts
+            test-results/e2e/*/logs
+          retention-days: 14
+          if-no-files-found: ignore

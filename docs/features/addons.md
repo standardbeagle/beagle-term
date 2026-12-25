@@ -78,10 +78,13 @@ The session server owns each add-on (`Addons/AddonSupervisor.cs`); Settings and 
   stopped or missing one once.
 - **Missing command.** A command that is not on the host is reported in Settings and once in the Inbox, and not tried
   again until its entry changes (or Restart). A restarted server does not report it a second time.
+- **May be running.** When the process that runs terminals does not say whether it started an add-on, it is not started
+  again by itself, which could make it two (`unsure`). Settings and one Inbox notice say so; Restart, Enable, or a change
+  to its entry starts it.
 
 States as `addon list` shows them: `pending`, `running`, `backoff` (with the time of the next start), `crash-loop`,
-`missing`, `waiting` (the server is draining for a stop and starts nothing new), `stopping`, `disabled`, `other-host` (declared for
-another machine). The last error, its time and the notices already raised are kept in `addons-state.json` beside the
+`missing`, `unsure`, `waiting` (the server is draining for a stop and starts nothing new, or the add-on waits for a secret
+this host does not hold yet, retried every 30 s), `stopping`, `disabled`, `other-host` (declared for another machine). The last error, its time and the notices already raised are kept in `addons-state.json` beside the
 file, so a restart keeps them.
 
 The lifecycle is modelled in `tests/Statewalk/models/checked/addon-lifecycle.kdl` ([docs/states/addon-lifecycle.md](../states/addon-lifecycle.md)):

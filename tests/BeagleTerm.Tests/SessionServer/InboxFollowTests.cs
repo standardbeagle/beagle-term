@@ -273,6 +273,8 @@ public sealed class InboxFollowTests : IDisposable
         var buttons = Post("action", actions: [new PostAction("yes", "Approve", "event"), new PostAction("run", "Run", "command:make")]);
         var noButtons = Post("action");
         var opensFile = Post("action", actions: [new PostAction("log", "Open log", "open-file:/w/app/build.log")]);
+        var opensFileRead = Post("action", actions: [new PostAction("log", "Open log", "open-file:/w/app/test.log")]);
+        _store.MarkRead([opensFileRead.Id], null);
         var update = Post("update");
 
         _follow.ProcessGone(Agent);
@@ -280,7 +282,9 @@ public sealed class InboxFollowTests : IDisposable
         Assert.Equal(InboxRule.PosterGoneReason, Get(buttons).Resolved?.Reason);
         // Its only answer was a reply to the poster, and nobody is left to hear one.
         Assert.Equal(InboxRule.PosterGoneReason, Get(noButtons).Resolved?.Reason);
+        // The window opens the file itself, so an unread one still has something for the user; a read one has not.
         Assert.True(InboxRule.IsOpen(Get(opensFile)));
+        Assert.Equal(InboxRule.PosterGoneReason, Get(opensFileRead).Resolved?.Reason);
         Assert.Null(Get(update).ReadAt);
     }
 
@@ -369,5 +373,17 @@ public sealed class InboxFollowTests : IDisposable
         public void Kill() { }
         public void Resize(int c, int r) { }
         public void Dispose() { }
+    }
+
+    [Fact]
+    public void ALookEvaluation_ThatThrows_DoesNotEscapeTheTimer()
+    {
+        var reads = 0;
+        using var follow = new InboxFollow(_store, _time) { OutcomeOf = _ => { reads++; throw new InvalidOperationException("activity"); } };
+        follow.Look("window-1", "page", 1, [Agent]);
+
+        for (var i = 0; i < 5; i++) Advance(InboxFollow.LookDwell.TotalSeconds);
+
+        Assert.True(reads >= 2, $"read {reads} times");
     }
 }

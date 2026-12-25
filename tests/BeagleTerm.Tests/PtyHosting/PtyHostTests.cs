@@ -79,7 +79,7 @@ public sealed class PtyHostTests : IAsyncLifetime
     internal static PtyHostRouting.Options NewOptions(string root, params string[] extra)
     {
         var pipe = "bt-test-ptyhost-" + Guid.NewGuid().ToString("N")[..12];
-        return new PtyHostRouting.Options(pipe, Path.Combine(AppContext.BaseDirectory, PtyHostRouting.HostDirName),
+        return new PtyHostRouting.Options(pipe, Path.Combine(EarlierBuild.Directory ?? AppContext.BaseDirectory, PtyHostRouting.HostDirName),
             Path.Combine(root, "install"), Path.Combine(LogDir, pipe + ".log"), ["--idle-seconds", "2", .. extra]);
     }
 
@@ -190,7 +190,7 @@ public sealed class PtyHostTests : IAsyncLifetime
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    private static bool IsAlive(int pid)
+    internal static bool IsAlive(int pid)
     {
         try
         {
@@ -415,6 +415,31 @@ public sealed class PtyHostTests : IAsyncLifetime
         Assert.False(client.Has(BeagleTerm.PtyHost.Protocol.PtyHostProtocol.Features.Stdio));
         await Assert.ThrowsAsync<PtyHostRequestException>(() =>
             client.SpawnStdioAsync("/bin/sh", ["-c", "true"], null, null, CancellationToken.None));
+    }
+
+    /// <summary>
+    /// A session server connects while the one before it goes. The host listens all along: on Unix the pipe instances share
+    /// one listening socket, which closes with the last of them, and a connect that waited on it was dropped. On Windows a client
+    /// that leaves before the host waits for it fails that wait, which must not end the host.
+    /// </summary>
+    [Fact]
+    public async Task AConnect_IsNotDropped_WhenTheClientBeforeItGoesAtOnce()
+    {
+        var options = NewOptions(_root);
+        _pipes.Add(options.PipeName);
+        PtyHostRouting.Start(options);
+        await using (var first = await PtyHostClient.ConnectAsync(options.PipeName, TestTimeouts.Hang, CancellationToken.None))
+            Assert.NotNull(first);
+
+        for (var i = 0; i < 500; i++)
+        {
+            await using (var goes = new System.IO.Pipes.NamedPipeClientStream(".", options.PipeName, System.IO.Pipes.PipeDirection.InOut,
+                System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly))
+                await goes.ConnectAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+            // Throws "the PTY host connection closed" when the host dropped it.
+            await using var next = await PtyHostClient.ConnectAsync(options.PipeName, TestTimeouts.Hang, CancellationToken.None);
+            Assert.NotNull(next);
+        }
     }
 
     [Fact]

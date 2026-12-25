@@ -380,6 +380,9 @@ internal sealed class LeftoverWatch : IDisposable
                 if (facts is null || facts.Pid == Environment.ProcessId) continue;
                 var verdict = LeftoverRules.Judge(facts, ctx);
                 if (!verdict.IsLeftover) continue;
+                // One that has exited stays in the table, with the command line remembered for it, until its parent (init,
+                // for an orphan) collects it. Listed, it would be ended and told of a second time.
+                if (!_host.IsAlive(facts.Pid, facts.StartTicks)) continue;
                 var root = verdict.Root is { } r && ctx.Lookup(r) is { } rf ? rf : facts;
                 var rootKey = (root.Pid, root.StartTicks);
                 if (_kept.Contains(rootKey) || _kept.Contains((facts.Pid, facts.StartTicks))) continue;

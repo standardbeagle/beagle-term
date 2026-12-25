@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.PtyHost;
+using BeagleTerm.SessionServer.Shutdown;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Tests.Sessions;
 using Daemon = BeagleTerm.SessionServer.SessionServer;
@@ -358,7 +359,13 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             next = Daemon.CreateSuccessorForTests(first);
             next.CrashRecoveryWait = TimeSpan.Zero;
             next.UnansweredForTests = id => id == processId && Volatile.Read(ref silent);
+            // It wrote its record before it died. In-process both servers share the instance id, so the record names another.
+            var records = Path.Combine(first.IsolatedStateRootForTests!, BeagleTerm.SessionServer.Shutdown.ShutdownLedger.FileName);
+            new BeagleTerm.SessionServer.Shutdown.ShutdownLedger(records, "died").Record("stop",
+                [new BeagleTerm.SessionServer.Shutdown.LedgerTerminal(processId, "working", null, "x") { Rerun = true }]);
+            var ledger = next.ProcessHandlerForTests.Ledger = new BeagleTerm.SessionServer.Shutdown.ShutdownLedger(records, "next");
             await StartAsync(next);
+            Assert.NotNull(ledger.Peek(processId));
             await using var client = await DaemonWireClient.ConnectAsync(next);
 
             var reconcile = LiveUpgradeTests.Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = managerId }), "sm.reconcile");
@@ -374,6 +381,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             Volatile.Write(ref silent, false);
             LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId }), "process.attach");
             Assert.True(LiveUpgradeTests.IsAlive(pid));
+            Assert.Null(ledger.Peek(processId)); // at once: it may end before anybody looks again, and is not run again then
             // The attach is answered once the terminal is held. It leaves the list when its session is rebuilt as well.
             await TakenOverAsync(next).WaitAsync(TestTimeouts.Hang);
             Assert.Empty(next.LeftRunning.StillRunning);
@@ -448,6 +456,46 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             var left = result.TryGetProperty("stillRunning", out var still) && still.ValueKind == JsonValueKind.Object
                 ? still.GetProperty("ids").EnumerateArray().Select(i => i.GetString()) : [];
             Assert.Contains(processId, alive.Concat(left));
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A server that was stopping, with its terminals on record as cut off, was killed before it was done. The next one takes over
+    /// what the host still has. A terminal that still runs needs no record, or it would be started twice; one that had ended comes
+    /// only with its last screen, and dropping its record as well left nothing to bring it back.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATerminalTakenOverFromAServerThatWasStopping_IsOnRecordOnlyWhenItHadEnded(bool ended)
+    {
+        SkipUnlessShell();
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        var ledger = Path.Combine(first.IsolatedStateRootForTests!, ShutdownLedger.FileName);
+        Daemon? next = null;
+        try
+        {
+            var (id, pid, _) = await StartTickingTerminalAsync(first);
+            await first.WriteCrashNotesAsync();
+            first.RecordAndSaveOnSignal();
+            await CrashAsync(first);
+            Assert.True(OnRecord());
+            if (ended)
+            {
+                using (var p = Process.GetProcessById(pid)) p.Kill(entireProcessTree: true);
+                await HostSaysItEndedAsync(id);
+            }
+
+            next = await StartAsync(Daemon.CreateSuccessorForTests(first));
+            Assert.Equal(ended, OnRecord());
+
+            bool OnRecord() => new ShutdownLedger(ledger, "the-one-after").Peek(id) is not null;
         }
         finally
         {
@@ -662,6 +710,44 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             Assert.Equal(0, await AttemptsOfAsync(processId));
         }
         finally { await server.DisposeAsync(); }
+    }
+
+    /// <summary>What the user put away is in the terminal's note when the press is answered: a crash right after does not undo it.</summary>
+    [SkippableFact]
+    public async Task WhatTheUserPutAway_IsInTheNoteWhenThePressIsAnswered()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var server = await StartAsync(Daemon.CreateIsolatedForTests());
+        try
+        {
+            var (processId, _, _) = await StartTickingTerminalAsync(server);
+            await server.WriteCrashNotesAsync();
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            foreach (var ignored in new[] { true, false })
+            {
+                LiveUpgradeTests.Result(await client.RequestAsync("process.setAttention", new { processId, ignored, window = true }), "process.setAttention");
+                using var limit = new CancellationTokenSource(TestTimeouts.Hang);
+                var note = (await ListedAsync(processId, limit.Token))?.Note;
+                Assert.Equal(ignored, note?.Process?.Turn?.Wait?.Ignored ?? false);
+            }
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    /// <summary>Presses made together share the pass that starts after them; one made after it started gets the next.</summary>
+    [Fact]
+    public async Task PressesMadeTogether_ShareOnePass()
+    {
+        await using var server = Daemon.CreateIsolatedForTests();
+        await server.CrashNoteGateForTests.WaitAsync(TestTimeouts.Hang); // a pass is running
+        var first = server.WriteCrashNotesOnceMoreAsync();
+        Assert.Same(first, server.WriteCrashNotesOnceMoreAsync());
+        server.CrashNoteGateForTests.Release();
+        await first.WaitAsync(TestTimeouts.Hang);
+        var later = server.WriteCrashNotesOnceMoreAsync();
+        Assert.NotSame(first, later);
+        await later.WaitAsync(TestTimeouts.Hang);
     }
 
     /// <summary>Attaches the one terminal in the host to another connection, which is what the host sees of a dead server until it reads the end of its pipe.</summary>

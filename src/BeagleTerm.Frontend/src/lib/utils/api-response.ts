@@ -1,3 +1,5 @@
+import { count } from '$lib/utils/formats.svelte';
+
 export interface HeaderEntry {
   name: string;
   value: string;
@@ -174,7 +176,7 @@ export function formatRequestBody(
 
 /** Format a time value in milliseconds for display. */
 export function formatTime(ms: number): string {
-  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`;
+  if (ms >= 1000) return `${count(ms / 1000, 2)}s`;
   return `${Math.round(ms)}ms`;
 }
 
