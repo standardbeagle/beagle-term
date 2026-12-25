@@ -27,5 +27,5 @@
   .tick { width: 1px; background: var(--border); }
   .tick.midnight { background: var(--border-strong); }
   .now { left: 0; width: 2px; background: var(--accent); }
-  .note { position: absolute; top: 2px; max-width: calc(100% - 8px); padding: 0 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.82em; color: var(--text-muted); background: var(--surface-base); }
+  .note { position: absolute; top: 2px; max-width: calc(100% - 8px); padding: 0 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.82em; color: var(--text-muted); background: var(--lane-ground, var(--surface-base)); }
 </style>

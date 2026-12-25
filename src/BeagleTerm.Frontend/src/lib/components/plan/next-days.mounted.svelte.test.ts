@@ -50,8 +50,8 @@ const all = (q: string) => [...document.querySelectorAll<HTMLElement>(q)];
 const words = (e: Element | null) => e?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
 const press = (e: HTMLElement) => { e.focus(); e.click(); flushSync(); };
 const id = (name: string) => `[data-testid="${name}"]`;
-const mover = (item: string) => one(`[data-move="${LOCAL} ${item}"]`)!;
-const queue = () => all(`[data-host="${LOCAL}"] ${id('line-queue')} [data-item]`).map((e) => e.dataset.item);
+const mover = (item: string) => one(`[data-work-key="${LOCAL} ${item}"]`)!;
+const queue = () => all(`${id('work-queued')} [data-item^="b-"]`).map((e) => e.dataset.item);
 const moves = () => world.asked.filter((a) => a.type === 'plan:move').map((a) => a.payload);
 const key = (e: HTMLElement, k: string, o: KeyboardEventInit = {}) => {
   const event = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...o });
@@ -69,7 +69,7 @@ async function show(scene: SceneName | PlanScene) {
   await settle();
 }
 async function pick(item: string, choice: string) {
-  press(mover(item));
+  press(one(`[data-item="${item}"] ${id('work-more')}`)!);
   await settle();
   press(one(id(`move-${choice}`))!);
   await settle();
@@ -84,25 +84,22 @@ afterEach(async () => {
   if (page) await unmount(page);
   page = null;
   planView.close();
-  planAccess.ofDevice(true);
+  planAccess.reset();
   projectPlanStore.reset();
   host.remove();
   useFormats(resolveFormats());
 });
 
 describe('the next days', () => {
-  it('has the line in order across projects, what runs, what is paused, and each host\'s own', async () => {
+  it('has the work in its parts across projects and hosts, in the order it starts, and says what is paused', async () => {
     await show('busyLine');
-    expect(queue()).toEqual(['b-load', 'b-digest', 'b-guide', 'b-tiles', 'b-dutch', 'b-storms']);
-    const [here, there] = all(id('plan-line')).map(words);
-    expect(here).toContain('Running now on this PC');
-    expect(here).toContain('At most 2 agents of the backlog at once');
-    expect(here).toContain('BeagleTerm\'s own backlog, not your task tracker');
-    expect(here).toContain('Paused: paper-relay.');
-    expect(there).toContain('In line, across all projects on cellar');
-    // What runs and what is paused has no way to be moved.
-    expect(mover('b-passkeys')).toBeNull();
-    expect(mover('b-relay')).toBeNull();
+    expect(queue()).toEqual(['b-load', 'b-digest', 'b-guide', 'b-tiles', 'b-dutch', 'b-storms', 'b-relay']);
+    expect(words(one(id('work-running')))).toContain('orchard-api Passkey sign-in');
+    expect(words(one('[data-item="c-index"]'))).toContain('Claude on cellar');
+    expect(words(one(id('line-paused')))).toContain('paper-relay');
+    // What runs and what is paused has no buttons to be moved with.
+    expect(one(`[data-item="b-passkeys"] ${id('work-more')}`)).toBeNull();
+    expect(one(`[data-item="b-relay"] ${id('work-more')}`)).toBeNull();
   });
 
   it('has the machines with what runs, waits and is reserved, and never takes an unread one for free', async () => {
@@ -131,12 +128,17 @@ describe('the next days', () => {
   it('is one quiet line where a source is not there', async () => {
     await show('noSources');
     expect(all('[role="alert"]')).toHaveLength(0);
-    expect(one(id('plan-line-empty')) ?? one(id('plan-no-line')) ?? one(id('plan-line'))).not.toBeNull();
+    expect(words(one(id('work-empty')))).toContain('The backlog is empty');
   });
 
   it('says that a host did not give its line', async () => {
     await show('hostAway');
-    expect(words(host)).toMatch(/The line on cellar is not known|This line on cellar is as read/);
+    expect(words(host)).toMatch(/The backlog on cellar (is not known|is shown as last read)\. The host did not answer in time\.( |$)/);
+  });
+
+  it('says that a host is too old to give its line', async () => {
+    await show('olderHost');
+    expect(words(host)).toMatch(/The backlog on cellar (is not known|is shown as last read)\. It needs a newer BeagleTerm to show this\.( |$)/);
   });
 });
 
@@ -207,11 +209,22 @@ describe('moving an item', () => {
     expect(moves()).toHaveLength(1);
   });
 
+  it('a move chosen in the detail closes it, and the row has the keyboard while the effect shows', async () => {
+    await show('busyLine');
+    mover('b-guide').click();
+    await settle();
+    expect(one(id('work-detail'))).not.toBeNull();
+    one(id('detail-move-earlier'))!.click();
+    await settle();
+    expect(one(id('work-detail'))).toBeNull();
+    expect(one(id('move-effect'))).not.toBeNull();
+    expect(document.activeElement).toBe(mover('b-guide'));
+  });
+
   it('on a device that may not move work: says so before, shows the preview, and has no way to make it', async () => {
     planAccess.ofDevice(false);
     await show('busyLine');
     expect(MAY_NOT_MOVE).toContain('“Start agents” for it in Settings › Remote access');
-    expect(words(one(id('plan-line')))).toContain(MAY_NOT_MOVE);
     expect(words(host)).not.toContain('Enter uses the order');
     await pick('b-guide', 'earlier');
     const effect = one(id('move-effect'))!;
@@ -292,7 +305,7 @@ describe('moving an item', () => {
 
 it.each(Object.keys(scenes) as SceneName[])('has no fault a screen reader would meet: %s', async (name) => {
   await show(name);
-  const button = one('[data-move]');
+  const button = one('[data-work-key]');
   if (button) { key(button, 'ArrowDown', { altKey: true }); await settle(); }
   const r = await axe.run(one(id('plan-frame'))!, { rules: { 'color-contrast': { enabled: false }, region: { enabled: false }, 'heading-order': { enabled: false } } });
   expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join(' | ')}`)).toEqual([]);

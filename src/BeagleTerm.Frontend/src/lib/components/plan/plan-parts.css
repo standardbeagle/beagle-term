@@ -1,0 +1,34 @@
+/* What the planning pages and the forms over them share: under an element with the class `plan-parts`. */
+.plan-parts.plan-parts .plan-x {
+  flex: none; width: 30px; height: 30px; padding: 0; display: grid; place-items: center;
+  border: 1px solid var(--border-strong); border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 1.2em; line-height: 1; cursor: pointer;
+}
+.plan-parts.plan-parts .plan-x:hover { background: var(--surface-hover); }
+.plan-parts.plan-parts :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.plan-parts.plan-parts .plan-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.plan-parts.plan-parts .plan-btn {
+  min-height: 28px; padding: 4px 11px; border: 1px solid var(--border-strong); border-radius: 6px; background: none; color: inherit; font: inherit; white-space: nowrap; cursor: pointer;
+}
+.plan-parts.plan-parts .plan-btn:hover:not(:disabled) { background: var(--surface-hover); }
+.plan-parts.plan-parts .plan-btn:disabled { color: var(--text-subtle); border-color: var(--border); cursor: default; }
+.plan-parts.plan-parts .plan-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 650; }
+.plan-parts.plan-parts .plan-btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
+.plan-parts.plan-parts .plan-btn.primary:disabled { background: var(--surface-hover); border-color: var(--border-strong); color: var(--text-muted); }
+.plan-parts.plan-parts .plan-link { padding: 0; border: 0; background: none; color: var(--text-primary); font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
+.plan-parts.plan-parts .plan-link:disabled, .plan-parts.plan-parts .plan-link[aria-disabled='true'] { color: var(--text-muted); text-decoration: none; cursor: default; }
+/* A whole row that opens something. */
+.plan-parts.plan-parts .plan-row { width: 100%; min-height: 30px; padding: 3px 0; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.plan-parts.plan-parts .plan-row:hover { background: var(--surface-hover); --lane-ground: var(--surface-hover); --text-muted: color-mix(in srgb, var(--text-primary) 82%, var(--surface-hover)); }
+.plan-parts.plan-parts .plan-row[aria-pressed='true'], .plan-parts.plan-parts .plan-row[aria-current='true'] {
+  background: var(--surface-selected); --lane-ground: var(--surface-selected);
+  /* The quiet text is 4.35:1 on that ground in the dark theme. */
+  --text-muted: color-mix(in srgb, var(--text-primary) 82%, var(--surface-selected));
+}
+.plan-parts.plan-parts [data-tone='need'] { color: var(--tx-needs); }
+.plan-parts.plan-parts [data-tone='trouble'] { color: var(--tx-trouble); }
+.plan-parts.plan-parts [data-tone='quiet'] { color: var(--text-muted); }
+
+[data-input-mode='touch'] .plan-parts.plan-parts .plan-btn { min-height: 44px; padding-inline: 15px; }
+[data-input-mode='touch'] .plan-parts.plan-parts .plan-link { min-width: 44px; min-height: 44px; }
+[data-input-mode='touch'] .plan-parts.plan-parts .plan-row { min-height: 46px; }
+[data-input-mode='touch'] .plan-parts.plan-parts .plan-x { width: 44px; height: 44px; }
