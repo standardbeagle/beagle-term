@@ -76,6 +76,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `runner-a-one-run` (`Fleet/OveruseDriver`): the over-use check behind `FleetRpcHandler`, over a fake tman
   (`OveruseDriver.Snapshot`): runner-a with one run whose tree burns the cores and holds the memory the scenario
   sets, and the machine's pressure and memory in use, polled every 15 s of test time.
+- `runner-a-held-by-a-command` (`Fleet/StuckLeaseDriver`): the lease table and the check for leases that look stuck behind one
+  `FleetRpcHandler`; the driver is the command (it renews every 30 s of test time and says whether it did anything) and the fake tman.
 - `runner-a-long-run` (`Fleet/LongRunDriver`): the real over-use check over a fake tman whose run is inside its booking and
   over its predicted time; the notes typed into its agent's terminal are counted.
 - `lead-and-claude-mate` (`Mailbox/MailboxDriver`): `MessageRpcHandler` over a `ProcessRpcHandler` holding two

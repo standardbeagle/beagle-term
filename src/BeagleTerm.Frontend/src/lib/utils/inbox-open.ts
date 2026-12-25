@@ -12,6 +12,7 @@ import { replaceChoice } from '$lib/stores/replace-choice.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
+import { secretConsentStore } from '$lib/stores/secret-consent.svelte';
 import { turnOutcomes } from '$lib/stores/turn-outcomes.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
 import { interviewPopup, isInterview } from '$lib/stores/interview-popup.svelte';
@@ -90,6 +91,11 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
     case 'show-dialog':
       serverReplacePromptStore.showDialog();
       return;
+    case 'ask-secret': {
+      const tell = ctx.notice ?? ctx.say;
+      void secretConsentStore.askAgain(act.hostKey).then((problem) => { if (problem) tell?.(problem); });
+      return;
+    }
     case 'reconnect': {
       // The row only shows the host's state, not this act's outcome, so an outcome that changes
       // nothing must be said: a silent click reads as a dead button.
