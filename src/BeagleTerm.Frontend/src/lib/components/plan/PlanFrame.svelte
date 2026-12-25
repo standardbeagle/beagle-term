@@ -6,8 +6,9 @@
    * A page lays itself out by the width it has: `@container plan-page (max-width: …)`. A detail takes its room from the page
    * where the frame is wide, and lies over it where it is not. The classes for rows, buttons and words below are the pages'.
    */
+  import './plan-parts.css';
   import { onMount, type Snippet } from 'svelte';
-  import { leavePlan } from '$lib/stores/plan-leave';
+  import { planShell } from '$lib/stores/plan-shell';
   import type { PlanSource } from '$lib/utils/project-plan';
 
   interface Props {
@@ -23,15 +24,20 @@
     /** A PlanDetail; undefined while none is open. */
     detail?: Snippet;
     onClose?: () => void;
+    /** The frame's own element, for a page that moves the keyboard between its parts. */
+    frame?: HTMLElement;
     children: Snippet;
   }
-  let { title, sources = [], actions, back, onRefresh, detail, onClose = () => void leavePlan(), children }: Props = $props();
+  let { title, sources = [], actions, back, onRefresh, detail, onClose = planShell.leave, frame = $bindable(), children }: Props = $props();
 
   const SOURCE_STATE: Record<PlanSource['state'], string> = { ok: '', old: 'Old: ', off: 'Not there: ', error: 'Problem: ' };
   /** A text that starts its own sentence gets a colon before it. Not in the markup: Svelte reads `{/` as a closing block. */
   const colonBefore = (text: string) => (/^\p{Lu}/u.test(text) ? ':' : '');
   let heading: HTMLHeadingElement;
-  let frame: HTMLElement;
+  /** Not known (0) until it is laid out. */
+  let width = $state(0);
+  /** The width of `@container plan` below: the sources then scroll with the page, which has little height to give them. */
+  const narrow = $derived(width > 0 && width <= 700);
   let reading = $state(false);
   let destroyed = false;
 
@@ -45,7 +51,7 @@
   function onKeydown(e: KeyboardEvent) {
     if (e.key !== 'Escape' || e.defaultPrevented || detail) return;
     // Another part of the window has the keyboard: its Escape is not the page's.
-    if (e.target !== document.body && !frame.contains(e.target as Node)) return;
+    if (e.target !== document.body && !frame?.contains(e.target as Node)) return;
     e.preventDefault();
     onClose();
   }
@@ -58,13 +64,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<section class="plan" class:with-detail={!!detail} aria-label={title} data-testid="plan-frame" bind:this={frame}>
-  <header class="head">
-    {#if back}<button type="button" class="plan-btn back" onclick={back.go}>{back.label}</button>{/if}
-    <h2 class="title" tabindex="-1" bind:this={heading}>{title}</h2>
-    {#if actions}<div class="actions">{@render actions()}</div>{/if}
-    <button type="button" class="x" aria-label="Close" title="Close (Esc)" data-panel-close onclick={onClose}>×</button>
-  </header>
+{#snippet from()}
   {#if sources.length > 0}
     <ul class="sources" aria-label="Where this comes from">
       {#each sources as s (s.id)}
@@ -73,8 +73,18 @@
       {#if onRefresh}<li><button type="button" class="plan-link" aria-disabled={reading} onclick={readAgain}>{reading ? 'Reading' : 'Read again'}</button></li>{/if}
     </ul>
   {/if}
+{/snippet}
+
+<section class="plan plan-parts" class:with-detail={!!detail} aria-label={title} data-testid="plan-frame" bind:this={frame} bind:clientWidth={width}>
+  <header class="head">
+    {#if back}<button type="button" class="plan-btn back" onclick={back.go}>{back.label}</button>{/if}
+    <h2 class="title" {title} tabindex="-1" bind:this={heading}>{title}</h2>
+    {#if actions}<div class="actions">{@render actions()}</div>{/if}
+    <button type="button" class="x" aria-label="Close" title="Close (Esc)" data-panel-close onclick={onClose}>×</button>
+  </header>
+  {#if !narrow}{@render from()}{/if}
   <div class="body">
-    <div class="page">{@render children()}</div>
+    <div class="page">{#if narrow}{@render from()}{/if}{@render children()}</div>
     {#if detail}{@render detail()}{/if}
   </div>
 </section>
@@ -96,15 +106,15 @@
   }
 
   .head { display: flex; align-items: center; gap: 12px; padding: 10px 18px; border-bottom: 1px solid var(--border); }
-  .title { margin: 0; margin-right: auto; min-width: 0; font-size: 1.22em; font-weight: 650; overflow-wrap: anywhere; }
+  .title { margin: 0; margin-right: auto; min-width: 0; font-size: 1.22em; font-weight: 650; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .title:focus { outline: none; }
   .actions { display: flex; gap: 8px; align-items: center; }
   .back { flex: none; }
-  .x, .plan :global(.plan-x) {
+  .x {
     flex: none; width: 30px; height: 30px; padding: 0; display: grid; place-items: center;
     border: 1px solid var(--border-strong); border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 1.2em; line-height: 1; cursor: pointer;
   }
-  .x:hover, .plan :global(.plan-x:hover) { background: var(--surface-hover); }
+  .x:hover { background: var(--surface-hover); }
 
   .sources {
     display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 0; padding: 7px 18px; list-style: none;
@@ -120,35 +130,7 @@
   .body { position: relative; flex: 1; min-height: 0; display: flex; }
   .page { container: plan-page / inline-size; flex: 1; min-width: 0; overflow: auto; padding: 14px 18px 28px; }
 
-  /* ---- what the pages share ---- */
-  .plan :global(:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-  .plan :global(.plan-sr) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .plan :global(.plan-btn) {
-    min-height: 28px; padding: 4px 11px; border: 1px solid var(--border-strong); border-radius: 6px; background: none; color: inherit; font: inherit; white-space: nowrap; cursor: pointer;
-  }
-  .plan :global(.plan-btn:hover:not(:disabled)) { background: var(--surface-hover); }
-  .plan :global(.plan-btn:disabled) { color: var(--text-subtle); border-color: var(--border); cursor: default; }
-  .plan :global(.plan-btn.primary) { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 650; }
-  .plan :global(.plan-btn.primary:hover:not(:disabled)) { background: var(--accent-hover); }
-  .plan :global(.plan-btn.primary:disabled) { background: var(--surface-hover); border-color: var(--border-strong); color: var(--text-muted); }
-  .plan :global(.plan-link) { padding: 0; border: 0; background: none; color: var(--text-primary); font: inherit; text-align: left; text-decoration: underline; cursor: pointer; }
-  .plan :global(.plan-link:disabled), .plan :global(.plan-link[aria-disabled='true']) { color: var(--text-muted); text-decoration: none; cursor: default; }
-  /* A whole row that opens something. */
-  .plan :global(.plan-row) { width: 100%; min-height: 30px; padding: 3px 0; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-  .plan :global(.plan-row:hover) { background: var(--surface-hover); }
-  .plan :global(.plan-row[aria-pressed='true']), .plan :global(.plan-row[aria-current='true']) {
-    background: var(--surface-selected);
-    /* The quiet text is 4.35:1 on that ground in the dark theme. */
-    --text-muted: color-mix(in srgb, var(--text-primary) 82%, var(--surface-selected));
-  }
-  .plan :global([data-tone='need']) { color: var(--tx-needs); }
-  .plan :global([data-tone='trouble']) { color: var(--tx-trouble); }
-  .plan :global([data-tone='quiet']) { color: var(--text-muted); }
-
-  :global([data-input-mode='touch']) .plan :global(.plan-btn) { min-height: 44px; padding-inline: 15px; }
-  :global([data-input-mode='touch']) .plan :global(.plan-link) { min-width: 44px; min-height: 44px; }
-  :global([data-input-mode='touch']) .plan :global(.plan-row) { min-height: 46px; }
-  :global([data-input-mode='touch']) .x, :global([data-input-mode='touch']) .plan :global(.plan-x) { width: 44px; height: 44px; }
+  :global([data-input-mode='touch']) .x { width: 44px; height: 44px; }
 
   @container plan (max-width: 700px) {
     .head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; padding: 8px 12px; }
@@ -158,7 +140,7 @@
     .x { grid-row: 1; grid-column: 3; }
     .actions { grid-column: 1 / 4; flex-wrap: wrap; }
     .actions > :global(.plan-switch) { flex: 1; }
-    .sources { padding: 7px 12px; gap: 3px 12px; }
+    .sources { margin: -12px -12px 12px; padding: 7px 12px; gap: 3px 12px; }
     .page { padding: 12px 12px 24px; }
   }
 </style>

@@ -319,6 +319,29 @@ describe('NoticeColumn', () => {
       }
     });
 
+    it('needs nobody any more, at once: not in the column, not in the rail, and its question is gone', async () => {
+      const body = 'It is **ignored until you trust it**.';
+      await open();
+      render(ProjectNotices, { windowKey: PROJECT, name: 'app' });
+      pressed('n1', { body, pressed: null, resolved: null });
+      await settle();
+      const row = () => host!.querySelector<HTMLElement>('[data-testid="project-notice"][data-notice="n1"]')!;
+      const verb = () => row().querySelector('[data-testid="notice-open-beside"]')!.textContent;
+      expect(column()!.querySelector('header')!.textContent).toContain('Needs you');
+      expect(column()!.textContent).toContain('ignored until you trust it');
+      expect(row().textContent).toContain('Needs you');
+      expect(verb()).toContain('Act');
+
+      pressed('n1', { body });
+      await settle();
+      expect(acceptedLine()).toContain(said);
+      expect(column()!.textContent).not.toContain('Needs you');
+      expect(column()!.textContent).not.toContain('ignored until you trust it');
+      expect(row().textContent).not.toContain('Needs you');
+      expect(row().classList.contains('action')).toBe(false);
+      expect(verb()).toContain('Read');
+    });
+
     it('then the next notice opens', async () => {
       await open(wire('n2', { key: 'k2', title: 'Report n2' }));
       vi.useFakeTimers();

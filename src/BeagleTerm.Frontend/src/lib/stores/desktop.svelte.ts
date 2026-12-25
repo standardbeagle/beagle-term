@@ -83,6 +83,7 @@ import { renderableExecutions } from './desktop-executions';
 import { createDesktopPanes } from './desktop-panes';
 import { hasPane, leaves, type SplitOptions } from '$lib/utils/pane-layout';
 import { railSources } from './rail-sources';
+import { forgetPayload } from './continued-terminals';
 import { parseRunOutcome, type RunOutcome } from '../utils/run-outcome';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
@@ -2128,7 +2129,7 @@ function createDesktopStore() {
   function forgetInlinePtySession(sessionId: string) {
     runtime.dropLiveSession(sessionId);
     restore.dropInlinePty(sessionId);
-    send('desktop:forgetAttachment', { id: sessionId });
+    send('desktop:forgetAttachment', forgetPayload(sessionId));
   }
 
   function initializeDesktops(_options: { restore?: boolean } = {}): (() => void)[] {
@@ -2923,6 +2924,8 @@ function createDesktopStore() {
     forgetInlinePtySession,
     /** Acknowledges a lost session: removes its tombstone and retires the layout record. */
     dismissLostSession: exec.dismissLostSession,
+    noteReopened: exec.noteReopened,
+    runAgain: exec.runAgain,
     /** See inline-attach-failure.ts: an inline attach that failed without proving the process gone. */
     reportInlineAttachFailure: inlineAttachFailure.report,
     /** Terminals whose daemon was replaced under them (a `daemon-restarted` refusal): tombstones with Restart. */

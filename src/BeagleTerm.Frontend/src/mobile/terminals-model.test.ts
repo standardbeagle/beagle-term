@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { TerminalActivity } from './inbox-model';
-import { buildTerminalGroups, cardState, IDLE_PROJECT_WINDOW_MS, knownTime, parseProjects, toCard, type HostProject } from './terminals-model';
+import { buildTerminalGroups, cardState, groupAt, IDLE_PROJECT_WINDOW_MS, knownTime, parseProjects, toCard, type HostGroup, type HostProject, type ProjectGroup } from './terminals-model';
 import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
 import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 
@@ -137,5 +137,15 @@ describe('every terminal, grouped by host and project', () => {
     } finally {
       useFormats(resolveFormats());
     }
+  });
+});
+
+describe('one project on one host', () => {
+  it('is the group in the lists, else one with nothing running', () => {
+    const group: ProjectGroup = { id: 'local|repo:/w/web', key: 'repo:/w/web', name: 'web', hostKey: 'local', via: null, cards: [], waiting: 1 };
+    const hosts: HostGroup[] = [{ hostKey: 'local', via: null, reachable: true, projects: [group] }];
+    expect(groupAt(hosts, { hostKey: 'local', key: 'repo:/w/web', name: 'web' }, null)).toBe(group);
+    expect(groupAt(hosts, { hostKey: 'dev@cellar:22', key: 'repo:/w/web', name: 'web' }, 'host:dev@cellar:22'))
+      .toEqual({ id: 'dev@cellar:22|repo:/w/web', key: 'repo:/w/web', name: 'web', hostKey: 'dev@cellar:22', via: 'host:dev@cellar:22', cards: [], waiting: 0 });
   });
 });

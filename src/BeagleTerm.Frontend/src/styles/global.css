@@ -341,6 +341,22 @@ body {
 /* The last input decides, not the hardware (input-mode.svelte.ts): after a touch, the controls are drawn. */
 [data-input-mode='touch'] .pane-reveal-host .pane-reveal { opacity: 1; }
 
+/* Where a terminal is, for a moment (flash-terminal.ts): drawn over the page, so nothing moves and no pane clips it. */
+.terminal-flash {
+  position: fixed;
+  z-index: 9000;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 3px solid var(--accent-blue);
+  animation: terminal-flash 0.7s ease-in-out 2;
+}
+@keyframes terminal-flash {
+  50% { opacity: 0.25; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .terminal-flash { animation: none; }
+}
+
 /* One header row per tile (TileHeader.svelte draws its inside): 28 px, one line at every width: under 440 px
    its buttons are in ⋯ (a container query on this row). Focus is not state: a focused row is one step lighter with a
    neutral rule under it; needs-you owns the amber bar on its left, and nothing else does. */

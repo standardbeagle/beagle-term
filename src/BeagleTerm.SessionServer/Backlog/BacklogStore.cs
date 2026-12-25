@@ -52,6 +52,8 @@ internal sealed class BacklogStore
     private readonly HashSet<string> _unsavedSources = new(StringComparer.Ordinal);
     private readonly HashSet<(string ItemId, DateTime StartedAt)> _unsavedRuns = [];
     private bool _unsavedPause;
+    private PlanSettings _plans = PlanSettings.Default;
+    private bool _unsavedPlans;
 
     /// <param name="path">The database; null keeps the backlog in memory (tests).</param>
     public BacklogStore(string? path)
@@ -64,6 +66,7 @@ internal sealed class BacklogStore
             Prepare();
             using var db = Open();
             (_items, _sources, _runs, _pause) = ReadAll(db);
+            _plans = ReadPlans(db);
             _persistent = true;
         }
         catch (Exception ex) { NotSaved(ex, "could not be opened"); }
@@ -194,7 +197,7 @@ internal sealed class BacklogStore
                 _unsavedItems.Clear();
                 _unsavedSources.Clear();
                 _unsavedRuns.Clear();
-                _unsavedPause = false;
+                _unsavedPause = _unsavedPlans = false;
             }
             try
             {
@@ -206,6 +209,7 @@ internal sealed class BacklogStore
                 EnsureReadable(db);
                 var (before, sources, runs, pause) = (_items, _sources, _runs, _pause);
                 (_items, _sources, _runs, _pause) = ReadAll(db);
+                if (!_unsavedPlans) _plans = ReadPlans(db);
                 _persistent = true;
                 Saved();
                 Keep(_unsavedItems, before, _items);
@@ -254,7 +258,7 @@ internal sealed class BacklogStore
         _unsavedItems.UnionWith(_items.Keys);
         _unsavedSources.UnionWith(_sources.Keys);
         _unsavedRuns.UnionWith(_runs.Select(KeyOf));
-        _unsavedPause = true;
+        _unsavedPause = _unsavedPlans = true;
     }
 
     /// <summary>The file is another daemon's from here on: nothing this one still records reaches it.</summary>
@@ -289,7 +293,7 @@ internal sealed class BacklogStore
     /// <summary>For a backlog whose file could not be opened. How long runs took is not asked: a few measures never stop an upgrade.</summary>
     private bool NothingToLose => _items.Count == 0 && _sources.Count == 0 && !_pause.Global && _pause.Projects.Count == 0;
 
-    private bool HasUnsaved => _unsavedPause || _unsavedItems.Count + _unsavedSources.Count + _unsavedRuns.Count > 0;
+    private bool HasUnsaved => _unsavedPause || _unsavedPlans || _unsavedItems.Count + _unsavedSources.Count + _unsavedRuns.Count > 0;
 
     public bool IsPersistent { get { lock (_lock) return _persistent; } }
 
@@ -303,14 +307,14 @@ internal sealed class BacklogStore
     /// nothing is changed in memory either, so that no caller is told of a change a restart would undo.
     /// </summary>
     public bool Commit(IReadOnlyList<BacklogItem>? put = null, IReadOnlyList<string>? remove = null,
-        IReadOnlyList<BacklogSourceConfig>? sources = null, string? removeSource = null, BacklogPause? pause = null)
+        IReadOnlyList<BacklogSourceConfig>? sources = null, string? removeSource = null, BacklogPause? pause = null, PlanSettings? plans = null)
     {
         lock (_lock)
         {
             // Not even tried: the file has never been read (its rows are not known here), or it is another daemon's.
             if (_path is not null && (!_persistent || _writesHeld)) return false;
             var before = (Items: new Dictionary<string, BacklogItem>(_items, StringComparer.Ordinal),
-                Sources: new Dictionary<string, BacklogSourceConfig>(_sources, StringComparer.Ordinal), Pause: _pause);
+                Sources: new Dictionary<string, BacklogSourceConfig>(_sources, StringComparer.Ordinal), Pause: _pause, Plans: _plans);
             foreach (var i in put ?? [])
             {
                 _items[i.Id] = i;
@@ -325,9 +329,10 @@ internal sealed class BacklogStore
             }
             if (removeSource is not null && _sources.Remove(removeSource)) _unsavedSources.Add(removeSource);
             if (pause is not null) (_pause, _unsavedPause) = (pause, true);
+            if (plans is not null) (_plans, _unsavedPlans) = (plans, true);
             if (_path is null || Save()) return true;
             // The marks stay: a commit that failed may still have reached the file, and the next write puts there what is true.
-            (_items, _sources, _pause) = before;
+            (_items, _sources, _pause, _plans) = before;
             return false;
         }
     }
@@ -337,6 +342,8 @@ internal sealed class BacklogStore
     public BacklogItem? Get(string id) { lock (_lock) return _items.GetValueOrDefault(id); }
 
     public BacklogPause Pause { get { lock (_lock) return _pause; } }
+
+    public PlanSettings Plans { get { lock (_lock) return _plans; } }
 
     /// <summary>Records what became of items. It has happened, so it stands in memory when the file does not take it yet.</summary>
     public void Put(params BacklogItem[] items)
@@ -440,6 +447,22 @@ internal sealed class BacklogStore
 
     public BacklogSourceConfig? Source(string id) { lock (_lock) return _sources.GetValueOrDefault(id); }
 
+    private const string PlansKey = "plans";
+
+    private static PlanSettings ReadPlans(SqliteConnection db)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT value FROM meta WHERE key = $k";
+        cmd.Parameters.AddWithValue("$k", PlansKey);
+        if (cmd.ExecuteScalar() is not string text) return PlanSettings.Default;
+        try { return JsonSerializer.Deserialize<PlanSettings>(text, Json) is { Shared: not null } read ? read : PlanSettings.Default; }
+        catch (JsonException ex)
+        {
+            ServerLog.Log($"backlog: the settings for plans can't be read, so the usual ones hold ({ex.Message})");
+            return PlanSettings.Default;
+        }
+    }
+
     private static BacklogPause ReadPause(SqliteConnection db)
     {
         using var cmd = db.CreateCommand();
@@ -490,7 +513,7 @@ internal sealed class BacklogStore
             _unsavedItems.Clear();
             _unsavedSources.Clear();
             _unsavedRuns.Clear();
-            _unsavedPause = false;
+            _unsavedPause = _unsavedPlans = false;
             Saved();
             return true;
         }
@@ -514,6 +537,7 @@ internal sealed class BacklogStore
                 SetMeta(db, "paused.global", _pause.Global ? "1" : "0");
                 SetMeta(db, "paused.projects", JsonSerializer.Serialize(_pause.Projects.OrderBy(p => p, StringComparer.Ordinal)));
             }
+            if (_unsavedPlans) SetMeta(db, PlansKey, JsonSerializer.Serialize(_plans, Json));
         });
     }
 

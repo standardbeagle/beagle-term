@@ -1,6 +1,6 @@
 // e2e: linux
 /**
- * Answering an agent's question from the project panel: the exact choices its menu offers, alike, none selected; only a
+ * Answering an agent's question from the project's page: the exact choices its menu offers, alike, none selected; only a
  * press sends one, and only while the terminal still shows the question that was pressed.
  *
  * A stand-in for `claude` (`fixtures/fake-claude-menu.js`) draws the menus and writes down every key it is given.
@@ -18,8 +18,8 @@ const FAKE = resolve(__dirname, '../fixtures/fake-claude-menu.js');
 
 test.afterEach(async ({ localPage }) => {
   await localPage.emulateMedia({ colorScheme: null });
-  // An open panel covers everything the reset has to click.
-  const close = localPage.getByRole('button', { name: 'Close project panel' });
+  // An open page covers everything the reset has to click.
+  const close = localPage.getByTestId('plan-frame').getByRole('button', { name: 'Close', exact: true });
   if (await close.isVisible()) await close.click();
   await resetAppState(localPage);
   await closeDockedProcesses(localPage);
@@ -57,7 +57,7 @@ async function shoot(page: Page, info: TestInfo, name: string): Promise<void> {
   await info.attach(name, { path, contentType: 'image/png' });
 }
 
-test('the panel offers the menu’s own choices, sends the pressed one, and nothing once the question changed', async ({ localPage: page, tempDir }, info) => {
+test('the page offers the menu’s own choices, sends the pressed one, and nothing once the question changed', async ({ localPage: page, tempDir }, info) => {
   test.setTimeout(180_000);
   await resetAppState(page);
   const token = randomUUID().slice(0, 8);
@@ -71,19 +71,18 @@ test('the panel offers the menu’s own choices, sends the pressed one, and noth
   const line = page.locator('[data-testid="dock-project-line"]').filter({ hasText: repo.split(/[\\/]/).pop()! }).first();
   await expect(line).toHaveAttribute('data-state', 'needs-input', { timeout: 60_000 });
   await line.click();
-  const panel = page.getByTestId('project-panel');
-  const row = panel.locator(`[data-testid="project-waiting-row"][data-process-id="${pid}"]`);
+  const row = page.getByTestId('plan-frame').locator(`[data-testid="plan-waits"][data-process-id="${pid}"]`);
   const choices = row.getByTestId('prompt-choice');
   const result = row.getByTestId('prompt-result');
 
   // ---- the trust question: the folder, two equal choices, none selected, the terminal as the quieter way ----
-  await expect(row.getByTestId('project-ask')).toHaveText('Trust this folder?', { timeout: 30_000 });
+  await expect(row.locator('.t')).toHaveText('Trust this folder?', { timeout: 30_000 });
   await expect(row.getByTestId('prompt-detail')).toContainText(repo);
   await expect(choices.locator('.title')).toHaveText(['Trust folder', "Don't trust, stop Claude"]);
   await expect(choices.nth(0)).toContainText('Yes, I trust this folder');
   await expect(choices.nth(1)).toContainText('No, exit');
-  await expect(row.getByTestId('show-terminal')).toHaveText('Open its terminal');
-  await expect(panel.locator('.act.primary')).toHaveCount(0);
+  await expect(row.getByRole('button', { name: /^Open the terminal/ })).toHaveText('Open the terminal');
+  await expect(row.locator('.primary')).toHaveCount(0);
   await expect(choices.nth(0)).toBeEnabled();
   const [yes, no] = [(await choices.nth(0).boundingBox())!, (await choices.nth(1).boundingBox())!];
   expect(Math.abs(yes.width - no.width), 'one choice is drawn bigger').toBeLessThanOrEqual(1);
@@ -107,13 +106,13 @@ test('the panel offers the menu’s own choices, sends the pressed one, and noth
   await expect.poll(heard, { timeout: 20_000 }).toEqual(['trust: Yes, I trust this folder']);
 
   // ---- the next question: the whole command and every choice in the program's own words and order ----------
-  await expect(row.getByTestId('project-ask')).toHaveText('Do you want to proceed?', { timeout: 30_000 });
+  await expect(row.locator('.t')).toHaveText('Do you want to proceed?', { timeout: 30_000 });
   await expect(row.getByTestId('prompt-detail')).toContainText('npm run build -- --step 0');
   await expect(choices.locator('.title')).toHaveText(['Yes', "Yes, and don't ask again for npm run build", 'No']);
   await expect(choices.nth(2)).toBeEnabled();
   await shoot(page, info, 'answer-permission-light');
 
-  // ---- it changes between drawing and pressing: nothing is sent, and the panel says so ---------------------
+  // ---- it changes between drawing and pressing: nothing is sent, and the page says so ---------------------
   let step = 0;
   await expect(async () => {
     const drawn = String(++step);
@@ -122,7 +121,7 @@ test('the panel offers the menu’s own choices, sends the pressed one, and noth
     await expect.poll(() => (existsSync(join(dir, 'drawn')) ? readFileSync(join(dir, 'drawn'), 'utf8') : ''), { intervals: [10] }).toBe(drawn);
     await choices.nth(0).click();
     await expect(result).toHaveText('Nothing was sent. The question changed.', { timeout: 10_000 });
-  }).toPass({ timeout: 60_000 }); // again when the panel's own refresh came in between
+  }).toPass({ timeout: 60_000 }); // again when the page's own refresh came in between
   expect(heard(), 'the changed question was answered').toEqual(['trust: Yes, I trust this folder']);
   await expect(row.getByTestId('prompt-detail')).toContainText(`--step ${step}`, { timeout: 15_000 });
   await shoot(page, info, 'answer-changed-light');

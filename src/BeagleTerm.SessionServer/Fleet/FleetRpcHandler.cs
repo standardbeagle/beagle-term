@@ -216,6 +216,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
             await c.ReplyAsync(r, _home.Wire(aggregates: Allocations?.Aggregates == true), ct).ConfigureAwait(false);
         });
         Register("fleet.hostRead", RpcWork.Plumbing, HandleHostRead);
+        Register("fleet.windowKey", RpcWork.Plumbing, HandleWindowKey);
         Register("fleet.allocation", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.allocation", ct));
         Register("fleet.subscribe", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.subscribe", ct));
         Register("fleet.unsubscribe", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.unsubscribe", ct));

@@ -116,6 +116,8 @@ sealed class DaemonOverFiles : IDisposable
     public void Dispose()
     {
         Processes.ProcessGone = null;
+        // Its timers run on the machine's clock: left on, they keep every scenario's daemon in memory until the driver ends.
+        Processes.DisposeChatQueue();
         foreach (var (process, _) in _terminals.Values)
             try { process.Dispose(); } catch (Exception) { }
     }

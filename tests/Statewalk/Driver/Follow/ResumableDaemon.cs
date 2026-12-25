@@ -218,9 +218,12 @@ sealed class ResumableDaemon : IDisposable
         return JsonDocument.Parse((await Questions.HandleLineAsync(new PqConnection(), line, CancellationToken.None))!).RootElement.Clone();
     }
 
-    public Task<JsonElement> AnswerAsync(string post) => Rpc.CallAsync(Posts, Window, "post.answer", Posts.Store.Get(post)?.Round is null
+    public Task<JsonElement> AnswerAsync(string post) => Rpc.CallAsync(Posts, Window, "post.answer", AnswerTo(post));
+
+    /// <summary>A valid answer to the post, whether a notice or a round.</summary>
+    public JsonObject AnswerTo(string post) => Posts.Store.Get(post)?.Round is null
         ? AnswerOf(post)
-        : new JsonObject { ["id"] = post, ["answers"] = new JsonObject { ["answer"] = new JsonObject { ["choices"] = new JsonArray("yes") } } });
+        : new JsonObject { ["id"] = post, ["answers"] = new JsonObject { ["answer"] = new JsonObject { ["choices"] = new JsonArray("yes") } } };
 
     public static JsonObject AnswerOf(string post) => new() { ["id"] = post, ["choices"] = new JsonArray("yes") };
 
@@ -256,6 +259,8 @@ sealed class ResumableDaemon : IDisposable
         Processes.ProcessGone = null;
         Questions.Dispose();
         Follow.Dispose();
+        // Its timers run on the machine's clock: left on, they keep every scenario's daemon in memory until the driver ends.
+        Processes.DisposeChatQueue();
         foreach (var (process, _) in _terminals.Values)
             try { process.Dispose(); } catch (Exception) { }
         try { _records.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(10)); } catch (Exception) { }

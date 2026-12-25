@@ -8,7 +8,7 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// The ONE rule for how far a piece of work is and what it is doing there (<see cref="WorkStage"/>). Pure. Several
 /// things can be true of a piece at once; the first of these that is, is its state:
 /// <list type="number">
-/// <item>the user is asked: exactly when an entry of <see cref="NeedsYou"/> is about one of its terminals;</item>
+/// <item>the user is asked: exactly when an entry of <see cref="NeedsYou"/> is about one of its terminals or its backlog item;</item>
 /// <item>its pull request is in the merge queue: whatever its agent does now, the queue decides;</item>
 /// <item>an agent works on it, or the backlog is starting one;</item>
 /// <item>what keeps its pull request from landing, by the rule that puts it on the agents' list (<see cref="NeedsYou.Of(GitHubPullRequest)"/>);</item>
@@ -59,11 +59,12 @@ internal static class WorkStages
         var byId = items.DistinctBy(i => i.Id).ToDictionary(i => i.Id, StringComparer.Ordinal);
         var live = terminals.DistinctBy(t => t.ProcessId).ToDictionary(t => t.ProcessId, StringComparer.Ordinal);
         var waits = needsYou.Where(i => i.Owner is not null).ToLookup(i => i.Owner!.ProcessId, i => i.Since, StringComparer.Ordinal);
-        return pieces.Select(p => p with { Stage = Of(p, github, prs, byId, live, waits, now) }).ToList();
+        var asks = needsYou.Where(i => i.ItemId is not null).ToLookup(i => i.ItemId!, i => i.Since, StringComparer.Ordinal);
+        return pieces.Select(p => p with { Stage = Of(p, github, prs, byId, live, waits, asks, now) }).ToList();
     }
 
     private static WorkStage Of(WorkPiece piece, GitHubWork github, Dictionary<int, GitHubPullRequest> prs, Dictionary<string, BacklogItem> items,
-        Dictionary<string, LiveTerminal> live, ILookup<string, long> waits, long now)
+        Dictionary<string, LiveTerminal> live, ILookup<string, long> waits, ILookup<string, long> asks, long now)
     {
         var mine = piece.PullRequests.Select(p => prs.GetValueOrDefault(p.Number)).OfType<GitHubPullRequest>().ToList();
         // A branch can have several, into different branches: the one that has most to say speaks for the piece.
@@ -75,7 +76,7 @@ internal static class WorkStages
         // A terminal the backlog started is its agent's before the agent in it has been seen.
         var agents = piece.Terminals.Where(t => t.Agent is not null || active.Any(i => i.ProcessId == t.ProcessId)).ToList();
         var starting = active.Any(i => i.State == BacklogStates.Starting || agents.All(t => t.ProcessId != i.ProcessId));
-        var asked = piece.Terminals.SelectMany(t => waits[t.ProcessId]).ToList();
+        var asked = piece.Terminals.SelectMany(t => waits[t.ProcessId]).Concat(piece.Backlog.SelectMany(b => asks[b.Id])).ToList();
         // The user has put a wait aside that is not among those: its agent does nothing until they come back to it.
         var still = agents.Where(t => t.State is ActivityClassifier.Idle or ActivityClassifier.NeedsInput).ToList();
 
@@ -88,7 +89,7 @@ internal static class WorkStages
             if (still.Count > 0) return (WorkStageStates.Idle, IdleSince(still, live));
             if (says is not null) return (says, null);
             // One that is back in line after a start was added long before it got back there.
-            if (backlog.FirstOrDefault(i => i.State == BacklogStates.Queued) is { } queued)
+            if (backlog.FirstOrDefault(i => i.IsWaiting) is { } queued)
                 return (WorkStageStates.Queued, queued.Attempts == 0 && queued.StartedAt is null ? Known(queued.CreatedAt) : null);
             return (WorkStageStates.Resting, null);
         }

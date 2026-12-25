@@ -20,6 +20,8 @@ const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 const encoded = (script: string) => Buffer.from(script, 'utf16le').toString('base64');
 const shot = (page: Page, name: string) => page.screenshot({ path: `test-results/pr-shots/keynav-${name}.png`, animations: 'disabled' });
 const lens = (page: Page, id: string) => desktopSidebar(page).getByTestId(`${id}-lens`);
+/** The backlog's lists are on the planning page Next days. */
+const view = (page: Page, id: string) => (id === 'backlog' ? page.getByTestId('plan-frame') : lens(page, id));
 const focusedIn = (of: Locator) => of.evaluate((el) => el.contains(document.activeElement));
 const appMenu = (page: Page) => page.getByTestId('app-menu-list');
 
@@ -97,13 +99,13 @@ test.describe('the views, from the leader', () => {
   test('empty lists say so, take the keyboard, and Esc gives it back to the program', async ({ page, tempDir }) => {
     await clearQuestions(page);
     const got = await fullScreenProgram(page, tempDir);
-    for (const view of ['inbox', 'backlog']) {
-      await runLeader(page, view, `${view}:open`);
-      await expect(lens(page, view)).toBeVisible();
-      await expect.poll(() => focusedIn(lens(page, view)), `${view} has the keyboard`).toBe(true);
-      await runLeader(page, view, `${view}:next`);
+    for (const id of ['inbox', 'backlog']) {
+      await runLeader(page, id, `${id}:open`);
+      await expect(view(page, id)).toBeVisible();
+      await expect.poll(() => focusedIn(view(page, id)), `${id} has the keyboard`).toBe(true);
+      await runLeader(page, id, `${id}:next`);
       await page.keyboard.press('Escape');
-      await expect.poll(() => focusedIn(xtermContainer(page)), `${view} gave the keyboard back`).toBe(true);
+      await expect.poll(() => focusedIn(xtermContainer(page)), `${id} gave the keyboard back`).toBe(true);
     }
     await page.keyboard.press('z');
     await expect.poll(got).toBe('z');
@@ -175,7 +177,7 @@ test.describe('the views, from the leader', () => {
         await request(page, 'backlog:add', { cwd: repo, agent: 'claude', prompt: `${n} ${token}`, title: `${n} ${token}` });
       }
       const got = await fullScreenProgram(page, tempDir);
-      const items = lens(page, 'backlog').getByTestId('backlog-item').filter({ hasText: token });
+      const items = view(page, 'backlog').getByTestId('work-row').filter({ hasText: token });
       const order = async () => (await items.allInnerTexts()).map((t) => /(one|two|three) /.exec(t)?.[1]);
       const selected = () => page.evaluate((t) => new RegExp(`(one|two|three) ${t}`).exec((document.activeElement as HTMLElement)?.innerText ?? '')?.[1] ?? null, token);
 
@@ -191,10 +193,11 @@ test.describe('the views, from the leader', () => {
       await runLeader(page, 'backlog', 'backlog:down');
       await expect.poll(order).toEqual(['one', 'two', 'three']);
 
-      const pauseProject = lens(page, 'backlog').getByTestId('backlog-pause-project').first();
-      await expect(pauseProject).toHaveAttribute('aria-pressed', 'false');
+      const paused = view(page, 'backlog').getByTestId('line-paused');
+      const project = repo.split(/[\\/]/).pop()!;
+      await expect(paused.filter({ hasText: project })).toHaveCount(0);
       await runLeader(page, 'backlog', 'backlog:pause-project');
-      await expect(pauseProject).toHaveAttribute('aria-pressed', 'true');
+      await expect(paused.filter({ hasText: project })).toHaveCount(1);
 
       // Remove asks first: No keeps it, Yes removes it, and the keyboard moves to a neighbour.
       page.once('dialog', (d) => void d.dismiss());
@@ -206,13 +209,17 @@ test.describe('the views, from the leader', () => {
       await expect.poll(selected).not.toBeNull();
 
       await runLeader(page, 'backlog', 'backlog:add');
-      await expect(page.getByTestId('backlog-add-prompt')).toBeFocused();
+      await expect(page.getByTestId('add-work-prompt')).toBeFocused();
       await page.keyboard.type("it's typed here");
-      await expect(page.getByTestId('backlog-add-prompt')).toHaveValue("it's typed here");
+      await expect(page.getByTestId('add-work-prompt')).toHaveValue("it's typed here");
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('add-work')).toHaveCount(0);
 
-      // A narrow window: the rail opens over the work, and leaving gives the program the keyboard.
+      // The page has the desktop's place: Esc closes it, and the program has the keyboard. In a narrow window too.
+      await page.keyboard.press('Escape');
+      await expect(view(page, 'backlog')).toHaveCount(0);
+      await expect.poll(() => focusedIn(xtermContainer(page))).toBe(true);
       await page.setViewportSize({ width: 640, height: 720 });
-      await focusXterm(page);
       await runLeader(page, 'backlog', 'backlog:open');
       await expect.poll(selected).not.toBeNull();
       await expect(items.first()).toBeInViewport();
@@ -245,17 +252,19 @@ test.describe('the views, from the leader', () => {
       await expect(xtermContainer(page).last()).toContainText(`idle-${n}-${token}`, { timeout: 45_000 });
     }
     await focusXterm(page);
-    const panel = page.getByTestId('project-panel');
+    const panel = page.getByTestId('plan-frame');
+    // The page's list of projects names every one of them: its title says which one it is of.
+    const title = panel.locator('h2.title');
 
     // The host lists a new terminal's project a moment after it starts.
     await expect(async () => {
       await runLeader(page, 'project', 'project:open');
-      const shown = await panel.innerText();
+      const shown = await title.innerText();
       if (!shown.includes(names[1])) await page.keyboard.press('Escape');
       expect(shown).toContain(names[1]);
     }).toPass({ timeout: 45_000 });
     await shot(page, 'project');
-    const section = () => page.evaluate(() => document.activeElement?.closest('[data-testid="project-panel"] section')?.querySelector('h3')?.textContent?.trim() ?? null);
+    const section = () => page.evaluate(() => document.activeElement?.closest('[data-testid="plan-frame"] [data-plan-section]')?.getAttribute('data-plan-section') ?? null);
     await runLeader(page, 'project', 'project:next-section');
     await expect.poll(section).not.toBeNull();
     const at = await section();
@@ -270,12 +279,12 @@ test.describe('the views, from the leader', () => {
 
     // From b to a, whichever way the list has them; then a's terminal, on the other desktop.
     await runLeader(page, 'project', 'project:open');
-    await expect(panel).toContainText(names[1]);
+    await expect(title).toContainText(names[1]);
     for (const way of ['project:next', 'project:prev', 'project:prev', 'project:prev', 'project:next']) {
-      if ((await panel.innerText()).includes(names[0])) break;
+      if ((await title.innerText()).includes(names[0])) break;
       await runLeader(page, 'project', way);
     }
-    await expect(panel).toContainText(names[0], { timeout: 15_000 });
+    await expect(title).toContainText(names[0], { timeout: 15_000 });
     await runLeader(page, 'project', 'project:terminal');
     await expect(panel).toHaveCount(0);
     await selectSessionsLens(page);

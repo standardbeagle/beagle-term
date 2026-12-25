@@ -51,7 +51,7 @@ test('hidden tabs are under More, with words in the bar, and stay so after a rel
   await expect(more(page)).toHaveCount(0);
   await picture(page, '1-standard');
   await openArrange(page);
-  for (const name of ['Inbox', 'Backlog', 'Fleet']) await panel(page).getByRole('checkbox', { name }).uncheck();
+  for (const name of ['Inbox', 'Fleet']) await panel(page).getByRole('checkbox', { name }).uncheck();
   await expect(panel(page).getByRole('checkbox', { name: 'Desktops' })).toBeDisabled();
   // The panel leaves the bar in sight, also where a wider font gives the words a line of their own under the buttons.
   const line = (await page.locator('.lens-bar').boundingBox())!;
@@ -93,7 +93,7 @@ test('the panel works from the keyboard', async ({ localPage: page }) => {
   await page.keyboard.press('Tab');
   await expect(panel(page).getByRole('button', { name: 'Move Desktops up' })).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect.poll(() => lenses(page)).toEqual(['sessions', 'inbox', 'projects', 'backlog', 'fleet']);
+  await expect.poll(() => lenses(page)).toEqual(['sessions', 'inbox', 'projects', 'fleet']);
   await expect(panel(page).getByRole('button', { name: 'Move Desktops down' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(panel(page)).toHaveCount(0);
@@ -136,7 +136,7 @@ test('with nothing arranged the header is the one line it always was, at every w
         return (r.top + r.bottom) / 2;
       }));
       expect(Math.abs(at[0] - at[1]), `${width}px`).toBeLessThan(4);
-      await expect.poll(() => lenses(page)).toEqual(['inbox', 'sessions', 'projects', 'backlog', 'fleet']);
+      await expect.poll(() => lenses(page)).toEqual(['inbox', 'sessions', 'projects', 'fleet']);
       const dir = process.env.BEAGLE_E2E_RAIL_PICTURES;
       if (dir) await header.screenshot({ path: join(dir, `header-${width}.png`), animations: 'disabled' });
     } finally {

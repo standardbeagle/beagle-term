@@ -140,4 +140,69 @@ public sealed class CrashNoteTests
         pump.StreamResumesAt(5000);
         Assert.Equal(5000, pump.CheckpointScreen()!.Value.Offset);
     }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(1L)]
+    [InlineData(1_048_577L)]
+    [InlineData(long.MaxValue)]
+    public void AStreamMark_KeepsItsOffset_AndIsAChunkOfNoBytesToWhoeverReadsTheTranscript(long offset)
+    {
+        var mark = PipeStreamMark.Of(offset);
+        Assert.True(PipeStreamMark.TryRead(mark, out var read));
+        Assert.Equal(offset, read);
+        Assert.Empty(Convert.FromBase64String(mark));
+    }
+
+    [Fact]
+    public void ATranscript_EndsAtItsLastMark_AndIsReadBehindThePlaceOfTheNote()
+    {
+        string[] lines = ["YQ==", PipeStreamMark.Of(1), "Yg==", PipeStreamMark.Of(3), "Yw=="];
+        Assert.Equal((4, 3L), PipeStreamMark.End(lines));
+        Assert.Null(PipeStreamMark.End(["YQ=="]));
+        Assert.Null(PipeStreamMark.End([]));
+        Assert.Equal((2, true), PipeStreamMark.Behind(lines, 1));
+        Assert.Equal((4, true), PipeStreamMark.Behind(lines, 3));
+        // Inside the second chunk: what is behind that chunk, and not exactly there.
+        Assert.Equal((4, false), PipeStreamMark.Behind(lines, 2));
+        Assert.False(PipeStreamMark.Is("YQ=="));
+        Assert.False(PipeStreamMark.Is(""));
+    }
+
+    [Fact]
+    public void AMarkOfZero_BeginsAnotherStream_WhoseOffsetsAreItsOwn()
+    {
+        string[] lines = ["YQ==", PipeStreamMark.Of(9), PipeStreamMark.Of(0), "Yg==", PipeStreamMark.Of(4)];
+        Assert.Equal((5, 4L), PipeStreamMark.End(lines));
+        Assert.Equal((3, true), PipeStreamMark.Behind(lines, 0));
+        Assert.Equal((3, 0L), PipeStreamMark.End(lines[..3]));
+    }
+
+    [Fact]
+    public void AChatsNote_IsNoneToABuildThatWouldTakeItForATerminal()
+    {
+        var process = new HandedProcess
+        {
+            Id = "p", SessionManagerId = "s", Pid = 1, MasterFd = -1, Command = "claude", Host = new HostTerminal("pipe", 1, 0),
+            PipeState = new HandedPipeState { TranscriptBound = true },
+        };
+        var note = new CrashNote { DaemonInstanceId = "d", Format = CrashNote.PipeFormat, Process = process };
+        Assert.True(CrashNote.Read(note.Write())?.Process?.PipeState?.TranscriptBound);
+        Assert.Null(CrashNote.Read((note with { Format = CrashNote.CurrentFormat }).Write()));
+        Assert.NotEqual(CrashNote.CurrentFormat, CrashNote.PipeFormat);
+    }
+
+    [Fact]
+    public void APipesCheckpoint_IsWhereItsStreamStands_AndAScreenHasNone()
+    {
+        var pump = new PtyOutputPump("Process test", hasScreen: false, 80, 24, 1 << 20, 1024,
+            new OutputNotificationFrame("process.output", "processId", "test"));
+        long at = 0;
+        Feed(pump, "one\n", ref at);
+        var now = pump.CheckpointPipe()!.Value;
+        Assert.Equal(at, now.Offset);
+        Assert.Equal(1, now.Counts.NextSeq);
+        Assert.Empty(now.Counts.Chunks);
+        Assert.Null(NewPump().CheckpointPipe());
+    }
 }

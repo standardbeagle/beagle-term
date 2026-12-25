@@ -1,9 +1,9 @@
 <script lang="ts">
   /**
    * The button that brings a terminal in front of the user, on whatever desktop it is or on this one when it is on none
-   * (show-terminal.ts). When the window cannot, it says why beside itself instead of doing nothing.
+   * (show-terminal.ts in the window, plan-shell.ts for both). When the window cannot, it says why beside itself instead of doing nothing.
    */
-  import { pressShowTerminal } from '$lib/stores/show-terminal';
+  import { planShell } from '$lib/stores/plan-shell';
 
   interface Props {
     processId: string;
@@ -26,7 +26,7 @@
     busy = true;
     problem = null;
     try {
-      problem = await pressShowTerminal(processId, onShow);
+      problem = await planShell.pressShowTerminal(processId, onShow);
     } finally {
       busy = false;
     }

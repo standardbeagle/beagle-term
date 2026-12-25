@@ -71,7 +71,10 @@ jobs:
             mv "$jar.tmp" "$jar"
           fi
       # The drivers make a store per scenario and the daemon syncs each write to disk; the runner's disk took most of the tier's time.
+      # 4 to 9 minutes on a normal machine. A hosted machine ten times slower took 46 and was not done (2026-12-25); past the limit
+      # the step fails, and a rerun gets another machine.
       - name: testwalk --tier ${{ matrix.tier }}
+        timeout-minutes: 20
         env:
           TMPDIR: /dev/shm
         run: testwalk --tier ${{ matrix.tier }} --events none

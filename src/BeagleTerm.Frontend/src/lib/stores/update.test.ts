@@ -40,6 +40,33 @@ describe('updateStore', () => {
     updateStore.check(); updateStore.download(); updateStore.apply();
     expect(h.send.mock.calls.map((c) => c[0])).toEqual(['update:check', 'update:download', 'update:apply']);
   });
+
+  it('asks when the restart turns out to end local sessions, and only a yes ends them', () => {
+    const ask = vi.fn(() => false);
+    vi.stubGlobal('confirm', ask);
+    push({ phase: 'ready', currentVersion: '1.0.0', endsSessions: false });
+    updateStore.apply(); updateStore.apply();
+    expect(h.send.mock.calls).toEqual([['update:apply', { endsSessions: false }], ['update:apply', { endsSessions: false }]]);
+
+    push({ phase: 'ready', endsSessions: true });
+    push({ phase: 'ready', endsSessions: true });
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(h.send).toHaveBeenCalledTimes(2);
+
+    push({ phase: 'ready', endsSessions: false });
+    updateStore.apply();
+    ask.mockReturnValue(true);
+    push({ phase: 'ready', endsSessions: true });
+    expect(h.send).toHaveBeenLastCalledWith('update:apply', { endsSessions: true });
+    vi.unstubAllGlobals();
+  });
+
+  it('says once that the last update did not go in', () => {
+    push({ phase: 'idle', currentVersion: '1.0.0', notInstalled: '1.1.0' });
+    push({ phase: 'checking', currentVersion: '1.0.0', notInstalled: '1.1.0' });
+    expect(h.toast).toHaveBeenCalledTimes(1);
+    expect(h.toast).toHaveBeenCalledWith('The update was not installed', expect.stringContaining('1.1.0'), 'warning');
+  });
 });
 
 describe('updateStore, an install that upgrades by command (Linux, macOS)', () => {

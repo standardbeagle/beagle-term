@@ -155,6 +155,11 @@ public sealed partial class ClaudeChatQueueIntegrationTests : IDisposable
             Assert.True(output.IndexOf("Slow: done", StringComparison.Ordinal) < output.IndexOf("Echo: queued one", StringComparison.Ordinal),
                 "sent only after the running turn's result");
             Assert.Equal(["queued one"], Sent(client, pid));
+            var heard = client.Notifications().ToList();
+            var told = heard.FindIndex(e => Method(e) == "process.queue"
+                && Params(e).TryGetProperty("sent", out var sent) && sent.ValueKind == JsonValueKind.Object);
+            var answered = heard.FindIndex(e => Method(e) == "process.output" && Decode(Params(e)).Contains("Echo: queued one"));
+            Assert.InRange(answered, told + 1, int.MaxValue);
         }
         finally { await server.DisposeAsync(); }
     }
