@@ -1,0 +1,69 @@
+// Stop pressed on a running command while the line typed after it waits to be routed (SmRpcHandler sm.execRouted, sm.cancel,
+// DispatchOrdering.Cancel). Routing asks the session whether the line needs a terminal, which waits up to 30 seconds for the
+// runspace the running command holds.
+//
+// Safety: a Stop the daemon has read never waits for that wait to run out. The model leaves the running out no part in it
+// (`giveUp` needs that no Stop is there to be handled), so a Stop held behind the routing is a state nothing leaves: a deadlock.
+// `stop-does-not-wait-for-the-next-line` says the same of what is seen. A Stop that names its command is on no request chain,
+// so nothing comes before it.
+// The unprotected variant (unprotected/stop-behind-routing.kdl) has it on the session's chain, behind the routing: statewalk
+// check finds the deadlock after type, press. Stop did nothing for up to 30 seconds, and the typed line was refused as well.
+//
+// Not covered: a Stop that names no command. It means what runs now, and keeps its place behind a command sent before it.
+// Checked only: StopBehindRoutingTests sends the three requests to a daemon on one connection.
+model "stop-behind-routing"
+
+actor "window" role="window"
+actor "daemon" role="daemon"
+
+machine "Command" {
+    state "Running" initial=#true terminal=#true observe="it holds the session's runspace"
+    state "Stopped" terminal=#true observe="the completion says cancelled"
+    instance "c"
+}
+
+machine "NextLine" {
+    state "NotTyped" initial=#true terminal=#true observe="nothing waits"
+    state "Routing" observe="sm.execRouted waits for the runspace"
+    state "Routed" terminal=#true observe="sm.execRouted answered with its route"
+    state "Refused" terminal=#true observe="'The session is busy running a command'"
+    instance "n"
+
+    action "type" environment=#true description="the user types the next line while the command runs" {
+        move from="NotTyped" to="Routing"
+        roles "window"
+        requires "s is None" bound=#true
+    }
+    action "route" environment=#true description="the runspace is free: the line is routed" {
+        move from="Routing" to="Routed"
+        roles "daemon"
+        requires "c is Stopped" bound=#true
+    }
+    action "giveUp" environment=#true description="the wait for the runspace is over (30s)" {
+        move from="Routing" to="Refused"
+        roles "daemon"
+        requires "c is Running" bound=#true
+        requires "not (s is Sent)" bound=#true
+    }
+}
+
+machine "Stop" {
+    state "None" initial=#true terminal=#true observe="nobody pressed Stop"
+    state "Sent" observe="the daemon has read sm.cancel"
+    state "Done" terminal=#true observe="cancelled: true"
+    instance "s"
+
+    action "press" environment=#true description="the user presses Stop behind the line they typed" {
+        move from="None" to="Sent"
+        roles "window"
+        requires "n is Routing" bound=#true
+    }
+    action "stopIt" environment=#true description="the daemon handles the Stop" {
+        move from="Sent" to="Done"
+        roles "daemon"
+
+        effect instance="c" from="Running" to="Stopped"
+    }
+}
+
+invariant "stop-does-not-wait-for-the-next-line" "not (s is Sent and n is Refused)"

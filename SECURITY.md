@@ -14,7 +14,7 @@ The session server runs with the connecting user's uid and is reachable over SSH
 
 Known design boundaries, which are not vulnerabilities by themselves:
 
-- `file.*` operations browse the whole host as the daemon's user. They reject `..` and cap reads and writes at 50 MB, but they are not path-contained. Git operations are contained to their repository.
+- `file.*` operations browse the whole host as the daemon's user. They reject `..` and cap `file.read` and writes at 50 MB, but they are not path-contained. Ranged reads (`file.serve`, used for downloads) have no file-size limit. Git operations are contained to their repository.
 - Port forwards bind to `127.0.0.1` only.
 - Updates are fetched over https. The release feed carries an ECDSA P-256 signature verified against a public key pinned in the app, and Velopack checks each package against the SHA-256 in the signed feed. Packages are not Authenticode-signed yet.
 - SSH host keys follow trust-on-first-use against the standard `~/.ssh/known_hosts`; a changed key is refused.

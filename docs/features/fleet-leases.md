@@ -43,13 +43,13 @@ window finds the home by asking each daemon it holds `fleet.home` (`{owner, decl
 answered by every daemon without forwarding): a declared home wins, else the local daemon. A lease
 relayed from the window's own local daemon is held as host `window-<computer>`.
 
-Forwards come in two planes, and the forwarding daemon names which (`fleet.forwardRequested`'s
-`plane`, `FleetRpcHandler.PlaneOf`): `lease` (lease, renew, release, status, resources) goes to the
-home; `allocation` (allocation, reserve, unreserve, cancel, stats, overuseReply) goes to the
-**aggregator**, the daemon whose `fleet.home` says `aggregates: true` — the window's local daemon.
-With a hub named those are different daemons, and sending both to the home handed an agent's over-use
-reply from the hub straight back to the hub, which answered `unreachable` while the incident (raised
-by the window's local daemon) escalated to the user. With no connected aggregator the forward fails
+Forwards come in three planes. The forwarding daemon sets `fleet.forwardRequested`'s `plane` through
+`FleetRpcHandler.PlaneOf` for `lease` and `allocation`, and through `AskWindowAsync` for `host`: `lease` (lease, renew, release, status, resources) goes to the
+home; `allocation` (allocation, reserve, unreserve, cancel, stats, overuseReply, startNow, prio) goes
+to the **aggregator**, the daemon whose `fleet.home` says `aggregates: true` — the window's local
+daemon; and `host` covers `fleet.hostRead` (see [fleet-allocation.md](fleet-allocation.md)).
+When a hub is configured, the lease home and the allocation aggregator are different daemons. An
+over-use reply goes to the aggregator that raised the incident. With no connected aggregator the forward fails
 `unreachable`; a forward is never performed on the daemon it came from. The dock's lease list
 and its release go to the home too, and the window subscribes to the home's `fleet.*` events.
 
@@ -109,10 +109,10 @@ A lease that is still not found (`not-found`) is asked for again by name, as bef
 |---|---|---|
 | `fleet.lease` | `target` (name or kind), `reason?`, `ttlMs?`, `whileConnected?` | `{lease}` |
 | `fleet.renew` | `leaseId`, `ttlMs?`, `waitMs?` (≤ 25 s: long-poll while queued), `whileConnected?` | `{lease}` |
-| `fleet.release` | `leaseId` or `all: true`; `force: "user"` from a window | `{released: [lease]}` |
+| `fleet.release` | `leaseId`, `all: true`, or `only: true` (releases the caller's single lease; refused with `data.reason: "ambiguous"` and `data.leases` if more than one); `force: "user"` from a window | `{released: [lease]}` |
 | `fleet.status` | — | `{owner, resources: [{name, kind, capacity, held}], leases}` |
 | `fleet.resources` / `fleet.addResource {name, kind, capacity?}` / `fleet.removeResource {name}` | | `{resources}` |
-| `fleet.home` | — (never forwarded) | `{owner, declared, decided, hub}` |
+| `fleet.home` | — (never forwarded) | `{owner, declared, decided, hub, aggregates}` |
 | `fleet.leaseRows` | `hub?`, `status` (the home's `fleet.status` reply); window only | `{used}` |
 | `fleet.forwardResult` | `forwardId`, `ok`, `result?`, `reason?` (window → remote daemon) | `{settled}` |
 

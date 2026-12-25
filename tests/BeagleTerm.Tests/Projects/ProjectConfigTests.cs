@@ -389,6 +389,23 @@ public sealed class ProjectTrustStoreTests : IDisposable
     }
 
     [Fact]
+    public void Of_two_answers_given_at_once_the_file_keeps_the_one_that_stands()
+    {
+        var path = Path.Combine(_dir, "project-trust.json");
+        var store = new ProjectTrustStore(path);
+        // The second answer is given, and saved, before the first one is on disk.
+        store.SavingForTest = () =>
+        {
+            store.SavingForTest = null;
+            store.Record("/r", HashA, ProjectTrustStore.Declined);
+        };
+        store.Record("/r", HashA, ProjectTrustStore.Trusted);
+
+        Assert.Equal(ProjectTrustStore.Declined, store.DecisionFor("/r", HashA));
+        Assert.Equal(ProjectTrustStore.Declined, new ProjectTrustStore(path).DecisionFor("/r", HashA));
+    }
+
+    [Fact]
     public void An_unreadable_file_trusts_nothing()
     {
         var path = Path.Combine(_dir, "project-trust.json");

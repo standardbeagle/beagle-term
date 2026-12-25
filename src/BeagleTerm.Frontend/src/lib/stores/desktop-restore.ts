@@ -55,7 +55,7 @@ import type {
   RecordedAgentSession, RecordedPtySession
 } from './desktop-shared';
 import type { OpenSessionRequest } from './process-session';
-import { fallbackForegroundProcessId, endingOf, processPresence, endExecution, type EndReason } from './desktop-shared';
+import { fallbackForegroundProcessId, endingOf, processPresence, endExecution, type ConnectStanding, type EndReason } from './desktop-shared';
 import { rememberAgentLaunch } from './agent-attachment';
 import { requestCopilotTranscript } from './legacy-copilot';
 import { unverifiedReason, verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
@@ -71,6 +71,7 @@ import { agentProcesses } from './agent-processes.svelte';
 import { consoleStore } from './console.svelte';
 import { noteDesktopsRestored } from './desktop-edits';
 import { dockStore } from './dock.svelte';
+import { appendCappedOutputs, totalOf } from './execution-output-cap';
 import { endThroughItsHost, settleClosedTerminal } from './process-state.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import {
@@ -275,6 +276,8 @@ function tileArgvList(p: { command?: string | null; args?: readonly string[] | n
 function recordedArgv(value: unknown): string[] | null {
   return Array.isArray(value) && value.length > 0 && value.every((v) => typeof v === 'string') ? [...value] : null;
 }
+
+interface ConnectsOut { inFlight: number; closed: DesktopProcess | null; ended: boolean; bound: boolean }
 
 export function createDesktopRestore(deps: RestoreDeps) {
   const { ctx, exec, trackUntilFired } = deps;
@@ -894,7 +897,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
             kind: a.kind, path, draft, ownerProcessId: a.ownerProcessId,
             ...(identity ? { identity } : {}),
             ...(round ? { round } : {}),
-            ...(kept ? { kept: true } : {})
+            ...(kept ? { kept: true, attachmentId: a.id } : {})
           } satisfies PendingOverlayRestore];
         });
       if (overlayRestores.length > 0) deps.queueOverlayRestores(d.id, overlayRestores);
@@ -979,20 +982,21 @@ export function createDesktopRestore(deps: RestoreDeps) {
     const ownsUnattributed = p.id === desktop.foregroundProcessId;
     const queueAgents = opts.queueAgents ?? true;
 
-    restoreStatus.clearConnectFailure(processId);
-
     // A tab opened from a saved profile reconnects THROUGH the profile: its persisted URI is a
     // summary that carries no auth method, identity files or alias, and connecting it instead
     // made every restored key-file or password-only profile an agent connect. An adopted shell
     // reconnects under its original session key so the reload reaches the same manager.
     const connectKey = p.sessionKey ?? p.id;
-    movedAway.delete(p.id);
+    const connecting = connectStarted(p.id);
+    let connected = false;
     const connect = sessionManagerStore.createSessionManager(smKind, smUri, undefined, connectKey,
       ...connectOptions(p.connectionProfileId, opts.byUser));
     return restoreSettled.track(connect.then((result) => {
       // Killed while the connect was out — a cold remote connect is many seconds of that. The
       // kill saw no session manager on the process and so stopped nothing; opening a tab for it
       // now would leave a runspace keyed on an id no record holds.
+      connected = true;
+      connectSettled(p.id, true);
       desktopId = holderOf(p.id, desktopId);
       if (presenceOf(desktopId, p.id) === 'killed') {
         releaseFor(result.sessionManagerId, desktopId, p);
@@ -1015,6 +1019,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // dock, picker and taskbar went on styling it as exited and kill-all skipped it.
         ...(pr.type === 'powershell' && pr.state === 'exited' ? { state: 'running' as const } : {})
       }));
+      if (presenceOf(desktopId, p.id) === 'present') connecting.bound = true;
       // Flushed after the write: this runs in a reply callback, outside any Svelte event
       // (flush-sync rule). Each step on its own, so one failing draw skips nothing else.
       drawSafely(() => flushSync());
@@ -1050,6 +1055,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       return result.sessionManagerId;
     }).catch((err: Error) => {
       console.error('[desktop] createSessionManager failed on restore:', err.message);
+      if (!connected && connectSettled(p.id, false) !== 'open') return null;
       desktopId = holderOf(p.id, desktopId);
       // Nothing to report against, and no tab to offer a retry on.
       if (presenceOf(desktopId, p.id) === 'killed') return null;
@@ -1067,7 +1073,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         desktopId,
         message: err.message,
         setup: setupOf(err),
-        retry: (byUser) => { void connectProcess(desktopId, processId, transcriptClaimed, { ...opts, byUser }); }
+        retry: (byUser) => { void connectProcess(holderOf(processId, desktopId), processId, transcriptClaimed, { ...opts, byUser }); }
       });
       flushSync();
       return null;
@@ -1282,8 +1288,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
      * mid-pass holds the rest until it is back instead of failing them one by one. The host's
      * indicator counts them until each has its session.
      */
-    const throughHost = (p: DesktopProcess, work: () => Promise<unknown> | undefined) => {
-      const host = processConnectionKey(p);
+    const throughHost = (p: DesktopProcess, work: () => Promise<unknown> | undefined) => onHost(processConnectionKey(p), work);
+    const onHost = (host: string, work: () => Promise<unknown> | undefined) => {
       const release = hostRecovery.track(host);
       void hostRecovery.run(host, () => work()).finally(release);
     };
@@ -1315,6 +1321,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // Shared with an exec retry's rebind for the same process — see rebindProcessOnce.
         throughHost(p, () => rebindProcessOnce(desktop.id, p.id, transcriptClaimed));
       }
+    }
+    // A console's other machines have a session each and no tab. Once connected, onShellSettled below reads what ran there.
+    const since = (sessionManagerId: string) => !needsRebindAfterRecovery({
+      hasSession: true, hasFailedConnect: false, sessionConnectedAt: sessionManagerStore.getSessionManager(sessionManagerId)?.connectedAt
+    }, lossAt);
+    for (const shell of consoleStore.shellsToReconnect(connectionKey, since)) {
+      onHost(shell.hostKey, () => consoleStore.reconnect(shell.processId));
     }
   }
 
@@ -2000,6 +2013,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         const rebuilt = rebuildExecutionsFromHistory(outcome.value.entries, sessionManagerId, sessionManagerId,
           outcome.value.recovered, clearedThroughOf(outcome.value), clearedExecutionsOf(outcome.value));
         ctx.updateProcessState(info.cliId, (state) => {
+          endCutOffCommands(state, rebuilt);
           const have = new Set(state.executions.map((e) => e.id));
           for (const e of rebuilt) {
             if (have.has(e.id) || isStillRunning(e)) continue;
@@ -2169,12 +2183,32 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * that was running, which nobody will ever complete: the daemon that ran it is gone, and the one that answers has
    * it in its history as cut off. It kept saying "Running..." (and the prompt "type to queue") for good. Ended here as
    * that history has it, with what the history says about the cut; its output stays as the page has it.
+   *
+   * The link can also go alone, with the server and the command untouched. A command that ended meanwhile told no page,
+   * so its block said "Running..." for good as well. It ends as the history has it, with the history's output: the page
+   * missed what was printed while the link was down. The history keeps a command's first rows only, so where the page has
+   * more it keeps its own and says that some is missing. Only on a recorded end: no end recorded is a command still running.
    */
   function endCutOffCommands(state: { executions: Execution[]; activeExecutionIds: string[] }, rebuilt: readonly Execution[]) {
-    const ended = new Map(rebuilt.filter((e) => e.recovered && !isStillRunning(e)).map((e) => [e.id, e]));
+    const ended = new Map(rebuilt.filter((e) => (e.recovered ? !isStillRunning(e) : e.endTime !== undefined)).map((e) => [e.id, e]));
     for (const e of state.executions) {
       const past = ended.get(e.id);
-      if (!past || !isStillRunning(e) || isRestoreOwnBlock(e)) continue;
+      // One sent to the background has an end time already, and still says "(backgrounded)" until it ends.
+      if (!past || !(isStillRunning(e) || (e.backgrounded && !past.recovered)) || isRestoreOwnBlock(e)) continue;
+      if (!past.recovered) {
+        if (totalOf(past.outputs) >= totalOf(e.outputs)) {
+          if (past.outputs.length > 0) e.outputs = past.outputs;
+        } else {
+          e.outputs = appendCappedOutputs(e.outputs, [{
+            type: 'info', message: 'The connection dropped while this ran. What it printed meanwhile may be missing here.'
+          }]);
+        }
+        endExecution(e, { exit: past.exitCode, endTime: past.endTime, reason: 'complete' });
+        state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== e.id);
+        // Its output is whole: a frame still under way is not added a second time.
+        ctx.deleteExecutionProcess(e.id);
+        continue;
+      }
       // Its own terminal, if it had one, is the process id-space's to verify.
       if (e.outputs.some((o) => o.type === 'pty')) continue;
       const last = past.outputs.at(-1);
@@ -2553,30 +2587,74 @@ export function createDesktopRestore(deps: RestoreDeps) {
     return presence === 'killed' && movedAway.has(processId) ? 'detached' : presence;
   }
 
-  /**
-   * Tiles whose session is being connected (`verifyDesktopPty`; two can overlap). `closed`: the user closed it before it
-   * had one, so a connect here ends its terminal, once (`ended`). Kept here and not read off the desktops: the tab may
-   * go too.
-   */
-  const connectingTiles = new Map<string, { inFlight: number; closed: boolean; ended: boolean }>();
+  /** Where a process is once a connect started for it on `desktopId` settles; `elsewhere`: on a desktop only other windows show. */
+  function standingOf(desktopId: string, processId: string): ConnectStanding {
+    const holder = holderOf(processId, desktopId);
+    const presence = presenceOf(holder, processId);
+    return { desktopId: holder, presence, elsewhere: presence !== 'present' && movedAway.has(processId) };
+  }
 
-  function closedWhileConnecting(processId: string): boolean {
-    const connecting = connectingTiles.get(processId);
-    if (connecting) connecting.closed = true;
+  /**
+   * Processes whose session is being connected (two can overlap: a tab closed and opened again meanwhile). `closed`: the
+   * terminal tile as it was when the user closed it before it had one, so a connect here ends its terminal, once (`ended`).
+   * Kept here and not read off the desktops: the tab may go too. `bound`: it has the session one of the overlapping connects
+   * got, and nobody has asked for another since.
+   */
+  const connectsOut = new Map<string, ConnectsOut>();
+
+  /** Tiles whose host answered a check since the last one was asked for: another check that fails has nothing to add. */
+  const checked = new Set<string>();
+
+  /** A connect of `processId` starts: what an earlier one reported is over. */
+  function connectStarted(processId: string) {
+    restoreStatus.clearConnectFailure(processId);
+    restoreStatus.clearVerifyFailureOf(processId);
+    checked.delete(processId);
+    movedAway.delete(processId);
+    const connecting: ConnectsOut = connectsOut.get(processId) ?? { inFlight: 0, closed: null, ended: false, bound: false };
+    connecting.inFlight++;
+    connecting.bound = false;
+    connectsOut.set(processId, connecting);
+    return connecting;
+  }
+
+  function closedWhileConnecting(tile: DesktopProcess): boolean {
+    const connecting = connectsOut.get(tile.id);
+    if (connecting) connecting.closed = tile;
     return !!connecting;
   }
 
-  /** One connect of `processId` settled: the tile is still `open`, or closed meanwhile and this one `ends` its terminal or not. */
-  function tileConnectSettled(processId: string, connected: boolean): 'open' | 'ends' | 'closed' {
-    const connecting = connectingTiles.get(processId);
+  /**
+   * One connect of `processId` settled: it is still `open`, or a tile closed meanwhile and this one `ends` its terminal or
+   * not. `overtaken`: this one failed, and the process has a session from another, or that one is still out.
+   */
+  function connectSettled(processId: string, connected: boolean): 'open' | 'overtaken' | 'ends' | 'closed' {
+    const connecting = connectsOut.get(processId);
     if (!connecting) return 'open';
     connecting.inFlight--;
-    if (connecting.inFlight === 0) connectingTiles.delete(processId);
+    if (connecting.inFlight === 0) connectsOut.delete(processId);
     // A failed one leaves it to a connect still out.
-    if (!connecting.closed) return 'open';
+    if (!connecting.closed) return !connected && (connecting.bound || connecting.inFlight > 0) ? 'overtaken' : 'open';
     if (connecting.ended || (!connected && connecting.inFlight > 0)) return 'closed';
     connecting.ended = true;
     return 'ends';
+  }
+
+  /** A connect landed for a tile closed meanwhile (`connectSettled`). False when the tile is still open. */
+  function closedAsItLanded(settled: ReturnType<typeof connectSettled>, sessionManagerId: string, desktopId: string, closed: DesktopProcess | null): boolean {
+    if (settled === 'open' || !closed) return false;
+    if (settled === 'ends') releaseClosedTile(sessionManagerId, desktopId, closed);
+    // Its terminal is dealt with, but this connect can have made a session of its own after that.
+    else releaseFor(sessionManagerId, desktopId, closed);
+    return true;
+  }
+
+  /** A connect failed that has nothing to report on its process (`connectSettled`). False when it has. */
+  function settledAsItFailed(settled: ReturnType<typeof connectSettled>, closed: DesktopProcess | null, err: Error): boolean {
+    if (settled === 'open') return false;
+    // Only this connect failed; its host may still be reached another way.
+    if (settled === 'ends' && closed) endThroughItsHost(closed, `Its session could not be connected, so it could not be ended: ${err.message}`);
+    return true;
   }
 
   /** The session a desktop-level PTY tile lives on: its recorded host, else local. */
@@ -2622,16 +2700,19 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * is left alone, and the spawn's `process:spawned` records the daemon linkage as usual.
    */
   function spawnUnstartedDesktopPty(desktopId: string, processId: string, byUser?: boolean) {
+    // A retry names the desktop the tile was on when it failed; it may have been moved since.
+    desktopId = holderOf(processId, desktopId);
     const p = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((x) => x.id === processId);
     if (!p || p.type !== 'pty' || p.daemonProcessId || !Array.isArray(p.args)) return;
     if (hasTileTerminal(processId)) return;
     const conn = tileConnection(p);
 
-    restoreStatus.clearConnectFailure(processId);
-
-    movedAway.delete(processId);
+    const connecting = connectStarted(processId);
+    let connected = false;
     void restoreSettled.track(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(undefined, byUser)).then((result) => {
       const sessionManagerId = result.sessionManagerId;
+      connected = true;
+      if (closedAsItLanded(connectSettled(processId, true), sessionManagerId, desktopId, connecting.closed)) return;
       desktopId = holderOf(processId, desktopId);
       const current = ctx.getDesktops().find((d) => d.id === desktopId)
         ?.processes.find((x) => x.id === processId);
@@ -2648,12 +2729,14 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // Known now, so the spawn's linkage can be recorded (bindDesktopPtyDaemon needs it).
         sessionKey: pr.sessionKey ?? conn.key
       }));
+      connecting.bound = true;
       exec.createDesktopPtyTerminal(processId, { command: current.command, args: current.args }, { sessionManagerId });
       drawSafely(() => widgetPanelStore.bindSession(desktopId, processId, sessionManagerId));
       drawSafely(() => taskStore.bindOwner(desktopId, processId, sessionManagerId));
       queueAgentsForProcess(desktopId, processId, sessionManagerId);
       flushSync();
     }).catch((err: Error) => {
+      if (!connected && settledAsItFailed(connectSettled(processId, false), connecting.closed, err)) return;
       desktopId = holderOf(processId, desktopId);
       if (presenceOf(desktopId, processId) === 'killed') return;
       // Could not reach the session. Not a verdict: the tile stays, with a retry.
@@ -2692,6 +2775,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
    */
   /** Resolves once the tile's session is connected (or failed); its verify answers on its own. */
   function verifyDesktopPty(desktopId: string, processId: string, byUser?: boolean, onEnded?: () => void): Promise<unknown> | undefined {
+    desktopId = holderOf(processId, desktopId); // as above: a retry after a move
     const p = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((x) => x.id === processId);
     if (!p || p.type !== 'pty' || !p.daemonProcessId) return;
     const daemonProcessId = p.daemonProcessId;
@@ -2702,23 +2786,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     const conn = tileConnection(p);
 
-    restoreStatus.clearConnectFailure(processId);
-
-    const connecting = connectingTiles.get(processId) ?? { inFlight: 0, closed: false, ended: false };
-    connecting.inFlight++;
-    movedAway.delete(processId);
-    connectingTiles.set(processId, connecting);
+    const connecting = connectStarted(processId);
     let connected = false;
     return restoreSettled.track(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(undefined, byUser)).then((result) => {
       const sessionManagerId = result.sessionManagerId;
       connected = true;
-      const settled = tileConnectSettled(processId, true);
-      if (settled !== 'open') {
-        if (settled === 'ends') releaseClosedTile(sessionManagerId, desktopId, p);
-        // Its terminal is dealt with, but this connect can have made a session of its own after that.
-        else releaseFor(sessionManagerId, desktopId, p);
-        return;
-      }
+      if (closedAsItLanded(connectSettled(processId, true), sessionManagerId, desktopId, connecting.closed)) return;
       desktopId = holderOf(processId, desktopId);
       // The tile may have gone while the connect was out — the same check every other connect
       // path makes. Killed: the session connected for it belongs to nothing, so it is released.
@@ -2730,7 +2803,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
         return;
       }
       ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, sessionManagerId, connectionStatus: undefined }));
-      flushSync();
+      connecting.bound = true;
+      drawSafely(() => flushSync());
       // Widget panels and tasks owned by this tile were restored frozen (no session yet): re-point
       // and thaw them, as a PowerShell tab's reconnect and a warm rebind do. Without it a panel
       // opened beside a tile (`bctl http`) came back frozen and empty after every reload.
@@ -2752,26 +2826,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
         { sessionManagerId, verify: verifyRecords([{ id: daemonProcessId, daemonInstanceId: p.daemonInstanceId }]) },
         sessionManagerId,
       (outcome) => {
-        if (!outcome.ok) {
-          restoreResults.settle(processId, { kind: 'unresolved', reason: 'unverified' });
-          // Could not VERIFY is not dead: the tile stays, and the failure is offered a retry.
-          restoreStatus.reportVerifyFailure({
-            desktopId,
-            sessionManagerId,
-            what: 'terminal',
-            message: outcome.message,
-            retry: () => verifyDesktopPty(desktopId, processId, undefined, onEnded)
-          });
-          flushSync();
-          return;
-        }
-        restoreStatus.clearVerifyFailures(sessionManagerId);
-
         // The tile may have been closed, or rebound to a restarted PTY, while the list was out. A
         // tile the user killed meanwhile leaves the session this verify connected to nobody.
         desktopId = holderOf(processId, desktopId);
         const current = ctx.getDesktops().find((d) => d.id === desktopId)
           ?.processes.find((x) => x.id === processId);
+        if (outcome.ok) restoreStatus.clearVerifyFailures(sessionManagerId);
         if (!current) {
           if (presenceOf(desktopId, processId) === 'killed') {
             // The tile was bound to this session by then, so closing it already ended the terminal and said if it could not.
@@ -2780,6 +2840,24 @@ export function createDesktopRestore(deps: RestoreDeps) {
           return;
         }
         if (current.daemonProcessId !== daemonProcessId) return;
+        if (!outcome.ok) {
+          if (checked.has(processId)) return;
+          restoreResults.settle(processId, { kind: 'unresolved', reason: 'unverified' });
+          // Could not VERIFY is not dead: the tile stays, and the failure is offered a retry.
+          restoreStatus.reportVerifyFailure({
+            desktopId,
+            processId,
+            sessionManagerId,
+            what: 'terminal',
+            message: outcome.message,
+            retry: () => verifyDesktopPty(desktopId, processId, undefined, onEnded)
+          });
+          flushSync();
+          return;
+        }
+        checked.add(processId);
+        // An overlapping check can have failed through another session of the same host.
+        restoreStatus.clearVerifyFailureOf(processId);
 
         const alive = (outcome.value.processes ?? []).some((x) =>
           x.id === daemonProcessId && x.state !== 'exited' && x.state !== 'stopped');
@@ -2831,6 +2909,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
           return;
         }
 
+        // Dismissing retires the record — here the desktop process row itself — so the same loss is
+        // not reported again on every reload against a daemon id that stays different.
+        const retireTile = (sessionId: string) => {
+          const now = holderOf(processId, desktopId); // moved since, perhaps
+          const still = ctx.getDesktops().find((d) => d.id === now)
+            ?.processes.find((x) => x.id === processId);
+          if (!still || still.daemonProcessId !== sessionId) return;
+          ctx.removeProcess(now, processId);
+          releaseFor(sessionManagerId, now, p);
+          flushSync();
+        };
         restoreResults.settle(processId, { kind: 'unresolved', reason: 'unverified' });
         if (verdict.verdict !== 'daemon-restarted') {
           // Unverified (or a list that disagreed with itself): nothing proves the tile gone, so it
@@ -2846,29 +2935,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
             retry: () => verifyDesktopPty(desktopId, processId, undefined, onEnded),
             // Usually a host still coming up: re-verified quietly first, shown only if it stays so.
             recoverQuietly: true,
-            retire: (sessionId) => {
-              const still = ctx.getDesktops().find((d) => d.id === desktopId)
-                ?.processes.find((x) => x.id === processId);
-              if (!still || still.daemonProcessId !== sessionId) return;
-              ctx.removeProcess(desktopId, processId);
-              releaseFor(sessionManagerId, desktopId, p);
-              flushSync();
-            }
+            retire: retireTile
           });
           flushSync();
           return;
         }
-
-        // Dismissing retires the record — here the desktop process row itself — so the same loss is
-        // not reported again on every reload against a daemon id that stays different.
-        const retireTile = (sessionId: string) => {
-          const still = ctx.getDesktops().find((d) => d.id === desktopId)
-            ?.processes.find((x) => x.id === processId);
-          if (!still || still.daemonProcessId !== sessionId) return;
-          ctx.removeProcess(desktopId, processId);
-          releaseFor(sessionManagerId, desktopId, p);
-          flushSync();
-        };
 
         if (p.readonly) {
           // A read-only terminal lost to the restart: its feed ended with the daemon. There is no
@@ -2901,6 +2972,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // A restart spawns a new PTY into this tile and rebinds the record to it; the marker's
         // dismiss that follows a restart must not then retire the tile that now holds it.
         let restarted = false;
+        // It can be moved to another desktop before the user presses one of these.
+        const holder = () => holderOf(processId, desktopId);
         // OSC 7577: the command the tile's own program said it resumes with, as the daemon kept it.
         const tileResume = parseResumable(outcome.value.resumable)[daemonProcessId];
         const tileContinuable = parseContinuable(outcome.value.continuable)[daemonProcessId];
@@ -2933,10 +3006,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
             // On the tile's CURRENT session manager: by the time Restart is clicked the tab has
             // usually reconnected under a new one and the backend has retired the one this loss
             // was verified against.
-            const currentManager = () => ctx.getDesktops().find((d) => d.id === desktopId)
-              ?.processes.find((x) => x.id === processId)?.sessionManagerId ?? sessionManagerId;
+            const currentManager = () => ctx.ownerOf(processId)?.process.sessionManagerId ?? sessionManagerId;
             const startIn = (where: StartCwd): RestartResult => {
               if (restarted) return { ok: true };
+              desktopId = holderOf(processId, desktopId);
               // No directory recorded, none provable from its claude conversation, none chosen:
               // refused, and the marker asks ("Restart in…"). Run in the fresh session's home it
               // would be a different project, and a claude tile would silently start an empty
@@ -2948,7 +3021,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
               // front was the whole report, and the tombstone was dismissed regardless).
               if (!plan.ok) return { ok: false, message: plan.message };
               restarted = true;
-              ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
+              ctx.updateProcess(holder(), processId, (pr) => ({ ...pr, state: 'running' }));
               const current = currentManager();
               const spawnInTile = (run: RestartInvocation, continueOf?: string) => exec.createDesktopPtyTerminal(
                 processId,
@@ -2971,9 +3044,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
             ? (): RestartResult => {
               if (restarted) return { ok: true };
               restarted = true;
-              ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
-              const current = ctx.getDesktops().find((d) => d.id === desktopId)
-                ?.processes.find((x) => x.id === processId)?.sessionManagerId ?? sessionManagerId;
+              ctx.updateProcess(holder(), processId, (pr) => ({ ...pr, state: 'running' }));
+              const current = ctx.ownerOf(processId)?.process.sessionManagerId ?? sessionManagerId;
               // The one resume path (resume-records.ts), into this tile.
               const outcome = resumeFromRecord({ kind: 'argv', ...tileResume }, {
                 surface: 'terminal',
@@ -2998,9 +3070,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
                 spawn: (_label, info) => {
                   if (restarted) return null;
                   restarted = true;
-                  ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
-                  const current = ctx.getDesktops().find((d) => d.id === desktopId)
-                    ?.processes.find((x) => x.id === processId)?.sessionManagerId ?? sessionManagerId;
+                  ctx.updateProcess(holder(), processId, (pr) => ({ ...pr, state: 'running' }));
+                  const current = ctx.ownerOf(processId)?.process.sessionManagerId ?? sessionManagerId;
                   exec.createDesktopPtyTerminal(
                     processId,
                     { command: info.command, args: info.args },
@@ -3017,12 +3088,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         flushSync();
       });
     }).catch((err: Error) => {
-      const settled = connected ? 'open' : tileConnectSettled(processId, false);
-      if (settled !== 'open') {
-        // Only this connect failed; its host may still be reached another way.
-        if (settled === 'ends') endThroughItsHost(p, `Its session could not be connected, so it could not be ended: ${err.message}`);
-        return;
-      }
+      if (!connected && settledAsItFailed(connectSettled(processId, false), connecting.closed, err)) return;
       desktopId = holderOf(processId, desktopId);
       if (presenceOf(desktopId, processId) === 'killed') return;
       // Could not reach the session at all. Not a verdict: the tile stays, with a retry.
@@ -3053,8 +3119,14 @@ export function createDesktopRestore(deps: RestoreDeps) {
     shutdownBindings,
     rebindProcess,
     verifyDesktopPty,
+    connectStarted,
+    connectSettled,
     closedWhileConnecting,
-    movedOffTabs: (processId: string) => { movedAway.add(processId); },
+    standingOf,
+    movedOffTabs: (processId: string) => {
+      movedAway.add(processId);
+      restoreStatus.clearVerifyFailureOf(processId);
+    },
     noteInlinePty,
     recordedPty,
     dropInlinePty,
@@ -3066,7 +3138,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
       recordedByDesktop.clear();
       reconnectTracker.reset();
       restoredPtyExecutionIds.clear();
-      connectingTiles.clear();
+      connectsOut.clear();
+      movedAway.clear();
+      checked.clear();
     }
   };
 }

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import vectors from '../../../../../tests/fixtures/formats-vectors.json';
-import { clock, count, day, full, upTo, wallClock, followSystem, viewerFormats, isLocale, isTimeZone, resolveFormats, time, useFormats, type HourCycle } from './formats.svelte';
+import { calendarDay, clock, count, day, full, upTo, wallClock, followSystem, viewerFormats, isLocale, isTimeZone, resolveFormats, time, useFormats, type HourCycle } from './formats.svelte';
 
 const words = (s: string) => s.replace(/[\u202f\u00a0]/g, ' ');
 const set = (locale: string, timeZone: string, hourCycle: HourCycle) => useFormats({ locale, timeZone, hourCycle, firstDay: 1 });
@@ -38,6 +38,14 @@ describe('the window\'s formats', () => {
       expect(day(wallClock(text))).toBe(`${Number(text.slice(5, 7))}/${Number(text.slice(8, 10))}/2026`);
     }
     expect(wallClock('no time')).toBeNaN();
+  });
+
+  it.each(['Pacific/Kiritimati', 'America/Los_Angeles', 'UTC'])('names a counted day in the reader\'s form, the same day in %s', (zone) => {
+    set('en-US', zone, 'h12');
+    expect(calendarDay('2026-12-18')).toBe('Dec 18, 2026');
+    set('de-DE', zone, 'h23');
+    expect(calendarDay('2026-12-18')).toBe('18. Dez. 2026');
+    expect(calendarDay('total')).toBe('total');
   });
 
   it('writes the digits of the locale', () => {

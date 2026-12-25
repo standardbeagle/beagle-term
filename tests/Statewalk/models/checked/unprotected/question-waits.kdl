@@ -10,12 +10,17 @@
 // The daemon holds the rule (`PostStore.Waits`: new, seen, none) and every view draws what it says. The mark goes when the
 // question is answered, dismissed or withdrawn, or when nobody is left to hear an answer.
 //
+// Needs you, in the window's Inbox and on the phone, lists it as long (`PostStore.Cleared`), with one difference: the user may
+// take it off with "Mark read" or "Clear", unanswered, and only that takes it off. Opening it used to as well, on every
+// device: a question that was looked at and left was on no list, and its agent went on waiting. A question opened before
+// that was put right has no such word of the user's in the file (`Post.ClearedAt`), so it is listed again.
+//
 // Esc and × close the panel and nothing else: what was filled in stays in the window (post-drafts.ts, interview-state) and
 // is there when the question is opened again.
 //
 // Safety: a question that waits is marked (`marked-until-dealt-with`), one that was seen has nothing moving
-// (`still-once-seen`), one that is dealt with has no mark (`no-mark-afterwards`), and closing loses nothing
-// (`half-filled-answers-stay`).
+// (`still-once-seen`), one that is dealt with has no mark (`no-mark-afterwards`), it is listed until it is dealt with or the
+// user took it off (`listed-until-dealt-with`), and closing loses nothing (`half-filled-answers-stay`).
 //
 // Check and TLC only: the daemon's half is one pure function, driven by PostTests, and the rest is the window's, driven by
 // NoticeColumn.mounted.test.ts, RoundCard.mounted.test.ts and interview.spec.ts.
@@ -33,6 +38,8 @@ machine "Question" {
         roles "user"
         effect instance="m" from="Moving" to="Off"
         effect instance="m" from="Still" to="Off"
+        effect instance="n" from="Listed" to="Gone"
+        effect instance="n" from="PutAway" to="Gone"
         effect instance="p" from="Open" to="Closed"
         effect instance="d" from="Written" to="Empty"
     }
@@ -43,11 +50,19 @@ machine "Mark" {
     state "Still" observe="the terminal is marked, and nothing moves: seen, not answered"
     state "Off" terminal=#true observe="no mark"
     instance "m"
+}
 
-    action "cleared" description="cleared from the Inbox: read, and still not answered" {
-        move from="Moving" to="Still"
+machine "NeedsYou" {
+    state "Listed" initial=#true observe="under Needs you, on every device"
+    state "PutAway" observe="off the list because the user said so, and still open to an answer"
+    state "Gone" terminal=#true observe="off the list with nothing said by the user"
+    instance "n"
+
+    action "cleared" description="Mark read or Clear, in any window or on the phone: put away, and still not answered" {
+        move from="Listed" to="PutAway"
         roles "user"
         requires "q is Waiting" bound=#true
+        effect instance="m" from="Moving" to="Still"
     }
 }
 
@@ -84,4 +99,5 @@ machine "Draft" {
 invariant "marked-until-dealt-with" "not (q is Waiting and m is Off)"
 invariant "still-once-seen" "not (p is Open and m is Moving)"
 invariant "no-mark-afterwards" "not (q is Settled and (m is Moving or m is Still))"
+invariant "listed-until-dealt-with" "not (q is Waiting and n is Gone)"
 invariant "half-filled-answers-stay" "not (d is Lost)"

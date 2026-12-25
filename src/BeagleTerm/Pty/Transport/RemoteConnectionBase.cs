@@ -50,6 +50,12 @@ public abstract class RemoteConnectionBase : ISessionBridge
     public abstract string Host { get; }
 
     /// <summary>
+    /// The id this connection's daemon gave it. Stated here because the interface's own answer is null, which a caller
+    /// reads as "not known yet": nothing would then name this connection to the host as ours once its link is gone.
+    /// </summary>
+    public string? ClientId => _bridge?.ClientId;
+
+    /// <summary>
     /// What this connect may do to the host (<see cref="RemoteConnectPolicy"/>). Set by the manager that
     /// builds the connection, before it connects; <see cref="RemoteConnectPolicy.AttachOnly"/> attaches to a
     /// running daemon and changes nothing on the host. Applied here, in the one bootstrap
@@ -799,7 +805,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
             }
             catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested
                 && ex is not ConnectionFailedException
-                { Reason: ConnectionFailureReason.HostSetupNeeded or ConnectionFailureReason.ServerDataNewer or ConnectionFailureReason.Timeout })
+                { Reason: ConnectionFailureReason.HostSetupNeeded or ConnectionFailureReason.ServerDataNewer or ConnectionFailureReason.ServerDataUnavailable or ConnectionFailureReason.Timeout })
             {
                 // A start that failed on an install from before something was removed: ask the host why.
                 if ((await PreflightHostAsync(readOnly: false, ct).ConfigureAwait(false)).Problem is { } problem)

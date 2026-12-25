@@ -149,6 +149,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
     nodesOf: (id) => graph.nodesOf(id),
     unplaced: waitingUnplaced(),
     askOf: (id) => processActivity.attentionOf(id)?.ask ?? null,
+    whyWaits: (id) => processActivity.telemetryCell(id)?.evidence,
     isIgnored: (id) => processActivity.attentionOf(id)?.ignored ?? false,
     isCleared: (key) => clearedAsks.has(key),
     credentials: authPromptStore.credentials,
@@ -181,7 +182,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       };
     }),
     // A surface its terminal waits on is a post too, but its row is the review above (it opens the live card).
-    projectNotices: notices.unread.filter((n) => n.surface === null).map((n) => ({
+    projectNotices: notices.inInbox.filter((n) => n.surface === null).map((n) => ({
       id: n.id,
       windowKey: n.windowKey,
       projectName: n.projectName,

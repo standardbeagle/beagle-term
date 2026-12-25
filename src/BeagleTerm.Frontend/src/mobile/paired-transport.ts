@@ -40,13 +40,14 @@ export function pairedTransport(ensure: () => Promise<DeviceSession> = () => ens
   const base = wireTransport('paired', async (load) => {
     const state = sessionStateOf(await ensure());
     if (state.kind !== 'ready' || gated) return state;
-    gated = true;
     const wire = await load();
     wire.messageBridge.setConnectGate(async () => {
       const session = await ensure();
       report(session);
       return gateOf(session);
     });
+    // Only now: a wire that did not load is loaded by the next start, not taken for one that is there.
+    gated = true;
     return state;
   });
 

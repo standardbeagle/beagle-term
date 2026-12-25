@@ -809,6 +809,27 @@ internal sealed class AgentSessionEntry
     /// <summary>By number: the live form of a line recorded since the statement began, where it has one.</summary>
     private readonly Dictionary<long, string> _liveForms = [];
 
+    private const int MaxStartedPrompts = 256;
+    private readonly object _promptGate = new();
+    private readonly Queue<string> _startedPrompts = new();
+
+    /// <summary>
+    /// Starts a prompt's turn unless this prompt id started one already. A sender whose reply was lost sends the prompt
+    /// again under its id, and only here is it known whether the agent has it: the sender cannot tell from the
+    /// transcript, which drops its oldest lines. A start that throws is not remembered, so it can be tried again.
+    /// </summary>
+    public bool StartPromptOnce(string promptId, Action start)
+    {
+        lock (_promptGate)
+        {
+            if (_startedPrompts.Contains(promptId)) return false;
+            start();
+            _startedPrompts.Enqueue(promptId);
+            if (_startedPrompts.Count > MaxStartedPrompts) _startedPrompts.Dequeue();
+            return true;
+        }
+    }
+
     public string SessionId { get; }
     public string? Command { get; }
     public string? Cwd { get; }
@@ -1235,6 +1256,7 @@ internal static class AgentSessionAttach
         ServerClient client, BeagleTerm.Terminal.JsonRpcRequest request, string sessionId, string surface,
         CancellationToken ct)
     {
+        await ServerClient.SettleIfClosedAsync(clients, journal.OwnerOf(sessionId), client, request, ct).ConfigureAwait(false);
         // Only a window takes over a chat the user's window holds (OwnershipGuard): by id it is a consent bypass.
         var takeover = OwnershipGuard.IsUserHeld(journal.OwnerOf(sessionId), client) ? null : AttachTakeover.Parse(request);
         var result = journal.TryAttach(sessionId, client.Id, takeover,
