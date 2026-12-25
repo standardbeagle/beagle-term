@@ -1,0 +1,64 @@
+// A question a model reads off a terminal's screen (StateSummary/ScreenStateSummarizer.cs, ManagedProcess.CurrentInferredLocked).
+// The model takes seconds, and nothing the program says need follow an answer, so the user can answer before the guess lands or after.
+//
+// Safety: no answered question is shown as waiting (`an-answered-question-is-not-shown`): the count of answering keys is taken before
+// the screen is read, and the guess is gone once the count has moved on.
+// The unprotected variant (unprotected/screen-guess-answered.kdl) ends a guess only with the program's own newer word, as before:
+// the question stays in the Needs you list until the next guess.
+//
+// Not covered: a key that can answer and did not. The question is not shown then until the screen changes and is read again.
+// Checked only: StateSummaryTests drives it.
+model "screen-guess-answered"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+
+machine "Question" {
+    state "Open" initial=#true terminal=#true observe="the program waits for a key" description="The program waits for an answer."
+    state "Answered" terminal=#true observe="a key that can answer it was read" description="The user has answered."
+    instance "q"
+
+    action "answers" description="the user answers before the question is shown as a guess" {
+        move from="Open" to="Answered"
+        roles "user"
+        requires "shown is Hidden"
+    }
+    action "answersShown" description="the user answers a question that is shown as a guess" {
+        move from="Open" to="Answered"
+        roles "user"
+        requires "shown is Shown"
+        effect instance="shown" from="Shown" to="Hidden"
+    }
+}
+
+machine "Reading" {
+    state "Due" initial=#true terminal=#true observe="no model call yet" description="The screen has not been read."
+    state "Asked" observe="a model call in flight" description="The model has the screen with the question on it."
+    state "Done" terminal=#true observe="the model has answered" description="The guess has landed."
+    instance "read"
+
+    action "reads" environment=#true description="the terminal is quiet: its screen goes to the model" {
+        move from="Due" to="Asked"
+        roles "daemon"
+        requires "q is Open" bound=#true
+    }
+    action "lands" environment=#true description="the model says the screen asks something" {
+        move from="Asked" to="Done"
+        roles "daemon"
+        requires "q is Open" bound=#true
+        effect instance="shown" from="Hidden" to="Shown"
+    }
+    action "landsLate" environment=#true description="the model's answer comes, and the question is answered: not shown" {
+        move from="Asked" to="Done"
+        roles "daemon"
+        requires "q is Answered" bound=#true
+    }
+}
+
+machine "Guess" {
+    state "Hidden" initial=#true terminal=#true observe="no question in the Needs you list or the why-line" description="No guess is shown."
+    state "Shown" terminal=#true observe="'may be waiting on you, by its screen'" description="The guess is shown."
+    instance "shown"
+}
+
+invariant "an-answered-question-is-not-shown" "not (q is Answered and shown is Shown)"

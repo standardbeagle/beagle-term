@@ -1,6 +1,10 @@
 # Process model, desktops from the CLI, and events between processes
 
-Status: proposal (2026-11-28). Nothing here is built yet.
+Status: partly built (proposal from 2026-11-28). Built: `bctl desktop`,
+`desktop.changed`/`desktop.subscribe`, `desktop.moveProcess`/`desktop.setPlacement`, the events
+bus (`events.subscribe`/`emit`/`query`, `bctl events watch`), persisted mailboxes, and cross-host
+messaging through a window. Not built: a `ProcessAddress` type (`bt://` addresses) and a daemon
+rule engine. Section 1 describes the state on 2026-11-28 unless noted.
 
 The user asked, in one message:
 
@@ -29,9 +33,8 @@ cites a file and line.
   shutdown|rename|reorder|addProcess|removeProcess|setForeground|updateProcess|recordAttachment|
   forgetAttachment` (`src/BeagleTerm.SessionServer/DesktopRpcHandler.cs:48-60`). Its store is a
   daemon-side `desktops.db`, separate from the GUI's `sessions.db`
-  (`src/BeagleTerm.SessionServer/SessionServer.cs:197`). AGENTS.md still describes desktop rows as
-  living in the GUI's `sessions.db`. That text is out of date for production. `LocalDesktopBackend`
-  over the GUI store now exists only for unit tests (`src/BeagleTerm/App/Handlers/DesktopBackend.cs:52-53`).
+  (`src/BeagleTerm.SessionServer/SessionServer.cs:197`). `LocalDesktopBackend` over the GUI store
+  now exists only for unit tests (`src/BeagleTerm/App/Handlers/DesktopBackend.cs:52-53`).
 - **Which daemon owns a desktop.** The owner is the host the desktop was created on or listed from.
   `DaemonDesktopBackend` remembers that in `_desktopHost`, `_processHost` and `_attachmentHost`, and
   anything it has not seen belongs to this computer's daemon (`DesktopBackend.cs:96-121, 172, 177-185`).
@@ -44,37 +47,36 @@ cites a file and line.
   (`src/BeagleTerm.Frontend/src/lib/stores/host-desktops.svelte.ts:1-17, 168`).
 - **Tab order is per daemon.** Reorder always goes to the local daemon (`DesktopBackend.cs:293-295`).
   The active tab belongs to the GUI (`DesktopBackend.cs:297-298`, `DesktopRpcHandler.cs:18`).
-- **No one hears about changes made by another client.** The daemon's desktop mutations reply to
-  their caller and nothing else. `DesktopRpcHandler` sends no notification, and none of the daemon's
-  notification methods is a `desktop.*` one (the full set is `process.*`, `sm.*`, `session.*`,
-  `operation.finished`, `job.*`, `server.*`, `secret.*`, `filetree.event`, `ai.*`, `ps.*`). On the GUI
+- **Desktop change notifications (built).** The daemon publishes every desktop write as
+  `desktop.changed` to clients that sent `desktop.subscribe`; the window applies foreign edits. On the GUI
   side `desktop:requestLayout` and the `desktop:layout` broadcast are gone: "every layout mutation is
   optimistic-local plus a granular command" (`src/BeagleTerm/App/Handlers/LayoutHandler.cs:72-76`).
   The one exception that replies with full contents is `desktop:reattached` (`LayoutHandler.cs:290-293`).
-  The dispatcher already runs every desktop write on one chain, `"desktop:layout"`
-  (`src/BeagleTerm.SessionServer/DispatchOrdering.cs:228-232`), so the daemon has a total order to
-  number. It just never publishes it.
-- **The CLI cannot reach desktops.** `bctl` has `open exec var list status widget report send
+  The dispatcher runs every desktop write on one chain, `"desktop:layout"`
+  (`src/BeagleTerm.SessionServer/DispatchOrdering.cs:228-232`), so the daemon assigns revisions in
+  write order and publishes them with `desktop.changed`.
+- **The CLI reaches desktops (built).** `bctl` has `open exec var list status widget report send
   wait hooks skill plugin agents activity op term browser mcp tmux msg secret paths surface docs top`
-  (`tools/bctl/main.go:38-91`), and no `desktop`. `term list|read|send|key|wait|kill` talk to a
-  daemon, locally or with `--host` through the `--attach` relay (`tools/bctl/term.go:13-16`,
-  `operations.go:192-197`, `remote.go:12-15`). `term rename` and `term split` instead send
-  `window:command` to the **GUI control socket** (`term.go:33-36, 332-334, 362-376`). That socket is
-  found through `BEAGLE_CONTROL_SOCKET` or `~/.local/state/beagle-term/control.json`
-  (`tools/bctl/control.go:19-45`), which exist only on the GUI's machine, so these verbs fail
-  from a WSL or SSH terminal. The window applies them as GUI-local state
-  (`src/BeagleTerm.Frontend/src/lib/stores/window-commands.ts:1-5`).
-- **Dock membership is GUI-local.** It is persisted through `ui:pref` and is deliberately not a
-  desktop attachment (`src/BeagleTerm.Frontend/src/lib/stores/dock.svelte.ts:20-25`). That means no
-  daemon, and so no CLI, can dock or undock anything.
+  (`tools/bctl/main.go:38-91`), and `bctl desktop
+  list|new|rename|close|attach|shutdown|move|dock|undock|pin|focus|split [--host URI]`. `term
+  list|read|send|key|wait|kill` talk to a daemon, locally or with `--host` through the `--attach`
+  relay (`tools/bctl/term.go:13-16`, `operations.go:192-197`, `remote.go:12-15`). `term rename`
+  calls `process.rename` on the terminal's daemon. If that operation requires the window, it falls
+  back to `window:command`. The ordinary `term split` command also uses `window:command`. These
+  window operations require access to the **GUI control socket**, found through
+  `BEAGLE_CONTROL_SOCKET` or `~/.local/state/beagle-term/control.json`
+  (`tools/bctl/control.go:19-45`). Daemon-side rename works from WSL and SSH terminals.
+- **Dock placement (built).** The daemon owns dock placement (`desktop.setPlacement`,
+  `placement_json`), and `bctl desktop dock|undock|pin` changes it.
 - **tmux.** `split-window` and `new-window` are the same verb (`tools/bctl/tmux.go:203-204`).
   `pane.split` starts a terminal and tells the window holding the source pane with
   `process.paneOpened` (`src/BeagleTerm.SessionServer/ProcessRpcHandler.Panes.cs:11-16, 191-196`).
   With no window attached it runs headless. `TellWindow` writes only to the holder
   (`ProcessRpcHandler.Panes.cs:126-130`).
 
-**Gap (ask 1):** the CLI has no `desktop` verb. The window verbs are tied to the GUI's machine.
-Dock state cannot be reached from a daemon. A window that did not make a change never sees it.
+**Ask 1:** `bctl desktop` operates on daemon-owned desktops and dock placement. Subscribed windows
+receive desktop changes made by other clients. Operations that require the GUI control socket still
+depend on access to the GUI's machine.
 
 ### 1.2 Processes: identity, registry, persistence
 
@@ -101,13 +103,15 @@ Dock state cannot be reached from a daemon. A window that did not make a change 
   `daemon-restarted` interruption offers a restart (AGENTS.md "Restart is the reporter's act").
   `OperationStore` is in memory and is deliberately lost on restart
   (`src/BeagleTerm.SessionServer/OperationStore.cs:15-19`).
-- **Messaging is per daemon.** `msg.send|recv|ack|signal|waitFor|lock|unlock`
-  (`MessageRpcHandler.cs:50-57`) uses in-memory mailboxes that refuse a message when full and never
-  drop one (`ProcessMailboxes.cs:7-12, 21-25`). An address is a pane id or a process id resolved on
-  that daemon (`MessageRpcHandler.cs:76-82`). A process on host A cannot message a process on host B.
-  Exit reports to a parent go through the same channel (`MessageRpcHandler.cs:49, 407`).
+- **Messaging (built).** `msg.send|recv|ack|signal|waitFor|lock|unlock`
+  (`MessageRpcHandler.cs:50-57`) uses persisted mailboxes (`ProcessMailboxes.cs:7-12, 21-25`): a
+  message is accepted only once written to the daemon's inbox table and survives a restart; full
+  mailboxes refuse a message and never drop one. An address is a pane id or a process id resolved on
+  that daemon (`MessageRpcHandler.cs:76-82`). A send to another host's process is forwarded through
+  a connected window (`msg.forwardRequested`/`msg.forwardResult`). Exit reports to a parent go
+  through the same channel (`MessageRpcHandler.cs:49, 407`).
 - **Activity.** `ActivityPublisher` polls every 1 s, nudges early on output after needs-input, and
-  pushes `process.activity` **only to the process's owner**, skipping the push when there is none
+  pushes `process.activity` to the process's owner and to every window
   (`src/BeagleTerm.SessionServer/ActivityPublisher.cs:5-25, 199-218`). It also keeps unread turn
   outcomes for the Inbox's To review row (`ActivityPublisher.cs:53-60`). Hooks and programs report
   state through `process.reportActivity` (`ProcessRpcHandler.cs:173`).
@@ -121,22 +125,20 @@ desktop record and an interruption, with no single list showing live and ended p
 | Event | Producer | Who receives it |
 |---|---|---|
 | `process.exited` | `ProcessRpcHandler.cs:1300-1338` | the current owner only (`:138, 1269`), plus the parent's mailbox through ExitReported |
-| `process.activity` | `ActivityPublisher.cs:200` | the owner only |
+| `process.activity` | `ActivityPublisher.cs` | the process's owner, if any, and every window |
 | `process.notify`, `process.turn` | `ActivityPublisher`, turn tracker | the owner only |
 | `process.message` | `msg.send` | the holder of the recipient |
 | `process.pane*` | `pane.*` | the window holding that tmux window |
 | `operation.finished` | `OperationStore.Finished` | any client that called `operation.subscribe` (`OperationRpcHandler.cs:24-41`) |
-| desktop changes | (none) | (nobody) |
+| `desktop.changed` | `DesktopChangeFeed` | clients that called `desktop.subscribe` |
 
-Every push except `operation.*` goes to "the owner", and the owner is always a GUI. A CLI or second
-client learns state by asking: `term wait` (and the MCP `terminal_wait`) sends one
-`process.waitActivity`, which the daemon answers when the state is reached (`ActivityWait` owns the
-rule over the count of changes the terminal keeps; it is woken by events, polls beside them, and is bounded at an hour, under the `$/progress` heartbeat). `operation.subscribe` is the one fan-out subscription that already exists,
-and it is bounded per client (`MaxSubscriptionsPerClient = 256`).
+Clients can subscribe to operation completions with `operation.subscribe`, desktop changes with
+`desktop.subscribe`, and the event stream with `events.subscribe`. A CLI can also wait for a
+particular terminal condition with `term wait` or the MCP `terminal_wait` tool.
 
-**Gap (ask 3):** there is no event stream a non-owner can subscribe to, no event that carries host
-identity, and no rules. You can script one reaction with `term wait && term send`, but nothing
-survives the script dying.
+**Gap (ask 3):** `events.subscribe` and `bctl events watch` provide an event stream a non-owner can
+subscribe to (built). No event carries host identity, and there are no daemon rules: you can script
+one reaction with `term wait && term send`, but nothing survives the script dying.
 
 ---
 
@@ -434,7 +436,7 @@ One schema, versioned, produced by daemons and the GUI backend:
 | type | data | produced by |
 |---|---|---|
 | `process.started` | command, kind, parent? | `ProcessRpcHandler` spawn paths |
-| `process.state` | from, to (`needs-input` / `working` / `idle` / `stalled`), evidence | `ActivityPublisher` (already computes every transition; today it sends them to the owner only) |
+| `process.state` | from, to (`needs-input` / `working` / `idle` / `stalled`), evidence | `ActivityPublisher` (computes every transition and sends activity changes to the owner and every window) |
 | `process.exited` | exitCode, signal? | `ProcessRpcHandler` exit path (`:1300`) |
 | `process.turnEnded` | said? (outcome) | `ActivityPublisher.TrackTurn` |
 | `process.output.match` | matcherId, line (≤ 512 chars, scrubbed) | output matchers (§4.3), only for registered patterns |
@@ -716,8 +718,9 @@ Each phase ships on its own and leaves the system coherent. All tests go through
   [--all-hosts]` (name open; `term list --all-hosts` is the alternative).
 - **Tests:** address vectors in three suites, registry seeding and reconnect (stale rows kept),
   ended-process rows retained until dismissal, the invariant property test.
-- **Risks:** `ActivityPublisher` pushes only to owners today, so the registry needs `events.subscribe`
-  (P3) to see non-owned processes. In P2 the registry polls `process.listActivity` on a 2 s interval
+- **Risks:** `ActivityPublisher` pushes to the owner and to every window; `events.subscribe` exists
+  for the registry (P3) to see non-owned processes.
+  In P2 the registry polls `process.listActivity` on a 2 s interval
   per host, bounded and only while connected, and P3 replaces the poll. Migration risk on
   `desktops.db`: additive columns only, per the "migrations must not remove" lesson.
 

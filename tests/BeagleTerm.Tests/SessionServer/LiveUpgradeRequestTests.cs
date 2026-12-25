@@ -197,6 +197,64 @@ public sealed class LiveUpgradeRequestTests
         }
     }
 
+    /// <summary>
+    /// A request to type that the old daemon has not finished when the successor serves (a stand-in, held at the gate): its
+    /// terminal is still known, and nothing is passed on before it is done (tests/Statewalk/models/checked/terminal-let-go.kdl).
+    /// </summary>
+    [SkippableFact]
+    public async Task AKeyStillBeingWritten_WhenTheSuccessorServes_FindsItsTerminal()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        var donor = Daemon.CreateIsolatedForTests();
+        donor.LetGoTimeoutForTests = TestTimeouts.Hang;
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            successor = Daemon.CreateSuccessorForTests(donor);
+            var gate = donor.HandoverGateForTests;
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var there = false;
+            var key = gate.RunAsync(HandoverRule.HereThenPassOn, "process.input", async () =>
+            {
+                await release.Task.WaitAsync(TestTimeouts.Hang);
+                there = donor.ProcessHandlerForTests.TryGetLiveProcess(processId, out _);
+            }, () => Task.CompletedTask);
+
+            Task? adoption = null;
+            var upgrade = donor.UpgradeAsync(path => { adoption = LiveUpgradeTests.AdoptAsync(successor, path); return 0; }, CancellationToken.None);
+            // The next keys are written as well, until one has to wait: the old daemon is letting its terminals go.
+            var passedOnEarly = false;
+            Task Next() => gate.RunAsync(HandoverRule.HereThenPassOn, "process.input", () => Task.CompletedTask, () =>
+            {
+                passedOnEarly |= !release.Task.IsCompleted;
+                return Task.CompletedTask;
+            });
+            Task next;
+            using (var bound = new CancellationTokenSource(TestTimeouts.Hang))
+                while ((next = Next()).IsCompleted && !passedOnEarly && !upgrade.IsCompleted) await Task.Delay(5, bound.Token);
+            release.TrySetResult();
+
+            await key.WaitAsync(TestTimeouts.Hang);
+            var outcome = await upgrade.WaitAsync(TestTimeouts.Hang);
+            Assert.True(outcome.Upgraded, $"{outcome.Stage}: {outcome.Reason}");
+            await next.WaitAsync(TestTimeouts.Hang);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            Assert.False(passedOnEarly, "the next key went to the successor while one was still being written here");
+            Assert.True(there, "the terminal was forgotten while a key for it was still being written");
+
+            await donor.DisposeAsync();
+            await using var after = await WindowAsync(successor);
+            await after.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
     private static string Keys(string text) => Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text));
 
     /// <summary>
@@ -208,6 +266,7 @@ public sealed class LiveUpgradeRequestTests
     [InlineData(null)]
     [InlineData("adopter-after-released")]
     [InlineData("donor-backlog-not-saved")]
+    [InlineData("donor-file-not-saved")]
     public async Task ABacklogItemQueuedDuringTheHandOver_IsStartedOnce_ByTheDaemonThatServesNext(string? fault)
     {
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
@@ -378,6 +437,56 @@ public sealed class LiveUpgradeRequestTests
             Assert.Equal([next], FleetLeaseFile.Beside(new FleetResourceFile(Path.Combine(serving.IsolatedStateRootForTests!, "fleet-resources.json"))).Load()
                 .Where(l => l.State == "held").Select(l => l.ProcessId));
             foreach (var id in new[] { holder, next, third }) await after.RequestAsync("process.kill", new { processId = id });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>The next daemon has read the lease file and does not serve yet: a connection that ends at the old one writes nothing there.</summary>
+    [SkippableFact]
+    public async Task AConnectionThatEndsAtTheOldDaemon_LeavesTheNextOnesLeaseFileAlone()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        var donor = Daemon.CreateIsolatedForTests(hub: true);
+        Daemon? successor = null;
+        try
+        {
+            await donor.StartAsync();
+            var holder = (await LiveUpgradeTests.StartTickingTerminalAsync(donor)).ProcessId;
+            var waiting = (await LiveUpgradeTests.StartTickingTerminalAsync(donor)).ProcessId;
+            await using var window = await WindowAsync(donor);
+            Result(await window.RequestAsync("fleet.addResource", new { name = "box", kind = "e2e" }), "fleet.addResource");
+            Result(await window.RequestAsync("fleet.lease", new { target = "box", callerToken = ProcessTokens.TokenOf(holder) }), "fleet.lease");
+            var before = donor.ClientIdsForTests.ToHashSet();
+            await using var waiter = await DaemonWireClient.ConnectAsync(donor);
+            Result(await waiter.RequestAsync("fleet.lease", new { target = "box", callerToken = ProcessTokens.TokenOf(waiting), whileConnected = true }), "fleet.lease");
+            var waiterId = Assert.Single(donor.ClientIdsForTests, id => !before.Contains(id));
+            var file = Path.Combine(donor.IsolatedStateRootForTests!, "fleet-leases.json");
+            Assert.True(File.Exists(file));
+
+            var written = true;
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(path =>
+            {
+                adoption = Task.Run(async () =>
+                {
+                    using var launch = (await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--adopt", path]))!;
+                    File.Delete(file);
+                    donor.HandlerForTests<FleetRpcHandler>().CleanupClient(waiterId);
+                    written = File.Exists(file);
+                    successor = Daemon.CreateSuccessorForTests(donor);
+                    await successor.StartAsync();
+                    await launch.CompleteAsync(successor);
+                });
+                return 0;
+            }, CancellationToken.None);
+
+            Assert.True(outcome.Upgraded);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            Assert.False(written);
         }
         finally
         {

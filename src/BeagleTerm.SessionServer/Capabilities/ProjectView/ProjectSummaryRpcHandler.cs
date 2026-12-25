@@ -7,7 +7,11 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
 
 /// <summary>A live terminal as the summary needs it; the daemon maps its <see cref="ManagedProcess"/> onto this.</summary>
 internal sealed record LiveTerminal(string ProcessId, string Name, string? Agent, string State, DateTime StartedAt, int? Pid, string? LaunchCwd,
-    ActivityWhy.Why? Why = null, PromptView? Prompt = null);
+    ActivityWhy.Why? Why = null, PromptView? Prompt = null)
+{
+    /// <summary>Where it stands is what its slow folder said earlier: it may have changed branch since.</summary>
+    public bool PlacedEarlier { get; init; }
+}
 
 /// <summary>
 /// <c>project.summary {key?}</c> and <c>turn.report</c> — the project view's data, decided on the host that runs
@@ -36,6 +40,10 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     internal const int MaxCommitReads = 8;
     internal static readonly TimeSpan CommitTtl = TimeSpan.FromSeconds(60);
     internal static readonly TimeSpan CommitBudget = TimeSpan.FromSeconds(3);
+    /// <summary>How long an answer waits to learn where the terminals stand.</summary>
+    internal static readonly TimeSpan PlaceBudget = TimeSpan.FromSeconds(2);
+    /// <summary>How long what a folder said after that still places its terminals: until a view that asks once a minute asks again.</summary>
+    internal static readonly TimeSpan LateFor = TimeSpan.FromMinutes(2);
 
     public override string CapabilityId => CapabilityIds.ProjectSummary;
 
@@ -47,6 +55,11 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     private readonly ResourceSampler _sampler;
     private readonly TimeProvider _time;
     private readonly Lock _commitGate = new();
+    private readonly Lock _placeGate = new();
+    /// <summary>The directories being looked at now.</summary>
+    private readonly Dictionary<string, (Task<(ProjectRef Project, RepoIdentity Repo)?> Look, long Began)> _placing = new(StringComparer.Ordinal);
+    /// <summary>What the slow ones said, and when.</summary>
+    private readonly Dictionary<string, (Task<(ProjectRef Project, RepoIdentity Repo)?> Said, long At)> _late = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (ProjectCommit? Commit, DateTimeOffset At)> _commits = new(StringComparer.Ordinal);
 
     // ---- sources, wired by the daemon (SessionServer.WireProjectSummary); empty by default --------------------
@@ -133,7 +146,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
         var operations = new List<OperationFact>();
         foreach (var op in Operations())
             if (op.Launched && Resolve(op.Cwd) is { } where)
-                operations.Add(new OperationFact(op.Id, where.Project, op.State, op.ExitCode, op.StartedAt, op.FinishedAt, op.Command));
+                operations.Add(new OperationFact(op.Id, where.Project, op.State, op.ExitCode, op.StartedAt, op.FinishedAt, op.Command, op.NeverRan, op.Stopped));
 
         var checks = new List<CheckFact>();
         foreach (var run in CheckRuns())
@@ -156,33 +169,84 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     }
 
     /// <summary>
-    /// One project's live terminals and the working tree each stands in, placed as the summary places them but with the
-    /// branch read now: joining by a branch that was left a minute ago would put a terminal on somebody else's work.
-    /// The terminals in <paramref name="wherever"/> come too when they stand outside the project.
+    /// Every live terminal of this host with the project (null outside any) and the working tree it stands in, placed as the
+    /// summary places them but with the branch read for this answer: joining by a branch that was left a minute ago would put a
+    /// terminal on somebody else's work. Only a folder that is slow has an earlier answer stand in for it, and its terminals say so.
+    /// <para>It takes at most <see cref="PlaceBudget"/>. A terminal in a folder that has not answered by then (a network drive that hangs)
+    /// is in no project, with a repository in error, and nobody waits for it again until it has. What it says late is kept for
+    /// <see cref="LateFor"/>: the next answer has that at once (<see cref="LiveTerminal.PlacedEarlier"/>), and has the folder looked at
+    /// again behind it.</para>
     /// </summary>
-    internal async Task<IReadOnlyList<ProjectWork.PlacedTerminal>> TerminalsOfAsync(string key, IReadOnlySet<string> wherever, CancellationToken ct)
-    {
-        var placed = new List<ProjectWork.PlacedTerminal>();
-        foreach (var (t, project, repo) in await EveryTerminalAsync(ct).ConfigureAwait(false))
-        {
-            if (project?.Key == key) placed.Add(new(t, repo));
-            else if (wherever.Contains(t.ProcessId)) placed.Add(new(t, repo, Elsewhere: true));
-        }
-        return placed;
-    }
-
-    /// <summary>Every live terminal of this host with the project (null outside any) and the working tree it stands in, read now.</summary>
     internal async Task<IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)>> EveryTerminalAsync(CancellationToken ct)
     {
         var live = Live().ToList();
         if (live.Count == 0) return [];
-        return await Task.Run(() =>
+        using var budget = new CancellationTokenSource(PlaceBudget, _time);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, budget.Token);
+        var stands = Task.Run(() =>
         {
             var snapshot = Snapshot();
-            var resolve = Resolver(fresh: true);
-            return live.Select(t => resolve(StandsIn(t, snapshot)) is { } where
-                ? (t, (ProjectRef?)where.Project, where.Repo) : (t, null, RepoIdentity.NoRepo)).ToList();
-        }, ct).ConfigureAwait(false);
+            return live.Select(t => StandsIn(t, snapshot)).ToList();
+        }, CancellationToken.None);
+        Dictionary<string, Task<(ProjectRef Project, RepoIdentity Repo)?>> places = [];
+        List<Task> waitedFor = [];
+        HashSet<string> earlier = new(StringComparer.Ordinal);
+        try
+        {
+            foreach (var dir in await stands.WaitAsync(stop.Token).ConfigureAwait(false))
+            {
+                if (string.IsNullOrEmpty(dir) || places.ContainsKey(dir)) continue;
+                (places[dir], var hangs, var isEarlier) = PlaceAsync(dir);
+                if (!hangs) waitedFor.Add(places[dir]);
+                if (hangs || isEarlier) earlier.Add(dir);
+            }
+            await Task.WhenAll(waitedFor).WaitAsync(stop.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            ServerLog.Log($"projects: {waitedFor.Count(p => !p.IsCompleted)} folder(s) of terminals did not answer within {PlaceBudget.TotalSeconds:0} s");
+        }
+        var known = stands.IsCompletedSuccessfully ? stands.Result : null;
+        return live.Select((t, i) =>
+            known is null ? (t, null, RepoIdentity.Failed)
+            : string.IsNullOrEmpty(known[i]) ? (t, null, RepoIdentity.NoRepo)
+            : places.GetValueOrDefault(known[i]!) is not { IsCompletedSuccessfully: true } place ? (t, null, RepoIdentity.Failed)
+            : place.Result is { } where ? (t with { PlacedEarlier = earlier.Contains(known[i]!) }, (ProjectRef?)where.Project, where.Repo) : (t, null, RepoIdentity.NoRepo)).ToList();
+    }
+
+    /// <summary>
+    /// The project and repository of a directory, read now. While one read of a directory runs, everybody who asks gets that
+    /// one: a folder that never answers holds one thread, however often it is asked about, and one answer
+    /// (<c>Hangs</c>: that read has had its time, and is not worth waiting for). What a slow one said last is given meanwhile
+    /// (<c>Earlier</c>).
+    /// </summary>
+    private (Task<(ProjectRef Project, RepoIdentity Repo)?> Look, bool Hangs, bool Earlier) PlaceAsync(string dir)
+    {
+        lock (_placeGate)
+        {
+            var late = _late.TryGetValue(dir, out var last) && _time.GetElapsedTime(last.At) < LateFor ? last.Said : null;
+            if (_placing.TryGetValue(dir, out var running))
+                return (late ?? running.Look, late is null && _time.GetElapsedTime(running.Began) >= PlaceBudget, late is not null);
+            var began = _time.GetTimestamp();
+            var look = Task.Run(() =>
+            {
+                Task<(ProjectRef, RepoIdentity)?>? said = null;
+                try { return (said = Task.FromResult<(ProjectRef, RepoIdentity)?>(ResolveProject(dir, true))).Result; }
+                catch (Exception) { return null; }
+                finally
+                {
+                    lock (_placeGate)
+                    {
+                        _placing.Remove(dir);
+                        _late.Remove(dir);
+                        foreach (var old in _late.Where(l => _time.GetElapsedTime(l.Value.At) >= LateFor).Select(l => l.Key).ToList()) _late.Remove(old);
+                        if (said is not null && _time.GetElapsedTime(began) >= PlaceBudget) _late[dir] = (said, _time.GetTimestamp());
+                    }
+                }
+            });
+            _placing[dir] = (look, began);
+            return (late ?? look, false, late is not null);
+        }
     }
 
     /// <summary><see cref="ResolveProject"/> for one answer: each directory is looked up once, and one that fails is in no project.</summary>

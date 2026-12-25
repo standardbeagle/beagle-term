@@ -84,8 +84,12 @@ function waitOfOldDaemon(r: Record<string, unknown>): PostWait {
   return typeof r.readAt === 'string' ? 'seen' : 'new';
 }
 
-/** This window's own act, shown before the daemon confirms it: read, it still waits; it only stops being new. */
-export const asRead = <P extends Post>(p: P, at: string): P => ({ ...p, readAt: p.readAt ?? at, waits: p.waits === 'new' ? 'seen' : p.waits });
+/**
+ * This client's own act, shown before the daemon confirms it: opened, or with `clear` taken off the user's lists. Read, it still
+ * waits; it only stops being new, and one that asks something stays listed (the daemon's `PostStore.Cleared`).
+ */
+export const asRead = <P extends Post>(p: P, at: string, clear = false): P =>
+  ({ ...p, readAt: p.readAt ?? at, cleared: p.cleared || clear || !needsUser(p), waits: p.waits === 'new' ? 'seen' : p.waits });
 
 export interface Post {
   id: string;
@@ -116,6 +120,11 @@ export interface Post {
   /** When what it says now was posted: one posted again under its key keeps `createdAt`. Drafts belong to it. */
   postedAt: string;
   readAt: string | null;
+  /**
+   * Off the user's lists, the daemon's word (`PostStore.Cleared`): what only informs once it was read; what asks for an answer or
+   * an act not by being opened, only by the user's "Mark read" or "Clear". A daemon from before it said so: read.
+   */
+  cleared: boolean;
   pressed: { actionId: string; at: string } | null;
   /**
    * What it asked for no longer applies, and why — the daemon's verdict (`InboxRule`): `pressed` (an action
@@ -255,6 +264,7 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     updatedAt: str(r.updatedAt) ?? str(r.createdAt) ?? '',
     postedAt: str(r.postedAt) ?? str(r.createdAt) ?? '',
     readAt: str(r.readAt),
+    cleared: typeof r.cleared === 'boolean' ? r.cleared : typeof r.readAt === 'string',
     pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '' } : null,
     resolved: resolved && typeof resolved.reason === 'string'
       ? { reason: resolved.reason, at: str(resolved.at) ?? '', ...(clientKindOf(resolved.on) ? { on: clientKindOf(resolved.on)! } : {}) }

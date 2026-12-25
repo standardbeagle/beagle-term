@@ -30,6 +30,8 @@ export interface VerifyFailure {
   id: string;
   /** The desktop whose attachments could not be verified, when it is known. */
   desktopId?: string;
+  /** The tile it is about, when it is about one: closing the tile ends the report. */
+  processId?: string;
   sessionManagerId: string;
   /** What could not be verified, in the user's words — "terminals", "/acp agent chats". */
   what: string;
@@ -139,6 +141,11 @@ function createRestoreStatusStore() {
     clearVerifyFailures(sessionManagerId: string) {
       if (!verifyFailures.some((f) => f.sessionManagerId === sessionManagerId)) return;
       verifyFailures = verifyFailures.filter((f) => f.sessionManagerId !== sessionManagerId);
+    },
+
+    clearVerifyFailureOf(processId: string) {
+      if (!verifyFailures.some((f) => f.processId === processId)) return;
+      verifyFailures = verifyFailures.filter((f) => f.processId !== processId);
     },
 
     /** Re-runs one verification and drops its entry — the retry replaces the report. */

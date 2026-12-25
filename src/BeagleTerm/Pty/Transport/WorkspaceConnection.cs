@@ -818,7 +818,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
 
         // A server that refused a newer build's database is not a generic start failure: the fix
         // is updating this app, and Replace (which starts this same build) cannot help.
-        if (ConnectionFailedException.ServerDataNewer(ex, stage: phase, host: host) is { } newer)
+        if (ConnectionFailedException.ServerData(ex, stage: phase, host: host) is { } newer)
         {
             wrapped = newer;
             return true;
@@ -1032,7 +1032,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         string? DotnetPath = null,
         // A daemon process the probe found alive WITHOUT a socket. Not attachable, not dead, and
         // not the probe's to resolve — see RemoteConnectionBase.RemoteSocketStateScript.
-        bool DaemonProcessAlive = false);
+        bool DaemonProcessAlive = false,
+        Utilities.EarlyBuildMark? EarlyBuild = null);
 
     // --- The bootstrap: RemoteConnectionBase.RunBootstrapSequenceAsync, with SSH's hooks ---
     //
@@ -1059,7 +1060,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
 
     private static BootstrapProbe ToBootstrapProbe(SshProbeResult probe) => new(
         MapArchToRid(probe.Arch), probe.DotnetVersion, probe.VersionSc, probe.VersionFd,
-        probe.SocketRunning, probe.BinaryExists, probe.DaemonProcessAlive);
+        probe.SocketRunning, probe.BinaryExists, probe.DaemonProcessAlive, probe.EarlyBuild);
 
     private protected override TransportConfig? HostConfig => _config;
 
@@ -1415,6 +1416,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         "echo \"HOME=$HOME\"; " +
         $"echo \"VERSION_SC=$(cat ~/{RemoteServerDir}/.version 2>/dev/null || echo MISSING)\"; " +
         $"echo \"VERSION_FD=$(cat ~/{RemoteServerDir}/.version-fd 2>/dev/null || echo MISSING)\"; " +
+        EarlyBuildProbeScript +
         // $_SRV/$_DLL come from RemoteProbePrologue — see there for why the daemon's names are
         // never spelled out inside a probe's own command line.
         $"{{ test -f ~/{RemoteServerDir}/\"$_SRV\" || test -f ~/{RemoteServerDir}/\"$_DLL\"; }} && echo \"BINARY=EXISTS\" || echo \"BINARY=MISSING\"; " +
@@ -1430,6 +1432,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
     {
         string arch = "x86_64", dotnetVersion = "MISSING", home = "";
         string? versionSc = null, versionFd = null, dotnetPath = null;
+        Utilities.EarlyBuildMark? earlyBuild = null;
         bool socketRunning = false, binaryExists = false, daemonProcessAlive = false;
 
         foreach (var rawLine in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
@@ -1461,6 +1464,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
                 case "VERSION_FD":
                     versionFd = val == "MISSING" ? null : val;
                     break;
+                case "EARLY_BUILD":
+                    earlyBuild = ParseEarlyBuild(val);
+                    break;
                 case "SOCKET":
                     socketRunning = val == "RUNNING";
                     // ORPHANED: a live session-server process with no socket. Attaching is
@@ -1475,7 +1481,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         }
 
         return new SshProbeResult(arch, dotnetVersion, home, versionSc, versionFd, socketRunning,
-            binaryExists, dotnetPath, daemonProcessAlive);
+            binaryExists, dotnetPath, daemonProcessAlive, earlyBuild);
     }
 
     /// <summary>
@@ -1839,7 +1845,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         }
         catch (Exception ex)
         {
-            if (ConnectionFailedException.ServerDataNewer(ex, stage: stage, host: Host) is { } newer)
+            if (ConnectionFailedException.ServerData(ex, stage: stage, host: Host) is { } newer)
                 throw newer;
             throw new ConnectionFailedException(MapPhaseToReason(stage, ex),
                 detail: $"Workspace connection failed during {stage}: {ex.Message}",

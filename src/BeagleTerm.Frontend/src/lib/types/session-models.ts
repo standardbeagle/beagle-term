@@ -2,6 +2,7 @@
 // These types exist alongside the old types in desktop.ts and index.ts.
 // They will be adopted incrementally by later slices.
 
+import type { HostSetup } from '$lib/stores/connection.svelte';
 import type { RepoIdentity } from './terminal';
 
 export type ConnectionKind = 'local' | 'ssh' | 'wsl' | 'docker' | 'psremote';
@@ -30,6 +31,17 @@ export interface PlaceDelivery {
   startedIn?: string | null;
 }
 
+/** How long a host keeps a PowerShell remoting session after a lost connection, as the daemon worded it from what the host granted. */
+export interface RemoteIdleLimit {
+  grantedSeconds: number;
+  askedSeconds: number;
+  /** The host allows less than the connection asks for. */
+  capped: boolean;
+  sentence: string;
+  /** With `capped`: what an administrator of the host would run (`command`), or who decides (`advice`). Only ever shown. */
+  raise?: HostSetup | null;
+}
+
 export interface SessionManagerModel {
   id: string;
   connectionKind: ConnectionKind;
@@ -48,6 +60,8 @@ export interface SessionManagerModel {
    * `hostLabelOf`, never this field: it is remembered there per key, renames and twins included.
    */
   computerName?: string;
+  /** A PowerShell remoting (WinRM) session's idle limit; unset for anything else. */
+  remoteIdleLimit?: RemoteIdleLimit;
   /** When this page's connect for the manager was answered (`Date.now()`); unset when adopted. */
   connectedAt?: number;
   cwd: string;

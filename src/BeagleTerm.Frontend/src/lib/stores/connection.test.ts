@@ -187,6 +187,16 @@ describe('connectionStore', () => {
     expect(connectionStore.getConnectionState('me@box:22')?.away).toBeUndefined();
   });
 
+  it('a host on an early build says so until its next state change', () => {
+    emit('connection:stateChanged', { connectionKey: 'me@box:22', state: 'connected' });
+    emit('connection:earlyBuildAttached', { connectionKey: 'me@box:22', build: 'a1b2c3d4e5', until: 9 });
+    expect(connectionStore.getEarlyBuild('me@box:22')).toEqual({ build: 'a1b2c3d4e5', until: 9 });
+    expect(connectionStore.getEarlyBuild('other')).toBeUndefined();
+
+    emit('connection:stateChanged', { connectionKey: 'me@box:22', state: 'reconnecting', attempt: 1 });
+    expect(connectionStore.getEarlyBuild('me@box:22')).toBeUndefined();
+  });
+
   describe('a connection kept on an older session server', () => {
     // An unanswered replace prompt used to be logged as the user's decline and left them on a
     // stale daemon with nothing on screen. The backend now says so after Connected.
@@ -672,6 +682,33 @@ describe('connectionStore', () => {
       await Promise.resolve();
       await Promise.resolve();
       expect(userOpened().userOpened!.seenDisconnects).toEqual(['while-away']);
+    });
+
+    it('a page that was not there to hear it asks which connected hosts keep an early build', async () => {
+      const early = [{ connectionKey: 'user@host:22', build: 'a1b2', until: 9 }, { connectionKey: 'gone@host:22', build: 'c3d4', until: 9 }, null];
+      mockTryRequest.mockResolvedValueOnce({ ok: true, value: { held: [{ connectionKey: 'gone@host:22', disconnectId: 'd' }], earlyBuilds: early } });
+      connectionStore.initialize();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(connectionStore.getEarlyBuild('user@host:22')).toEqual({ build: 'a1b2', until: 9 });
+      expect(connectionStore.getEarlyBuild('gone@host:22')).toBeUndefined();
+    });
+
+    it('a host that ended its early build while the page could not hear it loses the tag', async () => {
+      connectionStore.initialize();
+      await Promise.resolve();
+      await Promise.resolve();
+      emit('connection:earlyBuildAttached', { connectionKey: 'ended@host:22', build: 'a1b2', until: 9 });
+      expect(connectionStore.getEarlyBuild('ended@host:22')).toBeDefined();
+      let answer!: (value: unknown) => void;
+      mockTryRequest.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+      emit('__connectionChange', { status: 'connected', reconnected: true });
+      emit('connection:earlyBuildAttached', { connectionKey: 'new@host:22', build: 'c3d4', until: 9 });
+      answer({ ok: true, value: { held: [], earlyBuilds: [{ connectionKey: 'new@host:22', build: 'old', until: 1 }] } });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(connectionStore.getEarlyBuild('ended@host:22')).toBeUndefined();
+      expect(connectionStore.getEarlyBuild('new@host:22')).toEqual({ build: 'c3d4', until: 9 });
     });
 
     it('reports a refused detach', async () => {

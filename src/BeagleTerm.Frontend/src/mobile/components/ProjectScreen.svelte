@@ -17,12 +17,14 @@
   import ProjectMessages from './ProjectMessages.svelte';
   import ProjectSummary from './ProjectSummary.svelte';
   import StartAgent from './StartAgent.svelte';
+  import RunCommand from './RunCommand.svelte';
   import { createProjectAgents, START_AGENTS_SCOPE } from '../project-agents.svelte';
   import type { MobileTransport } from '../transport';
   import type { WindowsShell } from '$lib/utils/windows-shells';
   import { onDestroy, untrack } from 'svelte';
   import ChatRow from './ChatRow.svelte';
   import { CHATS_SCOPE, type MobileChats } from '../chats.svelte';
+  import type { Approvals } from '../approvals';
 
   interface Props {
     store: MobileInboxStore;
@@ -32,11 +34,16 @@
     transport?: Pick<MobileTransport, 'request' | 'on' | 'onLink'>;
     /** The device's scopes (`agents` = Start agents). */
     scopes?: readonly string[];
+    /** The device has Full terminal; null while that is not known. */
+    canRun?: boolean | null;
     /** The `/acp` chats: this project's are listed beside its terminals, and "Start agent" can start one. */
     chats?: MobileChats;
+    /** For turning agent chats on from "Start agent"; and called when that may have changed what this phone may do. */
+    approvals?: Approvals | null;
+    onscopes?: () => void;
   }
 
-  let { store, group, onclose, transport, scopes = [], chats }: Props = $props();
+  let { store, group, onclose, transport, scopes = [], canRun = scopes.includes('terminal'), chats, approvals = null, onscopes }: Props = $props();
 
   // Listed while the sheet is open.
   const releaseChats = untrack(() => (chats && group.key ? chats.hold() : null));
@@ -98,6 +105,8 @@
           <p class="muted">Nothing is running in this project.</p>
         {/each}
         {#if group.key}
+          <RunCommand {store} {canRun} {onscopes} onrun={onclose}
+            only={{ id: group.id, key: group.key, name: group.name, hostKey: group.hostKey, via: group.via, label: group.name }} />
           <button type="button" class="new" disabled={starting} onclick={() => void newTerminal()} data-testid="mobile-project-new-terminal">
             {starting ? 'Starting…' : 'New terminal here'}
           </button>
@@ -117,7 +126,7 @@
         {/if}
         {#if agents}
           <StartAgent {agents} canStart={scopes.includes(START_AGENTS_SCOPE)} onopen={jump}
-            canChat={scopes.includes(CHATS_SCOPE)}
+            canChat={scopes.includes(CHATS_SCOPE)} {scopes} {approvals} {onscopes}
             onstartchat={chats && group.key ? (agent, prompt, rest) => chats.start({ key: group.key!, via: group.via }, agent, prompt, rest) : undefined} />
         {/if}
       {:else if id === 'messages'}

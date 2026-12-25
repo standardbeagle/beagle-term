@@ -98,11 +98,11 @@ Polling: the local machine every 5s (60s on a daemon that does not aggregate), w
 | the same, and the fleet is not open | — | 30 s, doubling to 5 min |
 
 A standing hold tman lists (a container's) is not work: it would keep the machine on the 60 s wait for as long as it stands.
-A machine that does not answer backs off because each failing read is an ssh start that often waits out its connect timeout.
+A machine that does not answer backs off because each failing read is a new ssh start that often waits out its connect timeout.
 While the fleet is open the back-off stops at a minute, so a machine that comes back is seen to within one.
 An answered poll ends the back-off, and a wake (opening the fleet, a booking here) still asks at once.
 
-What a poll costs over ssh: the queue and the runs (2 ssh starts), plus one `tman help hold` when the capabilities are due
+What a poll costs over ssh: the queue and the runs (2 reads over the kept connection, see below), plus one `tman help hold` when the capabilities are due
 (every 5 minutes), and 1 when the queue read gets no answer. Pinned by `FleetHostReadTests`.
 
 A look is a `fleet:allocation` read in the last two minutes, and `watching: false` in it says that the fleet is shown only
@@ -114,8 +114,13 @@ the long wait once it is known. A hold taken or ended here asks the machine at o
 looks. A run started elsewhere on an idle machine is seen after at most 2 minutes: a memory spike is an incident at that first sight, cores
 over the booking a minute later. 2 minutes is under every grace a check gives a silent machine (the shortest is 3).
 
-Each ssh read is a new ssh client and a new connection (OpenSSH on Windows cannot share one), so a machine the window is
-already connected to is read there instead: the daemon asks the window (`fleet.forwardRequested {plane: "host"}`) and the
+The reads go over one ssh connection per machine that the daemon keeps open (`Fleet/HeldSshShell.cs`: one ssh client whose remote end is
+`sh`, or `cmd` on Windows, reading the commands from its stdin; OpenSSH on Windows has no ControlMaster). A machine sees one login, and
+another only when the connection has dropped. What changes something (`kill`, `hold`, `start-now`) and the run history, read every 10
+minutes and as long as it likes, start an ssh of their own. A machine that lets no shell be held is read with
+an ssh a read, and tried again after an hour; one whose new connections time out twice in a row, after 10 minutes
+([states](../states/fleet-held-shell.md)). The kept connection forwards nothing the user's ssh config forwards for that host. A machine the window is already connected to is
+read there instead: the daemon asks the window (`fleet.forwardRequested {plane: "host"}`) and the
 window asks that host's own daemon (`fleet.hostRead {what: queue | runs | hold-help | disk | proc}`, read-only, fixed
 commands; `proc` names at most 128 pids). The window connects to nothing for this. No connection, an older window or daemon, or no answer in 10 seconds means ssh, as
 before, and a window that did not answer is not asked again for two minutes ([states](../states/fleet-host-read.md)).
@@ -273,8 +278,9 @@ It is rolled up per **machine per hour** (UTC, by when each run ENDED; `FleetRun
 runs by outcome (below), cpu-seconds, wall-seconds, booked core-seconds (booked cores × wall, against
 cpu: booked vs used), the machine's cores, and the queue wait — exact nearest-rank p50/p90/max for the
 hour, plus a fixed histogram (`FleetRunWaits`: 0 / 5s / 15s / … / 2h buckets) that a day's percentiles are
-merged from. Counted: runs and holds that are work (not agent slots, services, or runs nested inside
-another tman run, whose cpu is their parent's).
+merged from. Counted: runs and holds that are work (not agent slots, services, containers' standing holds, or runs
+nested inside another tman run, whose cpu is their parent's). The live counts leave out the same, except
+that a nested run still waiting in line is counted as waiting. The daemon marks what counts with its `group`; the window counts those.
 
 **Outcomes, not "failures".** Failing tests are a success for the fleet: the run executed and delivered a
 verdict. Each run is counted by one vocabulary (`FleetRunOutcome`; the same rule and the same vectors,
@@ -660,6 +666,9 @@ step, and `overuse {since, booked, measured, stage, owner, incident, reasons, bo
 reply, replyNote, escalated, ownerAddress, auto}` on the run in the snapshot, drawn as a marker on its row that
 follows the incident: `over booking: 11/1c · agent notified` → `· agent replied: finishing` → `· asked you`.
 
+A **lease** held by a command that does nothing gets the same treatment (its agent first, the user only if it merits):
+[A lease that looks stuck](fleet-leases.md#a-lease-that-looks-stuck).
+
 ## Holds
 
 A hold is a tman booking BeagleTerm supervises, labelled `kind`, `agent`, `parent`, `owner=beagleterm`,
@@ -671,6 +680,17 @@ tman stops listing it.
 
 **A reservation made from the window** (`fleet:reserve`, no process) is owned by the window's
 connection to the daemon and ends when that connection does.
+
+A reservation has no TTL unless it asks for one, so none may outlive its terminal. A terminal that exits while it reserves
+leaves none behind: here the daemon looks again once the hold exists
+([reservation-exit-race](../states/reservation-exit-race.md)). For another machine
+([reservation-forward-race](../states/reservation-forward-race.md)):
+
+- The terminal's daemon records the request before it asks. When the terminal has gone, every window it is attached to, now or
+  within 24 hours, is asked to give back what it held. The daemon that takes over in a live upgrade does the same for the
+  terminals it adopts; give-backs that no window had carried by then are lost.
+- A window that cannot hand a grant over (its link is down, or the terminal was already told that it failed) gives it back.
+- The aggregator takes back what it grants to a window that is no longer connected.
 
 ## RPCs and reasons
 
@@ -693,7 +713,9 @@ tman 0.24 measures the room a machine really has. The snapshot carries what it s
   and each change of the content is a new `rev` pushed to every window;
 - per waiter, `priority`, `measuredSince`, `startNowAt`, `startNowBy`, `waitingOn`, `predictedMemMb`,
   `predictedCores`, and tman's `predictedStartAt` as `estimatedStartAt`; per running job, tman's
-  `predictedEndAt` as `estimatedEndAt`, `toComeMb`, `restPeakMb`. (`waitedSeconds` is not sent: it moves on
+  `predictedEndAt` as `estimatedEndAt` (only while the run's history speaks: 3 runs or more, and not yet past its
+  usual length; to any other run tman gives its age again, an end that never comes nearer), `toComeMb`,
+  `restPeakMb`. (`waitedSeconds` is not sent: it moves on
   every poll; the wait is `queuedAt`'s age.)
 - `bottleneck`, the daemon's verdict on a waiter (`FleetAggregator.BottleneckOf`): `false` when tman says it
   fits by measure (`measuredSince`), `shortage` when tman measures the machine and its memory or cores do not fit,

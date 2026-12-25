@@ -93,8 +93,7 @@ internal sealed class ProcessMailboxes
     /// The message is the user's own act on something the recipient asked (<see cref="Posts.AnswerMail"/>): the act's id and
     /// the post it was on. Only this daemon sets it; nothing a sender says can.
     /// </summary>
-    /// <param name="Masked">It carries a masked value, which is in this daemon's memory only and which the message names but does not hold.</param>
-    internal sealed record AnswerRef(string EventId, string? PostId, bool Masked = false);
+    internal sealed record AnswerRef(string EventId, string? PostId);
 
     /// <summary>
     /// The act a message tells of, if it is one: set when it was mailed, or read from what the store kept (its id, signed by
@@ -475,6 +474,7 @@ internal sealed class ProcessMailboxes
                 removed += read.Count;
             }
         if (removed > 0) Changed?.Invoke();
+        TellHeard();
         return removed;
     }
 
@@ -515,7 +515,7 @@ internal sealed class ProcessMailboxes
 
     /// <summary>
     /// Read, as the reader says. An answer handed to an agent that says when its turns end is only <see cref="Item.Shown"/>, however
-    /// it read it (a hook, <c>message_read</c>): a turn that is interrupted, crashes or is compacted away has not heard it. An
+    /// it read it (a hook, <c>message_read</c>): a turn that crashes or is compacted away has not heard it. An
     /// agent without such hooks has heard it when it reads it. An agent that acks an answer itself (<see cref="ByName"/>), by its id
     /// (<paramref name="named"/>) or with all it was shown, says it has it: heard, whatever becomes of the turn.
     /// </summary>
@@ -523,11 +523,10 @@ internal sealed class ProcessMailboxes
     {
         var byName = via == ByName;
         List<Item> unsettled = box.SaysTurnEnds
-            ? box.Items.FindAll(i => AnswerOf(i.Message) is { } a && which(i) && !(byName && !a.Masked && (named || i.Shown)))
+            ? box.Items.FindAll(i => AnswerOf(i.Message) is not null && which(i) && !(byName && (named || i.Shown)))
             : [];
         var read = RemoveLocked(box, i => which(i) && !unsettled.Contains(i), Read, via);
-        // Left by an ack: with all acked, answers this agent was never shown; and any with a masked value, which hearing it would
-        // drop before a wait has read it. They stay as they were.
+        // Left of an ack of everything: answers this agent was never shown. They stay unread.
         if (byName) return read;
         foreach (var i in unsettled)
         {
@@ -563,7 +562,7 @@ internal sealed class ProcessMailboxes
         TellHeard();
     }
 
-    /// <summary>The turn that was shown them did not end (interrupted, crashed), or its context was compacted: unread again.</summary>
+    /// <summary>The conversation that was shown them starts anew (a crash, a resume, a compaction): unread again.</summary>
     internal void ShowAgain(string address)
     {
         lock (_lock)
@@ -640,6 +639,12 @@ internal sealed class ProcessMailboxes
     internal string? StateOf(string id, string process)
     {
         lock (_lock) return _receipts.TryGetValue(id, out var by) && by.TryGetValue(process, out var r) ? r.State : null;
+    }
+
+    /// <summary>Whether its reader was shown this message and has not said it has it (<see cref="Item.Shown"/>): delivered, not read.</summary>
+    internal bool WasShown(string id)
+    {
+        lock (_lock) return _boxes.Values.Any(b => b.Items.Exists(i => i.Shown && i.Message.Id == id));
     }
 
     private int RemoveLocked(Box box, Predicate<Item> which, string state, string? via)

@@ -117,7 +117,7 @@ internal sealed class TileStarts
         Started,
         /// <summary>It did not start. Who waited is told: trying again is the user's decision, who may have cancelled it.</summary>
         Failed,
-        /// <summary>Whoever asked went away before anything ran: who waited starts it.</summary>
+        /// <summary>Whoever asked went away before anything ran, or a respawn of the pane got nowhere: who waited looks again.</summary>
         Abandoned,
     }
 
@@ -127,7 +127,8 @@ internal sealed class TileStarts
     private readonly object _gate = new();
     private readonly object _file = new(); // taken before _gate, never under it
     private readonly HashSet<string> _owed = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Start> _underWay = new(StringComparer.Ordinal);
+    /// <summary>Oldest first. More than one only when a pane is respawned twice at once: a request to start a tile waits for all.</summary>
+    private readonly Dictionary<string, List<Start>> _underWay = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Started> _started = new(StringComparer.Ordinal);
     private long _seq;
     private int _waiting;
@@ -178,7 +179,7 @@ internal sealed class TileStarts
         lock (_gate)
         {
             foreach (var key in keys)
-                if (_underWay.TryGetValue(key.Name, out var other)) return new Claim(null, other, null);
+                if (_underWay.TryGetValue(key.Name, out var others)) return new Claim(null, others[0], null);
             for (var i = 0; i < keys.Count; i++)
             {
                 var current = CurrentOf(_started.GetValueOrDefault(keys[i].Name), rows[i], argv);
@@ -191,7 +192,7 @@ internal sealed class TileStarts
                 return new Claim(null, null, live ? current : current with { Ended = true, Lost = !current.Ended });
             }
             var mine = new Start(this, keys, argv);
-            foreach (var key in keys) _underWay[key.Name] = mine;
+            Hold(mine);
             return new Claim(mine, null, null);
         }
     }
@@ -231,8 +232,8 @@ internal sealed class TileStarts
 
     /// <summary>
     /// A process is about to be started in the place of <paramref name="processId"/> without a request that names its tile
-    /// (<c>pane.respawn</c>): the start is under way until <see cref="Start.Finish"/>. Null when no tile is known, or it is
-    /// being started already.
+    /// (<c>pane.respawn</c>): the start is under way until <see cref="Start.Finish"/>, also beside another of the same tile
+    /// (tests/Statewalk/models/pane-respawns.kdl). Null when no tile is known.
     /// </summary>
     internal Start? Replacing(string processId, string argv)
     {
@@ -240,9 +241,9 @@ internal sealed class TileStarts
         lock (_gate)
         {
             var names = NamesOf(processId, row);
-            if (names.Count == 0 || names.Any(_underWay.ContainsKey)) return null;
+            if (names.Count == 0) return null;
             var mine = new Start(this, [.. names.Select(n => new Key(n, processId))], argv);
-            foreach (var name in names) _underWay[name] = mine;
+            Hold(mine);
             return mine;
         }
     }
@@ -344,11 +345,20 @@ internal sealed class TileStarts
         _owed.Add(name);
     }
 
+    private void Hold(Start start)
+    {
+        foreach (var name in start.Keys.Select(k => k.Name).Distinct())
+        {
+            if (!_underWay.TryGetValue(name, out var held)) _underWay[name] = held = [];
+            held.Add(start);
+        }
+    }
+
     private void Release(Start start)
     {
         lock (_gate)
             foreach (var key in start.Keys)
-                if (_underWay.TryGetValue(key.Name, out var held) && ReferenceEquals(held, start)) _underWay.Remove(key.Name);
+                if (_underWay.TryGetValue(key.Name, out var held) && held.Remove(start) && held.Count == 0) _underWay.Remove(key.Name);
     }
 
     /// <summary>The process is over. What it was the start of stays started.</summary>

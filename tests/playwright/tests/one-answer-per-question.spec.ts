@@ -14,6 +14,7 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, desktopSidebar, isWindows, textarea, waitForSession } from '../fixtures';
+import { clearQuestions } from '../fixtures/questions';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -54,6 +55,8 @@ test('two windows answer one question at once: the program hears one, and both w
   await closeAllSessions();
   await holdAnswers(page);
   await waitForSession(page, '/?auto-session');
+  // One left by an earlier spec would take the column over once this one is answered.
+  await clearQuestions(page);
 
   // After the answer, the program asks whether anything else was pressed on what it shows.
   const script = `$id = '${id}'; $bc = ${psQuote(bctl)}; `
@@ -84,12 +87,15 @@ test('two windows answer one question at once: the program hears one, and both w
   await expect.poll(() => pressed.length, { message: 'the first window sent no answer' }).toBe(1);
   await card(other).getByRole('button', { name: 'Hold it' }).click();
   await expect.poll(() => pressed.length, { message: 'the second window sent no answer' }).toBe(2);
+  // An answered question with none after it closes its panel within seconds, so both are watched from the start.
+  const shown = Promise.all([page, other].map((p) => column(p).getByTestId('post-answered').textContent({ timeout: 60_000 })));
+  shown.catch(() => {}); // reported below, where it is awaited
   for (const send of pressed) send();
 
   await expect.poll(() => readText(answer), { timeout: 60_000, message: 'no answer reached the program' }).toMatch(/^(ship|hold)$/);
   const said = readText(answer) === 'ship' ? 'Ship it' : 'Hold it';
+  for (const line of await shown) expect(line, 'a window shows another answer than the program heard').toContain(said);
   for (const p of [page, other]) {
-    await expect(column(p).getByTestId('post-answered')).toContainText(said, { timeout: 15_000 });
     await expect(card(p).getByRole('button', { name: /Ship it|Hold it/ })).toHaveCount(0);
     await expect(column(p).getByRole('alert')).toHaveCount(0);
   }

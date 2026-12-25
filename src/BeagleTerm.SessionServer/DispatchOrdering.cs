@@ -231,7 +231,7 @@ internal static class DispatchOrdering
         Add(Stop, "sm.stop");
         Add(Cancel, "sm.cancel");
         Add(Manager,
-            "sm.attach", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.getHistory", "sm.clearOutput", "sm.markCleared", "sm.markExecutionsCleared",
+            "sm.attach", "sm.reconnect", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.getHistory", "sm.clearOutput", "sm.markCleared", "sm.markExecutionsCleared",
             "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren", "sm.commandHelp", "sm.historySearch", SmRpcHandler.LaunchCheckMethod,
             "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.seen", "sm.jobs.remove", "sm.variable.get",
             "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",
@@ -377,13 +377,14 @@ internal static class DispatchOrdering
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
         // backlog.*: the service locks for itself and a start runs on its own loop, never on the request. No stream.
         Add(Unordered, "backlog.add", "backlog.list", "backlog.plan", "backlog.remove", "backlog.reorder", "backlog.update",
-            "backlog.pause", "backlog.resume", "backlog.retry", "backlog.clear",
+            "backlog.pause", "backlog.resume", "backlog.retry", "backlog.clear", "backlog.choseHost",
             "backlog.sources", "backlog.addSource", "backlog.removeSource");
         // project.summary reads stores that lock for themselves; turn.report writes the turn ledger, which does too.
         Add(Unordered, "project.summary", "turn.report");
         // project.work waits for GitHub: one shared read per repository, under its own lock. No stream.
         Add(Unordered, "project.work");
         Add(Unordered, "project.attention");
+        Add(Unordered, "project.overview");
         // machines.outlook reads a snapshot, or measures this computer. No stream.
         Add(Unordered, "machines.outlook");
         // accounts.outlook waits for one shared read of the providers, under its own lock. No stream.
@@ -391,7 +392,7 @@ internal static class DispatchOrdering
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
         Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",
-            "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction",
+            "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction", "notice.owner",
             "post.post", "post.list", "post.get", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait",
             "post.roundDiff");
         Add(Unordered, "msg.directory", "msg.recv", "msg.waiting", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
@@ -458,9 +459,9 @@ internal static class DispatchOrdering
         Add((_, _) => "secret-vault", "secret.put", "secret.update", "secret.delete", "secret.leasesFor");
         Add((_, _) => "secret-lease", "secret.lease", "secret.revoke");
         Add(Unordered, "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential");
-        // secret.store on a host without a vault waits minutes for the user's answer in the window;
+        // secret.store and secret.setDelivery on a host without a vault wait minutes for the user's answer in the window;
         // the window's take/answer must never queue behind it.
-        Add(Unordered, "secret.store", "secret.takeStore", "secret.answerStore");
+        Add(Unordered, "secret.store", "secret.setDelivery", "secret.takeStore", "secret.answerStore");
         // The recovery key changes the vault's own files: in the vault's chain. Backups serialise themselves
         // and may wait on a slow cloud folder; a restore on a host without a vault waits minutes for the
         // window, and on the vault's host takes the vault's lock: none of them may hold up a put.
@@ -612,6 +613,12 @@ internal static class DispatchOrdering
     public static bool IsByteStreamInput(string method) =>
         method is "session.input" or "process.input" or "session.resize" or "process.resize"
             or "process.ackOutput";
+
+    /// <summary>
+    /// Waits that only look: when their connection ends, they end too. Never add a method that takes or changes something
+    /// (a message, a surface's answer): it would be lost between the two.
+    /// </summary>
+    public static bool EndsWithItsConnection(string method) => method is "operation.wait" or "process.waitActivity";
 
     /// <summary>
     /// Requests a client may abandon with <c>$/cancelRequest</c> (<see cref="ClientRequestCancellations"/>):

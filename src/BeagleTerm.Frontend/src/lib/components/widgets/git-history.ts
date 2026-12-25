@@ -2,13 +2,15 @@
  * The words and the layout of the before-and-after view (GitHistoryWidget): what a rebase would do,
  * worked out by the host (`git.history.preview`) without changing the repository.
  */
-import type { Plan } from './history-edit';
+import { leads, titleOf, type Plan, type Texts } from './history-edit';
 
 export type RowOutcome = 'same' | 'replayed' | 'already-there' | 'dropped' | 'empty' | 'conflict' | 'unknown';
 
 export interface HistoryRow {
   hash: string;
   subject: string;
+  /** Title and body. Null from a host that does not send it: messages cannot be changed there. */
+  message: string | null;
   author: string;
   outcome: RowOutcome;
   conflictFiles: string[];
@@ -62,7 +64,11 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
   const kept = new Set(steps.flat());
   return {
     mergeBase: str(data.mergeBase) || null,
-    plan: { steps, dropped: rows.map((r) => str(r.hash)).filter((h) => !kept.has(h)) },
+    plan: {
+      steps,
+      dropped: rows.map((r) => str(r.hash)).filter((h) => !kept.has(h)),
+      messages: Object.fromEntries(records(data.messages).map((m) => [str(m.hash), str(m.text)]).filter(([hash, text]) => hash && text)),
+    },
     draft: extractDraft(data.draft),
     refusal: str(data.refusal) || null,
     branch: str(data.branch) || null,
@@ -73,6 +79,7 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     rows: rows.map((r) => ({
       hash: str(r.hash),
       subject: str(r.subject),
+      message: typeof r.message === 'string' ? r.message : null,
       author: str(r.author),
       // An outcome this window does not know is never shown as a clean one.
       outcome: (OUTCOMES.includes(str(r.outcome)) ? r.outcome : 'unknown') as RowOutcome,
@@ -131,20 +138,32 @@ export function title(p: HistoryPreview, plan: Plan = p.plan): string {
   const base = baseName(p);
   if (p.commitCount === 0) return `Everything on your branch is already in ${base}`;
   const where = p.newOnBase === 0 ? '' : ` on top of ${base}`;
-  if (isEdited(p, plan)) {
+  const written = plan.steps.filter((s) => s[0] in plan.messages).length;
+  const words = written ? `, ${written} with a new message` : '';
+  if (!sameOrder(p, plan)) {
     const after = resultRows(p, plan).length;
-    if (after === p.commitCount) return `${count(after, 'commit')} in a new order${where}`;
-    return `${count(p.commitCount, 'commit becomes', 'commits become')} ${after || 'none'}${after ? where : ''}`;
+    if (after === p.commitCount) return `${count(after, 'commit')} in a new order${where}${words}`;
+    return `${count(p.commitCount, 'commit becomes', 'commits become')} ${after || 'none'}${after ? where + words : ''}`;
   }
-  if (inPlace(p)) return `${count(p.commitCount, 'commit')}, on the base they have now`;
-  if (p.newOnBase === 0) return `Your branch is already on the latest ${base}`;
+  if (inPlace(p)) return `${count(p.commitCount, 'commit')}, on the base they have now${words}`;
+  if (p.newOnBase === 0) return words ? `${count(p.commitCount, 'commit')}${words}` : `Your branch is already on the latest ${base}`;
   const left = p.rows.filter((r) => r.outcome === 'already-there').length;
   const moved = `${count(p.commitCount - left, 'commit')}${where}`;
-  return left ? `${moved}, ${left} left out` : moved;
+  return `${moved}${left ? `, ${left} left out` : ''}${words}`;
 }
 
-export const isEdited = (p: HistoryPreview, plan: Plan): boolean =>
-  plan.steps.length !== p.rows.length || plan.steps.some((s, i) => s.length !== 1 || s[0] !== p.rows[i].hash);
+/** Every commit is its own and in its place; the messages can still differ. */
+const sameOrder = (p: HistoryPreview, plan: Plan): boolean =>
+  plan.steps.length === p.rows.length && plan.steps.every((s, i) => s.length === 1 && s[0] === p.rows[i].hash);
+
+/** What the commits are called with this plan. */
+export function textsOf(p: HistoryPreview | null, plan: Plan): Texts {
+  const row = (hash: string) => p?.rows.find((r) => r.hash === hash);
+  return {
+    subject: (hash) => (hash in plan.messages ? titleOf(plan.messages[hash]) : row(hash)?.subject ?? ''),
+    message: (hash) => plan.messages[hash] ?? row(hash)?.message ?? null,
+  };
+}
 
 /** One cell per fact. Only the facts that are true get one. */
 export function barCells(p: HistoryPreview): Cell[] {
@@ -176,7 +195,7 @@ export const GAP = 6;
 export type ResultOutcome = RowOutcome | 'updating';
 
 /** A commit as it would be: the first of its sources gives it its message. */
-export interface ResultRow { hash: string; subject: string; sources: HistoryRow[]; outcome: ResultOutcome; conflictFiles: string[] }
+export interface ResultRow { hash: string; subject: string; reworded: boolean; sources: HistoryRow[]; outcome: ResultOutcome; conflictFiles: string[] }
 
 export interface Join { hash: string; from: number; to: number; outcome: ResultOutcome }
 
@@ -186,11 +205,13 @@ const WORST: readonly RowOutcome[] = ['conflict', 'unknown', 'replayed', 'same',
 /** Oldest first. A plan the preview does not answer for yet has every commit `updating`. */
 export function resultRows(p: HistoryPreview, plan: Plan = p.plan): ResultRow[] {
   const byHash = new Map(p.rows.map((r) => [r.hash, r]));
+  const texts = textsOf(p, plan);
   return plan.steps
     .map((step) => {
       const sources = step.map((h) => byHash.get(h)).filter((r) => r !== undefined);
       return {
-        hash: sources[0]?.hash ?? '', subject: sources[0]?.subject ?? '', sources,
+        hash: sources[0]?.hash ?? '', subject: sources[0] ? texts.subject(sources[0].hash) : '', sources,
+        reworded: !!sources[0] && leads(plan, sources[0].hash) && sources[0].hash in plan.messages,
         outcome: plan === p.plan ? WORST.find((o) => sources.some((r) => r.outcome === o)) ?? 'unknown' : 'updating' as const,
         conflictFiles: sources.flatMap((r) => r.conflictFiles),
       };
@@ -226,7 +247,7 @@ export function outcomeText(r: { outcome: ResultOutcome; conflictFiles: string[]
 export function fateText(p: HistoryPreview, plan: Plan, row: HistoryRow): string | null {
   if (plan.dropped.includes(row.hash)) return 'dropped';
   const lead = plan.steps.find((s) => s.includes(row.hash))?.[0];
-  if (lead !== undefined && lead !== row.hash) return `folded into ${p.rows.find((r) => r.hash === lead)?.subject ?? 'another commit'}`;
+  if (lead !== undefined && lead !== row.hash) return `folded into ${textsOf(p, plan).subject(lead) || 'another commit'}`;
   return plan === p.plan && (row.outcome === 'already-there' || row.outcome === 'empty') ? outcomeText(row, baseName(p)) : null;
 }
 

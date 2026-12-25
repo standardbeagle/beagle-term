@@ -1820,7 +1820,7 @@
         {#each hints as h (h.name)}
           <button type="button" class="param-hint" class:needed={h.mandatory} onmousedown={(e) => e.preventDefault()}
             onclick={() => addParameter(h.name)} title={h.mandatory ? `Needed: -${h.name} <${h.type}>` : `-${h.name} <${h.type}>`}>
-            -{h.name}{#if !h.isSwitch}<span class="param-type"> {h.type}</span>{/if}
+            -{h.name}{#if !h.isSwitch}<span class="param-type">{' '}{h.type}</span>{/if}
           </button>
         {/each}
       </div>

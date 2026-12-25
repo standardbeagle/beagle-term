@@ -292,6 +292,8 @@ public partial class MessageRpcTests
         Assert.StartsWith("[op p1 exited 1] make", text);
         Assert.EndsWith("VERDICT", text);
         Assert.True(text.Length <= ProcessMailboxes.MaxTextChars);
+        Assert.Equal("[op p1 never started] make",
+            MessageRpcHandler.ExitReportText(new ProcessRpcHandler.ExitReport("p1", null, "n", "p2", "make", -1, null, NeverRan: true)));
     }
 
     // ---- directory ----------------------------------------------------------------------------
