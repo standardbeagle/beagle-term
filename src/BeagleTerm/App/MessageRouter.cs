@@ -598,7 +598,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         _remoteHosts?.Start();
         // A remote window (the web host) is never handed a window.call, so it holds no ports for one.
         if (!_options.RemoteWindow) desktopBackend.Ports = _portLeases = new PortLeases(_portForwardHandler);
-        desktopBackend.FirstTaskHappened = host => _ = FirstTaskHappenedAsync(host);
+        desktopBackend.FirstTaskHappened = () => _ = AskFirstTaskAsync("firstTask.note", WindowDeclaration.Local.Params(), CancellationToken.None);
+        desktopBackend.FirstTaskNoted = () => _ = _telemetryHandler?.AnnounceAsync();
         desktopBackend.ClaudeSwitchRequested = () => _claudeAccounts?.SwitchRequested();
         if (_claudeAccounts is { } accounts)
         {
@@ -752,14 +753,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         }), ct).ConfigureAwait(false)
             is { } answer && answer.TryGetProperty("mayAsk", out var may) && may.ValueKind == JsonValueKind.True;
 
-    /// <summary>The person's first task happened: here, or on <paramref name="host"/>, whose word the local session server keeps.</summary>
-    private async Task FirstTaskHappenedAsync(string? host)
-    {
-        // Its own record then says so to this window, which announces it.
-        if (host is not null) await AskFirstTaskAsync("firstTask.note", WindowDeclaration.Local.Params(), CancellationToken.None).ConfigureAwait(false);
-        else if (_telemetryHandler is { } telemetry) await telemetry.AnnounceAsync().ConfigureAwait(false);
-    }
-
+    /// <summary>Asks this computer's session server, which keeps the record for a task on any host.</summary>
     private async Task<JsonElement?> AskFirstTaskAsync(string method, object request, CancellationToken ct)
     {
         if (_disposed || _services.LocalBridgeManager.CurrentBridge is not { } bridge) return null;

@@ -14,9 +14,6 @@ internal sealed class FirstTaskRecord
     private readonly object _writing = new();
     private int _happened;
 
-    /// <summary>Called once, when it happens; its owner sets it. Never under a lock, and off the thread that told it.</summary>
-    public Action? JustHappened { get; set; }
-
     /// <param name="path">Where it is kept; null keeps it in memory.</param>
     public FirstTaskRecord(string? path)
     {
@@ -40,11 +37,7 @@ internal sealed class FirstTaskRecord
     public void Note()
     {
         if (Volatile.Read(ref _happened) == 1 || Interlocked.Exchange(ref _happened, 1) == 1) return;
-        _ = Task.Run(() =>
-        {
-            Save();
-            JustHappened?.Invoke();
-        });
+        _ = Task.Run(Save);
     }
 
     /// <summary>E2E only (<see cref="FirstTaskRpcHandler"/>): as on a new computer.</summary>

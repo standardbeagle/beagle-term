@@ -1392,6 +1392,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Catalog.Register(_startHandler);
         _firstTaskHandler = new FirstTask.FirstTaskRpcHandler(
             new FirstTask.FirstTaskRecord(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "first-task")),
+            (window, method, payload) => _desktopHandler.Feed.NotifyWindow(window, method, payload),
             (method, payload) => _desktopHandler.Feed.NotifyWindows(method, payload));
         _smHandler.PersonsTask = _processHandler.PersonsTask = _firstTaskHandler.WatchFor;
     }
@@ -3339,6 +3340,9 @@ internal sealed class ServerClient : IAsyncDisposable
 
     /// <summary>True the first time only: a connection whose person's task is done is told of once (<c>firstTask.happened</c>).</summary>
     internal bool MarkFirstTaskTold() => Interlocked.Exchange(ref _firstTaskTold, 1) == 0;
+
+    /// <summary>It did not listen: the next task of its person's tells it.</summary>
+    internal void FirstTaskNotTold() => Volatile.Write(ref _firstTaskTold, 0);
 
     private int _telemetryCounted;
 

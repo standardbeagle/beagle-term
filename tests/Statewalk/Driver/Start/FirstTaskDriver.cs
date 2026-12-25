@@ -54,7 +54,7 @@ sealed class FirstTaskDriver : IScenarioDriver
         _commands = new SmRpcHandler(registry) { PersonsTask = (client, request) => _handler.WatchFor(client, request) };
     }
 
-    private (FirstTaskRpcHandler, Peer) Daemon() => (new FirstTaskRpcHandler(new FirstTaskRecord(_file), (_, _) => { }), new Peer());
+    private (FirstTaskRpcHandler, Peer) Daemon() => (new FirstTaskRpcHandler(new FirstTaskRecord(_file), (_, _, _) => true, (_, _) => { }), new Peer());
 
     public void Dispose()
     {

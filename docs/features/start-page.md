@@ -50,7 +50,9 @@ The first task has happened when a command the person started has finished witho
 has ended, with any exit code. Output alone is not enough. Work an agent, a
 template or a relay started does not count. The local session server keeps that fact (`first-task` in its data
 folder) and decides from it whether the usage-statistics question may show (`firstTask.get` with `unanswered`). The
-window passes on a first task that happened on another host (`firstTask.note`). While the session server cannot say,
+session server a task ran on tells only the window that started it (`firstTask.happened`), so the other people of a shared
+host hear nothing. That window notes it with its own computer's session server (`firstTask.note`), which tells every
+window there to ask again (`firstTask.noted`). While the session server cannot say,
 nothing is asked.
 
 States: [first-task-question](../states/first-task-question.md).

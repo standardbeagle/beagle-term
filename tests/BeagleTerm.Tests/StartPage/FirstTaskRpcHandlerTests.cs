@@ -14,10 +14,9 @@ namespace BeagleTerm.Tests.StartPage;
 /// </summary>
 public sealed class FirstTaskRpcHandlerTests
 {
-    private int _told;
     private readonly FirstTaskRecord _record = new(null);
 
-    private FirstTaskRpcHandler Handler(bool mayForget = false) => new(_record, (_, _) => Interlocked.Increment(ref _told), mayForget);
+    private FirstTaskRpcHandler Handler(bool mayForget = false) => new(_record, (_, _, _) => true, (_, _) => { }, mayForget);
 
     private static JsonRpcRequest Request(string method, object args) => JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, method, args))!;
 
@@ -81,22 +80,48 @@ public sealed class FirstTaskRpcHandlerTests
         Assert.Equal(watched, Handler().WatchFor(client, Request("process.spawn", args)) is not null);
     }
 
-    [Fact]
-    public async Task EachConnectionsFirstTask_IsToldOnce_AlsoWhereTheRecordIsOld()
+    /// <summary>Two windows subscribed to one daemon, as two computers are to a host they share.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATaskIsToldToTheWindowThatStartedIt_Once_AndToNoOther(bool theRecordIsOld)
     {
-        // A host that has been worked on for long: its record was kept by an earlier daemon.
-        using var dir = TestTempDir.Create("first-task-old");
-        var kept = Path.Combine(dir.Path, "first-task");
-        File.WriteAllText(kept, "");
-        var handler = new FirstTaskRpcHandler(new FirstTaskRecord(kept), (_, _) => Interlocked.Increment(ref _told), mayForget: false);
+        // A host that has been worked on for long still tells a computer that is new.
+        if (theRecordIsOld) _record.Note();
+        var feed = new DesktopChangeFeed();
+        var handler = new FirstTaskRpcHandler(_record, feed.NotifyWindow, (method, payload) => feed.NotifyWindows(method, payload), mayForget: false);
+        var heard = new System.Collections.Concurrent.ConcurrentQueue<(string Window, string Line)>();
+        await using var mine = Client();
+        await using var other = Client();
+        foreach (var (client, name) in new[] { (mine, "mine"), (other, "other") })
+        {
+            client.TryDeclareWindow();
+            Assert.True(feed.Subscribe(client.Id, true, line => { heard.Enqueue((name, line)); return Task.CompletedTask; }));
+        }
+
+        var done = handler.WatchFor(mine, Request("sm.exec", new { command = "ls" }))!;
+        done();
+        done();
+        // A line to everybody, which each reads after whatever it was sent before.
+        await Ask(handler, FirstTaskRpcHandler.NoteMethod, new { window = true });
+        Assert.True(SpinWait.SpinUntil(() => heard.Count(h => h.Line.Contains(FirstTaskRpcHandler.Noted)) == 2, TestTimeouts.Hang));
+        Assert.Equal("mine", Assert.Single(heard, h => h.Line.Contains(FirstTaskRpcHandler.Happened)).Window);
+        Assert.True(_record.Happened);
+    }
+
+    [Fact]
+    public async Task AWindowThatDidNotListen_IsToldOfTheNextTask()
+    {
+        var (listens, told) = (false, 0);
+        var handler = new FirstTaskRpcHandler(_record, (_, _, _) => { if (listens) told++; return listens; }, (_, _) => { }, mayForget: false);
         await using var client = Client();
         client.TryDeclareWindow();
         var done = handler.WatchFor(client, Request("sm.exec", new { command = "ls" }))!;
         done();
+        listens = true;
         done();
-        var until = DateTime.UtcNow + TestTimeouts.Hang;
-        while (Volatile.Read(ref _told) == 0 && DateTime.UtcNow < until) await Task.Delay(5);
-        Assert.Equal(1, Volatile.Read(ref _told));
+        done();
+        Assert.Equal(1, told);
     }
 
     [Fact]

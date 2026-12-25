@@ -6,12 +6,13 @@ namespace BeagleTerm.SessionServer.FirstTask;
 
 /// <summary>
 /// <c>firstTask.get {window, unanswered}</c> → <c>{happened, mayAsk}</c>: whether the window may ask its question now
-/// (<see cref="FirstTaskRecord.MayAsk"/>). <c>firstTask.note {window}</c>: a task on another host the window is connected to
-/// did it; that host's daemon told the window, and this one keeps the record. Windows on this computer only.
+/// (<see cref="FirstTaskRecord.MayAsk"/>). <c>firstTask.note {window}</c>: a task the window was told of, here or
+/// on another host, and this computer's daemon keeps the record. Windows on this computer only.
 ///
 /// <para>
-/// <c>firstTask.happened</c> goes to every such window when it happens here, and once for each connection whose person starts
-/// something that comes to its end: a host whose own record is old still tells a computer that is new.
+/// <c>firstTask.happened</c> goes to the window whose person started the task and to no other, once for each connection: the other
+/// windows of a shared host are other people's, and a host whose own record is old still tells a computer that is new. That
+/// window notes it with its own computer's daemon, which tells every window there to ask again (<c>firstTask.noted</c>).
 /// </para>
 /// </summary>
 internal sealed class FirstTaskRpcHandler : RpcHandlerBase
@@ -19,21 +20,26 @@ internal sealed class FirstTaskRpcHandler : RpcHandlerBase
     public const string Get = "firstTask.get";
     public const string NoteMethod = "firstTask.note";
     public const string Happened = "firstTask.happened";
+    public const string Noted = "firstTask.noted";
 
     /// <summary>E2E only, never on the default instance: <c>forget: true</c> on <see cref="Get"/> starts over.</summary>
     internal const string E2eVariable = "BEAGLE_E2E_TELEMETRY_HOOK";
 
+    private readonly Func<string, string, object, bool> _tellWindow;
     private readonly Action<string, object> _tellWindows;
     private readonly bool _mayForget;
 
     public FirstTaskRecord Record { get; }
 
-    public FirstTaskRpcHandler(FirstTaskRecord record, Action<string, object> tellWindows, bool? mayForget = null)
+    /// <param name="tellWindow">Tells one connection's window; false when it is not one that listens.</param>
+    /// <param name="tellWindows">Tells every window on this computer.</param>
+    public FirstTaskRpcHandler(FirstTaskRecord record, Func<string, string, object, bool> tellWindow, Action<string, object> tellWindows,
+        bool? mayForget = null)
     {
         Record = record;
+        _tellWindow = tellWindow;
         _tellWindows = tellWindows;
         _mayForget = mayForget ?? (!BeagleTermPaths.IsDefaultInstance && Environment.GetEnvironmentVariable(E2eVariable) == "1");
-        Record.JustHappened = () => _tellWindows(Happened, new { });
         Register(Get, RpcWork.Plumbing, HandleGetAsync);
         Register(NoteMethod, RpcWork.Plumbing, HandleNoteAsync);
     }
@@ -50,8 +56,8 @@ internal sealed class FirstTaskRpcHandler : RpcHandlerBase
         {
             var first = !Record.Happened;
             Record.Note();
-            // The first one tells every window itself (JustHappened).
-            if (client.MarkFirstTaskTold() && !first) _ = Task.Run(() => _tellWindows(Happened, new { }));
+            // The first one here is told whatever this connection has heard before.
+            if ((client.MarkFirstTaskTold() || first) && !_tellWindow(client.Id, Happened, new { })) client.FirstTaskNotTold();
         };
     }
 
@@ -70,6 +76,7 @@ internal sealed class FirstTaskRpcHandler : RpcHandlerBase
     {
         if (!await RequireWindowAsync(client, request, ct)) return;
         Record.Note();
+        _tellWindows(Noted, new { });
         await client.ReplyAsync(request, new { happened = true }, ct);
     }
 
