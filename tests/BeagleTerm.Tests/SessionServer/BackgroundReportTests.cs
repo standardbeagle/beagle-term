@@ -2,8 +2,10 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
+using Microsoft.Extensions.Time.Testing;
 using Porta.Pty;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
@@ -193,6 +195,53 @@ public class BackgroundReportTests
         Assert.True(unsaid.TurnEnded);
         Assert.Null(unsaid.Asked);
         Assert.Null(unsaid.WakeUps);
+    }
+
+    /// <summary>What the backlog needs to tell a job elsewhere from work here: what runs, whether agents do it, and what it uses.</summary>
+    [Fact]
+    public async Task AJobBehindTheTurn_IsNamed_AndIsQuietOnlyWhileItUsesNothingHere_AndNoAgentRunsIt()
+    {
+        var rig = Make();
+        var cpu = TimeSpan.Zero;
+        rig.Handler.HostCpuOverride = _ => cpu;
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddSeconds(30));
+        rig.Handler.ActivityClock = clock;
+        BacklogAgentFacts Later(double used)
+        {
+            clock.Advance(TimeSpan.FromSeconds(30));
+            cpu += TimeSpan.FromSeconds(30 * used);
+            return rig.Handler.BacklogFactsOf(rig.Id)!;
+        }
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        object shell = new { type = "shell", status = "running", description = "curl -H password=hunter22hunter22 host" };
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, new { tasks = new[] { shell, shell }, wakeups = 0, said = "Running." });
+        var first = rig.Handler.BacklogFactsOf(rig.Id)!;
+        Assert.Equal((true, true, false, null), (first.InBackground, first.Behind, first.Helpers, first.QuietSince));
+        Assert.EndsWith("” and 1 more job", first.WaitsFor);
+        Assert.DoesNotContain("hunter22", first.WaitsFor);
+        Assert.NotNull(Later(0).QuietSince);
+        Assert.Null(Later(1).QuietSince);
+        // A cloud session works elsewhere: it is waited for like any job. A kind this build does not know may be an agent.
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, new { tasks = new object[] { new { type = "cloud session", status = "running", description = "port it" } }, wakeups = 0, said = "Running." });
+        Later(0);
+        var cloud = Later(0);
+        Assert.Equal((true, false, "“port it”"), (cloud.Behind, cloud.Helpers, cloud.WaitsFor));
+        Assert.NotNull(cloud.QuietSince);
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, new { tasks = new object[] { new { type = "robot", status = "running" } }, wakeups = 0, said = "Running." });
+        Assert.True(Later(0).Helpers);
+
+        // It asks in the middle of a turn that goes on building here: the question does not hide the build.
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
+        rig.Proc.BeginUserWait("plan", "Waiting for your answer: Plan");
+        Later(1);
+        var asks = Later(1);
+        Assert.Equal(("needs-input", null), (asks.Activity, asks.QuietSince));
+        rig.Proc.SettleUserWait("plan");
+
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, new { tasks = new[] { shell, RunningAgent }, wakeups = 0, said = "Running." });
+        Later(0);
+        var helped = Later(0);
+        Assert.Equal((true, null), (helped.Helpers, helped.QuietSince));
     }
 
     [Fact]
@@ -486,6 +535,32 @@ public class BackgroundReportTests
         Assert.Equal(2, agent.Handler.BacklogFactsOf(agent.Id)!.Children);
     }
 
+    /// <summary>An operation reads no notes: what it runs is told to the agent that started it, and to itself where there is none.</summary>
+    [Fact]
+    public async Task TheAgentToTellOfAnOperationsRun_IsTheOneThatStartedIt()
+    {
+        var agent = Make();
+        await ShowAsync(agent, IdleClaude, "bypass permissions");
+        ManagedProcess Shell(string id) => new(new ProcessModel
+        {
+            Id = id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "bash", Name = "bash",
+            StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24,
+        }, new FeedablePty(), onExited: null) { ProcessTable = () => [] };
+        var (op, nested, alone) = ("op-" + agent.Id, "nested-" + agent.Id, "alone-" + agent.Id);
+        foreach (var id in new[] { op, nested, alone }) agent.Handler.SeedProcessForTest(Shell(id));
+        agent.Handler.RecordStarter(op, agent.Id);
+        agent.Handler.RecordStarter(nested, op);
+
+        Assert.Equal([op, agent.Id], agent.Handler.StartersOf(nested));
+        Assert.Equal(agent.Id, agent.Handler.AgentOver(nested));
+        Assert.Equal(agent.Id, agent.Handler.AgentOver(agent.Id));
+        Assert.Equal(alone, agent.Handler.AgentOver(alone));
+        Assert.Empty(agent.Handler.StartersOf(alone));
+        // Two that name each other: every step is taken once.
+        agent.Handler.RecordStarter(agent.Id, nested);
+        Assert.Equal([op, agent.Id], agent.Handler.StartersOf(nested));
+    }
+
     [Fact]
     public void ATerminalTheAgentStarted_IsItsChild_WhileItRuns()
     {
@@ -500,6 +575,18 @@ public class BackgroundReportTests
         agent.Handler.RecordStarter(model.Id, agent.Id);
         agent.Handler.RecordStarter("long-gone", agent.Id);
         Assert.Equal(1, agent.Handler.BacklogFactsOf(agent.Id)!.Children);
+        // What a terminal of its started is under it too, also through one that has ended.
+        foreach (var starter in new[] { model.Id, "long-gone" })
+        {
+            var under = new ProcessModel
+            {
+                Id = $"under-{starter}", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "bash", Name = "bash",
+                StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24,
+            };
+            agent.Handler.SeedProcessForTest(new ManagedProcess(under, new FeedablePty(), onExited: null) { ProcessTable = () => [] });
+            agent.Handler.RecordStarter(under.Id, starter);
+        }
+        Assert.Equal(3, agent.Handler.BacklogFactsOf(agent.Id)!.Children);
     }
 
     [Fact]

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  agoText, countBadges, durationText, mergeProjects, parseSummaryHosts, projectActivityState, promptHeadline, runBars,
+  agoText, countBadges, durationText, mergeProjects, onlyHosts, parseSummaryHosts, projectActivityState, promptHeadline, runBars, runText,
   terminalActivityState, timeShares, waitingReason, waitingTerminals, worstState
 } from './project-summary';
 import { fixtureReply, NOW } from '$lib/components/project/project-fixtures';
@@ -42,6 +42,49 @@ describe('project summary: merging hosts', () => {
     expect(web.terminals.map((t) => `${t.hostKey}/${t.processId}`)).toEqual(['local/claude-1', 'local/sh-1', 'wsl:Ubuntu/codex-1']);
     expect(web.checks.recent.map((r) => r.id)).toEqual(['w1', 'r3', 'r2', 'r1']);
     expect(web.features.map((f) => f.branch)).toEqual(['main', 'feat/login']);
+  });
+
+  it('makes a view again from the hosts that are still there', () => {
+    const web = projects[0];
+    expect(onlyHosts(web, ['local', 'wsl:Ubuntu', 'ssh:other'])).toBe(web);
+    const here = onlyHosts(web, ['local'])!;
+    expect(here.terminals.map((t) => `${t.hostKey}/${t.processId}`)).toEqual(['local/claude-1', 'local/sh-1']);
+    expect([here.key, here.promptsShown, here.counts.terminals]).toEqual([web.key, web.promptsShown, 2]);
+    expect(onlyHosts(web, ['ssh:other'])).toBeNull();
+  });
+});
+
+describe('project summary: the same check on two hosts', () => {
+  it('keeps both, each with its host', () => {
+    const reply = fixtureReply();
+    const [here, there] = [reply.hosts[0].summary!.projects[0], reply.hosts[1].summary!.projects[0]];
+    Object.assign(there.checks, { recent: [{ ...here.checks.recent[1], startedAtMs: NOW - 5_000 }], trends: here.checks.trends, flaky: here.checks.flaky });
+    const { recent, trends, flaky } = mergeProjects(parseSummaryHosts(reply))[0].checks;
+    expect(recent.map((r) => `${r.hostKey}/${r.id}`)).toEqual(['wsl:Ubuntu/r2', 'local/r3', 'local/r2', 'local/r1']);
+    expect(runBars(recent).map((b) => b.title.includes('Ubuntu'))).toEqual([false, false, false, true]);
+    expect(trends.map((t) => `${t.hostKey}/${t.tool}`)).toEqual(['local/vitest', 'wsl:Ubuntu/vitest']);
+    expect(flaky.map((f) => `${f.hostKey}/${f.name}`)).toEqual(['local/Login.retries', 'wsl:Ubuntu/Login.retries']);
+  });
+});
+
+describe('project summary: one computer connected twice', () => {
+  const twice = (daemonInstanceId: string) => {
+    const reply = fixtureReply();
+    const [here] = reply.hosts;
+    const again = { ...here, hostKey: 'ssh:me@10.0.0.5', label: '10.0.0.5', summary: { ...here.summary!, daemonInstanceId } };
+    return mergeProjects(parseSummaryHosts({ hosts: [here, again] }));
+  };
+
+  it('counts it once, and a project without an origin still opens by either connection', () => {
+    const [web, ...rest] = twice('d1');
+    expect(web.parts.map((p) => p.hostKey)).toEqual(['local']);
+    expect(web.counts.operationsFailed).toBe(1);
+    expect(rest.map((p) => p.key).sort()).toEqual(['local:local|/w/api', 'local:ssh:me@10.0.0.5|/w/api']);
+  });
+
+  it('two daemons, or ones that do not say who they are, are two hosts', () => {
+    expect(twice('d9')[0].parts).toHaveLength(2);
+    expect(twice('')[0].parts).toHaveLength(2);
   });
 });
 
@@ -110,5 +153,15 @@ describe('project summary: what waits on the user', () => {
     const p = { terminals: [at('none', null), at('new', NOW - 1_000), at('old', NOW - 9_000)] };
     expect(waitingTerminals(p).map((t) => t.processId)).toEqual(['old', 'new', 'none']);
     expect(waitingReason(p)).toBe('Trust this folder? (and 2 more)');
+  });
+});
+
+describe('project summary: a run that was cut off', () => {
+  it('keeps its state off the wire, and says it in words', () => {
+    const reply = fixtureReply();
+    reply.hosts[0].summary!.projects[0].checks.recent[0].state = 'cut-off';
+    const [r] = parseSummaryHosts(reply)[0].summary!.projects[0].checks.recent;
+    expect(r.state).toBe('cut-off');
+    expect(runText(r)).toContain('cut off, not run again');
   });
 });

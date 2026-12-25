@@ -85,7 +85,7 @@ export interface ProjectTerminal {
   prompt?: ProjectPrompt;
 }
 
-export type CheckState = 'running' | 'passed' | 'failed' | 'cancelled';
+export type CheckState = 'running' | 'passed' | 'failed' | 'cancelled' | 'cut-off';
 
 export interface ProjectCheckRun {
   id: string;
@@ -208,7 +208,12 @@ export interface ProjectView {
   counts: ProjectCounts;
   resources: ProjectResources;
   terminals: Array<ProjectTerminal & { hostKey: string; hostLabel: string }>;
-  checks: ProjectChecks;
+  /** Two hosts can each have run the same check, so these say whose they are. */
+  checks: {
+    recent: Array<ProjectCheckRun & { hostKey: string; hostLabel: string }>;
+    trends: Array<ProjectCheckTrend & { hostKey: string; hostLabel: string }>;
+    flaky: Array<ProjectFlakyTest & { hostKey: string; hostLabel: string }>;
+  };
   features: Array<ProjectFeature & { hostKey: string; hostLabel: string }>;
   turns: Array<ProjectTurn & { hostKey: string; hostLabel: string }>;
   promptsShown: boolean;

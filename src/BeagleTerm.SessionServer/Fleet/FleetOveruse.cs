@@ -12,6 +12,9 @@ internal interface IFleetOveruseHost
     /// <summary>A terminal's activity (<see cref="ActivityClassifier"/> states), or null when it is not a live process here.</summary>
     string? ActivityOf(string processId);
 
+    /// <summary>The agent to tell about a process's run: the process itself, or the nearest agent that provably started it (an operation reads no notes).</summary>
+    string AgentOver(string processId) => processId;
+
     /// <summary>A note from BeagleTerm into a terminal: its mailbox, or one typed line. True when it landed.</summary>
     Task<bool> SendAsync(string processId, string text, bool typed, CancellationToken ct);
 
@@ -42,8 +45,8 @@ internal interface IFleetOveruseHost
     /// </summary>
     Task<OveruseTrace?> TraceAsync(string machine, string runId, CancellationToken ct);
 
-    /// <summary>A note from BeagleTerm into a terminal on another host's daemon (its mailbox, through the window).</summary>
-    Task<bool> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct);
+    /// <summary>A note from BeagleTerm into a terminal on another host's daemon (its mailbox, through the window). Null: handed over, and nobody can say whether it arrived.</summary>
+    Task<bool?> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct);
 
     /// <summary>
     /// Books the extra a run uses in its machine's queue (<c>tman hold --running --pid</c>), so the queue stops admitting
@@ -582,7 +585,7 @@ internal sealed class FleetOveruse : IDisposable
     /// </summary>
     private readonly Dictionary<string, (string Machine, DateTimeOffset At)> _released = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _releaseRetry = new(StringComparer.Ordinal);
-    private readonly Queue<string> _ended = new();
+    private readonly Queue<Episode> _ended = new();
     /// <summary>machine/run → each running service as last seen, to judge it when it ends (<see cref="OveruseRule.BuildShapedService"/>).</summary>
     private readonly Dictionary<string, ServiceSeen> _services = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The state review's list: services flagged, newest last, bounded by count and age.</summary>
@@ -592,6 +595,7 @@ internal sealed class FleetOveruse : IDisposable
 
     internal sealed record ServiceSeen(string Key, string Machine, FleetAllocationWire Run, DateTimeOffset FirstAt, DateTimeOffset LastAt, double? CpuSeconds);
     private readonly SemaphoreSlim _ticking = new(1, 1);
+    private readonly FleetLongRuns _longRuns;
     private readonly ITimer? _timer;
 
     internal sealed record AgentReply(string Action, string? Note, DateTimeOffset At, string? By);
@@ -602,6 +606,7 @@ internal sealed class FleetOveruse : IDisposable
         public required string Incident { get; init; }
         public required string Machine { get; init; }
         public string? RunId { get; init; }          // null: the machine's unattributed load
+        public FleetAllocationWire? Run { get; set; } // as last listed: whose it is decides who may answer
         public string? Name { get; init; }
         public string? Queue { get; init; }
         public int? Pid { get; set; }
@@ -685,6 +690,7 @@ internal sealed class FleetOveruse : IDisposable
     {
         _host = host;
         _time = time ?? TimeProvider.System;
+        _longRuns = new FleetLongRuns(host);
         if (startTimer) _timer = _time.CreateTimer(_ => _ = SafeTickAsync(), null, TickEvery, TickEvery);
     }
 
@@ -764,6 +770,7 @@ internal sealed class FleetOveruse : IDisposable
             lock (_gate) open = _episodes.Values.ToList();
             foreach (var ep in open) await AdvanceAsync(ep, snap, now, ct).ConfigureAwait(false);
             await ManageBookingsAsync(snap, now, ct).ConfigureAwait(false);
+            await _longRuns.TickAsync(snap, now, ct).ConfigureAwait(false);
         }
         finally { _ticking.Release(); }
     }
@@ -837,6 +844,7 @@ internal sealed class FleetOveruse : IDisposable
                 }
                 if (ep is not null)
                 {
+                    ep.Run = run;
                     ep.Measured = meter.Measured ?? ep.Measured;
                     ep.MemMb = meter.MemMb ?? ep.MemMb;
                     ep.OverSince = meter.OverSince;
@@ -899,7 +907,7 @@ internal sealed class FleetOveruse : IDisposable
             _enclosure.Remove(key);
         foreach (var ep in ended)
         {
-            _ended.Enqueue(ep.Incident);
+            _ended.Enqueue(ep);
             while (_ended.Count > EndedKept) _ended.Dequeue();
         }
     }
@@ -1009,6 +1017,7 @@ internal sealed class FleetOveruse : IDisposable
         lock (_gate)
             AddServiceFlag(new FleetServiceFlagWire(OveruseRule.ServiceBuildShaped, svc.Machine, run.Id, name, now.ToUnixTimeMilliseconds(),
                 null, null, svc.CpuSeconds, (long)life.TotalSeconds, null));
+        if (owner is not null) owner = _host.AgentOver(owner);
         var told = owner is not null
             && await _host.SendAsync(owner, ServiceBuildNote(svc.Machine, run.Id, name, life, svc.CpuSeconds ?? 0), typed: false, ct).ConfigureAwait(false);
         _host.Emit(EventType, owner, new
@@ -1060,7 +1069,7 @@ internal sealed class FleetOveruse : IDisposable
             }
     }
 
-    /// <summary>An incident id: unguessable, because naming it is what lets a reply through.</summary>
+    /// <summary>An incident id. It says what a reply is about, not who may give it (<see cref="RunOf"/>).</summary>
     private static string NewIncident() => IncidentPrefix + Guid.NewGuid().ToString("N")[..12];
 
     private void Begin(Episode ep, FleetSnapshotWire snap)
@@ -1068,6 +1077,10 @@ internal sealed class FleetOveruse : IDisposable
         if (ep.RunId is { } runId && FindRun(snap, ep) is { } run)
         {
             var (owner, how) = ResolveOwner(run, snap.Agents, LocalMachineOf(snap), pid => _host.ActivityOf(pid) is not null);
+            // A name or a session does not say who started a run. The trace comes next.
+            (owner, how) = owner is null || how is "name" or "session" ? (null, "none") : (_host.AgentOver(owner), how);
+            // An operation that has ended (its agent stopped it, or it died and left the run) still says who started it.
+            if (owner is null && run.Labels.TryGetValue("btproc", out var gone) && _host.AgentOver(gone) is var over && over != gone) (owner, how) = (over, "btproc");
             ep.Owner = owner;
             ep.OwnerHow = how;
             ep.OwnerName = owner is null ? null : snap.Agents.FirstOrDefault(a => a.ProcessId == owner)?.Name;
@@ -1178,7 +1191,7 @@ internal sealed class FleetOveruse : IDisposable
             {
                 ep.Told = true;
                 ep.ToldAt = now;
-                if (await _host.SendRemoteAsync(ep.RemoteHost!, remote, AgentNote(ep, now), ct).ConfigureAwait(false))
+                if (await _host.SendRemoteAsync(ep.RemoteHost!, remote, AgentNote(ep, now), ct).ConfigureAwait(false) == true)
                 {
                     Announce(ep, "told", new { mode = "mailbox", host = ep.RemoteHost });
                     return;
@@ -1285,24 +1298,29 @@ internal sealed class FleetOveruse : IDisposable
     /// </summary>
     private async Task TraceAsync(Episode ep, FleetSnapshotWire snap, CancellationToken ct)
     {
-        OveruseTrace? trace = null;
-        var origin = FindRun(snap, ep)?.Origin;
-        if (origin is { ProcessId: { } op } && origin.Method != "unknown")
-        {
-            if (_host.ActivityOf(op) is not null) trace = new(true, op, null, origin.Name ?? origin.Agent, "provenance:" + origin.Method);
-            else if (origin.HostKey is { } hk) trace = new(false, op, hk, origin.Name ?? origin.Agent, "provenance:" + origin.Method);
-        }
-        if (trace is null && origin is null && ep.RunId is { } id)
-        {
-            try { trace = await _host.TraceAsync(ep.Machine, id, ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { ServerLog.Log($"fleet.overuse: trace failed: {ex.GetType().Name}"); }
-        }
-        if (trace is null) return;
-        if (trace.Local) ep.Owner = trace.ProcessId;
+        if (await TraceRunAsync(_host, ep.Machine, ep.RunId, FindRun(snap, ep)?.Origin, ct).ConfigureAwait(false) is not { } trace) return;
+        if (trace.Local) ep.Owner = _host.AgentOver(trace.ProcessId);
         else (ep.RemoteHost, ep.RemoteOwner) = (trace.HostKey, trace.ProcessId);
         ep.OwnerHow = trace.How;
-        ep.OwnerName = trace.Name;
+        ep.OwnerName = trace.Local && ep.Owner != trace.ProcessId ? snap.Agents.FirstOrDefault(a => a.ProcessId == ep.Owner)?.Name : trace.Name;
         ServerLog.Log($"fleet.overuse: {ep.Incident} traced to {ep.OwnerAddress} by {trace.How}");
+    }
+
+    /// <summary>Where a run came from: the origin the snapshot carries, else asked now. Null when neither says.</summary>
+    internal static async Task<OveruseTrace?> TraceRunAsync(IFleetOveruseHost host, string machine, string? runId, FleetOriginWire? origin, CancellationToken ct)
+    {
+        if (origin is { ProcessId: { } op } && origin.Method != "unknown")
+        {
+            if (host.ActivityOf(op) is not null) return new(true, op, null, origin.Name ?? origin.Agent, "provenance:" + origin.Method);
+            if (origin.HostKey is { } hk) return new(false, origin.AgentOver ?? op, hk, origin.Name ?? origin.Agent, "provenance:" + origin.Method);
+        }
+        if (origin is not null || runId is null) return null;
+        try { return await host.TraceAsync(machine, runId, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ServerLog.Log($"fleet.overuse: trace failed: {ex.GetType().Name}");
+            return null;
+        }
     }
 
     private async Task ScanCapsAsync(Episode ep, string runId, CancellationToken ct)
@@ -1624,9 +1642,16 @@ internal sealed class FleetOveruse : IDisposable
     /// <summary>The outcome of <see cref="Reply"/>: accepted (and whether the incident is still open), or a refusal reason.</summary>
     internal sealed record ReplyOutcome(bool Ok, string? Reason, string? Stage = null, bool Open = false);
 
+    /// <summary>The run an incident is about, as last listed, and what the terminal told about it is called; null for an incident nobody knows (any more).</summary>
+    internal (FleetAllocationWire Run, string? OwnerName)? RunOf(string? incident)
+    {
+        lock (_gate)
+            return _episodes.Values.Concat(_ended).FirstOrDefault(e => e.Incident == incident) is { Run: { } run } ep ? (run, ep.OwnerName) : null;
+    }
+
     /// <summary>
-    /// An agent's answer to an incident (<c>fleet.overuseReply</c>). Naming the incident id — sent only to the agent
-    /// told — is what lets it through. <c>needs-user</c> puts the question to the user on the next tick; the
+    /// An agent's answer to an incident (<c>fleet.overuseReply</c>). The caller has checked that the run is the asker's
+    /// (<see cref="RunOf"/>). <c>needs-user</c> puts the question to the user on the next tick; the
     /// others stand the escalation down (except a severe incident, and a "killed" that does not happen).
     /// A reply to an incident that has already ended is accepted and changes nothing.
     /// </summary>
@@ -1639,7 +1664,7 @@ internal sealed class FleetOveruse : IDisposable
         lock (_gate)
         {
             ep = _episodes.Values.FirstOrDefault(e => e.Incident == incident);
-            if (ep is null) return _ended.Contains(incident) ? new(true, null, "ended", false) : new(false, "not-found");
+            if (ep is null) return _ended.Any(e => e.Incident == incident) ? new(true, null, "ended", false) : new(false, "not-found");
             if (ep.RunId is null) return new(false, "not-found");
             ep.Reply = new AgentReply(action, string.IsNullOrEmpty(clean) ? null : clean, _time.GetUtcNow(), by);
             if (action == NeedsUser && ep is { Asked: true, Decision: null }) ep.Escalated = NeedsUser;   // now the agent wants the user: the question stays up (StandDown)
@@ -1681,7 +1706,7 @@ internal sealed class FleetOveruse : IDisposable
         return (null, "none");
     }
 
-    private static string? LocalMachineOf(FleetSnapshotWire snap) =>
+    internal static string? LocalMachineOf(FleetSnapshotWire snap) =>
         snap.Machines.FirstOrDefault(m => m.Reach == "local" && m.Surface != "wsl")?.Name ?? snap.Machines.FirstOrDefault(m => m.Reach == "local")?.Name;
 
     // ---- the words ---------------------------------------------------------------------------------

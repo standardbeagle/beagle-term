@@ -7,12 +7,13 @@ import { desktopStore } from './desktop.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { statusCommands } from './status-commands.svelte';
 import { statusItemsStore, type StatusItemsDeps } from './status-items.svelte';
-import { launchArgv } from './launch';
+import { launchArgv, type LaunchArgv } from './launch';
 import { settingsDialog } from './settings-dialog.svelte';
 import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { connectionKindFromString } from '$lib/utils/connection';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { openNode } from '$lib/utils/rail-open';
+import { planView } from './plan-view.svelte';
 import type { HostedStatusItem } from '$lib/utils/status-items';
 
 export const statusItemsDeps: StatusItemsDeps = {
@@ -22,23 +23,35 @@ export const statusItemsDeps: StatusItemsDeps = {
     return { key, label: hostLabelOf(key, hostLinks.get(key)?.hostLabel ?? sessionManagerStore.getSessionManager(sessionManagerId)?.hostLabel) };
   },
   connectedHosts: () => hostLinks.all.map((l) => l.sessionManagerId),
-  // Nothing is configured until the stored list has answered: a reload must not tell a host "none" for a moment.
-  configured: () => (statusCommands.loaded ? statusCommands.list : []),
+  // Not known until the stored list has answered: a reload must not tell a host "none" for a moment.
+  configured: () => (statusCommands.loaded ? statusCommands.list : null),
 };
 
 /** Wires the store; returns the undo. Called once by the status bar. */
 export function wireStatusItems(): () => void {
   statusItemsStore.setDeps(statusItemsDeps);
   let live = true;
-  // The hosts already connected when the bar mounted, once Settings have answered.
+  // The hosts already connected when the bar mounted: what they show now, and what Settings say once these answered.
+  for (const sm of statusItemsDeps.connectedHosts()) void statusItemsStore.refresh(sm);
   void statusCommands.whenLoaded().then(() => {
-    if (!live) return;
-    for (const sm of statusItemsDeps.connectedHosts()) void statusItemsStore.refresh(sm);
-    statusItemsStore.configureAll();
+    if (live) statusItemsStore.configureAll();
   });
   return () => {
     live = false;
   };
+}
+
+/**
+ * What a status item's line runs on its host. The item names a host, not a session: any session there reads the line, so
+ * one that has ended is passed over (a replaced server's is still listed here). With none left, its words are the command.
+ */
+async function launchOnHost(line: string, hostKey: string): Promise<LaunchArgv> {
+  for (const sessionManagerId of hostLinks.managerIdsOn(hostKey)) {
+    const run = await launchArgv(line, { sessionManagerId });
+    if (!('error' in run)) return run;
+  }
+  const words = await launchArgv(line);
+  return 'error' in words ? { command: undefined, args: [] } : words;
 }
 
 /** What a click on an item does, as its daemon decided. Resolves to a message for the user, or null. */
@@ -65,9 +78,9 @@ export async function clickStatusItem(item: HostedStatusItem): Promise<string | 
       const source = host && host.connectionKey !== 'local' && host.connectionKind && host.uri
         ? { kind: connectionKindFromString(host.connectionKind), uri: host.uri }
         : undefined;
-      // The line is read by a session there; with none, its words are the command.
-      const run = await launchArgv(item.click, { sessionManagerId: hostLinks.managerOn(item.hostKey) });
+      const run = await launchOnHost(item.click, item.hostKey);
       if (!run.command) return null;
+      planView.close();
       desktopStore.createPtyProcess(desktopId, run.command, run.args, undefined, {
         name: item.key ?? item.click,
         byUser: true,

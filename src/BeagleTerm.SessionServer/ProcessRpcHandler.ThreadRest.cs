@@ -29,6 +29,9 @@ internal sealed partial class ProcessRpcHandler
 
     internal ClaudeThreadRests ThreadRestsForTest => _rests;
 
+    /// <summary>The threads that rest, or are on their way into it or out: each runs again under the same id.</summary>
+    internal IReadOnlyCollection<string> RestingThreads() => _rests.ChatIds();
+
     /// <summary>Runs where a thread's CLI is about to be started again; what it throws is that start's failure.</summary>
     internal Action? BeforeWakeSpawnForTest { get; set; }
 
@@ -77,7 +80,8 @@ internal sealed partial class ProcessRpcHandler
                 else _threadSlots[chatId] = slot;
                 // As with the backlog's items, a finished one that has to stay up does not hold the next one back. Any
                 // other counts, also one the user started again by hand.
-                if (slot is not { Finished: true }) ThreadSlots?.Hold(chatId);
+                if (slot is not { Free: true }) ThreadSlots?.Hold(chatId);
+                else if (!slot.Finished) ThreadSlots?.Free(chatId); // it only waits: its CLI stays, and it counts again when it goes on
                 else if (!await RestThreadAsync(managed).ConfigureAwait(false)) ThreadSlots?.Free(chatId);
             }
             ThreadSlots?.KeepLive(id => TryGetLiveProcess(id, out _));
@@ -85,6 +89,23 @@ internal sealed partial class ProcessRpcHandler
         }
         catch (Exception ex) { RpcErrorScrub.LogFault("thread rest", ex); }
         finally { Volatile.Write(ref _restTicking, 0); }
+    }
+
+    /// <summary>
+    /// Counts the threads that have gone on since the last look: before a start opens its terminal, their free slots must not be
+    /// taken for free any more.
+    /// </summary>
+    internal void HoldThreadsAtWork()
+    {
+        foreach (var (chatId, slot) in _threadSlots)
+        {
+            if (!slot.Free) continue;
+            try
+            {
+                if (BacklogFactsOf(chatId) is { } facts && BacklogSlotRule.Decide(facts).Kind == BacklogSlotKind.Working) ThreadSlots?.Hold(chatId);
+            }
+            catch (Exception ex) { RpcErrorScrub.LogFault("thread recount", ex); }
+        }
     }
 
     /// <summary>Stops one finished thread's CLI. False when it could not be: then the thread simply runs on.</summary>
@@ -234,6 +255,14 @@ internal sealed partial class ProcessRpcHandler
             }
 
             var seed = await ChatTranscriptAsync(chatId, CancellationToken.None).ConfigureAwait(false);
+            // Told to end since it took its slot: the CLI would be killed at its start, perhaps with the message in it. The
+            // message stays in the queue, and the next server offers the chat with its Resume (tests/Statewalk/models/checked/thread-wake.kdl).
+            if (ThreadSlots?.NothingStarts is { } ends)
+            {
+                grant?.Release("the session server is stopping");
+                WaitForRoom(chatId, ends, hasSlot: true);
+                return;
+            }
             // The old process goes first: what is kept under its id is dropped with it, not with the new one.
             if (sm.GetProcess(chatId) is { } old && !sm.ReleaseExited(old))
                 throw new InvalidOperationException("the old CLI has not ended");
@@ -297,7 +326,7 @@ internal sealed partial class ProcessRpcHandler
     });
 
     /// <summary>
-    /// Start <paramref name="wake"/> failed. Said only once its CLI is gone: the words ask the user to press Resume, and
+    /// Start <paramref name="wake"/> failed. Said only once its CLI is gone: the words ask the user to press Continue, and
     /// a Resume that finds the failed CLI still ending would be refused, or be ended by that exit.
     /// </summary>
     private async Task WakeFailedAsync(string chatId, int wake, ManagedProcess? cli, string why = ChatQueuePauses.WakeFailed)

@@ -13,15 +13,19 @@ public sealed record UpdateState(
     int Progress = 0,
     string? Error = null,
     DateTimeOffset? LastCheckedAt = null,
-    string? ManualUpgradeCommand = null);
+    string? ManualUpgradeCommand = null,
+    bool EndsSessions = false,
+    string? NotInstalled = null);
 
 /// <summary>
 /// Owns the update lifecycle: check on a schedule, download on request, apply on request. The
 /// server (not the page) decides what state we are in; the page renders <see cref="State"/>.
 /// <para>
-/// Nothing here applies an update by itself. Applying replaces the install directory, which the
-/// local session daemon holds open, so it ends every local session; that is the user's call, and
-/// <see cref="ApplyAsync"/> is only reached from an explicit request.
+/// Nothing here applies an update by itself; <see cref="Apply"/> is only reached from an explicit request.
+/// Applying replaces the install directory. The local session server runs from its own copy of the build
+/// (<see cref="BeagleTerm.Utilities.ServerImage"/>), so it keeps running, and the new app upgrades it live. One that does run
+/// from the install directory holds it open and has to be stopped, which ends every local session:
+/// <see cref="UpdateState.EndsSessions"/> says so before the user decides.
 /// </para>
 /// </summary>
 internal sealed class UpdateService : IDisposable
@@ -30,23 +34,30 @@ internal sealed class UpdateService : IDisposable
     internal static readonly TimeSpan StartupDelay = TimeSpan.FromSeconds(45);
 
     private readonly IUpdateEngine _engine;
-    private readonly Action _stopDaemon;
+    private readonly Func<bool> _serverHoldsInstall;
+    private readonly Action<string, bool> _beforeSwap;
     private readonly TimeProvider _time;
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
     private UpdateOffer? _offer;
     private UpdateState _state;
     private ITimer? _timer;
+    private int _applying;
 
     public event Action<UpdateState>? StateChanged;
 
-    public UpdateService(IUpdateEngine engine, Action stopDaemon, TimeProvider? time = null, bool enabled = true)
+    /// <param name="serverHoldsInstall">Whether the local session server has to be stopped before the install directory can be replaced.</param>
+    /// <param name="beforeSwap">Runs before the swap, with the new version; true: stop the local session server too.</param>
+    /// <param name="notInstalled">The version the last run of the app was to be replaced with and was not (<see cref="UpdateAttempt"/>).</param>
+    public UpdateService(IUpdateEngine engine, Func<bool> serverHoldsInstall, Action<string, bool> beforeSwap, TimeProvider? time = null, bool enabled = true,
+        string? notInstalled = null)
     {
         _engine = engine;
-        _stopDaemon = stopDaemon;
+        _serverHoldsInstall = serverHoldsInstall;
+        _beforeSwap = beforeSwap;
         _time = time ?? TimeProvider.System;
         _state = new UpdateState(enabled && engine.IsInstalled ? UpdatePhase.Idle : UpdatePhase.Disabled, engine.CurrentVersion,
-            ManualUpgradeCommand: engine.ManualUpgradeCommand);
+            ManualUpgradeCommand: engine.ManualUpgradeCommand, NotInstalled: notInstalled);
     }
 
     public UpdateState State => _state;
@@ -102,7 +113,7 @@ internal sealed class UpdateService : IDisposable
         {
             Set(_state with { Phase = UpdatePhase.Downloading, Progress = 0, Error = null });
             await _engine.DownloadAsync(offer, p => Set(_state with { Progress = p }), _cts.Token).ConfigureAwait(false);
-            Set(_state with { Phase = UpdatePhase.Ready, Progress = 100 });
+            Set(_state with { Phase = UpdatePhase.Ready, Progress = 100, EndsSessions = _serverHoldsInstall() });
         }
         catch (Exception ex) when (!_cts.IsCancellationRequested)
         {
@@ -121,16 +132,30 @@ internal sealed class UpdateService : IDisposable
     }
 
     /// <summary>
-    /// Ends the local daemon (and so every local session), then swaps the new version in and
-    /// relaunches. Only valid once the package is downloaded and verified.
+    /// Swaps the new version in and relaunches. Only valid once the package is downloaded and verified. A server that holds
+    /// the install directory is stopped first, and only when <paramref name="sessionsMayEnd"/>: the user pressed the button
+    /// knowing it. Otherwise nothing happens but that <see cref="UpdateState.EndsSessions"/> says so (false). What was said
+    /// before is no answer: a second press may have been on its way already.
     /// </summary>
-    public bool Apply()
+    public bool Apply(bool sessionsMayEnd)
     {
         var offer = _offer;
         if (offer is null || _state.Phase != UpdatePhase.Ready) return false;
-        _stopDaemon();
-        _engine.ApplyAndRestart(offer);
-        return true;
+        if (Interlocked.Exchange(ref _applying, 1) == 1) return false;
+        try
+        {
+            var ends = _serverHoldsInstall();
+            if (ends && !sessionsMayEnd)
+            {
+                Set(_state with { EndsSessions = true });
+                return false;
+            }
+            DiagnosticLog.Log($"[Update] applying {offer.Version}; the local session server {(ends ? "runs from the install and is stopped" : "keeps running")}");
+            _beforeSwap(offer.Version, ends);
+            _engine.ApplyAndRestart(offer);
+            return true;
+        }
+        finally { Volatile.Write(ref _applying, 0); }
     }
 
     private void Set(UpdateState next)

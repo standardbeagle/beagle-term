@@ -52,11 +52,16 @@ export interface AppMenuContext {
   /** The active desktop's name; no desktop, no desktop section. */
   desktopName?: string | null;
   update: UpdateState;
+  /** "Development build, today 11:20 AM" (build-status.ts, channelLine); null for a public release. */
+  channel?: string | null;
   /** The bound keys for an action, or null when none is bound. */
   keysFor?: (action: 'app:settings' | 'help:toggle' | 'desktop:close') => string | null;
 }
 
 export const DOCS_URL = 'https://dev.standardbeagle.com/beagle-term/';
+
+/** Asked before a restart that ends local sessions. */
+export const ENDS_SESSIONS_QUESTION = 'Restart now to update?\n\nLocal sessions will end. WSL and SSH sessions keep running.';
 
 /** The update row, by the update lifecycle's phase. Null when this install does not update (dev builds). */
 export function updateItem(u: UpdateState): AppMenuItem | null {
@@ -73,10 +78,13 @@ export function updateItem(u: UpdateState): AppMenuItem | null {
       return {
         ...base,
         label: 'Restart to update',
-        detail: u.availableVersion ? `BeagleTerm ${u.availableVersion} is downloaded` : 'the update is downloaded',
+        detail: u.endsSessions
+          ? (u.availableVersion ? `BeagleTerm ${u.availableVersion} is downloaded` : 'the update is downloaded')
+          : `${u.availableVersion ? `BeagleTerm ${u.availableVersion}` : 'the update'} is downloaded; your terminals keep running`,
         emphasis: true,
-        destructive: true,
-        confirm: 'Restart now to update?\n\nLocal sessions will end. WSL and SSH sessions keep running.'
+        ...(u.endsSessions
+          ? { destructive: true, confirm: ENDS_SESSIONS_QUESTION }
+          : {})
       };
     case 'checking':
       return { ...base, label: 'Checking for updates…', disabled: true };
@@ -122,7 +130,7 @@ export function buildAppMenu(ctx: AppMenuContext): AppMenuSection[] {
     label: ctx.update.currentVersion ? `BeagleTerm ${ctx.update.currentVersion}` : 'BeagleTerm',
     items: [
       // The status bar chip's panel: the running build, its update state and, when a pipeline says so, what is coming.
-      { id: 'build', label: 'Build and updates…', detail: 'what is running and what is coming', testId: 'app-menu-build' },
+      { id: 'build', label: 'Build and updates…', detail: ctx.channel ?? 'what is running and what is coming', testId: 'app-menu-build' },
       ...(update ? [update] : []),
       { id: 'report', label: 'Report a problem…', testId: 'app-menu-report' },
       { id: 'feedback', label: 'Send feedback…', testId: 'app-menu-feedback' }

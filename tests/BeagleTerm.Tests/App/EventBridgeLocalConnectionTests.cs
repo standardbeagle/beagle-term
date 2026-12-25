@@ -64,6 +64,30 @@ public class EventBridgeLocalConnectionTests
     }
 
     [Fact]
+    public void AHostOnAnEarlyBuild_IsSentToTheWindow_WithTheBuildAndTheEnd()
+    {
+        using var sm = new SessionManager();
+        using var container = new ServiceContainer(sm, TempStore.Create(), paths: PrivatePaths.Scratch());
+        var transport = new RecordingTransport();
+        using var bridge = new EventBridge(new MessageSender(transport, new JsonSerializerOptions()), container);
+        bridge.WireAll();
+
+        var (manager, field) = container.BridgeManagers
+            .Select(m => (Manager: m, Field: EventField(m.GetType()))).First(x => x.Field is not null);
+        var until = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
+        ((EventHandler<EarlyBuildAttachedEventArgs>)field!.GetValue(manager)!)
+            .Invoke(manager, new EarlyBuildAttachedEventArgs("me@box:22", new BeagleTerm.Utilities.EarlyBuildMark("a1b2", until)));
+
+        var payload = Assert.Single(transport.PayloadsOfType("connection:earlyBuildAttached"));
+        Assert.Equal("me@box:22", payload.GetProperty("connectionKey").GetString());
+        Assert.Equal("a1b2", payload.GetProperty("build").GetString());
+        Assert.Equal(1_800_000_000_000, payload.GetProperty("until").GetInt64()); // milliseconds, as the page counts
+
+        static FieldInfo? EventField(Type? type) => type is null ? null
+            : type.GetField(nameof(ISessionBridgeManager.EarlyBuildAttached), BindingFlags.Instance | BindingFlags.NonPublic) ?? EventField(type.BaseType);
+    }
+
+    [Fact]
     public async Task LocalBridgeDeath_EmitsConnectionStateChanged_ForTheLocalKey()
     {
         using var sm = new SessionManager();

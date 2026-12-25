@@ -28,6 +28,8 @@ is. Keys after the leader are physical positions, labelled with your layout's ch
 Three groups reach these views without the mouse. A command opens its view when it is not showing, acts on
 the selected item, and leaves the selection on it, so commands can follow one another. In the view itself
 the arrows, `Home` and `End` move, `Enter` opens, and `Esc` puts the keyboard back where it was.
+The backlog's commands open **Next days**, or stay on a project's page when one is open; add opens its form over
+whatever is in front.
 
 | Group (first key) | Commands |
 |---|---|
@@ -77,7 +79,7 @@ group "pane" {
 
 ## The tree and the key sheet
 
-**All keys** (`?` at the top level) shows every key on one printable sheet, drawn from the same layout
+**Key sheet** (`?` at the top level) shows every key on one printable sheet, drawn from the same layout
 as the menu. `F1` lists them too.
 
 A source outside the built-in tree adds a group with `contributeLeaderGroup` (`lib/leader/tree.ts`).

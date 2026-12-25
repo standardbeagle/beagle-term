@@ -47,9 +47,20 @@ public class ProjectTerminalRpcTests
         }
     }
 
+    /// <summary>What a client is sent, with something that happens the moment it is.</summary>
+    private sealed class SentStream : MemoryStream
+    {
+        public Action? Once;
+        private void Sent() => Interlocked.Exchange(ref Once, null)?.Invoke();
+        public override void Write(byte[] b, int o, int c) { base.Write(b, o, c); Sent(); }
+        public override void Write(ReadOnlySpan<byte> b) { base.Write(b); Sent(); }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> b, CancellationToken ct = default) { base.Write(b.Span); Sent(); return default; }
+        public override Task WriteAsync(byte[] b, int o, int c, CancellationToken ct) { base.Write(b, o, c); Sent(); return Task.CompletedTask; }
+    }
+
     private sealed class Conn
     {
-        public readonly MemoryStream Sink = new();
+        public readonly SentStream Sink = new();
         public readonly ServerClient Client;
         public Conn() => Client = new ServerClient(new StreamReader(Stream.Null),
             new StreamWriter(Sink, new UTF8Encoding(false)) { AutoFlush = true });
@@ -171,6 +182,36 @@ public class ProjectTerminalRpcTests
         Assert.Equal("no-session", Reason(await CallAsync(handler, window, "process.spawnInProject", new { project = "repo:/work/demo" })));
     }
 
+    /// <summary>
+    /// A PowerShell remoting tab is a session manager of this daemon that starts no programs here. Ids are random, so
+    /// "the first one" was the remoting tab as often as not, and the terminal, the backlog item or the action failed
+    /// beside a local session that would have started it.
+    /// </summary>
+    [Fact]
+    public async Task WithARemotingTabOpen_TheLocalSessionStartsTheWork_AndAloneThereIsNoSessionYet()
+    {
+        var managers = new ConcurrentDictionary<string, SessionManagerInstance>();
+        var handler = new ProcessRpcHandler(managers, new ConcurrentDictionary<string, ServerClient>())
+        {
+            ProjectRoot = _ => AppContext.BaseDirectory,
+        };
+        using var remoting = new SessionManagerInstance("sm-a-remoting", "test", ConnectionKind.PsRemote, "psremote://ops@srv01?transport=wsman");
+        managers[remoting.Id] = remoting;
+
+        Assert.Null(handler.SessionManagerForAgentTerminal(null));
+        Assert.False(handler.CanStartBacklogItem);
+        Assert.False(handler.CanStartActions);
+        Assert.Equal("no-session", Reason(await CallAsync(handler, new Conn(), "process.spawnInProject", new { project = "repo:/work/demo" })));
+
+        using var local = new SessionManagerInstance("sm-b-local", "test");
+        managers[local.Id] = local;
+
+        Assert.Same(local, handler.AnyLocalManager);
+        Assert.Same(local, handler.SessionManagerForAgentTerminal(null));
+        Assert.True(handler.CanStartBacklogItem);
+        Assert.True(handler.CanStartActions);
+    }
+
     [Fact]
     public async Task SpawnInProject_SaysWhenNobodyCanTellWhetherItStarted()
     {
@@ -207,5 +248,22 @@ public class ProjectTerminalRpcTests
         Assert.False(handler.TryGetOwnerClient(id, out _));
         var list = await CallAsync(handler, window, "process.listActivity", new { });
         Assert.Contains(list.GetProperty("result").GetProperty("processes").EnumerateArray(), r => r.GetProperty("processId").GetString() == id);
+    }
+
+    /// <summary>The phone attaches on the answer, and the server only then starts to read the terminal for nobody.</summary>
+    [Fact]
+    public async Task SpawnInProject_AWindowThatAttachesOnTheAnswer_KeepsTheTerminal()
+    {
+        var (handler, window) = Make();
+        handler.ProjectRoot = _ => AppContext.BaseDirectory;
+        var process = Process("pt-" + Guid.NewGuid().ToString("N"), null);
+        handler.SpawnInProjectOverride = (_, _, _, _) => Task.FromResult(process);
+        var attached = false;
+        window.Sink.Once = () => attached = process.TryClaim(window.Client, 80, 24);
+
+        await CallAsync(handler, window, "process.spawnInProject", new { project = "repo:/work/demo" });
+
+        Assert.True(attached);
+        Assert.Equal(window.Client.Id, process.AttachedClientId);
     }
 }

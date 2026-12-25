@@ -31,11 +31,11 @@ A tag-driven pipeline (`.github/workflows/release.yml`, `scripts/release-windows
 signed Velopack releases to
 [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases/releases).
 The current release is the beta
-[v1.2.0-beta.1](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.1);
+[v1.2.0-beta.2](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.2);
 there is no stable release yet. A beta's Windows assets carry the channel in their names:
-[`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/BeagleTerm-beta-win-Setup.exe)
+[`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.2/BeagleTerm-beta-win-Setup.exe)
 and
-[`BeagleTerm-beta-win-Portable.zip`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/BeagleTerm-beta-win-Portable.zip)
+[`BeagleTerm-beta-win-Portable.zip`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.2/BeagleTerm-beta-win-Portable.zip)
 (a stable release's are `BeagleTerm-win-Setup.exe` and `BeagleTerm-win-Portable.zip`). GitHub's
 `releases/latest/download/` link skips prereleases and answers 404 while every release is a beta,
 so these links name the beta; they move to `releases/latest/download/` at the first stable release
@@ -48,9 +48,9 @@ first install. A release install and a `tman install-win` install are separate i
 
 | Role | Supported | Notes |
 | --- | --- | --- |
-| Desktop app (client) | Windows 11 x64 | Velopack `Setup.exe` (v1.2.0-beta.1 is a beta) or `tman install-win`. |
-| Desktop app (client) | Linux x64 | Release archive (`scripts/release-unix.sh`), self-contained (`BEAGLE_SELF_CONTAINED`, from the release after v1.2.0-beta.1). No self-update: re-run `install.sh`. |
-| Desktop app (client) | macOS arm64/x64, **preview** | Release archive, self-contained, unsigned and not notarized, not yet tested on a Mac. No self-update: re-run `install.sh`. |
+| Desktop app (client) | Windows 11 x64 | Velopack `Setup.exe` (v1.2.0-beta.2 is a beta) or `tman install-win`. |
+| Desktop app (client) | Linux x64 | Release archive (`scripts/release-unix.sh`), self-contained (`BEAGLE_SELF_CONTAINED`, since v1.2.0-beta.2). No self-update: re-run `install.sh`. |
+| Desktop app (client) | macOS arm64/x64, **preview** | Release archive, self-contained (since v1.2.0-beta.2), unsigned and not notarized, not yet tested on a Mac. No self-update: re-run `install.sh`. |
 | Remote host (WSL or SSH) | Linux x64 | The session server payload is built for `linux-x64` only. An ARM64 host is detected but has no payload to deploy. |
 
 ## Prerequisites
@@ -58,6 +58,7 @@ first install. A release install and a `tman install-win` install are separate i
 To build:
 
 - **.NET 10 SDK**
+- **Go**
 - **Node.js** and **pnpm** (the frontend uses `pnpm-lock.yaml`)
 - **PowerShell** 7+
 - `tman`, the task runner every build, test and install command goes through (configured in `.tman.kdl`)
@@ -100,9 +101,10 @@ tman install-win     # installs to %USERPROFILE%\.local\opt\beagle-term and adds
 
 `install-win` stages and verifies the new version before it replaces the old one, and keeps the
 old one if the replacement fails. If a BeagleTerm session server is running from the installation
-being replaced, the installer stops it and says so. Work running in that daemon's sessions ends;
-saved layouts and transcripts are kept. Servers running from other directories, such as a dev
-build, are left alone.
+being replaced, the installer leaves it running, swaps the directory, and hands its terminals to
+the new build. It stops the daemon only when you pass `-NoLiveUpgrade`, or when the daemon pins
+the directory or cannot hand over; work running in those sessions ends, and saved layouts and
+transcripts are kept. Servers running from other directories, such as a dev build, are left alone.
 
 To audit a published package without installing it, run `tman verify-package`.
 

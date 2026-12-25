@@ -114,7 +114,7 @@
   <div class="viewer-header">
     <span class="file-name" title={filePath}>{fileName}</span>
     <span class="meta">
-      {#if content !== null}{count(lines.length)} {lines.length === 1 ? 'line' : 'lines'}{/if}{#if totalSize !== null} · {sizeLabel(totalSize)}{/if}
+      {#if content !== null}{count(lines.length)} {lines.length === 1 ? 'line' : 'lines'}{/if}{#if totalSize !== null}{' '}· {sizeLabel(totalSize)}{/if}
     </span>
     <span class="spacer"></span>
     {#if altView}
@@ -130,7 +130,7 @@
 
   {#if truncated && totalSize !== null}
     <div class="notice" role="status">
-      Showing the first {sizeLabel(MAX_PREVIEW_BYTES)} of {sizeLabel(totalSize)}.{#if onEdit} Open it in the editor for the rest.{/if}
+      Showing the first {sizeLabel(MAX_PREVIEW_BYTES)} of {sizeLabel(totalSize)}.{#if onEdit}{' '}Open it in the editor for the rest.{/if}
     </div>
   {/if}
 

@@ -113,7 +113,7 @@ import type { Execution } from '$lib/types';
   import { cleanLine } from '$lib/utils/live-shelf';
   import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
-  import { addToActiveConsole } from '$lib/stores/console-add';
+  import { addToActiveConsole, foldShell } from '$lib/stores/console-add';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { consoleDispatch } from '$lib/stores/console-dispatch.svelte';
   import { planList, lastOutputLine as lastLineOf, failureTail as failureTailOf } from '$lib/utils/console-list';
@@ -734,6 +734,18 @@ import type { Execution } from '$lib/types';
   }
 
   /**
+   * What `line`, typed in `target`'s tab, starts on that tab's host (launch.ts). The tab connects again when its
+   * session has ended; a command for another machine (`target.shell`) has no tab of its own to connect.
+   */
+  function launchFrom(target: ExecutionTarget | null, line: string, cwd?: string) {
+    return launchArgv(line, {
+      sessionManagerId: getContextFor(target).sessionManagerId,
+      ...(cwd ? { cwd } : {}),
+      ...(target && !target.shell ? { reconnect: () => desktopStore.rebindProcess(target.processId) } : {})
+    });
+  }
+
+  /**
    * `/tile <command> [args...]`: opens the command as a desktop-level PTY tile — its own process
    * tab on this desktop, which survives a reload and is ended by shutting the desktop down.
    *
@@ -753,8 +765,12 @@ import type { Execution } from '$lib/types';
       : undefined;
     // The host this tile runs on expands the line (launch.ts); a bare `/tile` is its shell.
     const run = tile.command
-      ? await launchArgv(command.trim().slice('/tile'.length).trim(), { sessionManagerId })
+      ? await launchFrom(target, command.trim().slice('/tile'.length).trim())
       : tile;
+    if ('error' in run) {
+      desktopStore.addSystemError(command, run.error, target ?? undefined);
+      return;
+    }
     desktopStore.createPtyProcess(desktopId, run.command, run.args, undefined, {
       byUser: true,
       ...(source ? { source } : {}),
@@ -787,7 +803,13 @@ import type { Execution } from '$lib/types';
       return;
     }
     // Expanded where it will run: the worktree is the directory a glob in it means.
-    const run = await launchArgv(task.line, { sessionManagerId, cwd: started.task.worktreePath });
+    const run = await launchFrom(target, task.line, started.task.worktreePath);
+    if ('error' in run) {
+      // The worktree exists by now: running /task again would cut a second one.
+      desktopStore.addSystemError(command,
+        `The task's worktree is ready at ${started.task.worktreePath}, but its command was not started: the session this was typed in has ended, so BeagleTerm could not check what the command runs.`, target);
+      return;
+    }
     const executionId = createInlinePtyExecution(
       command,
       { command: run.command ?? task.command, args: run.command ? run.args : task.args, cwd: started.task.worktreePath },
@@ -948,8 +970,11 @@ import type { Execution } from '$lib/types';
    * before asking, so the answer lands where the command was typed.
    */
   async function startShellCommand(command: string, parsed: ParsedPtyCommand, target: ExecutionTarget | null): Promise<void> {
-    const { sessionManagerId } = getContextFor(target);
-    const run = await launchArgv(stripShellPrefix(command), { sessionManagerId });
+    const run = await launchFrom(target, stripShellPrefix(command));
+    if ('error' in run) {
+      desktopStore.addSystemError(command, run.error, target ?? undefined);
+      return;
+    }
     createInlinePtyExecution(command, { ...parsed, command: run.command, args: run.args }, target);
   }
 
@@ -1150,9 +1175,8 @@ import type { Execution } from '$lib/types';
   let foldError = $state<string | null>(null);
   async function foldExtraShell() {
     if (!extraShell || !cliRow || !desktopId) return;
-    const refused = await consoleStore.foldIntoCli(cliRow, extraShell);
-    if (refused) { foldError = refused.message; return; }
-    desktopStore.foldShellIntoCli(desktopId, extraShell.id, cliRow.id, processConnectionKey(extraShell));
+    const refused = await foldShell(desktopId, cliRow, extraShell);
+    if (refused) foldError = refused;
   }
 
   // Move to (docs/features/cli.md, Decision 4): `m` on a focused block, Ctrl+Alt+M from anywhere. One menu with keys.
@@ -1743,7 +1767,7 @@ import type { Execution } from '$lib/types';
   let commandInputRef: { focus: () => void; runLine: (line: string, enhance: EnhanceKey | null) => void } | undefined;
 
   /**
-   * A finished block's Rerun: its line goes through the command bar as if typed and submitted, so it is routed,
+   * A finished (or cut-off) block's Rerun: its line goes through the command bar as if typed and submitted, so it is routed,
    * recorded in history and run exactly as Enter would. A CLI row from another machine names that machine (`@host`).
    * It runs what the block ran: its enhanced view again, or the standard command, whatever Enter does by now.
    */
@@ -2913,7 +2937,7 @@ import type { Execution } from '$lib/types';
         onPtySessionExited={handlePtySessionExited}
         liveSessionId={desktopStore.getLiveInlinePtySession(execution.id)}
         onStop={() => desktopStore.stopExecution(execution.id)}
-        onRerun={!tile && execution.endTime && execution.command.trim() && !execution.id.startsWith('system-') ? () => rerunBlock(execution) : undefined}
+        onRerun={!tile && (execution.endTime || execution.cutOff) && execution.command.trim() && !execution.id.startsWith('system-') ? () => rerunBlock(execution) : undefined}
         onRunStandard={!tile && execution.enhanced && execution.endTime ? () => rerunBlock(execution, null) : undefined}
         onClear={!tile && ownerId && execution.endTime ? () => desktopStore.clearFinishedOutput(ownerId, execution.id) : undefined}
         onDock={() => dockBlock(execution.id)}

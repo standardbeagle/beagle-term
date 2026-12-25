@@ -15,9 +15,9 @@ Every way a newer session server takes over today ends every terminal:
 - the Windows installer replacing the local daemon.
 
 What comes back afterwards is a reconstruction: the shutdown ledger (`Shutdown/ShutdownLedger.cs`)
-restarts what it can, auto-continue types "continue" into an agent, and the transcripts give back
-what the console said. A build is started over, a shell loses its jobs and variables, an editor
-loses its buffer. Herdr's `hc update` replaces its daemon with the terminals untouched. BeagleTerm
+opens shells again and resumes agents' conversations, auto-continue types "continue" into an agent, and the
+transcripts give back what the console said. A build stays ended until the user runs it again, a shell
+loses its jobs and variables, an editor loses its buffer. Herdr's `hc update` replaces its daemon with the terminals untouched. BeagleTerm
 must do at least that: the programs keep running through an upgrade, with the same process ids,
 the same screen and scrollback, the same `BEAGLE_PROCESS_TOKEN`, and the same desktop records. The
 ledger becomes the fallback for what cannot move (a reboot, a crash, a host whose kernel cannot do
@@ -262,10 +262,20 @@ The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transpo
   new bridge. No impact → a replace with `LiveUpgradeOnly`: the swap script's live-only mode
   (`StagedDeploy.SwapScript(liveOnly)`) puts the previous install back under a daemon that refuses the
   handover and leaves it serving (`BEAGLE_DEPLOY_FAILED=upgrade`, rollback `kept`) instead of falling
-  back to stop-and-restart. A refusal then asks, naming what a restart would stop.
+  back to stop-and-restart. A refusal then asks, naming what a restart would stop. An upgrade that takes the
+  connection with it and leaves the old build on the host is not started again by the reconnect that follows:
+  the tab says so and offers the replace. It runs by itself again once either build is another, or the app
+  has started again. "Keep older server" on the host's own row (`connection:cancelReplace`) holds the same way, until the user asks for the upgrade
+  ([kept-older-server](../states/kept-older-server.md)). Chosen while the host is reconnecting, it is told to
+  the server on the next connection, which ends the plan that waits there; chosen just after the go-ahead, it
+  stops the upgrade as long as nothing was replaced. The button on the shutdown alert only cancels the server's
+  plan (`shutdown:cancel`): the next connection starts the upgrade again.
 - **Local.** `LocalSessionBridgeManager` compares the daemon's `server.capabilities` version with the
   server binary the app would start; a different build runs the same sequence, upgrading with
-  `server.upgrade {program}` (no stop fallback exists there).
+  `server.upgrade {program}` (no stop fallback exists there). A handover that fails and takes the connection
+  with it is not tried again on that server, or on one that took over from it and still runs another build:
+  each new connection would repeat it. The window ends the plan that is left, and the server stays until the
+  app starts again or has a newer build.
 - **The question** is `ServerReplacementQuestion.UpgradeImpact` on the existing replace dialog: one line
   per kind cut off ("2 /claude chats would restart with --resume (1 working)"), Upgrade now / Later,
   Later recommended when something cut off is busy. Upgrade now is the warned replace of §5.1a, live-only
@@ -295,6 +305,18 @@ The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transpo
   each chat as it is then (`ShutdownLedger.Restate`) — chats are never told to park, so a turn that ended
   during the wait is not "continued" — and an idle resumable chat's decision says `ready`: the window
   resumes it by itself with no continuation prompt (`shouldAutoResume`).
+- **What cannot be saved delays an upgrade, and never ends it** ([upgrade-waits-for-save](../states/upgrade-waits-for-save.md)). The next
+  daemon reads the chats' queues, the backlog and the leases from their files, so a daemon that cannot write one refuses (`stage: "save"`).
+  So does one that cannot write down what the upgrade ends (`ShutdownLedger.HandOver`, [upgrade-needs-its-record](../states/upgrade-needs-its-record.md)):
+  the next daemon brings that work back from this record. An upgrade that ends nothing needs none, and a stop goes on without it.
+  A live preview says so as `notSaved`, in words for the user: what the daemon knows to be unsaved now, or, for a file it can only judge by
+  trying, the last refusal, for a minute and then twice as long each time, up to half an hour. The window then asks nothing, because a
+  restart would lose what is not saved. The tag reads "upgrade waiting" with the reason (`phase: waitingForSave`, said again every minute),
+  the preview is read every minute, and once `notSaved` is gone the sequence starts over by itself, after hours or days. The plan this
+  window announced is ended first, by its id and also when it already proceeds (`server.cancelShutdown {id, notComing: true}`), so the
+  chats' queues go on. After a restart of the window, or a lost connection, the automatic upgrade's plan is found by its reason in
+  `server.shutdownStatus`. A plan somebody else announced is left alone. A remote host is not offered as a restart meanwhile. An upgrade the user agreed to and the daemon refused for this goes on the same way.
+  An older daemon says no `notSaved`, and its refusal is a question as before.
 - **Escape hatch.** `BEAGLE_UPGRADE_ASK=always` restores the question for every upgrade (remote: the
   connect-time question as before; local: the impact question even when nothing is cut). A headless
   auto-approve (`BEAGLE_AUTO_REPLACE_SERVER`) keeps its historical replace-in-the-connect.
@@ -323,7 +345,7 @@ donor  → adopter released  {}
 adopter          constructs its SessionServer, binds the socket, adopts the terminals,
                  starts reading, rebuilds session managers in the background
 adopter → donor  serving   {pid, instanceId}
-donor            forgets the terminals WITHOUT killing them, passes the waiting requests on,
+donor            finishes what is being asked of a terminal (§5.6), forgets the terminals WITHOUT killing them, passes the waiting requests on,
                  replies to server.upgrade, waits (bounded) for those answers, exits through its normal shutdown
 ```
 
@@ -343,7 +365,9 @@ adopted can be upgraded again. A blocking read cannot be cancelled: it would go 
 next chunk after the snapshot, and those bytes would vanish. A terminal whose read does not stop
 within 2 s fails the preflight. While frozen, the child keeps running; its output waits in the
 kernel's PTY buffer and the program blocks only if it fills that. Input still goes through the
-donor's writer until the endpoint is released, so keys typed during the handover are not lost.
+donor's writer until the endpoint is released, so keys typed during the handover are not lost. A numbered key waits instead: the
+manifest says which numbers the terminal has taken, and one written after that could be typed again by the adopter ([typed-once](../states/typed-once.md)).
+Nothing is lost to the eye by it, as nothing the program prints is read until the adopter serves.
 
 ### 5.4 Versioning
 
@@ -402,10 +426,13 @@ with no rule fails `HandoverGateTests`:
 
 | Rule | Requests | Once the adopter serves |
 |---|---|---|
-| `Here` | reads, streams, input, subscriptions, the courier's claims and the list of what waits (the outbox is a file read on every call; who watches it is known by connection), sessions and chats that are rebuilt anyway | never waits: the donor serves it throughout |
+| `HereThenPassOn` | typing, resizing and answering a prompt; the lists and reads of terminals | served by the donor while it has the terminals, then sent to the adopter |
+| `HereThenHangUp` | attach, detach, watch and the like; `sm.*` | served by the donor while it has the terminals, then no answer, as `HangUp` |
+| `HereUntilDescribed` | a numbered key (`process.input {typed}`, the window's typing) | served by the donor until it freezes the terminals to describe them, then held and sent to the adopter; 3 s after the freeze refused as `upgrading`, and the window sends it again |
+| `Here` | other reads, subscriptions, the courier's claims and the list of what waits (the outbox is a file read on every call; who watches it is known by connection), sessions and chats that are rebuilt anyway | never waits: the donor serves it throughout |
 | `PassOn` | what changes handed-over state (the table above) | sent to the adopter; the client gets its answer |
 | `PassOnUnwaited` | a `msg.send` that is typed or goes to another host, `leftover.reap`, `secret.backup.configure` | the same, but one under way does not delay the upgrade |
-| `AskAgain` | `msg.recv`, `fleet.lease`, `fleet.reserve`, `secret.store`, `secret.restore` on a host without a vault, and anything with `force: "user"` | refused as `upgrading`, nothing done: the answer belongs to the client's own connection |
+| `AskAgain` | `msg.recv`, `fleet.lease`, `fleet.reserve`, `secret.store`, `secret.setDelivery` and `secret.restore` on a host without a vault, and anything with `force: "user"` | refused as `upgrading`, nothing done: the answer belongs to the client's own connection |
 | `HangUp` | `surface.waitEvent`, `fleet.renew` | no answer: the connection ends and its clients ask the adopter |
 | `StartThere` | new work (`RpcWork.NewWork`) | refused as a draining daemon does (with `upgrading: true`): the window starts it on the new server |
 
@@ -414,6 +441,25 @@ A passed-on request goes over the adopter's own socket, one connection each, as 
 parameters, and the window declaration when the client is a window. Parameters are never logged. If the adopter
 could not be reached the request was not done and is refused as `upgrading`; if it was sent and not answered in 10 s the
 client gets no answer, because "not done" would be a guess.
+
+**A terminal's requests never wait for the upgrade**, except a numbered key while the terminals are frozen (all of them together until 3 s after the freeze, and what the same client asks of that terminal after it), but the donor forgets the terminals a moment before it stops, and its
+connections last until it does. A key typed then was refused as if the terminal had ended, and a list came back without it. Before it
+forgets them the donor therefore finishes the requests under way for a terminal (`HandoverGate.LetGoAsync`, at most 1 s, with
+the terminals already running in the adopter); what arrives from then on is settled as the table says. The order is a checked model,
+[terminal-let-go](../states/terminal-let-go.md). Not covered: an input that waits longer than that second (an agent's Enter behind
+the user's unfinished line), and `process.waitActivity`, are told that the terminal is not there.
+
+**The adopter answers nothing before it has the terminals.** It binds the path first and registers them after that, which took half a
+second for 60. A list asked for in between said that nothing ran, and a keeper that starts what is missing started a second copy. Every
+request but `auth` and `health` waits (`SessionServer.WaitForAdoptionAsync`; checked model
+[requests-before-adoption](../states/requests-before-adoption.md)), and one whose client leaves meanwhile is not done. Not covered: a
+program's question, which has its own socket (`ProgramQuestionService`) and is told "Unknown token" in that half second.
+
+**A terminal the user's window held stays the user's.** The adopter has it before the window has connected again, and a terminal
+nobody holds is anyone's to type into or end. The manifest therefore says which ones a window held (`windowHeld`), and the adopter refuses
+agents there as `user-held`, or asks the user, until a client attaches, for a minute at most. The session it runs in is kept the same way.
+That goes for typing, ending it, a stop of its session, and an attach that carries a terminal's token; an attach without one is taken for the window's, which attaches before it declares itself, and that client counts as the window meanwhile
+(`PtyOutputPump.KeepForWindow`; [hold-through-upgrade](../states/hold-through-upgrade.md)). A donor from before this says nothing.
 
 **A change that takes longer than 5 s** calls the upgrade off, and the daemon tries again by itself when that request has
 ended (`SessionServer.HandOverAsync`): three tries in all, waiting at most 30 s for such requests, with everything served
@@ -427,7 +473,7 @@ What can take that long, and why it is waited for or not:
 | Request | How long | Rule |
 |---|---|---|
 | any with `force: "user"` (`process.kill`, `pane.kill`, `pane.join`, `operation.cancel`, `process.queue`, `msg.send`) | up to 60 s for the user's answer, before anything is done | `AskAgain` |
-| `secret.restore` without a vault, `secret.store` | until the user answers | `AskAgain` |
+| `secret.restore`, `secret.store`, `secret.setDelivery` without a vault | until the user answers | `AskAgain` |
 | `secret.backup.configure` | saves the folder, then runs a backup and the user's command after it | `PassOnUnwaited` |
 | `msg.send` typed, or to another host; `leftover.reap` | until the terminal is idle, the other host answers, the processes end | `PassOnUnwaited` |
 | `process.kill`, `pane.kill`, `operation.cancel` | 2 s of grace, then a kill. Over 5 s only if the kernel does not let a program go (7 s, then given up), or several in one `pane.kill` do not stop when asked | `PassOn`: what follows the stop is handed over (the check marked cancelled, the chat's queue forgotten) |
@@ -450,6 +496,9 @@ how long the terminals were paused and how many requests were held.
 | A freeze times out | every frozen terminal is thawed (its read loop restarted); rollback |
 | Sending the manifest or fds fails; the adopter dies or rejects before `ready` | thaw; the adopter's copies of the fds close with it — the donor still holds every master, so no terminal sees a hangup |
 | The adopter dies after `released`, before `serving` | the donor re-binds its endpoint (`SessionServer.ReclaimEndpointAsync`), thaws every terminal and keeps serving. Bytes the adopter had read are lost (a program that redraws heals; this window is milliseconds) |
+| Another session server took the path while the successor started (a window that connects then starts one) | the donor asks the server at the path whether it is the successor (`health` names the donor in `predecessorInstanceIds`). It is not: the donor keeps every terminal, for the windows connected to it, says so, and ends with the last of them. A server that is still starting says nothing: it counts as the successor only while the successor's process runs and has not given up. Before, a held path alone counted as the successor's, and the donor let go of terminals nobody had |
+| The donor cannot bind its path again (a full disk, a directory it may no longer write) | it ends a successor that still runs, lets the terminals go on after the time it gives a successor to answer (30 seconds) at the latest, serves the clients it has, and tries again every few seconds (`SessionServer.CheckEndpointAsync`). Before, no new client reached it until it was restarted |
+| The donor is stopped before `serving` (a signal, `server.shutdown`) | it records everything that runs, the moving terminals too. Before `released` the hand-over is called off at once. After it the donor waits up to 3 s for the outcome (`HandoverStopBound`) before it ends anything. Handed over: both sides drop the records of what moved. Still undecided: the donor ends the adopter first, so that it cannot take over terminals that are dying, and the records stay for the next daemon. An adopter that cannot be ended is left the terminals; it drops the records when it adopts them |
 | The donor dies after `serving` | nothing: the adopter holds every master |
 | The donor dies before `serving` (killed) | its masters close; the adopter, if it has `released`, holds its own copies and keeps them. Before `released` the adopter has not bound anything and exits; the terminals die with the donor — exactly today's kill, and the ledger, written at announce time when a plan exists, brings them back |
 
@@ -510,10 +559,14 @@ adopter resolves to the same process.
 ## 8. Limits, stated
 
 - **Exit codes after adoption (Linux).** The adopter is not the parent of an adopted child, so it
-  cannot `waitpid` it: when the child exits, its pidfd says so but not how. The exit is reported
-  with code -1 and `exitCodeKnown: false`. A later refinement keeps the donor alive as a tiny
-  reaper for its children (it is still their parent) and relays their statuses, or moves to
-  exec-in-place with a lifeboat (§3).
+  cannot `waitpid` it. From Linux 6.15 the pidfd it was handed also says how the child ended, to any
+  holder, once the child's parent has collected it (`PIDFD_GET_INFO` with `PIDFD_INFO_EXIT`), so the code
+  is the program's own, also for one that ends between the two daemons, and for one a signal ended
+  (128 and the signal). Whether the system does is tried once as the server starts, on a short-lived
+  child (`ExitTrial`), never read off the kernel's version. Where it does not, an operation has no exit
+  code and its outcome says why ("this system can't report it after an update"); `process.exited` keeps
+  its placeholder -1 beside `exitCodeKnown: false` for older windows. A donor that stays as a tiny
+  reaper for its children and relays their statuses would cover those. States: `docs/states/exit-after-upgrade.md`.
 - **Runspaces, ACP agents, and pipes processes outside the PTY host restart** (§4),
   through the ledger, as before. On Linux the host is off by default (`BEAGLE_PTY_HOST=on` turns
   it on), so there a `/claude` chat moves only with the host on.
@@ -688,6 +741,13 @@ daemon ever runs from `<appDir>` or `<appDir>.old`.
 - An image is removed only when a rename of the whole directory succeeds — refused while anything
   runs from it — so a sweep never deletes part of a running daemon. Sweeps run whenever an image is
   prepared.
+- Windows also refuses the rename that puts a NEW image in place while another program has one of its
+  files open, and a virus scanner opens what was just written. That refusal used to end the image:
+  the daemon ran from the install after all, and the next update had to stop it. `ProgramCopy` makes
+  the image now, and the PTY host's and the runspace host's copies too: the rename is tried again
+  for 1.6 s, then the files are copied into the final folder, which needs no rename. Only a folder
+  with `.copy-complete` in it, written last, counts as a copy; one without it, or with a file
+  missing, is completed and never run (`docs/states/program-copy.md`).
 - A daemon still under `<appDir>` (started by a build from before images) holds the directory, so
   the first install over such a build cannot upgrade live: the swap is refused, the daemon is
   stopped gracefully, and the ledger brings its work back. Every install after that can.
@@ -769,7 +829,26 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   and after a minute offers the user another.
 - **No PowerShell session is built on the way.** The managers are rebuilt in the background, as after an
   upgrade: a daemon that built one first answered so late on a busy machine that the window killed it.
-- **What a crash still loses:** runspaces in the daemon, ACP agents and pipes chats (`/claude`).
+- **A `/claude` chat is taken over too.** Its conversation is in its transcript, where every chunk is stored with the
+  place in the host's stream it ends at (`PipeStreamMark`, in the same write). Its note holds only what the turn reader
+  and the prompt queue knew at one place, and is written every second the chat has output, without waiting for the file.
+  The next server reads on from where the file ends: what the file has beyond the note is given to the readers, what the
+  note has beyond the file is read again for the file and kept from the readers (`chat-crash` model).
+  - **Secrets.** The host's bytes are raw, and a new server holds no secret. The note names those that were being
+    replaced; the chat is not read until each is held again. A secret the user denies or removed is not, and the chat
+    waits on. The program waits once the host's buffer is full, for a minute; then the host gives up the oldest output,
+    and the chat says that some is missing. After 20 s with a window attached an Inbox notice says why it stands still.
+  - **A live upgrade before the file has caught up** hands on how far the readers are (`HandedPipeState.ReadThrough`).
+  - **Output the file could not take** (full queue, full disk) is said in the file where it is missing, so a mark never
+    vouches for what is not there.
+  - **After three servers in a row went down** the readers' state is left out, and so is what the file lacks, which is
+    said in the chat. The conversation stays.
+  - A chat the host does not answer for at first is reported as still running, never offered read-only with Resume: that
+    would start a second agent on the conversation. An open chat attaches again when it is taken over later.
+  - A file without marks (an older build's) is kept whole and continued from the note; its last moments may stand in it
+    twice. With transcripts off (`BEAGLE_TRANSCRIPT_DIR=off`) there is nothing to continue, and the chat is ended as
+    before.
+- **What a crash still loses:** runspaces in the daemon and ACP agents.
   Their transcripts come back as before (§4), read-only, with Resume.
 - `BEAGLE_CRASH_RECOVERY=off` ends a crashed daemon's terminals at the next start, as before.
 

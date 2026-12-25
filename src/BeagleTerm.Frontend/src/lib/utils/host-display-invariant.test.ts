@@ -57,6 +57,8 @@ const ALLOWED: Record<string, string> = {
     'already the rule: resolveCodeProject is handed getHostname (code-project.ts)',
   'lib/components/SecretConsentDialog.svelte::hostOf(q.connectionKey)':
     'already the rule: hostOf is hostLabelOf with the user kept, which matters for a secret',
+  'lib/components/ProjectPicker.svelte::host.label':
+    'already the rule: the caller names its hosts with hostLabelOf (AddWork)',
   'lib/components/rail/NodeRow.svelte::node.hostLabel':
     'already the rule: rail-nodes computes hostLabel with hostLabelOf',
   'lib/components/rail/NodeRow.svelte::`on ${node.hostLabel}`':
@@ -67,6 +69,20 @@ const ALLOWED: Record<string, string> = {
     'already the rule: inbox-items cardOf builds it with hostLabelOf, and hostWorthShowing decides whether it shows',
   'mobile/components/CardHeader.svelte::identity.host':
     'already the rule: card-facts builds the chip with hostLabelOf, and hostWorthShowing decides whether it shows',
+  'lib/components/plan/AllProjects.svelte::h.hostLabel':
+    "already the rule: project-plan.ts puts each host's label in with hostLabelOf",
+  'lib/components/plan/ProjectPage.svelte::h.hostLabel':
+    "already the rule: project-plan.ts puts each host's label in with hostLabelOf",
+  "lib/components/plan/PieceDetail.svelte::piece.old ? `, ${lastKnown(piece.hostLabel)}` : manyHosts ? `, ${onHost(piece.onHosts.map((h) => h.hostLabel))}` : ''":
+    "already the rule: project-plan.ts puts each host's label in with hostLabelOf",
+  'lib/components/plan/PieceDetail.svelte::t.old ? lastKnown(t.hostLabel) : `for ${spanText(now - t.startedAt)}`':
+    "already the rule: project-plan.ts puts each host's label in with hostLabelOf",
+  'lib/components/plan/NextDays.svelte::hostInText(h.hostLabel)':
+    "already the rule: project-plan.ts puts each host's label in with hostLabelOf",
+  'lib/components/plan/NextDays.svelte::hostInText(l.hostLabel)':
+    "already the rule: project-plan.ts puts each host's label in with hostLabelOf",
+  "lib/components/plan/WorkDetail.svelte::manyHosts ? ` on ${hostInText(row.hostLabel)}` : ''":
+    "already the rule: the page makes a row's label with hostLabelOf",
 };
 
 /**
@@ -77,6 +93,7 @@ const PRODUCERS: Record<string, { file: string; uses: RegExp[] }> = {
   // Not chips: a line of text a person asked for (a goto result, a consent question) names its host every time.
   "lib/components/GotoOverlay.svelte::project.hostLabel ? ` · ${project.hostLabel}` : ''": { file: 'lib/utils/code-project.ts', uses: [/\bgetHostname\(/] },
   'lib/components/SecretConsentDialog.svelte::hostOf(q.connectionKey)': { file: 'lib/components/SecretConsentDialog.svelte', uses: [/\bhostLabelOf\(/] },
+  'lib/components/ProjectPicker.svelte::host.label': { file: 'lib/components/plan/AddWork.svelte', uses: [/\bhostLabelOf\(/] },
   'lib/components/rail/NodeRow.svelte::node.hostLabel': { file: 'lib/utils/rail-nodes.ts', uses: [/\bhostLabelOf\(/, /\bsameComputer\(/] },
   'lib/components/rail/NodeRow.svelte::`on ${node.hostLabel}`': { file: 'lib/utils/rail-nodes.ts', uses: [/\bhostLabelOf\(/, /\bsameComputer\(/] },
   'lib/components/rail/DesktopRow.svelte::host.label': {
@@ -85,6 +102,13 @@ const PRODUCERS: Record<string, { file: string; uses: RegExp[] }> = {
   },
   'lib/components/rail/InboxLens.svelte::entry.card.host': { file: 'lib/utils/inbox-items.ts', uses: [/\bhostLabelOf\(/, /\bhostWorthShowing\(/] },
   'mobile/components/CardHeader.svelte::identity.host': { file: 'mobile/card-facts.ts', uses: [/\bhostWorthShowing\(/] },
+  'lib/components/plan/AllProjects.svelte::h.hostLabel': { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
+  'lib/components/plan/ProjectPage.svelte::h.hostLabel': { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
+  'lib/components/plan/NextDays.svelte::hostInText(h.hostLabel)': { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
+  'lib/components/plan/NextDays.svelte::hostInText(l.hostLabel)': { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
+  "lib/components/plan/WorkDetail.svelte::manyHosts ? ` on ${hostInText(row.hostLabel)}` : ''": { file: 'lib/components/plan/NextDays.svelte', uses: [/\bhostLabelOf\(/] },
+  "lib/components/plan/PieceDetail.svelte::piece.old ? `, ${lastKnown(piece.hostLabel)}` : manyHosts ? `, ${onHost(piece.onHosts.map((h) => h.hostLabel))}` : ''": { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
+  'lib/components/plan/PieceDetail.svelte::t.old ? lastKnown(t.hostLabel) : `for ${spanText(now - t.startedAt)}`': { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
 };
 
 const producerSources = import.meta.glob<string>('/src/**/*.{ts,svelte}', { query: '?raw', import: 'default', eager: true });

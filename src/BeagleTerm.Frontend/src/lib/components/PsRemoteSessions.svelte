@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { planView } from '$lib/stores/plan-view.svelte';
+  import { sameRemoteEndpoint } from '$lib/utils/psremote-options';
 
   /**
    * The PowerShell sessions the user has on a computer that nobody is connected to — including
@@ -11,6 +14,8 @@
   interface Props {
     /** The profile's `psremote://` URI. */
     uri: string;
+    /** The profile's connection key, as the backend names it: its host, user, port, transport and endpoint. */
+    connectionKey?: string | null;
     hostLabel: string;
   }
 
@@ -21,6 +26,8 @@
     availability: string;
     configurationName?: string;
     computerName?: string;
+    /** How long the host keeps it from its disconnect, in words. */
+    keptFor?: string | null;
     uri: string;
   }
 
@@ -29,12 +36,18 @@
     sessions: RemoteSession[];
   }
 
-  let { uri, hostLabel }: Props = $props();
+  let { uri, connectionKey, hostLabel }: Props = $props();
 
   let loading = $state(false);
   let error = $state<string | null>(null);
   let sessions = $state<RemoteSession[] | null>(null);
   const lifetime = new AbortController();
+
+  /** What the host granted an open session of this connection; nothing is known before one is open. */
+  const limit = $derived(
+    [...sessionManagerStore.sessionManagers.values()].find((m) => m.remoteIdleLimit
+      && (m.connectionUri === uri || sameRemoteEndpoint(m.connectionKey, connectionKey)))?.remoteIdleLimit
+  );
 
   async function refresh() {
     loading = true;
@@ -62,6 +75,8 @@
     const { desktopStore } = await import('$lib/stores/desktop.svelte');
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
+    // The settings were opened over a planning page, say: it would hide the session.
+    planView.close();
     desktopStore.createAndConnectProcess(desktopId, 'psremote', s.uri, `${s.name} (${hostLabel})`, { byUser: true });
   }
 
@@ -84,11 +99,26 @@
       {#each sessions as s (s.instanceId)}
         <li>
           <span class="ps-name" title={s.instanceId}>{s.name}</span>
-          <span class="ps-meta">{s.configurationName ?? ''} · {s.state} · {s.availability}</span>
+          <span class="ps-meta">{s.configurationName ?? ''} · {s.state} · {s.availability}{s.keptFor ? ` · kept ${s.keptFor} from its disconnect` : ''}</span>
           <button type="button" class="action-btn" onclick={() => attach(s)}>Attach</button>
         </li>
       {/each}
     </ul>
+  {/if}
+  {#if limit}
+    <div class="ps-sessions-limit" data-testid="psremote-idle-limit">
+      <p>{limit.sentence}</p>
+      {#if limit.raise?.command}
+        <p>To allow longer, an administrator runs this on {limit.raise.runOn ?? hostLabel}:</p>
+        <code>{limit.raise.command}</code>
+        {#if limit.raise.opens}<p class="opens">What it does: {limit.raise.opens}.</p>{/if}
+        <button type="button" class="action-btn" onclick={() => navigator.clipboard?.writeText(limit.raise!.command!)}>
+          Copy command
+        </button>
+      {:else if limit.raise?.advice}
+        <p>{limit.raise.advice}</p>
+      {/if}
+    </div>
   {/if}
 </div>
 
@@ -147,6 +177,28 @@
   .action-btn:disabled {
     opacity: 0.6;
     cursor: default;
+  }
+
+  .ps-sessions-limit {
+    margin-top: 8px;
+  }
+
+  .ps-sessions-limit p {
+    margin: 0 0 4px;
+  }
+
+  .ps-sessions-limit code {
+    display: block;
+    margin: 0 0 4px;
+    padding: 4px;
+    background: var(--surface-raised);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
+  .ps-sessions-limit .opens {
+    color: var(--tx-warn);
   }
 
   .ps-sessions-empty {

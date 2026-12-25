@@ -378,6 +378,27 @@ public class ViewMessageHandlerTests
         Assert.Equal("File not found locally. Use /download to transfer remote files first.", msgs[0].Payload.GetProperty("error").GetString());
     }
 
+    /// <summary>
+    /// The viewer shows a WSL or SSH file, and this computer has another file at the same path: that one was opened.
+    /// The path here is missing on purpose, so a regression opens nothing on the machine that runs the test.
+    /// </summary>
+    [Theory]
+    [InlineData("wsl://Ubuntu", "Ubuntu")]
+    [InlineData("workspace://me@devbox:22", "devbox")]
+    public async Task ViewOpenExternal_AFileOfAnotherHost_IsNeverLookedForHere(string uri, string host)
+    {
+        using var contexts = new BeagleTerm.PowerShell.SessionContextManager(new BeagleTerm.Tests.PowerShell.FakeBridgeManager(), new BeagleTerm.Tests.PowerShell.FakeBridgeManager());
+        contexts.RegisterBridgeSession("sm-far", BeagleTerm.Pty.Transport.TransportConfig.Parse(uri)!);
+        new ViewMessageHandler(_sender, contexts).Register((type, h) => _routes[type] = h);
+
+        await Dispatch("view:openExternal", new { path = "/nonexistent/file.docx", sessionId = "sm-far" });
+
+        var (type, payload) = Assert.Single(GetMessages());
+        Assert.Equal("view:openExternal:result", type);
+        Assert.False(payload.GetProperty("success").GetBoolean());
+        Assert.Equal($"This file is on {host}. Choose Save to computer, then open the copy.", payload.GetProperty("error").GetString());
+    }
+
     [Fact]
     public async Task ViewOpenExternal_TraversalPath_ReturnsError()
     {

@@ -30,7 +30,7 @@ The document (refused, with the reason, when it does not fit; unknown fields are
    "rows": [{"id": "inc-1", "status": "error", "cells": {"time": "12:01", "msg": "TypeError: x"}}],
    "actions": [{"id": "open", "label": "Open dashboard", "effect": {"type": "open", "target": "http://localhost:3000"}}]}
   {"kind": "list", "items": [{"id": "dev", "label": "dev server", "detail": ":5173", "badge": "up", "status": "ok"}]}
-  {"kind": "chart", "type": "line|area|bar", "y": {"label": "req/s"}, "series": [{"name": "proxy", "points": [["12:00", 4]]}]}
+  {"kind": "chart", "type": "line|area|bar|scatter|pie", "y": {"label": "req/s"}, "series": [{"name": "proxy", "points": [["12:00", 4]]}]}
 
   status: ok | info | warn | error | muted. Cells are strings, numbers, booleans or null.
   Limits: 24 columns, 500 rows or items, 12 series x 2000 points, 500 chars a cell, 256 KiB.
@@ -63,8 +63,7 @@ func init() {
 func runWidget(c caller, sub string, args []string, stdin func() (string, error),
 	readFile func(string) ([]byte, error), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	call := func(method string, params map[string]any) (json.RawMessage, int) {
 		raw, err := c.Call(method, params)

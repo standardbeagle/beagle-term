@@ -16,6 +16,8 @@
   import type { ProjectGroup } from '../terminals-model';
   import TerminalCard from './TerminalCard.svelte';
   import ConsolePromptCard from './ConsolePromptCard.svelte';
+  import RunCommand from './RunCommand.svelte';
+  import { untrack } from 'svelte';
   import { flip } from 'svelte/animate';
   import {
     loadCollapsed,
@@ -33,13 +35,28 @@
     store: MobileInboxStore;
     /** Opens a project's own screen (its terminals, messages and summary, in a sheet). */
     onproject?: (g: ProjectGroup) => void;
+    /** The device has Full terminal, which running a command needs; null while that is not known. */
+    canRun?: boolean | null;
+    /** Reads that again. */
+    onscopes?: () => void;
   }
 
-  let { store, onproject }: Props = $props();
+  let { store, onproject, canRun = null, onscopes }: Props = $props();
   const groups = $derived(store.terminals);
   /** Console commands waiting on a prompt: answered right here, above the terminals they block. */
   const prompts = $derived(store.consolePrompts);
   const multiHost = $derived(groups.length > 1);
+  /** Where "Run a command" can run: every project on a computer that is reachable now. */
+  const places = $derived(groups.filter((h) => h.reachable).flatMap((h) => h.projects.flatMap((g) => g.key
+    ? [{ id: g.id, key: g.key, name: g.name, hostKey: g.hostKey, via: g.via,
+        label: multiHost ? `${g.name} · ${h.hostKey === LOCAL_HOST ? 'Your computer' : hostLabelOf(h.hostKey)}` : g.name }]
+    : [])));
+  // A run outlives this view: back here, its start or its refusal is on screen.
+  let runOpen = $state(untrack(() => store.run.busy));
+  // A command that was not typed after all comes back into view, and so does one that waits to be opened.
+  $effect(() => {
+    if (store.run.ready || (store.run.returned && untrack(() => store.run.busy))) runOpen = true;
+  });
   let starting = $state<string | null>(null);
   let errors = $state<Record<string, string>>({});
 
@@ -83,7 +100,7 @@
     <div class="prompts" data-testid="mobile-terminal-prompts">
       {#each prompts as p (p.id)}
         <div class="prompt-card">
-          <h3>Waiting for input{#if p.hostKey !== LOCAL_HOST}<span class="off"> · {hostLabelOf(p.hostKey)}</span>{/if}</h3>
+          <h3>Waiting for input{#if p.hostKey !== LOCAL_HOST}<span class="off">{' '}· {hostLabelOf(p.hostKey)}</span>{/if}</h3>
           <ConsolePromptCard {store} post={p} />
         </div>
       {/each}
@@ -94,6 +111,10 @@
       <button type="button" aria-pressed={mode === 'state'} onclick={() => setMode('state')} data-testid="mobile-terminals-by-state">By state</button>
       <button type="button" aria-pressed={mode === 'project'} onclick={() => setMode('project')} data-testid="mobile-terminals-by-project">By project</button>
     </div>
+  {/if}
+  {#if places.length || runOpen}
+    <button type="button" class="new" aria-expanded={runOpen} onclick={() => (runOpen = !runOpen)} data-testid="mobile-run-open">Run a command</button>
+    {#if runOpen}<RunCommand {store} {places} {canRun} {onscopes} onrun={() => (runOpen = false)} />{/if}
   {/if}
   {#if !groups.length}
     <p class="empty muted">{store.listed ? 'No terminals are running.' : 'Looking…'}</p>
@@ -136,7 +157,7 @@
   {#each groups as host (host.hostKey)}
     <div class="host" data-testid="mobile-terminal-host" data-host={host.hostKey}>
       {#if multiHost}
-        <h2 class="host-name">{host.hostKey === LOCAL_HOST ? 'Your computer' : hostLabelOf(host.hostKey)}{#if !host.reachable}<span class="off"> · offline</span>{/if}</h2>
+        <h2 class="host-name">{host.hostKey === LOCAL_HOST ? 'Your computer' : hostLabelOf(host.hostKey)}{#if !host.reachable}<span class="off">{' '}· offline</span>{/if}</h2>
       {/if}
       {#each host.projects as g (g.id)}
         <div class="project" data-testid="mobile-project" data-project={g.key ?? ''}>

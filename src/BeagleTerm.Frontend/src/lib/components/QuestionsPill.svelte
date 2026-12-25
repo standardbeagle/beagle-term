@@ -2,7 +2,8 @@
   /**
    * `! 2 need you` — the one global needs-you count, in the status bar (core-state UI, Decision 6). Everything asking
    * the user is counted: an agent's question or interview, a form, a permission prompt, a credential or replace
-   * question, a terminal waiting at a prompt, on any host. Its tooltip lists each as `where › asker: first 60
+   * question, a terminal waiting at a prompt, a question in a plan, on any host: the list the planning pages show too
+   * (`needs-you-list.ts`), so both say the same number. Its tooltip lists each as `where › asker: first 60
    * characters · age`, so the question text the old top-of-window pill showed is one hover away; the rail banner and
    * that pill are gone.
    *
@@ -22,6 +23,8 @@
   import StateOrb from './rail/StateOrb.svelte';
   import { needsYouCountText, needsYouLine, needsYouTarget, nextNeedsYou } from '$lib/utils/needs-you';
   import { workFocusOf } from '$lib/utils/rail-nodes';
+  import type { QuestionItem } from '$lib/utils/questions';
+  import { openPlanItem } from '$lib/stores/plan-item-open';
 
   interface Props {
     /** Brings the work forward after going to a tile (the shell's focusWork). */
@@ -32,7 +35,7 @@
 
   const questions = questionsStore();
   const overlays = getOverlayManager();
-  const count = $derived(questions.count);
+  const count = $derived(questions.total);
   const title = $derived(questions.items.map((q) => needsYouLine(q, activityClock.now)).join('\n'));
   const card = $derived(questions.items.find(isCard));
   const newest = $derived(questions.items.length ? questions.items[questions.items.length - 1] : undefined);
@@ -42,14 +45,17 @@
   /** The question the last press went to, and its age: where the round goes on from. */
   let last: { key: string; since: number } | null = null;
 
-  function isCard(q: { kind: string }): boolean {
-    return q.kind === 'post' || q.kind === 'surface';
+  function isCard(q: QuestionItem): boolean {
+    return q.kind === 'post' || q.kind === 'surface' || isPlan(q);
   }
+  const isPlan = (q: QuestionItem): q is QuestionItem & { kind: 'listed' } => q.kind === 'listed' && q.item.itemId !== null;
 
   function cycle() {
     const next = nextNeedsYou(questions.items, last?.key ?? null, last?.since ?? null);
     if (!next) return;
     last = { key: next.key, since: next.since };
+    // A plan's question is answered in its item. One that cannot be opened says why in the queue.
+    if (isPlan(next) && openPlanItem(next.item) === null) return;
     const ref = isCard(next) ? null : needsYouTarget(next, (id) => desktopStore.locateDaemonProcessPane(id));
     if (!ref) {
       questions.show(next.key);

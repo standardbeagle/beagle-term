@@ -1,6 +1,7 @@
 # Sourced by push-windows.sh: a lock HELD ON THE TARGET for one push's rsync + install.
 #
 #   push_lock_acquire <host> <wait-seconds>   # 0 = held; 1 = timed out or could not reach the host
+#   push_lock_held                            # 0 = still held, as far as this side can tell
 #   push_lock_release                         # idempotent; push-windows.sh calls it from its EXIT trap
 #
 # Without it two pushes to one machine both `rsync --delete` into the same .incoming folder and the
@@ -77,6 +78,9 @@ REMOTE
         sleep 0.2
     done
 }
+
+# The holder is the ssh whose remote shell has the lock: when it has ended, the lock is gone.
+push_lock_held() { [ -n "$PL_HOLDER" ] && kill -0 "$PL_HOLDER" 2>/dev/null; }
 
 push_lock_release() {
     # Safe under set -e: an already-gone keeper or a holder that exited nonzero is not an error here.

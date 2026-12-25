@@ -235,6 +235,7 @@ public sealed class HostHeldInputTests : IAsyncLifetime
     /// <summary>The host answers in order, so it has what was typed before this.</summary>
     private static Task HostHasInputAsync(PtyHostClient client) => client.ListAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
+    /// <summary>On Windows a file just renamed is there before the rename has let go of it: read it with <see cref="SharedFile"/>.</summary>
     private Task SaidAsync(string word) => UntilAsync(() => Task.FromResult(Said(word)), () => $"the program to say '{word}'");
 
     private static async Task UntilAsync(Func<Task<bool>> condition, Func<string> what)
@@ -358,7 +359,7 @@ public sealed class HostHeldInputTests : IAsyncLifetime
         File.WriteAllText(In("read"), "");
         taker.Store();
         await SaidAsync("k");
-        Assert.Equal($"{Paste}", File.ReadAllText(In("k")));
+        Assert.Equal($"{Paste}", SharedFile.ReadAllText(In("k")));
     }
 
     /// <summary>
@@ -381,7 +382,7 @@ public sealed class HostHeldInputTests : IAsyncLifetime
         await StaysAtAsync(taker, Ring);
         taker.Store();
         await SaidAsync("typed");
-        Assert.Equal(typed.TrimEnd('\r'), File.ReadAllText(In("typed")));
+        Assert.Equal(typed.TrimEnd('\r'), SharedFile.ReadAllText(In("typed")));
     }
 
     // ── everything else, with the reserve full and used up ──
@@ -543,6 +544,30 @@ public sealed class HostHeldInputTests : IAsyncLifetime
 
         connection.Stored(); // says nothing to such a host, and does no harm
         Assert.Single(await client.ListAsync(CancellationToken.None));
+    }
+
+    /// <summary>
+    /// A chat that waits for its secrets is not read at all, and may never be. What such a host sends meanwhile does not pile up
+    /// here: it is given up, and counted as missing where it was.
+    /// </summary>
+    [Fact]
+    public async Task WhileNothingMayBeRead_WhatWaitsIsGivenUpPastTheLimit_AndSaidToBeMissing()
+    {
+        await using var client = await StartHostAsync();
+        var connection = new HostPtyConnection(client, session: 999, pid: 0, wanted: 0, start: 0) { ReadingWaits = true, Overfull = () => throw new InvalidOperationException("asked to read") };
+        var chunk = new byte[1024 * 1024];
+        var sent = 0L;
+        while (sent <= HostPtyConnection.MostQueued)
+        {
+            connection.Deliver(sent, chunk);
+            sent += chunk.Length;
+        }
+        connection.Deliver(sent, "end"u8.ToArray());
+        connection.ReadingWaits = false;
+
+        var buffer = new byte[16];
+        Assert.Equal(3, await connection.ReaderStream.ReadAsync(buffer).AsTask().WaitAsync(TestTimeouts.Hang));
+        Assert.Equal((sent, sent + 3), (connection.TakeLost(), connection.Consumed));
     }
 
     // ── what the screen shows ──

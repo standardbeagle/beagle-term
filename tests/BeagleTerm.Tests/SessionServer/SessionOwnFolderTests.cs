@@ -13,8 +13,8 @@ namespace BeagleTerm.Tests.Sessions;
 /// <summary>
 /// Many PowerShell sessions share the daemon's process, and the process has one current folder and one environment.
 /// A bash line works in its own SESSION's folder all the same: two projects with folders of the same name, a session
-/// in each, driven over the daemon's own protocol. Serial, because the process's folder is shared with every other
-/// test too, and a redirect still goes by it (<see cref="WhileAnotherLineHoldsTheProcess_ARelativeRedirectGoesToItsFolder"/>).
+/// in each, driven over the daemon's own protocol. Serial, because the tests look at the process's folder, which is
+/// shared with every other test too.
 /// </summary>
 [Trait("Category", "Integration")]
 [Collection("ProcessEnvironment")]
@@ -99,15 +99,49 @@ public sealed class SessionOwnFolderTests : IAsyncLifetime
 
     /// <summary>
     /// The process is in no user's folder and keeps no PWD, so the folder can be renamed and deleted: Windows refuses
-    /// both for a process's current folder, and the first assertion says the same on every system.
+    /// both for a process's current folder, and the first assertion says the same on every system. It refuses them, too,
+    /// while any program has something in the folder open: see <see cref="Change"/>.
     /// </summary>
     private static void AssertFree(string folder)
     {
         Assert.Equal(LaunchDirectory.ForDaemon(), Environment.CurrentDirectory);
         Assert.Null(Environment.GetEnvironmentVariable("PWD"));
         Assert.Null(Environment.GetEnvironmentVariable("OLDPWD"));
-        Directory.Move(folder, folder + "-renamed");
-        Directory.Delete(folder + "-renamed", recursive: true);
+        var renamed = folder + "-renamed";
+        Change(folder, () => Directory.Move(folder, renamed));
+        Change(renamed, () => Directory.Delete(renamed, recursive: true));
+    }
+
+    /// <summary>
+    /// Runs <paramref name="change"/>, which renames or deletes <paramref name="folder"/>. A virus scanner opens what was
+    /// just written, and Windows refuses until it lets go: that is waited out (<see cref="HeldRename"/>). A refusal while
+    /// this process or another of this user's, such as a child of a session, has something in the folder open fails at once,
+    /// unless that ends before it is looked for.
+    /// </summary>
+    private static void Change(string folder, Action change, Action<TimeSpan>? sleep = null) => HeldRename.Run(() =>
+    {
+        try { change(); }
+        catch (Exception ex) when (OperatingSystem.IsWindows() && HeldRename.MayPass(ex))
+        {
+            var holders = OwnHolders(folder, ex);
+            Assert.True(holders.Length == 0, $"{ex.Message} Held by: {holders}"); // not an IOException: not tried again
+            throw;
+        }
+    }, sleep);
+
+    /// <summary>
+    /// This user's processes that have <paramref name="folder"/> or something below it open, "" for none; a scanner runs
+    /// as another user and is not among them. ps-bash's own scan, there once a session has run a line. Not Windows'
+    /// Restart Manager, which answers nobody in a service's logon, such as a CI runner's.
+    /// </summary>
+    private static string OwnHolders(string folder, Exception refusal)
+    {
+        var find = AppDomain.CurrentDomain.GetAssemblies()
+            .Select(a => a.GetType("PsBash.Cmdlets.WindowsHandleScan", throwOnError: false)).FirstOrDefault(t => t is not null)
+            ?.GetMethod("Find") ?? throw new InvalidOperationException("ps-bash's WindowsHandleScan.Find is not there", refusal);
+        var holders = find.Invoke(null, [new[] { folder }]) as System.Collections.IEnumerable
+            ?? throw new InvalidOperationException("the open files could not be read", refusal);
+        return string.Join(", ", holders.Cast<object>());
     }
 
     /// <summary>Whether the line named exactly this folder, and nothing of the other project.</summary>
@@ -344,7 +378,11 @@ public sealed class SessionOwnFolderTests : IAsyncLifetime
         await Until(() => File.Exists(At("a-runs")));
 
         var b = Bash(_sb, $"cd '{_b}' && pwd && echo x > '{At("b-runs")}'" + (bStillRuns ? $"; {Wait("b-go")}; echo from-b > b-own.txt" : ""));
-        if (bStillRuns) await Until(() => File.Exists(At("b-runs")));
+        if (bStillRuns)
+        {
+            await Until(() => File.Exists(At("b-runs")));
+            Assert.Equal(_b, Environment.CurrentDirectory); // what A does next is done while the process is B's
+        }
         else AssertNames(_b, await b);
 
         File.WriteAllText(At("a-go"), "");
@@ -387,23 +425,43 @@ public sealed class SessionOwnFolderTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// A KNOWN LIMIT, written down rather than hidden: ps-bash opens a relative redirect target, looks for pushd's
-    /// folder, and starts a relative cd of a sourced file, by the PROCESS's folder, and the process is with the line that
-    /// began or moved last. When this test fails because A's file is in A, ps-bash goes by the session's folder: assert
-    /// that instead.
+    /// Every relative name is the session's own while another session's line holds the process: ps-bash up to 0.15.13
+    /// opened redirect targets, looked for pushd's folder and started a sourced file's cd by the process's folder.
     /// </summary>
-    [Fact]
-    public async Task WhileAnotherLineHoldsTheProcess_ARelativeRedirectGoesToItsFolder()
+    [Theory]
+    [InlineData("echo from-a > new.txt", "new.txt", "from-a")]
+    [InlineData("name=new.txt; echo from-a > \"$name\"", "new.txt", "from-a")]
+    [InlineData("echo from-a >> both.txt", "both.txt", "own-a|from-a")]
+    [InlineData("cat missing-a 2> new.txt", "new.txt", "missing-a")]
+    [InlineData("cat < both.txt > new.txt", "new.txt", "own-a")]
+    [InlineData("while read -r l; do echo \"got $l\"; done < both.txt > new.txt", "new.txt", "got own-a")]
+    [InlineData("exec 3> new.txt; echo from-a >&3; exec 3>&-", "new.txt", "from-a")]
+    [InlineData("(echo from-a > new.txt)", "new.txt", "from-a")]
+    public async Task WhileAnotherLineHoldsTheProcess_ARedirectIsInTheSessionsOwnFolder(string line, string file, string holds)
     {
-        await InAOnceBHasMoved("echo from-a > late.txt", bStillRuns: true);
-        Assert.False(File.Exists(A("late.txt")));
-        Assert.True(File.Exists(B("late.txt")));
-        Assert.True(File.Exists(B("b-own.txt"))); // B's own is right
+        File.WriteAllText(A("both.txt"), "own-a\n");
+        File.WriteAllText(B("both.txt"), "own-b\n");
 
-        Assert.Contains("No such file or directory", await InAOnceBHasMoved("pushd only-a; pwd", bStillRuns: true));
+        await InAOnceBHasMoved(line, bStillRuns: true);
+
+        var text = File.ReadAllText(A(file));
+        Assert.All(holds.Split('|'), part => Assert.Contains(part, text));
+        Assert.DoesNotContain("own-b", text);
+        Assert.Equal("own-b\n", File.ReadAllText(B("both.txt")));
+        Assert.Equal(["b-own.txt", "both.txt"], Directory.GetFiles(_b).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        AssertFree(_a);
+        AssertFree(_b);
+    }
+
+    [Fact]
+    public async Task WhileAnotherLineHoldsTheProcess_PushdAndASourcedCdStartFromTheSessionsOwnFolder()
+    {
+        AssertNames(A("only-a"), await InAOnceBHasMoved("pushd only-a >/dev/null; pwd", bStillRuns: true));
+        AssertNames(_a, await InAOnceBHasMoved("pushd only-a >/dev/null; popd >/dev/null; pwd", bStillRuns: true));
+        Assert.Contains("No such file or directory", await InAOnceBHasMoved("pushd only-b; pwd", bStillRuns: true));
         AssertNames(_a, await Bash(_sa, "pwd")); // refused, not moved somewhere else
 
-        AssertNames(B("build"), await InAOnceBHasMoved(SourcedCd(), bStillRuns: true));
+        AssertNames(A("build"), await InAOnceBHasMoved(SourcedCd(), bStillRuns: true));
         AssertFree(_a);
         AssertFree(_b);
     }
@@ -421,6 +479,47 @@ public sealed class SessionOwnFolderTests : IAsyncLifetime
         await Bash(_sa, leave, bashMode: bashMode);
         AssertFree(A("build"));
         AssertNames(_a, await Bash(_sa, "pwd"));
+    }
+
+    [Fact]
+    public async Task AFolderAnotherProgramHoldsForAMoment_IsWaitedFor()
+    {
+        await EnterBoth();
+        var waits = new List<TimeSpan>();
+        var tries = 0;
+        Change(_a, () =>
+        {
+            if (++tries < 3) throw new IOException($"Access to the path '{_a}' is denied.");
+        }, waits.Add);
+        Assert.Equal(3, tries);
+        Assert.Equal(HeldRename.Waits.Take(2), waits);
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Windows_AFolderWeStillHold_IsNotWaitedFor(bool byAChild)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "elsewhere a folder in use is renamed");
+        await EnterBoth();
+        var waits = new List<TimeSpan>();
+        // What must not pass as a scanner's hold: a file this process has not closed, and a child that works in the folder.
+        using var child = !byAChild ? null : System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+            Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /q /k echo ready")
+        {
+            WorkingDirectory = A("build"), RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true,
+        });
+        // It has the folder once it speaks, not yet when Start returns.
+        if (child is not null) Assert.Equal("ready", (await child.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang))?.Trim());
+        using (byAChild ? null : new FileStream(A("build", "open.txt"), FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            var failure = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => Change(_a, () => Directory.Move(_a, _a + "-renamed"), waits.Add));
+            Assert.Contains($"Pid = {child?.Id ?? Environment.ProcessId},", failure.Message);
+        }
+        Assert.Empty(waits);
+        if (child is null) return;
+        child.StandardInput.Close(); // cmd ends with its input
+        await child.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
     }
 
     [Fact]
@@ -507,7 +606,7 @@ public sealed class SessionOwnFolderTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// ps-bash runs `(…) &amp;` in this process, and the job opens a relative target when it gets there: the folder its
+    /// ps-bash runs `(…) &amp;` in this process, and .NET code the job calls goes by the process's folder: the folder its
     /// line ended in is kept for it until it ends, through other lines of either session.
     /// </summary>
     [Fact]

@@ -7,13 +7,15 @@
    * on a question) sends it to the back without answering; ‹ › (or a swipe, or J/K and the arrows with a keyboard)
    * move between rows. Every row stays listed: the round orders and marks them, it does not hide them.
    */
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { asks } from '$lib/stores/post-model';
-  import { dismissible, type InboxRow, type InboxSection } from '../inbox-model';
+  import { clearsWithAll, dismissible, type InboxRow, type InboxSection } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { createNeedsRound } from '../needs-round.svelte';
   import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
   import type { SwipeDirection } from '$lib/utils/swipe-gesture';
+  import { actsOnQuestion, askedAs, createQuestionHold, ownActs } from '$lib/utils/question-hold.svelte';
+  import QuestionChanged from '$lib/components/QuestionChanged.svelte';
   import InboxItem from './InboxItem.svelte';
 
   interface Props {
@@ -89,6 +91,27 @@
     (first ?? el).focus({ preventScroll: true });
   }
 
+  // Rows are answered where they stand, by touch: one that goes by itself, or one that comes in above, puts another
+  // question under a finger already on its way down.
+  const hold = createQuestionHold();
+  let stood: Array<{ key: string; as: string }> = [];
+  $effect(() => {
+    const now = paged ? shown.map((r) => ({ key: r.key, as: r.kind === 'post' ? askedAs(r.post) : r.key })) : [];
+    untrack(() => {
+      const before = stood;
+      stood = now;
+      const gone = before.filter((b) => !now.some((n) => n.as === b.as));
+      const last = now.findLastIndex((n) => before.some((b) => b.as === n.as));
+      const came = now.filter((n) => !before.some((b) => b.as === n.as));
+      // One that Undo brought back came by the user's own press.
+      const cameAbove = came.some((n) => now.indexOf(n) < last && !ownActs.has(n.key));
+      const byItself = gone.some((g) => !ownActs.has(g.key));
+      if (now.length && (byItself || cameAbove)) hold.replaced(false, byItself);
+      else if (now.length && gone.length) hold.replaced(true);
+      for (const r of [...gone, ...came]) ownActs.undo(r.key);
+    });
+  });
+
   // The current row moved on its own (answered or dismissed here, or on another client): say so, and when the
   // user was working in Needs you, the keyboard goes with it.
   let lastCurrent: string | null = null;
@@ -126,7 +149,7 @@
     if (d === 'left') go(1);
     else if (d === 'right') go(-1);
     else if (isQuestion(r)) skip(r.key);
-    else if (dismissible(r)) store.swipeClear(r);
+    else if (dismissible(r) && !hold.blocks(new Event('swipe'))) store.swipeClear(r);
   }
 
   function onKey(event: KeyboardEvent) {
@@ -144,6 +167,11 @@
       escDismisses: true
     });
     if (!action) return;
+    if (actsOnQuestion(action.type) && hold.blocks(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const multiple = row.kind === 'post' && !!row.post.question?.multiple;
     let handled = true;
     switch (action.type) {
@@ -217,7 +245,7 @@
   let helpOpen = $state(false);
 
   /** What "Clear all" clears: this section's rows that can be cleared on their host. */
-  const clearRows = $derived(clearable ? rows.filter(dismissible) : []);
+  const clearRows = $derived(clearable ? rows.filter(clearsWithAll) : []);
   let clearing = $state(false);
   let clearError = $state<string | null>(null);
 
@@ -270,9 +298,11 @@
       <button type="button" class="hint-x" aria-label="Got it" onclick={seeHint}>✕</button></p>
   {/if}
   {#if clearError}<p class="error" role="alert">{clearError}</p>{/if}
+  {#if paged}<QuestionChanged {hold} aboveBar />{/if}
   {#if shown.length}
     <!-- A feed is a div of articles, not a list (ARIA in HTML: role=feed is not allowed on <ul>). -->
-    <svelte:element this={paged ? 'div' : 'ul'} class="rows" role={paged ? 'feed' : undefined} aria-busy={paged ? 'false' : undefined}>
+    <svelte:element this={paged ? 'div' : 'ul'} class="rows" role={paged ? 'feed' : undefined} aria-busy={paged ? 'false' : undefined}
+      onclickcapture={paged ? hold.stopClick : undefined}>
       {#each shown as row (row.key)}
         <svelte:element this={paged ? 'div' : 'li'}>
           {#if paged && round}

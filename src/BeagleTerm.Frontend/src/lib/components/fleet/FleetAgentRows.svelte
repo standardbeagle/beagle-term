@@ -105,7 +105,7 @@
               <ActivityAge why={row.why} />
             </span>
             {#if estimateText(row.why?.estimate, humanClock.now)}
-              <span class="estimate" data-testid="agent-row-estimate" title={row.why?.estimate?.basis ? `From its history: ${row.why.estimate.basis}` : undefined}>{estimateText(row.why?.estimate, humanClock.now)}</span>
+              <span class="estimate" data-testid="agent-row-estimate" title={row.why?.estimate?.basis}>{estimateText(row.why?.estimate, humanClock.now)}</span>
             {/if}
             {#if row.why}
               <span class="why" data-testid="agent-row-why" class:attention={row.why.level === 'needs-you' || row.why.level === 'stuck'}>{whyText(row.why, humanClock.now)}</span>

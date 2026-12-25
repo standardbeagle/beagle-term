@@ -173,6 +173,102 @@ public class ProcessTokenRedactionTests
         Assert.DoesNotContain(live.Token[^8..], screen.TryCursorLine() ?? "", StringComparison.Ordinal);
     }
 
+    /// <summary>A deleted wide character can leave its second half in the first cell of a row: that cell is no text between a token's halves.</summary>
+    [Fact]
+    public void ScreenReads_MaskAWrappedToken_AfterAWideCharacterBeforeItsRestIsDeleted()
+    {
+        using var live = new Live();
+        var screen = new PtyScreen("redact-screen-wide", cols: 40, rows: 6);
+        screen.Feed(Encoding.UTF8.GetBytes($"{live.Token[..40]}\u597d{live.Token[40..]}\u001b[2;1H\u001b[P"));
+
+        var rows = screen.TryViewport()!.Lines;
+        Assert.DoesNotContain(live.Token[..8], string.Join("\n", rows), StringComparison.Ordinal);
+        Assert.DoesNotContain(live.Token[32..40], string.Join("\n", rows), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Line feeds through a wrapped token end the wrap marks of its rows, and the token still stands there; made narrower or
+    /// wider, each row is then split by itself.
+    /// </summary>
+    [Theory]
+    [InlineData(20)]
+    [InlineData(12)]
+    [InlineData(30)]
+    public void ScreenReads_MaskAWrappedToken_AfterLineFeedsThroughItsRows(int cols)
+    {
+        using var live = new Live();
+        var screen = new PtyScreen("redact-screen-feeds", cols: 20, rows: 6);
+        screen.Feed(Encoding.UTF8.GetBytes($"$ \u001b[1m{live.Token[..5]}\u001b[0m{live.Token[5..]}\u001b[2A\n\n"));
+        screen.Resize(cols, 6);
+
+        var all = string.Join("\n", screen.TryViewport()!.Lines) + "\n" + screen.TryTailText(10, 4000) + "\n" + screen.TryCursorLine();
+        Assert.DoesNotContain(live.Token[..8], all, StringComparison.Ordinal);
+        Assert.DoesNotContain(live.Token[20..26], all, StringComparison.Ordinal);
+        Assert.DoesNotContain(live.Token[^4..], all, StringComparison.Ordinal);
+        foreach (var row in screen.TryViewport()!.Lines)
+            Assert.False(row.Length >= 5 && live.Token.Contains(row, StringComparison.Ordinal), "a row still shows a piece of the token");
+    }
+
+    [Theory]
+    [InlineData(40, 1, new[] { 30 })]
+    [InlineData(40, 1, new[] { 34, 20 })]
+    [InlineData(80, 1, new[] { 30, 80 })]
+    [InlineData(80, 1, new[] { 35, 80, 20 })]
+    [InlineData(80, 1, new[] { 30, 80, 60 })]
+    [InlineData(80, 60, new[] { 70 })]
+    public void ScreenReads_OfAFullScreenView_AreTheSame_InANarrowerPane(int cols, int at, int[] widths)
+    {
+        using var live = new Live();
+        var screen = new PtyScreen("redact-screen-narrow", cols, rows: 6);
+        screen.Feed(Encoding.UTF8.GetBytes($"\u001b[?1049h\u001b[2;{at}H{live.Token}"));
+        foreach (var width in widths) screen.Resize(width, 6);
+
+        var viewport = screen.TryViewport()!;
+        var all = string.Join("\n", viewport.Lines) + "\n" + screen.TryTailText(10, 4000)
+            + "\n" + string.Concat(viewport.Runs.SelectMany(r => r).Select(r => r.Text));
+        Assert.Contains(ProcessTokens.Placeholder[..10], all, StringComparison.Ordinal);
+        for (var i = 0; i + 6 <= live.Token.Length; i++)
+            Assert.DoesNotContain(live.Token.Substring(i, 6), all, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("", 30, "\u001b[H{0}", 20)]
+    [InlineData("{0}", 30, "\u001b[1;5H", 80, "\u001b[1;71Hx")]
+    [InlineData("{0}", 30, "\u001b[1;5H", 80, "\u001b[1;71Hx", 25)]
+    [InlineData("", 30, 40, "\u001b[1;30H{0}", 35)]
+    [InlineData("", 30, 40, "\u001b[1;32H{0}", 35)]
+    [InlineData("\u001b[1;34H\u597d\u597d", 30, 80, "\u001b[1;38H{0}", 75)]
+    public void ScreenReads_OfARowDrawnOnBetweenTwoWidths_AreTheSame(string first, params object[] steps)
+    {
+        using var live = new Live();
+        var screen = new PtyScreen("redact-screen-anew", cols: 80, rows: 6);
+        void Draw(string text) => screen.Feed(Encoding.UTF8.GetBytes(text.Replace("{0}", live.Token)));
+        Draw("\u001b[?1049h" + new string('x', 80) + "\u001b[H" + (first.Length > 0 ? "\u001b[2K" : "") + first);
+        foreach (var step in steps)
+            if (step is int width) screen.Resize(width, 6);
+            else Draw((string)step);
+
+        var all = string.Join("\n", screen.TryViewport()!.Lines);
+        Assert.Contains(ProcessTokens.Placeholder[..4], all, StringComparison.Ordinal);
+        for (var i = 0; i + 6 <= live.Token.Length; i++)
+            Assert.DoesNotContain(live.Token.Substring(i, 6), all, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("\u001b[2J")]
+    [InlineData("\u001b[1;4H\u001b[K")]
+    [InlineData("\u001b[1;30Hy")]
+    public void ACutRow_IsKept_UntilItIsDrawnAnewUpToTheCut(string output)
+    {
+        var terminal = new XTerm.Terminal(new XTerm.Options.TerminalOptions { Cols = 80, Rows = 6 });
+        terminal.Write("\u001b[?1049habc" + new string('x', 60));
+        terminal.Resize(30, 6);
+        terminal.Write("\u001b[1;5Hz");
+        Assert.Equal("abcxz" + new string('x', 58), terminal.Buffer.GetLine(terminal.Buffer.YBase)!.WholeText());
+        terminal.Write(output);
+        Assert.False(terminal.Buffer.GetLine(terminal.Buffer.YBase)!.IsCut);
+    }
+
     [Fact]
     public void ScreenReads_MaskAToken_DrawnSecondHalfFirst()
     {

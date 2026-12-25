@@ -211,7 +211,7 @@
   <div class="fl-toolbar">
     {#if listedDirectory}<span class="fl-path" title={listedDirectory}>{listedDirectory}</span>{/if}
     <span class="fl-summary" data-testid="file-listing-summary">
-      {#if summary.dirs}<b>{summary.dirs}</b> {summary.dirs === 1 ? 'dir' : 'dirs'}{/if}{#if summary.dirs && summary.files} · {/if}{#if summary.files}<b>{summary.files}</b> {summary.files === 1 ? 'file' : 'files'}{#if summary.bytes} ({totalSize(summary.bytes)}){/if}{/if}{#if !summary.dirs && !summary.files}empty{/if}
+      {#if summary.dirs}<b>{summary.dirs}</b> {summary.dirs === 1 ? 'dir' : 'dirs'}{/if}{#if summary.dirs && summary.files}{' '}·{' '}{/if}{#if summary.files}<b>{summary.files}</b> {summary.files === 1 ? 'file' : 'files'}{#if summary.bytes}{' '}({totalSize(summary.bytes)}){/if}{/if}{#if !summary.dirs && !summary.files}empty{/if}
     </span>
     <span class="fl-spacer"></span>
     {#if hasServeEntries(listingServe)}

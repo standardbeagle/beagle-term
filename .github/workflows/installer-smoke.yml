@@ -267,7 +267,7 @@ jobs:
             "$tool on PATH: $v ($((Get-Command $tool).Source))"
             if ($env:EXPECT -and $v -ne $env:EXPECT) { throw "installed $tool is $v, expected $env:EXPECT" }
           }
-          # Signed or unsigned as a whole: once Azure Trusted Signing is on (docs/release/signing.md), an
+          # Signed or unsigned as a whole: once Microsoft Artifact Signing is on (docs/release/signing.md), an
           # executable that is not validly signed fails the run; an unsigned build is recorded, not judged.
           $sigs = foreach ($f in 'BeagleTerm.exe', 'BeagleTerm.SessionServer.exe', 'bctl.exe', 'beaglectl.exe', 'beagle-web.exe', '..\Update.exe') {
             $p = Join-Path $current $f
@@ -276,6 +276,12 @@ jobs:
           $valid = @($sigs | Where-Object Status -eq 'Valid')
           if ($valid.Count -gt 0 -and $valid.Count -ne @($sigs).Count) { throw "a signed build has executables that are not validly signed" }
           if ($valid.Count -eq 0) { "::notice title=Authenticode::this build is unsigned" }
+
+      # Every file Windows would load, with its signer: what a company's publisher rule has to cover.
+      - name: Every program file of a signed build is signed
+        run: |
+          New-Item -ItemType Directory -Force "${{ runner.temp }}\smoke-out" | Out-Null
+          ./scripts/check-signatures.ps1 -Path (Join-Path $env:LOCALAPPDATA 'BeagleTerm\current') -Out "${{ runner.temp }}\smoke-out\signatures.tsv"
 
       - name: The installed package is whole and its session server runs PowerShell
         run: pwsh -NoProfile -File scripts/verify-package.ps1 -Path (Join-Path $env:LOCALAPPDATA 'BeagleTerm\current') -Rid win-x64
@@ -314,9 +320,59 @@ jobs:
             if ($desktops -notmatch $env:KEPT_DESKTOP) { throw "the desktop made before the upgrade is gone: $desktops" }
             $op = (& (Join-Path $current 'bctl.exe') op get $env:KEPT_OP 2>&1 | Out-String)
             if ($op -notmatch '"state": *"running"') { throw "the program started before the upgrade is not running: $op" }
+            # What a stop cut off is started again by itself; what kept running must not get a second copy beside it.
+            $copies = @(Get-CimInstance Win32_Process -Filter "Name='ping.exe'" | Where-Object CommandLine -like '*127.0.0.1*')
+            if ($copies.Count -ne 1) { throw "expected one ping, there are $($copies.Count): $($copies | Select-Object ProcessId, CreationDate, CommandLine | Out-String)" }
             "the desktop and the program from before the upgrade are still there, on session server $($daemon.version)"
           }
           "app running (pid $($app.Id)), window '$($app.MainWindowTitle)', session server reachable"
+
+      # "Restart to update" in the app: Velopack's Update.exe replaces the install directory while the session server runs from
+      # its own copy. The feed of this run is not signed with the release key, so the app's button itself cannot take it.
+      - name: The in-app update's swap keeps a program running
+        if: ${{ inputs.run_id }}
+        env:
+          ASSETS: ${{ steps.assets.outputs.dir }}
+        run: |
+          $root = Join-Path $env:LOCALAPPDATA 'BeagleTerm'
+          $current = Join-Path $root 'current'
+          $bctl = Join-Path $current 'bctl.exe'
+          $package = Get-ChildItem $env:ASSETS -Filter 'BeagleTerm-*-full.nupkg' | Select-Object -First 1
+          if (-not $package) { throw "the run's artifact has no update package" }
+          $op = (& $bctl op start -- ping -t 127.0.0.2 | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $op -notmatch 'op-[0-9a-f]{32}') { throw "could not start a program: $op" }
+          $id = $Matches[0]
+          $before = (& $bctl capabilities --json | Out-String | ConvertFrom-Json).daemon
+          # The app asks the server's loaded files where it runs from (InstallHolders): they must say so for a real one.
+          $server = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'BeagleTerm\.SessionServer' -and $_.CommandLine -match '--local' }
+          if (@($server).Count -ne 1) { throw "expected one session server: $($server | Select-Object ProcessId, CommandLine | Out-String)" }
+          $dir = if ($server.CommandLine -match '([A-Za-z]:[^"]*)\\BeagleTerm\.SessionServer\.dll') { $Matches[1] -replace '^.* (?=[A-Za-z]:\\)' } else { throw "no folder in: $($server.CommandLine)" }
+          $files = (Get-Process -Id $server.ProcessId).Modules.FileName
+          if ($dir -like "$root*") { throw "the session server runs from the install directory: $dir" }
+          if (-not ($files -like "$dir\*")) { throw "none of the session server's loaded files is in $dir, where it runs from" }
+          if ($files -like "$root\*") { throw "the session server has a file of the install loaded: $($files -like "$root\*")" }
+          Set-Content (Join-Path $current 'before-the-swap.txt') 'gone once the directory was replaced'
+          & (Join-Path $current 'BeagleTerm.exe') --exit | Out-Null
+          $deadline = (Get-Date).AddSeconds(60)
+          while ((Get-Process BeagleTerm -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
+          if (Get-Process BeagleTerm -ErrorAction SilentlyContinue) { throw 'the app did not close' }
+          $update = Start-Process (Join-Path $root 'Update.exe') -ArgumentList 'apply', '--norestart', '--package', "`"$($package.FullName)`"" -PassThru -Wait
+          if ($update.ExitCode -ne 0) { Get-ChildItem (Join-Path $env:LOCALAPPDATA 'velopack') -Filter '*.log' -ErrorAction SilentlyContinue | Get-Content -Tail 60; throw "Update.exe exited with $($update.ExitCode)" }
+          if (Test-Path (Join-Path $current 'before-the-swap.txt')) { throw 'Update.exe did not replace the install directory' }
+          $after = (& $bctl capabilities --json | Out-String | ConvertFrom-Json).daemon
+          if (-not $after.reachable) { throw 'the session server is gone after the swap' }
+          if (-not (Get-Process -Id $server.ProcessId -ErrorAction SilentlyContinue)) { throw 'the session server of before the swap has ended' }
+          $state = (& $bctl op get $id 2>&1 | Out-String)
+          if ($state -notmatch '"state": *"running"') { throw "the program ended with the swap: $state" }
+          # The app starts again, as it does after the button: it has to find that program, not start it a second time.
+          $app = Start-Process (Join-Path $current 'BeagleTerm.exe') -WorkingDirectory $env:USERPROFILE -PassThru
+          Start-Sleep 45
+          $app.Refresh()
+          if ($app.HasExited) { throw "BeagleTerm.exe exited with code $($app.ExitCode) after the swap" }
+          $copies = @(Get-CimInstance Win32_Process -Filter "Name='ping.exe'" | Where-Object CommandLine -like '*127.0.0.2*')
+          if ($copies.Count -ne 1) { throw "expected one ping after the app started again, there are $($copies.Count): $($copies | Select-Object ProcessId, CreationDate, CommandLine | Out-String)" }
+          & (Join-Path $current 'BeagleTerm.exe') --exit | Out-Null
+          "the install directory was replaced, and $id still runs, on session server $($after.version) (before: $($before.version))"
 
       - uses: actions/upload-artifact@v4
         if: always()

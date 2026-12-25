@@ -24,7 +24,9 @@ the Inbox or the user's phone.
 | start a project's dev server or a static server for a page | `serve_list` / `serve_run`, `bctl serve run dev` | beagleterm-browser |
 | see a project's pull requests, their checks, its issues and its worktrack tasks, without polling gh | `project_work` / `bctl project work` | bctl project --help |
 | see what waits for the user and what an agent should pick up, on the host or in one project | `project_attention` / `bctl project attention` | bctl project --help |
+| see every project of a host at once: what is under way, how far each piece is, what is likely to merge next | `project_overview` / `bctl project overview` | bctl project --help |
 | see what each machine has free, what runs and waits there and when that ends | `machine_outlook` / `bctl machines` | bctl machines --help |
+| see what each AI account has left and when it runs out or fills up | `account_outlook` / `bctl accounts` | bctl accounts --help |
 | show the user a file, a diff or git state | `ui {domain:"editor"}`, `bctl edit --git HEAD f` | beagleterm-window |
 | run a build, test or server that takes a while | `run_command`, then `events_watch` / `operation_wait` | beagleterm-operations |
 | ask or tell another agent something | `message_send`, `message_read` (never type into its prompt) | beagleterm-messaging |
@@ -33,12 +35,18 @@ the Inbox or the user's phone.
 | queue work for later | `backlog_add` | beagleterm-backlog |
 | catch up on an old branch, PR or worktree, or clean out stale ones | still needed? then drop or rebase, one `notice_post` question | beagleterm-catch-up |
 
+When what you post is about another terminal than yours, name it (`terminal` / `--terminal`): "Go to
+terminal" then goes there.
+
 Keep normal terminal output for your own working notes. Anything the user must read, answer or act
 on goes to the window too.
 
-bctl talks to the BeagleTerm session server, so it works with the window closed and on any host
-you can reach. Every command takes `--host wsl://[Distro]` or `--host ssh://[user@]host[:port]` (or BEAGLE_HOST).
-Output is JSON unless a command says otherwise; the exit status carries the outcome.
+Most bctl commands talk to the BeagleTerm session server, so they work with the window closed and
+on any host you can reach; they take `--host wsl://[Distro]` or `--host ssh://[user@]host[:port]`
+(or BEAGLE_HOST). `exec`, `var`, `list`, `status` alone, `widget <id>`, `send`, `report` and
+`term split` go to the window: it must be running, and they take no `--host`. A few more commands
+take no `--host` (a command's `--help` lists its flags). Output is JSON unless a command says
+otherwise; the exit status carries the outcome.
 
 ## What works here
 
@@ -79,6 +87,10 @@ wait exits 0 when the state is reached, 124 on timeout, 125 when there is no suc
     bctl op wait <id> --timeout 300
     bctl op cancel <id>
 
+If the session server stops while it runs, it stays ended (state `cut-off`, `op wait` exits 122) and never runs again
+by itself. `--rerun` asks for that, for something meant to keep running or safe to run twice. See the
+beagleterm-operations skill.
+
 ## Message another process
 
     bctl msg list                        # every process you can message, with its state
@@ -100,6 +112,11 @@ This host may be in another zone than the person reading. Write local times with
 `Z` or UTC, in anything a person reads. In a notice or a surface write a `time:` link
 instead (`[19:55 UTC](time:2026-12-23T19:55:00Z)`): each window shows it as its reader's own time. `BEAGLE_TIME_ZONE`, `BEAGLE_LOCALE` and `BEAGLE_HOUR_CYCLE`
 hold the same values as they were when the terminal opened.
+
+## Pages close by themselves
+
+A page or panel you post closes itself once the user has answered it, and its answer stays in the history. One nobody
+answered stays. Keep an answered one only for a reason you state: `bctl surface post ... --keep "<why>"`.
 
 ## Wait for what happens next
 

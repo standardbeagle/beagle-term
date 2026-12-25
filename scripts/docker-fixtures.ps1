@@ -19,12 +19,25 @@ function Enable-TmanRunIdInWsl {
     $env:WSLENV = (@('TMAN_RUN_ID/u') + $rest) -join ':'
 }
 
+# The path as WSL spells it. wsl.exe can fail for a moment (its service is busy or starting) and then prints its own message to
+# stdout, in UTF-16: put into a command line unread, its NULs cut the line off, and bash says only "unexpected EOF".
+function ConvertTo-WslPath([string]$Path) {
+    for ($try = 1; ; $try++) {
+        $said = ((& wsl.exe wslpath -a ($Path -replace '\\', '/')) -join ' ').Replace([string][char]0, '').Trim()
+        if ($LASTEXITCODE -eq 0 -and $said.StartsWith('/')) { return $said }
+        if ($try -ge 4) { throw "WSL could not say where $Path is (exit $LASTEXITCODE): $said" }
+        Write-Host "[fixtures] WSL did not answer (exit $LASTEXITCODE): $said; asking again in 5 s" -ForegroundColor Yellow
+        Start-Sleep -Seconds 5
+    }
+}
+
 # Runs <fixture>/<script> (ssh|docker, setup.sh|teardown.sh) in WSL; returns its exit code.
 # The run id is also exported explicitly in the command: WSLENV is what the playwright children
 # rely on, this is what the fixture scripts rely on.
 function Invoke-FixtureScript([string]$Fixture, [string]$Script, [string[]]$ScriptArgs = @()) {
     $dir = Join-Path $script:FixturesRoot $Fixture
-    $wslDir = ((& wsl.exe wslpath -a ($dir -replace '\\', '/')) -join '').Trim()
+    try { $wslDir = ConvertTo-WslPath $dir }
+    catch { Write-Host "[fixtures] $($_.Exception.Message)" -ForegroundColor Red; return 1 }
     $command = "export TMAN_RUN_ID='$env:TMAN_RUN_ID'; cd '$wslDir' && bash $Script $($ScriptArgs -join ' ')"
     # To the console, not the pipeline: callers read only the exit code.
     & wsl.exe bash -lc $command | Out-Host

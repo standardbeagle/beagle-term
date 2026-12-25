@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"time"
 )
 
@@ -52,6 +53,7 @@ func noticeMCPTools() []mcpTool {
 				"project":   str("A project key, name or path. Default: the project of your working directory."),
 				"scope":     {"type": "string", "enum": []string{"project", "host"}, "description": "project (default) | host: about this machine as a whole (its server, its disk), filed in the host's own queue. A host notice names no project."},
 				"demand":    {"type": "string", "enum": []string{"ambient", "outcome", "decide", "blocked"}, "description": "What it asks of the user, which decides where the window shows it: ambient (only in its queue and history), outcome (To review), decide or blocked (Needs you). Default: from kind."},
+				"terminal":  str(aboutTerminal),
 				"question": map[string]any{
 					"type": "object",
 					"description": "Makes it a question (kind action). {options: [{id, label, detail?, preview?, previewMarkdown?}] (up to 8; id like an " +
@@ -65,14 +67,15 @@ func noticeMCPTools() []mcpTool {
 					"type": "array",
 					"description": "Up to 8 buttons: [{id, label, effect}]. id: A-Z a-z 0-9 _ . - (64); label up to 80. " +
 						"effect: event (default; the press is reported to you only), open-panel:<id>, " +
-						"open-file:<path>[:<line>], command:<command line> (reported to you; the window never runs it). open-file is also opened in the viewer.",
+						"open-file:<path>[:<line>] (also opened in the viewer), open-terminal:<%N|process id|name> (the window also goes there), " +
+						"command:<command line> (reported to you; the window never runs it).",
 					"items": map[string]any{"type": "object"},
 				},
 			}),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				p := noticePost{Project: strArg(a, "project"), Kind: strArg(a, "kind"), Severity: strArg(a, "severity"),
 					Category: strArg(a, "category"), Key: strArg(a, "key"), Title: strArg(a, "title"),
-					Summary: strArg(a, "summary"), Scope: strArg(a, "scope"), Demand: strArg(a, "demand"),
+					Summary: strArg(a, "summary"), Scope: strArg(a, "scope"), Demand: strArg(a, "demand"), Terminal: strArg(a, "terminal"),
 					Body: strArg(a, "body"), HTML: strArg(a, "html")}
 				if f := strArg(a, "html_file"); f != "" {
 					if p.HTML != "" {
@@ -140,7 +143,7 @@ func noticeMCPTools() []mcpTool {
 					if err != nil {
 						return "", err
 					}
-					return fmt.Sprintf(`{"posted":%s,"answer":%s}`, posted, answer), nil
+					return fmt.Sprintf(`{"posted":%s,"answer":%s}`, withTerminalNote(params, posted), answer), nil
 				})
 			},
 		},
@@ -161,10 +164,12 @@ func noticeMCPTools() []mcpTool {
 				}
 				if env := s.pqEnv(a); env != nil && isRoundID(id) {
 					_, r, err := pqWaitRound(id, waitDuration(numArg(a, "wait_seconds", 0)), env)
-					if err != nil {
+					if err == nil {
+						return roundWaitWire(r, nil)
+					}
+					if !roundUnknown(err) {
 						return "", err
 					}
-					return roundWaitWire(r, nil)
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
 					return noticeWait(c, id, numArg(a, "wait_seconds", 0))
@@ -179,6 +184,7 @@ func noticeMCPTools() []mcpTool {
 				"project": str("A project key, name or path. Default: the project of your working directory."),
 				"all":     flag("Every project on this host."),
 				"unread":  flag("Only notices the user has not read."),
+				"closed":  flag("The questions that have ended instead, each with how (ended): answered, dismissed, withdrawn or poster-gone."),
 				"limit":   num("At most this many (1-500)."),
 			}),
 			Annotations: readOnly,
@@ -194,16 +200,57 @@ func noticeMCPTools() []mcpTool {
 				if boolArg(a, "unread") {
 					params["unread"] = true
 				}
+				if boolArg(a, "closed") {
+					params["closed"] = true
+				}
 				if n := numArg(a, "limit", 0); n > 0 {
 					if n > noticeMaxListed {
 						n = noticeMaxListed
 					}
 					params["limit"] = int(n)
 				}
-				return noticeCall(s, a, "notice.list", params)
+				listed, err := noticeCall(s, a, "notice.list", params)
+				if err == nil && boolArg(a, "closed") && !allEnded(listed) {
+					return "", errors.New("this host's server is too old to list closed questions")
+				}
+				return listed, err
+			},
+		},
+		{
+			Name: "notice_takeover",
+			Description: "You go on with the work of an agent that ENDED, in another conversation: ask the user whether you get " +
+				"its open questions, the answers it has not read and its messages, instead of asking them again. The user sees one " +
+				"card that names you both, and decides; nothing is yours before. A message in your mailbox says how it ended. " +
+				"An agent that was resumed gets them by itself: do not call this for your own conversation. " +
+				"Returns {asked, noticeId, title, hint}.",
+			InputSchema: schema(map[string]map[string]any{
+				"id": str("The id of any one question that agent asked (notice_list)."),
+			}, "id"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				id := strArg(a, "id")
+				if id == "" {
+					return "", errors.New("id is required")
+				}
+				return noticeCall(s, a, "notice.takeOver", map[string]any{"id": id})
 			},
 		},
 	}
+}
+
+// allEnded: every notice of a reply says how it ended. A server from before {closed} lists the open ones instead.
+func allEnded(listed string) bool {
+	var reply struct {
+		Notices []noticeWire `json:"notices"`
+	}
+	if json.Unmarshal([]byte(listed), &reply) != nil {
+		return false
+	}
+	for _, n := range reply.Notices {
+		if n.Ended == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func noticeCall(s *mcpServer, a map[string]any, method string, params map[string]any) (string, error) {
@@ -212,8 +259,43 @@ func noticeCall(s *mcpServer, a map[string]any, method string, params map[string
 		if err != nil {
 			return "", errors.New(noticeRefusalText(err))
 		}
-		return string(r), nil
+		return withTerminalNote(params, r), nil
 	})
+}
+
+// aboutTerminal describes the terminal argument of every tool that posts something for the user.
+const aboutTerminal = "The terminal this is about, when it is not yours: %N, a process id or a name. \"Go to terminal\" then goes there " +
+	"and says its name. Name it whenever you ask the user to do something in another terminal. One that does not run is an error."
+
+// terminalTooOld is said when a daemon took a post and not the terminal it is about: an older one ignores the field.
+const terminalTooOld = "the session server is older than \"terminal\": this was posted, but \"Go to terminal\" leads to YOUR terminal. " +
+	"Say in the text which terminal you mean."
+
+// terminalNotTaken reports whether params named a terminal and the record the daemon answered with has none.
+func terminalNotTaken(params map[string]any, reply []byte) bool {
+	if name, _ := params["terminal"].(string); name == "" {
+		return false
+	}
+	type record struct {
+		Terminal json.RawMessage `json:"terminal"`
+	}
+	var r struct{ Notice, Surface record }
+	if json.Unmarshal(reply, &r) != nil {
+		return false
+	}
+	taken := func(x record) bool { return len(x.Terminal) > 0 && string(x.Terminal) != "null" }
+	return !taken(r.Notice) && !taken(r.Surface)
+}
+
+// withTerminalNote adds the note to a tool's reply, for an author who sees nothing else.
+func withTerminalNote(params map[string]any, reply []byte) string {
+	var m map[string]json.RawMessage
+	if !terminalNotTaken(params, reply) || json.Unmarshal(reply, &m) != nil {
+		return string(reply)
+	}
+	m["warning"], _ = json.Marshal(terminalTooOld)
+	out, _ := json.Marshal(m)
+	return string(out)
 }
 
 // answerComesHint is where an answer goes when the asker does not wait (AnswerMail.ComesHint in the daemon).
@@ -263,8 +345,45 @@ func noticeWait(c *Client, id string, seconds float64) (string, error) {
 	return string(r), nil
 }
 
+var noticeQuestionFields = []string{"options", "recommended", "multiple", "free_text", "freeText"}
+
+// noticeQuestionFieldFor names the field meant by some that are often sent instead.
+var noticeQuestionFieldFor = map[string]string{"choices": "options", "items": "options", "recommendation": "recommended",
+	"default": "recommended", "multi": "multiple", "allowOther": "free_text", "allow_other": "free_text", "text": "free_text"}
+
+// checkNoticeQuestionFields refuses a field a notice's question does not have, naming the right one: ignored, it left the
+// agent believing it was honoured.
+func checkNoticeQuestionFields(q map[string]any) error {
+	names := make([]string, 0, len(q))
+	for k := range q {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		switch {
+		case contains(noticeQuestionFields, k):
+			continue
+		case k == "optional" || k == "required" || k == "skippable":
+			return fmt.Errorf("unknown field %q in question: a notice asks one question, and the user may always dismiss it; "+
+				"to ask several with an optional one among them use interview_ask (required: false)", k)
+		case k == "title" || k == "question" || k == "prompt" || k == "body":
+			return fmt.Errorf("unknown field %q in question: the notice's own title is the question, and its body the context", k)
+		}
+		if right := nearestField(k, noticeQuestionFields, noticeQuestionFieldFor); right != "" {
+			return fmt.Errorf("unknown field %q in question: use %q", k, right)
+		}
+		return fmt.Errorf("unknown field %q in question: it takes options, recommended, multiple, free_text", k)
+	}
+	return nil
+}
+
 // questionArg reads an MCP question object ({options, recommended, multiple, free_text}).
 func questionArg(raw any) (*noticeQuestion, error) {
+	if m, ok := raw.(map[string]any); ok {
+		if err := checkNoticeQuestionFields(m); err != nil {
+			return nil, err
+		}
+	}
 	b, _ := json.Marshal(raw)
 	var in struct {
 		Options     []noticeOption  `json:"options"`

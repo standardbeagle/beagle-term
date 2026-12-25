@@ -21,13 +21,23 @@ The Windows app updates itself from signed releases. Nothing is applied without 
   The public key is `UpdateTrust.PublicKeySpkiBase64`; the private key is the `BEAGLE_UPDATE_SIGNING_KEY` secret.
   **Losing the private key strands every install** (they can never accept another update): keep an offline backup.
 - **Schedule:** one check 45 s after launch, then every 6 h (`UpdateService`). A failed check is quiet and retried.
-- **UI:** a status-bar button — *Update to X* (downloads) → *Restart to update* (asks twice). The restart ends the
-  local session daemon, because it holds the install directory open; that is why it is an explicit act.
+- **UI:** a status-bar button: *Update to X* (downloads), then *Restart to update*. Programs in local terminals keep running:
+  the local session server runs from its own copy of the build (`ServerImage`), so the install directory can be replaced under
+  it, and the new app upgrades it live. A server that does run from the install directory (the copy could not be made,
+  `BEAGLE_SERVER_IMAGE=off`, or a build from before the copies started it) holds it open and is stopped first, which ends the
+  local sessions. The button then says so and asks a second time (`InstallHolders`, `UpdateState.EndsSessions`).
+  `installer-smoke.yml` replaces the directory with a run's own package while a program runs.
+  The updater does end every program that was started from the install directory. That includes BeagleTerm's own tools in a
+  terminal, such as an agent's `bctl mcp` or a waiting `bctl events watch`, and a command wrapped in `bctl` may end with it.
+- **When it does not go in:** Windows refuses to replace the directory while a program has a file in it open or a terminal's
+  current folder is in it. The updater then starts the old version again, and that one says so (`UpdateAttempt`).
 
 ## Remote hosts (WSL / SSH)
 
 Nothing extra. The updated GUI carries the new session-server payloads; the next connect to a host sees a different
-payload hash and redeploys through the existing replace-the-server flow (`IServerReplacementConfirmer`).
+payload hash and upgrades the session server live without prompting when nothing on the host would be cut off. By
+default, a prompt (`IServerReplacementConfirmer`) appears when work would be cut off or a live upgrade is refused.
+Set `BEAGLE_UPGRADE_ASK=always` to require confirmation for every upgrade of a running session server.
 
 ## Shipping a release
 
@@ -62,8 +72,8 @@ up a release.
 For a stable tag, the Windows job writes the three winget manifests for `StandardBeagle.BeagleTerm`
 (`scripts/winget-manifest.ps1`: installer type `exe`, per-user scope, `--silent`, the Setup.exe URL on the releases
 repository and its SHA-256) and uploads them as the run's `winget-manifests-<version>` artifact, laid out as
-`manifests/s/StandardBeagle/BeagleTerm/<version>/` exactly as in microsoft/winget-pkgs. Nothing is submitted
-automatically. To submit:
+`manifests/s/StandardBeagle/BeagleTerm/<version>/` exactly as in microsoft/winget-pkgs. When `WINGET_TOKEN` is
+set, the `winget` job submits the PR itself. Without `WINGET_TOKEN`, nothing is submitted; to submit by hand:
 
 1. Download the artifact: `gh run download <run-id> -n winget-manifests-<version> -D winget`.
 2. Test it on Windows: `winget validate winget/manifests/s/StandardBeagle/BeagleTerm/<version>`, then

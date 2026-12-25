@@ -31,6 +31,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private readonly GitWorktreeOps _worktrees;
     private readonly GitHistoryPreviewService _history = new();
     private readonly TaskWorktreeRegistry _taskWorktrees;
+    private readonly HistoryDraftStore _drafts;
     private readonly Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> _writeFile;
     private readonly Func<string, CancellationToken, Task<GitCwdAuthority?>> _authorizeCwd;
 
@@ -38,8 +39,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
 
     internal GitRpcHandler() : this(new GitService(), WriteContainedFile, null, true) { }
 
-    /// <summary>The daemon's handler: task bindings persist in <paramref name="taskWorktrees"/>. Tests use the parameterless one, which keeps them in memory and never touches the developer's data directory.</summary>
-    internal GitRpcHandler(TaskWorktreeRegistry taskWorktrees) : this(new GitService(), WriteContainedFile, null, true, taskWorktrees) { }
+    /// <summary>The daemon's handler: task bindings persist in <paramref name="taskWorktrees"/> and history edits in <paramref name="drafts"/>. Tests use the parameterless one, which keeps them in memory and never touches the developer's data directory.</summary>
+    internal GitRpcHandler(TaskWorktreeRegistry taskWorktrees, HistoryDraftStore? drafts = null)
+        : this(new GitService(), WriteContainedFile, null, true, taskWorktrees, drafts) { }
 
     internal GitRpcHandler(GitService git) : this(git, WriteContainedFile, null, false) { }
 
@@ -60,8 +62,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private GitRpcHandler(GitService git,
         Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> writeFile,
         Func<string, CancellationToken, Task<GitCwdAuthority?>>? authorizeCwd, bool useProductionAuthority,
-        TaskWorktreeRegistry? taskWorktrees = null)
+        TaskWorktreeRegistry? taskWorktrees = null, HistoryDraftStore? drafts = null)
     {
+        _drafts = drafts ?? new HistoryDraftStore(null);
         _taskWorktrees = taskWorktrees ?? new TaskWorktreeRegistry();
         _git = git;
         _worktrees = new GitWorktreeOps(git);
@@ -124,7 +127,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
         GitCapabilityMethods.WorktreeList, GitCapabilityMethods.WorktreeStatus,
         GitCapabilityMethods.WorktreeAdd, GitCapabilityMethods.WorktreeRemove,
         GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete, GitCapabilityMethods.Dag,
-        GitCapabilityMethods.HistoryPreview
+        GitCapabilityMethods.HistoryPreview, GitCapabilityMethods.HistoryEdit, GitCapabilityMethods.HistoryGoTo
     ];
 
     internal static IReadOnlyList<string> ValidatedMethods { get; } = AllMethods;
@@ -186,9 +189,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.StashList => new { entries = await _git.ListStash(P<GitCwdRequest>(parameters).Cwd, ct) },
             var m when m == GitCapabilityMethods.StashShow => await StashShow(parameters, ct),
             var m when m == GitCapabilityMethods.StashPush => await StashPush(parameters, ct),
-            var m when m == GitCapabilityMethods.StashPop => await StashCommand(parameters, (p, i) => _git.PopStash(p.Cwd, i, ct)),
-            var m when m == GitCapabilityMethods.StashDrop => await StashCommand(parameters, (p, i) => _git.DropStash(p.Cwd, i ?? 0, ct)),
-            var m when m == GitCapabilityMethods.StashApply => await StashCommand(parameters, (p, i) => _git.ApplyStash(p.Cwd, i, ct)),
+            var m when m == GitCapabilityMethods.StashPop => await StashCommand(parameters, (p, i) => _git.PopStash(p.Cwd, i, ct), ct),
+            var m when m == GitCapabilityMethods.StashDrop => await StashCommand(parameters, (p, i) => _git.DropStash(p.Cwd, i ?? 0, ct), ct),
+            var m when m == GitCapabilityMethods.StashApply => await StashCommand(parameters, (p, i) => _git.ApplyStash(p.Cwd, i, ct), ct),
             var m when m == GitCapabilityMethods.Reflog => new { entries = await Count(parameters, _git.GetReflog, ct) },
             var m when m == GitCapabilityMethods.TagList => new { tags = await _git.ListTags(P<GitCwdRequest>(parameters).Cwd, ct) },
             var m when m == GitCapabilityMethods.TagCreate => await CreateTag(parameters, ct),
@@ -208,6 +211,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.MergeState => await MergeState(parameters, ct),
             var m when m == GitCapabilityMethods.RebaseState => await RebaseState(parameters, ct),
             var m when m == GitCapabilityMethods.HistoryPreview => await HistoryPreview(parameters, ct),
+            var m when m == GitCapabilityMethods.HistoryEdit => HistoryEdit(P<GitHistoryEditRequest>(parameters)),
+            var m when m == GitCapabilityMethods.HistoryGoTo => HistoryGoTo(P<GitHistoryGoToRequest>(parameters)),
             var m when m == GitCapabilityMethods.ConflictFile => await Conflict(parameters, ct),
             var m when m == GitCapabilityMethods.Merge => await Merge(parameters, ct),
             var m when m == GitCapabilityMethods.MergeAbort => await CwdBasic(parameters, _git.MergeAbort, ct),
@@ -377,6 +382,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.Blame => P<GitBlameRequest>(parameters),
             var m when m == GitCapabilityMethods.Dag => P<GitDagRequest>(parameters),
             var m when m == GitCapabilityMethods.HistoryPreview => P<GitHistoryPreviewRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryEdit => P<GitHistoryEditRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryGoTo => P<GitHistoryGoToRequest>(parameters),
             var m when m is GitCapabilityMethods.StashShow or GitCapabilityMethods.StashPop
                 or GitCapabilityMethods.StashDrop or GitCapabilityMethods.StashApply => P<GitIndexRequest>(parameters),
             var m when m == GitCapabilityMethods.StashPush => P<GitStashPushRequest>(parameters),
@@ -756,7 +763,38 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 break;
             case GitBranchCreateRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
             case GitBranchDeleteRequest p: Required(p.Cwd, "cwd"); Required(p.Name, "name"); break;
+            case GitHistoryEditRequest p: Required(p.Cwd, "cwd"); HistoryEditIsValid(p); break;
             case GitCwdRequest p: Required(p.Cwd, "cwd"); break;
+        }
+    }
+
+    /// <summary>Hashes only, each once: a plan never carries text that git could read as something else.</summary>
+    private static void HistoryEditIsValid(GitHistoryEditRequest p)
+    {
+        Required(p.Name, "name");
+        if (p.Name.Length > 200 || p.Name.Any(char.IsControl)) throw new GitRequestValidationException("'name' must be one short line");
+        // More than the preview handles, because the branch can lose commits after the draft was made.
+        const int maxCommits = 2 * GitHistoryPreviewService.MaxCommits;
+        if (p.Steps is null || p.Dropped is null || p.Steps.Count > maxCommits || p.Steps.Any(s => s is not { Count: > 0 }))
+            throw new GitRequestValidationException("'steps' must name the commits to keep");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var hash in p.Steps.SelectMany(s => s).Concat(p.Dropped))
+        {
+            if (hash is not { Length: 40 or 64 } || !hash.All(char.IsAsciiHexDigitLower) || !seen.Add(hash) || seen.Count > maxCommits)
+                throw new GitRequestValidationException("a commit in 'steps' or 'dropped' is not a full hash, or is there twice");
+        }
+        // Bounded because every version of a draft keeps its own copy.
+        const int maxMessage = 64 * 1024, maxMessages = 256 * 1024;
+        long length = 0;
+        foreach (var message in p.Messages ?? [])
+        {
+            // Each hash once: Remove fails for the second, and for one the plan does not name.
+            if (message?.Hash is null || !seen.Remove(message.Hash))
+                throw new GitRequestValidationException("a commit in 'messages' is not in 'steps' or 'dropped', or is there twice");
+            Required(message.Text, "text");
+            if (message.Text.Contains('\0')) throw new GitRequestValidationException("a commit message cannot contain a NUL character");
+            if (message.Text.Length > maxMessage || (length += message.Text.Length) > maxMessages)
+                throw new GitRequestValidationException("the commit messages are too long");
         }
     }
 
@@ -831,7 +869,17 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private async Task<object> Blame(JsonElement? x,CancellationToken ct){var p=P<GitBlameRequest>(x);var r=await _git.GetBlame(p.Cwd,p.Path,p.StartLine,p.EndLine,ct);return new{path=r.Path,lines=r.Lines,authors=r.Authors};}
     private async Task<object> StashShow(JsonElement? x,CancellationToken ct){var p=P<GitIndexRequest>(x);var r=await _git.ShowStash(p.Cwd,p.Index??0,ct);return new{files=r.Files,stats=r.Stats,truncated=r.Truncated};}
     private async Task<object> StashPush(JsonElement? x,CancellationToken ct){var p=P<GitStashPushRequest>(x);return Basic(await _git.PushStash(p.Cwd,p.Message,p.IncludeUntracked,ct));}
-    private async Task<object> StashCommand(JsonElement? x,Func<GitIndexRequest,int?,Task<GitCommandResult>> f){var p=P<GitIndexRequest>(x);return Basic(await f(p,p.Index));}
+    /// <summary>Runs a stash command on the entry the caller was shown, wherever the list has moved it since.</summary>
+    private async Task<object> StashCommand(JsonElement? x, Func<GitIndexRequest, int?, Task<GitCommandResult>> f, CancellationToken ct)
+    {
+        var p = P<GitIndexRequest>(x);
+        if (string.IsNullOrEmpty(p.Hash)) return Basic(await f(p, p.Index).ConfigureAwait(false));
+        var stashes = await _git.ListStash(p.Cwd, ct).ConfigureAwait(false);
+        var entry = stashes.Find(s => string.Equals(s.Hash, p.Hash, StringComparison.OrdinalIgnoreCase));
+        return entry is null
+            ? new { success = false, error = "That stash is no longer in the list. Nothing was changed." }
+            : Basic(await f(p, entry.Index).ConfigureAwait(false));
+    }
     private static async Task<List<T>> Count<T>(JsonElement? x,Func<string,int,CancellationToken,Task<List<T>>> f,CancellationToken ct){var p=P<GitCountRequest>(x);return await f(p.Cwd,p.Count,ct);}
     private async Task<object> CreateTag(JsonElement? x,CancellationToken ct){var p=P<GitTagCreateRequest>(x);return Basic(await _git.CreateTag(p.Cwd,p.Name,p.Message,p.Hash,ct));}
     private static async Task<object> NameCommand(JsonElement? x,Func<string,string,CancellationToken,Task<GitCommandResult>> f,CancellationToken ct){var p=P<GitNameRequest>(x);return Basic(await f(p.Cwd,p.Name,ct));}
@@ -857,6 +905,13 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private async Task<object> EditTodo(JsonElement? x,CancellationToken ct)
     {
         var p = P<GitRebaseTodoRequest>(x);
+        if (p.Expected is { } expected)
+        {
+            // An edit made on an older plan would put commits that are already applied back in line.
+            var state = await _git.GetRebaseState(p.Cwd, ct).ConfigureAwait(false);
+            if (state is null || !state.Todo.Select(e => (e.Action, e.Hash)).SequenceEqual(expected.Select(e => (e.Action, e.Hash))))
+                return new { success = false, error = "The rebase has moved on since you started editing. Nothing was saved; cancel and edit the current plan." };
+        }
         var content = new StringBuilder();
         foreach (var entry in p.Entries)
             content.AppendLine($"{entry.Action} {entry.Hash} {entry.Subject}");
@@ -871,8 +926,16 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private async Task<object> HistoryPreview(JsonElement? x, CancellationToken ct)
     {
         var p = P<GitHistoryPreviewRequest>(x);
-        return await _history.PreviewAsync(p.Cwd, p.Onto, ct).ConfigureAwait(false);
+        return await _history.PreviewAsync(p.Cwd, p.Onto, ct, branch => _drafts.Get(p.Cwd, branch)).ConfigureAwait(false);
     }
+
+    private object HistoryEdit(GitHistoryEditRequest p) =>
+        DraftReply(_drafts.Edit(p.Cwd, p.Branch, p.Version, new HistoryVersion(p.Name,
+            new HistoryPlan(p.Steps, p.Dropped, [.. (p.Messages ?? []).Select(m => new HistoryMessage(m.Hash, m.Text))]))));
+
+    private object HistoryGoTo(GitHistoryGoToRequest p) => DraftReply(_drafts.GoTo(p.Cwd, p.Branch, p.Version, p.At));
+
+    private static object DraftReply((bool Accepted, HistoryDraft Draft) r) => new { accepted = r.Accepted, draft = r.Draft.State };
 
     private async Task<object> RebaseState(JsonElement? x,CancellationToken ct){var p=P<GitCwdRequest>(x);var s=await _git.GetRebaseState(p.Cwd,ct);return s is null?new{active=false}: (object)new{active=true,s.IsInteractive,s.CurrentStep,s.TotalSteps,s.CurrentCommit,s.OntoCommit,s.HeadName,s.CurrentSubject,s.OntoSubject,s.OntoName,done=s.Done.Select(e=>new{e.Action,e.Hash,e.Subject}).ToArray(),todo=s.Todo.Select(e=>new{e.Action,e.Hash,e.Subject}).ToArray()};}
 

@@ -45,6 +45,15 @@ describe('buildAppMenu', () => {
   });
 });
 
+describe('the build item', () => {
+  it('names a development build', () => {
+    const detail = (channel?: string) =>
+      buildAppMenu({ update: idle, channel }).flatMap((s) => s.items).find((i) => i.id === 'build')?.detail;
+    expect(detail('Development build, today 11:20 AM')).toBe('Development build, today 11:20 AM');
+    expect(detail()).toBe('what is running and what is coming');
+  });
+});
+
 describe('updateItem', () => {
   it('follows the update lifecycle', () => {
     expect(updateItem({ phase: 'disabled', currentVersion: '' })).toBeNull();
@@ -55,7 +64,10 @@ describe('updateItem', () => {
     expect(updateItem({ ...idle, phase: 'downloading', progress: 40 })).toMatchObject({ label: 'Downloading 40%', disabled: true });
     expect(updateItem({ ...idle, phase: 'error', error: 'The proxy p:1 refused.' })?.detail).toBe('The proxy p:1 refused.');
     expect(updateItem({ ...idle, phase: 'available', error: 'The download failed.' })?.detail).toBe('The download failed.');
-    const ready = updateItem({ ...idle, phase: 'ready', availableVersion: '1.4.2' })!;
+    const kept = updateItem({ ...idle, phase: 'ready', availableVersion: '1.4.2' })!;
+    expect(kept).toMatchObject({ label: 'Restart to update', detail: 'BeagleTerm 1.4.2 is downloaded; your terminals keep running' });
+    expect(kept.confirm).toBeUndefined();
+    const ready = updateItem({ ...idle, phase: 'ready', availableVersion: '1.4.2', endsSessions: true })!;
     expect(ready.label).toBe('Restart to update');
     expect(ready.confirm).toMatch(/Local sessions will end/);
   });

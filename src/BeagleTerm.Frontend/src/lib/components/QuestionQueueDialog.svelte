@@ -9,7 +9,8 @@
    *   - a post (an option question, a reply, an interview round, a form): `PostCard`, in place;
    *   - a surface from a host that predates posts: `SurfaceCard`;
    *   - a credential / replace question: its dialog ("Show dialog");
-   *   - a terminal or agent at a prompt (a permission, an AskUserQuestion): where it is ("Go to").
+   *   - a terminal or agent at a prompt (a permission, an AskUserQuestion): where it is ("Go to");
+   *   - what only a daemon lists (a question in a plan, an outage): one button to where it is dealt with.
    * Answering or dismissing one takes it out of the list and the next active one opens in its place
    * (`questions.svelte.ts` → `nextActiveQuestion`), with focus on its first option. Skip (Alt+S) moves
    * the one on screen to the back of this round without answering it — nothing is sent, nothing is
@@ -17,15 +18,22 @@
    * the queue says "All caught up" and closes itself. Esc, × and the backdrop are "not now": nothing
    * is sent, the questions stay.
    */
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { questionsStore } from '$lib/stores/questions.svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { railStore } from '$lib/stores/rail.svelte';
   import { performInboxAct, actGoes } from '$lib/utils/inbox-open';
+  import { attentionAct, attentionWords } from '$lib/utils/plan-overview';
+  import type { PlanAttentionItem } from '$lib/utils/project-plan';
+  import { activityClock } from '$lib/stores/activity-clock.svelte';
+  import { openPlanItem } from '$lib/stores/plan-item-open';
+  import { openAttention } from '$lib/stores/plan-open';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
   import type { InboxAct } from '$lib/utils/inbox-items';
+  import { actsOnQuestion, askedAs, createQuestionHold, surfaceAskedAs } from '$lib/utils/question-hold.svelte';
+  import QuestionChanged from './QuestionChanged.svelte';
   import PostCard from './posts/PostCard.svelte';
   import SurfaceCard from './surfaces/SurfaceCard.svelte';
   import { actLabel } from './rail/InboxLens.svelte';
@@ -76,6 +84,14 @@
     const first = FIRST_CONTROL.map((sel) => dialogEl!.querySelector<HTMLElement>(sel)).find((el) => !!el);
     (first ?? dialogEl).focus();
   }
+
+  // The question went by itself, and the user may be pressing on it still.
+  const hold = createQuestionHold();
+  $effect(() => {
+    const now = current ? { key: current.key, as: current.kind === 'post' ? askedAs(current.post) : current.kind === 'surface' ? surfaceAskedAs(current.surface) : current.key } : null;
+    const waiting = questions.items;
+    untrack(() => hold.shows(now, (key) => waiting.some((q) => q.key === key)));
+  });
 
   // A new question on screen (the next one after an answer, a dismissal or a skip): focus goes to its
   // first option, so the keyboard carries on. The first one is placed as the dialog opens, below.
@@ -132,6 +148,7 @@
       onOption: isOption(root, active)
     });
     if (!action) return false;
+    if (actsOnQuestion(action.type) && hold.blocks(event)) return true;
     const multiple = current.kind === 'post' && !!current.post.question?.multiple;
     switch (action.type) {
       case 'close':
@@ -198,6 +215,13 @@
       say: (t) => railStore.say(t),
       notice: (t) => railStore.notice(t)
     });
+  }
+
+  /** Leaves the queue only once there is something to go to. */
+  async function openListed(item: PlanAttentionItem) {
+    const why = attentionAct(item).act === 'item' ? openPlanItem(item) : await openAttention(item);
+    if (why) error = why;
+    else close();
   }
 
   onMount(() => {
@@ -280,13 +304,23 @@
           {#if current.where}<span class="where">{current.where}</span>{/if}
         </div>
       {/if}
-      <div class="qq-body" class:post={current.kind === 'post'}>
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class="qq-body" class:post={current.kind === 'post'} onclickcapture={hold.stopClick}>
         {#key current.key}
           <div class="qq-question">
           {#if current.kind === 'post'}
             <PostCard post={current.post} onError={(m) => { error = m; }} />
           {:else if current.kind === 'surface'}
             <SurfaceCard surface={current.surface} bare />
+          {:else if current.kind === 'listed'}
+            {@const item = current.item}
+            {@const act = attentionAct(item)}
+            <div class="elsewhere">
+              <p>{attentionWords(item, activityClock.now).why}</p>
+              {#if act.act}
+                <button type="button" class="go" data-testid="question-queue-go" onclick={() => openListed(item)}>{act.label}</button>
+              {/if}
+            </div>
           {:else}
             {@const act = current.entry.act ?? current.entry.open}
             <div class="elsewhere">
@@ -312,6 +346,7 @@
       </footer>
       {/if}
       {#if error}<div class="error" role="alert">{error}</div>{/if}
+      <QuestionChanged {hold} />
     </div>
   </div>
 {/if}

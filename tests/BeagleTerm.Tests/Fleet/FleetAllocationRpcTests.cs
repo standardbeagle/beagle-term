@@ -449,6 +449,56 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.Null(alloc.Holds.Get(wid));
     }
 
+    /// <summary>Runs <see cref="OnStart"/> while a hold's tman is being started: the hold is listed, and has no process yet.</summary>
+    private sealed class LauncherThatIsInterrupted : IHoldLauncher
+    {
+        public Action? OnStart { get; set; }
+        public FakeHold? Started { get; private set; }
+        public IHoldProcess? Start(string file, IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env, Action<string> onLine)
+        {
+            OnStart?.Invoke();
+            return Started = new FakeHold { Say = onLine, Args = args };
+        }
+    }
+
+    /// <summary>
+    /// A reservation has no TTL of its own: one made for a terminal whose exit was already handled held the machine's room until
+    /// the daemon ended. The exit lands once the caller was proved live, or while tman is being started.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATerminalThatExitsWhileItReserves_LeavesNoReservation(bool beforeTheHold)
+    {
+        var fake = new FakeLauncher();
+        var interrupted = new LauncherThatIsInterrupted();
+        using var known = await NewAllocations(fake);
+        var alloc = new FleetAllocations(aggregates: true, inventoryPath: null, interrupted, transportOf: s => new FakeTransport(s.Name),
+            startPolling: false, localName: "testbox");
+        var poller = alloc.Poller(alloc.LocalMachine)!;
+        poller.Run = known.Poller(known.LocalMachine)!.Run;
+        await poller.PollOnceAsync(CancellationToken.None);
+        FleetRpcHandler? h = null;
+        var token = Terminal();
+        var pid = _issued[^1];
+        void Exit()
+        {
+            if (_live.Remove(pid)) h!.OnProcessGone(pid);
+        }
+        if (!beforeTheHold) interrupted.OnStart = Exit;
+        h = new FleetRpcHandler(new FleetLeaseTable(), null, new DesktopChangeFeed(), p =>
+        {
+            var live = _live.Contains(p);
+            if (beforeTheHold) Exit();
+            return live;
+        }, _ => null, allocations: alloc);
+        using var _h = h;
+
+        Assert.Equal("no-identity", Reason(await Call(h, NewPeer(), "fleet.reserve", new { kind = "build", callerToken = token })));
+        Assert.Empty(alloc.Holds.List());
+        Assert.True(interrupted.Started!.Stopped, "its tman hold was left running");
+    }
+
     [Fact]
     public async Task TheSnapshot_IsTheReply_AndASubscriberGetsItsRev()
     {

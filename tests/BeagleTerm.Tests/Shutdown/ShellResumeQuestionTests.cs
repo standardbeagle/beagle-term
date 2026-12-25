@@ -57,6 +57,34 @@ public sealed class ShellResumeQuestionTests
         Assert.Null(rig.Shell.HeldResume);
     }
 
+    /// <summary>"Run again" (<see cref="InputPolicy.CommandAtPrompt"/>): its Enter would run whatever stands before it.</summary>
+    [Fact]
+    public async Task ACommandAtAPress_IsTypedOnlyAtAnEmptyProvenPrompt()
+    {
+        await using var rig = new Rig { Tty = AtPrompt };
+        rig.Pty.Draw("user@host:~$ ");
+        await Until(() => rig.Shell.ShellPrompt() == ShellPromptState.AtPrompt);
+        Task<InputOutcome> Press() => rig.Processes.Input.WriteAsync(rig.Shell, InputPayload.Line("npm run dev", submit: true),
+            InputPolicy.CommandAtPrompt(InputPolicy.UserKeys) with { CheckOwnership = false }, caller: null, CancellationToken.None);
+
+        rig.User("rm -rf ");
+        Assert.Equal(InputOutcome.DraftPresent, (await Press()).Reason);
+        Assert.Equal("rm -rf ", rig.Pty.Typed);
+        rig.User("\u0015"); // Ctrl+U takes the line back
+
+        rig.Tty = RunsACommand;
+        Assert.Equal(InputOutcome.NotAtPrompt, (await Press()).Reason);
+        rig.Tty = AtPrompt;
+        rig.Pty.Draw("\x1b[?1049h~\r\n~\r\n");
+        await Until(() => rig.Shell.ShellPrompt() != ShellPromptState.AtPrompt);
+        Assert.False((await Press()).Written);
+        rig.Pty.Draw("\x1b[?1049l");
+        await Until(() => rig.Shell.ShellPrompt() == ShellPromptState.AtPrompt);
+
+        Assert.True((await Press()).Written);
+        Assert.EndsWith("npm run dev\r", rig.Pty.Typed, StringComparison.Ordinal);
+    }
+
     /// <summary>Codex 1: a start-up file prints, works for seconds, then asks. It was quiet meanwhile, with nothing on the row.</summary>
     [Fact]
     public async Task AQuietStartUp_IsNoPrompt()
@@ -564,7 +592,7 @@ public sealed class ShellResumeQuestionTests
         await using var rig = new Rig();
         var ledger = rig.UseLedger();
         var mine = rig.Processes.Ledger!;
-        mine.Hold(rig.Shell.Id, new HeldShellResume(Decision, Decision.ShellResume!));
+        mine.Hold(rig.Shell.Id, new HeldShellResume(Decision, Decision.ShellResume!), shell: true);
         mine.Record(ShutdownPlanner.ActionStop, [new LedgerTerminal(rig.Shell.Id, ActivityClassifier.Idle, "claude", "bash") { ShellResume = Decision.ShellResume }]);
         if (stop != "announced") mine.Settle([rig.Shell.Id]);
         if (stop == "cancelled") mine.ForgetOwn();
@@ -709,7 +737,8 @@ public sealed class ShellResumeQuestionTests
         rig.Pty.Draw("\r\nuser@host:~$ ");
         await resume.WaitAsync(TestTimeouts.Hang);
         rig.Processes.Ledger!.Record(ShutdownPlanner.ActionStop, [seen]);
-        Assert.True(ledger("next").Take(rig.Shell.Id)!.ResumeByHand);
+        Assert.Null(ledger("next").Take(rig.Shell.Id)!.ShellResume); // the one record that has it is the lost terminal's
+        Assert.True(ledger("next").Take("p-old")!.ResumeByHand);
     }
 
     /// <summary>The same stop, but the terminal takes only part of the line: neither record types it again without the user.</summary>
