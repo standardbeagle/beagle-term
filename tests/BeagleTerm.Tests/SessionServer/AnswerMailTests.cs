@@ -14,7 +14,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// posted without a wait used to be answered into a queue nobody read: five answers sat unheard for forty minutes while their
 /// agent told the user it was waiting for them.
 /// </summary>
-public sealed class AnswerMailTests
+public sealed partial class AnswerMailTests
 {
     private static JsonElement Result(JsonElement reply, string what) => LiveUpgradeTests.Result(reply, what);
 

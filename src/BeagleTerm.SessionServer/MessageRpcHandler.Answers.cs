@@ -22,6 +22,7 @@ internal sealed partial class MessageRpcHandler
         _answerOwnerLive = isLive;
         delivery.Mail = (owner, e, post) => MailAnswer(owner, e, post, () => !isLive(owner) || surfaces.Holds(owner, e.EventId));
         surfaces.HeardActs = (_, ids) => Mailboxes.Withdraw(ids);
+        surfaces.HoldMail = Mailboxes.HoldAnswers;
         surfaces.ReleasedActs = (owner, acts) =>
         {
             foreach (var e in acts) delivery.Mailed(owner, e, null);
