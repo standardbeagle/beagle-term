@@ -630,10 +630,11 @@ export function machineRunCounts(snapshot: FleetSnapshot, machine: string): { ru
 
 /** The daemon's trend verdict in words (FleetRunStats.Trend decides it). */
 export const TREND_TEXT: Record<string, string> = {
-  'more-efficient': 'More efficient: more work done at the same or a lower wait',
-  'less-efficient': 'Less efficient: less work done, or longer waits for the same work',
+  'more-efficient': 'More efficient: more work done without clearly longer waits, or the same work with clearly shorter ones',
+  'less-efficient': 'Less efficient: clearly longer waits without more work done',
   mixed: 'Mixed: more work but longer waits, or less work with shorter waits',
-  steady: 'Steady: about the same work at about the same wait',
+  steady: 'Steady: no more work than before, and about the same waits',
+  'not-comparable': "Can't tell yet: older days may count containers' holds as runs, and the answer depends on how many",
   'not-enough-data': 'Not enough history yet to call a trend'
 };
 

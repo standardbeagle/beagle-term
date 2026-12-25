@@ -378,8 +378,10 @@ classified runs, cancelled ones included; `verdicts` are the work's result; `fai
 `unclassifiedFailures`, for older readers; the two `bookedOver…` ratios are booked over used, 1 = exact) (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
 over the host's cores, the largest any of its machines reported); `trend {verdict, windowDays,
 runsPerDayBefore/Recent, cpuHoursPerDayBefore/Recent, waitP90Before/Recent}` — the later half of the
-complete days against the earlier: `more-efficient` (more work at the same or lower p90 wait, or the
-same work at a clearly lower one), `less-efficient`, `mixed`, `steady`, or `not-enough-data`; and
+complete days against the earlier: `more-efficient` (more work without a clearly longer p90 wait, or the
+same work at a clearly shorter one; clearly is over 10% and 30 s), `less-efficient` (a clearly longer wait without
+more work), `mixed`, `steady` (no more work, about the same wait), `not-comparable` (older hours may count containers'
+holds as runs that never waited, and the verdict would differ without them), or `not-enough-data`; and
 `collection [{machine, collectedAt, attemptedAt, error, counted, behind}]`, when each machine of the inventory was last
 read; `behind` when that was over 30 minutes ago or never, so its latest work may be missing. Both views name those
 machines above the figures.
