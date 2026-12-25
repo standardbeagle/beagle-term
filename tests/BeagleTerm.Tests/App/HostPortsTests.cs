@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using BeagleTerm.App;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
