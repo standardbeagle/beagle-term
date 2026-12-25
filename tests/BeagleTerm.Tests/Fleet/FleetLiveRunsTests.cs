@@ -148,6 +148,8 @@ public sealed class FleetLiveRunsTests
         Assert.Equal("dev-setup", TmanJson.RepoOf(new Dictionary<string, string>(), "/home/u/work/core/dev-setup/"));
         Assert.Equal("proj", TmanJson.RepoOf(new Dictionary<string, string>(), @"C:\src\proj"));
         Assert.Null(TmanJson.RepoOf(new Dictionary<string, string>(), null));
+        Assert.Null(TmanJson.RepoOf(new Dictionary<string, string> { ["agentkind"] = "claude" }, "/home/u"));
+        Assert.False(TmanJson.NamesRepo(new Dictionary<string, string> { ["repo"] = "" }));
     }
 
     // ---- the efficiency view ---------------------------------------------------------------------------

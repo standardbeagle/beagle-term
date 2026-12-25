@@ -14,7 +14,7 @@
   import { allocationTitle } from '$lib/utils/fleet-view';
   import {
     bottleneckBadge, canReprioritize, canStartNow, predictedText, priorityText, projectQueues, quietMachines, RUNS_SHOWN, shownRuns, startNowOutcome, startNowQuestion, startNowStatus,
-    stepPriority, trustModes, trustModeTitle, waitedText, NO_PROJECT
+    stepPriority, trustModes, trustModeTitle, waitedText
   } from './fleet-queue-view';
 
   interface Props {
@@ -122,7 +122,7 @@
         <header class="project-head">
           <span class="project-name">{g.label}</span>
           <span class="muted">{g.runs.length} waiting{#if g.falseBottlenecks}{' '}· {g.falseBottlenecks} could start now{/if}{#if g.shortages}{' '}· {g.shortages} short of room{/if}</span>
-          {#if g.repo !== NO_PROJECT}
+          {#if g.named}
             <span class="prio-ctl" title="The project's priority: its waiting runs everywhere, and its future runs">
               <button type="button" class="fleet-btn small" data-testid="fleet-project-prio-down" disabled={busy.has(`project:${g.repo}`) || stepPriority(g.priority, -1) === null}
                 onclick={() => moveProject(g.repo, g.priority, -1)} aria-label="Lower the priority of project {g.label}">▼</button>

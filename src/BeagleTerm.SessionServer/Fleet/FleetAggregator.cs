@@ -75,6 +75,8 @@ internal sealed record FleetAllocationWire(
     // A run's group (build | test | ci | other) and its wait's attention state (FleetLiveRuns); absent on what is not a run.
     string? Group = null, string? Attention = null,
     string? Repo = null,
+    // Repo is only the name of the folder the run started in: nobody said which project it is, and no project priority reaches it.
+    bool? RepoIsFolder = null,
     // Where the run came from (FleetOrigins, docs/features/provenance.md): the terminal that started it, when known.
     FleetOriginWire? Origin = null,
     // The over-use check's inputs too: the run's process (a raised booking is held for its life) and its memory now.
@@ -253,7 +255,7 @@ internal static class FleetAggregator
                     e.Cores, e.MemMb, e.Slots, e.PeakCores, e.PeakMemMb,
                     e.QueuedAt?.ToUnixTimeMilliseconds(), e.AdmittedAt?.ToUnixTimeMilliseconds(), e.Position,
                     e.Hold, e.Service, e.Exclusive, "tman", TmanId: e.Id, Actions: ActionsOf(e, poll.State),
-                    CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo, Pid: e.Pid, CurrentMemMb: e.CurrentMemMb,
+                    CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo, RepoIsFolder: e.Repo is not null && !TmanJson.NamesRepo(e.Labels) ? true : null, Pid: e.Pid, CurrentMemMb: e.CurrentMemMb,
                     TmanParentId: e.ParentId, RunnerPid: e.RunnerPid,
                     WaitReason: waitReason,
                     PredictedWallSeconds: e.PredictedWallSeconds, PredictedRuns: e.PredictedRuns,

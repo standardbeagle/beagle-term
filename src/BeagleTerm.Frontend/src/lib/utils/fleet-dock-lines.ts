@@ -99,7 +99,7 @@ export function dockRunRows(snapshot: FleetSnapshot, surfaces: readonly string[]
       id: a.id,
       machine: a.machine,
       label: runLabel(a),
-      repo: a.repo || null,
+      repo: a.repo ? (a.repoIsFolder ? `folder ${a.repo}` : a.repo) : null,
       group: (FLEET_RUN_GROUPS as readonly string[]).includes(a.group) ? a.group : 'other',
       state: waiting ? 'waiting' : 'running',
       since: toMs(waiting ? a.queuedAt : (a.admittedAt ?? a.queuedAt)) ?? null,

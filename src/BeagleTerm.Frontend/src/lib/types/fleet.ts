@@ -273,6 +273,8 @@ export interface FleetAllocation {
   attention?: 'stalled';
   /** The run's repository: its `repo` label, else its project root's last segment. */
   repo?: string;
+  /** `repo` is only the folder it started in: nobody said which project it is, and a project priority does not reach it. */
+  repoIsFolder?: boolean;
   /** Which terminal started it, once the daemon has traced it (docs/features/provenance.md). */
   origin?: FleetOrigin;
   /** Why a waiting run is not admitted yet, in the daemon's words ("memory full", "cores full", "behind earlier runs"). */

@@ -250,7 +250,8 @@ daemon of the host they judge.
 
 The snapshot marks every allocation that is **work** with its `group` — `build`; `test` (test, lint, e2e,
 review); `ci` (kind `ci`, or labelled `runner`/`job` by a CI runner's `fleet-run hold`); `other` (`job`, `other`,
-unlabelled) — and its `repo` (the `repo` label, else the last segment of the run's project root). Work is a
+unlabelled) — and its `repo` (the `repo` label, else the last segment of the run's project root, marked `repoIsFolder`: shown as "folder x", with no project priority, since tman finds a
+project's runs by the label). Work is a
 tman run or hold, or a reservation, of any kind but `agent`/`subagent`, outside the `agents` queue, that is
 not a service (a dev server is not a build) and not a lease. The kinds `ci` and `job` are shown but never
 booked from BeagleTerm (`FleetKinds.Shown` vs `FleetKinds.All`).

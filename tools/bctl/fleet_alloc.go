@@ -223,9 +223,11 @@ type fleetAllocation struct {
 	Group      string          `json:"group"`
 	Attention  string          `json:"attention"`
 	Repo       string          `json:"repo"`
-	Stuck      *fleetStuck     `json:"stuck"`
-	Hold       bool            `json:"hold"`
-	Service    bool            `json:"service"`
+	// Repo is only the folder it started in: the run names no project.
+	RepoIsFolder bool        `json:"repoIsFolder"`
+	Stuck        *fleetStuck `json:"stuck"`
+	Hold         bool        `json:"hold"`
+	Service      bool        `json:"service"`
 	// Where the run came from, when the daemon could trace it.
 	Origin *fleetOriginView `json:"origin"`
 	// A waiter's: what its queue lacks for it, whether only bookings hold it ("false") or the room is not there
@@ -401,7 +403,7 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 	for _, a := range allocs {
 		what := firstNonEmpty(a.AgentLabel, a.Name, a.Program, a.Reason)
 		if a.Repo != "" {
-			what += " " + a.Repo
+			what += " " + repoCell(a)
 		}
 		state := a.State
 		if a.State == "waiting" && a.Position != nil {
@@ -413,6 +415,14 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 	if s.Omitted > 0 {
 		fmt.Fprintf(w, "%d more not shown: the daemon lists %d at most\n", s.Omitted, len(s.Allocations))
 	}
+}
+
+// repoCell is the project a run says it is, or the folder it started in, called one.
+func repoCell(a fleetAllocation) string {
+	if a.RepoIsFolder {
+		return "folder " + a.Repo
+	}
+	return a.Repo
 }
 
 // costCell is what a run books: cores and memory, and its slots where it books any (tman sends 0 for a run that books none).
