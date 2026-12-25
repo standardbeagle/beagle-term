@@ -445,7 +445,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void RecordLocked(string state, bool stated = false)
     {
         if (_handedState == state) return;
-        Volatile.Write(ref _handedState, state);
+        lock (_answeredBy)
+        {
+            if (state == ActivityClassifier.NeedsInput)
+            {
+                _asks++;
+                _answered = 0;
+                _answeredBy.Clear();
+            }
+            Volatile.Write(ref _handedState, state);
+        }
         _activityChanges = new(_activityChanges.All + 1, _activityChanges.Stated + (stated ? 1 : 0));
         SignalActivityChange();
     }
@@ -2453,6 +2462,42 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     private readonly AnsweredQuestions _answeredQuestions = new();
 
+    /// <summary>The questions so far, and who has typed how many answering keys since the last one began (<see cref="TypingPlace"/>).</summary>
+    private readonly Dictionary<string, long> _answeredBy = new(StringComparer.Ordinal);
+    private long _asks, _answered;
+
+    private void ObserveKeys(ReadOnlySpan<byte> bytes, bool fromUser, string? typist)
+    {
+        lock (_answeredBy)
+        {
+            var before = Draft.AnswerSeq;
+            if (fromUser) Draft.ObserveUser(bytes);
+            else Draft.ObserveOther(bytes);
+            var answers = Draft.AnswerSeq - before;
+            _answered += answers;
+            if (typist is null || answers == 0) return;
+            // Forgotten, a block's own keys count as another's: it is asked, and nothing goes astray.
+            if (_answeredBy.Count >= TypedKeys.MaxTypists && !_answeredBy.ContainsKey(typist)) _answeredBy.Clear();
+            _answeredBy[typist] = _answeredBy.GetValueOrDefault(typist) + answers;
+        }
+    }
+
+    /// <summary>
+    /// The question <paramref name="typist"/> is typing at, another one once anybody else has answered it. It stays theirs when
+    /// their own keys end it: they arrive in order, and the rest of a word belongs with its first letter. The count is mixed, or it
+    /// would tell how long somebody's password was.
+    /// </summary>
+    private string AsksNow(string? typist)
+    {
+        lock (_answeredBy)
+        {
+            var asks = _handedState == ActivityClassifier.NeedsInput;
+            if (typist is null) return asks ? "asks" : "runs";
+            var own = _answeredBy.GetValueOrDefault(typist);
+            return asks || (_asks > 0 && own > 0 && own == _answered) ? $"asks{HashCode.Combine(_asks, _answered - own):x}" : "runs";
+        }
+    }
+
     /// <summary>Inputs between their first byte and the <see cref="Draft"/> knowing of them.</summary>
     private int _inputsUnderWay;
 
@@ -2498,13 +2543,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var (answers, interrupts) = (Draft.AnswerSeq, Draft.InterruptSeq);
         if (!fromUser)
         {
-            Draft.ObserveOther(bytes);
+            ObserveKeys(bytes, fromUser: false, typist);
             if (Draft.InterruptSeq != interrupts) _pump.StopWaitingForBacklog();
             SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
             return partly;
         }
         var before = Draft.UserInputSeq;
-        Draft.ObserveUser(bytes);
+        ObserveKeys(bytes, fromUser: true, typist);
         if (Draft.InterruptSeq != interrupts) _pump.StopWaitingForBacklog();
         SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
         if (Draft.UserInputSeq == before || UserTyped is not { } typed) return partly;
@@ -2671,7 +2716,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         public int? Unread() => process.UnreadNow();
         public bool EchoesItself() => UnreadTerminal.Mode(process._connection) is { Visible: true } or { HidesLine: true } || !process.IsRunning;
         public string Shows() => process.TypingShows(process.LineIsProven(process._lineBegunBy));
-        public string? Place() => process.TypingPlace();
+        public string? Place(string? typist) => process.TypingPlace(typist);
         public Task TellAsync(string notification) =>
             process._pump.Client is { } client ? client.WriteLineAsync(notification, CancellationToken.None) : Task.CompletedTask;
     }
@@ -2760,13 +2805,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal Func<int?>? ForegroundReader { get; set; }
 
     /// <summary>
-    /// What a key typed now would go to: the program in front, whether it is asking something, and which question that is, counted by the
-    /// answers so far. Null where that cannot be told. Keys that waited are typed only into the place they were meant for.
+    /// What a key typed now would go to: the program in front, and whether it is asking something. Null where that cannot be told.
+    /// Keys that waited are typed only into the place they were meant for. For a <paramref name="typist"/> it also says which question.
     /// </summary>
-    internal string? TypingPlace()
+    internal string? TypingPlace(string? typist = null)
     {
         if (!IsRunning || (ForegroundReader is { } read ? read() : _foreground?.Leader()) is not { } leader) return null;
-        var asks = ShowsSecretPrompt() ? "secret" : _lastClassified?.State == ActivityClassifier.NeedsInput ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"asks{AnswersRead}") : "runs";
+        // As it is reported, not as the screen reads: an agent may state its questions itself.
+        var asks = ShowsSecretPrompt() ? "secret" : AsksNow(typist);
         return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{leader}.{asks}");
     }
 

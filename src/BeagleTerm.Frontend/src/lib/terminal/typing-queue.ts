@@ -111,6 +111,8 @@ export interface TypingQueueView {
   mayBeTyped: boolean;
   /** Characters thrown away last, which {@link TypingQueue.bringBack} returns. The note offers it while there are any. */
   thrown: number;
+  /** How often text was thrown away, also text that can't be brought back. */
+  discards: number;
 }
 
 export interface TypingQueueDeps {
@@ -178,6 +180,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   let waiting: Piece[] = [];
   let waitingLength = 0;
   let thrown: Piece[] = [];
+  let discards = 0;
   let why: AskWhy | null = null;
   let mayBeTyped = false;
   let refused = 0;
@@ -514,7 +517,10 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   /** Throws away what is still here; what is on its way cannot be called back. A second one with nothing here keeps the first's. */
   function discard(): void {
     refill();
-    if (waiting.length) thrown = waiting.filter((p) => !p.secret);
+    if (waiting.length) {
+      thrown = waiting.filter((p) => !p.secret);
+      discards++;
+    }
     setWaiting([]);
     why = null;
     mayBeTyped = false;
@@ -640,7 +646,8 @@ export function createTypingQueue(deps: TypingQueueDeps) {
       revealable: mayAsk,
       refused,
       mayBeTyped,
-      thrown: count(textOf(thrown))
+      thrown: count(textOf(thrown)),
+      discards
     };
   }
 

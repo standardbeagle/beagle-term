@@ -75,6 +75,8 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
   let untold = $state<string | null>(null);
   /** Somebody has been told that what they typed waits, so it is not theirs to lose any more. */
   let promised = false;
+  /** `discards` when the queue was last empty: with another now, not all of what was typed since is sent. */
+  let discards = 0;
   let line: string | null = null;
   /** So often the cursor has gone to another line. */
   let moves = 0;
@@ -170,8 +172,8 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
       if (next.why) holder = null;
     }
     if (next.state === 'idle') {
-      // What was thrown away meanwhile was not sent: "Undo" has it.
-      settle(next.thrown ? { kind: 'waiting' } : { kind: 'sent', whileHeld });
+      settle(next.discards === discards ? { kind: 'sent', whileHeld } : { kind: 'waiting' });
+      discards = next.discards;
       whileHeld = false;
       promised = false;
       holder = null;

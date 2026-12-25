@@ -11,7 +11,8 @@ internal interface ITypedTerminal
     /// <summary>The terminal shows typing by itself, or hides it on purpose.</summary>
     bool EchoesItself();
     string Shows();
-    string? Place();
+    /// <summary>The place it types into (<see cref="ManagedProcess.TypingPlace"/>); with <paramref name="typist"/>, as that block is told it.</summary>
+    string? Place(string? typist = null);
     /// <summary>To the window that holds the terminal.</summary>
     Task TellAsync(string notification);
 }
@@ -207,6 +208,7 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
             if (shows == "hidden") lock (_echo) _echo.BoxUnknown();
             // With nothing pending the window looks for the place itself; only what typing shows and goes to is news.
             var closes = _open && !Opens(shows);
+            place = terminal.Place(shown.Typist);
             if (!closes && !waited && shows == _toldShows && place == _toldPlace) return;
             (_toldShows, _toldPlace) = (shows, place);
             var at = follows ? TypingPoint.Of(shows, field) : null;

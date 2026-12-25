@@ -110,7 +110,7 @@ sealed class TypedShownDriver : IScenarioDriver, ITypedTerminal
     public int? Unread() => _unread.Length;
     public bool EchoesItself() => false;
     public string Shows() => "box";
-    public string? Place() => "100.runs";
+    public string? Place(string? typist) => "100.runs";
 
     public Task TellAsync(string notification)
     {

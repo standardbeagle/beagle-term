@@ -4,7 +4,7 @@ import type { TypingQueueView } from './typing-queue';
 
 const view = (over: Partial<TypingQueueView>): TypingQueueView => ({
   visible: true, state: 'sent', programLate: false, why: null, taken: 0, sent: 0, waiting: 0, since: 0, pieces: [], asked: null, at: null,
-  editable: false, revealable: false, refused: 0, mayBeTyped: false, thrown: 0, ...over
+  editable: false, revealable: false, refused: 0, mayBeTyped: false, thrown: 0, discards: 0, ...over
 });
 const said = (over: Partial<TypingQueueView>, ms: number) => {
   const w = typingWords(view(over), 'claude', ms);

@@ -47,7 +47,7 @@ internal sealed partial class ProcessRpcHandler
         {
             if (turn is null) return null;
             managed.TypedEcho.Answering(_shows = managed.AfterTypedKey(name.Typist));
-            return new { run = name.Run, through = name.Seq, shows = _shows, place = managed.TypingPlace() };
+            return new { run = name.Run, through = name.Seq, shows = _shows, place = managed.TypingPlace(name.Typist) };
         }
 
         /// <summary>The window has the answer.</summary>
@@ -87,7 +87,7 @@ internal sealed partial class ProcessRpcHandler
                 TypedVerdict.Unknown => InputRefusalCodes.TypedUnknown,
                 TypedVerdict.Taken when turn.Uncertain => InputRefusalCodes.DeliveryUncertain,
                 TypedVerdict.Write when typed.TryGetProperty("place", out var p) && p.ValueKind == JsonValueKind.String
-                    && (p.GetString()!.Length > MaxPlaceLength || managed.TypingPlace() != p.GetString()) => InputRefusalCodes.TypedElsewhere,
+                    && (p.GetString()!.Length > MaxPlaceLength || managed.TypingPlace(typist) != p.GetString()) => InputRefusalCodes.TypedElsewhere,
                 _ => null,
             };
             if (code is not null)
@@ -103,7 +103,7 @@ internal sealed partial class ProcessRpcHandler
                 await client.WriteResponseAsync(request.Id, new
                 {
                     processId = managed.Id, written = true, duplicate = true,
-                    typed = new { run, through = turn.Through, shows, place = managed.TypingPlace() },
+                    typed = new { run, through = turn.Through, shows, place = managed.TypingPlace(typist) },
                 }, ct);
                 await managed.TypedEcho.AnsweredAsync(shows);
                 return AnsweredTurn;
@@ -144,7 +144,7 @@ internal sealed partial class ProcessRpcHandler
         managed.TypedEcho.Answering(shows);
         await client.WriteResponseAsync(request.Id, new
         {
-            processId, shows, place = managed.TypingPlace(), at = managed.TypingPointNow(shows),
+            processId, shows, place = managed.TypingPlace(typist), at = managed.TypingPointNow(shows),
             shown = shown is { } s ? new { run = s.Run, through = s.Through } : null,
         }, cancellationToken);
         await managed.TypedEcho.AnsweredAsync(shows);

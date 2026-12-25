@@ -328,6 +328,15 @@ describe('terminal view', () => {
     expect(got).toEqual(['a', '\u0003']);
     expect(view.status).toBeNull();
     expect(view.typing.view).toMatchObject({ thrown: 5 });
+
+    // "Undo" still offers that one; the next line went in all the same.
+    const next = view.compose('ls');
+    for (let i = 0; i < 4; i++) {
+      answers.shift()?.({ ok: true, value: {} });
+      await flush();
+    }
+    expect(await next).toBe(true);
+    expect(view.status).toMatchObject({ kind: 'sent' });
   });
 
   it('a line that no longer fits is not kept, and its sender hears so', async () => {

@@ -152,6 +152,43 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         await UntilPrintedAsync(window, id, "deleted<N>");
     }
 
+    [SkippableFact]
+    public async Task WhatOneTypesAheadAtAQuestion_StaysWithIt()
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c", "read -r -p 'Run the tests? [y/N] ' a; echo \"ran<$a>\"; sleep 30");
+        await using var _ = window;
+        var question = await UntilAsksAsync(window, id, "Run the tests?");
+
+        foreach (var (key, i) in new[] { "y", "e", "s", "\r" }.Select((k, i) => (k, i)))
+        {
+            Assert.Equal(i + 1, TypedOf(await TypeAsync(window, id, key, i + 1, place: question)).GetProperty("through").GetInt64());
+            // The screen is read again in between, and the line no longer looks like a question.
+            await Ok(window, "process.listActivity", new { });
+        }
+        await UntilPrintedAsync(window, id, "ran<yes>");
+    }
+
+    /// <summary>An agent that says itself that it asks (OSC 7501), as agy does: nothing on its screen reads as a question.</summary>
+    [SkippableFact]
+    public async Task AnAnswerThatWaited_DoesNotGoToTheNextQuestionOfAnAgentThatStatesIt()
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c",
+            "s=$'\\e]7501;state=blocked:kind=question:app=agy\\a'; printf '%sfirst' \"$s\"; read -r a; printf '%ssecond' \"$s\"; read -r b; echo \"got<$b>\"; sleep 30");
+        await using var _ = window;
+        var first = await UntilAsksAsync(window, id, "first");
+
+        await Ok(window, "process.input", new { processId = id, data = Convert.ToBase64String("1\r"u8) });
+        var second = await UntilAsksAsync(window, id, "second");
+
+        Assert.Equal("typed-elsewhere", CodeOf(await TypeAsync(window, id, "1\r", 1, place: first)));
+        Assert.Equal(1, TypedOf(await TypeAsync(window, id, "2\r", 1, place: second)).GetProperty("through").GetInt64());
+        await UntilPrintedAsync(window, id, "got<2>");
+    }
+
     private static async Task UntilPrintedAsync(DaemonWireClient window, string processId, string text)
     {
         using var hang = TestTimeouts.HangToken();
@@ -166,7 +203,7 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         while (true)
         {
             await Ok(window, "process.listActivity", new { });
-            var place = (await Ok(window, "process.typing", new { processId })).GetProperty("place").GetString();
+            var place = (await Ok(window, "process.typing", new { processId, typist = "block-1" })).GetProperty("place").GetString();
             if (place?.Contains(".asks") == true) return place;
             await Task.Delay(20, hang.Token);
         }
