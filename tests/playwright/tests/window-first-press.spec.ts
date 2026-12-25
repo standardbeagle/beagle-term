@@ -28,7 +28,7 @@ const quote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 // Here and not in the test: one that ran out of time would leave the app and its daemon running.
 let cleanUp: (() => Promise<void>) | undefined;
 test.afterEach(async () => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   await cleanUp?.();
   cleanUp = undefined;
 });
@@ -51,20 +51,34 @@ test('the first press on a shut page does what is under it, in the app window', 
   };
   const said = (name: string) => (existsSync(temp.file(name)) ? readFileSync(temp.file(name), 'utf8').trim() : '');
   cleanUp = async () => {
-    const pids = [said('pid')].filter(Boolean);
-    for (const pid of pids) try { process.kill(Number(pid)); } catch { /* it has ended */ }
+    // By the folder's random name, which nothing but this test has in its command line or its path.
+    const ours = `function Ours { Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and
+        ($_.CommandLine -like ${quote(`*${basename(temp.path)}*`)} -or $_.ExecutablePath -like ${quote(`*${basename(temp.path)}*`)}) } }`;
+    try {
+      // The task first, or it could still start the app afterwards; then the app, known as the child of the task's script.
+      powershell(`${ours}
+        Stop-ScheduledTask -TaskName ${quote(task)} -ErrorAction Ignore
+        $end = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $end -and @(Ours | Where-Object CommandLine -like '*start.ps1*').Count) { Start-Sleep -Milliseconds 300 }
+        Unregister-ScheduledTask -TaskName ${quote(task)} -Confirm:$false -ErrorAction Ignore
+        $script = Get-Content -LiteralPath ${quote(temp.file('script'))} -ErrorAction Ignore
+        if ($script) { Get-CimInstance Win32_Process -Filter "ParentProcessId=$script AND Name='BeagleTerm.exe'" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction Ignore } }`);
+    } catch (err) { console.log(`the app may still run: ${err}`); }
+    const pids: string[] = [];
     const daemon = join(bin, 'BeagleTerm.SessionServer.exe');
     if (existsSync(daemon)) {
-      const stopped = spawnSync(daemon, ['--stop-local'], { env: { ...process.env, BEAGLE_SERVER_LOG: undefined, ...env }, timeout: 30_000, encoding: 'utf8', windowsHide: true });
+      const stopped = spawnSync(daemon, ['--stop-local', '--immediately'], { env: { ...process.env, BEAGLE_SERVER_LOG: undefined, ...env }, timeout: 30_000, encoding: 'utf8', windowsHide: true });
       pids.push(...[...(stopped.stdout ?? '').matchAll(/\(pid (\d+)/g)].map((m) => m[1]));
+      if (stopped.status !== 0 || stopped.stderr) console.log(`stopping the daemon: ${stopped.error ?? `exit ${stopped.status}`} ${(stopped.stderr ?? '').slice(-1000)}`);
     }
     await Promise.race([browser?.close().catch(() => {}), new Promise((r) => setTimeout(r, 10_000))]);
-    // They hold their files until they are gone, and a server that is still ending makes its folder again.
+    // They hold their files until they are gone, and a server that is still ending makes its folder again. The PTY host, which runs from the
+    // folder, would wait a minute for another daemon.
     try {
-      powershell(`Unregister-ScheduledTask -TaskName ${quote(task)} -Confirm:$false -ErrorAction Ignore
+      powershell(`${ours}
+        Ours | Where-Object Name -eq 'BeagleTerm.PtyHost.exe' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction Ignore }
         $end = (Get-Date).AddSeconds(30)
-        while ((Get-Date) -lt $end -and (@(Get-Process -Id ${pids.join(',') || '0'} -ErrorAction Ignore | Where-Object Id -ne 0).Count +
-          @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object CommandLine -like ${quote(`*${basename(temp.path)}*`)}).Count)) { Start-Sleep -Milliseconds 500 }`);
+        while ((Get-Date) -lt $end -and (@(Get-Process -Id ${pids.join(',') || '0'} -ErrorAction Ignore | Where-Object Id -ne 0).Count + @(Ours).Count)) { Start-Sleep -Milliseconds 500 }`);
     } finally {
       try { temp.dispose(); } finally { sockets.dispose(); }
     }
@@ -79,6 +93,7 @@ test('the first press on a shut page does what is under it, in the app window', 
     // With the user's ordinary rights: WebView2 ignores WEBVIEW2_* in an elevated process, and the box runs its tests elevated. A task that
     // needs nobody signed in (S4U) gives them, and no window. It does not inherit the environment, so it gets what the app needs, by name.
     writeFileSync(temp.file('start.ps1'), `\ufeff${Object.entries({ ...env, PATH: process.env.PATH ?? '' }).map(([k, v]) => `$env:${k} = ${quote(v)}`).join('\n')}
+Set-Content -LiteralPath ${quote(temp.file('script'))} $PID
 $app = Start-Process -FilePath ${quote(app)} -WorkingDirectory ${quote(temp.path)} -PassThru -RedirectStandardOutput ${quote(temp.file('app.txt'))} -RedirectStandardError ${quote(temp.file('app-err.txt'))}
 $null = $app.Handle
 Set-Content -LiteralPath ${quote(temp.file('pid'))} $app.Id
@@ -87,7 +102,7 @@ Set-Content -LiteralPath ${quote(temp.file('ended'))} "exit $($app.ExitCode)"
 `);
     powershell(`$ErrorActionPreference = 'Stop'
       $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ${quote(`-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${temp.file('start.ps1')}"`)}
-      $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\\$env:USERNAME" -LogonType S4U -RunLevel Limited
+      $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType S4U -RunLevel Limited
       $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 4 -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
       $null = Register-ScheduledTask -TaskName ${quote(task)} -Action $action -Principal $principal -Settings $settings
       Start-ScheduledTask -TaskName ${quote(task)}`);
@@ -109,8 +124,10 @@ Set-Content -LiteralPath ${quote(temp.file('ended'))} "exit $($app.ExitCode)"
     await firstPressLands(page, pressPoster(temp), 'app-window');
   } catch (err) {
     console.log(`started as ${said('pid') || 'nothing'}, ${said('ended') || 'not ended'}\n${said('app.txt').slice(-2000)}\n${said('app-err.txt').slice(-2000)}`);
-    for (const log of readdirSync(temp.file('debug'), { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.log')))
-      console.log(`${log}:\n${readFileSync(temp.file('debug', log), 'utf8').split('\n').filter((line) => !line.includes('[DispatchNotification]')).slice(-60).map((line) => line.slice(0, 240)).join('\n')}`);
+    try {
+      for (const log of readdirSync(temp.file('debug'), { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.log')))
+        console.log(`${log}:\n${readFileSync(temp.file('debug', log), 'utf8').split('\n').filter((line) => !line.includes('[DispatchNotification]')).slice(-60).map((line) => line.slice(0, 240)).join('\n')}`);
+    } catch (unread) { console.log(`its logs could not be read: ${unread}`); }
     throw err;
   }
 });
