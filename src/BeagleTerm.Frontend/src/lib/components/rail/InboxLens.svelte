@@ -57,7 +57,9 @@
   import { onMount, tick } from 'svelte';
   import { openNode } from '$lib/utils/rail-open';
   import type { ActivateRef } from '$lib/utils/rail-nodes';
-  import { locateOwner } from '$lib/utils/post-owner';
+  import { goToTerminal as goToTerminalOf, terminalOf as terminalOfPost, type LedTo } from '$lib/utils/post-owner';
+  import { flashTerminal } from '$lib/utils/flash-terminal';
+  import { surfaces } from '$lib/stores/surfaces.svelte';
   import { posts } from '$lib/stores/posts.svelte';
   import { createListFocus } from '$lib/utils/list-focus.svelte';
   import { registerNavView, stepIndex, type NavAnswer, type NavContext } from '$lib/stores/view-nav';
@@ -224,7 +226,7 @@
   }
 
   /** Act on the selected item. One the user cannot see selected is selected first, never acted on. */
-  async function onSelected(ctx: NavContext, act: (entry: InboxEntry) => NavAnswer): Promise<NavAnswer> {
+  async function onSelected(ctx: NavContext, act: (entry: InboxEntry) => NavAnswer | Promise<NavAnswer>): Promise<NavAnswer> {
     const all = await rows();
     const entry = all.find((e) => e.key === stop);
     if (!entry) return NOTHING;
@@ -235,23 +237,36 @@
     return act(entry);
   }
 
-  /** Where the terminal an item is about is: its asker's for a post or a review, else where opening the item goes. */
-  function placeOf(entry: InboxEntry): ActivateRef | null {
+  /** The terminal a post or a review leads to: the one it is about, else its asker's. Undefined for any other item. */
+  function ledTo(entry: InboxEntry): LedTo | undefined {
     const it = entry.item;
-    if (it.kind === 'project-notice' || it.kind === 'surface') {
-      const post = it.kind === 'project-notice' ? posts.forProject(it.windowKey).find((p) => p.id === it.noticeId) : undefined;
-      const pane = it.kind === 'surface' ? desktopStore.locateDaemonProcessPane(it.ownerProcessId) : post && locateOwner(post);
-      return pane ? { to: 'process', desktopId: pane.desktopId, processId: pane.processId } : null;
+    if (it.kind === 'surface') {
+      const about = surfaces.all.find((s) => s.ownerProcessId === it.ownerProcessId && s.id === it.surfaceId)?.terminal;
+      return about ?? { processId: it.ownerProcessId, name: null };
     }
+    const post = it.kind === 'project-notice' ? posts.forProject(it.windowKey).find((p) => p.id === it.noticeId) : undefined;
+    return post && terminalOfPost(post);
+  }
+
+  /** Where opening any other item goes. */
+  function placeOf(entry: InboxEntry): ActivateRef | null {
     const open = entry.open ?? entry.act;
     return open && 'ref' in open ? open.ref : null;
   }
 
-  function goToTerminal(entry: InboxEntry): NavAnswer {
+  async function goToTerminal(entry: InboxEntry): Promise<NavAnswer> {
+    const led = ledTo(entry);
+    if (led) {
+      const why = await goToTerminalOf(led);
+      if (why) return `"${entry.title}": ${why}`;
+      onFocusWork?.();
+      return;
+    }
     const place = placeOf(entry);
     if (!place) return `"${entry.title}" has no terminal on an open desktop`;
     // On a question's own row this is the way to its terminal: another question of that terminal does not come up over it.
     openNode(place, overlayManager, { ask: entry.item.kind === 'thread' });
+    if (place.to === 'process') flashTerminal(place);
     onFocusWork?.();
   }
 

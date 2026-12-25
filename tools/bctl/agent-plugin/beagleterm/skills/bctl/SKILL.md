@@ -36,6 +36,9 @@ the Inbox or the user's phone.
 | queue work for later | `backlog_add` | beagleterm-backlog |
 | catch up on an old branch, PR or worktree, or clean out stale ones | still needed? then drop or rebase, one `notice_post` question | beagleterm-catch-up |
 
+When what you post is about another terminal than yours, name it (`terminal` / `--terminal`): "Go to
+terminal" then goes there.
+
 Keep normal terminal output for your own working notes. Anything the user must read, answer or act
 on goes to the window too.
 

@@ -374,7 +374,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
             ? md.GetString() : null;
         return new Post("", projectKey, projectName, "action", "info", null, null, r.Title, body, null, [],
             new PostFrom(r.OwnerProcessId, r.Emitter.Name, AgentOf(r.OwnerProcessId), r.Emitter.PaneId), default, default, null, null,
-            Surface: Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions)), Thread: r.Id);
+            Surface: Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions)), Thread: r.Id) { Terminal = r.Terminal };
     }
 
     /// <summary>
@@ -434,7 +434,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     internal Post? Refreshed(SurfaceRecord r)
     {
         if (UserConsent.IsConsent(r) || Posts.OpenIn(r.OwnerProcessId, r.Id) is not { } open) return null;
-        return Posts.Refresh(open.Id, r.Title, Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions)));
+        return Posts.Refresh(open.Id, r.Title, Posts.InternSurface(r.Id, r.Kind, r.Placement, r.Data, ActionsJson(r.Actions)), r.Terminal);
     }
 
     internal static JsonElement ActionsJson(IReadOnlyList<SurfaceAction> actions) =>

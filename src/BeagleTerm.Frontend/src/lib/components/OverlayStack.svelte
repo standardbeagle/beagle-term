@@ -855,10 +855,10 @@
             attachProcessId={slot.session.init?.attachProcessId as string | undefined}
             recovered={slot.session.init?.recovered as boolean | undefined}
             resumeArgv={slot.session.init?.resumeArgv as string[] | undefined}
-            onRestart={(init) => void overlay.restartChat('claude', slot.id, {
+            onRestart={(init, how) => void overlay.restartChat('claude', slot.id, {
               ...init,
-              sessionManagerId: slot.session.init?.sessionManagerId
-            })}
+              sessionManagerId: how?.sessionManagerId ?? slot.session.init?.sessionManagerId
+            }, how)}
             onClose={() => closeChatView('claude', slot)}
             onEnd={() => overlay.closeChat('claude', slot.id)}
             onBackground={() => controlsFor(slot).dock()}

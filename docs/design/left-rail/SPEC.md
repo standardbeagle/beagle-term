@@ -1465,7 +1465,11 @@ its terminal's launch directory; resolving it records it in the registry. A reco
 - `key` — de-duplication: a post with the same project and key replaces that notice in place (same
   id, unread again, its press cleared);
 - `actions[]` — up to 8 `{id, label, effect}`; `effect` is `event`, `open-file:<path>[:<line>]`,
-  `open-panel:<id>` or `command:<line>`;
+  `open-terminal:<process id>` (posted with a `%N`, id or name; the daemon settles it), `open-panel:<id>`
+  or `command:<line>`;
+- `terminal` — the terminal it is about, when that is not the poster's: `{processId, name}`, found by the
+  daemon when it is posted (`%N`, process id or name; unknown or ambiguous refuses the post). "Go to
+  terminal" goes there and says its name;
 - `routing` — **reserved**: a per-category route (OS notification, toast, badge, silent) that
   configuration will decide. A field on the record and the wire, null until that exists; nothing sets
   or reads it yet.

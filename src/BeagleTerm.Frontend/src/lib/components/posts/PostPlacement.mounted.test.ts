@@ -234,4 +234,22 @@ describe('where a post may show', () => {
     expect(document.querySelector('[data-testid="interview-popup"]')).toBeNull();
     expect(interviewPopup.target).toBeNull();
   });
+
+  it('a card whose holder says nothing (the carousel) says itself that the terminal it is about is gone', async () => {
+    // The host answers, and knows no such terminal.
+    mockTryRequest.mockImplementation(async (type: unknown) =>
+      ({ ok: true, value: type === 'process:unplaced' ? { status: 'ok', processes: [] } : {} }));
+    const target = document.body.appendChild(document.createElement('div'));
+    const card = mount(PostCard, { target, props: { post: { ...post('n1', 'p1'), hostKey: 'local', sessionManagerId: 'sm1', terminal: { processId: 'gone', name: 'neon' } } as never } });
+    try {
+      flushSync();
+      const button = target.querySelector<HTMLButtonElement>('[data-testid="post-owner-link"]')!;
+      expect(button.textContent).toBe('Go to neon');
+      button.click();
+      await vi.waitFor(() => { flushSync(); expect(target.querySelector('[data-testid="post-refusal"]')?.textContent).toContain('“neon” is on no desktop'); });
+    } finally {
+      await unmount(card);
+      target.remove();
+    }
+  });
 });

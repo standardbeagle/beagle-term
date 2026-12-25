@@ -121,9 +121,9 @@ export function showTerminal(processId: string, opts: ShowOptions = {}): boolean
 }
 
 /** Why {@link showTerminal} could not, in the user's words. */
-export function whyNotShown(processId: string): string {
+export function whyNotShown(processId: string, name = 'It'): string {
   if (unplaced(processId)) return 'There is no open desktop to show it on. Open a new tab, then press again.';
-  return 'It is on no desktop open in this window. Its desktop may be closed: open it from the sidebar. Or it has just ended.';
+  return `${name} is on no desktop open in this window. Its desktop may be closed: open it from the sidebar. Or it has just ended.`;
 }
 
 /**
@@ -131,11 +131,15 @@ export function whyNotShown(processId: string): string {
  * the hosts — a terminal started seconds ago is not in the list this window last read. Null when it worked, otherwise
  * what to tell the user.
  */
-export async function pressShowTerminal(processId: string, show: () => boolean): Promise<string | null> {
+export async function pressShowTerminal(processId: string, show: () => boolean, name?: string): Promise<string | null> {
   if (show()) return null;
   await unplacedStore.refresh();
-  return show() ? null : whyNotShown(processId);
+  return show() ? null : whyNotShown(processId, name);
 }
+
+/** Whether {@link showTerminal} has a place to go to, as this window knows it now. */
+export const canShowTerminal = (processId: string): boolean =>
+  !!desktopStore.locateDaemonProcessPane(processId) || !!desktopStore.detachedDesktopShowing(processId) || !!unplaced(processId);
 
 /** The desktop a terminal on none would be put on, by name; null when a desktop already shows it. */
 export function wouldPlaceOn(processId: string): string | null {

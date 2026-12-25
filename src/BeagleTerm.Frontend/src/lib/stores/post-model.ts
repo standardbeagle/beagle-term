@@ -20,7 +20,7 @@ export type NoticeSeverity = 'info' | 'warning' | 'error';
 export interface NoticeAction {
   id: string;
   label: string;
-  /** `event`, `open-panel:<id>`, `open-file:<path>[:<line>]` or `command:<line>`. */
+  /** `event`, `open-panel:<id>`, `open-file:<path>[:<line>]`, `open-terminal:<process id>` or `command:<line>`. */
   effect: string;
 }
 
@@ -55,6 +55,14 @@ export interface PostAnswer {
   label: string | null;
   /** The terminal that asked ended for good before it heard this answer: the daemon kept it here. */
   neverHeard?: true;
+}
+
+/** A terminal a post or a surface says it is about, by its daemon process id and its name when it was posted. */
+export interface AboutTerminal { processId: string; name: string }
+
+export function parseAboutTerminal(v: unknown): AboutTerminal | null {
+  const t = v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
+  return typeof t.processId === 'string' && t.processId ? { processId: t.processId, name: typeof t.name === 'string' && t.name ? t.name : 'the terminal' } : null;
 }
 
 /** The surface a post was opened for (it asked by being waited on): what it showed, and its actions. */
@@ -116,6 +124,8 @@ export interface Post {
   htmlPath: string | null;
   actions: NoticeAction[];
   from: { processId: string | null; name: string | null; agent: string | null };
+  /** The terminal it is about, when its poster named one: "Go to terminal" goes there. */
+  terminal?: AboutTerminal | null;
   createdAt: string;
   updatedAt: string;
   /** When what it says now was posted: one posted again under its key keeps `createdAt`. Drafts belong to it. */
@@ -263,6 +273,7 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
         })
       : [],
     from: { processId: str(from.processId), name: str(from.name), agent: str(from.agent) },
+    terminal: parseAboutTerminal(r.terminal),
     createdAt: str(r.createdAt) ?? '',
     updatedAt: str(r.updatedAt) ?? str(r.createdAt) ?? '',
     postedAt: str(r.postedAt) ?? str(r.createdAt) ?? '',
