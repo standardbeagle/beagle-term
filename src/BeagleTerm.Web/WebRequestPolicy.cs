@@ -122,5 +122,7 @@ internal sealed partial class WebRequestPolicy
         new("Cache-Control", "no-store"),
         // The same rule as CallerAllowed, kept by the browser: no other origin embeds a script, a picture or a file from here.
         new("Cross-Origin-Resource-Policy", "same-origin"),
+        // A page that opened the app keeps no hold of its window: it cannot send the tab elsewhere later, or close it.
+        new("Cross-Origin-Opener-Policy", "same-origin"),
     ];
 }

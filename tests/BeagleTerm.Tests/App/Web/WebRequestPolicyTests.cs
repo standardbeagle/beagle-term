@@ -109,6 +109,7 @@ public class WebRequestPolicyTests
         Assert.Equal("no-referrer", headers["Referrer-Policy"]);
         Assert.Equal("DENY", headers["X-Frame-Options"]);
         Assert.Equal("same-origin", headers["Cross-Origin-Resource-Policy"]);
+        Assert.Equal("same-origin", headers["Cross-Origin-Opener-Policy"]);
         Assert.DoesNotContain(headers.Keys, k => k.StartsWith("Access-Control-", StringComparison.OrdinalIgnoreCase));
     }
 }
