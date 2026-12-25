@@ -94,7 +94,7 @@ public sealed class ProjectGoalMessageHandlerTests : IDisposable
         var (type, payload) = await SendAsync("goal:delete", """{"hostKey":"local","id":"g1","revision":3}""");
         Assert.Equal("goal:delete:error", type);
         Assert.Equal("changed", payload.GetProperty("code").GetString());
-        Assert.Equal("The goal was changed meanwhile", payload.GetProperty("message").GetString());
+        Assert.Equal("The goal was changed meanwhile", payload.GetProperty("error").GetString());
         Assert.Contains("\"revision\":4", payload.GetRawText(), StringComparison.Ordinal);
     }
 
