@@ -5,7 +5,7 @@
    */
   import { onMount } from 'svelte';
   import { compareNames, count } from '$lib/utils/formats.svelte';
-  import { cautions, isLeast, morePieces, shownOf } from '$lib/utils/plan-overview';
+  import { cautions, isAway, isLeast, morePieces, shownOf } from '$lib/utils/plan-overview';
   import { backlogOf, mergeWork, nextStep, terminalsHere } from '$lib/utils/plan-project';
   import { rangeText, silentHosts, tileState, type PlanAttentionItem } from '$lib/utils/project-plan';
   import type { PlanAxis } from '$lib/utils/plan-time';
@@ -57,8 +57,7 @@
   const name = $derived(project?.name ?? view?.name ?? 'Project');
   const sources = $derived(project ? projectPlanStore.sources(now, key) : []);
   const manyHosts = $derived(projectPlanStore.hosts.overview.length > 1);
-  const silentKeys = $derived(new Set(projectPlanStore.silent('overview').map((h) => h.hostKey)));
-  const away = $derived(project !== null && project.parts.every((p) => silentKeys.has(p.hostKey)));
+  const away = $derived(project !== null && isAway(project));
 
   const needsYou = $derived((o?.needsYou ?? []).filter((i) => i.projectKey === key));
   const forAgents = $derived((o?.forAgents ?? []).filter((i) => i.projectKey === key));

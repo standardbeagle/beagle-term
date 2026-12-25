@@ -30,7 +30,7 @@ export interface FromHost {
 export interface PlanPiece extends Omit<WorkPiece, 'terminals'>, FromHost {
   onHosts: FromHost[];
   /** Each with the host it runs on: a piece may have terminals on several. */
-  terminals: Array<PieceTerminal & Pick<FromHost, 'hostKey' | 'hostLabel'>>;
+  terminals: Array<PieceTerminal & FromHost>;
 }
 
 export interface PlanProject {
@@ -79,12 +79,13 @@ const heardNow = <T>(ok: Array<PlanHost<T> & { result: T }>) => (ok.some((h) => 
 const UNDER_WAY = new Set(['working', 'checks-running', 'in-merge-queue']);
 const isRunning = (p: WorkPiece) => UNDER_WAY.has(p.stage?.state ?? '');
 const isQueued = (p: WorkPiece) => p.stage?.state === 'queued';
+const isWaiting = (p: WorkPiece) => p.stage?.state === 'waits-for-user';
 const isUnattended = (p: WorkPiece) => p.stage?.unattended === true;
 export const isLate = (p: Pick<WorkPiece, 'late'>) => p.late?.state === 'late';
 
 /** The daemon's own order of pieces, needed again once two hosts' lists are one. */
 function pieceRank(p: WorkPiece): number {
-  return p.stage?.state === 'waits-for-user' ? 0 : isRunning(p) ? 1 : isQueued(p) ? 2 : 3;
+  return isWaiting(p) ? 0 : isRunning(p) ? 1 : isQueued(p) ? 2 : 3;
 }
 
 const byId = <T, K>(lists: T[][], id: (t: T) => K): T[] => [...new Map(lists.flat().reverse().map((t) => [id(t), t])).values()].reverse();
@@ -94,15 +95,16 @@ function mergePiece(same: PlanPiece[]): PlanPiece {
   if (same.length === 1) return same[0];
   const best = same.reduce((a, b) => ((Number(b.old ?? false) - Number(a.old ?? false) || pieceRank(b) - pieceRank(a)) < 0 ? b : a));
   const rest = [best, ...same.filter((p) => p !== best)];
-  const attended = rest.some((p) => p.stage && !p.stage.unattended);
+  // A host that is silent now can't say that somebody is on it still.
+  const attended = rest.some((p) => (!p.old || best.old) && p.stage && !p.stage.unattended);
   // The goal and the choice it came from belong together: both from one host, one where the user chose.
   const chosen = rest.find((p) => p.goalChoice !== null) ?? best;
   return {
     ...best,
     stage: best.stage && attended ? { ...best.stage, unattended: false } : best.stage,
     finish: best.finish ?? rest.find((p) => p.finish)?.finish ?? null,
-    // A host without the piece's commits has no basis; one that has them does.
-    late: rest.find((p) => p.late && p.late.state !== 'no-basis')?.late ?? best.late ?? rest.find((p) => p.late)?.late ?? null,
+    // Late by one host is late, as in the count. A host without the piece's commits has no basis; one that has them does.
+    late: rest.find(isLate)?.late ?? rest.find((p) => p.late && p.late.state !== 'no-basis')?.late ?? best.late ?? rest.find((p) => p.late)?.late ?? null,
     folders: [...new Set(rest.flatMap((p) => p.folders))],
     pullRequests: byId(rest.map((p) => p.pullRequests), (x) => x.number),
     terminals: rest.flatMap((p) => p.terminals),
@@ -128,7 +130,7 @@ export function mergePieces(lists: PlanPiece[][]): PlanPiece[] {
 
 export const piecesFrom = (pieces: WorkPiece[], h: FromHost): PlanPiece[] => {
   const tag: FromHost = { hostKey: h.hostKey, hostLabel: h.hostLabel, ...(h.old ? { old: true } : {}) };
-  return pieces.map((p) => ({ ...p, ...tag, onHosts: [tag], terminals: p.terminals.map((t) => ({ ...t, hostKey: h.hostKey, hostLabel: h.hostLabel })) }));
+  return pieces.map((p) => ({ ...p, ...tag, onHosts: [tag], terminals: p.terminals.map((t) => ({ ...t, ...tag })) }));
 };
 
 /**
@@ -148,37 +150,63 @@ export function bestRead<T>(list: T[], of: (t: T) => Pick<SourceRead, 'state' | 
   return list.reduce((a, b) => (rank(of(b)) - rank(of(a)) || (of(a).readAt ?? 0) - (of(b).readAt ?? 0)) < 0 ? b : a);
 }
 
-function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOverview }>, twiceForAgents: number): PlanProject {
-  const lists = parts.map((x) => piecesFrom(x.p.pieces, x.host));
-  const pieces = mergePieces(lists);
-  const all = lists.flat();
-  // A host counts what it knows, listed or not. What two of them list is one piece, so it is taken out and counted once.
-  const twice = pieces.filter((p) => p.onHosts.length > 1);
-  const ids = new Set(twice.map((p) => p.id));
+/** Pieces that keep the same piece of another host from being what it is there: how many a host counts, and which of those it lists. */
+interface Beats { count: (p: ProjectOverview) => number; is: (p: WorkPiece) => boolean }
+
+const NONE: Beats = { count: () => 0, is: () => false };
+
+/**
+ * How many pieces of several hosts together are of one kind. `n` is exact unless a host counts pieces it does not list: such a
+ * piece may be one that another host has too, or may say something else of a piece that another host lists. Then `n` is what is
+ * sure for each reading of it. `beats`: the kinds that win over this one between hosts that are equally fresh (`mergePiece`).
+ */
+function countOnce(parts: Array<{ host: FromHost; p: ProjectOverview }>, pieces: PlanPiece[], n: (c: OverviewCounts) => number, is: (p: WorkPiece) => boolean, beats: Beats | null): { n: number; least: boolean } {
+  const unlisted = (p: ProjectOverview, count: number, of: (p: WorkPiece) => boolean) =>
+    Math.min(Math.max(0, count - p.pieces.filter(of).length), Math.max(0, p.piecesTotal - p.pieces.length));
+  const against = (other: FromHost, own: FromHost): Beats =>
+    !beats || (other.old && !own.old) ? NONE : own.old && !other.old ? { count: (p) => p.piecesTotal - n(p.counts), is: (p) => !is(p) } : beats;
+  const listed = pieces.filter(is).length;
+  const each = parts.map((x) => {
+    const own = new Set(x.p.pieces.map((p) => p.id));
+    const others = parts.filter((o) => o !== x).map((o) => ({ p: o.p, b: against(o.host, x.host) }));
+    return {
+      listed: pieces.filter((p) => own.has(p.id) && is(p)).length,
+      more: unlisted(x.p, n(x.p.counts), is),
+      // Listed there and not here: it can only be one of those this host does not list.
+      known: others.reduce((s, o) => s + o.p.pieces.filter((p) => !own.has(p.id) && o.b.is(p)).length, 0),
+      hidden: others.map((o) => ({ p: o.p, n: unlisted(o.p, o.b.count(o.p), o.b.is) }))
+    };
+  });
+  const hiddenBy = (p: ProjectOverview) => Math.max(0, ...each.flatMap((e) => e.hidden.filter((h) => h.p === p).map((h) => h.n)));
+  const hidden = parts.reduce((s, x) => s + hiddenBy(x.p), 0);
+  if (hidden === 0 && each.every((e) => e.more === 0)) return { n: listed, least: false };
+  return { n: Math.max(0, listed - hidden, ...each.map((e) => e.listed + Math.max(0, e.more - e.known) - e.hidden.reduce((s, h) => s + h.n, 0))), least: true };
+}
+
+function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOverview }>, agents: { twice: number; listed: number; cut: boolean }): PlanProject {
+  const pieces = mergePieces(parts.map((x) => piecesFrom(x.p.pieces, x.host)));
   const total = distinctTotal(parts.map((x) => x.p), pieces.length);
   const onlyLeast: string[] = total.least ? ['piecesTotal'] : [];
-  /** How many of another host's pieces may be among those this one has and did not list: all it does not list itself. */
-  const mayBeSame = (own: Set<string>, other: ProjectOverview) => other.piecesTotal - other.pieces.filter((p) => own.has(p.id)).length;
-  // `elsewhere`: how many of a host's pieces would keep the same piece of another host from counting here.
-  const once = (name: string, n: (c: OverviewCounts) => number, is: (p: WorkPiece) => boolean, elsewhere: (p: ProjectOverview) => number) => {
-    const notListed = (p: ProjectOverview) => (p.pieces.length < p.piecesTotal ? Math.max(0, n(p.counts) - p.pieces.filter(is).length) : 0);
-    if (!total.least || parts.every((x) => notListed(x.p) === 0)) return sum(n) - all.filter((p) => ids.has(p.id) && is(p)).length + twice.filter(is).length;
-    onlyLeast.push(name);
-    return Math.max(pieces.filter(is).length, ...parts.map((x) => {
-      const own = new Set(x.p.pieces.map((p) => p.id));
-      const same = parts.reduce((s, o) => (o === x ? s : s + Math.min(elsewhere(o.p), mayBeSame(own, o.p))), 0);
-      return pieces.filter((p) => own.has(p.id) && is(p)).length + Math.max(0, notListed(x.p) - same);
-    }));
+  // A host counts what it knows, listed or not. What two of them have is one piece.
+  const once = (name: string, n: (c: OverviewCounts) => number, is: (p: WorkPiece) => boolean, beats: Beats | null) => {
+    if (parts.filter((x) => x.p.piecesTotal > 0).length < 2) return sum(n);
+    const c = countOnce(parts, pieces, n, is, beats);
+    if (c.least) onlyLeast.push(name);
+    return c.n;
   };
   const sum = (n: (c: OverviewCounts) => number) => parts.reduce((s, x) => s + n(x.p.counts), 0);
   const github = bestRead(parts, (x) => x.p.github).p;
   const tasks = bestRead(parts, (x) => x.p.tasks).p;
   // A sum is only the least there is as soon as one part of it is.
   const least = (names: string[], of: OverviewCounts[]) => names.filter((n) => of.some((c) => c.atLeast.includes(n)));
-  const running = once('running', (c) => c.running, isRunning, (p) => p.counts.needsYou);
-  const queued = once('queued', (c) => c.queued, isQueued, (p) => p.counts.needsYou + p.counts.running);
-  const unattended = once('unattended', (c) => c.unattended, isUnattended, (p) => p.piecesTotal - p.counts.unattended);
-  const late = parts.some((x) => x.p.counts.late !== null) ? once('late', (c) => c.late ?? 0, isLate, () => 0) : null;
+  const running = once('running', (c) => c.running, isRunning, { count: (p) => p.counts.needsYou, is: isWaiting });
+  const queued = once('queued', (c) => c.queued, isQueued, { count: (p) => p.counts.needsYou + p.counts.running, is: (p) => isWaiting(p) || isRunning(p) });
+  const unattended = once('unattended', (c) => c.unattended, isUnattended, { count: (p) => p.piecesTotal - p.counts.unattended, is: (p) => !isUnattended(p) });
+  // Every host's word that a piece is late counts.
+  const late = parts.some((x) => x.p.counts.late !== null) ? once('late', (c) => c.late ?? 0, isLate, null) : null;
+  // Which of the troubles not listed two hosts have both is not known.
+  const cut = agents.cut && parts.length > 1;
+  if (cut) onlyLeast.push('forAgents');
   // The merge queue says what is next whether or not a time is known.
   const inQueue = (id: string) => (pieces.find((p) => p.id === id)?.stage?.state === 'in-merge-queue' ? 0 : 1);
   const next = parts
@@ -188,7 +216,7 @@ function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOver
     key, name: parts[0].p.name, url: parts.find((x) => x.p.url)?.p.url ?? null, github: github.github, tasks: tasks.tasks,
     counts: {
       needsYou: sum((c) => c.needsYou),
-      forAgents: sum((c) => c.forAgents) - twiceForAgents,
+      forAgents: cut ? Math.max(agents.listed, ...parts.map((x) => x.p.counts.forAgents)) : sum((c) => c.forAgents) - agents.twice,
       running, queued, unattended, late,
       pullRequests: github.counts.pullRequests, drafts: github.counts.drafts, issues: github.counts.issues, tasks: tasks.counts.tasks,
       atLeast: [
@@ -203,7 +231,7 @@ function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOver
 }
 
 function attentionFrom(items: AttentionItem[], h: FromHost): PlanAttentionItem[] {
-  return items.map((i) => ({ ...i, hostKey: h.hostKey, hostLabel: h.hostLabel, projectKey: i.key === null ? null : windowKeyOf(i.key, h.hostKey) }));
+  return items.map((i) => ({ ...i, ...h, projectKey: i.key === null ? null : windowKeyOf(i.key, h.hostKey) }));
 }
 
 /** Null until a host has answered. */
@@ -218,7 +246,9 @@ export function mergeOverviews(hosts: PlanHost<OverviewResult>[]): PlanOverview 
   // A pull request's trouble is read off GitHub, so every host with the project reports it.
   const seen = new Set<string>();
   const twice = new Map<string, number>();
-  const forAgents = longestFirst(ok.flatMap((h) => attentionFrom(h.result.attention.forAgents, from(h))).filter((i) => {
+  // Of the same trouble, the word of a host that answers now.
+  const nowFirst = [...heard, ...ok.filter((h) => !heard.includes(h))];
+  const forAgents = longestFirst(nowFirst.flatMap((h) => attentionFrom(h.result.attention.forAgents, from(h))).filter((i) => {
     if (i.number === null || i.projectKey === null) return true;
     const id = `${i.projectKey} ${i.kind} ${i.number}`;
     if (!seen.has(id)) return seen.add(id), true;
@@ -233,7 +263,8 @@ export function mergeOverviews(hosts: PlanHost<OverviewResult>[]): PlanOverview 
       groups.set(key, [...(groups.get(key) ?? []), { host: from(h), p }]);
     }
   }
-  const projects = [...groups].map(([key, parts]) => mergeProject(key, parts, twice.get(key) ?? 0));
+  const cut = ok.length > 1 && ok.some((h) => h.result.attention.forAgents.length < h.result.attention.forAgentsTotal);
+  const projects = [...groups].map(([key, parts]) => mergeProject(key, parts, { twice: twice.get(key) ?? 0, listed: forAgents.filter((i) => i.projectKey === key).length, cut }));
   const listed = ok.reduce((n, h) => n + h.result.projects.length, 0);
   const total = (n: (o: OverviewResult) => number) => ok.reduce((s, h) => s + n(h.result), 0);
   return {
@@ -241,8 +272,8 @@ export function mergeOverviews(hosts: PlanHost<OverviewResult>[]): PlanOverview 
     reading: heard.reduce((s, h) => s + (h.error === null ? h.result.reading : 0), 0),
     projects, projectsTotal: total((o) => o.projectsTotal) - (listed - projects.length),
     needsYou, needsYouTotal: total((o) => o.attention.needsYouTotal),
-    forAgents, forAgentsTotal: total((o) => o.attention.forAgentsTotal) - [...twice.values()].reduce((a, b) => a + b, 0),
-    forAgentsAtLeast: ok.some((h) => h.result.attention.forAgentsAtLeast),
+    forAgents, forAgentsTotal: cut ? Math.max(forAgents.length, ...ok.map((h) => h.result.attention.forAgentsTotal)) : total((o) => o.attention.forAgentsTotal) - [...twice.values()].reduce((a, b) => a + b, 0),
+    forAgentsAtLeast: cut || ok.some((h) => h.result.attention.forAgentsAtLeast),
     terminalsNotPlaced: total((o) => o.attention.terminalsNotPlaced),
     projectsNotRead: total((o) => o.attention.projectsNotRead)
   };
