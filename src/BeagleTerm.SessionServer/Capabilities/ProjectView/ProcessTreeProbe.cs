@@ -295,7 +295,8 @@ internal static class ProcessTreeProbe
 /// </summary>
 internal sealed class ResourceSampler(TimeProvider? time = null)
 {
-    internal static readonly TimeSpan MaxAge = TimeSpan.FromSeconds(60);
+    /// <summary>Longer than the minute between two reads of a window nobody uses (page-use.ts), with room for a late one.</summary>
+    internal static readonly TimeSpan MaxAge = TimeSpan.FromSeconds(90);
     internal const int MaxEntries = 2048;
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;

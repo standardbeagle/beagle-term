@@ -160,6 +160,9 @@ public sealed class ProjectViewLedgerTests
         Assert.False(sampler.NeedsBaseline(["p"]));
         time.Advance(TimeSpan.FromSeconds(2));
         Assert.Equal(50.0, sampler.Rate("p", TimeSpan.FromSeconds(11)));
+        // A window nobody uses reads once a minute: that gap still gives a rate.
+        time.Advance(TimeSpan.FromSeconds(60));
+        Assert.Equal(10.0, sampler.Rate("p", TimeSpan.FromSeconds(17)));
         time.Advance(ResourceSampler.MaxAge + TimeSpan.FromSeconds(1));
         Assert.True(sampler.NeedsBaseline(["p"]));
         Assert.Null(sampler.Rate("p", TimeSpan.FromSeconds(20)));
