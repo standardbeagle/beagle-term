@@ -402,6 +402,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             new HostResourcesMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             // The project view: every connected host's own project summary (project.summary), merged by the page.
             new ProjectSummaryMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window },
+            // The planning pages: projects, work, machines, accounts and the line of work of every connected host.
+            new ProjectPlanMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver),
             _processHandler,
             // W5: a paired phone's terminal view and input (screen:*, msg:send); the web host's gate decides who may send them.
             _screenHandler = new ScreenHandler(_dispatcher.Sender, runtimeResolver, _sessionTransportRegistry,

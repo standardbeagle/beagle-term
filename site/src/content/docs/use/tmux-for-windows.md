@@ -41,7 +41,7 @@ Zellij is a terminal multiplexer that since 0.46 (2026-11-11) also ships its own
 
 ## A terminal with a session server (BeagleTerm)
 
-BeagleTerm puts the tmux client-server model inside a desktop terminal. A session server owns your local, `/wsl`, and `/workspace` terminals, agent chats, desktop layouts, and command history, and the window only attaches and detaches. Raw `/ssh` and `/docker` terminals have no BeagleTerm session server and do not persist.
+BeagleTerm puts the tmux client-server model inside a desktop terminal. A session server owns your local, `/wsl`, and `/workspace` terminals, agent chats, desktop layouts, and command history, and the window only attaches and detaches. Raw `/ssh` and `/docker` commands run an `ssh` or `docker exec` client on the current tab's host. They survive window close but deploy no session server at the destination. The terminal ends when the client exits or the session server running it stops.
 
 - **Local Windows and Linux sessions:** close the window or press `Ctrl+W` on a tab to detach it; work keeps running and detached tabs return from the sidebar's **Closed here** list.
 - **WSL and SSH hosts without installing anything yourself:** `/wsl` and `/workspace user@host` deploy BeagleTerm's session server on first connect. The host must run Linux x64.

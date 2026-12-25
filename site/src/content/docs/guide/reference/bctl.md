@@ -48,7 +48,7 @@ Terminals that BeagleTerm starts add the directory holding `bctl` to `PATH`.
 | Windows portable zip | Beside `BeagleTerm.exe` in the extracted folder |
 | Linux release archive | `~/.local/opt/BeagleTerm` if you follow the install steps |
 | WSL or SSH host | Inside the deployed session-server payload |
-| Source build | Not placed beside the session server; run `go build` in `tools/bctl` |
+| Source build | `tman publish-win` and `scripts/build.sh` build `bctl` and place it beside the app and the session server; for plain `dotnet run` or `dotnet build`, run `go build` in `tools/bctl` |
 
 You can also [install bctl on its own](../../install/#bctl-on-its-own).
 
@@ -226,7 +226,7 @@ Verbs: `open`, `list`, `navigate`, `close`, `present` (`modal|tile|dock|front`),
 
 ### `chat`
 
-`bctl chat open|list|close [<acp|copilot|claude|id>]` opens, lists, or closes coding-agent chat overlays.
+`bctl chat open|list|close [<acp|claude|id>] [--agent <name|cmd>]` opens, lists, or closes coding-agent chat overlays. For GitHub Copilot, run `bctl chat open acp --agent copilot`.
 
 ### `overlay`
 
