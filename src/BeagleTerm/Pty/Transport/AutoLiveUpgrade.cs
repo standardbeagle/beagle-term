@@ -163,6 +163,8 @@ internal static class AutoLiveUpgrade
             return await DeferAsync(s, impact, wait, ct).ConfigureAwait(false);
         }
 
+        // A plan of this window before a restart would hold the chats' queues while the question waits, and after a "Later".
+        await TakeBackAsync(s, ct).ConfigureAwait(false);
         await AskAsync(s, impact, impact is { Live: false, LiveUnavailable: { } why } ? $"it cannot be upgraded live: {why}" : null,
             liveOnly: impact?.Live == true, ct).ConfigureAwait(false);
         return false;

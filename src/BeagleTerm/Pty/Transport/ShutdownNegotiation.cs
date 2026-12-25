@@ -210,7 +210,8 @@ internal static class ShutdownNegotiation
 
     /// <summary>
     /// Picks up a when-idle wait the daemon still holds — after this GUI restarted, or after the bridge it was waiting on
-    /// broke. Null when there is nothing to resume (no plan, or not an until-idle replace): never starts one.
+    /// broke. Null when there is nothing to resume (no plan, or not an until-idle replace): never starts one. An automatic upgrade's
+    /// plan is not the user's "when idle", and only that upgrade's own check goes on with it: it asks first what would be cut off.
     /// </summary>
     internal static async Task<IdleWaitOutcome?> ResumeUntilIdleAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
         TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null,
@@ -222,6 +223,7 @@ internal static class ShutdownNegotiation
         if (status.IsError || status.Result is not { } s) return null;
         if (!(s.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object)) return null;
         if (!Flag(plan, "untilIdle") || !(plan.TryGetProperty("action", out var a) && a.GetString() == "replace")) return null;
+        if (Text(plan, "reason") == AutomaticReason) return null;
         if (Flag(s, "proceeding")) return IdleWaitOutcome.Replace;
         if (!Flag(s, "pending")) return null;
         log?.Invoke("resuming the wait for every terminal to be idle before replacing the session server");

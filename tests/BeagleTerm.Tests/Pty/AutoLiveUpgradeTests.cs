@@ -478,6 +478,19 @@ public sealed class AutoLiveUpgradeTests
         Assert.Empty(run.Confirmer.Asked);
     }
 
+    /// <summary>A plan this window made before a restart is ended before the question, or it would hold the queues after a "Later".</summary>
+    [Fact]
+    public async Task AQuestion_FirstTakesBackAPlanLeftFromBefore()
+    {
+        var run = new Run(Preview(new { total = 1, liveUpgrade = true, noImpact = false, chats = 1, chatClasses = new { defers = 0, resumes = 0, asks = 1 } }));
+
+        await AutoLiveUpgrade.RunAsync(run.Steps(), CancellationToken.None);
+
+        Assert.Single(run.Confirmer.Asked);
+        Assert.Equal(1, run.Cancels);
+        Assert.Equal(1, run.Laters);
+    }
+
     private static readonly TimeSpan LiveUpgradeAutoAskAfter = LiveUpgradePolicy.DeferAskAfter;
 
     private static JsonElement Defer(int chats) => Preview(new

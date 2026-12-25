@@ -265,7 +265,10 @@ The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transpo
   back to stop-and-restart. A refusal then asks, naming what a restart would stop.
 - **Local.** `LocalSessionBridgeManager` compares the daemon's `server.capabilities` version with the
   server binary the app would start; a different build runs the same sequence, upgrading with
-  `server.upgrade {program}` (no stop fallback exists there).
+  `server.upgrade {program}` (no stop fallback exists there). A handover that fails and takes the connection
+  with it is not tried again on that server, or on one that took over from it and still runs another build:
+  each new connection would repeat it. The window ends the plan that is left, and the server stays until the
+  app starts again or has a newer build.
 - **The question** is `ServerReplacementQuestion.UpgradeImpact` on the existing replace dialog: one line
   per kind cut off ("2 /claude chats would restart with --resume (1 working)"), Upgrade now / Later,
   Later recommended when something cut off is busy. Upgrade now is the warned replace of §5.1a, live-only
