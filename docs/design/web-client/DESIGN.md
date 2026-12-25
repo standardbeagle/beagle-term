@@ -446,7 +446,7 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
 ### Localhost pages
 
 A localhost link in a terminal means that terminal's computer. The phone opens it through the web host, on an address of its
-own (`WebPages`, `WebPageRelay`; off unless `--pages-host` names that address).
+own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or `--pages-host` names that address).
 
 - **Its own listener**, 127.0.0.1:5291 by default, for a second `tailscale serve` port. A dev server's page is somebody's
   code, so it never shares the app's origin. Cookies ignore ports, though, and a browser sends the app's cookie along: the
@@ -468,6 +468,13 @@ own (`WebPages`, `WebPageRelay`; off unless `--pages-host` names that address).
 - **On the phone** (`phone-page.svelte.ts`): the link sheet offers "Open on this phone" for a plain-HTTP address whose terminal is
   known. The page opens in a new tab that cannot reach the app. The app shows "localhost:5173 on <computer>" with Close for as
   long as the page is open. A browser may refuse the tab without saying so, so the link stays there until it runs out.
+- **Turning it on** (`PhonePagesSwitch`): Settings › Remote access › "Let paired phones open pages from this computer". The web host
+  starts again with its pages and only then `tailscale serve` shares their port as :8444; turning it off goes the other way round.
+  The port is thus never shared while something else could listen on it (`docs/states/phone-pages-switch.md`). Not covered: the web
+  host ending later while the share stays. Settings then says that it does not work, and offers both buttons. A share of :8444 that is
+  not ours, Funnel included, is never changed.
+- **Where the choice is kept**: `web.pages.json` beside `web.json`, read by every start of the web host, so it holds after a log-in or
+  an update. For a web host on another computer there is no button yet: it needs `--pages-host` and the command run by hand.
 - States: `docs/states/phone-page.md`. The page is listed before the access is looked at, so an access that ends in between
   finds it.
 

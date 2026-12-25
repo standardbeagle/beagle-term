@@ -22,7 +22,7 @@ namespace BeagleTerm.Web;
 internal sealed record WebHostOptions(int Port, IReadOnlyList<string> AllowedHosts, string Wwwroot, string? PagesHost = null, int PagesPort = WebHostOptions.DefaultPagesPort)
 {
     public const int DefaultPort = 5290;
-    public const int DefaultPagesPort = 5291;
+    public const int DefaultPagesPort = PhonePagesSwitch.DefaultPort;
 }
 
 /// <summary>
@@ -327,6 +327,22 @@ internal sealed class WebHost : IAsyncDisposable
     }
 
     /// <summary>
+    /// The pages as the user chose them in Settings, unless the command line names an address. A choice that is no address of its own
+    /// costs the pages and nothing else.
+    /// </summary>
+    internal static WebHostOptions WithChosenPages(WebHostOptions options, PhonePagesChoice? choice)
+    {
+        if (options.PagesHost is not null || choice is null) return options;
+        try { WebPageRelay.CheckHost(choice.Host, options.AllowedHosts); }
+        catch (ArgumentException)
+        {
+            DiagnosticLog.Log("[WebHost] the address chosen for dev servers' pages is not one of its own; none are served");
+            return options;
+        }
+        return options with { PagesHost = choice.Host, PagesPort = choice.Port };
+    }
+
+    /// <summary>
     /// The address of dev servers' pages, where the options name one. A port that is taken costs the pages and nothing else: the app
     /// is served all the same, and answers that it has none.
     /// </summary>
@@ -367,6 +383,7 @@ internal sealed class WebHost : IAsyncDisposable
             return 2;
         }
         WebHostEnd.Lock = hostLock;
+        options = WithChosenPages(options, PhonePagesChoice.Read(PhonePagesChoice.PathFor(settings)));
 
         RestrictRemoteConnects();
         using var sessionManager = new SessionManager();
@@ -432,7 +449,8 @@ internal sealed class WebHost : IAsyncDisposable
             WireHome(home, router, registration);
             homeLoop = home.RunAsync(homeStop.Token);
 
-            hostLock.PublishInfo(BeagleTermPaths.WebInfoPathFor(instance, settings), host.Port, launchArgs);
+            hostLock.PublishInfo(BeagleTermPaths.WebInfoPathFor(instance, settings), host.Port, launchArgs,
+                pages is null ? null : (options.PagesHost!, pages.Port));
             DiagnosticLog.Log($"[WebHost] serving on 127.0.0.1:{host.Port} for {options.AllowedHosts.Count} configured host name(s)");
             Console.WriteLine($"Serving http://127.0.0.1:{host.Port}/");
 

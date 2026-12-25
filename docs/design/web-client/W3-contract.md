@@ -539,13 +539,15 @@ live device's scopes in case a write was missed.
 Settings → Remote access, over the desktop window's own transport. Each request is answered with
 `<type>:result` (the payload below) or `<type>:error` (`{ error }`, in words the page can show), as `rpc.ts`
 expects. `status` is `{ tailscale: { state: "missing"|"stopped"|"running", dnsName, serving, url }, host: { running,
-port, url } }`.
+port, url }, pages: { state: "on"|"off"|"broken"|"taken"|"unknown", serving, port } }`. `pages` is null until the app itself is published.
 
 | Request | `:result` payload | |
 | --- | --- | --- |
 | `remote:status` | status | reads `tailscale status --json` and `web.json`; changes nothing |
 | `remote:start` | status | starts `beagle-web` (allowed host: the tailscale name with `:8443`, when there is one) |
 | `remote:serve` | status | runs `tailscale serve --bg --https=8443 http://127.0.0.1:<port>` — only on this click |
+| `remote:pagesOn` | status | paired phones may open this computer's localhost pages: starts the web host again with its pages, then runs `tailscale serve --bg --https=8444 http://127.0.0.1:<pages port>` — only on this click |
+| `remote:pagesOff` | status | `tailscale serve --https=8444 off`, only when that share is ours; then the web host starts again without the pages |
 | `remote:pairCode` | `{ code, url, expiresAt }` | the QR is drawn from `url`; the code is in its fragment |
 | `remote:devices` | `{ devices: [{ id, label, fingerprint, scopes, createdAt, lastSeenAt, connected }] }` | active devices only |
 | `remote:revoke` `{ deviceId }` | the `remote:devices` payload | cuts that device's sockets at once (`web.sock`); with no host running, the row is revoked directly |

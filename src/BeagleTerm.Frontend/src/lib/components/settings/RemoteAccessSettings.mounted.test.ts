@@ -27,6 +27,7 @@ afterEach(() => {
   host?.remove();
   host = null;
   mounted = null;
+  request.mockReset();
 });
 
 const device = { id: 'd_one', label: 'Phone', fingerprint: 'ab', scopes: ['terminal'], createdAt: '2026-01-01T00:00:00Z', lastSeenAt: '2026-01-01T00:00:00Z', connected: 0 };
@@ -94,5 +95,50 @@ describe('devices of this computer', () => {
     at('remote-files')!.click();
     await vi.waitFor(() => expect(host!.querySelector('[data-testid="remote-problem"]')).not.toBeNull());
     await vi.waitFor(() => expect(at('remote-files')!.checked).toBe(true));
+  });
+});
+
+describe('pages from this computer', () => {
+  const at = (testid: string) => host!.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
+  const published = (state: string, serving: boolean) => ({
+    tailscale: { state: 'running', dnsName: 'box.example.ts.net', serving: true, url: 'https://box.example.ts.net:8443/' },
+    host: { running: true, port: 5290, url: 'http://127.0.0.1:5290/' },
+    pages: { state, serving, port: 5291 }
+  });
+
+  it.each([
+    ['off', false, true, false],
+    ['on', true, false, true],
+    ['broken', false, true, true],
+    ['taken', false, false, false],
+    ['taken', true, false, true],
+    ['unknown', true, false, false]
+  ])('%s, served %s: Turn on %s, Turn off %s', async (state, serving, on, off) => {
+    render({ 'remote:status': () => published(state, serving) });
+    await vi.waitFor(() => expect(at('remote-pages-state')?.dataset.state).toBe(state));
+    expect(at('remote-pages-on') !== null).toBe(on);
+    expect(at('remote-pages-off') !== null).toBe(off);
+  });
+
+  it('asks for nothing before the press, and shows what is on after a failure', async () => {
+    let state = 'off';
+    render({
+      'remote:status': () => published(state, false),
+      'remote:pagesOn': () => {
+        state = 'taken';
+        throw new Error('Port 8444 is used.');
+      }
+    });
+    await vi.waitFor(() => expect((at('remote-pages-on') as HTMLButtonElement | null)?.disabled).toBe(false));
+    expect(request.mock.calls.some(([type]) => type === 'remote:pagesOn')).toBe(false);
+    at('remote-pages-on')!.click();
+    await vi.waitFor(() => expect(at('remote-problem')?.textContent).toContain('Port 8444 is used.'));
+    expect(at('remote-pages-state')!.dataset.state).toBe('taken');
+  });
+
+  it('is not offered while the web host is not published', async () => {
+    render({});
+    await vi.waitFor(() => expect(at('remote-status')).not.toBeNull());
+    expect(at('remote-pages-state')).toBeNull();
   });
 });
