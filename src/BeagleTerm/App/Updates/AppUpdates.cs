@@ -4,6 +4,8 @@ namespace BeagleTerm.App.Updates;
 /// The one <see cref="UpdateService"/> of the process. App-wide rather than per router: a page
 /// reload builds a new router, and must not restart the schedule or lose a downloaded update.
 /// <para>
+/// A development build (<see cref="BeagleTerm.Utilities.BuildInfo.IsDevelopment"/>) has it disabled: it follows main, and a
+/// public release would take it back.
 /// Environment: <c>BEAGLE_UPDATE=off</c> disables it; <c>BEAGLE_UPDATE_CHANNEL</c> picks a channel
 /// (e.g. <c>beta-win</c>, the channel a <c>vX.Y.Z-beta.N</c> tag publishes to); <c>BEAGLE_UPDATE_URL</c> overrides the feed base (https only, still signed). On Linux and macOS
 /// (no Velopack package) <see cref="ReleaseListUpdateEngine"/> only reports a newer release; <c>BEAGLE_UPDATE_API_URL</c>
@@ -18,7 +20,8 @@ internal static class AppUpdates
 
     private static UpdateService Create()
     {
-        var enabled = !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_UPDATE"), "off", StringComparison.OrdinalIgnoreCase);
+        var enabled = !BeagleTerm.Utilities.BuildInfo.Of(typeof(AppUpdates).Assembly).IsDevelopment
+            && !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_UPDATE"), "off", StringComparison.OrdinalIgnoreCase);
         var feed = Environment.GetEnvironmentVariable("BEAGLE_UPDATE_URL");
         if (string.IsNullOrWhiteSpace(feed)) feed = null;   // the releases repository (VelopackUpdateEngine.CreateSource)
         else if (!feed.EndsWith('/')) feed += "/";

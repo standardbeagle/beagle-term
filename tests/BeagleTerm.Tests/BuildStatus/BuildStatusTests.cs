@@ -52,6 +52,16 @@ public sealed class BuildInfoTests
         Assert.Equal(same, BuildInfo.SameCommit(a, b));
 
     [Fact]
+    public void OnlyADevelopmentBuild_SaysWhatItIs()
+    {
+        var release = BuildInfo.Parse("1.4.1", null);
+        Assert.False(release.IsDevelopment);
+        Assert.True((release with { Channel = "development" }).IsDevelopment);
+        // Neither the tests' build nor a release sets BEAGLE_BUILD_CHANNEL; scripts/push-windows.sh does.
+        Assert.Null(BuildInfo.Of(typeof(BuildStatusHandler).Assembly).Channel);
+    }
+
+    [Fact]
     public void TheDaemonsOwnAssembly_HasAVersion() =>
         Assert.False(string.IsNullOrWhiteSpace(BuildInfo.Of(typeof(BuildStatusRpcHandler).Assembly).Version));
 }

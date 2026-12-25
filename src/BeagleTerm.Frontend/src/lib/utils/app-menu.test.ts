@@ -45,6 +45,15 @@ describe('buildAppMenu', () => {
   });
 });
 
+describe('the build item', () => {
+  it('names a development build', () => {
+    const detail = (channel?: string) =>
+      buildAppMenu({ update: idle, channel }).flatMap((s) => s.items).find((i) => i.id === 'build')?.detail;
+    expect(detail('Development build, today 11:20 AM')).toBe('Development build, today 11:20 AM');
+    expect(detail()).toBe('what is running and what is coming');
+  });
+});
+
 describe('updateItem', () => {
   it('follows the update lifecycle', () => {
     expect(updateItem({ phase: 'disabled', currentVersion: '' })).toBeNull();

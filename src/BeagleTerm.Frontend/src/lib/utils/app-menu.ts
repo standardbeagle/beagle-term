@@ -52,6 +52,8 @@ export interface AppMenuContext {
   /** The active desktop's name; no desktop, no desktop section. */
   desktopName?: string | null;
   update: UpdateState;
+  /** "Development build, today 11:20 AM" (build-status.ts, channelLine); null for a public release. */
+  channel?: string | null;
   /** The bound keys for an action, or null when none is bound. */
   keysFor?: (action: 'app:settings' | 'help:toggle' | 'desktop:close') => string | null;
 }
@@ -122,7 +124,7 @@ export function buildAppMenu(ctx: AppMenuContext): AppMenuSection[] {
     label: ctx.update.currentVersion ? `BeagleTerm ${ctx.update.currentVersion}` : 'BeagleTerm',
     items: [
       // The status bar chip's panel: the running build, its update state and, when a pipeline says so, what is coming.
-      { id: 'build', label: 'Build and updates…', detail: 'what is running and what is coming', testId: 'app-menu-build' },
+      { id: 'build', label: 'Build and updates…', detail: ctx.channel ?? 'what is running and what is coming', testId: 'app-menu-build' },
       ...(update ? [update] : []),
       { id: 'report', label: 'Report a problem…', testId: 'app-menu-report' },
       { id: 'feedback', label: 'Send feedback…', testId: 'app-menu-feedback' }
