@@ -50,6 +50,14 @@ describe('a localhost page on the phone', () => {
     expect(h.pages.page).toBeNull();
   });
 
+  it('names the page that closed for this one, for as long as this one is open', async () => {
+    const h = host({ open: [{ body: { ...opened.body, closed: { computer: 'box', port: 3000 } } }], close: [{ status: 204 }] });
+    await h.pages.open(from);
+    expect(h.pages.earlier).toEqual({ computer: 'box', port: 3000 });
+    await h.pages.close();
+    expect(h.pages.earlier).toBeNull();
+  });
+
   it('takes port 80 when the link names none', async () => {
     const h = host({ open: [opened] });
     await h.pages.open({ ...from, url: 'http://localhost/' });

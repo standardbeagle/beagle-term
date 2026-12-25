@@ -14,7 +14,8 @@ namespace BeagleTerm.Web;
 internal sealed record PageTarget(string? Host, string Computer, int Port, string Path);
 
 /// <summary>What <see cref="WebPages.Open"/> answers: the page, its ticket and the computer it is on, or why not.</summary>
-internal readonly record struct OpenedPage(string? Id, string? Ticket, string? Error = null, string? Computer = null);
+/// <param name="Closed">Another dev server's page that was open until now, and closed for this one.</param>
+internal readonly record struct OpenedPage(string? Id, string? Ticket, string? Error = null, string? Computer = null, PageTarget? Closed = null);
 
 /// <summary>
 /// The dev server page a paired phone has open: one per web host, and a new one closes the one before
@@ -114,7 +115,12 @@ internal sealed class WebPages : IDisposable
             Close(page);
             return new(null, null, "closed");
         }
-        if (before is not null) Close(before);
+        PageTarget? closed = null;
+        if (before is not null)
+        {
+            if (!Over(before) && (before.Target.Host, before.Target.Port) != (found.Host, port)) closed = before.Target;
+            Close(before);
+        }
         // Listed before this look at the table: access taken away from here on finds the page (Cut).
         if (!Allowed(page))
         {
@@ -128,7 +134,7 @@ internal sealed class WebPages : IDisposable
             if (page.Phase is not Phase.Opening) return new(null, null, "closed");
             (page.TicketHash, page.Used, page.Phase) = (WebDownloads.Hash(ticket), now, Phase.Waiting);
         }
-        return new(page.Id, ticket, null, found.Computer);
+        return new(page.Id, ticket, null, found.Computer, closed);
     }
 
     /// <summary>The ticket, once: the page's cookie, where it starts, and whether another dev server had this address before.</summary>

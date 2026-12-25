@@ -47,6 +47,8 @@ export function createPhonePage(env: PhonePageEnv = browserEnv) {
   /** The link of the page just opened, for a browser that did not allow the tab. */
   let link = $state<string | null>(null);
   let problem = $state<string | null>(null);
+  /** The page of another server that closed for this one, while this one is open: its tab may still be there. */
+  let earlier = $state<Omit<PhonePageInfo, 'id'> | null>(null);
   let watching = false;
   let linkTimer: ReturnType<typeof setTimeout> | undefined;
   /** Counts what changes the page here: an answer to a question asked before the last change is old. */
@@ -63,11 +65,12 @@ export function createPhonePage(env: PhonePageEnv = browserEnv) {
     return answer.status === 401 && (await env.signIn()) === 'ok' ? send() : answer;
   };
 
-  function show(next: PhonePageInfo | null, once: string | null = null): void {
+  function show(next: PhonePageInfo | null, once: string | null = null, before: Omit<PhonePageInfo, 'id'> | null = null): void {
     changes++;
     clearTimeout(linkTimer);
     page = next;
     link = once;
+    earlier = before;
     problem = null;
     if (once) linkTimer = setTimeout(() => (link = null), LINK_FOR_MS);
   }
@@ -92,6 +95,7 @@ export function createPhonePage(env: PhonePageEnv = browserEnv) {
     get page() { return page; },
     get link() { return link; },
     get problem() { return problem; },
+    get earlier() { return earlier; },
     refresh,
 
     /** From now on what is shown is kept up to date; the result ends that. */
@@ -117,7 +121,7 @@ export function createPhonePage(env: PhonePageEnv = browserEnv) {
       changes++;
       try {
         const answer = await ask('/open', { sessionManagerId: from.sessionManagerId, port, path: url.pathname + url.search });
-        const said = (await answer.json().catch(() => null)) as { id?: string; link?: string; computer?: string; error?: string } | null;
+        const said = (await answer.json().catch(() => null)) as { id?: string; link?: string; computer?: string; error?: string; closed?: Omit<PhonePageInfo, 'id'> | null } | null;
         if (!answer.ok || !said?.id || !said.link) {
           // The page that was open before may have closed for it.
           void refresh();
@@ -125,7 +129,7 @@ export function createPhonePage(env: PhonePageEnv = browserEnv) {
         }
         // The browser keeps the part after # through the redirect to the page.
         const once = said.link + url.hash;
-        show({ id: said.id, computer: said.computer ?? 'the computer', port }, once);
+        show({ id: said.id, computer: said.computer ?? 'the computer', port }, once, said.closed ?? null);
         env.openTab(once);
         return null;
       } catch {

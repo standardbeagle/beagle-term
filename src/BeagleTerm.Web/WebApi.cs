@@ -192,7 +192,14 @@ internal sealed class WebApi
         }
         var opened = pages.Open(session, Str(root, "sessionManagerId"), port, start);
         if (opened.Error is { } error) await ErrorAsync(context, error switch { "bad-request" => 400, "scope" => 403, _ => 409 }, error);
-        else await JsonAsync(context, 200, new { id = opened.Id, link = pages.Address + WebPageRelay.TicketPath + opened.Ticket, computer = opened.Computer, port });
+        else await JsonAsync(context, 200, new
+        {
+            id = opened.Id,
+            link = pages.Address + WebPageRelay.TicketPath + opened.Ticket,
+            computer = opened.Computer,
+            port,
+            closed = opened.Closed is { } c ? new { computer = c.Computer, port = c.Port } : null,
+        });
     }
 
     /// <summary>Asks for a file, how far it is, or its end. The bytes themselves come from <see cref="StartDownloadAsync"/>.</summary>

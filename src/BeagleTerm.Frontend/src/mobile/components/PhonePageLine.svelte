@@ -10,6 +10,9 @@
     <span class="text" role="status">
       <span data-testid="phone-page-name">localhost:{pages.page.port} on {pages.page.computer}</span>
       {#if pages.problem}<span class="more" data-testid="phone-page-problem">{pages.problem}</span>{/if}
+      {#if pages.earlier}
+        <span class="more" data-testid="phone-page-earlier">localhost:{pages.earlier.port} on {pages.earlier.computer} was closed. Close its tab too.</span>
+      {/if}
       {#if pages.link}
         <span class="more">No new tab? <a href={pages.link} target="_blank" rel="noopener noreferrer" data-testid="phone-page-link">Open the page</a></span>
       {/if}

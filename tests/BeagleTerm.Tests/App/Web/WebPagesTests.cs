@@ -341,7 +341,9 @@ public sealed class WebPagesTests : IAsyncLifetime
     [InlineData(End.SignOut)]
     [InlineData(End.Removed)]
     [InlineData(End.NoFullTerminal)]
-    public async Task EndingTheAccess_WhileTheTicketWaits_KillsTheTicket(End end)
+    [InlineData(End.Closed)]
+    [InlineData(End.Another)]
+    public async Task EndingIt_WhileTheTicketWaits_KillsTheTicket(End end)
     {
         var (session, token) = SignIn();
         var opened = Open(session);
@@ -481,6 +483,58 @@ public sealed class WebPagesTests : IAsyncLifetime
         Assert.Equal(All, await Cleared("ssh:two"));
     }
 
+    [Fact]
+    public async Task AnotherServerAtTheAddress_GetsNoCookieOfTheOneBefore_AndOursStay()
+    {
+        _answer = c =>
+        {
+            c.Response.Headers.Append("Set-Cookie", "everywhere=1; Path=/");
+            c.Response.Headers.Append("Set-Cookie", "admin=1; Path=/admin");
+            c.Response.Headers.Append("Set-Cookie", "deep=1");
+            return Task.CompletedTask;
+        };
+        var (session, token) = SignIn();
+        var cookie = await Swap(Open(session));
+        using (await Get("/shop/cart?x=/y", cookie)) { }
+
+        async Task<string[]> Opened(string host)
+        {
+            var opened = Open(session, "/a/b", host: host);
+            using var response = await Get(WebPageRelay.TicketPath + opened.Ticket, $"theme=dark; {DeviceSessions.CookieName}={token}; {cookie}");
+            Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+            return response.Headers.GetValues("Set-Cookie").ToArray();
+        }
+        var set = await Opened("ssh:two");
+        Assert.StartsWith(WebPages.CookieName + "=", set[0]);
+        Assert.Contains("theme=; Path=/; Max-Age=0; Secure", set);
+        Assert.Contains("theme=; Path=/a; Max-Age=0; Secure", set);
+        Assert.Contains("admin=; Path=/admin; Max-Age=0; Secure", set);
+        Assert.Contains("deep=; Path=/shop; Max-Age=0; Secure", set);
+        Assert.DoesNotContain(set[1..], c => WebPageRelay.IsOurs(c));
+        // The same server again: it keeps what it has.
+        Assert.Single(await Opened("ssh:two"));
+    }
+
+    [Theory]
+    [InlineData("a=1; Path=/", "/x/y", null)]
+    [InlineData("a=1", "/x", null)]
+    [InlineData("a=1; path=/x/; Secure", "/", "/x/")]
+    [InlineData("a=1; Path=x", "/p/q/r?s", "/p/q")]
+    [InlineData("a; Path=/x", "/", null)]
+    [InlineData("a=1; Path=/x y", "/", null)]
+    public void ACookieForOnePath_IsKnownByIt(string cookie, string target, string? path) => Assert.Equal(path, CookieJar.OnPath(cookie, target)?.Path);
+
+    [Fact]
+    public void ThePageThatClosedForThisOne_IsNamed_UnlessItIsTheSameOrWasOver()
+    {
+        var (session, _) = SignIn();
+        Assert.Null(Open(session).Closed);
+        Assert.Null(Open(session).Closed);
+        Assert.Equal(("other-box", _devPort), (Open(session, port: 1).Closed!.Computer, _devPort));
+        _time.Advance(WebPages.TicketFor);
+        Assert.Null(Open(session).Closed);
+    }
+
     /// <summary>It would stay at this address and answer for the next dev server.</summary>
     [Fact]
     public async Task AServiceWorker_IsNotInstalled()
@@ -598,6 +652,15 @@ public sealed class WebPagesTests : IAsyncLifetime
         var cookie = await OpenPage();
         await Assert.ThrowsAsync<WebSocketException>(() => Connect(cookie, origin));
         Assert.Empty(_seen);
+    }
+
+    [Fact]
+    public async Task WebSocket_IsCut_WhenAnotherPageOpens()
+    {
+        Echo();
+        using var socket = await Connect(await OpenPage());
+        Assert.Null(Open(SignIn().Session, port: 1).Error);
+        await Assert.ThrowsAsync<WebSocketException>(() => socket.ReceiveAsync(new byte[8], TestTimeouts.HangToken().Token));
     }
 
     [Fact]

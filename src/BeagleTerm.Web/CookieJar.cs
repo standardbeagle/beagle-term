@@ -71,6 +71,25 @@ internal static class CookieJar
                 }
     }
 
+    /// <summary>
+    /// The name and path of a cookie an answer to <paramref name="target"/> sets for less than the whole address; null for any other, and
+    /// for one whose name or path no attribute can hold. Without a path it has the directory of what was asked for (RFC 6265, 5.1.4).
+    /// </summary>
+    internal static (string Name, string Path)? OnPath(string setCookie, string target)
+    {
+        var parts = setCookie.Split(';', StringSplitOptions.TrimEntries);
+        var at = parts[0].IndexOf('=');
+        if (at <= 0) return null;
+        var path = parts.Skip(1).LastOrDefault(p => p.StartsWith("path=", StringComparison.OrdinalIgnoreCase))?[5..].Trim();
+        if (path is null || !path.StartsWith('/'))
+        {
+            var asked = target.Split('?')[0];
+            path = asked.LastIndexOf('/') is var last and > 0 ? asked[..last] : "/";
+        }
+        var name = parts[0][..at].Trim();
+        return path == "/" || path.Length > 256 || path.Any(c => c is <= ' ' or > '~') || name.Length is 0 or > 128 || name.Any(char.IsControl) ? null : (name, path);
+    }
+
     /// <summary>Every path a cookie sent to this one can have: <c>/a/b</c> gives <c>/</c>, <c>/a</c>, <c>/a/</c>, <c>/a/b</c>.</summary>
     private static IEnumerable<string> Paths(string target)
     {

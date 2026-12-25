@@ -60,6 +60,9 @@ internal sealed class WebPageRelay : IAsyncDisposable
     private readonly string _host, _origin;
     private WebApplication? _app;
     private int _connections, _sockets;
+    /// <summary>Cookies the dev server at this address set for one path only: no other request names them (<see cref="ForgetCookies"/>).</summary>
+    private readonly HashSet<(string Name, string Path)> _onPaths = [];
+    private const int MaxOnPaths = 64;
 
     /// <param name="host">The one name this address has, <c>name:port</c>, exactly as the browser sends Host.</param>
     public WebPageRelay(WebPages pages, int port, string host, TimeProvider? time = null)
@@ -191,9 +194,13 @@ internal sealed class WebPageRelay : IAsyncDisposable
         var headers = context.Response.Headers;
         // Lax, not Strict: a sign-in elsewhere that leads back here is a navigation from another site. The caller check does the rest.
         headers.SetCookie = $"{WebPages.CookieName}={opened.Cookie}; Path=/; Max-Age={(int)WebPages.LongestLife.TotalSeconds}; HttpOnly; Secure; SameSite=Lax";
-        // Another dev server had this address: what its page stored, its workers and its cached files are not this one's. Never "cookies",
-        // which would take the app's sign-in along.
-        if (opened.Changed) headers["Clear-Site-Data"] = "\"cache\", \"storage\"";
+        // Another dev server had this address: what its page stored, its workers, cached files and cookies are not this one's. Never
+        // "cookies", which would take the app's sign-in along, and those of every other computer of the tailnet.
+        if (opened.Changed)
+        {
+            headers["Clear-Site-Data"] = "\"cache\", \"storage\"";
+            headers.SetCookie = new StringValues([.. headers.SetCookie, .. ForgetCookies(context.Request, opened.Path)]);
+        }
         headers.CacheControl = "no-store";
         headers["Referrer-Policy"] = "no-referrer";
         headers.Location = _origin + opened.Path;
@@ -201,6 +208,27 @@ internal sealed class WebPageRelay : IAsyncDisposable
     }
 
     // --- Cookies ------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Expires the cookies of the page before by name: all the browser sent along but ours, and the ones for a path that were seen being
+    /// set. One that a script set for a path of its own is not known here and stays.
+    /// </summary>
+    private IEnumerable<string> ForgetCookies(HttpRequest request, string path)
+    {
+        var seen = CookieJar.Expired(TheirCookies(request.Headers.Cookie), request.Host.Host, path);
+        lock (_onPaths)
+        {
+            var onPaths = _onPaths.Select(c => $"{c.Name}=; Path={c.Path}; Max-Age=0; Secure").ToArray();
+            _onPaths.Clear();
+            return onPaths.Concat(seen);
+        }
+    }
+
+    private void Remember(string setCookie, string target)
+    {
+        if (CookieJar.OnPath(setCookie, target) is not { } cookie) return;
+        lock (_onPaths) if (_onPaths.Count < MaxOnPaths) _onPaths.Add(cookie);
+    }
 
     /// <summary>The app's sign-in cookie and the page's own, in any spelling: no dev server gets or sets one.</summary>
     internal static bool IsOurs(ReadOnlySpan<char> cookie)
@@ -297,7 +325,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
             silence.CancelAfter(Silence);
             var response = context.Response;
             response.StatusCode = (int)answer.StatusCode;
-            CopyAnswer(answer, response, page);
+            CopyAnswer(answer, response, page, target);
             // A stream of events stays open while nobody looks: it is no use of the page, as an open WebSocket is none.
             var events = answer.Content.Headers.ContentType?.MediaType == "text/event-stream";
             var buffer = ArrayPool<byte>.Shared.Rent(PieceBytes);
@@ -318,7 +346,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
         }
     }
 
-    private void CopyAnswer(HttpResponseMessage answer, HttpResponse response, WebPages.Page page)
+    private void CopyAnswer(HttpResponseMessage answer, HttpResponse response, WebPages.Page page, string target)
     {
         var named = Named(answer.Headers.Connection);
         foreach (var headers in new[] { answer.Headers.NonValidated, answer.Content.Headers.NonValidated })
@@ -331,6 +359,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
                 else if (name.Equals("Location", StringComparison.OrdinalIgnoreCase)) kept = kept.Select(l => Shown(l, page.Target.Port));
                 var copied = kept.ToArray();
                 if (copied.Length > 0) response.Headers[name] = copied;
+                if (name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)) foreach (var cookie in copied) Remember(cookie, target);
             }
     }
 
