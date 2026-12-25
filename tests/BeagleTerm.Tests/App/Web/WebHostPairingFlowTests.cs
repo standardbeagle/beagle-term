@@ -25,6 +25,8 @@ public sealed class WebHostPairingFlowTests : IAsyncLifetime
 {
     private readonly TestTempDir _dirTmp = TestTempDir.Create("webflow");
     private string _dir => _dirTmp.Path;
+    private GoalHost _goals => _goalHost ??= new GoalHost(_dir, "local");
+    private GoalHost? _goalHost;
     private readonly SessionStore _store = TempStore.Create();
     private readonly FakeApprover _approver = new() { Fixed = "allowed" };
     private readonly HttpClient _http = new(new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false });
@@ -236,6 +238,10 @@ public sealed class WebHostPairingFlowTests : IAsyncLifetime
         new ProjectPlanMessageHandler(dispatcher.Sender, _ => Task.FromResult<ISessionBridge>(bridge),
             new SessionManagerBridgeResolver(new ProjectPlanMoveTests.StubManager(bridge), new ProjectPlanMoveTests.NoRemotes(), new SessionTransportRegistry()))
             .Register(dispatcher.RegisterHandler);
+        var goals = _goals.Connect();
+        new ProjectGoalMessageHandler(dispatcher.Sender, _ => Task.FromResult<ISessionBridge>(goals),
+            new SessionManagerBridgeResolver(new ProjectPlanMoveTests.StubManager(goals), new ProjectPlanMoveTests.NoRemotes(), new SessionTransportRegistry()))
+            .Register(dispatcher.RegisterHandler);
         var id = await PairAsync(device);
         var cookie = await SignInAsync(device, id);
         var ws = await ConnectAsync(cookie);
@@ -284,6 +290,39 @@ public sealed class WebHostPairingFlowTests : IAsyncLifetime
         Assert.True(_host.Auth.SetScope(id, DeviceGate.Agents, false));
         await line.RefusedAsync(move);
         Assert.False(await MayMoveAsync(cookie));
+    }
+
+    /// <summary>Paired and with every permission it can be given: it reads the user's goals and changes none.</summary>
+    [Fact]
+    public async Task ADevice_ReadsTheGoals_AndChangesNone()
+    {
+        using var device = new TestDevice();
+        var goal = _goals.Goals.Create("Autumn harvest", "2027-01-15").Goals[0];
+        var (line, id, _) = await LineAsync(device);
+        using var held = line;
+        foreach (var scope in DeviceGate.Scopes.Keys) _host!.Auth.SetScope(id, scope, true);
+
+        var (type, seen) = await line.SendAsync("goal:list", []);
+        Assert.Equal("goal:list:result", type);
+        Assert.Contains("Autumn harvest", seen.GetRawText(), StringComparison.Ordinal);
+
+        var before = _goals.All();
+        foreach (var (change, args) in new (string, Dictionary<string, object?>)[]
+                 {
+                     ("goal:create", new() { ["title"] = "Mine", ["dueOn"] = null }),
+                     ("goal:edit", new() { ["id"] = goal.Id, ["revision"] = 1, ["dueOn"] = null }),
+                     ("goal:delete", new() { ["id"] = goal.Id, ["revision"] = 1 }),
+                     ("goal:restore", new() { ["id"] = goal.Id, ["revision"] = 1 }),
+                     ("goal:link", new() { ["id"] = goal.Id, ["project"] = "web", ["piece"] = "pr:1", ["seen"] = null }),
+                     ("goal:unlink", new() { ["project"] = "web", ["piece"] = "pr:1", ["seen"] = null }),
+                     ("goal:take", new() { ["suggestion"] = "s1", ["seen"] = null }),
+                     ("goal:refuse", new() { ["suggestion"] = "s1" }),
+                 })
+        {
+            var (reply, refused) = await line.SendAsync(change, new(args) { ["hostKey"] = "local" });
+            Assert.Equal(("error", "forbidden"), (reply, refused.GetProperty("code").GetString()));
+        }
+        Assert.Equal(before, _goals.All());
     }
 
     [Fact]

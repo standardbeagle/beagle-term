@@ -170,7 +170,9 @@ public sealed class ProjectGoalsTests : IDisposable
         var everything = DeviceGate.Scopes.Keys.ToArray();
         var methods = typeof(ProjectGoalCapabilityMethods).GetFields().Select(f => (string)f.GetRawConstantValue()!).ToList();
         Assert.Contains("goal.merge", methods);
-        foreach (var type in methods.SelectMany(m => new[] { m, m.Replace('.', ':') }))
+        // The one name the window's messages share with a method that only reads (AgentStartGateTests has the window's names).
+        const string read = "goal:history";
+        foreach (var type in methods.SelectMany(m => new[] { m, m.Replace('.', ':') }).Where(t => t != read))
         {
             Assert.NotNull(DeviceGate.Refuse(everything, type, JsonSerializer.SerializeToElement(new { })));
             Assert.False(DeviceGate.RouterGate.Allows(type), type);
