@@ -41,7 +41,9 @@ public sealed class CreateSessionDispatchTests : IDisposable
         var sender = new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         var handler = new TerminalExecutionHandler(sender, _sm, _container.SessionContextManager,
             _container.BackgroundManager, _container.PtySessionManager, _container.NotificationService,
-            _container.LayoutService, retireManager: _registry.Unregister);
+            _container.LayoutService, retireManager: _registry.Unregister,
+            connectedManagers: () => _registry.GetAll().Select(m => (m.SessionManagerId,
+                m.Config is LocalTransportConfig ? _container.LocalBridgeManager.TryGetConnectedBridge(m.Config) : null)));
         handler.Register((t, h) => _routes[t] = h);
     }
 
@@ -136,6 +138,30 @@ public sealed class CreateSessionDispatchTests : IDisposable
 
         Assert.Empty(_registry.GetAll());
         Assert.Null(_container.SessionContextManager.TryGetContext("sm-1"));
+    }
+
+    /// <summary>
+    /// A terminal tile's manager has no context until something names it, and a tab that made no request holds no bridge.
+    /// The reset passed both over, and their terminals went on running into the next browser test.
+    /// </summary>
+    [Fact]
+    public async Task CloseAllSessions_StopsEveryConnectedManager_AlsoOneThatMadeNoRequest()
+    {
+        Assert.True(await _container.LocalBridgeManager.TryInitializeAsync());
+        _registry.Register("sm-tile", new LocalTransportConfig());
+        _registry.Register("sm-idle", new LocalTransportConfig());
+        _registry.Register("sm-away", new WslTransportConfig { Distro = "nowhere" });
+        await CreateAsync("sm-idle", "corr-1");
+        Assert.Empty(_container.SessionContextManager.GetBoundSessions());
+
+        await Invoke("closeAllSessions", "{}").WaitAsync(TimeSpan.FromMinutes(2));
+
+        var stopped = _bridge.Requests.Where(r => r.Method == "sm.disconnect").ToList();
+        Assert.Equal(2, stopped.Count);
+        Assert.Single(stopped, r => r.Params.Contains("\"sm-tile\""));
+        Assert.Single(stopped, r => r.Params.Contains("\"sm-idle\""));
+        Assert.All(stopped, r => Assert.Contains("\"allProcesses\":true", r.Params));
+        Assert.Equal("sm-away", Assert.Single(_registry.GetAll()).SessionManagerId);
     }
 
     /// <summary>
