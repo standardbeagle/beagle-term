@@ -49,10 +49,10 @@ export function contextRestored(payload: unknown): boolean | null {
 }
 
 /**
- * The divider a chat shows when it restarted with a fresh conversation in place of the one it asked to resume. Said
- * plainly because the transcript above it is still on screen and reads like shared context; the agent has none of it.
+ * The divider a chat shows when it restarted with a fresh conversation in place of the one it asked to resume. The
+ * restart emptied the chat, so it also says where the old conversation is: its desktop record stays, and restore opens it.
  */
 export function freshConversationNotice(agent: string): string {
   const subject = agent.charAt(0).toUpperCase() + agent.slice(1);
-  return `${subject} could not resume the previous conversation, so this is a new session. The messages above are kept here, but ${agent} does not remember them.`;
+  return `${subject} could not resume the previous conversation, so this is a new one and ${agent} does not remember the old one. The old one is kept: it opens again, as a chat of its own, when this window reloads.`;
 }

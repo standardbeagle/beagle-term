@@ -1,4 +1,6 @@
 <script lang="ts" module>
+  import { MAX_HREF, type PageLink } from './page-links';
+
   /**
    * The document a `frame` surface runs in. The policy is the FIRST thing in the head, before any of
    * the program's markup: a page's own `<head>` cannot come earlier, and a policy met later (in the
@@ -55,6 +57,53 @@
       if (document.documentElement) observe(document.documentElement);
       if (document.body) observe(document.body);
     };
+    const hrefOf = (a) => {
+      const href = (a.getAttribute('href') ?? a.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ?? '\\0').trim();
+      // An empty javascript: address (\`javascript:void(0)\`) belongs to a click handler of the page's, which has done the work.
+      return href === '\\0' || /^javascript:(void)?\\W*(0|null)?\\W*$/i.test(href.replace(/[\\t\\n\\r]/g, '')) ? null : href;
+    };
+    // From the event's path, so a link around a shadow root counts.
+    const linkAt = (e) => {
+      for (const at of e.composedPath()) if (at instanceof Element && at.matches('a, area') && hrefOf(at) !== null) return at;
+      return null;
+    };
+    const follow = (e, a) => {
+      const href = hrefOf(a);
+      if (href === null) return;
+      if (href[0] !== '#') {
+        if (e.isTrusted) say({ beagle: 1, type: 'link', href: href.slice(0, ${MAX_HREF + 1}), middle: e.button === 1, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey });
+        return;
+      }
+      if (e.button === 1) return;
+      let id = href.slice(1);
+      try { id = decodeURIComponent(id); } catch {}
+      const part = id && (document.getElementById(id) || document.getElementsByName(id)[0]);
+      if (part) part.scrollIntoView(); else if (!id || id === 'top') scrollTo(0, 0);
+    };
+    const followed = (e) => {
+      const a = e.defaultPrevented || e.button > 1 ? null : linkAt(e);
+      if (!a) return;
+      e.preventDefault();
+      follow(e, a);
+    };
+    // A handler of the page's that stops the event keeps it from \`followed\`; the engine would then load the address in here.
+    const later = setTimeout.bind(window);
+    const unstopped = (e) => {
+      const a = e.button > 1 ? null : linkAt(e);
+      if (!a) return;
+      const prevent = e.preventDefault.bind(e);
+      let declined = false;
+      define(e, 'preventDefault', { value: () => { declined = true; prevent(); } });
+      for (const name of ['stopPropagation', 'stopImmediatePropagation']) {
+        const stop = e[name].bind(e);
+        define(e, name, { value: () => {
+          stop();
+          if (e.defaultPrevented) return;
+          prevent();
+          later(() => { if (!declined) follow(e, a); });
+        } });
+      }
+    };
     let top = -1;
     const ours = [
       ['pagehide', () => say({ beagle: 1, type: 'gone' }), true],
@@ -73,15 +122,13 @@
         if (t !== top) { top = t; say({ beagle: 1, type: 'scroll', top: t }); }
       }, { passive: true }],
       // This document has no address of its own: left to the browser, "#part" would load the window's page in here.
-      ['click', (e) => {
-        const a = !e.defaultPrevented && e.target instanceof Element ? e.target.closest('a[href^="#"]') : null;
-        if (!a) return;
-        e.preventDefault();
-        let id = a.getAttribute('href').slice(1);
-        try { id = decodeURIComponent(id); } catch {}
-        const part = id && (document.getElementById(id) || document.getElementsByName(id)[0]);
-        if (part) part.scrollIntoView(); else if (!id || id === 'top') scrollTo(0, 0);
-      }, false],
+      // Any other link is the window's to open, and only when the user followed it (page-links.ts).
+      ['click', unstopped, true],
+      ['auxclick', unstopped, true],
+      ['click', followed, false],
+      ['auxclick', followed, false],
+      // Middle-button down would start the engine's autoscroll over a link.
+      ['mousedown', (e) => { if (e.button === 1 && linkAt(e)) e.preventDefault(); }, false],
     ];
     const listen = () => { for (let i = 0; i < ours.length; i++) hear(ours[i][0], ours[i][1], ours[i][2]); };
     listen();
@@ -170,6 +217,7 @@
     | { type: 'here'; n: number }
     | { type: 'pressed'; age: number }
     | { type: 'gone' | 'loaded' | 'focused' }
+    | ({ type: 'link' } & PageLink)
     | null {
     if (!raw || typeof raw !== 'object') return null;
     const m = raw as { beagle?: unknown; type?: unknown; actionId?: unknown; values?: unknown; height?: unknown; top?: unknown; n?: unknown; age?: unknown };
@@ -177,6 +225,12 @@
     if (m.type === 'here') return typeof m.n === 'number' ? { type: 'here', n: m.n } : null;
     if (m.type === 'pressed') return typeof m.age === 'number' && m.age >= 0 ? { type: 'pressed', age: m.age } : null;
     if (m.type === 'gone' || m.type === 'loaded' || m.type === 'focused') return { type: m.type };
+    if (m.type === 'link') {
+      const { href, middle, shiftKey, ctrlKey, metaKey } = raw as Record<string, unknown>;
+      if (typeof href !== 'string') return null;
+      // One too long keeps a character over the limit, so it is refused in words.
+      return { type: 'link', href: href.slice(0, MAX_HREF + 1), middle: middle === true, shiftKey: shiftKey === true, ctrlKey: ctrlKey === true, metaKey: metaKey === true };
+    }
     if (m.type === 'height') return typeof m.height === 'number' && Number.isFinite(m.height) ? { type: 'height', height: m.height } : null;
     if (m.type === 'scroll') return typeof m.top === 'number' && Number.isFinite(m.top) && m.top >= 0 ? { type: 'scroll', top: m.top } : null;
     if (m.type !== 'action' || typeof m.actionId !== 'string' || !ACTION_ID.test(m.actionId)) return null;
@@ -196,11 +250,13 @@
   /**
    * A program's HTML page, in an iframe with an opaque origin (`sandbox="allow-scripts"` and nothing else — no same-origin, forms,
    * popups or navigation of this window). The only way out is the port of the document the window put there (frame-life.ts), in the
-   * shapes `readFrameMessage` accepts (an action, its height, its scroll position). An action goes to `onaction`, which sends it to the
+   * shapes `readFrameMessage` accepts (an action, a link the user followed, its height, its scroll position). An action goes to `onaction`, which sends it to the
    * emitter like a button press; without one the page answers nothing. A page that leaves its frame is put back once, then taken down.
    */
   import { onMount, untrack } from 'svelte';
   import { frameFocus } from './frame-focus';
+  import { originOf } from '$lib/stores/link-open.svelte';
+  import { followPageLink, notNow, type LinkOutcome } from './page-links';
   import { FrameLife, LAST_WORD_MS, STILL_THERE_MS } from './frame-life';
 
   interface Props {
@@ -220,8 +276,10 @@
   /** Null until the page has reported its height once; drawn at 160px until then. */
   let height = $state<number | null>(null);
   let error = $state<string | null>(null);
-  let tokens = ACTION_BURST;
-  let refilled = Date.now();
+  /** The last link the user followed. */
+  let link = $state<LinkOutcome | null>(null);
+  const actions = allowance();
+  const links = allowance();
 
   const life = new FrameLife();
   /** The page left twice: its frame is taken down. */
@@ -258,7 +316,10 @@
       const prior = shownHtml;
       shownHtml = next;
       if (loaded && life.state === 'live' && swapsInPlace(prior) && swapsInPlace(next)) life.tell({ type: 'html', html: next });
-      else open(life.openFresh());
+      else {
+        link = null;
+        open(life.openFresh());
+      }
     });
   });
   const pageData = $derived.by(() => {
@@ -307,13 +368,18 @@
     check();
   }
 
-  function take(): boolean {
-    const now = Date.now();
-    tokens = Math.min(ACTION_BURST, tokens + ((now - refilled) / 1000) * ACTION_PER_SECOND);
-    refilled = now;
-    if (tokens < 1) return false;
-    tokens -= 1;
-    return true;
+  /** What a page may send of one kind; the user's links do not wait for its actions. */
+  function allowance(): () => boolean {
+    let tokens = ACTION_BURST;
+    let refilled = Date.now();
+    return () => {
+      const now = Date.now();
+      tokens = Math.min(ACTION_BURST, tokens + ((now - refilled) / 1000) * ACTION_PER_SECOND);
+      refilled = now;
+      if (tokens < 1) return false;
+      tokens -= 1;
+      return true;
+    };
   }
 
   async function onPage(port: MessagePort, raw: unknown) {
@@ -340,7 +406,11 @@
       scrollTop = m.top;
       return;
     }
-    if (m.type !== 'action' || !onaction || !take()) return;
+    if (m.type === 'link') {
+      if (iframe) link = links() ? await followPageLink(m, originOf(iframe)) : notNow(m);
+      return;
+    }
+    if (m.type !== 'action' || !onaction || !actions()) return;
     error = await onaction(m.actionId, m.values);
   }
 
@@ -387,6 +457,11 @@
       referrerpolicy="no-referrer" style:height={fill ? null : `${height ?? 160}px`} onload={onLoad}></iframe>
   {/key}
 {/if}
+{#if link}
+  <div class="link" class:error={!link.opened} role={link.opened ? 'status' : 'alert'} data-testid="frame-link">
+    {link.opened ? 'Opened' : 'Not opened:'}{' '}<span class="address">{link.address}</span>{#if link.why}{'. '}{link.why}{/if}
+  </div>
+{/if}
 {#if error}<div class="error" role="alert">{error}</div>{/if}
 
 <style>
@@ -424,7 +499,20 @@
     padding: 12px;
     color: var(--text-muted);
   }
+  .link {
+    flex: none;
+    max-height: 5em;
+    overflow: auto;
+    padding: 4px 14px;
+    color: var(--text-muted);
+    font-size: calc(11 * var(--px));
+  }
+  .address {
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
   .error {
+    padding: 4px 14px;
     color: var(--accent-red, #d66);
     font-size: calc(11 * var(--px));
   }

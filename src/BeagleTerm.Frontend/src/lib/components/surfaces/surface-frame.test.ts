@@ -123,3 +123,13 @@ describe('nextFrameHeight', () => {
     expect(nextFrameHeight(300, 140)).toBe(140);
   });
 });
+
+describe('readFrameMessage link', () => {
+  it('takes a followed link, bounded', () => {
+    const plain = { middle: false, shiftKey: false, ctrlKey: false, metaKey: false };
+    expect(readFrameMessage({ beagle: 1, type: 'link', href: 'https://example.com/' })).toEqual({ type: 'link', href: 'https://example.com/', ...plain });
+    expect(readFrameMessage({ beagle: 1, type: 'link', href: 'x', middle: true, ctrlKey: 1 })).toEqual({ type: 'link', href: 'x', ...plain, middle: true });
+    expect(readFrameMessage({ beagle: 1, type: 'link', href: 5 })).toBeNull();
+    expect(readFrameMessage({ beagle: 1, type: 'link', href: 'x'.repeat(9000) })).toMatchObject({ href: 'x'.repeat(8193) });
+  });
+});

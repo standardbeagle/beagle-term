@@ -768,7 +768,8 @@
   }
 
   function gateMode(): OutputGateMode {
-    if (!onScreen || !pageVisibility.isVisible()) return 'hidden';
+    if (!onScreen) return 'hidden';
+    if (!pageVisibility.isVisible()) return pageVisibility.onlyLocked() ? 'resting' : 'hidden';
     return focused ? 'live' : 'visible';
   }
 

@@ -63,6 +63,7 @@ hosted minutes are free, and a hosted runner starts in seconds. On our Linux run
 jobs and the job-started hook's admission wait: `changes` waited up to 47 minutes, and `frontend`, which every
 pull request needs before it can merge, held up about twenty at once.
 
-Releases (`release.yml`) run only for a `v*` tag pushed to this repository. Publishing happens in the `release`
+Releases (`release.yml`) publish only for a `v*` tag pushed to this repository; a manual
+`workflow_dispatch` is a dry run that publishes nothing. Publishing happens in the `release`
 environment, which holds the update-signing key and the releases-repo token and requires a
 reviewer's approval. The builds before it hold no secrets while code signing is off (`docs/release/signing.md`).

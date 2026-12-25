@@ -133,6 +133,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register(HistorySearchMethod, RpcWork.Plumbing, HandleSmHistorySearch);
         Register(LaunchCheckMethod, RpcWork.Plumbing, HandleSmLaunchCheck);
         Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
+        Register("sm.reconnect", RpcWork.Plumbing, HandleSmReconnect);
         RegisterPrompts();
         RegisterEnhanced();
         RegisterResetForTests(instance);
@@ -288,6 +289,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             ApplySmartCd(request);
 
             var envInfo = existing.GetEnvironmentInfo();
+            var told = existing.TakeRemoteLoss();
             await client.WriteResponseAsync(request.Id, new
             {
                 sessionManagerId = existing.Id,
@@ -298,6 +300,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
                 shell = envInfo.PsVersion,
                 reattached = true,
+                psRemote = RemoteWire(existing, told),
                 // What this computer calls itself (ComputerName): the GUI names the host by it.
                 hostName = ComputerName.Current,
                 daemonInstanceId = SessionServer.InstanceId,
@@ -305,6 +308,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
                 predecessorInstanceIds = SessionServer.PredecessorInstanceIds
             }, cancellationToken);
+            if (client.IsFaulted) existing.KeepRemoteLoss(told);
+            existing.RetryRemoteIfDown(); // after the reply, which introduces the session its states are about
             return;
         }
 
@@ -1099,11 +1104,14 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
             shell = envInfo.PsVersion,
             reattached = true,
+            // The loss stays the tab's to tell: the window that adopts this shell connects its tab next.
+            psRemote = RemoteWire(sm, sm.RemoteLoss),
             hostName = ComputerName.Current,
             daemonInstanceId = SessionServer.InstanceId,
             // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
             predecessorInstanceIds = SessionServer.PredecessorInstanceIds
         }, ct);
+        sm.RetryRemoteIfDown();
     }
 
     private static string Short(string id) => id[..Math.Min(8, id.Length)];
@@ -1138,6 +1146,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         "stays busy until it ends; commands sent meanwhile wait behind it. Stopping the session " +
         "gives it up: queued commands fail, and the next connect starts a fresh session.";
 
+    /// <summary>Public text for a command that ended because <c>sm.stop</c> gave its runspace up. Fixed (security rule 3).</summary>
+    internal const string StoppedMessage = "The session was stopped while this command was running.";
+
     /// <summary>
     /// Public text for a running execution that was still unsettled when <c>sm.stop</c> /
     /// <c>sm.disconnect</c> gave its runspace up (it would not stop). Fixed (security rule 3).
@@ -1150,7 +1161,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// The ONE terminal report of an execution: the transcript's Complete entry (with an error
     /// entry first, when there is one) and the matching <c>sm.error</c> / <c>sm.complete</c>.
     /// Whoever claims <see cref="SmExecutionRecord.TrySettle"/> first reports; everyone after is a
-    /// no-op. Never throws: a completion that cannot be written must not fault a drain loop.
+    /// no-op, and so is an <paramref name="abandoned"/> report of a command that has ended meanwhile. Never throws: a completion that cannot be written must not fault a drain loop.
     /// </summary>
     private async Task SettleAsync(SessionManagerInstance sm, SmExecutionRecord record,
         string executionId, int exitCode, string? error = null, bool cancelled = false,
@@ -1221,7 +1232,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         // Additive: { outcome, cause, cancelledBy, alerts } — what the block, the dock and the tab render.
                         outcome = outcome.Wire()
                     }));
-                }))
+                }, givingUp: abandoned))
             {
                 return;
             }
@@ -1443,6 +1454,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 }
                 finally
                 {
+                    record.MarkEnded();
                     _runningExecutionBySession.TryRemove(
                         new KeyValuePair<string, string>(sessionId, executionId));
                 }
@@ -1613,18 +1625,30 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         try
         {
             await Task.Delay(CancelGrace);
-            if (record.IsSettled) return;
-            ServerLog.Log($"cancel: execution {record.SessionId}/{executionId} did not stop within " +
-                $"{CancelGrace.TotalSeconds:0.#}s; reported abandoned, session stays busy until it ends");
-            await SettleAsync(sm, record, executionId, -1,
-                error: record.CancelReason is { } reason ? $"{reason} {AbandonedAfterReasonMessage}" : AbandonedMessage,
-                cancelled: true, abandoned: true);
+            await GiveUpAsync(sm, record, executionId);
         }
         catch (Exception ex)
         {
             ServerLog.Log($"cancel watchdog for {executionId} faulted: {ex.GetType().Name}: {ex.Message}");
         }
     }
+
+    /// <summary>
+    /// The bound is over: reports the command as not ended, unless it has. One that ended right at the bound is left to
+    /// its own report, which is on its way and says how it ended.
+    /// </summary>
+    internal async Task GiveUpAsync(SessionManagerInstance sm, SmExecutionRecord record, string executionId)
+    {
+        if (record.IsSettled) return;
+        ServerLog.Log($"cancel: execution {record.SessionId}/{executionId} not reported ended within " +
+            $"{CancelGrace.TotalSeconds:0.#}s; given up unless it ends now, session stays busy until it does");
+        await SettleAsync(sm, record, executionId, -1,
+            error: record.CancelReason is { } reason ? $"{reason} {AbandonedAfterReasonMessage}" : AbandonedMessage,
+            cancelled: true, abandoned: true);
+    }
+
+    /// <summary>An accepted execution that has not left the registry yet, for tests that force an order.</summary>
+    internal SmExecutionRecord? ExecutionOf(string executionId) => _runningExecutions.GetValueOrDefault(executionId);
 
     private async Task HandleSmGetHistory(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
@@ -2182,6 +2206,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // No live manager: the key's console history is the shell's record, deleted only
                 // when the caller named that shell (or everything) — never as a side effect.
                 ShellRetention.Forget(lockKey!);
+                RemoteLedger?.Forget(lockKey!);
                 if (_transcripts is { } store)
                     await store.DeleteAsync(ConsoleProcess.TranscriptKind, lockKey!, ct);
             }
@@ -2214,6 +2239,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var stopTask = sm.StopAsync(ct);
         releaseKeyLock?.Invoke();
         await stopTask;
+        // The stop ended the remote session with the rest: a server started later must not look for it.
+        if (sm.Remote is not null && sm.IndexKey is { } remoteKey) RemoteLedger?.Forget(remoteKey);
         // The stop gave the runspace up because a pipeline would not release it. Queued commands
         // have already failed themselves; the stuck one is still "running" here unless an
         // sm.cancel already reported it abandoned. Settle it now, while the manager can still
@@ -2227,6 +2254,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                     await SettleAsync(sm, record, executionId, -1,
                         error: record.CancelReason is { } reason ? $"{reason} {StoppedWhileStuckMessage}" : StoppedWhileStuckMessage,
                         cancelled: true, abandoned: true);
+                // Refused when it ended just now, after the stop had given it up: cancelled by the stop, and nothing left
+                // behind. Reported here, because the manager its own report would go through is about to be disposed. Not
+                // asked first whether it is reported: a report that is being made is waited for, or it would be lost too.
+                await SettleAsync(sm, record, executionId, -1, error: record.CancelReason ?? StoppedMessage, cancelled: true);
                 // Its pipeline may never return, and only that return used to drop these: the
                 // manager is being forgotten, so nothing will look the execution up again. By
                 // value, so a racing finally that already removed them is a no-op. The CTS is
