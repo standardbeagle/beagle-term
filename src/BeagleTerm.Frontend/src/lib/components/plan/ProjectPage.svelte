@@ -312,11 +312,10 @@
   .squares-key, .narrow { display: none; }
   .squares-key { margin: 0 0 6px; font-size: 0.82em; color: var(--text-muted); }
 
-  /* Its words are wider than a phone in some fonts. */
-  .fold > button.plan-btn { max-width: 100%; white-space: normal; }
   .places { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 22px; }
   .fold { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--border); }
-  .fold > button { white-space: normal; text-align: left; }
+  /* By its class too: the frame's own rule for buttons keeps their words on one line. */
+  .fold > button.plan-btn { white-space: normal; text-align: left; }
 
   .lone { max-width: 60ch; margin: 9vh auto 0; line-height: 1.6; }
   .lone h3 { font-size: 1.2em; margin-bottom: 6px; }
