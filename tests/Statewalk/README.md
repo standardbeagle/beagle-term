@@ -60,6 +60,8 @@ draws nothing: what is on screen, focus and typing stay with the mounted tests.
   (`stores/agent-chat-lifecycle.ts`), with the scenario as the host and as the component's calls to it.
 - `a-chat-taking-up-its-agent` (`agent-chat-attach.ts`): the same lifecycle for a chat that attaches to an agent which already
   runs, with what the agent says before, during and after.
+- `a-terminal-tile-to-bring-back` (`terminal-tile-restore.ts`): one terminal tile after a reload (`stores/desktop-restore.ts`),
+  through the whole desktop store: its connects, the host's word on its terminal, and a tab or tile closed meanwhile.
 
 ## The driver
 
@@ -125,6 +127,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
   folders played by the driver. The hand-over to the thread's queue parks between its two saves (`chat.thread.saved`); a
   restart is a second queue over a copy of the files.
 - `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`): the same queue and judge in a project that moves separate work by itself.
+- `an-agent-chat` (`Chat/AgentChatJournalDriver`): the journal behind every agent chat over its real files; the driver plays the
+  agent. A restart is a second store and journal over the same files.
 - `chat-being-judged` (`Chat/ChatJudgeDriver`): the chat queue and the judge, with the model, the agent and the folders played
   by the driver. The judge's answer parks before the queue hears of it (`chat.judge.answered`).
 - `claude-asks-in-rounds` (`Durable/AnswersDriver`) and `lead-and-mate-over-a-file` (`Durable/MailboxDurableDriver`):
@@ -211,6 +215,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `window-subscription` | `window-subscription` (`Hosts/WindowSubscriptionDriver`) | none: the real `DaemonDesktopBackend`, `HostLinks`, routes and forwarding over two connections without a transport, one host used by two names, with a tab on it or without |
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
 | `answer-is-heard` | `agent-asked-without-waiting` (`Durable/AnswerHeardDriver`) | none (the hooks are its order) |
+| `pressed-button` | `a-page-with-buttons` (`Durable/PressedButtonDriver`) | none (its two overlaps are in `SurfaceRpcTests.UnheardAnswers`) |
 | `answer-twice-race` | `one-question-in-two-windows` (`Durable/AnswerTwiceRaceDriver`) | `surface.action.checked`, `post.answer.addressed` |
 | `answer-changed-race` | `a-question-a-program-may-change` (`Follow/AnswerChangedDriver`) | `post.answer.addressed` |
 | `prompt-answer-race` | `one-prompt-on-two-devices` (`Activity/PromptAnswerDriver`) | `prompt.answer.checked` |

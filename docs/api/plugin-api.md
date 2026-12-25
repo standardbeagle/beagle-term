@@ -25,6 +25,8 @@ interface WidgetProps {
 
 ## PluginAPI Interface
 
+These four methods are a subset of `PluginAPI`. The interface also defines `codeIntel(target)`, `registerSearchSource(source)`, and `registerPanelKind(def)`.
+
 ```typescript
 interface PluginAPI {
   send(type: string, payload: unknown): void;
@@ -42,7 +44,7 @@ send(type: string, payload: unknown): void
 
 Send a message to the backend. The message type is automatically namespaced as `plugin:<pluginName>:<type>`, preventing collisions with core messages or other plugins.
 
-On the backend, this message is routed to the active PowerShell session. Scripts can subscribe via `Register-EngineEvent -SourceIdentifier 'BeaglePluginMessage:<pluginName>'`.
+On the backend, the GUI routes this message to a private PowerShell session inside the GUI process, created on the first plugin message. Scripts in that session can subscribe via `Register-EngineEvent -SourceIdentifier 'BeaglePluginMessage:<pluginName>'`. It is not the session of any tab or terminal: a script registered in a user terminal never sees the event, and on a WSL or SSH tab it does not run on that host.
 
 **Parameters:**
 
@@ -103,7 +105,7 @@ Get the current terminal theme as CSS custom property values. Reads computed sty
 | `fgPrimary` | `--fg-primary` | Primary foreground/text color |
 | `fgMuted` | `--fg-muted` | Muted/secondary text color |
 | `borderColor` | `--border-color` | Border color |
-| `accentColor` | `--accent-color` | Accent/highlight color |
+| `accentColor` | `--accent` | Accent/highlight color |
 
 **Example:**
 
@@ -119,7 +121,7 @@ element.style.color = theme.fgPrimary;
 showNotification(severity: string, title: string, message: string): void
 ```
 
-Show a toast notification in the terminal UI. Sends a `notification:show` message to the frontend notification system.
+Show a toast notification in the terminal UI.
 
 **Parameters:**
 

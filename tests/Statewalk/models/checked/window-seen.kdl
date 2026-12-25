@@ -1,0 +1,98 @@
+// Whether the page draws: only while someone can see it (page-visibility.svelte.ts, AppHost, TrayIcon, SessionLock).
+//
+// WebView2 marks the page hidden neither when its window is minimized nor behind the lock screen, so the host says both, each in
+// a message that names only what changed, and the page puts them together. The lock is also read when the app starts and when a
+// remote desktop connects or leaves; that is told like any other lock or unlock.
+//
+// Safety:
+//  - Once told, a page someone can see draws (`seen-is-drawn`), and one nobody can see does not (`unseen-is-paused`). If the last
+//    message alone decided, an unlock would wake a window that is still minimized, and a restore would wake one behind the lock
+//    screen (unprotected/window-seen.kdl).
+//  - An unlock the host never hears of leaves a page that draws nothing in front of someone. The first key, click, touch or wheel
+//    ends that: nothing else can reach a page behind the lock screen.
+//
+// Not here: the document's own `hidden` (a browser tab), the order in which the two messages arrive (each names one fact, so it
+// does not matter), an app that starts behind the lock screen (it is unlocked here until it is told), and a page loaded again while the screen is locked, which draws until the
+// next change is told.
+// Checked only: page-visibility.test.ts and SessionLockTests hold the two ends.
+model "window-seen"
+
+actor "user" role="user"
+actor "os" role="os"
+actor "host" role="host"
+
+machine "Frame" {
+    state "Shown" initial=#true terminal=#true observe="the window is on the desktop"
+    state "Minimized" terminal=#true observe="the window is on the taskbar"
+    instance "frame"
+
+    action "minimize" environment=#true {
+        move from="Shown" to="Minimized"
+        roles "user"
+        effect instance="told" from="Current" to="Due"
+    }
+    action "restore" environment=#true {
+        move from="Minimized" to="Shown"
+        roles "user"
+        effect instance="told" from="Current" to="Due"
+    }
+}
+
+machine "Lock" {
+    state "Open" initial=#true terminal=#true observe="the desktop is on the screen"
+    state "Locked" terminal=#true observe="the lock screen is"
+    instance "lock"
+
+    action "lockScreen" environment=#true {
+        move from="Open" to="Locked"
+        roles "user"
+        effect instance="told" from="Current" to="Due"
+        effect instance="told" from="Unheard" to="Due"
+    }
+    action "unlockScreen" environment=#true {
+        move from="Locked" to="Open"
+        roles "user"
+        effect instance="told" from="Current" to="Due"
+    }
+    action "unlockUnheard" environment=#true description="Windows does not tell the host" {
+        move from="Locked" to="Open"
+        roles "os"
+        requires "told is Current"
+        effect instance="told" from="Current" to="Unheard"
+    }
+}
+
+machine "Told" {
+    state "Current" initial=#true terminal=#true observe="the page has had every window:state message"
+    state "Due" observe="a window:state message is on its way"
+    state "Unheard" observe="no message comes: the host was not told of the unlock"
+    instance "told"
+
+    action "tellSeen" description="the page works out that it can be seen" {
+        move from="Due" to="Current"
+        roles "host"
+        requires "frame is Shown and lock is Open"
+        effect instance="page" from="Paused" to="Drawing"
+    }
+    action "tellUnseen" description="the page works out that it cannot" {
+        move from="Due" to="Current"
+        roles "host"
+        requires "frame is Minimized or lock is Locked"
+        effect instance="page" from="Drawing" to="Paused"
+    }
+    action "touch" description="a key, a click, a touch or the wheel on the page" {
+        move from="Unheard" to="Current"
+        roles "user"
+        requires "frame is Shown"
+        effect instance="page" from="Paused" to="Drawing"
+    }
+}
+
+machine "Page" {
+    state "Drawing" initial=#true terminal=#true observe="no data-dormant on the root element"
+    state "Paused" terminal=#true observe="data-dormant on the root element; no animation, clock or periodic read"
+    instance "page"
+}
+
+invariant "seen-is-drawn" "not (told is Current and frame is Shown and lock is Open and page is Paused)"
+invariant "unseen-is-paused" "not (told is Current and (frame is Minimized or lock is Locked) and page is Drawing)"

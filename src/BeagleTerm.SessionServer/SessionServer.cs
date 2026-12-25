@@ -689,6 +689,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Where a process came from (docs/features/provenance.md): this host's terminals, and the window for the rest.
         _provenanceHandler = new Provenance.ProvenanceRpcHandler(_processHandler, _messageHandler, _desktopHandler.DesktopsByDaemonProcess)
         {
+            HoldsShell = tab => _smHandler!.Holds(SmStopSelector.Key(tab)),
             Feed = _desktopHandler.Feed,
         };
         // A real daemon's engine only (Program): a test daemon answers smartcd.lookup with nothing.
@@ -827,6 +828,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Where a process came from (docs/features/provenance.md): this host's terminals, and the window for the rest.
         _provenanceHandler = new Provenance.ProvenanceRpcHandler(_processHandler, _messageHandler, _desktopHandler.DesktopsByDaemonProcess)
         {
+            HoldsShell = tab => _smHandler!.Holds(SmStopSelector.Key(tab)),
             Feed = _desktopHandler.Feed,
         };
         // A real daemon's engine only (Program): a test daemon answers smartcd.lookup with nothing.
@@ -1577,6 +1579,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Summarizer = _stateSummarizer,
         };
         _processHandler.TurnStartedAt = publisher.TurnStartedAt;
+        _processHandler.StateSince = publisher.StateSince;
         return publisher;
     }
 

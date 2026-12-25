@@ -135,7 +135,9 @@ what the daemon does not know):
 - **name** — the daemon's name (headline);
 - **context** — project (+ branch) or folder, and the agent's face (`Claude Code`);
 - **host** — `hostLabelOf`;
-- **state** — the shared activity vocabulary, and how long it has been in it;
+- **state** — the shared activity vocabulary, and how long it has been in it (`stateSince` on
+  `process.activity` and `process.listActivity`, null when nobody knows; the phone then counts from when
+  its page first saw the state and says no "since");
 - **time on task** — since the current turn began (`turnStartedAt`, the daemon's `WorkingSince`: the
   moment the agent went from idle or waiting to working), never since the process started. A live
   upgrade carries it; null while working means nobody knows (an older daemon handed the terminal

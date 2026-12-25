@@ -171,7 +171,7 @@
           <div class="what">
             <strong>{item.title}</strong>
             <span class="muted">
-              <span class="agent">{cardAgent(item.agent).label}</span> · {backlogStateWord(item)}{#if backlogDetail(item)} — {backlogDetail(item)}{/if}{#if item.id === startedId} · started from this phone{/if}
+              <span class="agent">{cardAgent(item.agent).label}</span> · {backlogStateWord(item)}{#if backlogDetail(item)}{' '}— {backlogDetail(item)}{/if}{#if item.id === startedId}{' '}· started from this phone{/if}
             </span>
           </div>
           {#if hasTerminal(item) && item.state === 'running' && item.processId}
