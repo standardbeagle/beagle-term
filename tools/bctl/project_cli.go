@@ -35,13 +35,19 @@ const projectUsage = `bctl project — this host's projects
                                     of these, this host's terminals and its backlog belong together, by
                                     branch, terminal or closing reference (--json names each proof).
                                     PROJECT is a project's name or key, or a folder; default the current
-                                    directory. --refresh reads again now, for right after a push or merge.
+                                    directory. --refresh reads again now, for right after a push or merge;
+                                    pull requests past the first 50 every 10 minutes at most.
                                     Exit 125 when this host has no such project.
   bctl project attention [PROJECT [--refresh]] [--json]
                                     What waits for the user: open questions, prompts, sign-ins, things that
                                     do not work now. Then what an agent should pick up: stuck pull requests,
                                     notices that ask nothing, agents gone quiet. Without PROJECT it answers
                                     for the whole host from what was last read from GitHub.
+  bctl project overview [--refresh] [--json]
+                                    Every project of this host: what waits, what is under way and how far it
+                                    is, what is in the backlog, and what is likely to merge next. It answers
+                                    at once from what was read before, and has what is old read behind the
+                                    answer: ask again to see it. --refresh has every project read again.
 
 Every command takes --host. docs/features/project-config.md has the config's schema.`
 
@@ -178,6 +184,8 @@ func runProject(c caller, sub string, args []string, asJSON bool, getwd func() (
 		return runProjectWork(c, args, asJSON, getwd, out, errOut)
 	case "attention":
 		return runProjectAttention(c, args, asJSON, out, errOut)
+	case "overview":
+		return runProjectOverview(c, args, asJSON, out, errOut)
 	case "config":
 		repo, args := takeStringFlag(args, "--repo")
 		askAgain := hasFlag(args, "--ask-again")

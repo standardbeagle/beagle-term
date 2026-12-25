@@ -1,3 +1,5 @@
+using BeagleTerm.SessionServer.Capabilities.ProjectWork;
+using BeagleTerm.SessionServer.Backlog;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
@@ -35,7 +37,7 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
         await _client.DisposeAsync();
     }
 
-    private ProjectSummaryRpcHandler Handler() => new()
+    private ProjectSummaryRpcHandler Handler(TimeProvider? time = null) => new(time)
     {
         Live = () => [new LiveTerminal(_agentId, "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow.AddMinutes(-5), null, "/w/web")],
         ResolveProject = (dir, _) => dir == "/w/web" ? (Web, WebRepo) : null,
@@ -160,9 +162,156 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task AFolderThatHangs_HoldsUpNoAnswer_AndIsLookedAtOnce()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        using var answers = new ManualResetEventSlim();
+        using var hang = TestTimeouts.HangToken();
+        var looks = 0;
+        var handler = new ProjectSummaryRpcHandler(time)
+        {
+            Snapshot = () => null,
+            Live = () =>
+            [
+                new LiveTerminal("a", "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow, null, "/w/web"),
+                new LiveTerminal("b", "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow, null, "/mnt/gone"),
+            ],
+            ResolveProject = (dir, _) =>
+            {
+                if (dir == "/mnt/gone")
+                {
+                    Interlocked.Increment(ref looks);
+                    answers.Wait(hang.Token);
+                }
+                return (Web, WebRepo);
+            },
+        };
+        try
+        {
+            // How soon the other folder answers is the machine's business: asked again until it did within the budget.
+            IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)> placed;
+            do
+            {
+                var ask = handler.EveryTerminalAsync(CancellationToken.None);
+                while (!ask.IsCompleted)
+                {
+                    await Task.Delay(5, hang.Token);
+                    time.Advance(ProjectSummaryRpcHandler.PlaceBudget);
+                }
+                placed = await ask;
+                Assert.Equal((null, RepoIdentityStates.Error), (placed[1].Project, placed[1].Repo.State));
+            }
+            while (placed[0].Project != Web);
+
+            // However late that look began in the last round, it has had its time from here on.
+            time.Advance(ProjectSummaryRpcHandler.PlaceBudget);
+            // The one look that runs serves whoever asks meanwhile.
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handler.EveryTerminalAsync(new CancellationToken(canceled: true)));
+            // It has had its time, so this answer does not wait for it: the clock stands still here.
+            placed = await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound);
+            Assert.Equal((Web, null, RepoIdentityStates.Error), (placed[0].Project, placed[1].Project, placed[1].Repo.State));
+            Assert.Equal(1, looks);
+            answers.Set();
+            while ((await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound))[1].Project != Web) await Task.Delay(5, hang.Token);
+        }
+        finally { answers.Set(); }
+    }
+
+    /// <summary>A clock that does something when it is read.</summary>
+    private sealed class ReadClock : Microsoft.Extensions.Time.Testing.FakeTimeProvider
+    {
+        public Action? OnRead { get; set; }
+
+        public override long GetTimestamp()
+        {
+            OnRead?.Invoke();
+            return base.GetTimestamp();
+        }
+    }
+
+    [Fact]
+    public async Task WhoeverGaveUpMeanwhile_GetsNoAnswer_EvenIfEveryFolderHasOne()
+    {
+        var time = new ReadClock();
+        using var hang = TestTimeouts.HangToken();
+        using var over = new ManualResetEventSlim();
+        var looks = 0;
+        var handler = new ProjectSummaryRpcHandler(time)
+        {
+            Snapshot = () => null,
+            Live = () => [new LiveTerminal("a", "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow, null, "/mnt/slow")],
+            ResolveProject = (_, _) =>
+            {
+                // The first look is slow. The next one stands still, so that from then on only the asker reads the clock.
+                if (Interlocked.Increment(ref looks) == 1) time.Advance(ProjectSummaryRpcHandler.PlaceBudget);
+                else over.Wait(hang.Token);
+                return (Web, WebRepo);
+            },
+        };
+        try
+        {
+            // From the slow look on, what it said is there for the next answer at once: nothing is left to wait for.
+            while (!(await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound))[0].Terminal.PlacedEarlier) await Task.Delay(5, hang.Token);
+
+            // The clock is read when that is looked up, which is after the terminals' folders are known.
+            using var asker = new CancellationTokenSource();
+            time.OnRead = asker.Cancel;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handler.EveryTerminalAsync(asker.Token)).WaitAsync(Bound);
+            time.OnRead = null;
+        }
+        finally { over.Set(); }
+    }
+
+    [Fact]
+    public async Task AFolderThatIsAlwaysSlow_IsPlacedByWhatItSaidLast_ForAShortTime()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        using var says = new SemaphoreSlim(0);
+        using var began = new SemaphoreSlim(0);
+        using var hang = TestTimeouts.HangToken();
+        var handler = new ProjectSummaryRpcHandler(time)
+        {
+            Snapshot = () => null,
+            Live = () => [new LiveTerminal("a", "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow, null, "/mnt/slow")],
+            ResolveProject = (_, _) =>
+            {
+                began.Release();
+                says.Wait(hang.Token);
+                return (Web, WebRepo);
+            },
+        };
+        async Task<ProjectRef?> Place()
+        {
+            var (terminal, project, _) = (await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound))[0];
+            // Whoever is told where it stood is told that it may have moved since.
+            Assert.Equal(project is not null, terminal.PlacedEarlier);
+            return project;
+        }
+        try
+        {
+            var ask = handler.EveryTerminalAsync(CancellationToken.None);
+            Assert.True(await began.WaitAsync(Bound));
+            time.Advance(ProjectSummaryRpcHandler.PlaceBudget);
+            Assert.Null((await ask.WaitAsync(Bound))[0].Project);
+
+            says.Release();
+            // The clock stands still, so an answer that waited for the next look would never come.
+            while (await Place() != Web) await Task.Delay(5, hang.Token);
+            Assert.True(await began.WaitAsync(Bound));
+
+            // That look hangs now, and what was said before it gets too old.
+            time.Advance(ProjectSummaryRpcHandler.LateFor - TimeSpan.FromSeconds(1));
+            Assert.Equal(Web, await Place());
+            time.Advance(TimeSpan.FromSeconds(1));
+            Assert.Null(await Place());
+        }
+        finally { says.Release(10); }
+    }
+
+    [Fact]
     public async Task AProjectsTerminals_AreItsOwn_WithTheTreeEachStandsIn()
     {
-        var handler = Handler();
+        var handler = Handler(new Microsoft.Extensions.Time.Testing.FakeTimeProvider());
         handler.Live = () =>
         [
             new LiveTerminal("a", "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow, null, "/w/web"),
@@ -171,20 +320,23 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
             new LiveTerminal("d", "sh", null, ActivityClassifier.Working, DateTime.UtcNow, 8, "/home/me"),
         ];
         handler.DeepestCwd = (pid, _) => pid == 7 ? "/home/me" : "/w/web";
-        var fresh = new List<bool>();
+        var fresh = new System.Collections.Concurrent.ConcurrentQueue<bool>();
         handler.ResolveProject = (dir, again) =>
         {
-            fresh.Add(again);
+            fresh.Enqueue(again);
             return dir == "/w/web" ? (Web, WebRepo) : null;
         };
-        var placed = await handler.TerminalsOfAsync(Web.Key, new HashSet<string>(), CancellationToken.None).WaitAsync(Bound);
+        var everywhere = await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound);
+        var placed = HostWork.Placed(everywhere, Web.Key, []);
         Assert.Equal(["a", "d"], placed.Select(p => p.Terminal.ProcessId));
-        Assert.All(placed, p => Assert.Equal(WebRepo, p.Repo));
+        Assert.All(placed, p => Assert.Equal((WebRepo, false), (p.Repo, p.Terminal.PlacedEarlier)));
         Assert.All(fresh, Assert.True);
 
         // One the backlog started for the project comes along from wherever it went.
-        placed = await handler.TerminalsOfAsync(Web.Key, new HashSet<string> { "a", "b" }, CancellationToken.None).WaitAsync(Bound);
+        static BacklogItem Started(string id, string state = BacklogStates.Running) => new()
+            { Id = "bl_" + id, Project = Web.Key, ProjectName = "web", Agent = "claude", Prompt = "p", Title = "t", State = state, ProcessId = id };
+        placed = HostWork.Placed(everywhere, Web.Key, [Started("a"), Started("b"), Started("c", BacklogStates.Finished)]);
         Assert.Equal([("a", false), ("b", true), ("d", false)], placed.Select(p => (p.Terminal.ProcessId, p.Elsewhere)));
-        Assert.Empty(await handler.TerminalsOfAsync("origin:other", new HashSet<string>(), CancellationToken.None).WaitAsync(Bound));
+        Assert.Empty(HostWork.Placed(everywhere, "origin:other", []));
     }
 }

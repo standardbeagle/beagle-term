@@ -285,6 +285,21 @@ public static class LocalDaemonProof
         }
     }
 
+    /// <summary>
+    /// Whether a process that started at <paramref name="started"/> did so after <paramref name="at"/> (file times). Both are the
+    /// wall clock's, and a start is not moved when the clock is set: so as much later as <paramref name="clock"/> has gone back,
+    /// and a second, is not after. No time (0) is not before anything.
+    /// </summary>
+    internal static bool StartedAfter(long started, long at, WallClock clock) =>
+        at > 0 && started - at > TimeSpan.TicksPerSecond + clock.WentBack(DateTime.FromFileTimeUtc(started)).Ticks;
+
+    /// <summary>
+    /// Whether <paramref name="pid"/> is this user's and already ran at <paramref name="fileTime"/>: Windows gives the id of an
+    /// ended process to a new one. Null when that cannot be read. See <see cref="StartedAfter"/> for how the times compare.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    internal static bool? RanAsThisUserAt(int pid, long fileTime) => WindowsProcessUser.IsCurrentUser(pid, fileTime);
+
     [SupportedOSPlatform("windows")]
     private static class WindowsProcessUser
     {
@@ -292,14 +307,21 @@ public static class LocalDaemonProof
         private const uint TokenQuery = 0x0008;
         private const int TokenUserClass = 1;
 
-        /// <summary>Whether <paramref name="pid"/> runs as this user. Null when it cannot be read (another user's process, gone).</summary>
-        public static bool? IsCurrentUser(int pid)
+        /// <summary>Whether <paramref name="pid"/> runs as this user, and did at <paramref name="ranAt"/> when one is given.
+        /// Null when it cannot be read.</summary>
+        public static bool? IsCurrentUser(int pid, long? ranAt = null)
         {
             var process = OpenProcess(ProcessQueryLimitedInformation, false, pid);
             if (process == IntPtr.Zero) return null;
             var token = IntPtr.Zero;
             try
             {
+                // Through the one handle: the process whose start is read is the one whose user is.
+                if (ranAt is { } at)
+                {
+                    if (!GetProcessTimes(process, out var started, out _, out _, out _)) return null;
+                    if (StartedAfter(started, at, WallClock.System)) return false;
+                }
                 if (!OpenProcessToken(process, TokenQuery, out token)) return null;
                 GetTokenInformation(token, TokenUserClass, IntPtr.Zero, 0, out var needed);
                 if (needed <= 0) return null;
@@ -330,6 +352,9 @@ public static class LocalDaemonProof
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetProcessTimes(IntPtr process, out long creation, out long exit, out long kernel, out long user);
 
         [DllImport("advapi32.dll", SetLastError = true)]
         private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);

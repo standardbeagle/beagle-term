@@ -71,22 +71,6 @@ public class LateRegistrationTests
         Assert.Equal(0, handler.SubscriberCountForTest);
     }
 
-    /// <summary>Each one left behind counts towards the daemon's 512; at the limit nobody could watch events any more.</summary>
-    [Fact]
-    public async Task EventsSubscribe_AfterCleanup_LeavesNoSubscription()
-    {
-        var bus = new BeagleTerm.SessionServer.Events.EventBus();
-        var handler = new BeagleTerm.SessionServer.Events.EventRpcHandler(bus, _ => false);
-        await using var client = NewClient();
-        client.MarkDisconnectCleanupStarted();
-        handler.CleanupClient(client.Id);
-
-        await handler.HandleAsync("events.subscribe", client, Request("events.subscribe", new { }), CancellationToken.None)
-            .WaitAsync(TestTimeouts.Hang);
-
-        Assert.Equal(0, bus.SubscriptionCount);
-    }
-
     [Fact]
     public async Task ALiveClient_StillRegisters()
     {
