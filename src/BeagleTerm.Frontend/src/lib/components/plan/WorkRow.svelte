@@ -39,7 +39,7 @@
 <div class="row" class:timed={axis !== null && when !== null} class:moving class:open data-effect={row.planned?.effect} data-item={row.item.id} data-state={row.item.state} data-testid="work-row">
   <span class="mark"><WorkMark {part} /></span>
   <button type="button" class="plan-row what" aria-pressed={open} data-work-key={row.key} aria-keyshortcuts={step ? 'Alt+ArrowUp Alt+ArrowDown Alt+Home' : undefined} onclick={onOpen} onkeydown={onKey}>
-    <span class="title" title={title}>{#if showProject}<b>{row.item.projectName}</b>{' '}{/if}{title}</span>
+    <span class="title" title={title}><span>{#if showProject}<b title={row.item.projectName}>{row.item.projectName}</b>{' '}{/if}{title}</span></span>
     <small data-tone={note.tone}>{note.text}</small>
   </button>
   <span class="acts">
@@ -69,6 +69,8 @@
   .mark { grid-area: mark; display: grid; place-items: center end; }
   .what { grid-area: what; }
   .title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; line-height: 1.3; overflow-wrap: anywhere; }
+  /* A long project name leaves room for what the work is. */
+  .title b { display: inline-block; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
   small { display: block; font-size: 0.86em; line-height: 1.35; overflow-wrap: anywhere; }
   .acts { grid-area: acts; display: flex; justify-content: flex-end; gap: 5px; }
   .acts .plan-btn { padding-inline: 8px; font-size: 0.9em; }
