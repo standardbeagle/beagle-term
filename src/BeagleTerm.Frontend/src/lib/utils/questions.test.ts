@@ -69,6 +69,9 @@ describe('questionsFrom', () => {
     expect(kinds([post({ id: 'a', from })])).toEqual(['post']);
     expect(kinds([post({ id: 'a', from })], 'Do you want to run rm?')).toEqual(['post', 'thread']);
     expect(kinds([post({ id: 'a', from: { ...from, processId: 'dp-8' } })])).toEqual(['post', 'thread']);
+    // The question was put away; the terminal is still held.
+    expect(kinds([post({ id: 'a', from, cleared: true })])).toEqual(['thread']);
+    expect(kinds([post({ id: 'a', from, cleared: true }), post({ id: 'b', from })])).toEqual(['post']);
   });
 
   it('leaves out a question the user put away, and does not count its waiting terminal in its place', () => {

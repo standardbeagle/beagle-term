@@ -28,6 +28,7 @@ export interface InboxNeeds {
 /** The daemon's terminal a row is about. */
 function terminalOf(e: InboxEntry): string | null {
   if (e.item.kind === 'outcome' || e.item.kind === 'unplaced') return e.item.daemonProcessId;
+  if (e.item.kind === 'return') return e.item.daemonProcessId ?? null;
   if (e.item.kind !== 'thread') return null;
   const n = e.item.node;
   if (n.kind === 'task') return n.workerActivityId ?? null;

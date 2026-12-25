@@ -87,6 +87,15 @@ describe('what the Inbox lists under Needs you', () => {
     expect(now.total).toBe(4);
   });
 
+  it('keeps the row of a terminal another window holds, on no desktop here, when it waits beside its question', () => {
+    const own = row('return:i', 'needs', { kind: 'return', interruptionId: 'i', reason: 'held-elsewhere', daemonProcessId: 't1' }, { act: { act: 'take-over', interruptionId: 'i' } });
+    const now = shown({ needs: [own] }, [at('local', [wait({ noticeId: 'a', owner: by('t1') }), wait({ kind: 'waiting', owner: by('t1'), since: AT + 1 })])],
+      { posts: [post('a', { from: by('t1') })] });
+    expect(keys(now.lists.needs)).toEqual(['project-notice:a', 'return:i']);
+    expect(now.lists.needs[1].act).toEqual(own.act);
+    expect(now.total).toBe(2);
+  });
+
   it('has a row for each of two questions on one card', () => {
     const surface = { id: 's1' } as Post['surface'];
     const own = row('surface:t1:s1', 'needs', { kind: 'surface', ownerProcessId: 't1', surfaceId: 's1' });

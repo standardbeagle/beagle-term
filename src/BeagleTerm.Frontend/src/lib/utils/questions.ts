@@ -84,6 +84,11 @@ function askersOf(e: InboxEntry): string[] {
   return ['activityId' in node ? node.activityId : null, 'ownerProcessId' in node ? node.ownerProcessId : null].filter((id): id is string => !!id);
 }
 
+function isHeldElsewhere(e: InboxEntry): boolean {
+  if (e.item.kind === 'return') return e.item.reason === 'held-elsewhere';
+  return e.item.kind === 'thread' && e.item.node.facts?.interruption === 'held-elsewhere';
+}
+
 /** It waits for something its own card does not say: a prompt on its screen. Not known: it is the card's. */
 function waitsForMore(evidence: string | undefined): boolean {
   return askText(evidence) !== null && !evidence!.startsWith(ANSWER_TO) && !/^a question( \u00b7|$)/.test(evidence!);
@@ -97,11 +102,14 @@ export function questionsFrom(src: QuestionSources): QuestionItem[] {
   const postSurfaces = new Set<string>();
   // The terminals whose question is a post: their needs-input row is the same question, asked once.
   const askers = new Set<string>();
+  /** Those of them whose post still stands. */
+  const asking = new Set<string>();
   for (const p of src.posts) {
     if (p.surface) postSurfaces.add(p.surface.id);
     if (p.from.processId) askers.add(p.from.processId);
     // Put away with its X: off every list, and its terminal's waiting does not take its place.
     if (p.cleared) continue;
+    if (p.from.processId) asking.add(p.from.processId);
     out.push({
       kind: 'post',
       key: `post:${p.hostKey}:${p.id}`,
@@ -118,6 +126,7 @@ export function questionsFrom(src: QuestionSources): QuestionItem[] {
     const s = r.surface;
     if (postSurfaces.has(s.id)) continue;
     askers.add(s.ownerProcessId);
+    asking.add(s.ownerProcessId);
     out.push({
       kind: 'surface',
       key: `surface:${s.ownerProcessId}:${s.id}`,
@@ -132,7 +141,9 @@ export function questionsFrom(src: QuestionSources): QuestionItem[] {
 
   for (const e of src.needs) {
     if (!isQuestionEntry(e)) continue;
-    const asker = askersOf(e).find((id) => askers.has(id));
+    // That another window holds a terminal is no part of the question that was put away there.
+    const absorbing = isHeldElsewhere(e) ? asking : askers;
+    const asker = askersOf(e).find((id) => absorbing.has(id));
     if (asker !== undefined && !waitsForMore(src.whyWaits?.(asker))) continue;
     out.push({
       kind: e.item.kind === 'request' ? 'request' : 'thread',
