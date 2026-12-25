@@ -46,6 +46,16 @@ public sealed class GoalCarrierTests : IDisposable
     }
 
     private static Task Until(Func<bool> holds, string what) => EventWaiters.WaitForConditionAsync(holds, TestTimeouts.Hang, what);
+    /// <summary>
+    /// Waits while time passes. What is on its way when the test moves the time runs late, and is tried again after a pause, which ends
+    /// only if the time goes on.
+    /// </summary>
+    private Task UntilInTime(Func<bool> holds, string what) => EventWaiters.WaitForConditionAsync(() =>
+    {
+        if (holds()) return true;
+        _time.Advance(GoalCarrier.FirstPause);
+        return false;
+    }, TestTimeouts.Hang, what, TimeSpan.FromMilliseconds(100));
     private static Task Alike(params GoalHost[] hosts) => Until(() => hosts.Select(h => h.All()).Distinct().Count() == 1, "all hosts to hold the same goals");
     private static string[] Titles(GoalHost host) => [.. host.Goals.Read().Goals.Values.Where(g => !g.Deleted).Select(g => g.Title).Order(StringComparer.Ordinal)];
 
@@ -162,8 +172,7 @@ public sealed class GoalCarrierTests : IDisposable
             _carrier.Changed(_here, _here.Goals.Create("Goal " + i, null));
             _time.Advance(GoalCarrier.LongestPause);
         }
-        await Until(() => Titles(_attic).Length == 3, "the goals on the other host");
-        Assert.Empty(_carrier.Behind());
+        await UntilInTime(() => Titles(_attic).Length == 3 && _carrier.Behind().Count == 0, "the goals on the other host");
         older.Drop();
         _carrier.Changed(_here, _here.Goals.Create("One more", null));
         Assert.Empty(_carrier.Behind());
