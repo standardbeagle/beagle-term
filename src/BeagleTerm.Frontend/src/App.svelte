@@ -258,8 +258,8 @@
   });
   // A planning page lies over the desktop: going to another one takes it away.
   $effect(() => {
-    void desktopStore.activeDesktopId;
-    untrack(() => planView.close());
+    const id = desktopStore.activeDesktopId;
+    untrack(() => planView.noteDesktop(id));
   });
 
   let isEmptyDesktop = $derived(
@@ -329,6 +329,7 @@
     if (!agent.processId) return false;
     const pane = desktopStore.locateDaemonProcessPane(agent.processId);
     if (!pane) return false;
+    planView.close();
     desktopStore.setActiveDesktop(pane.desktopId);
     desktopStore.foregroundProcess(pane.desktopId, pane.processId);
     centerFocus.request(pane.desktopId, { executionId: pane.executionId });
@@ -380,6 +381,7 @@
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
     showConnectionPopup = false;
+    planView.close();
     if (connection.shell) {
       openWindowsShell(desktopId, connection.shell);
       return;
@@ -1524,7 +1526,13 @@
     />
   {/if}
   {#if addWork.isOpen}
-    {#await loadAddWork() then { default: AddWork }}<AddWork />{/await}
+    {#await loadAddWork() then { default: AddWork }}<AddWork />
+    {:catch}
+      <div class="add-failed" role="alert">
+        <p>The form for adding work could not be shown.</p>
+        <button type="button" data-panel-close onclick={() => addWork.close()}>Close</button>
+      </div>
+    {/await}
   {/if}
   {#if newDesktop.asking}
     <NewDesktopPrompt defaultName={newDesktop.asking.defaultName} startsOn="Starts on this computer · ps-bash. Change it from its console."
@@ -1555,7 +1563,7 @@
     <DesktopOverview
       desktops={desktopStore.desktops}
       activeDesktopId={desktopStore.activeDesktopId}
-      onSelectDesktop={(did) => { desktopStore.setActiveDesktop(did); centerFocus.request(did); showDesktopOverview = false; }}
+      onSelectDesktop={(did) => { planView.close(); desktopStore.setActiveDesktop(did); centerFocus.request(did); showDesktopOverview = false; }}
       onOpen={(activate) => { openPlace(activate); showDesktopOverview = false; }}
       onNewDesktop={() => desktopStore.createDesktop()}
       onCloseDesktop={(did) => desktopStore.closeDesktop(did)}
@@ -1693,6 +1701,7 @@
 
   .desktops-row.covered { visibility: hidden; }
 
+  .add-failed { position: fixed; inset: 0; z-index: 60; display: grid; place-content: center; justify-items: center; gap: 8px; background: var(--surface-base); }
   .plan-failed { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px; background: var(--surface-base); }
 
   .desktops-row {

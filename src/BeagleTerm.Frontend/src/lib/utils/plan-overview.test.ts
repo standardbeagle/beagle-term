@@ -3,7 +3,7 @@ import { DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PAPERKITE, SECOND, TIDEPOOL, WEEK_
 import { PLAN_PAGES_HERE } from '$lib/stores/plan-view.svelte';
 import { resolveFormats, useFormats, viewerFormats } from './formats.svelte';
 import { windowKeyOf } from './rail-projects';
-import { accountRisks, accountRoom, attentionAct, attentionWords, cautions, leadSentence, machineRoom, moreWords, onHost, pieceWho, projectGroups, railStatus, severalHosts, shownOf, waitsOn } from './plan-overview';
+import { accountRisks, accountRoom, attentionAct, attentionWords, cautions, isAway, leadSentence, machineRoom, moreWords, onHost, pieceWho, projectGroups, railStatus, severalHosts, shownOf, waitsOn } from './plan-overview';
 import { mergeAccounts, mergeOverviews, silentHosts, sourcesOf, type PlanOverview, type PlanProject } from './project-plan';
 
 const before = viewerFormats();
@@ -110,6 +110,23 @@ describe('the projects', () => {
   });
 });
 
+describe('what a silent host said last', () => {
+  it('is marked as that, and no time is counted on for it', () => {
+    const { o, say } = of('hostGone');
+    const orchard = project(o, ORCHARD);
+    const who = (id: string) => pieceWho(orchard.pieces.find((p) => p.id === id)!, true);
+    expect(who('branch:feat/passkeys')).toBe('auth, as last known, cellar does not answer');
+    expect(who('branch:feat/rate-limits')).toBe('load, #41, on this PC');
+    // Its only terminal was on the silent host; the pull request is known from here.
+    const limits = orchard.pieces.find((p) => p.id === 'branch:feat/rate-limits')!;
+    expect(pieceWho({ ...limits, terminals: limits.terminals.filter((t) => t.old) }, true)).toBe('limits, as last known, cellar does not answer, #41, on this PC');
+    expect(attentionWords(o.needsYou[0], NOW, true).why).toBe('Question from auth, since 14:28, as last known, cellar does not answer');
+    expect([isAway(orchard), isAway(project(o, TIDEPOOL))]).toEqual([false, true]);
+    expect(say).toContain(' cellar does not answer. What it said last is counted in.');
+    expect(of('hostAway').say).not.toContain('What it said last');
+  });
+});
+
 describe('what waits', () => {
   it('has the item\'s own words, what it is and how long', () => {
     const { o } = of('normal');
@@ -197,7 +214,7 @@ describe('the sidebar\'s line', () => {
 
   it('says what is late after what waits', () => {
     expect(line('lateWork', ORCHARD).text).toMatch(/^Needs you, 52 min, 2 late, 1 running/);
-    expect(line('lateUnread', ORCHARD).text).toMatch(/^Needs you, 52 min, at least 2 late, 1 running/);
+    expect(line('lateUnread', ORCHARD).text).toMatch(/^Needs you, 52 min, at least 2 late, 2 running/);
   });
 
   it('says of what it could not count in full that it is the least', () => {

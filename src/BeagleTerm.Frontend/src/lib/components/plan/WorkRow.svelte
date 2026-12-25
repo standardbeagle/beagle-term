@@ -61,7 +61,7 @@
   .row:has(> .when) { grid-template-columns: 1.7em minmax(0, 1fr) auto 11em; grid-template-areas: 'mark what acts when'; }
   .row.timed { grid-template-columns: var(--day-cols); grid-template-areas: 'mark what acts lane when'; }
   .row > * { min-width: 0; }
-  .row[data-effect='later'] { background: var(--surface-hover); --lane-ground: var(--surface-hover); }
+  .row[data-effect='later'] { background: var(--surface-hover); --lane-ground: var(--surface-hover); --text-muted: color-mix(in srgb, var(--text-primary) 82%, var(--surface-hover)); }
   .row.open, .row.moving { background: var(--surface-selected); --lane-ground: var(--surface-selected); --text-muted: color-mix(in srgb, var(--text-primary) 82%, var(--surface-selected)); }
   /* The row is marked as a whole: its button adds no second ground, pressed or pointed at. */
   .row.open > .what.plan-row { background: none; }

@@ -18,6 +18,8 @@ let earlier = $state.raw<PlanPlace[]>([]);
 /** The part of the page that is about to be drawn which gets the keyboard, once. */
 let section: string | null = null;
 let lastProject: string | null = null;
+/** The desktop that was last in front. */
+let desktopBefore: string | null = null;
 
 /** The planning page over the desktop: which one, and what of it is picked. */
 export const planView = {
@@ -35,7 +37,7 @@ export const planView = {
   /** `section`: the part of the new page the keyboard goes to (`takeSection`), in place of its title. */
   open(page: PlanPage, at: { projectKey?: string | null; pieceId?: string | null; section?: string | null } = {}) {
     const next: PlanPlace = { page, projectKey: at.projectKey ?? null, pieceId: at.pieceId ?? null };
-    if (!place) cameFrom = document.activeElement as HTMLElement | null;
+    if (!place) cameFrom = typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null);
     if (place && (place.page !== next.page || place.projectKey !== next.projectKey)) earlier = [...earlier, place].slice(-MAX_BACK);
     place = next;
     section = at.section ?? null;
@@ -62,5 +64,14 @@ export const planView = {
   close() {
     place = null;
     earlier = [];
+  },
+  /**
+   * The desktop in front. Another one than before takes the page away; the first to arrive does not, nor the same one again
+   * after a time with none: a page opened while the desktops load stays open.
+   */
+  noteDesktop(id: string | null) {
+    if (!id) return;
+    if (desktopBefore !== null && desktopBefore !== id) this.close();
+    desktopBefore = id;
   }
 };

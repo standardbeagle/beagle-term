@@ -5,7 +5,7 @@
    */
   import { onMount, tick } from 'svelte';
   import { count } from '$lib/utils/formats.svelte';
-  import { attentionAct, cautions, isLeast, morePieces, onHost, projectsKnown, shownOf } from '$lib/utils/plan-overview';
+  import { attentionAct, cautions, isAway, isLeast, morePieces, onHost, projectsKnown, shownOf } from '$lib/utils/plan-overview';
   import { backlogOf, failingChecks, mergeWork, nextStep, terminalsHere } from '$lib/utils/plan-project';
   import { rangeText, silentHosts, summarySourceOf, tileState, type PlanAttentionItem, type PlanPiece } from '$lib/utils/project-plan';
   import { windowKeyOf } from '$lib/utils/rail-projects';
@@ -73,7 +73,6 @@
   const hosts = $derived(projectPlanStore.work(key));
   const work = $derived(mergeWork(hosts));
   const unread = $derived(silentHosts(hosts));
-  const name = $derived(project?.name ?? view?.name ?? 'Project');
   /** Its own hosts' summaries: the agents, notices and checks of this page. */
   const summary = $derived.by(() => {
     const own = new Set([...(project?.parts ?? []), ...(view?.parts ?? [])].map((p) => p.hostKey));
@@ -83,8 +82,7 @@
   });
   const sources = $derived([...(project ? projectPlanStore.sources(now, key) : []), ...(summary ? [summary] : [])]);
   const manyHosts = $derived(projectPlanStore.hosts.overview.length > 1 || backlogStore.hosts.length > 1);
-  const silentKeys = $derived(new Set(projectPlanStore.silent('overview').map((h) => h.hostKey)));
-  const away = $derived(project !== null && project.parts.every((p) => silentKeys.has(p.hostKey)));
+  const away = $derived(project !== null && isAway(project));
 
   const needsYou = $derived((o?.needsYou ?? []).filter((i) => i.projectKey === key));
   const forAgents = $derived((o?.forAgents ?? []).filter((i) => i.projectKey === key));
@@ -117,8 +115,10 @@
   /** This project as each host with a backlog keys it. */
   const queues = $derived(pickerProjectsOf(backlogStore.hosts).filter((p) => windowKeyOf(p.project, p.hostKey) === key).flatMap((p) => {
     const host = backlogStore.host(p.hostKey);
-    return host ? [{ hostKey: p.hostKey, project: p.project, paused: host.paused.projects.includes(p.project) }] : [];
+    return host ? [{ hostKey: p.hostKey, project: p.project, name: p.name, paused: host.paused.projects.includes(p.project) }] : [];
   }));
+  /** A backlog can hold work of a project that no terminal is open in, and that is not read. */
+  const name = $derived(project?.name ?? view?.name ?? queues[0]?.name ?? (rows[0]?.item.projectName || 'Project'));
   const paused = $derived(queues.length > 0 && queues.every((q) => q.paused));
   function togglePause() { for (const q of queues) if (q.paused === paused) void workActs.pause(q.hostKey, paused, q.project, name); }
 
@@ -298,7 +298,7 @@
 <PlanFrame bind:frame title={name} {sources} {actions} back={{ label: 'All projects', go: () => planView.open('overview') }}
   onRefresh={readAgain} detail={goal || (picked && project) || pickedWork ? detail : undefined}>
   {#if refused}<p class="refused" role="alert">{refused}</p>{/if}
-  {#if !project && !view}
+  {#if !project && !view && rows.length === 0 && queues.length === 0}
     {@const failed = projectPlanStore.error('overview')}
     <div class="lone" data-testid="project-not-here">
       {#if !failed && (!projectPlanStore.loaded('overview') || (o?.reading ?? 0) > 0 || !(projectSummaryStore.loaded || projectSummaryStore.error))}
@@ -325,6 +325,7 @@
         <p class="next" data-testid="project-next">
           {#if next}<b data-tone={next.tone}>{next.lead}:</b> {next.what}
           {:else if project && project.counts.running > 0}<b>Nothing waits.</b> {capitalized(plural(project.counts.running, 'piece is', 'pieces are', isLeast(project, 'running')))} being worked on.
+          {:else if !project && countWords(parts)}<b>In its backlog:</b> {countWords(parts)}.
           {:else}<b>Nothing waits, and nothing runs.</b>{/if}
         </p>
         {#if finish}<p>Next to finish: {finish.title}, {finish.when}.</p>{/if}
@@ -338,7 +339,7 @@
     {#each unread as h (h.hostKey)}<p class="caution" data-testid="project-unread">What {h.hostLabel} knows of this project could not be read: {h.text}.</p>{/each}
     {#each notCounted as f (f.key)}<p class="caution" data-testid="project-not-counted">The agents, notices and checks of {f.label} are not known now: {sentence(f.text)}</p>{/each}
     {#if projectSummaryStore.error}<p class="caution" data-testid="project-not-counted">Its agents, notices and checks could not be read{view ? ' again' : ''}: {sentence(projectSummaryStore.error)}</p>{/if}
-    {#if !project}<p class="caution">This is a folder without a repository, or it is not read yet, so only its terminals and checks are known.</p>{/if}
+    {#if !project}<p class="caution" data-testid="project-little">{view ? 'This is a folder without a repository, or it is not read yet, so only its terminals and checks are known.' : 'No terminal is open in it and it is not read yet, so only its backlog is known.'}</p>{/if}
 
     {#if project}
       <div class="waiting">

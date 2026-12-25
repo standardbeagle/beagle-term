@@ -90,7 +90,7 @@ public sealed class ProjectPlanMessageHandlerTests
     public async Task AQuestionToOneHostThatIsNotConnected_SaysThat()
     {
         var rig = new Rig(remoteIsUp: false);
-        var (_, payload) = await rig.SendAsync("plan:backlog", $$"""{"hostKey":"{{rig.RemoteKey}}","move":{"id":"a","position":"top"}}""");
+        var (_, payload) = await rig.SendAsync("plan:backlog", $$"""{"hostKey":"{{rig.RemoteKey}}","move":{"id":"a","position":"top"} }""");
         var host = Assert.Single(payload.GetProperty("hosts").EnumerateArray());
         Assert.True(host.GetProperty("away").GetBoolean());
         Assert.Empty(rig.Local.Requests);

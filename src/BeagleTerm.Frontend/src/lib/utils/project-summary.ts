@@ -300,6 +300,15 @@ export function countsWithSharedRead(view: Pick<ProjectView, 'key' | 'counts' | 
   return { ...view.counts, unreadNotices: shared.unreadCount(view.key) };
 }
 
+/** The view with the parts of `hostKeys` only, its sums and lists made again from those; null when none of them has a part. */
+export function onlyHosts(view: ProjectView, hostKeys: string[]): ProjectView | null {
+  const kept = view.parts.filter((p) => hostKeys.includes(p.hostKey));
+  if (kept.length === view.parts.length) return view;
+  return mergeProjects(kept.map((p) => ({
+    hostKey: p.hostKey, label: p.hostLabel, kind: '', error: null, summary: { at: 0, daemonInstanceId: '', detail: true, promptsShown: view.promptsShown, projects: [p.summary] }
+  })))[0] ?? null;
+}
+
 /** The compact badges of a mini row, in priority order: what needs you, then what runs, then what there is. */
 export interface CountBadge { id: string; text: string; label: string; tone: 'attention' | 'busy' | 'failed' | 'plain' }
 

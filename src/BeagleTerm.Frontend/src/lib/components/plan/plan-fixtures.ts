@@ -52,7 +52,7 @@ const attention = (needsYou: AttentionItem[], forAgents: AttentionItem[], o: Par
 const read = (state: string | null = 'ok', o: Partial<SourceRead> = {}): SourceRead => ({ state, text: null, readAt: state === 'ok' ? NOW - 2 * MIN : null, resumesAt: null, ...o });
 const NO_TASKS = read('not-connected', { text: 'No task tracker is connected on this host' });
 
-const counts = (o: Partial<OverviewCounts> = {}): OverviewCounts =>
+export const counts = (o: Partial<OverviewCounts> = {}): OverviewCounts =>
   ({ needsYou: 0, forAgents: 0, running: 0, queued: 0, unattended: 0, late: null, pullRequests: 0, drafts: 0, issues: 0, tasks: null, atLeast: [], ...o });
 
 export const project = (key: string, name: string, pieces: WorkPiece[], o: Partial<ProjectOverview> = {}): ProjectOverview => ({
@@ -365,6 +365,14 @@ function hostAway(): PlanScene {
   return s;
 }
 
+/** The host with most of the work is not connected any more: what it said last is still here. */
+function hostGone(): PlanScene {
+  const s = normal();
+  const [here, there] = s.overview;
+  s.overview = [{ ...here, result: there.result }, { ...there, result: here.result, error: 'The host is not connected', away: true }];
+  return s;
+}
+
 /** The second host runs a daemon from before these questions. */
 function olderHost(): PlanScene {
   const s = normal();
@@ -522,7 +530,7 @@ function lateUnread(): PlanScene {
     [LOADTEST.id]: { late: late({ state: 'no-basis', by: null, limitAt: null, samples: null, missing: 'start-not-read' }), finish: finish({ state: 'no-basis', startedAt: null, longer: 0, halfBy: null, mostBy: null }), stage: stage('branch', 'working') }
   };
   const judge = <T extends { pieces: WorkPiece[] }>(p: T): T => ({ ...p, pieces: p.pieces.map((x) => ({ ...x, ...judged[x.id] })) });
-  for (const h of s.overview) h.result!.projects = h.result!.projects.map(judge).map((p) => ({ ...p, counts: { ...p.counts, atLeast: p.counts.late === null ? [] : ['late'] } }));
+  for (const h of s.overview) h.result!.projects = h.result!.projects.map(judge).map((p) => ({ ...p, counts: { ...p.counts, ...(p.pieces.some((x) => x.id === LOADTEST.id) ? { running: 2, queued: 0 } : {}), atLeast: p.counts.late === null ? [] : ['late'] } }));
   for (const [at, w] of Object.entries(s.work)) s.work[at] = judge(w);
   return s;
 }
@@ -574,7 +582,7 @@ function heldBack(): PlanScene {
 }
 
 /** Every world a screen has to look right in. */
-export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, standsStill, heldBack, busyLine, readyWork } as const;
+export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, hostGone, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, standsStill, heldBack, busyLine, readyWork } as const;
 export type SceneName = keyof typeof scenes;
 
 // ---- goals ----------------------------------------------------------------------------------------------------------

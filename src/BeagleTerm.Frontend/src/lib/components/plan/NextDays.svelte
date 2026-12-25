@@ -20,6 +20,7 @@
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
   import { planShell } from '$lib/stores/plan-shell';
+  import { projectRegistry } from '$lib/stores/project-registry.svelte';
   import { createWorkMove } from '$lib/stores/work-move.svelte';
   import AttentionList from './AttentionList.svelte';
   import MachineDays from './MachineDays.svelte';
@@ -34,6 +35,7 @@
   import WorkDetail from './WorkDetail.svelte';
   import WorkHosts from './WorkHosts.svelte';
   import WorkLists from './WorkLists.svelte';
+  import WorkSources from './WorkSources.svelte';
   import type { PlanPageProps } from './pages';
 
   let { now }: PlanPageProps = $props();
@@ -45,6 +47,11 @@
   // A move says what it does to the days of the goals.
   $effect(() => projectGoalsStore.start());
   onMount(planShell.watchTerminals);
+
+  /** Projects something is still imported for, that their host no longer lists: they have no page of their own to stop it on. */
+  const unlisted = $derived(backlogStore.hosts.filter((h) => projectRegistry.hosts.includes(h.hostKey)).flatMap((h) =>
+    [...new Set(h.sources.map((s) => s.project))]
+      .filter((p) => !projectRegistry.all.some((x) => x.hostKey === h.hostKey && x.daemonKey === p)).map((project) => ({ hostKey: h.hostKey, project }))));
 
   const lines = $derived(projectPlanStore.lines);
   const silent = $derived(projectPlanStore.silent('backlog'));
@@ -88,6 +95,7 @@
     <div class="heads" class:loose={move.looking} aria-hidden="true"><span class="first">Work</span><TimeAxis {axis} /><span>Expected</span></div>
 
     <WorkLists {parts} {now} {axis} {move} {manyHosts} picked={planView.pieceId} onPick={(id) => planView.pick(id)} />
+    {#if unlisted.length > 0}<WorkSources queues={unlisted} {now} unlisted />{/if}
     {#if rows.length > 0}{:else if projectPlanStore.error('backlog')}<p class="caution">The backlog could not be read: {projectPlanStore.error('backlog')}</p>
     {:else if !projectPlanStore.loaded('backlog') && backlogStore.hosts.length === 0}<p class="hint" role="status">Reading the backlog</p>
     {:else if silent.length === 0}

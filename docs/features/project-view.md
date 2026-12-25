@@ -405,7 +405,8 @@ refuses the next move, the page says why and shows the line as it is, and the bu
 project there, is the agent installed, is there a place, how busy are the processor and the memory) and answers with the one to
 suggest: a host with a place first, then the least loaded; about the same load keeps the chosen host. The Add work form shows
 it. `plan:rehost {hostKey, id, to}` gives an entered or ready item to another host, where it is planned again. It is held back on both
-hosts while it changes hands, so a host that gives no word can't lose it or start it twice (state model `backlog-rehost`). An
+hosts while it changes hands, under a name of that move, so a host that gives no word, or a second move, can't lose it or start it twice (state model `backlog-rehost`). One whose
+prompt, title or priority changes meanwhile keeps the change and stays. An
 item that names a folder of its host, or was imported by a source there, stays.
 
 **The user's goals** are on three pages. All projects lists its pieces of work by project or by goal; the window remembers

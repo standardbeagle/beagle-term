@@ -41,6 +41,7 @@ import axe from 'axe-core';
 import { mount, unmount, tick, flushSync } from 'svelte';
 import AddWork from './AddWork.svelte';
 import NextDays from './NextDays.svelte';
+import ProjectPage from './ProjectPage.svelte';
 import WorkSources from './WorkSources.svelte';
 import '$lib/stores/host-links.svelte';
 import '$lib/stores/plan-shell-window';
@@ -156,12 +157,12 @@ afterEach(async () => {
 });
 
 /** A second host with the same project. */
-async function secondHost() {
+async function secondHost(id = 'sm2', key = 'me@box:22') {
   sessionManagerStore.adoptSessionManager({
-    id: 'sm2', connectionKind: 'ssh', connectionKey: 'me@box:22', connectionUri: 'workspace://me@box:22', cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected'
+    id, connectionKind: 'ssh', connectionKey: key, connectionUri: `workspace://${key}`, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected'
   } as never);
-  projectRegistry.changed({ sessionManagerId: 'sm2', project: { key: APP, name: 'Acme App', kind: 'git', checkouts: [] } });
-  const listed = backlogStore.refresh('sm2');
+  projectRegistry.changed({ sessionManagerId: id, project: { key: APP, name: 'Acme App', kind: 'git', checkouts: [] } });
+  const listed = backlogStore.refresh(id);
   await settle();
   await answer('backlog:list', { items: [], paused: { global: false, projects: [] }, maxRunning: 2, running: 0, capacity: { provider: 'local', state: 'ok', text: '' }, daemonInstanceId: 'i2', persistent: true });
   await listed;
@@ -294,6 +295,24 @@ describe('the backlog on Next days', () => {
     expect(select.value).toBe('normal');
   });
 
+  it('keeps each refusal until its own item is acted on again or it is put away', async () => {
+    await seed([ready('r1'), ready('r2', { rank: 2048 }), wire('bad', { state: 'failed', reason: 'no folder' })]);
+    await render();
+    const refuse = async (id: string, error: string) => {
+      await click(one('work-start', row(id)));
+      emit('backlog:start:error', { correlationId: sent('backlog:start').at(-1)!.correlationId, error });
+      await settle();
+    };
+    const said = () => [...document.querySelectorAll('[data-testid="work-refused"]')].map((e) => words(e as HTMLElement));
+    await refuse('r1', 'First');
+    await refuse('r2', 'Second');
+    expect(said()).toEqual([expect.stringContaining('First'), expect.stringContaining('Second')]);
+    await click(one('work-start', row('r1')));
+    expect(said()).toEqual([expect.stringContaining('Second')]);
+    await click(one('work-refused')!.querySelector('button'));
+    expect(said()).toEqual([]);
+  });
+
   it('keeps an answer that is being written when its host goes away, and drops it once it is sent', async () => {
     const item = entered('half', 'question', 'A question', { plan: { ...PLAN, questions: ['Keep it?'] } });
     await seed([item]);
@@ -376,6 +395,14 @@ describe('the backlog on Next days', () => {
     await settle();
     expect(words(one('work-refused'))).toContain('It has begun here');
     expect(one('work-detail')).not.toBeNull();
+
+    // The other host has it, and did not hear that it may go on.
+    await click(one('work-go-to-host'));
+    expect(one('work-refused')).toBeNull();
+    await answer('plan:rehost', { hostKey: 'me@box:22', id: 'x1', heldThere: true });
+    expect(words(one('work-refused'))).toMatch(/^"Task e1" is on .* now, and is still held back there: open it and press "Let it go on"\./);
+    // Of the item it is there, so that letting that one go on takes it away.
+    expect(workActs.refused.map((r) => r.about)).toEqual(['me@box:22 x1']);
 
     // One that names a folder of its host stays there.
     await click(titleOf('e2'));
@@ -487,6 +514,18 @@ describe('the backlog from the keyboard', () => {
     expect(sent('backlog:pause').at(-1)!.project).toBeUndefined();
   });
 
+  it('on a device that may only start work: says why an item without a time cannot be moved there', async () => {
+    planAccess.ofDevice(true);
+    await seed([entered('e1', 'no-plan', 'No plan yet', {}, { rank: 1 }), entered('e2', 'no-plan', 'No plan yet', {}, { rank: 2 })]);
+    await render();
+    titleOf('e1').focus();
+    expect(await ask('down')).toBe('Only the window on your computer can do that');
+    titleOf('e1').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    expect(words(one('work-refused'))).toContain('Couldn\'t move "Task e1" on this PC: Only the window on your computer can do that.');
+    expect(sent('backlog:reorder')).toEqual([]);
+  });
+
   it('keeps the keyboard on the list when the selected item goes', async () => {
     await three();
     await render();
@@ -558,6 +597,18 @@ describe('adding work', () => {
     await choose(field<HTMLSelectElement>('agent'), 'agy');
     expect(sent('plan:fit').at(-1)).toMatchObject({ agent: 'agy' });
     expect(one('add-work-fit')).toBeNull();
+  });
+
+  it('asks how busy the hosts are anew when one connects, not for each change in a backlog', async () => {
+    await seed([]);
+    await secondHost();
+    await open({ hostKey: 'local', project: APP });
+    const asked = sent('plan:fit').length;
+    backlogStore.changed({ sessionManagerId: 'sm1', item: wire('n1') });
+    await settle();
+    expect(sent('plan:fit')).toHaveLength(asked);
+    await secondHost('sm3', 'me@third:22');
+    expect(sent('plan:fit')).toHaveLength(asked + 1);
   });
 
   it('adds to the project it was opened from, with the agent and priority chosen', async () => {
@@ -656,6 +707,17 @@ describe('adding work', () => {
     expect(words(field('told'))).toContain('“First” was added');
   });
 
+  it('says that a priority chosen while the last one was on its way came too late', async () => {
+    await seed([]);
+    await open({ hostKey: 'local', project: APP });
+    await type(field<HTMLTextAreaElement>('prompt'), 'Fix it');
+    await click(field('submit'));
+    await choose(field<HTMLSelectElement>('priority'), 'urgent');
+    await answer('backlog:add', { item: wire('new') });
+    expect([addWork.isOpen, addWork.prompt, addWork.priority]).toEqual([true, 'Fix it', 'urgent']);
+    expect(words(field('told'))).toBe('“Fix it” was added as it was when you pressed Add. What the form says now was not.');
+  });
+
   it('says a refusal that came while it was closed when it is opened again', async () => {
     await seed([]);
     await open({ hostKey: 'local', project: APP });
@@ -673,6 +735,21 @@ describe('adding work', () => {
     await open({ hostKey: 'local', project: APP });
     const r = await axe.run(one('add-work')!, { rules: { 'color-contrast': { enabled: false }, region: { enabled: false } } });
     expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join(' | ')}`)).toEqual([]);
+  });
+});
+
+describe('the page of a project that only a backlog knows', () => {
+  it('has its name and its items', async () => {
+    const gone = 'origin:github.com/acme/gone';
+    await seed([entered('g1', 'no-plan', 'No plan yet', {}, { project: gone, projectName: 'orchard' })]);
+    planView.open('project', { projectKey: gone });
+    mounted.push(mount(ProjectPage, { target: host, props: { now: NOW } }) as Record<string, unknown>);
+    await settle();
+    expect(one('project-not-here')).toBeNull();
+    expect(words(host.querySelector('.title'))).toBe('orchard');
+    expect(ids('entered')).toEqual(['g1']);
+    expect(words(one('project-next'))).toBe('In its backlog: 1 entered.');
+    expect(words(one('project-little'))).toContain('only its backlog is known');
   });
 });
 
@@ -699,5 +776,35 @@ describe('the trackers a project imports from', () => {
     await click(one('work-source')!.querySelector('button'));
     expect(confirmStub).toHaveBeenCalled();
     expect(sent('backlog:removeSource').at(-1)).toMatchObject({ id: 'src_1' });
+  });
+
+  const TRACKER = { kind: 'worktrack', settings: [{ name: 'workspace', required: true, help: 'its workspace' }] };
+
+  it('keeps what is filled in when the host goes away, and says so when it is sent', async () => {
+    await seed([]);
+    await answer('backlog:listSources', { sources: [], kinds: [TRACKER] });
+    mounted.push(mount(WorkSources, { target: host, props: { queues: [{ hostKey: 'local', project: APP }], name: 'app', now: NOW } }) as Record<string, unknown>);
+    await settle();
+    await click(one('work-source-add'));
+    await type(one('work-source-form')!.querySelector('input')!, 'beta');
+    backlogStore.reset();
+    await settle();
+    const form = one('work-source-form')!;
+    expect(form.querySelector('input')!.value).toBe('beta');
+    await click(form.querySelector('button[type="submit"]'));
+    expect(words(one('work-sources')!.querySelector('[role="alert"]'))).toBe('The backlog on this PC cannot be reached now. What you filled in stays here.');
+    expect(sent('backlog:addSource')).toEqual([]);
+  });
+
+  it('on Next days: shows one of a project its host no longer lists, where it can be stopped', async () => {
+    await seed([]);
+    const source = (id: string, project: string) => ({ id, kind: 'worktrack', project, projectName: 'orchard', settings: { workspace: id }, agent: 'claude', status: {} });
+    await answer('backlog:listSources', { sources: [source('a', APP), source('b', 'origin:github.com/acme/gone')], kinds: [TRACKER] });
+    await render();
+    expect(document.querySelectorAll('[data-testid="work-source"]')).toHaveLength(1);
+    expect(words(one('work-source'))).toContain('orchard Worktrack, workspace b, on this PC');
+    expect(one('work-source-add')).toBeNull();
+    await click(one('work-source')!.querySelector('button'));
+    expect(sent('backlog:removeSource').at(-1)).toMatchObject({ id: 'b' });
   });
 });

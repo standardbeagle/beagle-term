@@ -19,14 +19,14 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <item><c>backlog.plan {project?, move?: {id, beforeId? | position?, priority?}}</c> → when each item is likely to start and
 /// end, and with a move what it would make earlier and later; changes nothing (DESIGN.md §9.1).</item>
 /// <item><c>backlog.fit {project, agent?}</c> → how well this host could take one more agent for it (<see cref="BacklogFit"/>).</item>
-/// <item><c>backlog.remove {id, ifWaiting?}</c> (<c>ifWaiting</c>: only one that has not begun), <c>backlog.reorder {id, beforeId? | position?, priority? | priority, rank, from, order?}</c> → <c>{item, undo}</c>,
+/// <item><c>backlog.remove {id, ifHeld?, move?}</c> (<c>ifHeld</c>: only one that is still held back; <c>move</c>: only while it is held for that move), <c>backlog.reorder {id, beforeId? | position?, priority? | priority, rank, from, order?}</c> → <c>{item, undo}</c>,
 /// <c>backlog.update {id, priority?, title?, prompt?}</c>, <c>backlog.retry {id}</c>,
 /// <c>backlog.clear {project?}</c> (forgets ended items: "Clear finished").</item>
 /// <item><c>backlog.choseHost {host}</c>: the host the user last added to from a window here (<see cref="BacklogChoices"/>);
 /// <c>choices</c> in <c>backlog.list</c> and <c>backlog.state</c> says it, and each project's last agent and priority.</item>
 /// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
 /// <item><c>backlog.setPlan {id, revision, plan}</c>, <c>backlog.planNow {id}</c>, <c>backlog.answerPlan {id, revision, answers: [{question, answer}]}</c>,
-/// <c>backlog.start {id, revision}</c> (a ready item goes first), <c>backlog.hold {id, held}</c> (back to Entered until it may go on), <c>backlog.finish {id, landed}</c> (its work is on main, or was given up) → <c>{item}</c>;
+/// <c>backlog.start {id, revision}</c> (a ready item goes first), <c>backlog.hold {id, held, move?}</c> (back to Entered until it may go on; with <c>move</c>, the name a window gave to a move to another host, held for it and put back as it was), <c>backlog.finish {id, landed}</c> (its work is on main, or was given up) → <c>{item}</c>;
 /// <c>backlog.planSettings {onItsOwn?, project?, shared?: [{path, merge}]}</c> → <c>{plans}</c>, which only reads without changes (docs/design/backlog/READY.md).</item>
 /// <item><c>backlog.sources {}</c> → <c>{sources, kinds}</c>; <c>backlog.addSource {project, kind, settings, agent?}</c> →
 /// <c>{source}</c>; <c>backlog.removeSource {id}</c> → <c>{id, removed, dropped}</c> (DESIGN.md §8). A subscriber hears
@@ -308,6 +308,9 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, "This host starts items without a plan, so it can't hold one back", "unsupported", ct);
             return;
         }
+        // From another host: nobody chose its agent and priority for the next item here, and an agent's hold stays an agent's.
+        var moved = request.GetParam("moved") is { ValueKind: JsonValueKind.True };
+        var agentsHold = moved && request.GetParam("heldByUser") is { ValueKind: JsonValueKind.False };
         // What the user answered where the item was before. Nobody else speaks for them.
         client.TryDeclareWindow(request);
         IReadOnlyList<PlanReply>? answers = null;
@@ -321,7 +324,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             answers = [.. pairs.Select(p => new PlanReply(p.First, p.Second))];
         }
         var (outcome, item) = Service.Add(new BacklogService.AddRequest(entry.Key, entry.Name, agent, prompt, title, cwd, priority, estimate, desktop,
-            source ?? new BacklogSource("client", null, null), held, client.IsWindow, answers));
+            source ?? new BacklogSource("client", null, null), held, client.IsWindow && !agentsHold, answers));
         if (outcome == BacklogService.Outcome.NotSaved)
         {
             await RefuseOutcomeAsync(client, request, outcome, ct);
@@ -334,7 +337,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         }
         ServerLog.Log($"backlog: queued {item.Id} ({item.Agent}, {item.Priority}) in {item.ProjectName} from {item.Source?.Kind}");
         // What an agent queues is not the user's choice, whatever it says the item came from.
-        if (client.IsWindow)
+        if (client.IsWindow && !moved)
         {
             await Choices.ChoseAsync(item.Project, item.Agent, item.Priority);
             Broadcast("backlog.state", StateWire());
@@ -576,6 +579,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             BacklogService.Outcome.AsksUser => RefuseAsync(client, request, "Its plan has a question for the user, who answers it in the window", "question", ct),
             BacklogService.Outcome.UsersHold => RefuseAsync(client, request, "The user put it back, and lets it go on in the window", "held", ct),
             BacklogService.Outcome.AtWork => RefuseAsync(client, request, "Its agent is at work, and the backlog must know which files it changes. End its terminal first", "at-work", ct),
+            BacklogService.Outcome.Edited => RefuseAsync(client, request, "It was changed while it was being moved", "edited", ct),
+            BacklogService.Outcome.NotMoving => RefuseAsync(client, request, "Somebody changed it while it was being moved", "not-moving", ct),
             BacklogService.Outcome.NotSaved => RefuseAsync(client, request, $"{Service.NotSavedText}. Nothing was changed", "not-saved", ct),
             _ => RefuseAsync(client, request, "That item has already started", "not-queued", ct),
         };
@@ -583,7 +588,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
     private async Task HandleRemove(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
-        var outcome = Service.Remove(id, request.GetParam("ifWaiting") is { ValueKind: JsonValueKind.True });
+        var outcome = Service.Remove(id, request.GetParam("ifHeld") is { ValueKind: JsonValueKind.True }, Clean(request.GetStringParam("move"), MaxIdChars));
         if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
         else await client.ReplyAsync(request, new { id, removed = true }, ct);
     }

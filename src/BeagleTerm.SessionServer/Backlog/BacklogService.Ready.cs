@@ -216,9 +216,44 @@ internal sealed partial class BacklogService
             if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
             if (item.State is not (BacklogStates.Entered or BacklogStates.Ready)) return (Outcome.NotQueued, item);
             if (!held && item.HeldByUser && !byUser) return (Outcome.UsersHold, item);
-            if (held == (item.HeldAt is not null) && (!held || !byUser || item.HeldByUser)) return (Outcome.Done, item);
-            updated = held ? item with { State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = byUser || item.HeldByUser, StartAskedAt = null }
-                : item with { HeldAt = null, HeldByUser = false, State = PlansFirst ? item.State : NewState };
+            if (item.Move is null && held == (item.HeldAt is not null) && (!held || !byUser || item.HeldByUser)) return (Outcome.Done, item);
+            updated = held ? item with { State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = byUser || (item.Move?.HeldByUser ?? item.HeldByUser), StartAskedAt = null, Move = null }
+                : item with { HeldAt = null, HeldByUser = false, Move = null, State = PlansFirst ? item.State : NewState };
+            if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
+        }
+        Changed?.Invoke(updated);
+        Settle();
+        LookSoon();
+        return (Outcome.Done, _store.Get(id) ?? updated);
+    }
+
+    /// <summary>
+    /// Holds it back for the move <paramref name="by"/>. Another move of the same item is over with that, also one that was cut
+    /// short: how the item was held before the first of them is kept, so the last one can put it back.
+    /// </summary>
+    public (Outcome Outcome, BacklogItem? Item) HoldForMove(string id, string by) => ChangeWaiting(id, item => item with
+    {
+        State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = true, StartAskedAt = null,
+        Move = item.Move is { } before ? before with { By = by, Edited = false }
+            : new BacklogMove(by, item.HeldAt, item.HeldByUser, item.StartAskedAt, item.PlanRevision),
+    });
+
+    /// <summary>The move came to nothing: the item is as it was before. <c>NotMoving</c>: it is not this move's any more.</summary>
+    public (Outcome Outcome, BacklogItem? Item) EndMove(string id, string by) => ChangeWaiting(id, item => item.Move is { } m && m.By == by
+        ? item with { HeldAt = m.HeldAt, HeldByUser = m.HeldByUser, Move = null, State = PlansFirst ? item.State : NewState,
+            // "Start now" was for the plan the user saw then.
+            StartAskedAt = m.PlanRevision == item.PlanRevision ? m.StartAskedAt : null }
+        : null);
+
+    private (Outcome, BacklogItem?) ChangeWaiting(string id, Func<BacklogItem, BacklogItem?> change)
+    {
+        BacklogItem updated;
+        lock (_gate)
+        {
+            if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
+            if (item.State is not (BacklogStates.Entered or BacklogStates.Ready)) return (Outcome.NotQueued, item);
+            if (change(item) is not { } changed) return (Outcome.NotMoving, item);
+            updated = changed;
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);
