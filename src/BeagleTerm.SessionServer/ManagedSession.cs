@@ -125,7 +125,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
     /// </param>
     /// <param name="rows">PTY height, for the same reason.</param>
     public ManagedSession(string id, string name, string command, string cwd,
-        IPtyConnection connection, int cols = 80, int rows = 24)
+        IPtyConnection connection, int cols = 80, int rows = 24, bool agent = false)
     {
         Id = id;
         Name = name;
@@ -142,7 +142,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         _pump.ScreenOwners = PtyScreenOwners.For(_connection);
         _pump.Answer = new TerminalAnswerWriter($"Session {id}", bytes => { if (IsRunning) WriteToProgram(bytes); }).Write;
         _connection.ProcessExited += OnProcessExited;
-        Secrets.SecretUsage.Process.Track(id, Secrets.SecretUsage.AutoNamesNow(), DateTimeOffset.UtcNow);
+        Secrets.SecretUsage.Process.Track(id, Secrets.SecretUsage.AutoNamesNow(agent: agent), DateTimeOffset.UtcNow);
         _cols = cols;
         _rows = rows;
     }
