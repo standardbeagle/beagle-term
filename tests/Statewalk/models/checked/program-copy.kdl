@@ -1,0 +1,99 @@
+// The folder BeagleTerm runs a program of its own from (ProgramCopy in BeagleTerm.Core): the session server's copy on Windows, the
+// terminal host, the PowerShell session host. A start makes the copy in a new folder beside its place and renames that into place.
+// Windows refuses the rename while any program has a file in the new folder open, and a virus scanner opens what was just written:
+// often on the first start after an install or an update. The start then copies into the place itself, and can be killed doing it.
+//
+// Two starts at once are two windows, or a window and a server. What tells a whole copy from a half one is a marker, written last;
+// what keeps two starts from filling one folder is a file the filling one holds open, which the system lets go of with its process.
+//
+// Safety: a program is only ever run from a whole copy (`runs-from-a-whole-copy`), and one start fills the folder at a time
+// (`one-fills-at-a-time`). Without the marker (any folder with the program in it is taken) statewalk check finds: refused, filling,
+// killed, and the next start runs from half a copy. Without the second way a refused start is stuck: no copy, although nothing is
+// wrong with the disk or the program. That was the session server's case, which then ran from the install folder, so that the next
+// update had to stop it and with it every program in a local terminal.
+//
+// Not here: a full disk or a folder that may not be written (the start fails and says so; the next one begins again), how long a
+// rename is tried again before the other way is taken (ProgramCopy.RenameRetries), and a power cut that loses what the system had
+// not written to the disk yet.
+//
+// Checked only: ProgramCopyTests drives it, on Windows with a file really held open.
+model "program-copy"
+
+actor "starter" role="starter"
+
+machine "Folder" {
+    state "Absent" initial=#true observe="nothing is in the place"
+    state "Half" observe="some of the files are there, and no marker"
+    state "Whole" terminal=#true observe="every file is there, and the marker"
+    instance "folder"
+}
+
+machine "Turn" {
+    state "Free" initial=#true terminal=#true observe="nobody holds the folder's .copy-filling open"
+    state "Taken" observe="one process holds it open"
+    instance "turn"
+}
+
+machine "Start" {
+    state "Looking" initial=#true observe="a start looks whether the copy is there"
+    state "Staged" observe="a whole copy is in a new folder beside the place"
+    state "Refused" observe="Windows kept refusing to rename that folder"
+    state "Filling" observe="the start copies the files into the place itself"
+    state "Running" terminal=#true observe="the program runs from the place"
+    instance "first"
+    instance "second"
+
+    action "find" description="the copy is there" {
+        move from="Looking" to="Running"
+        roles "starter"
+        requires "folder is Whole"
+    }
+    action "stage" description="copy the files into a new folder, the marker last" {
+        move from="Looking" to="Staged"
+        roles "starter"
+        requires "folder is Absent"
+    }
+    action "rename" environment=#true description="Windows renames the new folder into place" {
+        move from="Staged" to="Running"
+        roles "starter"
+        requires "folder is Absent"
+        effect instance="folder" from="Absent" to="Whole"
+    }
+    action "refuse" environment=#true description="a file in the new folder stays open, or the place is taken" {
+        move from="Staged" to="Refused"
+        roles "starter"
+    }
+    action "otherWasFirst" description="another start's copy is there: use it" {
+        move from="Staged" to="Running"
+        move from="Refused" to="Running"
+        roles "starter"
+        requires "folder is Whole"
+    }
+    action "fill" description="take the turn and copy into the place" {
+        move from="Refused" to="Filling"
+        roles "starter"
+        requires "turn is Free and not (folder is Whole)"
+        effect instance="turn" from="Free" to="Taken"
+        effect instance="folder" from="Absent" to="Half"
+    }
+    action "complete" description="half a copy is there: take the turn and copy what is missing or different" {
+        move from="Looking" to="Filling"
+        roles "starter"
+        requires "turn is Free and folder is Half"
+        effect instance="turn" from="Free" to="Taken"
+    }
+    action "mark" description="every file is there: write the marker, let go of the turn" {
+        move from="Filling" to="Running"
+        roles "starter"
+        effect instance="folder" from="Half" to="Whole"
+        effect instance="turn" from="Taken" to="Free"
+    }
+    action "killed" environment=#true description="the process ends in the middle; the app is started again" {
+        move from="Filling" to="Looking"
+        roles "starter"
+        effect instance="turn" from="Taken" to="Free"
+    }
+}
+
+invariant "runs-from-a-whole-copy" "folder is Whole or not (first is Running or second is Running)"
+invariant "one-fills-at-a-time" "not (first is Filling and second is Filling)"
