@@ -587,9 +587,9 @@ public sealed class ShutdownLedgerTests : IDisposable
         var (old, taken, _, work) = HoldsALine(aStopRecordedIt: false);
         old.HandOver(ShutdownPlanner.ActionStop, work, new HashSet<string>(["moves"]));
         var next = new HeldShellResume(taken, behind);
-        old.Hold("stays", next, replace: true);
+        old.Hold("stays", next, shell: true, replace: true);
         old.HandoverFailed();
-        old.Hold("stays", next);
+        old.Hold("stays", next, shell: true);
         Assert.Equal(behind, Daemon("third").Peek("stays")!.ShellResume!);
     }
 
