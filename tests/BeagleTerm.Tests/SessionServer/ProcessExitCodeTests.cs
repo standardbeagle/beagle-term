@@ -93,7 +93,7 @@ public class ProcessExitCodeTests
     /// others Porta.Pty does the same itself, and programs that really end by a signal are in the test above.
     /// </summary>
     [Theory]
-    [SupportedOSPlatform("linux")] // AdoptedPtyConnection is; the decoding is arithmetic and holds anywhere
+    [SupportedOSPlatform("linux")] // UnixHandles is; the decoding is arithmetic and holds anywhere
     [InlineData(0x8b, 139)] // SIGSEGV, core dumped
     [InlineData(0x0b, 139)] // SIGSEGV, no core
     [InlineData(0x86, 134)] // SIGABRT, core dumped
@@ -103,7 +103,7 @@ public class ProcessExitCodeTests
     [InlineData(0, 0)]
     public async Task AWaitStatus_IsReportedAsAShellWould_WithOrWithoutACoreDump(int status, int reported)
     {
-        var (code, signal) = AdoptedPtyConnection.Ended(status);
+        var (code, signal) = UnixHandles.FromWaitStatus(status);
         var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var process = new ManagedProcess(Model(), new AlreadyExitedPty(code, exitSignal: signal),
             (_, _, c) => exited.TrySetResult(c));

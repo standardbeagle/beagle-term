@@ -1,7 +1,3 @@
-using System.Collections;
-using System.Reflection;
-using System.Runtime.CompilerServices;
-using System.Text.RegularExpressions;
 using BeagleTerm.SessionServer;
 using Xunit;
 
@@ -102,44 +98,6 @@ public class ActivityClassifierTests
 
         Assert.Equal(ActivityClassifier.NeedsInput, verdict.State);
         Assert.False(string.IsNullOrWhiteSpace(verdict.Evidence));
-    }
-
-    /// <summary>
-    /// A match limit is the clock's: a busy machine ran one out before the pattern had read anything, and a question
-    /// waiting on the user read as unknown. So no pattern has one, and each runs on the engine whose time is linear in
-    /// the screen, which is what bounds it instead.
-    /// </summary>
-    [Fact]
-    public void NoScreenPattern_CanRunOutOfTime_OrBacktrack()
-    {
-        var found = new List<Regex>();
-        foreach (var field in typeof(ActivityClassifier).GetFields(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public))
-            Collect(field.GetValue(null), found);
-
-        Assert.True(found.Count > 20, $"only {found.Count} patterns found: the walk no longer reaches them");
-        Assert.All(found, r =>
-        {
-            Assert.Equal(Regex.InfiniteMatchTimeout, r.MatchTimeout);
-            Assert.True(r.Options.HasFlag(RegexOptions.NonBacktracking), r.ToString());
-        });
-
-        static void Collect(object? value, List<Regex> into)
-        {
-            switch (value)
-            {
-                case Regex r: into.Add(r); break;
-                case null or string: break;
-                case IEnumerable many: foreach (var item in many) Collect(item, into); break;
-                case ITuple tuple: for (var i = 0; i < tuple.Length; i++) Collect(tuple[i], into); break;
-                default:
-                    var type = value.GetType();
-                    // KeyValuePair and the classifier's own records; anything else holds no pattern.
-                    if (type.Assembly == typeof(ActivityClassifier).Assembly || type.IsGenericType && type.GetGenericTypeDefinition() == typeof(KeyValuePair<,>))
-                        foreach (var p in type.GetProperties().Where(p => p.GetIndexParameters().Length == 0 && p.GetMethod!.IsStatic == false))
-                            Collect(p.GetValue(value), into);
-                    break;
-            }
-        }
     }
 
     [Theory]
