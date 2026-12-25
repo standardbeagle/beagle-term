@@ -192,6 +192,13 @@ ended-record bounds and the renderer, and the two would drift. The CLI keeps the
 looks for (`bctl widget publish`), and `bctl widget <id>` still reads a drawn widget's data
 from the window.
 
+**Links.** The page cannot open anything itself. When the user follows a link in it (click, middle click, Enter), the frame hands the address
+to the window: `http(s)` opens in the user's browser or a browser panel as their setting says (a middle click: always their browser), with the
+host's localhost port forwarded, and `mailto:` and `tel:` in the app for it. A localhost page that cannot be brought here is not opened. The page stays where it is, and a line under it
+says which address was opened. Any other address, a relative one included, is not opened, and the line says why. `#part` scrolls, a
+`javascript:` link runs in the page, and a link whose click the page cancels stays the page's. A
+click made by the page's script opens nothing (`page-links.ts`).
+
 ## Lifetime
 
 - When the owner exits, its unpinned surfaces are removed (`surface.removed {reason:"owner-exited"}`).

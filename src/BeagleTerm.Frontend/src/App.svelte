@@ -171,7 +171,7 @@
   import { startWindowCalls } from '$lib/stores/window-call-wiring';
   import { startDesktopSync } from '$lib/stores/desktop-sync';
   import { hostLinks } from '$lib/stores/host-links.svelte';
-  import { connectionKindFromString } from '$lib/utils/connection';
+  import { connectionKindFromString, hostKeyOfRouteId } from '$lib/utils/connection';
   import type { ConnectionEntry } from '$lib/utils/connection-autocomplete';
   import { connectedShellHosts, openWindowsShell } from '$lib/stores/windows-shells';
 
@@ -992,10 +992,15 @@
     // A program on a host opened a web page (bctl as $BROWSER): forward its localhost port when
     // the host needs it, then open it in the user's browser or a browser panel — the request's own
     // target if it names one, else the user's "Open web pages in" setting (decided in browser-open.ts).
+    // A page, a card or a notice names its host; a port is forwarded by a session on it.
+    const ensureBrowserPort = (sessionManagerId: string, remotePort: number) => {
+      const host = hostKeyOfRouteId(sessionManagerId);
+      return request<EnsuredPort>('forward:ensure',
+        { sessionManagerId: (host && hostLinks.managerOn(host)) ?? sessionManagerId, remotePort }, { timeoutMs: 30_000 });
+    };
     const browserOpen = createBrowserOpen({
       subscribe: (handler) => on('process:urlRequested', (p) => handler(p as UrlRequestedPayload)),
-      ensurePort: (sessionManagerId, remotePort) =>
-        request<EnsuredPort>('forward:ensure', { sessionManagerId, remotePort }, { timeoutMs: 30_000 }),
+      ensurePort: ensureBrowserPort,
       openExternal: async (url) => { await request('browser:openExternal', { url }); },
       // Which panel and beside whom is the daemon's decision; with none (an in-app link), the desktop given.
       openPanel: async (url, where) => {
@@ -1013,8 +1018,6 @@
     // A terminal's `bctl open --panel` / `browser open|navigate` (window.call, its caller proven by
     // token): the panel goes on that terminal's desktop and loads the port this machine can reach,
     // forwarded exactly as a $BROWSER open is (reachUrl).
-    const ensureBrowserPort = (sessionManagerId: string, remotePort: number) =>
-      request<EnsuredPort>('forward:ensure', { sessionManagerId, remotePort }, { timeoutMs: 30_000 });
     const unwireBrowserPlacement = browserPanelStore.setCallerPlacement({
       paneOf: (processId) => desktopStore.locateDaemonProcessPane(processId),
       reach: (url, processId) => reachUrl(url, desktopStore.sessionManagerOfSource(processId), ensureBrowserPort)
