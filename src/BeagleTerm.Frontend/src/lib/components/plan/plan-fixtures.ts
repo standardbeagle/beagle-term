@@ -47,7 +47,7 @@ const attention = (needsYou: AttentionItem[], forAgents: AttentionItem[], o: Par
 const read = (state: string | null = 'ok', o: Partial<SourceRead> = {}): SourceRead => ({ state, text: null, readAt: state === 'ok' ? NOW - 2 * MIN : null, resumesAt: null, ...o });
 const NO_TASKS = read('not-connected', { text: 'No task tracker is connected on this host' });
 
-const counts = (o: Partial<OverviewCounts> = {}): OverviewCounts =>
+export const counts = (o: Partial<OverviewCounts> = {}): OverviewCounts =>
   ({ needsYou: 0, forAgents: 0, running: 0, queued: 0, unattended: 0, pullRequests: 0, drafts: 0, issues: 0, tasks: null, atLeast: [], ...o });
 
 export const project = (key: string, name: string, pieces: WorkPiece[], o: Partial<ProjectOverview> = {}): ProjectOverview => ({

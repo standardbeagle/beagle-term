@@ -5,9 +5,9 @@ import {
   stageWords, stepMarks, whenText
 } from './project-plan';
 import {
-  DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PASSKEYS, SECOND, account, finish, host, machine, piece, planned, previewOf, range, scenes, stage
+  DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PASSKEYS, SECOND, account, counts, finish, host, machine, piece, planned, previewOf, project, range, scenes, stage, waiting
 } from '$lib/components/plan/plan-fixtures';
-import type { OverviewResult, WorkPiece } from '$lib/types/project-plan';
+import type { OverviewCounts, OverviewResult, ProjectOverview, WorkPiece, WorkStage } from '$lib/types/project-plan';
 
 beforeEach(() => useFormats({ locale: 'en-GB', timeZone: 'UTC', hourCycle: 'h23', firstDay: 1 }));
 afterEach(() => useFormats(resolveFormats()));
@@ -112,14 +112,61 @@ describe('several hosts, one window', () => {
     expect(p.counts).toMatchObject({ running: 1, queued: 1 });
     // Listed in full where it runs, so that number is exact; the others are not.
     expect(p.counts.atLeast).toEqual(['queued', 'unattended', 'piecesTotal']);
-    // Up to 2 of the 4 nobody is on there may be the pieces this host has somebody on.
-    expect(p.counts.unattended).toBe(Math.max(here.counts.unattended, 4 - (here.piecesTotal - here.counts.unattended)));
+    // Up to 2 of the 4 nobody is on there may be the two others that this host has somebody on.
+    expect(here).toMatchObject({ piecesTotal: 4, counts: { unattended: 1 } });
+    expect(p.counts.unattended).toBe(2);
 
     // A host with nothing of its own open can have none of them twice.
     here.pieces = []; here.piecesTotal = 0; here.counts = { ...here.counts, running: 0, queued: 0, unattended: 0 };
     const alone = mergeOverviews(s.overview)!.projects[0];
     expect(alone.piecesTotal).toBe(6);
     expect(alone.counts.atLeast).toEqual([]);
+  });
+
+  it('counts nothing as sure that a piece not listed may say something else of', () => {
+    const at = (id: string, o: Partial<WorkStage> = {}) => piece(id, id, { stage: stage('branch', 'draft', o) });
+    const alone = { unattended: true };
+    const fill = Array.from({ length: 12 }, (_, i) => at(`f${i}`));
+    const merged = (here: ProjectOverview, there: ProjectOverview, silent = false) => {
+      const s = scenes.normal();
+      s.overview[0].result!.projects = [here];
+      s.overview[1].result!.projects = [there];
+      if (silent) s.overview[1].error = 'The host is not connected';
+      return mergeOverviews(s.overview)!.projects[0].counts;
+    };
+    const of = (pieces: WorkPiece[], piecesTotal: number, c: Partial<OverviewCounts>) => project('origin:github.com/acme/orchard-api', 'orchard-api', pieces, { piecesTotal, counts: counts(c) });
+    // The one it does not list may be x, with an agent there.
+    const one = merged(of([at('x', alone)], 1, { unattended: 1 }), of(fill, 13, { unattended: 0 }));
+    expect([one.unattended, one.atLeast.includes('unattended')]).toEqual([0, true]);
+    // Of the three it does not list two may be x and y, with agents there; the third has nobody.
+    const two = merged(of([at('x', alone), at('y', alone)], 2, { unattended: 2 }), of(fill, 15, { unattended: 1 }));
+    expect([two.unattended, two.atLeast.includes('unattended')]).toEqual([1, true]);
+    // What a silent host does not list takes nothing from one that answers.
+    const three = merged(of([at('x', alone)], 1, { unattended: 1 }), of(fill, 13, { unattended: 0 }), true);
+    expect([three.unattended, three.atLeast.includes('unattended')]).toEqual([1, false]);
+    // And a piece it said was running may be any this host knows better.
+    const four = merged(of([at('x')], 1, {}), of(fill, 13, { running: 1 }), true);
+    expect([four.running, four.atLeast.includes('running')]).toEqual([0, true]);
+  });
+
+  it('does not add up troubles that two hosts may both have', () => {
+    const s = scenes.normal();
+    for (const h of s.overview) h.result!.attention.forAgentsTotal = 30;
+    for (const h of s.overview) h.result!.projects[0].counts.forAgents = 30;
+    const o = mergeOverviews(s.overview)!;
+    expect(o).toMatchObject({ forAgentsTotal: 30, forAgentsAtLeast: true });
+    expect(o.projects[0].counts.forAgents).toBe(30);
+    expect(o.projects[0].counts.atLeast).toContain('forAgents');
+  });
+
+  it('marks what waited on a silent host, and takes a trouble both have from the one that answers', () => {
+    const s = scenes.normal();
+    const item = waiting('conflicts', 'It cannot be merged', { key: s.overview[0].result!.projects[0].key, number: 36 });
+    for (const h of s.overview) Object.assign(h.result!.attention, { needsYou: [], forAgents: [item], forAgentsTotal: 1 });
+    s.overview[0].error = 'The host is not connected';
+    expect(mergeOverviews(s.overview)!.forAgents).toMatchObject([{ hostKey: SECOND }]);
+    s.overview[1].result!.attention.forAgents = [];
+    expect(mergeOverviews(s.overview)!.forAgents).toMatchObject([{ hostKey: LOCAL, old: true }]);
   });
 
   it('is as old as the hosts that answer, not as one that is silent', () => {
@@ -138,7 +185,8 @@ describe('several hosts, one window', () => {
     const stageOf = () => mergeOverviews(s.overview)!.projects[0].pieces.find((p) => p.id === id)!;
     expect(stageOf()).toMatchObject({ hostKey: SECOND, stage: { state: 'working' } });
     s.overview[1].error = 'The host is not connected';
-    expect(stageOf()).toMatchObject({ hostKey: LOCAL });
+    // Nor does its word that somebody was on it count.
+    expect(stageOf()).toMatchObject({ hostKey: LOCAL, stage: { unattended: true } });
     expect(stageOf().onHosts).toMatchObject([{ hostKey: LOCAL }, { hostKey: SECOND, old: true }]);
   });
 });
