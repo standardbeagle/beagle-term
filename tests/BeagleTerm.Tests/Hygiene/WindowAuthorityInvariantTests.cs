@@ -179,6 +179,16 @@ public class WindowAuthorityInvariantTests
                         "only by naming the holder (RemoteUserKeys.HolderMustBeNamed)"),
         [Ss + "OwnershipGuard.cs::&& caller.Callers?.IsWindow(holder) == true;"] =
             (Needs.Any, "the holder is the user's window; remote windows never hold a terminal"),
+        [Ss + "OwnershipGuard.cs::if (holder == ReturningWindow && caller.IsLocalWindow) return true;"] =
+            (Needs.Local, "a terminal kept for the desktop window during a live upgrade is that window's; a phone names the holder, as before the upgrade"),
+        [Ss + "TerminalInputWriter.cs::if (holder == OwnershipGuard.ReturningWindow && c.Client.IsLocalWindow) return null;"] =
+            (Needs.Local, "the same for keys"),
+        [Ss + "PtyOutputPump.cs::get { lock (_lock) return _client is { } holder ? holder.IsLiveHolder && (holder.IsWindow || holder.IsReturningWindow) : KeptForWindowLocked; }"] =
+            (Needs.Any, "whether the user's window holds it, for the next daemon; remote windows never hold a terminal"),
+        [Ss + "SessionServer.LiveUpgrade.cs::|| holder is not null && _clients.TryGetValue(holder, out var client) && client.IsLiveHolder && (client.IsWindow || client.IsReturningWindow);"] =
+            (Needs.Any, "whether the user's window holds a session, for the next daemon; a hold only ever refuses more"),
+        [Ss + "ProcessRpcHandler.Panes.cs::&& client.Callers is { } callers && callers.IsWindow(one) && callers.IsWindow(other);"] =
+            (Needs.Any, "pane.*: a session's terminals held by a window, some attached again after a live upgrade and some still kept for it"),
         [Ss + "LiveUpgrade/HandoverForwarder.cs::if (client.IsWindow)"] =
             (Needs.Any, "a request passed on to the next daemon says what its own connection said; a remote window is passed on as one"),
         [Ss + "ClientSupersession.cs::if (!caller.IsWindow) return superseded;"] =
@@ -243,7 +253,8 @@ public class WindowAuthorityInvariantTests
         [Ss + "CallerIdentity.cs::internal readonly record struct Caller(string? ProcessId, bool IsWindow, WindowOrigin Origin = WindowOrigin.Local)"] = (Needs.Definition, ""),
         [Ss + "CallerIdentity.cs::public bool IsLocalWindow => IsWindow && Origin == WindowOrigin.Local;"] = (Needs.Definition, ""),
         [Ss + "CallerIdentity.cs::return new Caller(processId, client.IsWindow, client.WindowOrigin);"] = (Needs.Definition, ""),
-        [Ss + "CallerIdentity.cs::public bool IsWindow(string? clientId) => Find(clientId)?.IsWindow == true;"] = (Needs.Definition, ""),
+        [Ss + "CallerIdentity.cs::public bool IsWindow(string? clientId) =>"] = (Needs.Definition, ""),
+        [Ss + "CallerIdentity.cs::clientId == OwnershipGuard.ReturningWindow || Find(clientId) is { } c && (c.IsWindow || c.IsReturningWindow);"] = (Needs.Definition, ""),
         [Ss + "DesktopChangeFeed.cs::public bool IsLocalWindow(string clientId) => _subscribers.TryGetValue(clientId, out var s) && s.TakesWindowRequests;"] = (Needs.Definition, ""),
         [Ss + "WindowCallRpcHandler.cs::internal bool IsLocalWindow(string clientId) => _feed.IsLocalWindow(clientId);"] = (Needs.Definition, ""),
     };

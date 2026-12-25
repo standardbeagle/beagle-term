@@ -3309,6 +3309,28 @@ internal sealed class ServerClient : IAsyncDisposable
     /// <summary>This connection presented a terminal's token: it is that terminal's, sticky.</summary>
     internal void MarkProcessCaller() => Interlocked.Exchange(ref _processCaller, 1);
 
+    private (long Since, TimeProvider Clock)? _returning;
+    private readonly Lock _returningLock = new();
+
+    /// <summary>
+    /// It took something kept for the user's window after a live upgrade and showed no terminal's token: it is taken for that window.
+    /// A window claims its sessions and terminals before it has said what it is, and they are not anyone's in between.
+    /// </summary>
+    internal void TakeForReturningWindow(TimeProvider clock) { lock (_returningLock) _returning ??= (clock.GetTimestamp(), clock); }
+
+    /// <summary>
+    /// Taken for the user's window (<see cref="TakeForReturningWindow"/>), for <see cref="PtyOutputPump.WindowReturnLimit"/> at most. It
+    /// guards what it holds as a window's and lets it act on what is kept for the window; it is no window in any other respect.
+    /// </summary>
+    internal bool IsReturningWindow
+    {
+        get
+        {
+            if (IsProcessCaller || Volatile.Read(ref _window) == 1) return false; // it has said what it is
+            lock (_returningLock) return _returning is { } r && r.Clock.GetElapsedTime(r.Since) < PtyOutputPump.WindowReturnLimit;
+        }
+    }
+
     /// <summary>Whether this connection has ever presented a terminal's token.</summary>
     internal bool IsProcessCaller => Volatile.Read(ref _processCaller) == 1;
 
