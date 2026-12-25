@@ -106,6 +106,28 @@ public sealed class BacklogRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task An_item_removed_as_another_change_to_it_is_announced_is_last_said_gone()
+    {
+        var window = NewPeer();
+        await CallAsync(window, "backlog.list", new { subscribe = true });
+        var added = await CallAsync(NewPeer(), "backlog.add", new { project = "beagle-term", prompt = "x" });
+        var id = added.GetProperty("result").GetProperty("item").GetProperty("id").GetString()!;
+        window.Sink.SetLength(0);
+        var say = _handler.Service.Changed!;
+        _handler.Service.Changed = i =>
+        {
+            _handler.Service.Changed = say;
+            Assert.Equal(BacklogService.Outcome.Done, _handler.Service.Remove(id));
+            say(i);
+        };
+
+        await CallAsync(NewPeer(), "backlog.update", new { id, prompt = "y" });
+
+        var last = Frames(window).Last(f => f.GetProperty("method").GetString() is "backlog.changed" or "backlog.removed");
+        Assert.Equal("backlog.removed", last.GetProperty("method").GetString());
+    }
+
+    [Fact]
     public async Task Add_refuses_what_it_cannot_place_or_does_not_know()
     {
         var peer = NewPeer();

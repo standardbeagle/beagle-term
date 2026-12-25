@@ -1,7 +1,9 @@
 # Shutdown alerts
 
-Stopping or replacing a session server ends every terminal on that host, including agents mid-task. Before it
-does, the daemon warns everything under it, and the user, and waits up to a deadline.
+Stopping a session server ends every terminal on that host, including agents mid-task. Replacing one keeps
+terminals running where the host can upgrade live (Linux hosts, including WSL and SSH redeploys); only terminals
+that cannot move restart. Before stopping or replacing, the daemon warns everything under it, and the user, and
+waits up to a deadline.
 
 **The daemon owns the decision.** `ShutdownPlanner` (`src/BeagleTerm.SessionServer/Shutdown/`) holds one plan per
 daemon: an action (`stop`, or `replace` which only announces and is released to the replacer), a reason, a deadline,
@@ -52,8 +54,10 @@ would read it as a 30 s replace): the preview and the when-idle wait are taken f
 
 `shutdown-alerts.svelte.ts` keeps one alert per host (`sm:shutdown-pending|cancelled|proceeding`, all host-wide);
 `ShutdownAlertBar.svelte` shows the terminals by state (name and cwd), a countdown — none for `untilIdle` — and
-Replace now — stops N terminals / Drain, then replace / Keep older server (Cancel for a stop)
-(`shutdown:announce`, `shutdown:cancel`, `shutdown:status` to the backend). It raises no per-terminal attention.
+Replace now — stops N terminals / Drain, then replace / Keep older server (Cancel for a stop), or for a live
+upgrade: Upgrade now — terminals keep running (or Upgrade now — restarts N terminals that cannot move) / Upgrade
+when idle / Keep older server (`shutdown:announce`, `shutdown:cancel`, `shutdown:status` to the backend). It
+raises no per-terminal attention.
 
 **An alert is one daemon's plan, live, and goes when the plan ends — whichever way.** Plans live only in their daemon's
 memory (nothing persists them), so a different daemon answering for the host proves the plan is over:

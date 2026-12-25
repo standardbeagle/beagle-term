@@ -145,14 +145,15 @@ describe('ProjectPanel', () => {
 
   it('lists the same check of two hosts twice, each with its host', async () => {
     const reply = fixtureReply();
-    const { trends, flaky } = reply.hosts[0].summary!.projects[0].checks;
-    Object.assign(reply.hosts[1].summary!.projects[0].checks, { trends, flaky });
+    const { recent, trends, flaky } = reply.hosts[0].summary!.projects[0].checks;
+    Object.assign(reply.hosts[1].summary!.projects[0].checks, { recent: recent.slice(1, 2), trends, flaky });
     answers['project:summary'] = (payload) => detailAnswer(payload, reply);
     projectSummaryStore.apply(parseSummaryHosts(reply));
     render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose: vi.fn() });
     await settle();
     expect(all('[data-testid="project-trend"] .what').map((t) => t.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['test (vitest)', expect.stringMatching(/^test \(vitest\) .*Ubuntu/)]);
-    expect(all('[data-testid="project-flaky"]')).toHaveLength(2);
+    expect(all('[data-testid="project-flaky"]').map((f) => f.textContent!.includes('Ubuntu'))).toEqual([false, true]);
+    expect(all('[data-testid="project-run"]').filter((r) => r.dataset.runId === 'r2').map((r) => r.textContent!.includes('Ubuntu'))).toEqual([false, true]);
   });
 
   it('leads with the question, who asks it and one button; says the wait once', async () => {

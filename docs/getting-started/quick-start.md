@@ -10,11 +10,13 @@ Welcome to BeagleTerm! This guide will help you get up and running quickly.
 
 ## Launching BeagleTerm
 
-After installation, launch BeagleTerm:
+After installation, launch BeagleTerm on Linux or macOS:
 
 ```bash
-beagle-term
+beagleterm
 ```
+
+On Windows, open `BeagleTerm` from the Start Menu.
 
 On first launch, you'll see the main terminal interface.
 
@@ -48,10 +50,7 @@ Press `Tab` for intelligent completion:
 | `Ctrl+Shift+C` | Copy selected text |
 | `Ctrl+Shift+V` | Paste from clipboard |
 | `Ctrl+L` | Clear screen (as `clear` does): finished output is removed for good, running terminals go to the dock, and your command history stays |
-| `Ctrl+U` | Clear line before cursor |
-| `Ctrl+K` | Clear line after cursor |
 | `Ctrl+R` | Reverse search history |
-| `F7` | Show command history |
 | `Ctrl+Shift+D` | Send the terminal you are using to the dock, or the process in front (works inside a running program too). On a finished block, clears that block; at the prompt, clears all finished output |
 | `Ctrl+Shift+F` | Into the dock: arrows pick a docked process, `Enter` brings it back, `Delete` shuts it down, `Esc` returns |
 | `F1` | Every app shortcut |
@@ -96,8 +95,11 @@ A PTY block ends when its program exits. There is no `/exit` command.
 # GitHub Copilot CLI as an ACP agent (runs `copilot --acp --stdio`)
 /acp copilot
 
-# Google Antigravity (`agy acp`), or opencode (`opencode acp`, the default for a bare /acp)
+# Google Antigravity (`agy acp`)
 /acp agy
+
+# Bare /acp runs BEAGLE_ACP_COMMAND when set; otherwise it opens an agent picker
+# with this project's last agent preselected (else opencode) and starts nothing until you choose
 /acp
 
 # Codex (through `codex-acp`) or Cursor CLI (`agent acp`)

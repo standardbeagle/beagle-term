@@ -27,47 +27,8 @@ paths:
 
 ## 生滅
 
-凡組件。`onMount` 之歸函須盡清：
-
-```svelte
-<script lang="ts">
-  import { onMount } from 'svelte';
-  import { on } from '$lib/stores/messages';
-
-  let destroyed = false;
-
-  onMount(() => {
-    const unsub = on('event', (p) => {
-      if (destroyed) return; // Guard deferred callbacks
-      // handle event
-    });
-
-    const timerId = setTimeout(() => {
-      if (destroyed) return;
-      // deferred work
-    }, 100);
-
-    const observer = new ResizeObserver(() => { /* ... */ });
-    observer.observe(el);
-
-    return () => {
-      destroyed = true;
-      unsub();
-      clearTimeout(timerId);
-      observer.disconnect();
-    };
-  });
-</script>
-```
+凡組件。`onMount` 之歸函須盡清。式見 `cleanup-on-destroy`。
 
 ## 跨桌之存
 
-切桌則組件毀。返則重建。存於 DOM（dataset、inline style）者亡。用 store：
-
-```typescript
-// BAD: lost on desktop switch
-element.dataset.height = '200';
-
-// GOOD: survives desktop switch
-desktopStore.updateExecutionRenderState(executionId, { shrunkHeight: 200 });
-```
+切桌則組件毀。返則重建。存於 DOM 者亡。用 store。見 `no-dom-state`。

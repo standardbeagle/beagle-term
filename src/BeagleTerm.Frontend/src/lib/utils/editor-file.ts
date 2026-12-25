@@ -25,6 +25,8 @@ export interface EditorFileIdentity {
   /** Newline convention a save writes with. */
   newline: string | null;
   mixedNewlines?: boolean;
+  /** Saved under another path: `resolvedPath` is the file now, not the one the editor was opened on. */
+  savedAs?: boolean;
 }
 
 /**
@@ -199,6 +201,12 @@ export function diffLines(disk: string, draft: string): DiffLine[] | null {
   return out;
 }
 
+/** The file an open editor saves to: the one it was opened on, or the one it was saved as since. */
+export function editedFile(editor: { editingFilePath: string | null; editorIdentity: EditorFileIdentity | null }): string | null {
+  const { editingFilePath, editorIdentity } = editor;
+  return editingFilePath !== null && editorIdentity?.savedAs ? editorIdentity.resolvedPath : editingFilePath;
+}
+
 /** The identity fields of an editor attachment payload, or undefined when none were recorded. */
 export function identityFromPayload(payload: Record<string, unknown> | null | undefined): EditorFileIdentity | undefined {
   const resolvedPath = payload?.resolvedPath;
@@ -210,7 +218,8 @@ export function identityFromPayload(payload: Record<string, unknown> | null | un
     baseVersion: str(payload!.baseVersion),
     textEncoding: str(payload!.textEncoding),
     newline: str(payload!.newline),
-    mixedNewlines: payload!.mixedNewlines === true
+    mixedNewlines: payload!.mixedNewlines === true,
+    ...(payload!.savedAs === true ? { savedAs: true } : {})
   };
 }
 
@@ -223,5 +232,6 @@ export function identityPayload(identity: EditorFileIdentity | null | undefined)
   if (identity.textEncoding) out.textEncoding = identity.textEncoding;
   if (identity.newline) out.newline = identity.newline;
   if (identity.mixedNewlines) out.mixedNewlines = true;
+  if (identity.savedAs) out.savedAs = true;
   return out;
 }

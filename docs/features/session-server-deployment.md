@@ -8,12 +8,12 @@ has a compatible .NET runtime.
 
 | Variant | Local directory | Remote requirement | Binary invoked |
 |---|---|---|---|
-| Framework-dependent (FD) | `session-server/linux-x64-fd/` | .NET 10+ on remote PATH | `dotnet ~/.beagle-term/BeagleTerm.SessionServer.dll` |
+| Framework-dependent (FD) | `session-server/linux-x64-fd/` | .NET 10 runtime (10.x) discoverable on the remote host's `PATH` or in a standard installation directory | `dotnet ~/.beagle-term/BeagleTerm.SessionServer.dll` |
 | Self-contained (SC) | `session-server/linux-x64/` | None | `~/.beagle-term/workspace-server` |
 
-**FD** is a smaller build that requires the remote host to already have .NET 10 or later installed.
-It ships only managed assemblies (`BeagleTerm.SessionServer.dll` and dependencies); the native
-apphost is absent.
+**FD** is a smaller build that requires a .NET 10 runtime (10.x) on the remote host; a host with
+only .NET 11+ gets the self-contained build. It ships only managed assemblies
+(`BeagleTerm.SessionServer.dll` and dependencies); the native apphost is absent.
 
 **SC** bundles the .NET runtime and all dependencies into a single tar. It works on any
 Linux host regardless of installed software but is larger on disk.
@@ -58,20 +58,12 @@ dotnet is installed but not on the SSH session PATH.
 
 ## Variant Selection
 
-`ServerDeployment.IsDotNetCompatible(versionOutput)` decides which variant to use:
+`ServerDeployment.IsDotNetCompatible(versionOutput)` decides which variant to use. It returns
+`false` when `versionOutput` is blank or `"MISSING"`; otherwise it splits a comma-separated list
+of runtimes:
 
-```csharp
-public static bool IsDotNetCompatible(string versionOutput)
-{
-    if (string.IsNullOrWhiteSpace(versionOutput) || versionOutput.Trim() == "MISSING")
-        return false;
-    var clean = versionOutput.Trim().Split(['+', '-', ' '])[0];
-    return Version.TryParse(clean, out var v) && v.Major >= 10;
-}
-```
-
-- Returns `true` only when the major version is 10 or greater.
-- Accepts pre-release and build-metadata suffixes (`10.0.100+abc`, `10.0.0-preview`).
+- Returns `true` only when an entry has major version 10.
+- Accepts build-metadata suffixes (`10.0.100+abc`) and rejects a pre-release of `10.0.0` (`10.0.0-preview` returns `false`).
 - Returns `false` for `"MISSING"`, empty output, or unparseable strings.
 
 When `IsDotNetCompatible` returns `true`, `BootstrapAsync` calls
@@ -116,12 +108,15 @@ The local app ships a pre-computed SHA-256 hash alongside each tar at
 
 - **Remote hash**: read from the appropriate stamp file by the probe script.
 - **Local hash**: read from `ReadEmbeddedVersionHash(rid, useFd)`, with a runtime fallback
-  (`ComputeHashFallback`) that hashes `BeagleTerm.SessionServer.dll` if the `.hash` file is absent
-  (dev builds).
+  (`ComputeHashFallback`) if the `.hash` file is absent (dev builds). Both hash the whole payload
+  (a manifest of every file, excluding `.pdb` files).
 
-If the hashes differ (`remoteHash != localHash`), `needsDeploy = true` and the full
-upload-extract-restart cycle runs.  If hashes match and the daemon socket is alive, the connect
-completes with a single SSH probe call — no upload, no restart.
+If the hashes differ (`remoteHash != localHash`), `needsDeploy = true`: the new payload is staged,
+verified, and swapped in (a failed upgrade keeps the old server). A live upgrade that interrupts
+nothing can proceed without confirmation. When BeagleTerm asks for confirmation, declining keeps the
+existing server. Set `BEAGLE_UPGRADE_ASK=always` to require confirmation for every upgrade of a
+running server.  If hashes match and the daemon socket is
+alive, the connect completes with a single SSH probe call — no upload, no restart.
 
 The two stamp files are independent.  Switching a host from SC to FD (or vice versa) results in
 a mismatch on the newly selected stamp file, triggering a redeploy.
@@ -142,8 +137,8 @@ The socket lives at:
 - `$XDG_RUNTIME_DIR/beagle-term/session-server.sock` when `XDG_RUNTIME_DIR` is set
 - `/tmp/beagle-term-$(id -un)/session-server.sock` otherwise
 
-The bootstrap script polls for the socket for up to 10 seconds (20 x 0.5 s) and prints
-`RUNNING` on success or `FAILED: <log snippet>` on timeout.
+The bootstrap script polls for the socket for up to 10 seconds and prints `RUNNING` on success or
+`FAILED: <log snippet>` on timeout.
 
 Attach uses `--attach` instead of `--daemon`:
 
@@ -164,13 +159,13 @@ session-server/
     BeagleTerm.SessionServer    (native apphost)
     *.dll, *.json, ...
   linux-x64.tar.gz     # pre-built tar for SC
-  linux-x64.hash       # SHA-256 of the SC DLL
+  linux-x64.hash       # SHA-256 of the SC payload
 
   linux-x64-fd/        # FD build
     BeagleTerm.SessionServer.dll
     *.dll, *.json, ...
   linux-x64-fd.tar.gz  # pre-built tar for FD
-  linux-x64-fd.hash    # SHA-256 of the FD DLL
+  linux-x64-fd.hash    # SHA-256 of the FD payload
 ```
 
 The `FindEmbeddedServerDir` helper checks for `BeagleTerm.SessionServer` (the apphost binary)
@@ -181,7 +176,7 @@ error when no local binaries exist at all.
 
 The E2E SSH fixtures use containers that cover both deployment paths:
 
-| Port | Container | .NET on host | Deployment path |
+| Port | SSH alias | .NET on host | Deployment path |
 |---|---|---|---|
 | 2232 | beagle-test-ssh | Yes | FD (`linux-x64-fd`) — host 2232, not 2222 (avoids a portproxy/service squatting 2222 on some dev hosts) |
 | 2223 | beagle-test-ssh-password | Yes | FD |

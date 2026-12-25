@@ -105,6 +105,16 @@ internal static class DispatchOrdering
         : Manager(r, indexKeyOf);
 
     /// <summary>
+    /// <c>sm.cancel</c> of a named execution runs at once. The command typed after a running one waits for the runspace on
+    /// the manager's chain while it is routed (<c>sm.execRouted</c>, up to 30s), and a Stop behind it waited too: for the
+    /// very command it was to stop. The daemon mints the id and says it once the command is queued, so there is nothing
+    /// for the cancel to overtake. Without an id it means "what runs now" and keeps its place behind an exec sent before it.
+    /// Model: tests/Statewalk/models/checked/stop-behind-routing.kdl.
+    /// </summary>
+    private static readonly Policy Cancel = (r, indexKeyOf) =>
+        r.GetStringParam("executionId") is { Length: > 0 } ? null : Manager(r, indexKeyOf);
+
+    /// <summary>
     /// One agent conversation: a turn stuck on a rate-limited or unresponsive agent holds up only
     /// that conversation.
     /// </summary>
@@ -219,8 +229,9 @@ internal static class DispatchOrdering
         // Session managers (SmRpcHandler, SmRuntimeRpcHandler, PsRpcHandler).
         Add(Connect, "sm.connect");
         Add(Stop, "sm.stop");
+        Add(Cancel, "sm.cancel");
         Add(Manager,
-            "sm.attach", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.cancel", "sm.getHistory", "sm.clearOutput", "sm.markCleared", "sm.markExecutionsCleared",
+            "sm.attach", "sm.reconnect", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.getHistory", "sm.clearOutput", "sm.markCleared", "sm.markExecutionsCleared",
             "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren", "sm.commandHelp", "sm.historySearch", SmRpcHandler.LaunchCheckMethod,
             "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.seen", "sm.jobs.remove", "sm.variable.get",
             "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",
@@ -381,7 +392,7 @@ internal static class DispatchOrdering
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
         Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",
-            "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction",
+            "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction", "notice.owner",
             "post.post", "post.list", "post.get", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait",
             "post.roundDiff");
         Add(Unordered, "msg.directory", "msg.recv", "msg.waiting", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");
@@ -448,9 +459,9 @@ internal static class DispatchOrdering
         Add((_, _) => "secret-vault", "secret.put", "secret.update", "secret.delete", "secret.leasesFor");
         Add((_, _) => "secret-lease", "secret.lease", "secret.revoke");
         Add(Unordered, "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential");
-        // secret.store on a host without a vault waits minutes for the user's answer in the window;
+        // secret.store and secret.setDelivery on a host without a vault wait minutes for the user's answer in the window;
         // the window's take/answer must never queue behind it.
-        Add(Unordered, "secret.store", "secret.takeStore", "secret.answerStore");
+        Add(Unordered, "secret.store", "secret.setDelivery", "secret.takeStore", "secret.answerStore");
         // The recovery key changes the vault's own files: in the vault's chain. Backups serialise themselves
         // and may wait on a slow cloud folder; a restore on a host without a vault waits minutes for the
         // window, and on the vault's host takes the vault's lock: none of them may hold up a put.
@@ -479,7 +490,8 @@ internal static class DispatchOrdering
             G.Version, G.Status, G.Diff, G.Blame, G.StashList, G.StashShow, G.Reflog, G.TagList,
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
             G.ConflictFile, G.DiffSinceBase, G.ChangesSinceBase, G.WorktreeList, G.WorktreeStatus, G.Dag,
-            G.HistoryPreview);
+            // A draft edit names the version it was made on, which decides the order.
+            G.HistoryPreview, G.HistoryEdit, G.HistoryGoTo);
 
         // Stateless capability reads.
         Add(Unordered,
@@ -539,6 +551,7 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsList);
         Add((_, _) => Scoped("http-store", null),
             BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsSave,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsSaveRequest,
             BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsDelete,
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsSave,
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsDelete);
