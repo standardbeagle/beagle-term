@@ -209,7 +209,9 @@ public sealed partial class ClaudeChatQueueIntegrationTests
             await UntilAsync(() => LastQueue(client, thread) is { } q && Paused(q) == BacklogService.ServerEndsText, "the reason it waits");
             await UntilAsync(() => slots.ThreadCount == 0, "the slot it could not use");
             server.ProcessHandlerForTests.RetryWaitingThreads();
-            Assert.Equal((0, ClaudeRestPhase.Resting), (Volatile.Read(ref starts), server.ProcessHandlerForTests.ThreadRestsForTest.PhaseOf(thread)));
+            // The slot that came back has the server look again too, at a moment of its own.
+            await UntilAsync(() => server.ProcessHandlerForTests.ThreadRestsForTest.PhaseOf(thread) == ClaudeRestPhase.Resting, "the thread at rest");
+            Assert.Equal(0, Volatile.Read(ref starts));
             Assert.Equal("one more thing", LastQueue(client, thread)!.Value.GetProperty("items")[0].GetProperty("text").GetString());
             Assert.Equal(["something else"], Sent(client, thread));
         }

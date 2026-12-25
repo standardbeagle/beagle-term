@@ -10,7 +10,11 @@
 // start that failed goes back in the same step that lets the next one begin.
 //
 // A session server that is told to end takes its CLIs down with it, and a message handed to one of them is lost. So it starts
-// none: it asks when the thread wants a slot, and again just before the CLI is made. The thread waits, for the next server.
+// none: it asks when the thread wants a slot, and again just before the CLI is made. The message stays in the queue;
+// the next server restores the chat with its queue paused, and the user's Resume sends it.
+//
+// Left open on purpose: a CLI that was being made when the server was told to end may still answer and be given the message
+// before it is killed (CutOff to Awake).
 //
 // Left out: which start a late failure belongs to (each start has a number), a chat that is closed meanwhile, a start
 // that fails before it could make a CLI (an earlier doubt stands), a CLI in doubt or a finished one that
