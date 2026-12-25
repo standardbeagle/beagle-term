@@ -1781,6 +1781,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     public void RecordAndSaveOnSignal()
     {
+        // First: a hand-over that has not told the successor yet stops here, and does not take away what is recorded next.
+        lock (_endMarks) _goingDown = true;
         if (!HandedOver)
         {
             try { _shutdown?.RecordAtFinalStop(); }

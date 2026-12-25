@@ -210,6 +210,11 @@ internal sealed class ShutdownLedger
     private HandoverRecords? _handover;
     /// <summary>The file is the next daemon's: this one writes it no more.</summary>
     private bool _handedOn;
+    /// <summary>
+    /// Lines given up once the stop was final, by the terminal whose record carries them (<see cref="PutBack"/>), with the record
+    /// they came from: that one is needed after all when the terminal's own goes.
+    /// </summary>
+    private readonly Dictionary<string, (string Id, Entry Entry)> _givenUp = new(StringComparer.Ordinal);
     /// <summary>The terminals a donor hands to this daemon still running: never run again from a record.</summary>
     private IReadOnlySet<string> _handedHere = new HashSet<string>();
 
@@ -220,6 +225,8 @@ internal sealed class ShutdownLedger
     /// <param name="Moved">The terminals that move.</param>
     private sealed record HandoverRecords(Dictionary<string, Entry> Before, IReadOnlySet<string> Moved)
     {
+        /// <summary>This daemon's records as it last wrote them: the next daemon can have taken one, and then be ended.</summary>
+        public Dictionary<string, Entry> Written { get; } = new(StringComparer.Ordinal);
         /// <summary>What does not move, recorded by the hand-over.</summary>
         public HashSet<string> CutOff { get; } = new(StringComparer.Ordinal);
         /// <summary>Recorded, or found recorded, by a stop since the hand-over began.</summary>
@@ -254,12 +261,17 @@ internal sealed class ShutdownLedger
         if (terminals.Count == 0) return;
         lock (_gate)
         {
-            var entries = _handover is null ? Load() : Reload();
+            var entries = Load();
             var now = _time.GetUtcNow();
             var added = 0;
             foreach (var t in terminals)
             {
-                if (_handover is { } open) (handingOver ? open.CutOff : open.Stopped).Add(t.ProcessId);
+                if (_handover is { } open)
+                {
+                    (handingOver ? open.CutOff : open.Stopped).Add(t.ProcessId);
+                    // The next daemon has taken it to run it again. HandoverFailed puts it back.
+                    if (!handingOver && open.CutOff.Contains(t.ProcessId) && !entries.ContainsKey(t.ProcessId)) continue;
+                }
                 // A stop while it moves can end it: recorded like the rest, as it was when first seen.
                 if (_handover is { } moving && moving.Moved.Contains(t.ProcessId) && moving.Before.TryGetValue(t.ProcessId, out var seen)
                     && IsOwnCut(seen) && entries.TryAdd(t.ProcessId, seen))
@@ -356,6 +368,8 @@ internal sealed class ShutdownLedger
             foreach (var id in gone)
             {
                 entries.Remove(id);
+                _handover?.Stopped.Remove(id);
+                _handover?.Written.Remove(id);
                 ServerLog.Log($"shutdownLedger: dropped {id}: it ended before the server did (stopped, not cut off)");
             }
             Save(entries);
@@ -377,7 +391,11 @@ internal sealed class ShutdownLedger
             var own = entries.Where(e => e.Value.Cut == _instanceId).ToDictionary(StringComparer.Ordinal);
             _handover = new HandoverRecords(own, moved);
             var gone = own.Where(e => IsOwnCut(e.Value) && moved.Contains(e.Key)).Select(e => e.Key).ToList();
-            foreach (var id in gone) entries.Remove(id);
+            foreach (var id in gone)
+            {
+                entries.Remove(id);
+                PutBackGivenUp(entries, id, own[id]);
+            }
             if (gone.Count > 0) Save(entries);
             Record(action, work.Where(t => !moved.Contains(t.ProcessId)).ToList(), handingOver: true);
         }
@@ -401,6 +419,9 @@ internal sealed class ShutdownLedger
                 if (open.Before.TryGetValue(id, out var before)) entries[id] = before;
                 else entries.Remove(id);
             }
+            // A stop recorded it, and the next daemon took it before it was ended.
+            foreach (var id in open.Stopped)
+                if (!entries.ContainsKey(id) && open.Written.TryGetValue(id, out var written)) entries[id] = written;
             foreach (var (id, before) in open.Before)
                 if (open.Moved.Contains(id) && IsOwnCut(before) && !(entries.TryGetValue(id, out var now) && IsOwnCut(now))) entries[id] = before;
             ServerLog.Log($"shutdownLedger: the hand-over failed; {entries.Count(e => IsOwnCut(e.Value))} record(s) of a stop kept");
@@ -472,9 +493,11 @@ internal sealed class ShutdownLedger
                     open.Before.Remove(id);
                 }
                 open.Stopped.Clear();
+                open.Written.Clear();
             }
             if (own.Count == 0) return [];
             foreach (var id in own.Keys.Where(id => _handover?.CutOff.Contains(id) != true)) entries.Remove(id);
+            foreach (var (id, e) in own) PutBackGivenUp(entries, id, e);
             ServerLog.Log($"shutdownLedger: the shutdown was cancelled; {own.Count} record(s) dropped");
             Save(entries);
             return own.Select(e => Decide(e.Key, e.Value)).ToList();
@@ -499,8 +522,17 @@ internal sealed class ShutdownLedger
     /// <summary>This daemon's record of it: in the file, or put by while it moves (<see cref="HandOver"/>).</summary>
     private Entry? OwnRecord(Dictionary<string, Entry> entries, string processId) =>
         entries.TryGetValue(processId, out var e) && e.Cut == _instanceId ? e
-        : _handover is { } open && open.Moved.Contains(processId) && open.Before.TryGetValue(processId, out var before) ? before
+        : _handover is { } open && open.Moved.Contains(processId)
+            ? open.Written.GetValueOrDefault(processId) ?? open.Before.GetValueOrDefault(processId)
         : null;
+
+    /// <summary>The record of <paramref name="runningAs"/> goes, and it was to carry a line given up meanwhile: the line goes back where it came from.</summary>
+    private void PutBackGivenUp(Dictionary<string, Entry> entries, string runningAs, Entry own)
+    {
+        if (!_givenUp.Remove(runningAs, out var line)) return;
+        (own.Agent, own.ShellResume, own.Then) = (null, null, null);
+        entries.TryAdd(line.Id, line.Entry);
+    }
     private bool IsHeldHere(Entry e) => e.Cut == _instanceId && e.Held == true;
 
     // ---- the daemon that comes next ----------------------------------------------------------------------------
@@ -571,16 +603,21 @@ internal sealed class ShutdownLedger
             var entries = Load();
             if (byHand && MarkByHand(entries, runningAs, shellResume, true)) Save(entries);
             var own = OwnRecord(entries, runningAs);
-            if (own is not null && _leaving && IsOwnCut(own) && (own.ShellResume is { Count: > 0 } || own.Then is not null)) return false;
-            // The hand-over's outcome decides whether that record stays, so the line is in this one alone.
-            if (own is not null && _handover is not null && IsOwnCut(own)) (own.Agent, own.ShellResume, own.Then) = (null, null, null);
-            if (own is not null && IsHeldHere(own)) entries.Remove(runningAs);
-            entries.TryAdd(decision.ProcessId, new Entry
+            var lost = new Entry
             {
                 Cut = decision.Cut, Action = decision.Action, Agent = decision.Agent, RecordedAt = _time.GetUtcNow(),
                 State = decision.Continue ? ActivityClassifier.Working : ActivityClassifier.Idle,
                 ShellResume = [.. shellResume], ResumeByHand = byHand ? true : null, Then = decision.Then, Cwd = decision.Cwd,
-            });
+            };
+            if (own is not null && _handover is null && _leaving && IsOwnCut(own) && (own.ShellResume is { Count: > 0 } || own.Then is not null))
+            {
+                _givenUp[runningAs] = (decision.ProcessId, lost);
+                return false;
+            }
+            // The hand-over's outcome decides whether that record stays, so the line is in this one alone.
+            if (own is not null && _handover is not null && IsOwnCut(own)) (own.Agent, own.ShellResume, own.Then) = (null, null, null);
+            if (own is not null && IsHeldHere(own)) entries.Remove(runningAs);
+            entries.TryAdd(decision.ProcessId, lost);
             Trim(entries);
             Save(entries);
             return true;
@@ -801,15 +838,12 @@ internal sealed class ShutdownLedger
     }
 
     /// <summary>As it is on disk: during a hand-over the next daemon can have written it.</summary>
-    private Dictionary<string, Entry> Reload()
-    {
-        _entries = null;
-        return Load();
-    }
+    private Dictionary<string, Entry> Reload() => Load(again: true);
 
-    private Dictionary<string, Entry> Load()
+    /// <param name="again">Read it even when it was read before. Always so during a hand-over (<see cref="Reload"/>).</param>
+    private Dictionary<string, Entry> Load(bool again = false)
     {
-        if (_entries is null)
+        if (_entries is null || again || _handover is not null)
         {
             try
             {
@@ -820,8 +854,9 @@ internal sealed class ShutdownLedger
             }
             catch (Exception ex)
             {
-                ServerLog.Log($"shutdownLedger: unreadable ({ex.GetType().Name}); starting empty");
-                _entries = new(StringComparer.Ordinal);
+                // Known from before, it is not empty: saved as such, every record in it would go.
+                ServerLog.Log($"shutdownLedger: unreadable ({ex.GetType().Name}); " + (_entries is null ? "starting empty" : "going on with what was read before"));
+                _entries ??= new(StringComparer.Ordinal);
             }
         }
         var now = _time.GetUtcNow();
@@ -841,7 +876,11 @@ internal sealed class ShutdownLedger
     private void Save(Dictionary<string, Entry> entries)
     {
         if (_handedOn) return;
-        var tmp = _path + ".tmp";
+        if (_handover is { } open)
+            foreach (var (id, e) in entries)
+                if (IsOwnCut(e)) open.Written[id] = e;
+        // Its own: during a hand-over the next daemon saves too.
+        var tmp = $"{_path}.{Environment.ProcessId}.tmp";
         try
         {
             if (entries.Count == 0)

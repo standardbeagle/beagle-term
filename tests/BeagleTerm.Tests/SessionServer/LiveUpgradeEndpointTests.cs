@@ -452,6 +452,70 @@ public sealed class LiveUpgradeEndpointTests
     }
 
     /// <summary>
+    /// The new server was told that it may take over and has not said that it does when the old one ends. It is ended first: it took
+    /// over terminals that the old one was taking down, and dropped the records that would have brought them back. One that cannot
+    /// be ended may have them already, so they are left to it, and it drops the records itself.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AServerThatEndsBeforeTheSuccessorServes_EndsIt_OrLeavesItTheTerminals(bool canBeEnded)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "a terminal moves by its descriptor on Linux only");
+        var donor = Daemon.CreateIsolatedForTests();
+        donor.KeepStateRootOnDisposeForTests = true;
+        donor.HandoverStopBound = TimeSpan.Zero;
+        var root = donor.IsolatedStateRootForTests!;
+        Daemon? successor = null;
+        try
+        {
+            await donor.StartAsync();
+            var (processId, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor, "endpoint-ends-first");
+            var received = new TaskCompletionSource<LiveUpgradeLaunch?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var upgrade = donor.UpgradeAsync(path =>
+            {
+                _ = Task.Run(async () =>
+                {
+                    try { received.SetResult(await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", path])); }
+                    catch (Exception ex) { received.SetException(ex); }
+                });
+                return 0;
+            }, CancellationToken.None);
+            using var launch = (await received.Task.WaitAsync(TestTimeouts.Hang))!;
+            bool? ranThen = null;
+            donor.EndAdopter = (_, _) =>
+            {
+                ranThen = LiveUpgradeTests.IsAlive(pid);
+                if (canBeEnded) launch.Dispose();
+                return canBeEnded;
+            };
+
+            donor.RecordAndSaveOnSignal();
+            await donor.DisposeAsync().AsTask().WaitAsync(TestTimeouts.Hang);
+
+            Assert.True(ranThen, "the successor was not ended, or only after the terminal");
+            Assert.Equal(!canBeEnded, (await upgrade.WaitAsync(TestTimeouts.Hang)).Upgraded);
+            Assert.True(OnRecord(), "nobody said that it serves");
+            if (canBeEnded) return;
+
+            Assert.True(LiveUpgradeTests.IsAlive(pid), "the successor may have it");
+            successor = Daemon.CreateSuccessorForTests(donor);
+            launch.Expect(successor);
+            await successor.StartAsync();
+            await launch.CompleteAsync(successor);
+            Assert.False(OnRecord(), "it runs there");
+
+            bool OnRecord() => new ShutdownLedger(Path.Combine(root, ShutdownLedger.FileName), "the-next").Peek(processId) is not null;
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// The server is binding its path again when an upgrade begins. Bound after the path was released to the successor, it would
     /// be this server's own answer there that makes it give the path up.
     /// </summary>
