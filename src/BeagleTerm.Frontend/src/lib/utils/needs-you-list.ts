@@ -208,7 +208,9 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
   // A question about a host holds every terminal on it: that is one question.
   const asked = new Set<string>();
   for (const q of src.held) {
-    if (used.has(q.key) || (isHeldElsewhere(q) && terminals.has(terminalOf(q) ?? ''))) continue;
+    if (used.has(q.key)) continue;
+    const waiter = q.kind === 'thread' && !asksItself(q, src.holds) ? terminalOf(q) : null;
+    if (waiter !== null && terminals.has(waiter)) continue;
     const id = q.kind === 'thread' && !isHeldElsewhere(q) ? terminalOf(q) : null;
     const hold = id === null ? null : src.holds(id);
     if (hold !== null && asked.has(hold)) continue;
@@ -217,6 +219,7 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
     const ask = host === null || isOwn(q, src.holds) ? undefined : askOf.get(host);
     // Its host was asked after this came up, and does not count it.
     if (ask !== undefined && ask > (src.seen.since.get(q.key) ?? -1)) continue;
+    if (waiter !== null) terminals.add(waiter);
     waits.push({ item: asItem(q, host ?? 'local'), question: q });
   }
 

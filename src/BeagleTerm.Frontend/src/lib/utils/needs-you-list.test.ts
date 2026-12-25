@@ -137,6 +137,7 @@ describe('needsYouFrom: what the window adds', () => {
     expect(keys({ hosts, held })).toEqual(['return:i1']);
     // Nor twice when its host lists it among the terminals on no desktop as well, and that entry is the daemon's.
     expect(keys({ hosts, held: [thread('t1', { since: AT - 1 }), ...held] })).toEqual(['thread:t1']);
+    expect(keys({ hosts: [tooOld('local')], held: [...held, thread('t1', { since: AT + 1 })], hostOf: () => 'local' })).toEqual(['return:i1']);
     // Another window holds it whatever its daemon lists.
     expect(keys({ hosts: [at('local', [])], held })).toEqual(['return:i1']);
   });
