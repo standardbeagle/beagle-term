@@ -2,7 +2,7 @@
  * What the user does with items of the backlog from the planning pages, the sidebar and the leader commands: one place that
  * asks where work would be lost, holds an item's buttons while its host answers, and says what was refused.
  */
-import { hostLabelOf } from '$lib/utils/host-name';
+import { hostInText, hostLabelOf } from '$lib/utils/host-name';
 import type { BacklogItem, BacklogPriority, ReorderTarget } from '$lib/utils/backlog';
 import type { WorkAct, WorkRow } from '$lib/utils/work-list';
 import { backlogStore } from './backlog.svelte';
@@ -21,13 +21,13 @@ function createWorkActs() {
     const why = await act();
     const { [r.key]: _done, ...rest } = busy;
     busy = rest;
-    if (why) refused = `Couldn't ${what} "${r.item.title}" on ${hostLabelOf(r.hostKey)}: ${why.replace(/\.$/, '')}.`;
+    if (why) refused = `Couldn't ${what} "${r.item.title}" on ${hostInText(hostLabelOf(r.hostKey))}: ${why.replace(/\.$/, '')}.`;
     return why === null;
   }
   async function onHost(hostKey: string, what: string, act: Promise<string | null>) {
     refused = null;
     const why = await act;
-    if (why) refused = `Couldn't ${what} on ${hostLabelOf(hostKey)}: ${why.replace(/\.$/, '')}.`;
+    if (why) refused = `Couldn't ${what} on ${hostInText(hostLabelOf(hostKey))}: ${why.replace(/\.$/, '')}.`;
   }
   const revision = (i: BacklogItem) => i.planning?.revision ?? 0;
   const draftOf = (r: WorkRow) => (drafts[r.key]?.revision === revision(r.item) ? drafts[r.key].answers : {});

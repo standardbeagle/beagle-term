@@ -63,6 +63,8 @@
   .row > * { min-width: 0; }
   .row[data-effect='later'] { background: var(--surface-hover); --lane-ground: var(--surface-hover); }
   .row.open, .row.moving { background: var(--surface-selected); --lane-ground: var(--surface-selected); --text-muted: color-mix(in srgb, var(--text-primary) 82%, var(--surface-selected)); }
+  /* The row is marked as a whole: its button adds no second ground, pressed or pointed at. */
+  .row.open > .what.plan-row { background: none; }
   .row.moving { box-shadow: inset 3px 0 0 var(--accent); }
   .mark { grid-area: mark; display: grid; place-items: center end; }
   .what { grid-area: what; }
