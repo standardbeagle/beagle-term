@@ -1739,6 +1739,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
     flushSync();
   }
 
+  /** How to drop each list still out. Its outcome is about a layout `reset()` has forgotten, so nobody may act on it. */
+  const openLists = new Set<() => void>();
+
   /**
    * One liveness list, correlated, with a deadline — and a fallback for a host that does not
    * echo ids yet.
@@ -1761,9 +1764,20 @@ export function createDesktopRestore(deps: RestoreDeps) {
   ): void {
     let done = false;
     const endWork = restoreSettled.begin();
+    const abandoned = new AbortController();
+    const abandon = () => {
+      openLists.delete(abandon);
+      if (done) return;
+      done = true;
+      legacyUnsub();
+      abandoned.abort();
+      endWork();
+    };
+    openLists.add(abandon);
     const finish = (outcome: { ok: true; value: T } | { ok: false; message: string }) => {
       if (done) return;
       done = true;
+      openLists.delete(abandon);
       legacyUnsub();
       try {
         settle(outcome);
@@ -1787,7 +1801,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
     void tryRequest<T>(method, payload, {
       resultTypes: [resultType],
       errorTypes: [...errorTypes],
-      timeoutMs: VERIFY_TIMEOUT_MS
+      timeoutMs: VERIFY_TIMEOUT_MS,
+      signal: abandoned.signal
     }).then((outcome) => {
       finish(outcome.ok
         ? { ok: true, value: outcome.value }
@@ -3134,6 +3149,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     startBootstrap,
     /** Test seam / cleanup: drops everything this module remembers across a re-initialize. */
     reset() {
+      for (const abandon of [...openLists]) abandon();
       detachedBindings.clear();
       recordedByDesktop.clear();
       reconnectTracker.reset();

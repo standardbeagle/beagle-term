@@ -54,6 +54,8 @@ vi.mock('$lib/stores/process.svelte', () => ({
 
 import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
+import { restoreStatus } from './restore-status.svelte';
+import { sessionManagerStore } from './session-manager.svelte';
 import { restoreSettled } from './restore-settled';
 import { RESTORE_MAX_ATTEMPTS, RESTORE_TIMEOUT_MS, RESTORE_RETRY_DELAYS_MS } from './desktop-restore';
 
@@ -183,6 +185,25 @@ describe('window.__beagleRestoreSettled', () => {
 
     await vi.advanceTimersByTimeAsync(60_000);
     expect(flag()).toBe(true);
+  });
+
+  it('a cleanup drops the liveness list still out: nothing acts on it later', async () => {
+    vi.useFakeTimers();
+    desktopStore.initialize();
+    emit('sm:active-list', { sessionManagers: [] });
+    const [req] = sent('desktop:restore');
+    emit('desktop:restored', { correlationId: req.correlationId, desktops: [desktopWithInlinePty()] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent('sm:list-processes').length).toBeGreaterThan(0);
+    vi.mocked(sessionManagerStore.disconnect).mockClear();
+    const reported = vi.spyOn(restoreStatus, 'reportVerifyFailure');
+
+    desktopStore.cleanup();
+    expect(restoreSettled.settled, 'its work is over with the layout').toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reported).not.toHaveBeenCalled();
+    expect(sessionManagerStore.disconnect).not.toHaveBeenCalled();
+    reported.mockRestore();
   });
 
   it('settles when the layout request is given up on, with the retry surface up', async () => {
