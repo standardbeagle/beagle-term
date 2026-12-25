@@ -13,6 +13,7 @@ namespace BeagleTerm.Statewalk;
 ///   retried…                   BacklogService.Retry and a tick
 ///   passAsks                   BacklogSources.RenewAsync
 ///   answered…                  the tracker answers the release it was sent
+/// The two words are the service's own callbacks (Changed, Removed), so no pause point is needed.
 /// Observed: the item in the store, how far the two calls are, and what the tracker was told.
 /// </summary>
 sealed class BacklogLeaseEndDriver : IScenarioDriver, IBacklogSource
