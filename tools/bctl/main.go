@@ -193,11 +193,12 @@ Usage:
   bctl feedback [text...]      Open the Send feedback form in the running window, filled in with the text;
                                     you review it and pick where it goes. With no window, prints a GitHub issue link
   bctl send <type> <json>      Send an arbitrary message
-  bctl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--end-with-parent] [--once] [--service] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
+  bctl op start [--host <uri>] [--cwd <dir>] [--report-to <id|self>] [--end-with-parent] [--rerun] [--once] [--service] [--tag <t>]... [--wait [--timeout <s>]] -- <cmd> [args]   Run a command in the session server;
                                 it keeps running after this process exits ("--wait" mirrors its exit code;
-                                "--end-with-parent" ends it with its parent instead; "--once": never re-run
-                                after a server replace cuts it off - deploys, pushes; "--service": it never ends - a
-                                watcher, a feed, a local server - so tman books it as a service, not a queued run)
+                                "--end-with-parent" ends it with its parent instead; "--rerun": run it again by itself
+                                if the session server stops while it runs - without it, it stays ended; "--once":
+                                never, whatever else is given; "--service": it never ends - a watcher, a feed, a
+                                local server - so tman books it as a service, not a queued run)
   bctl op start --template <name> [--name <title>] [--cwd <dir>] [--host <uri>] "<task>"   Start an agent template:
                                 the host's daemon fills in its command and role, the task is one argument
   bctl serve [list] [<path>] [--json]   What a folder or page can be served with (its web-app config's commands,
@@ -270,7 +271,9 @@ Usage:
   bctl op list [--running]     List operations the session server knows (works with the GUI closed)
   bctl op get <id>             Read one operation: state, exit code, output tail
   bctl op wait <id> [--timeout <s>]   Block until it ends; exit status is its exit code
-                                (124 still running, 125 unknown, 130 cancelled)
+                                (122 cut off: the session server stopped while it ran, and it was not run again;
+                                124 still running, 125 unknown, 130 cancelled,
+                                75 no place on the session server: the run goes on)
   bctl op cancel <id> [--force <clientId>|user]   Stop it; naming an agent holder to override, or asking the user
   bctl term list [--needs-input]       Live terminals on the daemon and their state (JSON)
   bctl term read <id> [--json]         The visible screen as plain text
@@ -329,6 +332,8 @@ Usage:
                                 its open issues, on GitHub, and its worktrack tasks, from one shared read
   bctl project attention [PROJECT [--refresh]] [--json]   What waits for the user, here or in one project, and what
                                 an agent should pick up (stuck pull requests, notices, quiet agents)
+  bctl project overview [--refresh] [--json]   Every project of this host: what waits, what is under way and how
+                                far it is, and what is likely to merge next
   bctl machines [--json]        The machines work can run on: what is free, what runs and waits there and
                                 when it is likely to end or start, and maintenance
   bctl accounts [--json]        What each AI account has left of its limits, when that fills up again and
@@ -405,5 +410,5 @@ func outputJSON(v any, pretty bool) {
 
 func fatal(msg string) {
 	fmt.Fprintf(os.Stderr, "bctl: %s\n", msg)
-	os.Exit(1)
+	os.Exit(exitStatusFor(msg))
 }

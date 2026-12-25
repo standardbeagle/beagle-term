@@ -8,7 +8,8 @@
    * computer, or a terminal another window holds (then "Type anyway" resends naming that window, which keeps the
    * terminal and shows every key). The screen itself is read-only: the phone never attaches or resizes it.
    */
-  import { onMount } from 'svelte';
+  import { holdUpdates } from '../update-holds';
+  import { onMount, untrack } from 'svelte';
   import StateRing from '$lib/components/StateRing.svelte';
   import type { ActivityState } from '$lib/utils/activity-state';
   import type { MobileTransport } from '../transport';
@@ -17,6 +18,8 @@
   import { unsent } from '../unsent';
   import { ctrlChar, ctrlMenu, layoutKeyBar, loadCtrlUsage, loadKeyUsage, orderByUsage, recordCtrlUse, recordKeyUse, type BarKey } from '../key-bar';
   import WatchScreen from './WatchScreen.svelte';
+  import TypingPanel from '$lib/components/TypingPanel.svelte';
+  import { typingWords } from '$lib/terminal/typing-queue-words';
   import PathSheet from './PathSheet.svelte';
   import type { ScreenLink } from '../screen-layout';
   import { fitVisualViewport } from '../visual-viewport';
@@ -24,6 +27,7 @@
   import QuickReplies from './QuickReplies.svelte';
   import HeldNotice from './HeldNotice.svelte';
   import MicButton from './MicButton.svelte';
+  import RecentCommands from './RecentCommands.svelte';
   import CountMark from '$lib/components/marks/CountMark.svelte';
   import { unreadWords } from '$lib/utils/unread-messages';
   import { clock, full } from '$lib/utils/formats.svelte';
@@ -51,9 +55,16 @@
      */
     when?: { said: string; at: number } | null;
     now?: number;
+    /**
+     * The command this terminal was started for, if any; asked for once. It is typed when the shell is at its prompt, as
+     * its session server sees it, and stands in the box until then.
+     */
+    takeLine?: () => string | null;
+    /** The view closed, and that command (as it stands in the box) was not typed. Not called when it may have been. */
+    onunrun?: (line: string) => void;
   }
 
-  let { transport, target, name, scopes, onclose, unread = 0, onmessages, when = null, now = Date.now() }: Props = $props();
+  let { transport, target, name, scopes, onclose, unread = 0, onmessages, when = null, now = Date.now(), takeLine, onunrun }: Props = $props();
 
   // One view per opened terminal: the parent keys this component on the process id.
   // svelte-ignore state_referenced_locally
@@ -64,6 +75,8 @@
     return () => {
       view.stop();
       browser.stop();
+      closed = true;
+      if (!composing) handBack();
     };
   });
 
@@ -212,22 +225,69 @@
     }
   }
 
-  let text = $state('');
+  /** The command waiting for the prompt. Null once it was sent, by itself or with Send: it is never sent twice by itself. */
+  let toRun = $state(untrack(() => takeLine?.() ?? null));
+  let text = $state(untrack(() => toRun ?? ''));
+  const drawn = $derived(!!view.screen?.lines.some((l) => l.trim()));
+  let closed = false;
+  /** The command was not typed yet, for all this view knows: closing gives it back, and no update may reload the page. */
+  let owed = untrack(() => toRun !== null);
+  let releaseHold = owed ? holdUpdates() : null;
+  const giveBack = untrack(() => onunrun);
+  function settled() {
+    owed = false;
+    releaseHold?.();
+    releaseHold = null;
+  }
+  function handBack() {
+    if (owed && text.trim()) giveBack?.(text);
+    settled();
+  }
+  $effect(() => {
+    if (drawn && untrack(() => toRun !== null)) untrack(() => void runAtPrompt());
+  });
+  const FIRST_LOOK_MS = 250, NEXT_LOOK_MS = 1000, LOOKS = 30;
+  let looking = false;
+  /** The prompt was never recognised (one the user drew themselves, say): the line is theirs to send. */
+  let unseen = $state<string | null>(null);
+  /** Something asks before the prompt: Send would answer it. */
+  let asks = $state(false);
+  async function runAtPrompt() {
+    if (looking) return;
+    looking = true;
+    let wait = FIRST_LOOK_MS;
+    for (let looks = 0; looks < LOOKS; ) {
+      await new Promise((r) => setTimeout(r, wait));
+      wait = NEXT_LOOK_MS;
+      // Changed in the box, or sent, meanwhile: then it is the user's.
+      if (closed || toRun === null || text !== toRun || view.screen?.exited) break;
+      if (sending || composing) continue;
+      const line = toRun;
+      const outcome = await onItsWay(() => view.typeAtPrompt(line, () => { text = unsent(text, line); settled(); }, settled));
+      if (outcome === 'done') break;
+      asks = outcome === 'asks';
+      // Only a look that was made counts: offline, nothing was asked.
+      if (outcome !== 'offline' && ++looks === LOOKS) unseen = line;
+    }
+    if (!closed) toRun = null;
+  }
   async function send() {
     // Enter does not go through the Send button, so a second one must not type the same line twice.
     if (sending || composing) return;
     const sent = text;
+    toRun = null;
     // Also when it goes in only after "Type anyway": until then the words stay, and what was written since is kept.
-    await onItsWay(() => view.compose(sent, () => (text = unsent(text, sent))));
+    await onItsWay(() => view.compose(sent, () => { text = unsent(text, sent); settled(); }, settled));
   }
   /** A line of the box is on its way. Not `view.status`: a drag or an attachment meanwhile has its own word there. */
   let composing = $state(false);
-  async function onItsWay(request: () => Promise<unknown>) {
+  async function onItsWay<T>(request: () => Promise<T>): Promise<T> {
     composing = true;
     try {
-      await request();
+      return await request();
     } finally {
       composing = false;
+      if (closed) handBack(); // it closed meanwhile, not knowing yet
     }
   }
   async function typeAnyway() {
@@ -240,7 +300,27 @@
     }
   }
 
-  const sending = $derived(view.status?.kind === 'sending');
+  const sending = $derived(view.busy);
+
+  // Keys that have not arrived: a line under the title, and what can be done with them behind it.
+  const late = $derived(view.typing.view);
+  const lateWords = $derived.by(() => {
+    if (!late) return null;
+    const words = typingWords(late, target.agent ?? name, view.typing.now);
+    return late.why === 'refused' && view.typing.refusal ? { ...words, detail: `${view.typing.refusal} ${words.detail}` } : words;
+  });
+  let lateOpen = $state(false);
+  const ask = $derived(late?.why ?? null);
+  $effect(() => { lateOpen = !!ask; });
+  /** Heard when it means something else, not every second. */
+  let lateHeard = $state('');
+  const lateMeaning = $derived(lateWords ? `${lateWords.title}|${lateWords.tone}` : '');
+  $effect(() => { void lateMeaning; lateHeard = untrack(() => lateWords?.said ?? ''); });
+  function onQueue<T>(act: () => T): T {
+    const result = act();
+    view.typing.changed();
+    return result;
+  }
   /** The refused line, for the Files sheet that covers it. */
   const refusedNow = $derived(view.status?.kind === 'refused'
     ? { text: view.status.text, words: view.status.held?.request.words, accept: view.status.held ? () => void typeAnyway() : undefined }
@@ -276,6 +356,29 @@
       <button type="button" class="files" onclick={() => openFiles()} data-testid="terminal-files" aria-label="Files">Files</button>
     {/if}
   </header>
+
+  <span class="heard" role="status" aria-live="polite">{lateHeard}</span>
+  {#if late && lateWords}
+    <div class="late mobile-typing" data-tone={lateWords.tone}>
+      <div class="late-line">
+        <button type="button" class="late-note" aria-expanded={lateOpen} onclick={() => (lateOpen = !lateOpen)} data-testid="typing-note" data-state={late.state}
+          ><span aria-hidden="true">{lateWords.mark}</span> {lateWords.said}{lateWords.age}</button>
+        {#if late.thrown}
+          <button type="button" class="link" data-testid="typing-undo" onclick={() => onQueue(() => view.typing.queue.bringBack())}>Undo</button>
+          {#if late.state === 'idle'}
+            <button type="button" class="link" data-panel-close data-testid="typing-forget" aria-label="Close" onclick={() => onQueue(() => view.typing.queue.forgetThrown())}>✕</button>
+          {/if}
+        {/if}
+      </div>
+      {#if lateOpen}
+        <TypingPanel view={late} words={lateWords} onclose={() => (lateOpen = false)}
+          letters={(show) => onQueue(() => view.typing.queue.ask(show))} edit={() => onQueue(() => view.typing.queue.edit())}
+          drafted={(t) => onQueue(() => view.typing.queue.drafted(t))} edited={(t) => onQueue(() => view.typing.queue.edited(t))}
+          send={() => onQueue(() => view.typing.queue.sendAnyway())} discard={() => onQueue(() => view.typing.queue.discard())}
+          bringBack={() => onQueue(() => view.typing.queue.bringBack())} />
+      {/if}
+    </div>
+  {/if}
 
   {#if view.watchError}
     <p class="banner" role="alert" data-testid="terminal-watch-error">{view.watchError}</p>
@@ -396,8 +499,20 @@
       <QuickReplies replies={quickReplies.list} disabled={sending} onreply={(t) => void view.compose(t)} />
     {/if}
 
+    {#if toRun !== null}
+      <p class="muted" role="status" data-testid="terminal-waiting">
+        {asks ? 'It is asking something first. Your command runs after that, at the prompt.' : 'Runs when the shell shows its prompt. Send runs it now.'}
+      </p>
+    {:else if unseen !== null && unseen === text}
+      <p class="muted" role="status" data-testid="terminal-unseen">Not run: the shell’s prompt was not recognised. Look at the screen, then tap Send.</p>
+    {/if}
+    {#if !target.agent && !text}
+      <RecentCommands limit={3} disabled={sending} onpick={(c) => { text = c; compose?.focus(); }} />
+    {/if}
+
     <form class="compose" onsubmit={(e) => { e.preventDefault(); void send(); }}>
       <textarea bind:this={compose} bind:value={text} rows="1" maxlength="4096" placeholder={target.agent ? 'Message the agent' : 'Type a command'}
+        autocapitalize={target.agent ? 'sentences' : 'off'} {...{ autocorrect: target.agent ? 'on' : 'off' }} spellcheck={!!target.agent}
         enterkeyhint="send" onkeydown={onKeydown} onpaste={(e) => attachFrom(pastedFiles(e.clipboardData), e)}
         data-testid="terminal-compose" aria-label="Compose"></textarea>
       <MicButton value={text} onvalue={(v) => (text = v)} disabled={sending || composing} />
@@ -458,6 +573,25 @@
     gap: 8px;
     flex: none;
   }
+
+  .heard { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .late { flex: none; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+  .late-line { display: flex; align-items: center; gap: 8px; }
+  .late-note {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: start;
+    font-variant-numeric: tabular-nums;
+  }
+  .late[data-tone='ask'] .late-note { border-color: var(--state-needs); font-weight: 600; }
+  .late > :global(.typing-panel) { font-size: 14px; }
 
   .back {
     min-width: 44px;

@@ -36,9 +36,6 @@ internal sealed class CheckStore
     /// </summary>
     public Action<CheckRun, Phase>? Changed { get; set; }
 
-    /// <summary>Test seam: runs after a change was made and before it is announced.</summary>
-    internal Action<Phase>? AnnouncingForTest { get; set; }
-
     public CheckStore(CheckRecordFile? file = null, TimeProvider? time = null)
     {
         _file = file;
@@ -86,7 +83,7 @@ internal sealed class CheckStore
             copy = run.Copy();
             AnnounceLocked(copy, Phase.Started);
         }
-        Say(Phase.Started);
+        Say();
         return copy;
     }
 
@@ -100,18 +97,19 @@ internal sealed class CheckStore
             Apply(run, counts, diagnostics, failedTests, truncated, source);
             AnnounceLocked(run.Copy(), Phase.Updated);
         }
-        Say(Phase.Updated);
+        Say();
         return true;
     }
 
     /// <summary>Ends a run with its outcome. False when it was not running (already finished, or never known).</summary>
     public bool Finish(string id, string state, int? exitCode, CheckCounts? counts = null,
         IReadOnlyList<CheckDiagnostic>? diagnostics = null, IReadOnlyList<CheckFailedTest>? failedTests = null,
-        bool truncated = false, string? source = null, string? adapterError = null)
+        bool truncated = false, string? source = null, string? adapterError = null, bool stopped = false)
     {
         lock (_gate)
         {
             if (!_running.Remove(id, out var run)) return false;
+            run.Stopped = stopped;
             run.AdapterError = adapterError;
             if (counts is not null) Apply(run, counts, diagnostics ?? run.Diagnostics, failedTests ?? run.FailedTests, truncated || run.Truncated, source);
             run.State = CheckStates.IsTerminal(state) ? state : CheckStates.Failed;
@@ -121,7 +119,7 @@ internal sealed class CheckStore
             TrimLocked();
             AnnounceLocked(run.Copy(), Phase.Finished);
         }
-        Say(Phase.Finished);
+        Say();
         QueueSave();
         return true;
     }
@@ -199,9 +197,11 @@ internal sealed class CheckStore
     /// <summary>Puts a change in line to be announced, under the lock it was made under.</summary>
     private void AnnounceLocked(CheckRun copy, Phase phase) => _announcements.Add(() => Changed?.Invoke(copy, phase));
 
-    private void Say(Phase phase)
+    private void Say()
     {
-        AnnouncingForTest?.Invoke(phase);
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("checks.announcing");
+#endif
         _announcements.Say();
     }
 

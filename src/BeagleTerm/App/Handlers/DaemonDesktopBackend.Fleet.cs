@@ -23,6 +23,10 @@ internal sealed partial class DaemonDesktopBackend
          "fleet.allocation", "fleet.reserve", "fleet.unreserve", "fleet.cancel", "fleet.stats",
          "fleet.overuseReply", "fleet.startNow", "fleet.prio"];
 
+    /// <summary>Those that act on what belongs to a terminal: the request names the terminal that asks.</summary>
+    private static readonly HashSet<string> FleetNeedsTerminal =
+        ["fleet.release", "fleet.unreserve", "fleet.cancel", "fleet.overuseReply", "fleet.startNow", "fleet.prio"];
+
     /// <summary>The reasons a forward answer may carry back; the daemon's own fixed set, nothing else.</summary>
     private static readonly HashSet<string> FleetReasons =
         ["bad-request", "no-identity", "unknown", "busy", "not-found", "not-yours", "in-use", "invalid", "not-saved", "unreachable", "failed",
@@ -226,13 +230,16 @@ internal sealed partial class DaemonDesktopBackend
 
     private int _fleetRowsRunning;
     private int _fleetRowsAgain;
+    private int _fleetRowsLater;
+    private static readonly TimeSpan FleetRowsEvery = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// The Fleet panel's snapshot is built by this computer's local daemon, which does not own the lease
     /// table while the inventory's hub does. So after every lease event this reads the owner's table
     /// (<c>fleet.status</c>, with <c>fleet.home</c>'s hub name for the owner's own terminals) and hands
     /// it to the local daemon as <c>fleet.leaseRows</c>; the daemon decides whether to use it. Nothing
-    /// to carry when the local daemon is the owner. One at a time; an event during a run runs it again.
+    /// to carry when the local daemon is the owner. One at a time; an event during a run runs it again. Read again every
+    /// <see cref="FleetRowsEvery"/> besides: a read that failed is made good, and the daemon can tell rows still kept from old ones.
     /// </summary>
     internal async Task CarryFleetLeaseRowsAsync()
     {
@@ -251,7 +258,15 @@ internal sealed partial class DaemonDesktopBackend
                 if (status.IsError || status.Result is not { ValueKind: JsonValueKind.Object } rows) continue;
                 var hub = !who.IsError && who.Result is { ValueKind: JsonValueKind.Object } w && w.TryGetProperty("hub", out var h)
                     && h.ValueKind == JsonValueKind.String ? h.GetString() : null;
-                var args = new Dictionary<string, object?> { ["hub"] = hub, ["status"] = rows };
+                string? homeKey;
+                lock (_liveGate) homeKey = _live.Where(kv => kv.Key != LocalKey && ReferenceEquals(kv.Value.Bridge, home)).Select(kv => kv.Key).FirstOrDefault();
+                // hubAddress: how a message reaches the owner's own terminals, which the inventory's name for it may not.
+                var args = new Dictionary<string, object?>
+                {
+                    ["hub"] = hub,
+                    ["hubAddress"] = homeKey is null ? null : MessageHosts.Label(homeKey, MachineName),
+                    ["status"] = rows,
+                };
                 Window.Into(args);
                 var r = await local.SendRequestAsync("fleet.leaseRows", args, cts.Token).ConfigureAwait(false);
                 if (r.IsError) DiagnosticLog.Log($"[DaemonDesktopBackend] fleet.leaseRows refused by the local daemon: {r.Error?.Code}");
@@ -266,6 +281,12 @@ internal sealed partial class DaemonDesktopBackend
             Interlocked.Exchange(ref _fleetRowsRunning, 0);
             // An event that landed after the last pass and before this line found the runner busy.
             if (!_disposed && Volatile.Read(ref _fleetRowsAgain) == 1) _ = CarryFleetLeaseRowsAsync();
+            if (Interlocked.Exchange(ref _fleetRowsLater, 1) == 0)
+                _ = Task.Delay(FleetRowsEvery).ContinueWith(_ =>
+                {
+                    Interlocked.Exchange(ref _fleetRowsLater, 0);
+                    if (!_disposed) _ = CarryFleetLeaseRowsAsync();
+                }, TaskScheduler.Default);
         }
     }
 
@@ -302,6 +323,7 @@ internal sealed partial class DaemonDesktopBackend
                 (ok, result, reason) = (read is not null, read, read is null ? why ?? "unreachable" : null);
             }
             else if (method is null || !FleetForwardable.Contains(method)) reason = "bad-request";
+            else if (FleetNeedsTerminal.Contains(method) && string.IsNullOrEmpty(Str(p, "processId"))) reason = "no-identity";
             else if (plane is not (null or "lease" or "allocation")) reason = "bad-request";
             else
             {

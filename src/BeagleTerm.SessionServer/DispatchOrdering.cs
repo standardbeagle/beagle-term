@@ -263,6 +263,8 @@ internal static class DispatchOrdering
             "process.transcript", "process.kill", "process.input", "process.resize",
             // What was typed and never read, asked for after the last key.
             "process.takeUnread",
+            // What a key typed now would do: read after the keys before it.
+            ProcessRpcHandler.TypingMethod,
             "process.background", "process.foreground", "process.detach", "process.attach",
             "process.resume",
             // A /claude chat's prompt queue (§6.1): its conversation IS the process's stream.
@@ -385,6 +387,7 @@ internal static class DispatchOrdering
         // project.work waits for GitHub: one shared read per repository, under its own lock. No stream.
         Add(Unordered, "project.work");
         Add(Unordered, "project.attention");
+        Add(Unordered, "project.overview");
         // machines.outlook reads a snapshot, or measures this computer. No stream.
         Add(Unordered, "machines.outlook");
         // accounts.outlook waits for one shared read of the providers, under its own lock. No stream.
@@ -613,6 +616,12 @@ internal static class DispatchOrdering
     public static bool IsByteStreamInput(string method) =>
         method is "session.input" or "process.input" or "session.resize" or "process.resize"
             or "process.ackOutput";
+
+    /// <summary>
+    /// Waits that only look: when their connection ends, they end too. Never add a method that takes or changes something
+    /// (a message, a surface's answer): it would be lost between the two.
+    /// </summary>
+    public static bool EndsWithItsConnection(string method) => method is "operation.wait" or "process.waitActivity";
 
     /// <summary>
     /// Requests a client may abandon with <c>$/cancelRequest</c> (<see cref="ClientRequestCancellations"/>):

@@ -26,6 +26,12 @@ internal enum HandoverRule
     /// </summary>
     HereThenHangUp,
 
+    /// <summary>
+    /// A key with a number (<see cref="TypedKeys"/>): served by this daemon until the terminals are described, for the record of the
+    /// numbers taken goes with them, then held, and typed by whichever daemon serves next.
+    /// </summary>
+    HereUntilDescribed,
+
     /// <summary>Changes what is handed over: waited for before the hand-over, held during it, then sent to the successor, whose answer the client gets.</summary>
     PassOn,
 
@@ -123,9 +129,9 @@ internal static class HandoverPolicy
     private static readonly HashSet<string> ServedThenPassed = new(StringComparer.Ordinal)
     {
         // Acts on the program in a terminal.
-        "process.input", "process.answerPrompt", "process.takeUnread", "process.resize", "session.input", "session.resize",
+        "process.input", "process.answerPrompt", "process.takeUnread", ProcessRpcHandler.TypingMethod, "process.resize", "session.input", "session.resize",
         // Reads what this daemon forgets with the terminals: a list without them says that they ended.
-        "process.list", "process.listActivity", "process.preview", "process.transcript", "process.unplaced", "process.describeWork",
+        "process.list", "process.listActivity", "process.preview", "process.unplaced", "process.describeWork",
         "process.threadDiff", "process.threadHint", "process.resolvePath", "pane.list", "pane.windows", "session.list", "msg.directory",
         "operation.get", "operation.list",
     };
@@ -135,6 +141,8 @@ internal static class HandoverPolicy
         // A terminal's stream belongs to the connection it was asked for on.
         "process.attach", "process.detach", "process.foreground", "process.background", "process.resume", "process.watch", "process.unwatch",
         "process.createReadonly", "process.feed", "process.openUrl", "session.attach", "session.detach",
+        // The successor answers for a chat this daemon cut off only once it has exited, so it can't wait for that answer.
+        "process.transcript",
     };
 
     private static readonly HashSet<string> Served = new(StringComparer.Ordinal)
@@ -171,7 +179,7 @@ internal static class HandoverPolicy
         "action.list", "action.get",
         "notice.list", "notice.get", "notice.owner", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
         "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.sources",
-        "project.identify", "project.list", "project.config", "project.summary", "project.work", "project.attention", "machines.outlook", "accounts.outlook",
+        "project.identify", "project.list", "project.config", "project.summary", "project.work", "project.attention", "project.overview", "machines.outlook", "accounts.outlook",
         "provenance.of", "provenance.describe", "provenance.bySocket", "smartcd.lookup",
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",
@@ -201,9 +209,10 @@ internal static class HandoverPolicy
     public static HandoverRule RuleFor(JsonRpcRequest request, RpcWork? work, HandoverRule? declared = null)
     {
         if (declared is { } said) return said;
-        var rule = RuleFor(request.Method, work);
+        var rule = request.Method == "process.input" && request.GetParam("typed") is { ValueKind: JsonValueKind.Object }
+            ? HandoverRule.HereUntilDescribed : RuleFor(request.Method, work);
         // Asks the user before anything is done, and waits for the answer (OwnershipGuard, UserConsent).
-        if (rule is HandoverRule.PassOn or HandoverRule.PassOnUnwaited && ForcesUser(request)) return HandoverRule.AskAgain;
+        if (rule is HandoverRule.PassOn or HandoverRule.PassOnUnwaited or HandoverRule.HereUntilDescribed && ForcesUser(request)) return HandoverRule.AskAgain;
         return request.Method switch
         {
             // Looking takes nothing.

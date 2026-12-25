@@ -16,7 +16,8 @@
 import { flushSync, untrack } from 'svelte';
 import type { MobileTransport } from './transport';
 import { applyWatchEvent, questionAsked, quickAnswers, refusalText, type QuickAnswer, type ScreenState } from './screen-model';
-import { acceptHeld, keysRequest, messageRequest, refusalCode as codeOf, sendTyping, type Asks, type HeldSend, type TypingOutcome, type TypingRequest } from './typing';
+import { phoneTyping, type TypedOutcome } from './typed-keys.svelte';
+import { acceptHeld, atPromptRequest, keysRequest, messageRequest, refusalCode as codeOf, refused, sendTyping, sent, type Asks, type HeldSend, type TypingOutcome, type TypingRequest } from './typing';
 import { commandList, type CommandList } from './commands-model';
 
 export interface TerminalTarget {
@@ -50,6 +51,8 @@ interface WatchReply {
   watchId?: string;
 }
 
+export type AtPrompt = 'waiting' | 'asks' | 'offline' | 'done';
+
 /** The most drag notches held while a send is in flight; past it the oldest go. */
 const SCROLL_BACKLOG = 40;
 
@@ -74,6 +77,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   let commands = $state<CommandList | null>(null);
   let commandsError = $state<string | null>(null);
   let commandsLoading = $state(false);
+  /** A message or a Resume is on its way: no key may overtake it. Keys themselves never lock the bar. */
+  let composing = $state(false);
 
   const routing = (): Record<string, unknown> =>
     target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {};
@@ -111,6 +116,10 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   /** The "Type anyway" on show is for a drag's notches: anything else refused takes its place, and it takes no other's. */
   let scrollOffered = false;
 
+  const typing = phoneTyping(transport, initial.processId);
+  let leave: (() => void) | null = null;
+  typing.route = () => ({ type: anyShell() ? 'screen:inputAny' : 'screen:input', payload: routing() });
+
   const isStopped = (): boolean => screen?.state === 'suspended';
 
   function setStatus(next: SendStatus | null): void {
@@ -122,7 +131,9 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   /** Shows what became of a send; resolves to whether the server took it (else `status` says why not). */
   function settle(outcome: TypingOutcome): boolean {
     const { kind, text, held, code } = outcome;
-    setStatus(kind === 'refused' ? { kind, text, held, whileStopped: code === 'program-stopped' } : { kind, text });
+    if (kind === 'refused') setStatus({ kind, text, held, whileStopped: code === 'program-stopped' });
+    // What waits is said by its own note.
+    else setStatus(kind === 'waiting' ? null : { kind, text });
     return kind !== 'refused';
   }
 
@@ -133,6 +144,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   function show(event: unknown): void {
     screen = applyWatchEvent(screen, event);
     if ((event as { type?: unknown } | null)?.type === 'snapshot') stale = false;
+    typing.saw(screen && (screen.lines[screen.cursor.row] ?? '').padEnd(screen.cursor.col).slice(0, screen.cursor.col));
   }
 
   /** What is typed now is meant for what the screen asks now, and must not go to the next question. */
@@ -147,18 +159,60 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     };
   }
 
-  async function type(request: TypingRequest): Promise<boolean> {
-    const stillAsked = meantForNow();
+  /** A message: it goes by itself, and no key may overtake it. */
+  async function message(going: () => Promise<TypingOutcome>): Promise<boolean> {
+    composing = true;
     setStatus({ kind: 'sending', text: 'Sending…' });
-    return settle(await sendTyping(transport, { ...request, stillAsked }));
+    const outcome = await going();
+    composing = false;
+    return settle(outcome);
+  }
+
+  /** What the last refusal of numbered keys kept. */
+  let kept: { by: TypedOutcome; request: TypingRequest } | null = null;
+
+  /** Two that one answer refused are kept together, so they are accepted together. */
+  function together(a: TypingRequest, b: TypingRequest): TypingRequest {
+    return {
+      ...a,
+      words: [a.words, b.words].filter(Boolean).join(' ') || undefined,
+      stillAsked: async () => {
+        const asks = (await a.stillAsked?.()) ?? 'same';
+        return asks === 'same' ? ((await b.stillAsked?.()) ?? 'same') : asks;
+      },
+      onTyped: () => {
+        a.onTyped?.();
+        b.onTyped?.();
+      },
+      onUnknown: () => {
+        a.onUnknown?.();
+        b.onUnknown?.();
+      }
+    };
+  }
+
+  /** What became of keys in the queue. `onTyped` runs once they are out of the user's hands: with the terminal, or waiting there. */
+  async function typed(going: Promise<TypedOutcome>, request: TypingRequest): Promise<TypingOutcome> {
+    const outcome = await going;
+    if (outcome.kind === 'refused') {
+      if (outcome.unsure) request.onUnknown?.();
+      const whole = kept?.by === outcome ? together(kept.request, request) : request;
+      kept = { by: outcome, request: whole };
+      const again: TypingRequest = { ...whole, repeat: (holder) => typed(typing.force(holder), whole) };
+      return refused(again, outcome.code, outcome.message, outcome.data?.holderClientId);
+    }
+    request.onTyped?.();
+    return outcome.kind === 'sent' ? sent(outcome.whileHeld) : { kind: 'waiting', text: '', held: null };
   }
 
   /**
-   * Types `bytes` at the terminal; resolves to whether the server took them. `onTyped` runs when they go in, also when
-   * that is only after "Type anyway".
+   * Types `bytes` at the terminal; resolves to whether they are out of the user's hands. `onTyped` runs when they are,
+   * also when that is only after "Type anyway".
    */
-  function keys(bytes: string, onTyped?: () => void, words?: string): Promise<boolean> {
-    return type({ ...keysRequest(target, bytes, anyShell()), words, onTyped });
+  async function keys(bytes: string, onTyped?: () => void, words?: string, onUnknown?: () => void): Promise<boolean> {
+    const request = { ...keysRequest(target, bytes, anyShell()), words, onTyped, onUnknown, stillAsked: meantForNow() };
+    setStatus({ kind: 'sending', text: 'Sending…' });
+    return settle(await typed(typing.type(bytes), request));
   }
 
   /** A drag's notches not yet sent (`scroll`), and whether a send of them is in flight. */
@@ -201,14 +255,45 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
    * A line and its Enter. Resolves to whether it went in; `onTyped` runs when it does, also when that is only after
    * "Type anyway", so the box that holds the words keeps them until then.
    */
-  async function compose(text: string, onTyped?: () => void): Promise<boolean> {
-    const line = text.trim();
-    if (!line) return false;
-    if (target.agent) return type({ ...messageRequest(target, line), onTyped });
+  async function compose(text: string, onTyped?: () => void, onUnknown?: () => void): Promise<boolean> {
+    if (!text.trim()) return false;
+    if (target.agent) {
+      const request = { ...messageRequest(target, text.trim()), onTyped, onUnknown, stillAsked: meantForNow() };
+      return message(() => sendTyping(transport, request));
+    }
+    // A space before a command keeps it out of the shell's history, so it is typed too.
+    const line = text.trimEnd();
     // A plain shell (Full terminal only) has no agent prompt to wait for: the line and Enter, as keys.
-    if (scopes.includes('terminal')) return type({ ...keysRequest(target, line + '\r', true), words: line, onTyped });
+    if (scopes.includes('terminal')) return keys(line + '\r', onTyped, line, onUnknown);
     setStatus({ kind: 'refused', text: refusalText('not-an-agent') });
     return false;
+  }
+
+  /**
+   * The command this terminal was started for, typed only if its shell is at its prompt. `waiting`, or
+   * `asks` when something asks first: nothing was typed and it can be tried again. `offline`: not even tried. `done`:
+   * typed, or for the user to send (`status` says why).
+   */
+  async function typeAtPrompt(line: string, onTyped: () => void, onUnknown: () => void): Promise<AtPrompt> {
+    if (target.agent || !scopes.includes('terminal')) return 'done';
+    if (transport.linkStatus() !== 'connected') return 'offline';
+    // Keys typed before it still wait: it must not overtake them.
+    if (typing.queue.view().state !== 'idle') return 'waiting';
+    // Its Enter has no number, so nothing else says that what the last key's answer proved is over.
+    const unproven = () => {
+      typing.queue.unproven();
+      typing.changed();
+    };
+    unproven();
+    let unknown = false;
+    const outcome = await sendTyping(transport, { ...atPromptRequest(target, line), stillAsked: meantForNow(), onTyped,
+      onUnknown: () => { unknown = true; onUnknown(); } });
+    unproven();
+    if (outcome.code === 'not-at-prompt') return 'waiting';
+    if (outcome.code === 'question' || outcome.code === 'secret-prompt') return 'asks';
+    if (unknown) setStatus({ kind: 'refused', text: 'No answer came, so it may have run. Look at the screen before you send it again.' });
+    else settle(outcome);
+    return 'done';
   }
 
   return {
@@ -262,6 +347,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     },
 
     start(): void {
+      leave ??= typing.opened();
+      typing.saw(null);
       unsubs.push(
         transport.on<WatchEventPush>('screen:event', (p) => {
           if (p && watching) early.push(p);
@@ -269,6 +356,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
           const wasStopped = isStopped();
           show(p.event);
           if (wasStopped && !isStopped() && status?.whileStopped) status = null;
+          if (screen?.exited) typing.ended();
           flushSync();
         }),
         transport.onLink((link, reconnected) => {
@@ -279,6 +367,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
           // The socket that held the watch is gone, and the watch with it: make a new one.
           if (link === 'connected' && reconnected) {
             watchId = null;
+            // The screen on show is an old one until then.
+            typing.saw(null);
             void watch();
           }
         })
@@ -292,6 +382,9 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
       unsubs = [];
       if (watchId) void unwatchId(watchId);
       watchId = null;
+      typing.saw(null);
+      leave?.();
+      leave = null;
     },
 
     /** The device's scopes changed (re-read on open). */
@@ -310,19 +403,22 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     },
 
     async answer(a: QuickAnswer): Promise<void> {
-      await type({ ...keysRequest(target, a.keys, anyShell()), words: a.label });
+      await keys(a.keys, undefined, a.label);
     },
     keys,
     compose,
+    typeAtPrompt,
     scroll,
 
     /** Continues a program Ctrl+Z stopped (the screen's state is `suspended`); the watch says when it runs again. */
     async resume(): Promise<void> {
+      composing = true;
       setStatus({ kind: 'sending', text: 'Resuming…' });
       const outcome = await transport.request<{ suspended?: boolean }>('screen:resume', {
         processId: target.processId,
         ...routing()
       });
+      composing = false;
       // Resumed at the computer before the answer came: a Resume that did not take has nothing left to say.
       if (!isStopped() || (outcome.ok && !outcome.value.suspended)) setStatus(null);
       else
@@ -337,11 +433,21 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     async typeAnyway(): Promise<void> {
       const held = status?.held;
       if (!held) return;
+      if (held.request.method === 'msg:send') return void (await message(() => acceptHeld(transport, held)));
       setStatus({ kind: 'sending', text: 'Sending…' });
-      settle(await acceptHeld(transport, held));
+      const outcome = await acceptHeld(transport, held);
+      if (outcome.code === 'changed') typing.drop();
+      settle(outcome);
+    },
+
+    /** Keys that have not arrived (typed-keys.svelte.ts). */
+    typing,
+    get busy(): boolean {
+      return composing;
     },
 
     dismissStatus(): void {
+      typing.drop();
       setStatus(null);
     }
   };

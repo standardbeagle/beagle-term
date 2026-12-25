@@ -523,6 +523,42 @@ public class ProcessSpawnTests : IAsyncLifetime
         Assert.Equal(0, exitCode);
     }
 
+    /// <summary>What a script waiting on the run reads: a program a signal ended never counts as passed.</summary>
+    [SkippableTheory]
+    [InlineData("KILL", 137)]
+    [InlineData("TERM", 143)]
+    [InlineData("HUP", 129)]
+    public async Task AProgramEndedByASignal_IsNotRecordedAsPassed(string signal, int code)
+    {
+        SkipIfNoUnixShell();
+        var smId = await CreateSessionManagerAsync();
+        var spawned = await SpawnProcessAsync(smId, "sh", ["-c", $"kill -{signal} $$"]);
+        var processId = spawned.GetProperty("processId").GetString()!;
+
+        Assert.Equal(code, await _events.WaitForExitAsync(processId, ExitBudget));
+
+        var op = (await _bridge.SendRequestAsync("operation.get", new { operationId = "op-" + processId })).Result!.Value;
+        Assert.Equal("exited", op.GetProperty("state").GetString());
+        Assert.Equal(code, op.GetProperty("exitCode").GetInt32());
+        Assert.NotEqual("passed", op.GetProperty("outcome").GetProperty("outcome").GetString());
+    }
+
+    [SkippableFact]
+    public async Task ACancelledOperation_HasNoExitCodeZero()
+    {
+        SkipIfNoUnixShell();
+        var smId = await CreateSessionManagerAsync();
+        var spawned = await SpawnProcessAsync(smId, "sleep", ["600"]);
+        var processId = spawned.GetProperty("processId").GetString()!;
+
+        await _bridge.SendRequestAsync("operation.cancel", new { operationId = "op-" + processId });
+        await _events.WaitForExitAsync(processId, ExitBudget);
+
+        var op = (await _bridge.SendRequestAsync("operation.get", new { operationId = "op-" + processId })).Result!.Value;
+        Assert.Equal("cancelled", op.GetProperty("state").GetString());
+        Assert.NotEqual(0, op.GetProperty("exitCode").GetInt32());
+    }
+
     [Fact]
     public async Task ProcessSpawn_MissingSessionManagerId_ReturnsError()
     {

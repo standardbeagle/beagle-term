@@ -60,7 +60,8 @@ Allocation - what every machine's tman runs, and the holds BeagleTerm takes for 
       waiting run past the line, is the user's (the window's Fleet panel).
   bctl fleet overuse reply <incident> --action killed|finishing|fixed-future|restarting|needs-user [--note text]
       Answer BeagleTerm's message that a run you started uses more than it booked (the incident id is in
-      the message). needs-user puts it to the user now; any other answer stands the question down unless
+      the message). Only the terminal that started the run may answer, or one whose operation did
+      (op start). needs-user puts it to the user now; any other answer stands the question down unless
       the machine is running out of memory. With no answer in 5 minutes while it harms other work, the user is asked.
   bctl fleet hook pre-agent|subagent-stop    Claude Code hooks (the beagleterm plugin's); they act
       only when BEAGLE_FLEET_SUBAGENTS=1 and never block the agent`
@@ -122,15 +123,20 @@ type fleetCLI struct {
 	now       func() time.Time
 	runChild  func(argv []string, env []string) int
 	heartbeat time.Duration
+	// worked says whether this command's own process tree did anything since it was last asked, and whether that can be
+	// told at all; nil where it cannot (treeActivity).
+	worked func() (active, known bool)
+	// Work the daemon has not been told of: a renewal that failed keeps it for the next.
+	unsaid bool
 	// sleep waits between attempts at a window that did not answer; nil means time.Sleep.
 	sleep func(time.Duration)
 }
 
 // windowBlipReasons are refusals that say nothing about the lease, only that the window it lives with
-// was out of reach for a moment: its computer slept, its connection to this host dropped, or it was busy
-// past the relay budget. A wait that hits one keeps waiting (until --wait runs out) instead of failing
+// was out of reach for a moment: its computer slept, its connection to this host dropped, it was busy
+// past the relay budget, or a session server that has just taken over has no place for another waiter. A wait that hits one keeps waiting (until --wait runs out) instead of failing
 // the lease and leaving its place in the queue to expire.
-var windowBlipReasons = map[string]bool{"no-window": true, "timeout": true, "window-gone": true, "unreachable": true}
+var windowBlipReasons = map[string]bool{"no-window": true, "timeout": true, "window-gone": true, "unreachable": true, serverFullReason: true}
 
 // windowBlip reports whether err is a refusal from windowBlipReasons.
 func windowBlip(err error) bool {
@@ -285,8 +291,7 @@ func runFleetChild(argv []string, env []string) int {
 }
 
 func (f *fleetCLI) fail(format string, a ...any) int {
-	fmt.Fprintf(f.errOut, "bctl: fleet: "+format+"\n", a...)
-	return 1
+	return failSaid(f.errOut, "bctl: fleet: ", format, a...)
 }
 
 // failRPC words a daemon refusal; the daemon's message is already a sentence for a person.
@@ -443,6 +448,9 @@ func (f *fleetCLI) lease(args []string) int {
 	}
 
 	fmt.Fprintf(f.errOut, "bctl: fleet: %s is yours (lease %s); running %s\n", l.Resource, l.ID, cmd[0])
+	if f.worked == nil {
+		f.worked = (&treeActivity{root: "/proc", pid: os.Getpid()}).worked
+	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -476,8 +484,16 @@ func (f *fleetCLI) lease(args []string) int {
 // expired) is asked for again by its machine's name, so the command keeps the machine it is using
 // when nobody else took it in between; it says so either way.
 func (f *fleetCLI) keepAlive(l fleetLease) fleetLease {
-	_, err := f.c.Call("fleet.renew", map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "whileConnected": true})
+	params := map[string]any{"leaseId": l.ID, "ttlMs": fleetHeartbeatTTL.Milliseconds(), "whileConnected": true}
+	if f.worked != nil {
+		if active, known := f.worked(); known {
+			f.unsaid = f.unsaid || active
+			params["active"] = f.unsaid
+		}
+	}
+	_, err := f.c.Call("fleet.renew", params)
 	if err == nil {
+		f.unsaid = false
 		return l
 	}
 	var rpcErr *RPCError
@@ -706,6 +722,7 @@ func (f *fleetCLI) statusMachines() {
 		fmt.Fprintf(f.out, "%-20s %-13s %s\n", m.Name, stateCell(m, now), disk)
 	}
 	renderSilentMachines(f.out, s.Machines, now)
+	renderStuckLeases(f.out, s.Allocations, now)
 	renderMachineAlerts(f.out, s.Machines)
 }
 

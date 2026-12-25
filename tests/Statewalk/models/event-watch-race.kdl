@@ -1,0 +1,67 @@
+// A client that asks to watch events as its connection ends (EventRpcHandler, LateRegistration). Requests are served beside the
+// connection's clean-up, so one that was read before the end can still register after the clean-up has gone through everything the
+// client held. Nothing removes a watch made then, and each counts towards the daemon's limit of 512: at the limit, every watch
+// anybody asks for is refused until the daemon is restarted.
+//
+// The protection: the clean-up marks the client before it looks, and a request registers before it looks for the mark. So either the
+// clean-up finds the watch, or the request finds the mark and takes its own watch back.
+//
+// Safety: once a client is gone and its request is through, nothing is left of it (`nothing-is-left-behind`).
+//
+// The same guard serves every other registration of this kind (LateRegistrationTests has them); this model drives the events' one.
+//
+// Driven with one pause point: `events.subscribed`, after the watch is registered and before the request looks for the mark.
+model "event-watch-race"
+fixture "a-client-about-to-watch-events"
+
+actor "daemon" role="daemon"
+
+machine "Client" {
+    state "Connected" initial=#true terminal=#true observe="the client is connected"
+    state "Leaving" observe="its connection has ended; it is marked, and what it held is still there"
+    state "Gone" terminal=#true observe="its connection is cleaned up"
+    instance "client"
+
+    action "leaves" environment=#true description="the connection ends: the clean-up marks the client" {
+        move from="Connected" to="Leaving"
+        roles "daemon"
+    }
+    action "cleanedUp" environment=#true description="the clean-up takes away what the client holds" {
+        move from="Leaving" to="Gone"
+        roles "daemon"
+        effect instance="watch" from="Held" to="None"
+    }
+}
+
+machine "Watch" {
+    state "None" initial=#true terminal=#true observe="the daemon has no watch of this client"
+    state "Held" terminal=#true observe="the daemon has a watch of this client"
+    instance "watch"
+}
+
+machine "Request" {
+    state "Unsent" initial=#true terminal=#true observe="the client's request is not served yet"
+    state "Registered" observe="its watch is registered, and it is not answered"
+    state "Answered" terminal=#true observe="it is answered"
+    state "Undone" terminal=#true observe="it ended without an answer"
+    instance "request"
+
+    action "subscribes" environment=#true description="the request to watch events is served, up to its registration" {
+        move from="Unsent" to="Registered"
+        roles "daemon"
+        effect instance="watch" from="None" to="Held"
+    }
+    action "answered" environment=#true description="the client is still there: it is answered" {
+        move from="Registered" to="Answered"
+        roles "daemon"
+        requires "client is Connected" bound=#true
+    }
+    action "undone" environment=#true description="the client is marked: the request takes its watch back" {
+        move from="Registered" to="Undone"
+        roles "daemon"
+        requires "client in (Leaving, Gone)" bound=#true
+        effect instance="watch" from="Held" to="None"
+    }
+}
+
+invariant "nothing-is-left-behind" "(client is Gone and not (request is Registered)) => watch is None"

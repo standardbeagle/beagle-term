@@ -86,7 +86,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
     /// <summary>The fields a forwarded request may carry; anything else (a token, an onBehalfOf, force) stays here.</summary>
     private static readonly string[] ForwardFields = ["target", "reason", "ttlMs", "waitMs", "leaseId", "all", "only", "name", "kind", "capacity",
         "machine", "allocationId", "queue", "cores", "memMb", "slots", "wait", "agentSession", "agentLabel", "parent", "days",
-        "incident", "action", "note", "priority", "repo"];
+        "incident", "action", "note", "priority", "repo", "active"];
 
     /// <summary>The longest a reservation waits inside one request (heartbeats keep the request alive meanwhile).</summary>
     internal static readonly TimeSpan MaxReserveWait = TimeSpan.FromHours(1);
@@ -176,6 +176,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
             allocations.HoldChanged = AnnounceHold;
             // The panel's lease rows: this daemon's table when it owns it, else the window's copy of the owner's.
             allocations.Leases = PanelLeases;
+            allocations.CurrentLeases = CurrentLeases;
             allocations.Resources = PanelResources;
             allocations.AskWindow = AskWindowAsync;
         }
@@ -498,7 +499,9 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
         var callerPid = CallerIdentity.Of(client, request).ProcessId;
         if (callerPid is not null && !_isLive(callerPid)) callerPid = null;
         if (needsHolder && callerPid is null) { await FailAsync(client, request, "no-identity", ct); return; }
-        if (method is "fleet.release" or "fleet.unreserve" or "fleet.cancel" && callerPid is null) { await FailAsync(client, request, "no-identity", ct); return; }
+        // These act on what belongs to a terminal, so the terminal that asks is proven here first.
+        if (method is "fleet.release" or "fleet.unreserve" or "fleet.cancel" or "fleet.overuseReply" or "fleet.prio" or "fleet.startNow" && callerPid is null)
+        { await FailAsync(client, request, "no-identity", ct); return; }
 
         var args = new JsonObject();
         foreach (var f in ForwardFields)
@@ -726,7 +729,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
                 // Renewed and tied as one step against a waiter's untie-and-shorten (ForgetWaiter).
                 lock (_waiterGate)
                 {
-                    (lease, error) = table.Renew(leaseId, holder!, TtlOf(request));
+                    (lease, error) = table.Renew(leaseId, holder!, TtlOf(request),
+                        request.GetParam("active") is { ValueKind: JsonValueKind.True or JsonValueKind.False } a ? a.GetBoolean() : null);
                     if (error is null) BindWaiter(client, request, lease!);
                 }
                 if (error is not null) { await FailAsync(client, request, error, ct); return; }
@@ -847,6 +851,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverPartici
         expiresAt = l.ExpiresAt.ToUnixTimeMilliseconds(),
         position = l.Position,
         mine = asking is not null && l.Holder.SameAs(asking),
+        measured = l.Measured,
+        quietSince = l.QuietSince?.ToUnixTimeMilliseconds(),
     };
 
     private void Announce(FleetChange change)

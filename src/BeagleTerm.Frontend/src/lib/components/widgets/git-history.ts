@@ -2,13 +2,15 @@
  * The words and the layout of the before-and-after view (GitHistoryWidget): what a rebase would do,
  * worked out by the host (`git.history.preview`) without changing the repository.
  */
-import type { Plan } from './history-edit';
+import { leads, titleOf, type Plan, type Texts } from './history-edit';
 
 export type RowOutcome = 'same' | 'replayed' | 'already-there' | 'dropped' | 'empty' | 'conflict' | 'unknown';
 
 export interface HistoryRow {
   hash: string;
   subject: string;
+  /** Title and body. Null from a host that does not send it: messages cannot be changed there. */
+  message: string | null;
   author: string;
   outcome: RowOutcome;
   conflictFiles: string[];
@@ -62,7 +64,11 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
   const kept = new Set(steps.flat());
   return {
     mergeBase: str(data.mergeBase) || null,
-    plan: { steps, dropped: rows.map((r) => str(r.hash)).filter((h) => !kept.has(h)) },
+    plan: {
+      steps,
+      dropped: rows.map((r) => str(r.hash)).filter((h) => !kept.has(h)),
+      messages: Object.fromEntries(records(data.messages).map((m) => [str(m.hash), str(m.text)]).filter(([hash, text]) => hash && text)),
+    },
     draft: extractDraft(data.draft),
     refusal: str(data.refusal) || null,
     branch: str(data.branch) || null,
@@ -73,6 +79,7 @@ export function extractHistory(data: Record<string, unknown>): HistoryPreview | 
     rows: rows.map((r) => ({
       hash: str(r.hash),
       subject: str(r.subject),
+      message: typeof r.message === 'string' ? r.message : null,
       author: str(r.author),
       // An outcome this window does not know is never shown as a clean one.
       outcome: (OUTCOMES.includes(str(r.outcome)) ? r.outcome : 'unknown') as RowOutcome,
@@ -131,20 +138,32 @@ export function title(p: HistoryPreview, plan: Plan = p.plan): string {
   const base = baseName(p);
   if (p.commitCount === 0) return `Everything on your branch is already in ${base}`;
   const where = p.newOnBase === 0 ? '' : ` on top of ${base}`;
-  if (isEdited(p, plan)) {
+  const written = plan.steps.filter((s) => s[0] in plan.messages).length;
+  const words = written ? `, ${written} with a new message` : '';
+  if (!sameOrder(p, plan)) {
     const after = resultRows(p, plan).length;
-    if (after === p.commitCount) return `${count(after, 'commit')} in a new order${where}`;
-    return `${count(p.commitCount, 'commit becomes', 'commits become')} ${after || 'none'}${after ? where : ''}`;
+    if (after === p.commitCount) return `${count(after, 'commit')} in a new order${where}${words}`;
+    return `${count(p.commitCount, 'commit becomes', 'commits become')} ${after || 'none'}${after ? where + words : ''}`;
   }
-  if (inPlace(p)) return `${count(p.commitCount, 'commit')}, on the base they have now`;
-  if (p.newOnBase === 0) return `Your branch is already on the latest ${base}`;
+  if (inPlace(p)) return `${count(p.commitCount, 'commit')}, on the base they have now${words}`;
+  if (p.newOnBase === 0) return words ? `${count(p.commitCount, 'commit')}${words}` : `Your branch is already on the latest ${base}`;
   const left = p.rows.filter((r) => r.outcome === 'already-there').length;
   const moved = `${count(p.commitCount - left, 'commit')}${where}`;
-  return left ? `${moved}, ${left} left out` : moved;
+  return `${moved}${left ? `, ${left} left out` : ''}${words}`;
 }
 
-export const isEdited = (p: HistoryPreview, plan: Plan): boolean =>
-  plan.steps.length !== p.rows.length || plan.steps.some((s, i) => s.length !== 1 || s[0] !== p.rows[i].hash);
+/** Every commit is its own and in its place; the messages can still differ. */
+const sameOrder = (p: HistoryPreview, plan: Plan): boolean =>
+  plan.steps.length === p.rows.length && plan.steps.every((s, i) => s.length === 1 && s[0] === p.rows[i].hash);
+
+/** What the commits are called with this plan. */
+export function textsOf(p: HistoryPreview | null, plan: Plan): Texts {
+  const row = (hash: string) => p?.rows.find((r) => r.hash === hash);
+  return {
+    subject: (hash) => (hash in plan.messages ? titleOf(plan.messages[hash]) : row(hash)?.subject ?? ''),
+    message: (hash) => plan.messages[hash] ?? row(hash)?.message ?? null,
+  };
+}
 
 /** One cell per fact. Only the facts that are true get one. */
 export function barCells(p: HistoryPreview): Cell[] {
@@ -176,7 +195,7 @@ export const GAP = 6;
 export type ResultOutcome = RowOutcome | 'updating';
 
 /** A commit as it would be: the first of its sources gives it its message. */
-export interface ResultRow { hash: string; subject: string; sources: HistoryRow[]; outcome: ResultOutcome; conflictFiles: string[] }
+export interface ResultRow { hash: string; subject: string; reworded: boolean; sources: HistoryRow[]; outcome: ResultOutcome; conflictFiles: string[] }
 
 export interface Join { hash: string; from: number; to: number; outcome: ResultOutcome }
 
@@ -186,11 +205,13 @@ const WORST: readonly RowOutcome[] = ['conflict', 'unknown', 'replayed', 'same',
 /** Oldest first. A plan the preview does not answer for yet has every commit `updating`. */
 export function resultRows(p: HistoryPreview, plan: Plan = p.plan): ResultRow[] {
   const byHash = new Map(p.rows.map((r) => [r.hash, r]));
+  const texts = textsOf(p, plan);
   return plan.steps
     .map((step) => {
       const sources = step.map((h) => byHash.get(h)).filter((r) => r !== undefined);
       return {
-        hash: sources[0]?.hash ?? '', subject: sources[0]?.subject ?? '', sources,
+        hash: sources[0]?.hash ?? '', subject: sources[0] ? texts.subject(sources[0].hash) : '', sources,
+        reworded: !!sources[0] && leads(plan, sources[0].hash) && sources[0].hash in plan.messages,
         outcome: plan === p.plan ? WORST.find((o) => sources.some((r) => r.outcome === o)) ?? 'unknown' : 'updating' as const,
         conflictFiles: sources.flatMap((r) => r.conflictFiles),
       };
@@ -199,12 +220,78 @@ export function resultRows(p: HistoryPreview, plan: Plan = p.plan): ResultRow[] 
 }
 
 /** Both columns newest first, and which row on the left becomes which on the right. */
-export function layout(p: HistoryPreview, plan: Plan = p.plan): { before: HistoryRow[]; after: ResultRow[]; joins: Join[] } {
+export function layout(p: HistoryPreview, plan: Plan = p.plan): Columns {
   const before = [...p.rows].reverse();
   const after = resultRows(p, plan).reverse();
   const joins = after.flatMap((r, to) =>
     r.sources.map((source) => ({ hash: source.hash, from: before.indexOf(source), to, outcome: r.outcome })));
   return { before, after, joins };
+}
+
+export interface Columns { before: HistoryRow[]; after: ResultRow[]; joins: Join[] }
+
+/** The branch without any change, in the same shape, to look at in place of the result. */
+export function asItIs(p: HistoryPreview): Columns {
+  const { before, after, joins } = layout(p, { steps: p.rows.map((r) => [r.hash]), dropped: [], messages: {} });
+  return { before, after: after.map((r) => ({ ...r, outcome: 'same' })), joins: joins.map((j) => ({ ...j, outcome: 'same' })) };
+}
+
+/** Commits nothing was done to, shown as one line on both sides. Newest first, and `hash` is the newest one. */
+export interface Run { hash: string; hashes: string[]; newest: string; oldest: string; outcome: ResultOutcome }
+export const isRun = (item: object): item is Run => 'hashes' in item;
+
+/** The commits people tidy up are the newest, so those are always in view. */
+const ALWAYS_SHOWN = 8;
+const LONGEST_SHOWN = 8;
+
+/** Long runs of untouched commits as one line each. `stays` names the commits that keep a line of their own. */
+export function foldRuns(columns: Columns, stays: (hash: string) => boolean): { before: (HistoryRow | Run)[]; after: (ResultRow | Run)[]; joins: Join[] } {
+  const place = new Map(columns.before.map((r, i) => [r.hash, i]));
+  const untouched = (r: ResultRow): boolean =>
+    r.sources.length === 1 && !r.reworded && !r.sources[0].branches.length && r.outcome !== 'conflict'
+    && place.get(r.hash)! >= ALWAYS_SHOWN && !stays(r.hash);
+  const found: ResultRow[][] = [];
+  let last: ResultRow | null = null;
+  for (const row of columns.after) {
+    if (!untouched(row)) { last = null; continue; }
+    // Next to each other on both sides, or the line would hide a move.
+    if (last && place.get(row.hash) === place.get(last.hash)! + 1) found.at(-1)!.push(row);
+    else found.push([row]);
+    last = row;
+  }
+  const runs = new Map<string, Run>();
+  for (const rows of found) {
+    if (rows.length <= LONGEST_SHOWN) continue;
+    const has = (o: ResultOutcome) => rows.some((r) => r.outcome === o);
+    const run: Run = {
+      hash: rows[0].hash, hashes: rows.map((r) => r.hash), newest: rows[0].subject, oldest: rows.at(-1)!.subject,
+      outcome: has('updating') ? 'updating' : has('unknown') ? 'unknown' : has('replayed') ? 'replayed' : 'same',
+    };
+    for (const hash of run.hashes) runs.set(hash, run);
+  }
+  const fold = <T extends { hash: string }>(rows: T[]): (T | Run)[] =>
+    rows.flatMap((r): (T | Run)[] => {
+      const run = runs.get(r.hash);
+      return !run ? [r] : run.hash === r.hash ? [run] : [];
+    });
+  const before = fold(columns.before);
+  const after = fold(columns.after);
+  const left = new Map(before.map((r, i) => [r.hash, i]));
+  const right = new Map(after.map((r, i) => [r.hash, i]));
+  const joins = columns.joins
+    .filter((j) => (runs.get(j.hash)?.hash ?? j.hash) === j.hash)
+    .map((j) => ({ ...j, outcome: runs.get(j.hash)?.outcome ?? j.outcome, from: left.get(j.hash)!, to: right.get(columns.after[j.to].hash)! }));
+  return { before, after, joins };
+}
+
+/** The commits with this in their message, or a hash that starts with it; newest first. */
+export function findCommits(p: HistoryPreview, texts: Texts, query: string): string[] {
+  const wanted = query.trim().toLowerCase();
+  if (!wanted) return [];
+  return p.rows
+    .filter((r) => r.hash.startsWith(wanted) || `${texts.subject(r.hash)}\n${texts.message(r.hash) ?? ''}`.toLowerCase().includes(wanted))
+    .map((r) => r.hash)
+    .reverse();
 }
 
 export const rowMiddle = (index: number): number => index * (ROW + GAP) + ROW / 2;
@@ -226,7 +313,7 @@ export function outcomeText(r: { outcome: ResultOutcome; conflictFiles: string[]
 export function fateText(p: HistoryPreview, plan: Plan, row: HistoryRow): string | null {
   if (plan.dropped.includes(row.hash)) return 'dropped';
   const lead = plan.steps.find((s) => s.includes(row.hash))?.[0];
-  if (lead !== undefined && lead !== row.hash) return `folded into ${p.rows.find((r) => r.hash === lead)?.subject ?? 'another commit'}`;
+  if (lead !== undefined && lead !== row.hash) return `folded into ${textsOf(p, plan).subject(lead) || 'another commit'}`;
   return plan === p.plan && (row.outcome === 'already-there' || row.outcome === 'empty') ? outcomeText(row, baseName(p)) : null;
 }
 

@@ -218,13 +218,19 @@ type fleetAllocation struct {
 	QueuedAt   *int64          `json:"queuedAt"`
 	AdmittedAt *int64          `json:"admittedAt"`
 	Source     string          `json:"source"`
-	Reason     string          `json:"reason"`
-	Actions    []string        `json:"actions"`
-	Group      string          `json:"group"`
-	Attention  string          `json:"attention"`
-	Repo       string          `json:"repo"`
-	Hold       bool            `json:"hold"`
-	Service    bool            `json:"service"`
+	// The tman run on the same machine it runs inside: a part of that run.
+	TmanParentID string   `json:"tmanParentId"`
+	TmanID       string   `json:"tmanId"` // differs from ID on a hold BeagleTerm supervises
+	Reason       string   `json:"reason"`
+	Actions      []string `json:"actions"`
+	Group        string   `json:"group"`
+	Attention    string   `json:"attention"`
+	Repo         string   `json:"repo"`
+	// Repo is only the folder it started in: the run names no project.
+	RepoIsFolder bool        `json:"repoIsFolder"`
+	Stuck        *fleetStuck `json:"stuck"`
+	Hold         bool        `json:"hold"`
+	Service      bool        `json:"service"`
 	// Where the run came from, when the daemon could trace it.
 	Origin *fleetOriginView `json:"origin"`
 	// A waiter's: what its queue lacks for it, whether only bookings hold it ("false") or the room is not there
@@ -249,6 +255,54 @@ type fleetOriginView struct {
 	Agent   string `json:"agent"`
 	Name    string `json:"name"`
 	Desktop string `json:"desktop"`
+}
+
+// fleetStuck is the daemon's mark on a lease that looks stuck (docs/features/fleet-leases.md).
+type fleetStuck struct {
+	Since     int64  `json:"since"`
+	Measured  bool   `json:"measured"`
+	Stage     string `json:"stage"`
+	Incident  string `json:"incident"`
+	Waiting   int    `json:"waiting"`
+	Reply     string `json:"reply"`
+	ReplyNote string `json:"replyNote"`
+}
+
+// renderStuckLeases prints one line per lease the daemon finds stuck: which machine, who holds it, since when, who waits.
+func renderStuckLeases(w io.Writer, allocs []fleetAllocation, now time.Time) {
+	for _, a := range allocs {
+		if a.Stuck == nil {
+			continue
+		}
+		who := "an unknown terminal"
+		if a.Owner != nil {
+			who = firstNonEmpty(a.Owner.Name, a.Owner.ProcessID) + "@" + a.Owner.Host
+		}
+		since := time.UnixMilli(a.Stuck.Since)
+		what := "its command has done nothing"
+		if !a.Stuck.Measured {
+			what = "nothing has run there"
+		}
+		line := fmt.Sprintf("%s: the lease held by %s looks stuck: %s since %s (%s)", a.Machine, oneLine(stripControl(who), 80), what,
+			userFormats().clock(since, now), ageText(now.Sub(since)))
+		if a.Stuck.Waiting > 0 {
+			line += fmt.Sprintf("; %d waiting", a.Stuck.Waiting)
+		}
+		switch {
+		case a.Stuck.Reply != "":
+			line += "; its agent answered " + a.Stuck.Reply
+			if a.Stuck.ReplyNote != "" {
+				line += ": " + oneLine(stripControl(a.Stuck.ReplyNote), 120)
+			}
+		case a.Stuck.Stage == "started":
+			line += "; its agent could not be told yet"
+		case a.Stuck.Stage == "asked":
+			line += "; the user was asked"
+		case a.Stuck.Stage == "told":
+			line += "; its agent was told"
+		}
+		fmt.Fprintf(w, "%s [%s]\n", line, a.Stuck.Incident)
+	}
 }
 
 type fleetSnapshot struct {
@@ -305,7 +359,7 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 	if s.InventoryProblem != "" {
 		fmt.Fprintf(w, "inventory: %s\n", s.InventoryProblem)
 	}
-	fmt.Fprintf(w, "%-20s %-8s %-13s %-14s %-24s %s\n", "MACHINE", "ROLE", "STATE", "HOST", "DISK", "QUEUES (booked/budget, waiting)")
+	fmt.Fprintf(w, "%-20s %-8s %-13s %-14s %-24s %s\n", "MACHINE", "ROLE", "STATE", "HOST", "DISK", "QUEUES (booked/budget now, waiting)")
 	for _, m := range s.Machines {
 		var qs []string
 		for i, q := range m.Queues {
@@ -335,6 +389,7 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 		fmt.Fprintf(w, "%-20s %-8s %-13s %-14s %-24s %s\n", m.Name, m.Role, stateCell(m, now), m.Host, diskCell(m), strings.Join(qs, "; "))
 	}
 	renderSilentMachines(w, s.Machines, now)
+	renderStuckLeases(w, s.Allocations, now)
 	renderMachineAlerts(w, s.Machines)
 	if len(s.Allocations) == 0 {
 		fmt.Fprintln(w, "\nNothing allocated.")
@@ -347,11 +402,16 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 		}
 		return allocs[i].State < allocs[j].State
 	})
+	allocs, inside := nestUnderParents(allocs)
 	fmt.Fprintf(w, "\n%-22s %-16s %-9s %-9s %-18s %-40s %s\n", "ID", "MACHINE", "KIND", "STATE", "COST", "WHAT", "WHEN / WHO")
 	for _, a := range allocs {
 		what := firstNonEmpty(a.AgentLabel, a.Name, a.Program, a.Reason)
+		if depth := inside[allocKey{a.Machine, a.ID}]; depth > 0 {
+			// Its labels are the outer run's: only its own name tells the two apart.
+			what = strings.Repeat("  ", depth-1) + "- " + firstNonEmpty(a.Name, a.Program, a.AgentLabel, a.Reason)
+		}
 		if a.Repo != "" {
-			what += " " + a.Repo
+			what += " " + repoCell(a)
 		}
 		state := a.State
 		if a.State == "waiting" && a.Position != nil {
@@ -363,6 +423,58 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 	if s.Omitted > 0 {
 		fmt.Fprintf(w, "%d more not shown: the daemon lists %d at most\n", s.Omitted, len(s.Allocations))
 	}
+}
+
+type allocKey struct{ machine, id string }
+
+// nestUnderParents puts each run that runs inside another listed one right under it, and says how deep each is. What
+// names a run that is not listed stays where it was; runs that only name each other come last.
+func nestUnderParents(allocs []fleetAllocation) ([]fleetAllocation, map[allocKey]int) {
+	listed := make(map[allocKey]allocKey, len(allocs)) // by tman's id, which is what a run names
+	for _, a := range allocs {
+		listed[allocKey{a.Machine, firstNonEmpty(a.TmanID, a.ID)}] = allocKey{a.Machine, a.ID}
+	}
+	children := map[allocKey][]fleetAllocation{}
+	var roots []fleetAllocation
+	for _, a := range allocs {
+		parent, ok := listed[allocKey{a.Machine, a.TmanParentID}]
+		if a.TmanParentID != "" && ok && parent.id != a.ID {
+			children[parent] = append(children[parent], a)
+		} else {
+			roots = append(roots, a)
+		}
+	}
+	out := make([]fleetAllocation, 0, len(allocs))
+	depths := map[allocKey]int{}
+	placed := map[allocKey]bool{}
+	var place func(a fleetAllocation, depth int)
+	place = func(a fleetAllocation, depth int) {
+		key := allocKey{a.Machine, a.ID}
+		if placed[key] {
+			return
+		}
+		placed[key] = true
+		depths[key] = depth
+		out = append(out, a)
+		for _, c := range children[key] {
+			place(c, depth+1)
+		}
+	}
+	for _, a := range roots {
+		place(a, 0)
+	}
+	for _, a := range allocs { // a ring of parents has no root
+		place(a, 0)
+	}
+	return out, depths
+}
+
+// repoCell is the project a run says it is, or the folder it started in, called one.
+func repoCell(a fleetAllocation) string {
+	if a.RepoIsFolder {
+		return "folder " + a.Repo
+	}
+	return a.Repo
 }
 
 // costCell is what a run books: cores and memory, and its slots where it books any (tman sends 0 for a run that books none).
@@ -380,6 +492,10 @@ func costCell(a fleetAllocation) string {
 			word = "slot"
 		}
 		parts = append(parts, fmt.Sprintf("%d %s", *a.Slots, word))
+	}
+	if len(parts) == 0 && a.Source == "tman" && a.State == "running" {
+		// It runs inside another run's booking, or was started past the queue.
+		return "books nothing"
 	}
 	return strings.Join(parts, " ")
 }
@@ -410,14 +526,18 @@ func allocationWhen(a fleetAllocation, now time.Time) []string {
 		parts = append(parts, "past its usual "+ageText(usual))
 	}
 	if waiting {
-		if on := firstNonEmpty(a.WaitingOn, a.WaitReason); on != "" {
+		on := firstNonEmpty(a.WaitingOn, a.WaitReason)
+		if what, full := strings.CutSuffix(on, " full"); full && a.Bottleneck == "false" && a.StartNowAt == 0 {
+			on = "not enough " + what + " left unbooked" // booked, not used: the room is there
+		}
+		if on != "" {
 			parts = append(parts, oneLine(stripControl(on), 80))
 		}
 		switch {
 		case a.StartNowAt > 0:
 			parts = append(parts, "start-now asked for")
 		case a.Bottleneck == "false":
-			parts = append(parts, "fits now, only bookings hold it (start-now)")
+			parts = append(parts, "but there is room for it now (the user can start it)")
 		}
 		if a.Priority != 0 {
 			parts = append(parts, fmt.Sprintf("priority %+d", a.Priority))
@@ -425,7 +545,11 @@ func allocationWhen(a fleetAllocation, now time.Time) []string {
 	}
 	if a.Attention != "" {
 		// The daemon's verdict: this run has waited past the threshold (activity state "stalled").
-		parts = append(parts, a.Attention)
+		if waiting && a.Attention == "stalled" {
+			parts = append(parts, "a long wait")
+		} else {
+			parts = append(parts, a.Attention)
+		}
 	}
 	if a.Overuse != nil {
 		parts = append(parts, "using more than it booked")
@@ -925,6 +1049,8 @@ type fleetRunDay struct {
 	// Of BookedCoreHours: work whose CPU tman could not see, in how many runs. Not in CPUHours, the ratios or the utilisation.
 	UnmeasuredCoreHours float64 `json:"unmeasuredCoreHours"`
 	UnmeasuredRuns      int     `json:"unmeasuredRuns"`
+	// "other" runs of hours counted while a container's standing hold was one too: up to that many of Runs are not work.
+	OtherMayBeHolds int `json:"otherMayBeHolds"`
 }
 
 // faults is the fleet's own failures, and the failures it cannot split (from hours recorded before outcomes, or a
@@ -1014,12 +1140,12 @@ var trendWords = map[string]string{
 }
 
 func renderFleetStats(w io.Writer, s fleetRunStats) {
-	fmt.Fprintf(w, "Fleet runs %s .. %s (%s)\n", s.From, s.To, s.TimeZone)
+	fmt.Fprintf(w, "Fleet runs %s to %s (%s)\n", calendarDay(s.From, s.yearly()), calendarDay(s.To, s.yearly()), s.TimeZone)
 	if missing := missingWork(s); len(missing) > 0 {
 		fmt.Fprintf(w, "Missing recent work: %s\n", strings.Join(missing, "; "))
 	}
 	fmt.Fprintln(w)
-	renderStatsDays(w, "fleet", s.Fleet)
+	renderStatsDays(w, "fleet", s.Fleet, s.yearly())
 	t := s.Trend
 	fmt.Fprintf(w, "\nTrend: %s\n", firstNonEmpty(trendWords[t.Verdict], t.Verdict))
 	if t.RunsPerDayBefore != nil && t.RunsPerDayRecent != nil {
@@ -1031,7 +1157,7 @@ func renderFleetStats(w io.Writer, s fleetRunStats) {
 	sort.SliceStable(hosts, func(i, j int) bool { return hosts[i].Host < hosts[j].Host })
 	for _, h := range hosts {
 		fmt.Fprintln(w)
-		renderStatsDays(w, h.Host, h)
+		renderStatsDays(w, h.Host, h, s.yearly())
 	}
 	fmt.Fprintf(w, "\n%d stored hours, kept %d days.\n", s.StoredHours, s.RetentionDays)
 }
@@ -1059,7 +1185,12 @@ func missingWork(s fleetRunStats) []string {
 	return out
 }
 
-func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
+// yearly says whether the days reach into two years, and so need theirs said: up to 400 are asked for at once.
+func (s fleetRunStats) yearly() bool {
+	return len(s.From) >= 4 && len(s.To) >= 4 && s.From[:4] != s.To[:4]
+}
+
+func renderStatsDays(w io.Writer, title string, h fleetRunHostStats, yearly bool) {
 	cores := ""
 	if h.CapacityCores != nil {
 		cores = fmt.Sprintf(" (%s cores)", trimFloat(*h.CapacityCores))
@@ -1067,7 +1198,11 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 	fmt.Fprintf(w, "%s%s\n", strings.ToUpper(title), cores)
 	// INFRA is the fleet's own failures (infra + cancelled by the system); VERDICT is failing tests, lint and builds:
 	// the work's result, a success for the fleet.
-	fmt.Fprintf(w, "  %-10s %5s %7s %6s %7s %5s %8s %8s %6s %6s %8s %8s %6s  %s\n", "DAY", "RUNS", "INFRA", "INFRA%", "VERDICT", "CANCL",
+	dayWidth := 10
+	if yearly {
+		dayWidth = 15
+	}
+	fmt.Fprintf(w, "  %-*s %5s %7s %6s %7s %5s %8s %8s %6s %6s %8s %8s %6s  %s\n", dayWidth, "DAY", "RUNS", "INFRA", "INFRA%", "VERDICT", "CANCL",
 		"CPU-H", "BOOKED-H", "BK/CPU", "BK/MEM", "P50", "P90", "UTIL", "KINDS")
 	unsplit := false
 	row := func(label string, d fleetRunDay) {
@@ -1077,12 +1212,12 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 			infra += fmt.Sprintf("+%d?", old)
 			unsplit = true
 		}
-		fmt.Fprintf(w, "  %-10s %5d %7s %6s %7d %5d %8s %8s %6s %6s %8s %8s %6s  %s\n", label, d.Runs, infra, statsPct(d.InfraFailureRate),
+		fmt.Fprintf(w, "  %-*s %5d %7s %6s %7d %5d %8s %8s %6s %6s %8s %8s %6s  %s\n", dayWidth, label, d.Runs, infra, statsPct(d.InfraFailureRate),
 			d.Verdicts, d.Cancelled, trimFloat(d.CPUHours), trimFloat(d.BookedCoreHours), statsRatio(d.BookedOverUsedCores),
 			statsRatio(d.BookedOverPeakMem), statsSecs(d.WaitP50Seconds), statsSecs(d.WaitP90Seconds), statsPct(d.Utilisation), statsKinds(d.Kinds))
 	}
 	for _, d := range h.Days {
-		row(d.Date, d)
+		row(calendarDay(d.Date, yearly), d)
 	}
 	row("total", h.Total)
 	if len(h.Total.InfraCauses) > 0 {
@@ -1094,6 +1229,9 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 	if h.Total.UnmeasuredRuns > 0 {
 		fmt.Fprintf(w, "  %s of the booked hours are %d runs whose CPU tman cannot see (Windows jobs booked from WSL): not in BK/CPU or UTIL\n",
 			trimFloat(h.Total.UnmeasuredCoreHours), h.Total.UnmeasuredRuns)
+	}
+	if h.Total.OtherMayBeHolds > 0 {
+		fmt.Fprintf(w, "  up to %d of the \"other\" runs may be containers' holds, not work: hours counted before those were left out\n", h.Total.OtherMayBeHolds)
 	}
 	if unsplit {
 		fmt.Fprintln(w, "  +N?: failures recorded before runs were classified (failing tests and fleet faults together, not split)")

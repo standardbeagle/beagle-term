@@ -30,6 +30,29 @@ public sealed class HistoryDraftStoreTests : IDisposable
     }
 
     [Fact]
+    public void Messages_AreThereAfterARestart_AndADraftFromBeforeThemStillOpens()
+    {
+        var message = new HistoryMessage("one", "Größe\n\nWhy.");
+        using (var store = new HistoryDraftStore(File, _time))
+        {
+            store.Edit("/r", "f", 0, new HistoryVersion("x", new HistoryPlan([["one"]], [], [message])));
+            store.Edit("/r", "old", 0, Named("one"));
+        }
+        using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={File};Pooling=False"))
+        {
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = "UPDATE drafts SET versions = replace(versions, ',\"Messages\":[]', '') WHERE branch = 'old' AND versions LIKE '%\"Messages\":[]%'";
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+
+        using var again = new HistoryDraftStore(File, _time);
+        Assert.Equal([message], again.Get("/r", "f").Plan!.Messages);
+        Assert.Empty(again.Get("/r", "old").Plan!.Messages);
+        Assert.Equal(["one"], again.Get("/r", "old").Plan!.Steps[0]);
+    }
+
+    [Fact]
     public void AnEditOnAnOlderState_IsRefused_AndTheDraftStays()
     {
         using var store = new HistoryDraftStore(File, _time);

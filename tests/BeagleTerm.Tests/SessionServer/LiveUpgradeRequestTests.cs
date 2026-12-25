@@ -136,6 +136,61 @@ public sealed class LiveUpgradeRequestTests
     }
 
     /// <summary>
+    /// The successor is bound and has not taken the terminals over yet. A client that is new there was told that nothing runs, and
+    /// started a second copy of what does (tests/Statewalk/models/checked/requests-before-adoption.kdl).
+    /// </summary>
+    [SkippableFact]
+    public async Task ARequestToTheSuccessor_BeforeItHasTheTerminals_IsAnsweredWithThem()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        DaemonWireClient? early = null;
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            successor = Daemon.CreateSuccessorForTests(donor);
+            DaemonWireClient? left = null;
+            var asked = new Dictionary<string, int>();
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(path =>
+            {
+                adoption = LiveUpgradeTests.AdoptAsync(successor, path, bound: async () =>
+                {
+                    early = await DaemonWireClient.ConnectAsync(successor);
+                    foreach (var method in new[] { "operation.list", "process.listActivity" }) asked[method] = early.Send(method, new { });
+                    // Gives up and asks again elsewhere: what it asked here must not be done as well.
+                    left = await DaemonWireClient.ConnectAsync(successor);
+                    left.Send("desktop.create", new { id = "left", name = "left-behind" });
+                    Result(await left.RequestAsync("health", new { }), "health");
+                    left.HangUp();
+                    await left.Served!.WaitAsync(TestTimeouts.Hang);
+                    // The donor asks this one who serves.
+                    Result(await early.RequestAsync("health", new { }), "health");
+                    // Unheld, a list answers in milliseconds.
+                    await Task.Delay(500);
+                    Assert.All(asked.Values, id => Assert.Null(early.TryFindReply(id)));
+                });
+                return 0;
+            }, CancellationToken.None);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            Assert.True(outcome.Upgraded);
+            foreach (var (method, id) in asked)
+                Assert.Contains(processId, Result(await early!.AwaitReplyAsync(id), method).GetRawText());
+            Assert.DoesNotContain("left-behind", Result(await early!.RequestAsync("desktop.list", new { }), "desktop.list").GetRawText());
+            await left!.DisposeAsync();
+            await early.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            if (early is not null) await early.DisposeAsync();
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// The successor has the terminals and the old daemon has not stopped yet, so the window's connection still leads there: what the
     /// user types reaches the program, and no list says that the terminal has ended (tests/Statewalk/models/checked/terminal-let-go.kdl).
     /// </summary>
@@ -188,6 +243,140 @@ public sealed class LiveUpgradeRequestTests
             await using (var agent = await DaemonWireClient.ConnectAsync(successor))
                 Assert.Equal("user-held", Reason(await agent.RequestAsync("sm.attach", new { sessionManagerId = smId, callerToken = ProcessTokens.TokenOf(agentsOwn) })));
             await using var after = await WindowAsync(successor);
+            await after.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A request to type that the old daemon has not finished when the successor serves (a stand-in, held at the gate): its
+    /// terminal is still known, and nothing is passed on before it is done (tests/Statewalk/models/checked/terminal-let-go.kdl).
+    /// </summary>
+    [SkippableFact]
+    public async Task AKeyStillBeingWritten_WhenTheSuccessorServes_FindsItsTerminal()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        var donor = Daemon.CreateIsolatedForTests();
+        donor.LetGoTimeoutForTests = TestTimeouts.Hang;
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            successor = Daemon.CreateSuccessorForTests(donor);
+            var gate = donor.HandoverGateForTests;
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var there = false;
+            var key = gate.RunAsync(HandoverRule.HereThenPassOn, "process.input", async () =>
+            {
+                await release.Task.WaitAsync(TestTimeouts.Hang);
+                there = donor.ProcessHandlerForTests.TryGetLiveProcess(processId, out _);
+            }, () => Task.CompletedTask);
+
+            Task? adoption = null;
+            var upgrade = donor.UpgradeAsync(path => { adoption = LiveUpgradeTests.AdoptAsync(successor, path); return 0; }, CancellationToken.None);
+            // The next keys are written as well, until one has to wait: the old daemon is letting its terminals go.
+            var passedOnEarly = false;
+            Task Next() => gate.RunAsync(HandoverRule.HereThenPassOn, "process.input", () => Task.CompletedTask, () =>
+            {
+                passedOnEarly |= !release.Task.IsCompleted;
+                return Task.CompletedTask;
+            });
+            Task next;
+            using (var bound = new CancellationTokenSource(TestTimeouts.Hang))
+                while ((next = Next()).IsCompleted && !passedOnEarly && !upgrade.IsCompleted) await Task.Delay(5, bound.Token);
+            release.TrySetResult();
+
+            await key.WaitAsync(TestTimeouts.Hang);
+            var outcome = await upgrade.WaitAsync(TestTimeouts.Hang);
+            Assert.True(outcome.Upgraded, $"{outcome.Stage}: {outcome.Reason}");
+            await next.WaitAsync(TestTimeouts.Hang);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            Assert.False(passedOnEarly, "the next key went to the successor while one was still being written here");
+            Assert.True(there, "the terminal was forgotten while a key for it was still being written");
+
+            await donor.DisposeAsync();
+            await using var after = await WindowAsync(successor);
+            await after.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// Numbered keys typed all through a hand-over, by a window that hears no answer and sends every one again afterwards: the program
+    /// has each once, in order, whichever daemon wrote it (tests/Statewalk/models/typed-once.kdl).
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(null)]
+    [InlineData("adopter-after-released")]
+    public async Task NumberedKeysTypedThroughAHandOver_AndSentAgain_AreTypedOnce(string? fault)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        using var folder = TestTempDir.Create("numbered-through-handover");
+        var file = Path.Combine(folder.Path, "typed");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var (_, _, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(donor, "numbered-session");
+            await using var window = await WindowAsync(donor);
+            Result(await window.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey = "numbered-session" }), "sm.connect");
+            var processId = Result(await window.RequestAsync("process.spawn", new
+            {
+                sessionManagerId = smId, command = "bash", args = new[] { "--norc", "--noprofile", "-c", $"stty -echo; cat > '{file}'" }, cols = 80, rows = 24,
+            }), "process.spawn").GetProperty("processId").GetString()!;
+            object Key(int seq, bool again) => new { processId, data = Keys($"{seq}\n"), typist = "block-1", typed = new { run = 1, seq, again } };
+            using var bound = new CancellationTokenSource(TestTimeouts.Hang);
+            while (!File.Exists(file)) await Task.Delay(5, bound.Token);
+
+            var last = 0;
+            using var over = new CancellationTokenSource();
+            var typing = Task.Run(async () =>
+            {
+                while (!over.IsCancellationRequested)
+                {
+                    window.Send("process.input", Key(++last, again: false));
+                    await Task.Delay(2, bound.Token);
+                }
+            });
+            successor = Daemon.CreateSuccessorForTests(donor);
+            Task? adoption = null;
+            LiveUpgradeFaults.Override = fault;
+            try
+            {
+                var outcome = await donor.UpgradeAsync(path => { adoption = LiveUpgradeTests.AdoptAsync(successor, path); return 0; }, CancellationToken.None);
+                Assert.Equal(fault is null, outcome.Upgraded);
+            }
+            finally
+            {
+                LiveUpgradeFaults.Override = null;
+                await over.CancelAsync();
+            }
+            await typing.WaitAsync(TestTimeouts.Hang);
+            if (fault is null) await adoption!.WaitAsync(TestTimeouts.Hang);
+            else await Assert.ThrowsAnyAsync<Exception>(() => adoption!.WaitAsync(TestTimeouts.Hang));
+
+            // Called off, the window never lost its link, and the terminal is still its own.
+            await using var reconnected = fault is null ? await WindowAsync(successor) : null;
+            var after = reconnected ?? window;
+            for (var seq = 1; seq <= last; seq++) Result(await after.RequestAsync("process.input", Key(seq, again: true)), $"key {seq} sent again");
+            Result(await after.RequestAsync("process.input", Key(++last, again: false)), "the next key");
+            string[] lines;
+            do
+            {
+                await Task.Delay(5, bound.Token);
+                lines = await File.ReadAllLinesAsync(file, bound.Token);
+            } while (lines.LastOrDefault() != $"{last}");
+            Assert.Equal(Enumerable.Range(1, last).Select(n => $"{n}"), lines);
             await after.RequestAsync("process.kill", new { processId });
         }
         finally

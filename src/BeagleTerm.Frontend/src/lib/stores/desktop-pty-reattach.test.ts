@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /**
  * Inline PTY reattach across a reload.
@@ -49,6 +49,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
     getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
     getCwd: () => '/work/proj',
     createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
+    managersOn: () => [],
     adoptSessionManager: vi.fn(),
     reconnect: vi.fn(),
   }
@@ -96,8 +97,12 @@ async function answerOpen(processId: string, fields: Record<string, unknown>) {
 }
 
 import { desktopStore } from './desktop.svelte';
+import { RESTART_OWNER_GONE } from './inline-pty-restart';
 import { interruptions, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
 import { onConnectionChange } from '$lib/stores/messages';
+
+// Ends the requests a test leaves open, which would otherwise run out during a later test or file.
+afterEach(() => desktopStore.cleanup());
 
 /** Restores one WSL desktop that had inline-PTY attachments recorded against it. */
 function restoreWslDesktopWithPtys(
@@ -367,10 +372,8 @@ describe('inline PTY reattach on restore', () => {
     // A tombstone renders where the terminal was. Keeping the record but showing nothing would
     // leave the pane silently missing, which is the behaviour this change exists to remove.
     const outputs = desktopStore.executionsForDesktop('d1').flatMap((e) => e.outputs);
-    const marker = outputs.find((o: any) => o.type === 'error');
-    expect(marker).toBeDefined();
-    expect((marker as any).message).toContain('session lost');
-    expect((marker as any).message).toContain('htop');
+    // Information, not an error: nothing failed. A command says that it was not run again.
+    expect(outputs).toEqual([{ type: 'info', message: 'Cut off, not run again: htop' }]);
     // ...and it is NOT a live terminal.
     expect(outputs.some((o: any) => o.type === 'pty')).toBe(false);
   });
@@ -576,6 +579,13 @@ describe('inline PTY reattach on restore', () => {
     });
   });
 
+  it('says the tab is gone when a restart has none, without asking what the line runs', async () => {
+    mockResolveLaunch.mockClear();
+    const result = await desktopStore.rerunCheck({ command: 'gs' }, 'proc-closed');
+    expect(result).toEqual({ ok: false, message: RESTART_OWNER_GONE });
+    expect(mockResolveLaunch).not.toHaveBeenCalled();
+  });
+
   // Asked of the pane's own host (sm-wsl), in the recorded directory: the hook this replaced asked
   // with no session at all, so a remote terminal's alias was looked up on the LOCAL machine.
   it('launches a record kept before its argv was through its own host, in its recorded directory', async () => {
@@ -595,7 +605,7 @@ describe('inline PTY reattach on restore', () => {
 
       const result = await interruptions.entryFor('p-claude')?.restart?.('p-claude');
 
-      expect(mockResolveLaunch).toHaveBeenCalledWith('cdsp', { sessionManagerId: 'sm-wsl', cwd: '/home/u/app' });
+      expect(mockResolveLaunch).toHaveBeenCalledWith('cdsp', expect.objectContaining({ sessionManagerId: 'sm-wsl', cwd: '/home/u/app' }));
       expect(result).toMatchObject({ ok: true });
       // Expanded first, so the resume rule sees `claude` and continues its conversation.
       const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
@@ -726,7 +736,7 @@ describe('inline PTY reattach on restore', () => {
     expect(cut.endTime).toBeDefined();
     expect(cut.cancelled).toBe(true);
     expect(cut.outputs[0]).toEqual({ type: 'text', block: { content: 'before reload' } });
-    expect(JSON.stringify(cut.outputs.at(-1))).toContain('cut off: the server restarted');
+    expect(cut.outputs.at(-1)).toMatchObject({ type: 'info', message: expect.stringMatching(/^Cut off: .*It was not run again\.$/) });
   });
 
   it('ends a command that finished while the link was down, with the output the page missed', async () => {
@@ -999,6 +1009,9 @@ describe('inline PTY reattach on restore', () => {
     const [exec] = desktopStore.executionsForDesktop('d1');
     expect(exec.recovered).toBe(true);
     expect(exec.cancelled).toBe(true);
+    expect(exec.cutOff).toBe(true);
+    // Only the user runs it again.
+    expect(sent('sm:exec')).toEqual([]);
 
     mockSend.mockClear();
     desktopStore.cancel();

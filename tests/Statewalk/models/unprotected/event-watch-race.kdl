@@ -1,0 +1,48 @@
+// UNPROTECTED VARIANT of ../event-watch-race.kdl, for evidence only: the request does not look for the mark. statewalk check must fail
+// this one: leaves, cleanedUp, subscribes, answered, and the watch of a client that is gone stays for good.
+model "event-watch-race"
+fixture "a-client-about-to-watch-events"
+
+actor "daemon" role="daemon"
+
+machine "Client" {
+    state "Connected" initial=#true terminal=#true observe="the client is connected"
+    state "Leaving" observe="its connection has ended; it is marked, and what it held is still there"
+    state "Gone" terminal=#true observe="its connection is cleaned up"
+    instance "client"
+
+    action "leaves" environment=#true description="the connection ends: the clean-up marks the client" {
+        move from="Connected" to="Leaving"
+        roles "daemon"
+    }
+    action "cleanedUp" environment=#true description="the clean-up takes away what the client holds" {
+        move from="Leaving" to="Gone"
+        roles "daemon"
+        effect instance="watch" from="Held" to="None"
+    }
+}
+
+machine "Watch" {
+    state "None" initial=#true terminal=#true observe="the daemon has no watch of this client"
+    state "Held" terminal=#true observe="the daemon has a watch of this client"
+    instance "watch"
+}
+
+machine "Request" {
+    state "Unsent" initial=#true terminal=#true observe="the client's request is not served yet"
+    state "Registered" observe="its watch is registered, and it is not answered"
+    state "Answered" terminal=#true observe="it is answered"
+    instance "request"
+
+    action "subscribes" environment=#true description="the request to watch events is served, up to its registration" {
+        move from="Unsent" to="Registered"
+        roles "daemon"
+        effect instance="watch" from="None" to="Held"
+    }
+    action "answered" environment=#true description="it is answered" {
+        move from="Registered" to="Answered"
+        roles "daemon"
+    }
+}
+
+invariant "nothing-is-left-behind" "(client is Gone and not (request is Registered)) => watch is None"

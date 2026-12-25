@@ -70,9 +70,55 @@ test('Preview rebase shows the result beside the branch as it is, can be edited,
   await page.keyboard.press('Control+Shift+z');
   await expect(view.locator('[data-cell=conflicts]')).toContainText('None');
 
+  // A new message, saved from the keyboard.
+  await after.getByRole('button', { name: /Add a filter/ }).click();
+  await page.keyboard.press('r');
+  const message = view.getByRole('textbox', { name: /Message of/ });
+  await expect(message).toBeFocused();
+  await expect(message).toHaveValue('Add a filter');
+  await message.fill('Filter the list\n\nIt was too long to read.');
+  const writingShot = test.info().outputPath('rebase-message.png');
+  await view.screenshot({ path: writingShot });
+  await test.info().attach('rebase-message', { path: writingShot, contentType: 'image/png' });
+  await page.keyboard.press('Control+Enter');
+  await expect(after.getByRole('button')).toHaveText([/Explain the filter/, /Filter the list.*new message/s]);
+
+  // Dragged below the other one with the mouse, and back with Undo.
+  const top = (await after.getByRole('button', { name: /Explain the filter/ }).boundingBox())!;
+  const bottom = (await after.getByRole('button', { name: /Filter the list/ }).boundingBox())!;
+  await page.mouse.move(top.x + 40, top.y + top.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(bottom.x + 40, bottom.y + bottom.height - 4, { steps: 5 });
+  await page.mouse.up();
+  await expect(after.getByRole('button')).toHaveText([/Filter the list/, /Explain the filter/]);
+  await page.keyboard.press('Control+z');
+  await expect(after.getByRole('button')).toHaveText([/Explain the filter/, /Filter the list/]);
+
+  // Both selected with Shift; B shows the branch without the changes for as long as it is held.
+  await after.getByRole('button', { name: /Explain the filter/ }).click();
+  await page.keyboard.press('Shift+J');
+  await expect(view).toContainText('2 commits selected');
+  const selectedShot = test.info().outputPath('rebase-selected.png');
+  await view.screenshot({ path: selectedShot });
+  await test.info().attach('rebase-selected', { path: selectedShot, contentType: 'image/png' });
+  await page.keyboard.down('b');
+  const without = view.getByRole('region', { name: 'Your branch without changes' });
+  await expect(without.getByRole('button')).toHaveText([/Explain the filter/, /Sort the list/, /Add a filter/]);
+  await page.keyboard.up('b');
+  await expect(after.getByRole('button')).toHaveText([/Explain the filter/, /Filter the list/]);
+
+  // Found by a word of the message, and ready for the keys.
+  await page.keyboard.press('/');
+  await expect(view.getByRole('textbox', { name: /Find a commit/ })).toBeFocused();
+  await page.keyboard.type('too long');
+  await expect(view.getByRole('search')).toContainText('1 of 1');
+  await page.keyboard.press('Escape');
+  await expect(after.getByRole('button', { name: /Filter the list/ })).toBeFocused();
+
   // The host keeps the draft: it is there after the window was loaded again.
   await page.reload();
   await expect(view.getByRole('heading', { name: '3 commits become 2 on top of main' })).toBeVisible({ timeout: 60_000 });
+  await expect(after.getByRole('button', { name: /Filter the list/ })).toBeVisible();
 
   expect(state()).toBe(before);
   expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('not committed\n');

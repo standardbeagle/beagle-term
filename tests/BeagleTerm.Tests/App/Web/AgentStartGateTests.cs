@@ -50,6 +50,18 @@ public sealed class AgentStartGateTests
         }
     }
 
+    [Theory]
+    [InlineData("plan:overview")]
+    [InlineData("plan:work")]
+    [InlineData("plan:machines")]
+    [InlineData("plan:accounts")]
+    [InlineData("plan:backlog")]
+    public void ThePlan_IsAnObserveRead(string type)
+    {
+        Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], type, P(new { hostKey = "local", project = "repo:/w/web" })));
+        Assert.True(DeviceGate.MaySend(type + ":result"));
+    }
+
     /// <summary>
     /// A path would make the session server record a new project wherever it points, and a name may be another
     /// project's: the device names the key <c>project:list</c> gave it. No folder, desktop, estimate or source.
@@ -91,6 +103,7 @@ public sealed class AgentStartGateTests
     [InlineData("backlog:remove")]
     [InlineData("backlog:retry")]
     [InlineData("backlog:reorder")]
+    [InlineData("plan:move")]
     [InlineData("backlog:update")]
     [InlineData("backlog:pause")]
     [InlineData("backlog:resume")]

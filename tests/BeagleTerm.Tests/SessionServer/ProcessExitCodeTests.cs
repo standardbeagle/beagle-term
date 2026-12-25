@@ -1,7 +1,9 @@
+using System.Runtime.Versioning;
 using System.Text;
 using Porta.Pty;
 using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.LiveUpgrade;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
 
@@ -15,12 +17,13 @@ namespace BeagleTerm.Tests.ProcessExit;
 public class ProcessExitCodeTests
 {
     /// <summary>A connection whose child is already gone and whose exit event nobody saw.</summary>
-    private sealed class AlreadyExitedPty(int exitCode, Stream? output = null) : IPtyConnection
+    private sealed class AlreadyExitedPty(int exitCode, Stream? output = null, int exitSignal = 0) : IPtyConnection
     {
         public Stream ReaderStream { get; } = output ?? new MemoryStream();
         public Stream WriterStream { get; } = new MemoryStream();
         public int Pid => 4243;
         public int ExitCode => exitCode;
+        public int ExitSignal => exitSignal;
 #pragma warning disable CS0067 // The point: the event fired before anyone subscribed, so it never fires again.
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
 #pragma warning restore CS0067
@@ -59,6 +62,53 @@ public class ProcessExitCodeTests
         PerfBudget.Check("exit reported for a child that exited before subscription", sw.Elapsed, TimeSpan.FromSeconds(3));
         Assert.Equal(code, process.Model.ExitCode);
         Assert.Equal(ProcessModelState.Exited, process.Model.State);
+    }
+
+    /// <summary>
+    /// A program a signal ended has no exit code of its own: the library says 0 and the signal apart, and 0 alone read
+    /// as a run that passed. It is reported as a shell would, which <c>RunOutcome</c> knows (137: killed).
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("kill -KILL $$", 137)]
+    [InlineData("kill -TERM $$", 143)]
+    [InlineData("exit 3", 3)]
+    public async Task AProgramEndedByASignal_IsNotReportedAsZero(string script, int code)
+    {
+        Skip.If(OperatingSystem.IsWindows(), "signals are Unix-only");
+        var connection = await PortaPtySpawn.SpawnAsync(new PtyOptions
+        {
+            Name = "sh", App = "/bin/sh", CommandLine = ["-c", "sleep 0.2; " + script], Cols = 80, Rows = 24,
+            Cwd = AppContext.BaseDirectory, Environment = new Dictionary<string, string>(),
+        }, CancellationToken.None);
+        var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var process = new ManagedProcess(Model(), connection, (_, _, c) => exited.TrySetResult(c));
+        process.AttachAndStartReading(null);
+        Assert.Equal(code, await exited.Task.WaitAsync(TestTimeouts.Hang));
+    }
+
+    /// <summary>
+    /// A crash that dumped core has the eighth bit of its wait status set (0x8b: SIGSEGV with a dump), which is no part of
+    /// the signal. By value and not with a program that crashes: a crash made on purpose is a core dump and a crash alarm
+    /// on the machine that runs the tests. This is the decoding for a terminal taken over in a live upgrade; for the
+    /// others Porta.Pty does the same itself, and programs that really end by a signal are in the test above.
+    /// </summary>
+    [Theory]
+    [SupportedOSPlatform("linux")] // UnixHandles is; the decoding is arithmetic and holds anywhere
+    [InlineData(0x8b, 139)] // SIGSEGV, core dumped
+    [InlineData(0x0b, 139)] // SIGSEGV, no core
+    [InlineData(0x86, 134)] // SIGABRT, core dumped
+    [InlineData(0x09, 137)]
+    [InlineData(0x0300, 3)]
+    [InlineData(0x8b00, 139)] // a shell that says its program crashed: an exit code of its own
+    [InlineData(0, 0)]
+    public async Task AWaitStatus_IsReportedAsAShellWould_WithOrWithoutACoreDump(int status, int reported)
+    {
+        var (code, signal) = UnixHandles.FromWaitStatus(status);
+        var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var process = new ManagedProcess(Model(), new AlreadyExitedPty(code, exitSignal: signal),
+            (_, _, c) => exited.TrySetResult(c));
+        process.AttachAndStartReading(null);
+        Assert.Equal(reported, await exited.Task.WaitAsync(TestTimeouts.Hang));
     }
 
     /// <summary>

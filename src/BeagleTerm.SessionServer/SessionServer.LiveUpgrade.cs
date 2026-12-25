@@ -589,6 +589,8 @@ public sealed partial class SessionServer
             // ledger records, as before (an older one would take them for terminals, or leave them held by nobody).
             IReadOnlyList<ManagedProcess> pipes = features.Contains(HandoverManifest.FeaturePipes) ? _processHandler.PipeHandoverCandidates() : [];
 
+            if (!await _handoverGate.DescribingAsync(LetGoTimeout).ConfigureAwait(false))
+                ServerLog.Log($"live-upgrade: a key was still being written after {LetGoTimeout.TotalSeconds:0}s; whether it was typed is handed over as unknown");
             // Freeze: after this nothing reads the terminals until the adopter does (or a thaw).
             frozenFor = Stopwatch.StartNew();
             var freezes = processes.Select(async p => (Ok: await p.FreezeAsync(FreezeTimeout).ConfigureAwait(false), Thaw: (Func<Task>)p.ThawAsync))
@@ -691,8 +693,9 @@ public sealed partial class SessionServer
                 // move is given back as each terminal is let go.
                 if (adopterClaimsSlots && pid is { } successor) await _processHandler.HandSlotsToAsync(processes.Concat(pipes), successor).ConfigureAwait(false);
                 // Typed on a connection to this daemon: it is written first, or goes to the successor.
-                if (!await _handoverGate.LetGoAsync(LetGoTimeout).ConfigureAwait(false))
-                    ServerLog.Log($"live-upgrade: a request for a terminal did not finish within {LetGoTimeout.TotalSeconds:0}s");
+                var letGoBound = LetGoTimeoutForTests ?? LetGoTimeout;
+                if (!await _handoverGate.LetGoAsync(letGoBound).ConfigureAwait(false))
+                    ServerLog.Log($"live-upgrade: a request for a terminal did not finish within {letGoBound.TotalSeconds:0}s");
                 // Unsure, the records stay: the successor drops them when it serves (Adopted), and should it never, they bring the work back.
                 if (!unsure) _processHandler.Ledger?.HandedOn();
                 // Let go of them without a signal.
@@ -984,7 +987,32 @@ public sealed partial class SessionServer
     internal void StartHeldResumes() => _processHandler.StartHeldResumes();
 
     /// <summary>Before this daemon starts: what it is handed is running, whatever the ledger says of it.</summary>
-    internal void ExpectHandover(HandoverManifest manifest) => _processHandler.Ledger?.Expect(HandedIds(manifest));
+    internal void ExpectHandover(HandoverManifest manifest)
+    {
+        _processHandler.Ledger?.Expect(HandedIds(manifest));
+        _adopted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>
+    /// Set while this daemon is to take terminals over (<see cref="ExpectHandover"/>), done once it has them all. It never ends when
+    /// they could not be taken over: this daemon stops then, and the donor serves.
+    /// </summary>
+    private volatile TaskCompletionSource? _adopted;
+
+    /// <summary>
+    /// Holds a request until every handed terminal is registered. The path is bound before that, so a client can be here first: it was
+    /// told that nothing runs, and <c>ai-usage service ensure</c> started a second watcher on that answer. <c>health</c> does not
+    /// wait: the donor asks it who serves. False when the client left meanwhile: it asks again elsewhere, and doing both starts two.
+    /// </summary>
+    private async ValueTask<bool> WaitForAdoptionAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (_adopted is not { Task.IsCompleted: false } adopted || request.Method is "auth" or "health") return true;
+        await Task.WhenAny(adopted.Task, client.ReadLoopOver).WaitAsync(ct).ConfigureAwait(false);
+        return !client.ReadLoopOver.IsCompleted;
+    }
+
+    /// <summary>Every handed terminal is registered: what waited for them is served.</summary>
+    internal void HandoverAdopted() => _adopted?.TrySetResult();
 
     private static IReadOnlySet<string> HandedIds(HandoverManifest manifest) =>
         manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
@@ -998,6 +1026,11 @@ public sealed partial class SessionServer
     internal void AdoptHandover(AdoptionPackage package)
     {
         var manifest = package.Manifest;
+        if (AdoptsFromDonor && !_hasHandedTerminals)
+        {
+            _donorExit = LiveUpgradeAdopter.WaitForExitAsync(manifest.DonorPid, Timeout.InfiniteTimeSpan);
+            _donorInstanceId = manifest.DonorInstanceId;
+        }
         var byManager = new Dictionary<string, List<ManagedProcess>>(StringComparer.Ordinal);
         using var ticks = EnsureActivityPublisher().HoldTicks();
         for (var index = 0; index < manifest.Processes.Count; index++)
@@ -1022,6 +1055,7 @@ public sealed partial class SessionServer
                 UnderJobParent = handed.UnderJobParent,
                 LaunchCwd = handed.LaunchCwd,
                 RunOnce = handed.RunOnce,
+                Rerun = handed.Rerun,
                 EndsWithParent = handed.EndsWithParent,
                 RelaunchSpec = handed.RelaunchSpec,
                 RelaunchAttempt = handed.RelaunchAttempt,
@@ -1046,6 +1080,7 @@ public sealed partial class SessionServer
             managed.RestoreProgramState(handed.Program);
             if (handed.CellWidth is { } w && handed.CellHeight is { } h) managed.RestoreCellSize(new CellPixelSize(w, h));
             managed.RestoreActivity(handed.Activity, DateTime.UtcNow);
+            managed.TypedKeys.Restore(handed.TypedKeys);
             _processHandler.AdoptHandedOver(managed, handed);
             if (!byManager.TryGetValue(handed.SessionManagerId, out var list)) byManager[handed.SessionManagerId] = list = [];
             list.Add(managed);
@@ -1058,6 +1093,7 @@ public sealed partial class SessionServer
             {
                 LaunchCwd = handed.LaunchCwd,
                 RunOnce = handed.RunOnce,
+                Rerun = handed.Rerun,
                 EndsWithParent = handed.EndsWithParent,
                 RelaunchSpec = handed.RelaunchSpec,
                 RelaunchAttempt = handed.RelaunchAttempt,
@@ -1066,13 +1102,14 @@ public sealed partial class SessionServer
             if (handed.PipeState is { } state) managed.RestorePipeState(state, _transcripts, ClaudeResumeFor(handed.Id, state));
             managed.RestoreProgramState(handed.Program);
             managed.RestoreActivity(handed.Activity, DateTime.UtcNow);
+            managed.TypedKeys.Restore(handed.TypedKeys);
             _processHandler.AdoptHandedOver(managed, handed);
             if (!byManager.TryGetValue(handed.SessionManagerId, out var list)) byManager[handed.SessionManagerId] = list = [];
             list.Add(managed);
         }
         // The donor went on recording after this daemon read the file: its answered questions are answered here too.
         _noticeHandler.Store.Reload();
-        _projectWorkHandler.Sightings.Reload();
+        _projectWorkHandler.Host.Sightings.Reload();
         if (!manifest.AnswersOnDisk)
             _surfaceHandler.Store.ForgetSaved(manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id));
         foreach (var owner in manifest.Surfaces ?? []) _surfaceHandler.Store.ImportOwner(owner);
@@ -1084,8 +1121,13 @@ public sealed partial class SessionServer
                 p.Id, TileStarts.DigestOf(p.Command, p.Args));
         _messageHandler.OnProcessesAdopted();
         foreach (var participant in HandoverParticipants()) participant.OnProcessesAdopted(manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id));
+        // Before any of them can be taken for ended: whether a question outlives its terminal hangs on it. Read from the disk only
+        // for a terminal whose conversation is not known, so at most once for each terminal at a takeover.
+        _follow.OnProcessesAdopted(manifest.Processes.Select(p => p.Id),
+            id => _transcripts is { } records ? ProgramResumeStore.LoadAsync(records, id, CancellationToken.None).GetAwaiter().GetResult() : null);
         _hasHandedTerminals = true;
-        _follow.OnProcessesAdopted();
+        // The pass above may have run before that was said, and then did nothing.
+        _ = _follow.Schedule();
         for (var index = 0; index < manifest.Sessions.Count; index++)
         {
             var handed = manifest.Sessions[index];

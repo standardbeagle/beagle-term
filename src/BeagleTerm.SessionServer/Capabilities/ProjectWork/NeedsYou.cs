@@ -95,9 +95,23 @@ internal static class NeedsYou
             foreach (var pr in work.GitHub.PullRequests)
                 if (Of(pr) is { } kind)
                     agents.Add(new AttentionItem(kind, Short(pr.Title) ?? $"Pull request {pr.Number}", pr.UpdatedAt, work.Key, work.Name,
-                        Number: pr.Number, Url: pr.Url, ReadAt: work.GitHub.ReadAt, Owner: OwnerOf(work.Pieces, pr.Number)));
+                        Number: pr.Number, Url: pr.Url, ReadAt: pr.ReadAt ?? work.GitHub.ReadAt, Owner: OwnerOf(work.Pieces, pr.Number)));
 
         return ([.. user.OrderBy(i => i.Since)], [.. agents.OrderBy(i => i.Since)]);
+    }
+
+    /// <summary>The answer about the whole host, or the part of it that is <paramref name="only"/>'s.</summary>
+    internal static ProjectAttentionResponse Response(HostWork.Moment moment, Projects.ProjectEntry? only)
+    {
+        var user = only is null ? moment.NeedsYou : moment.NeedsYouIn(moment.Projects.Single(p => p.Entry.Key == only.Key));
+        var agents = moment.ForAgents.Where(i => only is null || i.Key == only.Key).ToList();
+        return new ProjectAttentionResponse(moment.At, SessionServer.InstanceId, only?.Key, only?.Name, user.Count, agents.Count, moment.NotRead)
+        {
+            NeedsYou = [.. user.Take(MaxItems)],
+            ForAgents = [.. agents.Take(MaxItems)],
+            ForAgentsAtLeast = moment.Projects.Any(p => p.PullRequestsCut),
+            TerminalsNotPlaced = moment.NotPlaced,
+        };
     }
 
     /// <summary>What an open notice is; null when it asks for nothing any more, or never did.</summary>
@@ -158,7 +172,7 @@ internal static class NeedsYou
         Ms(since), t.Project?.Key, t.Project?.Name, Owner: OwnerOf(t.Live));
 
     /// <summary>What keeps a pull request from landing that somebody can do something about now; null while it is a draft, its checks run or it is in the queue.</summary>
-    private static string? Of(GitHubPullRequest pr) =>
+    internal static string? Of(GitHubPullRequest pr) =>
         pr.Draft || pr.MergeQueue is not null ? null
         : pr.Checks.State == "failed" ? AttentionKinds.ChecksFailed
         : pr.Review == "changes-requested" ? AttentionKinds.ChangesRequested
