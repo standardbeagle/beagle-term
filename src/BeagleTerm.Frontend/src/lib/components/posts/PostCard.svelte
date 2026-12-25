@@ -36,6 +36,7 @@
   import { answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, unsentWord } from '$lib/utils/post-answer';
   import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
   import type { Draft } from '$lib/components/surfaces/interview/interview-model';
+  import OptionalMark from '$lib/components/OptionalMark.svelte';
   import RoundCard from './RoundCard.svelte';
   import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
   import GivenNote from './GivenNote.svelte';
@@ -129,6 +130,8 @@
   const awaits = $derived(awaitsWord(post));
   /** Typed here, but the post stopped taking a reply first (its terminal ended): kept to read and copy. */
   const unsent = $derived(open && !kept && text.trim() ? unsentWord(post) : null);
+  /** Beside options, the words go with a choice or in place of one; with nothing to choose they are the answer. */
+  const wordsOptional = $derived((post.question?.options.length ?? 0) > 0);
   const canSend = $derived(
     !sending && (post.question
       ? choices.length > 0 || (post.question.freeText && text.trim().length > 0)
@@ -220,11 +223,15 @@
 
     {#if takesAnswer && (post.replyable || post.question?.freeText)}
       <label class="reply">
-        <span class="sr-only">{post.question ? 'Your own words' : 'Reply'}</span>
+        {#if wordsOptional}
+          <span class="words">Something else, or anything to add <OptionalMark /></span>
+        {:else}
+          <span class="sr-only">{post.question ? 'Your own words' : 'Reply'}</span>
+        {/if}
         <textarea
           rows="3"
           maxlength="4000"
-          placeholder={post.question ? (post.question.options.length ? 'Something else, or anything to add (your own words)' : 'Your answer') : `Reply to ${post.from.name ?? 'the agent'}…`}
+          placeholder={post.question ? (wordsOptional ? 'In your own words' : 'Your answer') : `Reply to ${post.from.name ?? 'the agent'}…`}
           data-testid="post-reply"
           bind:value={() => text, write}
           disabled={sending}
@@ -409,6 +416,12 @@
     padding: 0;
     border: none;
     min-width: 0;
+  }
+  .words {
+    display: block;
+    margin-bottom: 4px;
+    color: var(--fg-muted);
+    font-size: 0.9em;
   }
   .reply textarea {
     width: 100%;

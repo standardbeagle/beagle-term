@@ -165,6 +165,155 @@ public sealed class SecretStoreRelayTests
         Assert.Equal("failed", Assert.Single(host.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
     }
 
+    // --- Delivery changes (bctl secret delivery) ---
+
+    private static JsonElement Delivery(string id, string delivery, params string[] names) =>
+        JsonSerializer.SerializeToElement(new { storeId = id, names, delivery });
+
+    /// <summary>What the vault says it may give this host; the session server leaves the others out (SecretDeliveryRpcTests).</summary>
+    private static Recorder VaultWith(params (string Name, string Delivery)[] secrets)
+    {
+        var vault = new Recorder();
+        vault.Replies["secret.list"] = new { forHost = Key, secrets = secrets.Select(s => new { name = s.Name, delivery = s.Delivery }) };
+        return vault;
+    }
+
+    [Fact]
+    public async Task Delivery_AsksAboutWhatWouldChange_AndChangesExactlyThat()
+    {
+        var vault = VaultWith(("A_KEY", "auto"), ("B_KEY", "on-request"));
+        var host = new Recorder();
+        // What the host hands back is not what is acted on.
+        host.Replies["secret.takeStore"] = new { names = new[] { "OTHER" }, delivery = "auto" };
+        var asker = new Asker(SecretConsentAnswer.Change);
+        var changed = 0;
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), asker, () =>
+        {
+            changed++;
+            // Lent before it is reported: a terminal opened on the answer has the new state.
+            Assert.DoesNotContain(host.Sent, s => s.Method == "secret.answerStore");
+            return Task.CompletedTask;
+        });
+
+        relay.OnNotification(host, Key, "secret.deliveryRequested", Delivery("d1", "on-request", "A_KEY", "B_KEY"));
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.Equal(Key, Assert.Single(vault.Sent, s => s.Method == "secret.list").Params.GetProperty("forHost").GetString());
+
+        Assert.Equal(("delivery:on-request", Key, "A_KEY"), (asker.Kind, asker.Key, string.Join(",", asker.Names)));
+        var sent = Assert.Single(vault.Sent, s => s.Method == "secret.setDelivery").Params;
+        Assert.Equal(["A_KEY"], sent.GetProperty("names").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal("on-request", sent.GetProperty("delivery").GetString());
+        Assert.Equal(Key, sent.GetProperty("forHost").GetString());
+        var answer = Assert.Single(host.Sent, s => s.Method == "secret.answerStore").Params;
+        Assert.Equal("A_KEY", answer.GetProperty("changed")[0].GetString());
+        Assert.Equal("B_KEY", answer.GetProperty("unchanged")[0].GetString());
+        Assert.Equal(1, changed);
+    }
+
+    [Theory]
+    [InlineData(SecretConsentAnswer.Deny, "declined")]
+    [InlineData(SecretConsentAnswer.NotNow, "dismissed")]
+    public async Task Delivery_NotApproved_ChangesNothing(object said, string reason)
+    {
+        var vault = VaultWith(("A_KEY", "auto"));
+        var host = new Recorder();
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), new Asker((SecretConsentAnswer)said), () => Task.CompletedTask);
+
+        relay.OnNotification(host, Key, "secret.deliveryRequested", Delivery("d1", "on-request", "A_KEY"));
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.DoesNotContain(vault.Sent, s => s.Method == "secret.setDelivery");
+        Assert.Equal(reason, Assert.Single(host.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
+    }
+
+    [Theory]
+    [InlineData("on-request", "GONE", "not-found")]
+    [InlineData("whenever", "A_KEY", "failed")]
+    public async Task Delivery_ThatCannotBeDone_IsAnsweredWithoutAsking(string delivery, string name, string reason)
+    {
+        var vault = VaultWith(("A_KEY", "auto"));
+        var host = new Recorder();
+        var asker = new Asker(SecretConsentAnswer.Change);
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), asker, () => Task.CompletedTask);
+
+        relay.OnNotification(host, Key, "secret.deliveryRequested", Delivery("d1", delivery, name));
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.Null(asker.Kind);
+        Assert.DoesNotContain(vault.Sent, s => s.Method == "secret.setDelivery");
+        Assert.Equal(reason, Assert.Single(host.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
+    }
+
+    /// <summary>Nothing would change here, but the host may have a window of another computer: said, never taken.</summary>
+    [Fact]
+    public async Task Delivery_AsItWasAlready_IsSaidWithoutTakingTheRequest()
+    {
+        var vault = VaultWith(("A_KEY", "on-request"));
+        var host = new Recorder();
+        var asker = new Asker(SecretConsentAnswer.Change);
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), asker, () => Task.CompletedTask);
+
+        relay.OnNotification(host, Key, "secret.deliveryRequested", Delivery("d1", "on-request", "A_KEY"));
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.Null(asker.Kind);
+        Assert.DoesNotContain(host.Sent, s => s.Method == "secret.takeStore");
+        var answer = Assert.Single(host.Sent, s => s.Method == "secret.answerStore").Params;
+        Assert.Equal("unchanged", answer.GetProperty("reason").GetString());
+        Assert.Equal("A_KEY", answer.GetProperty("unchanged")[0].GetString());
+    }
+
+    /// <summary>A host is told only about secrets it may use: the vault has to say that its list is that host's.</summary>
+    [Fact]
+    public async Task Delivery_NeedsTheListOfThisHost()
+    {
+        var vault = new Recorder();
+        vault.Replies["secret.list"] = new { secrets = new[] { new { name = "A_KEY", delivery = "auto" } } };
+        var host = new Recorder();
+        var asker = new Asker(SecretConsentAnswer.Change);
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), asker, () => Task.CompletedTask);
+
+        relay.OnNotification(host, Key, "secret.deliveryRequested", Delivery("d1", "on-request", "A_KEY"));
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.Null(asker.Kind);
+        Assert.Equal("failed", Assert.Single(host.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
+    }
+
+    /// <summary>"Failed" means that nothing changed. When the vault was told and did not say so, the caller has to check.</summary>
+    [Theory]
+    [InlineData(-32602, "failed")]
+    [InlineData(-32603, "window-gone")]
+    [InlineData(0, "window-gone")]
+    public async Task Delivery_TheVaultDidNotConfirm_IsFailedOnlyWhenItRefused(int code, string reason)
+    {
+        var vault = VaultWith(("A_KEY", "auto"));
+        if (code == 0) vault.Loses = "secret.setDelivery";
+        else vault.Errors["secret.setDelivery"] = code;
+        var host = new Recorder();
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), new Asker(SecretConsentAnswer.Change), () => Task.CompletedTask);
+
+        relay.OnNotification(host, Key, "secret.deliveryRequested", Delivery("d1", "on-request", "A_KEY"));
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.Equal(reason, Assert.Single(host.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task Delivery_ApprovedAfterTheCallerGaveUp_ChangesNothing()
+    {
+        var vault = VaultWith(("A_KEY", "auto"));
+        var host = new Recorder();
+        host.Refused.Add("secret.takeStore");
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), new Asker(SecretConsentAnswer.Change), () => Task.CompletedTask);
+
+        relay.OnNotification(host, Key, "secret.deliveryRequested", Delivery("d1", "on-request", "A_KEY"));
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.DoesNotContain(vault.Sent, s => s.Method == "secret.setDelivery");
+    }
+
     // --- Fakes ---
 
     /// <summary>Answers a store question with <c>answer</c>, or (null) waits until it is cancelled.</summary>
@@ -188,16 +337,25 @@ public sealed class SecretStoreRelayTests
             catch (OperationCanceledException) { WasCancelled = true; }
             return SecretConsentAnswer.NotNow;
         }
+
+        public Task<SecretConsentAnswer> AskDeliveryAsync(string connectionKey, IReadOnlyList<string> names, string delivery, CancellationToken ct)
+        {
+            (Kind, Key, Names) = ("delivery:" + delivery, connectionKey, names);
+            return Task.FromResult(answer ?? SecretConsentAnswer.NotNow);
+        }
     }
 
     /// <summary>A bridge that records every request and answers from <see cref="Replies"/> (else an empty object).</summary>
     private sealed class Recorder : ISessionBridge
     {
         public readonly ConcurrentDictionary<string, object> Replies = new();
+        public readonly HashSet<string> Refused = [];
+        /// <summary>The error a method answers with.</summary>
+        public readonly Dictionary<string, int> Errors = [];
         private readonly ConcurrentQueue<(string Method, JsonElement Params)> _sent = new();
         public IReadOnlyList<(string Method, JsonElement Params)> Sent => [.. _sent];
         /// <summary>A request that arrives and whose reply never comes back.</summary>
-        public string? Loses { get; init; }
+        public string? Loses { get; set; }
         public string Host => "stub";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
@@ -206,6 +364,8 @@ public sealed class SecretStoreRelayTests
         {
             _sent.Enqueue((method, JsonSerializer.SerializeToElement(@params ?? new { })));
             if (method == Loses) throw new IOException("the connection ended");
+            if (Errors.TryGetValue(method, out var code)) return Task.FromResult(new JsonRpcResponse(1L, null, new JsonRpcError(code, "error")));
+            if (Refused.Contains(method)) return Task.FromResult(new JsonRpcResponse(1L, null, new JsonRpcError(-32602, "refused")));
             var reply = Replies.TryGetValue(method, out var r) ? r : new { };
             return Task.FromResult(new JsonRpcResponse(1L, JsonSerializer.SerializeToElement(reply), null));
         }
