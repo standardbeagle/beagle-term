@@ -6,7 +6,7 @@
   import { onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { count } from '$lib/utils/formats.svelte';
-  import { accountRoom, cautions, leadSentence, machineRoom, morePieces, moreWords, projectGroups, shownOf } from '$lib/utils/plan-overview';
+  import { accountRoom, severalHosts, cautions, leadSentence, machineRoom, morePieces, moreWords, projectGroups, shownOf } from '$lib/utils/plan-overview';
   import { capitalized, least, notListed } from '$lib/utils/plan-words';
   import { tileState, type PlanPiece, type PlanProject } from '$lib/utils/project-plan';
   import type { PlanAxis } from '$lib/utils/plan-time';
@@ -44,7 +44,7 @@
   const idleAway = $derived(groups.idle.filter(away));
 
   const machines = $derived(projectPlanStore.machines.map((m) => machineRoom(m, now)));
-  const accounts = $derived(projectPlanStore.accounts.map((a) => accountRoom(a, now)));
+  const accounts = $derived(projectPlanStore.accounts.map((a, _, all) => accountRoom(a, now, severalHosts(all))));
 
   /** Projects whose every piece is shown, and resting ones whose pieces are. */
   const whole = new SvelteSet<string>();

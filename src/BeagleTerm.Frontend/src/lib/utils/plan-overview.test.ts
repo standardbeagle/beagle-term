@@ -3,8 +3,8 @@ import { DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PAPERKITE, SECOND, TIDEPOOL, WEEK_
 import { PLAN_PAGES_HERE } from '$lib/stores/plan-view.svelte';
 import { resolveFormats, useFormats, viewerFormats } from './formats.svelte';
 import { windowKeyOf } from './rail-projects';
-import { accountRoom, attentionAct, attentionWords, cautions, leadSentence, machineRoom, moreWords, onHost, pieceWho, projectGroups, railStatus, shownOf, waitsOn } from './plan-overview';
-import { mergeOverviews, silentHosts, sourcesOf, type PlanOverview, type PlanProject } from './project-plan';
+import { accountRoom, attentionAct, attentionWords, cautions, leadSentence, machineRoom, moreWords, onHost, pieceWho, projectGroups, railStatus, severalHosts, shownOf, waitsOn } from './plan-overview';
+import { mergeAccounts, mergeOverviews, silentHosts, sourcesOf, type PlanOverview, type PlanProject } from './project-plan';
 
 const before = viewerFormats();
 const PAPERKITE_HERE = windowKeyOf(PAPERKITE, LOCAL);
@@ -154,6 +154,15 @@ describe('the room', () => {
     expect(a(WEEK_RUNS_OUT)).toMatchObject({ text: '25% left, refills 19:20' });
     expect(a(WEEK_RUNS_OUT).warn).toMatch(/^Empty 17:20 to 20:20 at this pace, until it refills .+15:20$/);
     expect(a({ leftPct: null })).toMatchObject({ pct: null, text: 'Limit not known' });
+  });
+
+  it('names the host of an account where several hosts have some', () => {
+    const [mine] = mergeAccounts(scenes.normal().accounts);
+    const all = mergeAccounts(scenes.normal().accounts);
+    expect(severalHosts(all)).toBe(true);
+    expect(severalHosts([mine])).toBe(false);
+    expect(accountRoom(mine, NOW, true).text).toMatch(/^This PC: 23% left/);
+    expect(accountRoom({ ...mine, leftPct: null }, NOW, true).text).toBe('This PC: limit not known');
   });
 });
 
