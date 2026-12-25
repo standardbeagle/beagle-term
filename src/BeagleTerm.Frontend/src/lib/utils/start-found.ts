@@ -48,23 +48,22 @@ const SOURCE_NAMES: Record<string, string> = {
 };
 
 const nameOf = (source: string): string => SOURCE_NAMES[source] ?? source;
-const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** What a source has to say for itself; null when its rows say it all, or it is not worth a line. */
 export function noteFor(source: StartSource): StartNote | null {
   const say = (text: string, retry = false): StartNote => ({ source: source.id, text, retry });
   switch (source.state) {
     case 'pending': return say(`Checking ${nameOf(source.id)}...`);
-    case 'timedOut': return say(`${capital(nameOf(source.id))} did not answer in time.`, true);
-    case 'failed': return say(`${capital(nameOf(source.id))} could not be read.`, true);
+    case 'timedOut': return say(`Checking ${nameOf(source.id)} took too long.`, true);
+    case 'failed': return say(`Could not check ${nameOf(source.id)}.`, true);
     case 'nothing':
       if (source.id === 'wsl' && source.reason === 'no-distro')
         return say('No WSL distro is installed. You can use Windows folders now, and distros appear here once you install them.');
       if (source.id === 'agents')
-        return say('No coding agents found. BeagleTerm works with claude, codex, gemini, and others once installed, and installs none itself.');
+        return say('No coding agents found. BeagleTerm works with claude, codex, gemini, and others once you install them. It does not install any itself.');
       return null;
     case 'found':
-      return source.truncated ? say(`More ${nameOf(source.id)} were found than are listed here.`) : null;
+      return source.truncated ? say(`More results were found for ${nameOf(source.id)} than are listed here.`) : null;
     default: return null;
   }
 }

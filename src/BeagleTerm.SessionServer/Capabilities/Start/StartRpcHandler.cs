@@ -50,7 +50,7 @@ internal sealed class StartRpcHandler : CapabilityHandler
             lock (_gate) look = UseLocked(_runs.Find(r => r.Run.Id == runId));
             if (look is null)
             {
-                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "This look is no longer kept. Start a new one.",
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "This check is no longer available. Start a new one.",
                     new { reason = UnknownRun }, ct);
                 return;
             }
@@ -75,7 +75,7 @@ internal sealed class StartRpcHandler : CapabilityHandler
         {
             if (!_sources.Any(s => s.Id == retry))
             {
-                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "There is no such source",
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Unknown source",
                     new { reason = UnknownSource }, ct);
                 return;
             }

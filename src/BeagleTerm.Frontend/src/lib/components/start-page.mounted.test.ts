@@ -204,7 +204,7 @@ describe('a desktop with no terminal yet', () => {
     const props = open();
     await settle();
     await connections();
-    expect(host.textContent).toContain('Your terminal is ready.');
+    expect(host.textContent).toContain('Your terminal is ready');
     expect(document.activeElement).toBe(input());
     expect(host.querySelector('.autocomplete-item')).toBeNull();
     await key('Enter');

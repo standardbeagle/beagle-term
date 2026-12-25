@@ -71,10 +71,10 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section class="start-page" data-testid="start-page" aria-labelledby="start-title" bind:this={page} onkeydown={onKeydown}>
-  <h2 id="start-title">Your terminal is ready.</h2>
-  <p class="lead">Type a command, or start with something found on this PC.</p>
+  <h2 id="start-title">Your terminal is ready</h2>
+  <p class="lead">Type a command, or start with something found on this computer.</p>
   {#if entries.length > 0}
-    <h3>Found on this PC</h3>
+    <h3>Found on this computer</h3>
     <ul>
       {#each entries as entry (entry.id)}
         <li>

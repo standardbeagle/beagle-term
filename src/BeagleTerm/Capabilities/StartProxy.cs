@@ -21,15 +21,15 @@ internal sealed class StartProxy(ISessionBridge bridge)
         var response = await bridge.SendRequestAsync(StartCapabilityMethods.Found, request, ct).ConfigureAwait(false);
         if (response.IsError || response.Result is not { } result)
             return new(null, response.Error?.Code == JsonRpcProtocol.MethodNotFound
-                ? "This computer's session server is too old to look for what is here"
-                : "Could not look for what is on this computer", Gone: response.Error?.Code == JsonRpcProtocol.InvalidParams);
+                ? "The session server on this computer is too old to check what is available"
+                : "Could not check what is on this computer", Gone: response.Error?.Code == JsonRpcProtocol.InvalidParams);
         try
         {
             return new(result.Deserialize<StartFoundResponse>(Options) ?? throw new JsonException(), null);
         }
         catch (JsonException)
         {
-            return new(null, "Could not look for what is on this computer");
+            return new(null, "Could not check what is on this computer");
         }
     }
 }

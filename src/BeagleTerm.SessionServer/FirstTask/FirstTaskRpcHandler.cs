@@ -83,7 +83,7 @@ internal sealed class FirstTaskRpcHandler : RpcHandlerBase
     private static async Task<bool> RequireWindowAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (client.TryDeclareWindow(request) && client.IsLocalWindow) return true;
-        await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Only the BeagleTerm window may ask this",
+        await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Only the BeagleTerm window can request this",
             new { reason = "not-window" }, ct);
         return false;
     }

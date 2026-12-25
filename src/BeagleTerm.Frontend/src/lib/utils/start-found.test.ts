@@ -6,22 +6,23 @@ const source = (over: Partial<StartSource>): StartSource => ({ id: 'wsl', state:
 
 describe('what a source says for itself', () => {
   it('never says nothing was found when it could not look', () => {
-    expect(noteFor(source({ state: 'timedOut' }))).toEqual({ source: 'wsl', text: 'WSL did not answer in time.', retry: true });
-    expect(noteFor(source({ id: 'agents', state: 'failed' }))).toEqual({ source: 'agents', text: 'Coding agents could not be read.', retry: true });
+    expect(noteFor(source({ state: 'timedOut' }))).toEqual({ source: 'wsl', text: 'Checking WSL took too long.', retry: true });
+    expect(noteFor(source({ id: 'agents', state: 'failed' }))).toEqual({ source: 'agents', text: 'Could not check coding agents.', retry: true });
   });
 
   it('says it is looking, that there is no WSL distro, and that there are no agents', () => {
     expect(noteFor(source({ state: 'pending' }))?.text).toBe('Checking WSL...');
     expect(noteFor(source({ state: 'nothing', reason: 'no-distro' }))?.text)
       .toBe('No WSL distro is installed. You can use Windows folders now, and distros appear here once you install them.');
-    expect(noteFor(source({ id: 'agents', state: 'nothing' }))?.text).toContain('No coding agents found.');
+    expect(noteFor(source({ id: 'agents', state: 'nothing' }))?.text)
+      .toBe('No coding agents found. BeagleTerm works with claude, codex, gemini, and others once you install them. It does not install any itself.');
   });
 
   it('is silent where the rows say it all, and where there is nothing worth a line', () => {
     expect(noteFor(source({}))).toBeNull();
     expect(noteFor(source({ state: 'nothing' }))).toBeNull();
     expect(noteFor(source({ id: 'ssh', state: 'nothing' }))).toBeNull();
-    expect(noteFor(source({ id: 'ssh', truncated: true }))?.text).toBe('More SSH hosts were found than are listed here.');
+    expect(noteFor(source({ id: 'ssh', truncated: true }))?.text).toBe('More results were found for SSH hosts than are listed here.');
   });
 });
 

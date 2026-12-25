@@ -1,63 +1,77 @@
 # The start page
 
-What a desktop shows while nothing has been run in it: that the terminal is ready, and what was found on this
-computer to start with. Nothing is started or connected until the person chooses it.
+Until something has been run in a desktop, it shows the start page. The page shows that the terminal is ready and lists
+what was found on this computer to start with. Nothing starts or connects until the person chooses it.
 
 | Part | Where |
 | --- | --- |
-| What is found, in what order, with which limits | `src/BeagleTerm.SessionServer/Capabilities/Start/` (`start.found`) |
+| What is found, in what order, and with what limits | `src/BeagleTerm.SessionServer/Capabilities/Start/` (`start.found`) |
 | Forwarding to the page | `StartProxy`, `StartMessageHandler` (`start:found`) |
-| The page | `StartPage.svelte`, its words in `utils/start-found.ts`, its following in `stores/start-look.svelte.ts` |
+| The page | `StartPage.svelte`, its text in `utils/start-found.ts`, update tracking in `stores/start-look.svelte.ts` |
 | Whether the first task has happened | `src/BeagleTerm.SessionServer/FirstTask/` (`firstTask.*`) |
 
 ## What is looked at
 
-The session server reads files, the registry and PATH. It starts no distro, contacts no host, runs no profile and no
-agent.
+The session server reads files, the registry, and PATH. It does not start any distro, contact any host, or run any
+profile or agent. Folders on another computer are left out before anything in them is opened: network shares and
+mapped drives on PATH, as a PowerShell install folder, or in an SSH config's `Include`. An SSH config that is itself on
+one is `failed`. Outside Windows, a mounted network folder cannot be told apart from a local one.
 
 | Source | Read from | Row |
 | --- | --- | --- |
 | `powershell` | `pwsh` on PATH, the installer's registry keys, the Windows PowerShell key | a command line |
 | `wsl` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss`, without Docker Desktop's distros | `wsl://` |
 | `ssh` | `~/.ssh/config`, in file order | `workspace://` |
-| `agents` | the agent programs' names on PATH | a command line |
+| `agents` | agent program names on PATH | a command line |
 
-A source answers `found`, `nothing`, `failed` or `timedOut`. The last two mean its contents are not known, and the page
-says so instead of saying that there is nothing. Each source is read on its own thread, for 5 seconds at most, and
-gives at most 50 rows.
+WSL's registry key lists distros, not WSL itself. When there is no distro to work in, the reason is `no-distro`, also
+when only Docker Desktop's are there. An SSH config is `nothing` only when it does not exist, and is read up to 1 MiB,
+included files counted. Each PowerShell version is one row, even when it is installed twice.
+
+Each source returns `found`, `nothing`, `failed`, or `timedOut`. The last two mean its contents are unknown, so the
+page reports that instead of saying nothing was found. Each source is read on its own thread with a 5-second limit and
+returns at most 50 rows.
 
 ## A look
 
-One page opening is one *look* (a run). The first request starts it and is answered at once; each next one names the
-revision it has and is answered when there is a newer one. For the first 1.5 seconds the rows are kept in the order of
-the sources. After that the look is *settled*: rows keep their places, and a late one joins at the end. Retry reads one
-source again and joins a read that is still going on, so a source that hangs never has two.
+Opening the page starts one *look* (a run). The first request starts the look and is answered right away. Each later
+request includes its current revision and is answered when a newer one is ready. For the first 1.5 seconds, rows stay
+in the order of the sources. After that, the look is *settled*: existing rows keep their places, and late rows are
+added at the end. Retry reads one source again. If a read for that source is still running, retry joins it so a hanging
+source never has two reads running at once.
 
-States: [start-found](../states/start-found.md).
+The session server keeps the eight looks used last. A look that a page is waiting on is not dropped for another page's.
+If a look is dropped, the page starts a new one and keeps its rows until the new ones have their places.
+
+States: [start-found](../states/start-found.md), [start-looks](../states/start-looks.md).
 
 ## The page
 
-The page shows in two places: above the command bar of a desktop whose own local terminal is connected and empty, and
-on a desktop with no terminal. In the second, the input at the bottom is a stand-in for the command bar; the down arrow
-or its button opens the list of connections, and so does typing.
+The page appears in two places: above the command bar on a desktop whose own local terminal is connected and empty, and
+on a desktop with no terminal. In the second case, the input at the bottom stands in for the command bar; the Down
+arrow, its button, or typing opens the list of connections.
 
-The command bar has the keyboard from the start. Tab in an empty bar goes to the rows; there the arrows, Home, End and
-1 to 9 move, Enter starts, and Esc goes back. After `clear` the page stays away.
+The command bar has keyboard focus from the start. Pressing Tab in an empty command bar moves focus to the rows. In the
+rows, the arrow keys, Home, End, and 1 to 9 move selection, Enter starts the selected item, and Esc returns to the
+command bar. Tab goes on from the rows through the Retry buttons to the command bar, and from there to what follows
+it. After `clear`, the page stays hidden.
 
 ## The first task
 
-The first task has happened when a command the person started has finished without an error, or a terminal they started
-has ended, with any exit code. Output alone is not enough. Work an agent, a
-template or a relay started does not count. The local session server keeps that fact (`first-task` in its data
-folder) and decides from it whether the usage-statistics question may show (`firstTask.get` with `unanswered`). The
-session server a task ran on tells only the window that started it (`firstTask.happened`), so the other people of a shared
-host hear nothing. That window notes it with its own computer's session server (`firstTask.note`), which tells every
-window there to ask again (`firstTask.noted`). While the session server cannot say,
-nothing is asked.
+The first task has happened once a command the person started has finished without an error, or a terminal they started
+has ended, with any exit code. Output alone is not enough. Work started by an agent, a template, or a relay does not
+count. The local session server records that fact (`first-task` in its data folder) and uses it to decide whether the
+usage-statistics question can be shown (`firstTask.get` with `unanswered`).
+
+The session server that ran the task tells only the window that started it (`firstTask.happened`), so other people on a
+shared host are not told. That window records it with the session server on its own computer (`firstTask.note`), which
+tells every window there (`firstTask.noted`). Until the session server has said that the question can be shown, it is
+not shown.
 
 States: [first-task-question](../states/first-task-question.md).
 
 ## In tests
 
-`BEAGLE_E2E_START_FOLDER` names a folder that stands in for the computer: `registry.json`, `ssh_config`, `path/`, and
-`answers.json` with a delay in milliseconds or `"fail"` for each source. The installed app ignores it.
+`BEAGLE_E2E_START_FOLDER` names a folder that stands in for the computer. It holds `registry.json`, `ssh_config`,
+`path/`, and `answers.json` (a delay in milliseconds or `"fail"` for each source). The installed app ignores this
+variable.

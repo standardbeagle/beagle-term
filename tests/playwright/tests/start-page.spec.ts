@@ -71,8 +71,8 @@ test.afterAll(() => rmSync(FOLDER, { recursive: true, force: true }));
 test('lists what was found, in order, and connects to none of it', async ({ localPage: page }) => {
   computer();
   await addDesktop(page);
-  await expect(startPage(page).getByRole('heading', { name: 'Your terminal is ready.' })).toBeVisible();
-  await expect(startPage(page)).toContainText('Type a command, or start with something found on this PC.');
+  await expect(startPage(page).getByRole('heading', { name: 'Your terminal is ready', exact: true })).toBeVisible();
+  await expect(startPage(page)).toContainText('Type a command, or start with something found on this computer.');
   await expect.poll(() => rowNames(page)).toEqual(['PowerShell', 'Ubuntu-24.04', 'web', 'build', 'Claude Code', 'Codex']);
   await expect(rows(page).nth(0)).toContainText('7.5.4');
   await expect(rows(page).nth(2)).toContainText('SSH · 192.0.2.10');
@@ -99,8 +99,8 @@ test('a slow source holds nothing up: the others are listed, and it joins at the
 test('a source that never answers says so and can be tried again; a failing one is not "nothing found"', async ({ localPage: page }) => {
   computer({ wsl: 9000, ssh: 'fail' });
   await addDesktop(page);
-  await expect(note(page, 'ssh')).toContainText('SSH hosts could not be read.');
-  await expect(note(page, 'wsl')).toContainText('WSL did not answer in time.', { timeout: 10_000 });
+  await expect(note(page, 'ssh')).toContainText('Could not check SSH hosts.');
+  await expect(note(page, 'wsl')).toContainText('Checking WSL took too long.', { timeout: 10_000 });
   await expect.poll(() => rowNames(page)).toEqual(['PowerShell', 'Claude Code', 'Codex']);
   await shoot(page, 'sources-not-read');
 
@@ -117,7 +117,7 @@ test('says when there is no WSL distro and when there are no agents', async ({ l
   for (const name of ['claude', 'codex']) rmSync(join(FOLDER, 'path', isWindows ? `${name}.exe` : name));
   await addDesktop(page);
   await expect(note(page, 'wsl')).toHaveText('No WSL distro is installed. You can use Windows folders now, and distros appear here once you install them.');
-  await expect(note(page, 'agents')).toContainText('No coding agents found.');
+  await expect(note(page, 'agents')).toHaveText('No coding agents found. BeagleTerm works with claude, codex, gemini, and others once you install them. It does not install any itself.');
 });
 
 test('works from the keyboard alone, and starts the row it is on', async ({ localPage: page }) => {
