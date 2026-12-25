@@ -136,13 +136,16 @@ internal sealed class PowerShellSource(StartComputer computer) : IStartSource
         if (onPath is not null) entries.Add(Entry("pwsh", onPathVersion, "pwsh"));
 
         // Installed side by side with the one PATH finds (a preview, an older one): started in a terminal of its own (<c>/x</c>) by its path.
+        // A version is listed once: two installs of one version are the same thing to start.
+        var listed = new HashSet<string> { onPathVersion ?? "" };
         foreach (var key in computer.Registry?.SubKeys(InstalledKey) ?? [])
         {
             var version = computer.Registry!.Value($@"{InstalledKey}\{key}", "SemanticVersion");
-            if (string.IsNullOrWhiteSpace(version) || version == onPathVersion) continue;
+            if (string.IsNullOrWhiteSpace(version) || listed.Contains(version)) continue;
             var folder = computer.Registry.Value($@"{InstalledKey}\{key}", "InstallLocation") ?? computer.Registry.Value($@"{InstalledKey}\{key}", "InstallDir");
             var file = string.IsNullOrWhiteSpace(folder) ? null : Path.Combine(folder, "pwsh.exe");
             if (file is null || file.Contains('\'') || computer.OnNetwork(file) || !computer.FileExists(file)) continue;
+            listed.Add(version);
             entries.Add(Entry($"pwsh:{version}", version, $"/x '{file}'"));
         }
 

@@ -185,16 +185,20 @@ public sealed class StartSourcesTests : IDisposable
         File.WriteAllText(Path.Combine(_bin, "pwsh.dll"), "7.5.4");
         var preview = Directory.CreateDirectory(Path.Combine(_dir, "7-preview")).FullName;
         File.WriteAllText(Path.Combine(preview, "pwsh.exe"), "never run");
+        var second = Directory.CreateDirectory(Path.Combine(_dir, "7-preview-again")).FullName;
+        File.WriteAllText(Path.Combine(second, "pwsh.exe"), "never run");
         const string key = PowerShellSource.InstalledKey;
         var entries = new PowerShellSource(Computer(new()
         {
             [key + @"\{same}"] = new() { ["SemanticVersion"] = "7.5.4", ["InstallLocation"] = _bin },
             [key + @"\{preview}"] = new() { ["SemanticVersion"] = "7.6.0-preview.4", ["InstallLocation"] = preview },
+            [key + @"\{same preview}"] = new() { ["SemanticVersion"] = "7.6.0-preview.4", ["InstallLocation"] = second },
             [key + @"\{gone}"] = new() { ["SemanticVersion"] = "7.2.0", ["InstallLocation"] = Path.Combine(_dir, "gone") },
             [PowerShellSource.WindowsPowerShellKey] = new() { ["PowerShellVersion"] = "5.1.22621.4391" },
         })).Read().Entries;
 
         Assert.Equal([("PowerShell", "7.5.4"), ("PowerShell", "7.6.0-preview.4"), ("Windows PowerShell", "5.1")], entries.Select(e => (e.Name, e.Version!)));
+        Assert.Distinct(entries.Select(e => e.Id));
         Assert.Equal(["pwsh", $"/x '{Path.Combine(preview, "pwsh.exe")}'", "powershell"], entries.Select(e => e.Command!));
     }
 
