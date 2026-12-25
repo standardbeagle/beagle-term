@@ -238,7 +238,7 @@ internal static class TmanExec
             catch (OperationCanceledException)
             {
                 timedOut = true;
-                try { process.Kill(entireProcessTree: true); } catch (Exception kx) when (kx is InvalidOperationException or Win32Exception) { }
+                try { process.Kill(entireProcessTree: true); } catch (Exception kx) when (kx is InvalidOperationException or Win32Exception or AggregateException) { }
             }
             var e = "";
             try
@@ -312,7 +312,7 @@ internal static class TmanExec
             catch (OperationCanceledException)
             {
                 timedOut = true;
-                try { process.Kill(entireProcessTree: true); } catch (Exception kx) when (kx is InvalidOperationException or Win32Exception) { }
+                try { process.Kill(entireProcessTree: true); } catch (Exception kx) when (kx is InvalidOperationException or Win32Exception or AggregateException) { }
             }
             string o = "", e = "";
             try
