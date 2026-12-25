@@ -109,6 +109,25 @@ public sealed class WorkPiecesTests
     }
 
     [Fact]
+    public void WhatWasSaidOfAnItem_StaysWithItsBranch_AfterItEnded()
+    {
+        var pieces = Corrected(GitHub("main", Pr(1, "topic"), Pr(2, "other")), [], [Item("a", BacklogStates.Finished, branch: "topic", task: "t1")],
+            Said("task:t1", "item:a", false), Said("pr:2", "item:a", at: 2));
+        var piece = Assert.Single(pieces);
+        Assert.Equal(("branch:topic", 0), (piece.Id, piece.Tasks.Count));
+        Assert.Equal([(1, "branch"), (2, "user")], piece.PullRequests.Select(p => (p.Number, p.By)));
+        Assert.Equal(["v1", "v2"], piece.Corrections.Select(c => c.Version));
+    }
+
+    [Fact]
+    public void ACorrectionThatCannotHold_IsShownWithItsPart()
+    {
+        var pieces = Corrected(GitHub("main", Pr(1, "topic")), [At("%1", "main")], [], Said("pr:1", "terminal:gone"), Said("terminal:%1", "branch:main", at: 2));
+        Assert.Equal(["v1"], pieces.Single(p => p.Id == "branch:topic").Corrections.Select(c => c.Version));
+        Assert.Equal(["v2"], pieces.Single(p => p.Id == "terminal:%1").Corrections.Select(c => c.Version));
+    }
+
+    [Fact]
     public void ACorrectionThatCannotHold_LeavesWhatIsProven()
     {
         var terminals = new[] { At("%1", "main"), At("%2", "main") };

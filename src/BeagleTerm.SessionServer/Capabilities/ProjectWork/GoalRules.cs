@@ -163,13 +163,16 @@ internal static class GoalRules
     public static ILookup<string, GoalPiece> PiecesByGoal(GoalStore.Held held) => held.Links.GroupBy(l => (l.Project, Piece: l.Now ?? l.Piece))
         .Select(g => (g.Key, Last: Last(g)!)).Select(g => (Piece: new GoalPiece(g.Key.Project, g.Key.Piece, g.Last.Version), g.Last.GoalId)).Where(p => p.GoalId is not null).ToLookup(p => p.GoalId!, p => p.Piece, StringComparer.Ordinal);
 
-    /// <summary>The records of backlog items that are proven to work on a branch other than the one that is known.</summary>
+    /// <summary>
+    /// The records of backlog items that are proven to work on a branch other than the one that is known. Where the user put one is
+    /// no proof: it may be taken back, and what is recorded here goes to other hosts.
+    /// </summary>
     public static IReadOnlyList<GoalStore.Move> Moves(IReadOnlyList<WorkPiece> pieces, string project, GoalStore.Held held)
     {
         var recorded = held.Links.Where(l => l.Project == project).Select(l => (l.Piece, l.Now))
             .Concat(held.Suggestions.Where(s => s.Suggestion.Project == project).Select(s => (s.Suggestion.Piece, s.Now)))
             .Where(r => Named(r.Piece, Item)).ToLookup(r => r.Piece, r => r.Now, StringComparer.Ordinal);
-        return recorded.Count == 0 ? [] : [.. pieces.Where(p => Named(p.Id, Branch)).SelectMany(p => p.Backlog.Select(i => Item + i.Id)
+        return recorded.Count == 0 ? [] : [.. pieces.Where(p => Named(p.Id, Branch)).SelectMany(p => p.Backlog.Where(i => i.By != WorkLinkProofs.User).Select(i => Item + i.Id)
             .Where(i => recorded[i].Any(now => now != p.Id)).Select(i => new GoalStore.Move(project, i, p.Id)))];
     }
 

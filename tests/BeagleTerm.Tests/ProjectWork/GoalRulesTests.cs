@@ -157,6 +157,16 @@ public sealed class GoalRulesTests
     }
 
     [Fact]
+    public void WhereTheUserPutAnItem_IsNotRecordedWithItsGoal()
+    {
+        var held = Held(L("item:a", "g", 1));
+        var put = WorkPieces.Build(new GitHubWork(GitHubWorkStates.Ok, DefaultBranch: "main"), new TrackedTasks("ok"), [], [Item(BacklogStates.Queued)],
+            corrections: [new WorkCorrection("p", "item:a", "branch:topic", true, 1, "v1")]);
+        Assert.Equal(("branch:topic", "user"), (Assert.Single(put).Id, put[0].Backlog.Single().By));
+        Assert.Empty(GoalRules.Moves(put, "p", held));
+    }
+
+    [Fact]
     public void ATerminalTheBacklogStarted_IsRecordedByItsItem_AndAnyOtherByItself()
     {
         Assert.Equal("item:a", GoalRules.RecordedBy("terminal:%1", [Item(BacklogStates.Running, "%1")]));

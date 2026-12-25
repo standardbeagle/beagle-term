@@ -206,8 +206,15 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
                 if (target is null && branch is null) throw new GoalStore.Refusal(GoalRefusals.NotFound, "There is no such piece of work now (project.work lists them)");
                 if (proof is not null) return new WorkCorrectionChange(null, []);
             }
-            else if (proof is null) throw new GoalStore.Refusal(GoalRefusals.NotFound, "That does not belong to this piece of work now");
-            else if (proof == WorkLinkProofs.User) belongs = null;
+            else if (proof is null)
+            {
+                // Said before, and its answer was lost.
+                if (_host.Goals.Read().Corrections.FirstOrDefault(c => c.Project == project.Key && c.Part == partAs && c.Piece == pieceAs && !c.Belongs) is { } said)
+                    return new WorkCorrectionChange(said, []);
+                throw new GoalStore.Refusal(GoalRefusals.NotFound, "That does not belong to this piece of work now");
+            }
+            // The piece may have had another name when the part was put there: an item's becomes its branch's.
+            else if (proof == WorkLinkProofs.User && target!.Corrections.LastOrDefault(c => c.Part == partAs && c.Belongs) is { } put) (belongs, pieceAs) = (null, put.Piece);
             else if (!isTask && target!.Branch is null) throw Bad("That is what this piece of work is; put it with another piece instead");
         }
         return Store.Correct(project.Key, partAs, pieceAs, belongs, seen);

@@ -282,7 +282,10 @@ alone, as the goals are, and is kept beside them in `goals.db`.
 - **`belongs` false** takes the part out of that one piece. It is a piece of its own then, until something proves that it belongs
   to another one. Taking away what only the user had put there takes that word back.
 - **An item and the terminal it was started in are one part**, named by the item while it runs.
-- **What cannot hold changes nothing**: a piece that has ended, or parts put to each other in a circle. The proof holds then.
+- **What cannot hold changes nothing**: a piece that has ended, or parts put to each other in a circle. The proof holds then,
+  and the correction stands on the part's own piece, where it can be taken back.
+- **A correction follows an item** to the branch it works on, and stays there after the item has ended, for as long as the
+  backlog lists it.
 - **Kept on one host.** Each host answers for its own terminals and items, and a correction of a pull request or a task is not
   carried to another host that lists the same one. A host keeps 5000; the next is refused as `full`.
 

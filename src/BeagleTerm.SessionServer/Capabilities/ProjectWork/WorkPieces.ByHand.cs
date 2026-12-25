@@ -21,6 +21,8 @@ internal static partial class WorkPieces
         private readonly Dictionary<string, string> _own = new(StringComparer.Ordinal);
         /// <summary>By terminal, the item it was started for: the two are one part.</summary>
         private readonly Dictionary<string, string> _itemOf = new(StringComparer.Ordinal);
+        /// <summary>By item that has ended, the piece its work went on in.</summary>
+        private readonly Dictionary<string, string> _endedIn = new(StringComparer.Ordinal);
         private readonly Dictionary<string, WorkCorrection> _put = new(StringComparer.Ordinal);
         private readonly HashSet<(string Part, string Piece)> _taken = [];
         private readonly List<WorkCorrection> _all;
@@ -35,6 +37,9 @@ internal static partial class WorkPieces
             foreach (var d in drafts.Values)
                 foreach (var part in PartsOf(d))
                     if (_home.TryAdd(part, d.Id)) _own[part] = part;
+            foreach (var d in drafts.Values)
+                foreach (var (item, _) in d.Items)
+                    if (!item.IsActive && !item.IsWaiting) _endedIn.TryAdd(GoalRules.Item + item.Id, d.Id);
             // An item whose terminal is here is known by that terminal, as it is without a branch.
             foreach (var at in drafts.Values.SelectMany(d => d.Terminals).Select(t => t.At).Where(t => !t.Elsewhere))
                 if (_itemOf.TryGetValue(GoalRules.Terminal + at.Terminal.ProcessId, out var item)) _own[item] = GoalRules.Terminal + at.Terminal.ProcessId;
@@ -70,8 +75,8 @@ internal static partial class WorkPieces
                 if (!_put.TryGetValue(at, out var c)) return Proven(at);
                 var to = Named(c.Piece);
                 if (to.StartsWith(GoalRules.Branch, StringComparison.Ordinal)) return to == GoalRules.Branch + _shared ? Proven(at) : to;
-                // What it was put with has ended.
-                if (!_home.ContainsKey(to)) return Proven(at);
+                // What it was put with has ended; the work of an item may go on without it.
+                if (!_home.ContainsKey(to)) return _endedIn.GetValueOrDefault(to) ?? Proven(at);
                 at = to;
             }
             return Proven(part);
@@ -81,7 +86,7 @@ internal static partial class WorkPieces
         private string? Find(string piece)
         {
             var id = Named(piece);
-            return _home.ContainsKey(id) ? PieceOf(id) : _drafts.ContainsKey(id) ? id : null;
+            return _home.ContainsKey(id) ? PieceOf(id) : _drafts.ContainsKey(id) ? id : _endedIn.GetValueOrDefault(id);
         }
 
         /// <summary>Moves each part to its piece. A piece that has only shells and ended items left was that part, and goes.</summary>
@@ -118,10 +123,13 @@ internal static partial class WorkPieces
             return by;
         }
 
-        /// <summary>By piece, the corrections to show with it: on the piece they name, and one that took a part away on that part's piece too.</summary>
+        /// <summary>
+        /// By piece, the corrections to show with it: on the piece they name and on the one the part is in. So one that cannot hold is
+        /// shown too, and can be taken back.
+        /// </summary>
         public ILookup<string, WorkCorrection> Shown() => _all
             .Where(c => IsTask(c) || (_home.ContainsKey(Named(c.Part)) && (!c.Belongs || _put[Named(c.Part)] == c)))
-            .SelectMany(c => new[] { Find(c.Piece), IsTask(c) || c.Belongs ? null : PieceOf(Named(c.Part)) }.OfType<string>().Distinct(StringComparer.Ordinal).Select(p => (Piece: p, Correction: c)))
+            .SelectMany(c => new[] { Find(c.Piece), IsTask(c) ? null : PieceOf(Named(c.Part)) }.OfType<string>().Distinct(StringComparer.Ordinal).Select(p => (Piece: p, Correction: c)))
             .ToLookup(s => s.Piece, s => s.Correction, StringComparer.Ordinal);
     }
 }

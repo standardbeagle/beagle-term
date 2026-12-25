@@ -245,8 +245,9 @@ internal sealed class GoalStore
         if (here?.Belongs == belongs) return new WorkCorrectionChange(here, []);
         var last = isTask || belongs is null ? here : all.OrderByDescending(c => c.At).ThenByDescending(c => c.Version, StringComparer.Ordinal).FirstOrDefault();
         if (seen != last?.Version) throw new Refusal(GoalRefusals.Changed, "What belongs to this work was changed meanwhile");
-        // A task can serve several pieces; anything else is in one, so where it is put now is where it no longer was put before.
-        var gone = all.Where(c => c == here || (belongs == true && !isTask && c.Belongs)).ToList();
+        // A task can serve several pieces; anything else is in one, so where it was put before no longer holds, also when it is taken
+        // out of a piece: it may have been put there under that piece's earlier name.
+        var gone = all.Where(c => c == here || (belongs is not null && !isTask && c.Belongs)).ToList();
         foreach (var c in gone)
             Exec(db, "DELETE FROM corrections WHERE project = $p AND part = $t AND piece = $i", ("$p", project), ("$t", part), ("$i", c.Piece));
         if (belongs is not { } says) return new WorkCorrectionChange(null, gone);

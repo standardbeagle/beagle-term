@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
 using BeagleTerm.SessionServer.Capabilities.ProjectWork;
 using BeagleTerm.SessionServer.Projects;
@@ -24,6 +25,7 @@ public sealed class ProjectGoalsTests : IDisposable
     private readonly ProjectGoalRpcHandler _handler;
     private TimeZoneInfo _zone = TimeZoneInfo.Utc;
     private bool _unplaced;
+    private IReadOnlyList<BacklogItem> _items = [];
     /// <summary>What git takes to answer.</summary>
     private Func<Task> _git = () => Task.CompletedTask;
     private const string Key = "origin:github.com/acme/web";
@@ -48,6 +50,7 @@ public sealed class ProjectGoalsTests : IDisposable
             ];
         },
         Goals = goals,
+        Items = () => _items,
         Zone = () => _zone,
     };
 
@@ -202,8 +205,13 @@ public sealed class ProjectGoalsTests : IDisposable
         string terminal = "terminal:" + _terminal;
         Task<WorkCorrectionChange> Say(string part, string piece, bool? belongs, string? seen) => window.Call<WorkCorrectionChange>("piece.correct", new { project = "web", part, piece, belongs, seen });
 
+        // Until GitHub is read, any branch may be the shared one.
+        await Pieces();
         var taken = (await Say(terminal, "branch:topic", false, null)).Set!;
+        // The answer was lost, and the window asks again.
+        Assert.Equal(taken, (await Say(terminal, "branch:topic", false, null)).Set);
         var piece = Assert.Single(await Pieces());
+        Assert.Equal("bad-request", await window.Reason("piece.correct", new { project = "web", part = terminal, piece = terminal, belongs = false, seen = taken.Version }));
         Assert.Equal((terminal, "user"), (piece.Id, piece.Terminals.Single().By));
         Assert.Equal([taken], piece.Corrections);
 
@@ -218,6 +226,24 @@ public sealed class ProjectGoalsTests : IDisposable
         Assert.Equal([taken], (await Say(terminal, "branch:topic", null, taken.Version)).Removed);
         Assert.Equal("branch:topic", Assert.Single(await Pieces()).Id);
         Assert.Empty(_host.Goals.Read().Corrections);
+    }
+
+    [Fact]
+    public async Task WhatWasPutWithAnItem_IsTakenOutOfTheBranchTheItemWentTo()
+    {
+        await using var window = Window();
+        string terminal = "terminal:" + _terminal;
+        var item = new BacklogItem { Id = "b", Project = Key, ProjectName = "web", Agent = "claude", Prompt = "do it", Title = "Next", State = BacklogStates.Queued, Checkout = "/w/web" };
+        _items = [item];
+        await Pieces();
+        var put = (await window.Call<WorkCorrectionChange>("piece.correct", new { project = "web", part = terminal, piece = "item:b", belongs = true, seen = (string?)null })).Set!;
+        Assert.Equal("item:b", Assert.Single(await Pieces()).Id);
+
+        _items = [item with { State = BacklogStates.Running, Worktree = new BacklogWorktree("/w/b", "next", "abc", "/w/web") }];
+        Assert.Equal(("branch:next", put), (Assert.Single(await Pieces()).Id, Assert.Single((await Pieces())[0].Corrections)));
+        var change = await window.Call<WorkCorrectionChange>("piece.correct", new { project = "web", part = terminal, piece = "branch:next", belongs = false, seen = put.Version });
+        Assert.Equal([put], change.Removed);
+        Assert.Equal("branch:topic", Assert.Single(await Pieces()).Id);
     }
 
     [Theory]
