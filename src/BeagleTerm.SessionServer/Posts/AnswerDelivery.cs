@@ -60,9 +60,11 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// <summary>Whether a <c>notice.waitAction</c> is open on a post now: it will take the answer, so it is not mailed.</summary>
     internal Func<string, bool>? PostWaited { get; set; }
 
-    /// <summary>The post an act on <paramref name="thread"/> of <paramref name="ownerId"/> answers, or null.</summary>
-    internal Post? PostOf(string ownerId, string thread) =>
-        Posts.List(filter: p => p.From.ProcessId == ownerId && p.AnswerThread == thread).LastOrDefault();
+    /// <summary>
+    /// The post an act on <paramref name="thread"/> of <paramref name="ownerId"/> answers, or null: the last one asked there. A
+    /// thread is used again (a plan sent for approval twice), and the first one's words told the asker of an answer long given.
+    /// </summary>
+    internal Post? PostOf(string ownerId, string thread) => Posts.LastIn(ownerId, thread);
 
     /// <summary>
     /// The act goes to the owner's mailbox too, unless a wait open now will take it (no message to take back in the normal case);

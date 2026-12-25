@@ -135,6 +135,22 @@ public sealed class SecretStoreRelayTests
         Assert.Equal(["host:" + Key], item.GetProperty("scopes").EnumerateArray().Select(e => e.GetString()));
     }
 
+    /// <summary>The vault may have the secrets: the program must not hear that the store failed, and make a new key.</summary>
+    [Fact]
+    public async Task AVaultWhoseReplyIsLost_IsNeverReportedAsNotStored()
+    {
+        var vault = new Recorder { Loses = "secret.store" };
+        var host = new Recorder();
+        host.Replies["secret.takeStore"] = new { replace = false, secrets = new[] { new { name = "B2_KEY", value = "v" } } };
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), new Asker(SecretConsentAnswer.Store), () => Task.CompletedTask);
+
+        relay.OnNotification(host, Key, "secret.storeRequested", Request("s1", false, "B2_KEY"));
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.Single(vault.Sent, s => s.Method == "secret.store");
+        Assert.Equal("window-gone", Assert.Single(host.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
+    }
+
     [Fact]
     public async Task ATakeThatFails_IsStillAnswered_SoTheCallerIsNotLeftWaiting()
     {
@@ -180,6 +196,8 @@ public sealed class SecretStoreRelayTests
         public readonly ConcurrentDictionary<string, object> Replies = new();
         private readonly ConcurrentQueue<(string Method, JsonElement Params)> _sent = new();
         public IReadOnlyList<(string Method, JsonElement Params)> Sent => [.. _sent];
+        /// <summary>A request that arrives and whose reply never comes back.</summary>
+        public string? Loses { get; init; }
         public string Host => "stub";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
@@ -187,6 +205,7 @@ public sealed class SecretStoreRelayTests
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
             _sent.Enqueue((method, JsonSerializer.SerializeToElement(@params ?? new { })));
+            if (method == Loses) throw new IOException("the connection ended");
             var reply = Replies.TryGetValue(method, out var r) ? r : new { };
             return Task.FromResult(new JsonRpcResponse(1L, JsonSerializer.SerializeToElement(reply), null));
         }

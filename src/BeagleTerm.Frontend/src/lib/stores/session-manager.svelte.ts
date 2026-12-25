@@ -1,7 +1,7 @@
 import { flushSync } from 'svelte';
 import { userOpened } from './user-open';
 import { request, tryRequest, RpcError } from '$lib/stores/rpc';
-import { send, on, onConnectionChange } from '$lib/stores/messages';
+import { on, onConnectionChange } from '$lib/stores/messages';
 import { onSessionManagerGone } from '$lib/stores/session-manager-gone';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { ConnectionKind, SessionManagerState, SessionManagerModel } from '$lib/types/session-models';
@@ -302,8 +302,11 @@ function createSessionManagerStore() {
     }
   }
 
-  function reconnect(sessionManagerId: string): void {
-    send('sm:reconnect', { sessionManagerId });
+  /** Asks for the session again: a Cancel still waiting to be confirmed no longer ends it (reconnect-after-cancel). */
+  async function reconnect(sessionManagerId: string): Promise<{ ok: true } | { ok: false; message: string }> {
+    clearCancelTimer(sessionManagerId);
+    const r = await tryRequest('sm:reconnect', { sessionManagerId });
+    return r.ok ? { ok: true } : { ok: false, message: r.error.message };
   }
 
   /**
@@ -709,6 +712,7 @@ function createSessionManagerStore() {
     createSessionManager,
     adoptSessionManager,
     reconnect,
+    askedAgain: clearCancelTimer,
     cancelReconnect,
     disconnect,
     getStateForProcess,

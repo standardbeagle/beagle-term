@@ -1,3 +1,4 @@
+using BeagleTerm.Pty.Transport;
 using System.Text.Json;
 using BeagleTerm.App.Capabilities;
 using BeagleTerm.Utilities;
@@ -43,6 +44,16 @@ internal sealed class ModuleMessageHandler : IMessageHandler
     /// The proxy for the manager the request NAMES. A request that changes a host must say which
     /// host; there is no default to fall back to.
     /// </summary>
+    /// <summary>
+    /// <see cref="NamedProxyForAsync"/> for what changes the module folder. The daemon does that work itself, so a session
+    /// on another host than its daemon would have its modules installed on, or deleted from, this computer.
+    /// </summary>
+    private Task<SessionRuntimeProxy> FolderProxyForAsync(RequestIds ids)
+    {
+        if (ids.RoutingSessionId is { } named) HostWorkUnavailableException.ThrowIfRefused(_resolver.RouteFor(named).Config);
+        return NamedProxyForAsync(ids);
+    }
+
     private Task<SessionRuntimeProxy> NamedProxyForAsync(RequestIds ids)
         => ids.RoutingSessionId is { } named
             ? _resolver.GetProxyAsync(named)
@@ -141,7 +152,7 @@ internal sealed class ModuleMessageHandler : IMessageHandler
             // Update is "install the gallery's latest", through the panel's own installer.
             // It used to be Update-Module, which knows only what Install-Module installed — so
             // it refused every module the panel itself had put there.
-            var proxy = await NamedProxyForAsync(ids);
+            var proxy = await FolderProxyForAsync(ids);
             var installed = await InstalledVersionsAsync(proxy);
             var latest = await ResolveGalleryPackageAsync(name, version: null);
             if (installed.TryGetValue(name, out var have)
@@ -186,7 +197,7 @@ internal sealed class ModuleMessageHandler : IMessageHandler
             var path = payload.TryGetProperty("path", out var pathElement) && pathElement.ValueKind == JsonValueKind.String
                 ? pathElement.GetString()
                 : null;
-            var proxy = await NamedProxyForAsync(ids);
+            var proxy = await FolderProxyForAsync(ids);
             var result = await proxy.RemoveModuleAsync(name, version, path);
             SendOperationResult("modules:remove:result", ids, proxy.SessionManagerId, name, result);
         }
@@ -232,7 +243,7 @@ internal sealed class ModuleMessageHandler : IMessageHandler
         {
             // Resolve the owning session BEFORE downloading: a request that names no reachable
             // host has nowhere to install to, and must not report anything else.
-            var proxy = await NamedProxyForAsync(ids);
+            var proxy = await FolderProxyForAsync(ids);
             var installed = await InstalledVersionsAsync(proxy);
             var outcome = await InstallWithDependenciesAsync(proxy, name, version, installed);
             Reply("modules:install:result", ids, proxy.SessionManagerId, new Dictionary<string, object?>

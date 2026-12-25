@@ -439,7 +439,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         catch (Exception ex)
         {
             DiagnosticLog.Log($"acp:agents failed for sm={sessionManagerId}: {ex}");
-            _sender.ReplyError("acp:agents", ids, AgentsFailedError);
+            _sender.ReplyError("acp:agents", ids, ex is BeagleTerm.Pty.Transport.HostWorkUnavailableException ? ErrorSanitizer.ForClient(ex) : AgentsFailedError);
         }
     }
 

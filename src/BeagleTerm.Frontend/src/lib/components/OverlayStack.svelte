@@ -234,7 +234,7 @@
     const smId = activeSessionManagerId;
     if (!smId) return;
     if (activeConnectionKey) void hostActs.reconnectHost(activeConnectionKey, smId);
-    else sessionManagerStore.reconnect(smId);
+    else void sessionManagerStore.reconnect(smId);
   }
 
   function cancelFromBanner() {

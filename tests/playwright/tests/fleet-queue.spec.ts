@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { textarea, isWindows } from '../fixtures';
+import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 /**
@@ -63,7 +63,9 @@ test.describe('fleet queue controls (fake tman)', () => {
     fs.writeFileSync(scenario, JSON.stringify({ queueControls: true }));
   });
 
-  test.afterAll(() => {
+  test.afterAll(async () => {
+    // The tile the notice was posted from: left in its tab, the next spec's reset cannot clear it.
+    await closeAllSessions();
     // Back to "no tman", so the next spec's claude is not gated.
     for (const f of [scenario, commandsLog, queueState, path.join(stateDir, 'ended.json')]) fs.rmSync(f, { force: true });
   });
