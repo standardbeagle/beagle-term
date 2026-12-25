@@ -35,5 +35,9 @@ describe('tabLayout: the words go where they fit', () => {
   // Desktops, Projects, Inbox and More: 226 px with their padding.
   const tabs = [54, 48, 34, 26].map((labelWidth) => ({ labelWidth, countWidth: 0 }));
   it.each([[226, 300, 'beside'], [225, 300, 'line'], [225, 226, 'line'], [225, 225, 'icons']])(
-    '%i px beside the buttons, %i px on a line: %s', (beside, line, want) => expect(tabLayout(tabs, beside, line)).toBe(want));
+    '%i px beside the buttons, %i px on a line: %s', (beside, line, want) => expect(tabLayout(tabs, beside, line, true)).toBe(want));
+  it('stays on one line, as icons, while no tab is put away', () => {
+    expect(tabLayout(tabs, 225, 300, false)).toBe('icons');
+    expect(tabLayout(tabs, 226, 300, false)).toBe('beside');
+  });
 });

@@ -22,13 +22,14 @@
 
   /**
    * Where the words go: beside the header's buttons, on a line of their own under them, or nowhere (icons). Decided
-   * from the header's width and never from the bar's, which the answer changes.
+   * from the header's width and never from the bar's, which the answer changes. The second line is for a bar the user
+   * put tabs away from (`ownLine`): with all of them in it, the header stays as it always was.
    */
   export function tabLayout(
-    tabs: { labelWidth: number; countWidth: number }[], beside: number, line: number
+    tabs: { labelWidth: number; countWidth: number }[], beside: number, line: number, ownLine: boolean
   ): 'beside' | 'line' | 'icons' {
     if (!lensesNeedIcons(tabs, beside)) return 'beside';
-    return lensesNeedIcons(tabs, line) ? 'icons' : 'line';
+    return !ownLine || lensesNeedIcons(tabs, line) ? 'icons' : 'line';
   }
 
   /**
@@ -108,7 +109,7 @@
     const line = header.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0) - BAR_PADDING;
     const beside = [...header.children].reduce(
       (left, el) => (el === wrapEl ? left : left - (el as HTMLElement).offsetWidth - gap), line);
-    layout = tabLayout(tabs, beside, line);
+    layout = tabLayout(tabs, beside, line, !!more);
   }
 
   onMount(() => {

@@ -7,6 +7,7 @@ import type { Page } from '@playwright/test';
 import { join } from 'node:path';
 import { test, expect } from '../fixtures/shared';
 import { desktopSidebar, resetAppState } from '../fixtures';
+import { fixedDesktops, fixedTerminals, routeFixedHost } from '../fixtures/fixed-desktop';
 
 const bar = (page: Page) => page.getByTestId('rail-lenses');
 const tab = (page: Page, id: string) => bar(page).locator(`[data-lens="${id}"]`);
@@ -26,6 +27,7 @@ async function picture(page: Page, name: string) {
   if (!dir) return;
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(500); // the colours fade over
     await page.screenshot({ path: join(dir, `${name}-${scheme}.png`), animations: 'disabled' });
   }
 }
@@ -114,4 +116,31 @@ test('in a narrow window the panel stays inside it', async ({ localPage: page })
   await page.setViewportSize({ width: 390, height: 800 });
   await picture(page, '5-narrow');
   await page.keyboard.press('Escape');
+});
+
+test('with nothing arranged the header is the one line it always was, at every width', async ({ browser, baseURL }) => {
+  test.setTimeout(180_000);
+  for (const width of [180, 264, 350, 420]) {
+    const context = await browser.newContext({ baseURL, viewport: { width: 1400, height: 900 } });
+    try {
+      const page = await context.newPage();
+      const now = Date.now();
+      await routeFixedHost(page, { terminals: fixedTerminals(now).slice(0, 5), desktops: fixedDesktops(now), seen: [],
+        prefs: { 'sidebar.width': String(width), 'sidebar.introSeen': 'true' } });
+      await page.goto('/');
+      await expect(tab(page, 'inbox')).toBeVisible({ timeout: 60_000 });
+      await expect.poll(async () => Math.round((await desktopSidebar(page).boundingBox())!.width)).toBe(width);
+      const header = page.locator('nav.sidebar .sidebar-header');
+      const at = await header.evaluate((h) => ['.lens', '.new-btn'].map((s) => {
+        const r = h.querySelector(s)!.getBoundingClientRect();
+        return (r.top + r.bottom) / 2;
+      }));
+      expect(Math.abs(at[0] - at[1]), `${width}px`).toBeLessThan(4);
+      await expect.poll(() => lenses(page)).toEqual(['inbox', 'sessions', 'projects', 'backlog', 'fleet']);
+      const dir = process.env.BEAGLE_E2E_RAIL_PICTURES;
+      if (dir) await header.screenshot({ path: join(dir, `header-${width}.png`), animations: 'disabled' });
+    } finally {
+      await context.close();
+    }
+  }
 });
