@@ -5,10 +5,14 @@
  * summary are tested without a component.
  */
 import type { ActivityState } from './activity-state';
-import { outcomeAlerts, parseRunOutcome, type RunOutcome } from './run-outcome';
+import { CUT_OFF_WORDS, outcomeAlerts, parseRunOutcome, type RunOutcome } from './run-outcome';
 
 export type CheckKind = 'build' | 'test' | 'lint';
-export type CheckState = 'running' | 'passed' | 'failed' | 'cancelled';
+/** `cut-off`: the session server went while it ran. Ended without a result, not run again, and not a failure. */
+export type CheckState = 'running' | 'passed' | 'failed' | 'cancelled' | 'cut-off';
+
+/** A state as the user reads it. */
+export const checkStateWords = (state: CheckState): string => (state === 'cut-off' ? CUT_OFF_WORDS : state);
 
 export interface CheckDiagnostic {
   file?: string | null;
@@ -116,14 +120,15 @@ export function checkActivityState(run: Pick<CheckRun, 'state' | 'outcome'>): Ac
 /** "2 errors · 1 warning", "2 failed · 10 passed", "passed": what a row says after its name. */
 export function countsLabel(run: CheckRun): string {
   const c = run.counts;
-  const parts: string[] = [];
+  // What it had counted before it was cut off is no result: that it was cut off comes first.
+  const parts: string[] = run.state === 'cut-off' ? [CUT_OFF_WORDS] : [];
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   if (c.errors) parts.push(plural(c.errors, 'error', 'errors'));
   if (c.warnings) parts.push(plural(c.warnings, 'warning', 'warnings'));
   if (c.failed) parts.push(`${c.failed} failed`);
   if (c.passed) parts.push(`${c.passed} passed`);
   if (c.skipped) parts.push(`${c.skipped} skipped`);
-  if (parts.length === 0) return run.state === 'running' ? 'running' : run.state;
+  if (parts.length === 0) return checkStateWords(run.state);
   return parts.join(' · ');
 }
 
@@ -145,13 +150,13 @@ export function compactSummary(runs: readonly CheckRun[]): string {
 }
 
 function rank(r: CheckRun): number {
-  return r.state === 'running' ? 3 : r.state === 'failed' ? 2 : r.state === 'cancelled' ? 0 : 1;
+  return r.state === 'running' ? 3 : r.state === 'failed' ? 2 : r.state === 'cancelled' || r.state === 'cut-off' ? 0 : 1;
 }
 
 function mark(r: CheckRun): string {
   switch (r.state) {
     case 'running': return '…';
-    case 'cancelled': return '–';
+    case 'cancelled': case 'cut-off': return '–';
     case 'passed': return r.counts.warnings ? `✓ ${r.counts.warnings}⚠` : '✓';
     default: {
       // The machinery failed (the daemon says it alerts): the one ✗.

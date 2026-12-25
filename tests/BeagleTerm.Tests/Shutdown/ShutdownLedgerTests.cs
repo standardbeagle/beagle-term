@@ -11,8 +11,8 @@ namespace BeagleTerm.Tests.Shutdown;
 
 /// <summary>
 /// <see cref="ShutdownLedger"/>: what a stop or replace cut off, recorded by the daemon that goes (state at the
-/// announcement) and decided on by the daemon that comes next — restart unless not re-runnable, continue an agent
-/// unless it was idle — taken once by the restart that names it.
+/// announcement) and decided on by the daemon that comes next — what comes back by itself is <see cref="ComesBack"/>'s
+/// rule, and an agent is told to continue unless it was idle — taken once by the restart that names it.
 /// </summary>
 public sealed class ShutdownLedgerTests : IDisposable
 {
@@ -28,8 +28,9 @@ public sealed class ShutdownLedgerTests : IDisposable
     private ShutdownLedger Daemon(string instance, TimeProvider? time = null) =>
         new(PathOf, instance, time) { AutoRestart = true, ExtraNoRerun = "" };
 
-    private static LedgerTerminal Agent(string id, string state) => new(id, state, "claude", "claude --model opus");
-    private static LedgerTerminal Command(string id, string line, bool once = false) => new(id, ActivityClassifier.Working, null, line, once);
+    private static LedgerTerminal Agent(string id, string state) => new(id, state, "claude", "claude --model opus") { KnownConversation = true };
+    private static LedgerTerminal Command(string id, string line, bool once = false, bool rerun = false) =>
+        new(id, ActivityClassifier.Working, null, line, once) { Rerun = rerun };
 
     [Fact]
     public void TheRecord_SurvivesTheReplace_AndIsTakenExactlyOnce()
@@ -89,30 +90,38 @@ public sealed class ShutdownLedgerTests : IDisposable
         Assert.True(Daemon("new").Peek("p-1")!.Continue);
     }
 
-    [Fact]
-    public void ACommand_IsReRun_ButNeverContinued()
+    /// <summary>The one rule: what comes back by itself after a stop, and as what.</summary>
+    [Theory]
+    [InlineData("pwsh", null, false, false, true, "shell")]
+    [InlineData("./release.sh", null, false, false, false, "none")]
+    [InlineData("npm run dev", null, true, false, false, "asked")]
+    [InlineData("claude -p publish-it", "claude", false, true, false, "conversation")]
+    [InlineData("claude -p publish-it", "claude", false, false, false, "none")]
+    [InlineData("claude -p publish-it", "claude", true, true, false, "conversation")] // resumed: its first prompt is not sent again
+    public void OnlyShellsConversationsAndWhatWasAskedFor_ComeBack(string line, string? agent, bool rerun, bool conversation, bool shell, string back)
     {
-        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Command("p-1", "tman gate")]);
-        var d = Daemon("new").Peek("p-1")!;
-        Assert.True(d.Restart);
-        Assert.False(d.Continue);
-        Assert.Equal("cut-off", d.Why);
+        Daemon("old").Record(ShutdownPlanner.ActionReplace,
+            [new LedgerTerminal("p-1", ActivityClassifier.Unknown, agent, line) { Rerun = rerun, KnownConversation = conversation, PlainShell = shell }]);
+        var next = Daemon("new");
+        var d = next.Peek("p-1")!;
+        Assert.Equal((back, back != "none"), (d.Back, d.Restart));
+        var wire = System.Text.Json.JsonSerializer.SerializeToElement(d.Wire());
+        Assert.Equal((back, back != "none"), (wire.GetProperty("back").GetString(), wire.GetProperty("restart").GetBoolean()));
+        if (agent is null) Assert.False(d.Continue);
+        // "Run again" at a press still finds the record.
+        Assert.NotNull(next.Take("p-1"));
     }
 
-    /// <summary>
-    /// The 2026-12-07 replace recorded a shell as <c>state=unknown agent=-</c> (agy at its first screen): a terminal that
-    /// is not an agent and whose state nobody could read is restarted all the same — re-running is the rule unless it
-    /// is not re-runnable — and only never continued.
-    /// </summary>
-    [Fact]
-    public void AnUnknownStateShell_IsRestarted_NotContinued()
+    /// <summary>A record the server before this rule wrote says nothing of shells or wishes: only an agent is brought back from one.</summary>
+    [Theory]
+    [InlineData("\"Agent\":\"claude\"", true)]
+    [InlineData("\"Agent\":null", false)]
+    [InlineData("\"Agent\":null,\"ShellResume\":[\"claude\",\"--resume\",\"c-1\"]", false)] // an agent ran in it: a script can start one too
+    public void ARecordFromAnOlderServer_StartsNoCommand(string agent, bool back)
     {
-        Daemon("old").Record(ShutdownPlanner.ActionReplace, [new LedgerTerminal("p-1", ActivityClassifier.Unknown, null, "agy")]);
-        var d = Daemon("new").Peek("p-1")!;
-        Assert.True(d.Restart);
-        Assert.False(d.Continue);
-        Assert.Equal("cut-off", d.Why);
-        Assert.True(System.Text.Json.JsonSerializer.SerializeToElement(d.Wire()).GetProperty("restart").GetBoolean());
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(PathOf, $$$"""{"p-1":{"Cut":"old","Action":"replace","State":"working",{{{agent}}},"RecordedAt":"{{{DateTimeOffset.UtcNow:O}}}"}}""");
+        Assert.Equal(back, Daemon("new").Peek("p-1")!.Restart);
     }
 
     [Fact]
@@ -133,9 +142,18 @@ public sealed class ShutdownLedgerTests : IDisposable
     [InlineData("fleet-run --cores 8 -- tman push-win")]
     [InlineData("gh pr merge 85 --squash")]
     [InlineData("tman run --name x -- npm publish")]
-    public void ADeployOrPush_IsNotReRun(string line)
+    [InlineData("git -C ../repo push")]
+    [InlineData("git --no-pager push origin")]
+    [InlineData("gh -R o/r pr merge 85")]
+    [InlineData("kubectl --context prod apply -f x.yaml")]
+    [InlineData("terraform apply")]
+    [InlineData("yarn npm publish")]
+    [InlineData("npm run deploy")]
+    [InlineData("./deploy.sh prod")]
+    [InlineData("bash scripts/publish-windows.sh")]
+    public void ADeployOrPush_IsNotReRun_EvenWhenAsked(string line)
     {
-        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Command("p-1", line)]);
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Command("p-1", line, rerun: true)]);
         var d = Daemon("new").Peek("p-1")!;
         Assert.False(d.Restart);
         Assert.Equal("not-rerunnable", d.Why);
@@ -146,23 +164,121 @@ public sealed class ShutdownLedgerTests : IDisposable
     [InlineData("git status")]
     [InlineData("git pushd-helper")]
     [InlineData("pnpm vitest")]
-    public void TestsBuildsAndLookalikes_AreReRun(string line) =>
+    [InlineData("git log -- push")]
+    [InlineData("dotnet test --filter Redeploys")]
+    public void TestsBuildsAndLookalikes_MayBeAskedFor(string line) =>
         Assert.Null(RerunPolicy.NotRerunnable(line, extra: ""));
 
     [Fact]
     public void ExtraPatterns_AndRunOnce_AreNotReRun()
     {
         Assert.Equal("make deploy", RerunPolicy.NotRerunnable("make deploy PROD=1", extra: "make deploy; kubectl apply"));
-        Daemon("old").Record(ShutdownPlanner.ActionStop, [Command("p-1", "./migrate.sh", once: true)]);
+        Daemon("old").Record(ShutdownPlanner.ActionStop, [Command("p-1", "./migrate.sh", once: true, rerun: true)]);
         var d = Daemon("new").Peek("p-1")!;
         Assert.False(d.Restart);
         Assert.Equal("run-once", d.Why);
     }
 
+    /// <summary>
+    /// A line held for a terminal (another agent's resume, offered behind what runs there) does not make that terminal a
+    /// shell: a command that holds one is still a command, at a crash and at a stop.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "none")]
+    [InlineData(true, "shell")]
+    public void AHeldLine_DoesNotMakeACommandAShell(bool shell, string back)
+    {
+        string[] line = ["claude", "--resume", "c-1"];
+        var cut = new LedgerDecision("p-0", true, false, "x", "older", ShutdownPlanner.ActionStop) { ShellResume = line };
+        var crashed = Daemon("old");
+        crashed.Hold("p-1", new HeldShellResume(cut, line), shell);
+        Assert.Equal(back, Daemon("new").Peek("p-1")!.Back);
+
+        crashed.Record(ShutdownPlanner.ActionStop, [new LedgerTerminal("p-1", ActivityClassifier.Working, null, "x") { PlainShell = shell }]);
+        Assert.Equal(back, Daemon("new").Peek("p-1")!.Back);
+    }
+
+    /// <summary>The same when the next run of a cut-off terminal takes its record and holds the line.</summary>
+    [Theory]
+    [InlineData(false, "none")]
+    [InlineData(true, "shell")]
+    public void ATakenLine_IsHeldForWhatRunsNow(bool shell, string back)
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionStop,
+            [new LedgerTerminal("p-1", ActivityClassifier.Working, "claude", "x") { PlainShell = shell, ShellResume = ["claude", "--resume", "c-1"] }]);
+        Assert.NotNull(Daemon("new").Take("p-1", heldBy: "p-2", heldByShell: shell));
+        Assert.Equal(back, Daemon("third").Peek("p-2")!.Back);
+    }
+
+    /// <summary>A server that died after it wrote its records may have ended nothing: what runs on is not cut off.</summary>
+    [Fact]
+    public void WhatStillRuns_LosesItsRecord()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionStop, [Command("p-1", "npm run dev", rerun: true), Command("p-2", "npm run dev", rerun: true)]);
+        var next = Daemon("new");
+        next.DropTakenOver("p-1");
+        next.DropTakenOver("p-unknown");
+        Assert.Null(next.Peek("p-1"));
+        Assert.True(next.Peek("p-2")!.Restart);
+    }
+
+    /// <summary>A window is not told to start one that may still run where this server does not hold it.</summary>
+    [Fact]
+    public void AWindow_StartsNothingThatMayStillRun()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionStop, [Command("p-1", "npm run dev", rerun: true), Command("p-2", "npm run dev", rerun: true)]);
+        var next = Daemon("new");
+        next.MayStillRun = () => d => d.ProcessId == "p-1";
+        var wire = System.Text.Json.JsonSerializer.SerializeToElement(next.Wire(["p-1", "p-2"]));
+        Assert.False(wire.GetProperty("p-1").GetProperty("restart").GetBoolean());
+        Assert.True(wire.GetProperty("p-2").GetProperty("restart").GetBoolean());
+        Assert.NotNull(next.Peek("p-1")); // the user can still press Run again
+    }
+
+    /// <summary>
+    /// The server before this one ends its chats on its way out, so a window that asks earlier waits for that instead of
+    /// hearing that nothing comes back, which it takes as the last word.
+    /// </summary>
+    [Fact]
+    public async Task AWindow_IsAnsweredOnceTheServerThatCutItOffIsGone()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionStop, [Command("p-1", "npm run dev", rerun: true)]);
+        var next = Daemon("new");
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        next.MayStillRun = () => { var runs = !exited.Task.IsCompleted; return d => d.Cut == "old" && runs; };
+        next.WhenGone = (cut, ct) => cut == "old" ? exited.Task.WaitAsync(ct) : Task.CompletedTask;
+        await next.WhenGoneAsync(["p-unknown"], CancellationToken.None).WaitAsync(TestTimeouts.Hang); // nothing to wait for
+
+        var asked = next.WhenGoneAsync(["p-1"], CancellationToken.None);
+        Assert.False(asked.IsCompleted);
+        Assert.False(Restarts());
+        exited.SetResult();
+        await asked.WaitAsync(TestTimeouts.Hang);
+        Assert.True(Restarts());
+
+        bool Restarts() => System.Text.Json.JsonSerializer.SerializeToElement(next.Wire(["p-1"])).GetProperty("p-1").GetProperty("restart").GetBoolean();
+    }
+
+    /// <summary>
+    /// Who may go on as a cut-off terminal: a window, the server itself, or the very same command. Another program would
+    /// otherwise answer for an operation somebody waits for.
+    /// </summary>
+    [Fact]
+    public void ARecord_IsForAWindowOrTheSameCommand()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionStop, [Command("p-1", "npm run dev") with { StartedAs = TileStarts.DigestOf("npm", ["run", "dev"]) }, Command("p-2", "x")]);
+        var next = Daemon("new");
+        var d = next.Peek("p-1")!;
+        Assert.True(d.MayBeTakenBy(false, "npm", ["run", "dev"]));
+        Assert.False(d.MayBeTakenBy(false, "curl", ["example.test"]));
+        Assert.True(d.MayBeTakenBy(true, "curl", ["example.test"]));
+        Assert.False(next.Peek("p-2")!.MayBeTakenBy(false, "x", [])); // an older server's record does not say what it was
+    }
+
     [Fact]
     public void SwitchedOff_NothingRestartsByItself()
     {
-        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Command("p-1", "tman gate")]);
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Command("p-1", "npm run dev", rerun: true)]);
         var next = Daemon("new");
         next.AutoRestart = false;
         var d = next.Peek("p-1")!;
@@ -471,9 +587,9 @@ public sealed class ShutdownLedgerTests : IDisposable
         var (old, taken, _, work) = HoldsALine(aStopRecordedIt: false);
         old.HandOver(ShutdownPlanner.ActionStop, work, new HashSet<string>(["moves"]));
         var next = new HeldShellResume(taken, behind);
-        old.Hold("stays", next, replace: true);
+        old.Hold("stays", next, shell: true, replace: true);
         old.HandoverFailed();
-        old.Hold("stays", next);
+        old.Hold("stays", next, shell: true);
         Assert.Equal(behind, Daemon("third").Peek("stays")!.ShellResume!);
     }
 
@@ -607,7 +723,10 @@ public sealed class ShutdownLedgerTests : IDisposable
         public void Set(string id, string state, string? agent = "claude")
         {
             Live.RemoveAll(t => t.ProcessId == id);
-            Live.Add(new ShutdownTerminal(id, null, id, state, null, agent, agent ?? "make"));
+            Live.Add(new ShutdownTerminal(id, null, id, state, null, agent, agent ?? "make")
+            {
+                Record = new LedgerTerminal(id, state, agent, agent ?? "make") { KnownConversation = agent is not null },
+            });
         }
     }
 
@@ -625,7 +744,9 @@ public sealed class ShutdownLedgerTests : IDisposable
         var announced = await planner.AnnounceAsync(new ShutdownRequest(ShutdownPlanner.ActionReplace, "update", TimeSpan.FromSeconds(30),
             WhenIdle: false, Immediately: false, ReplaceWith: null, RequestedBy: "window"));
         // The note says what happens after, so a parked agent does not wait on the event stream for ever.
-        Assert.Contains("restarts this terminal by itself", ShutdownPlanner.NoteText(announced.Plan, comesBack: true));
+        var note = ShutdownPlanner.NoteText(announced.Plan, comesBack: true);
+        Assert.Contains("resumes its conversation by itself", note);
+        Assert.Contains("Commands are not run again", note);
 
         // The note makes the agent park; the build is stopped by the user during the wait.
         host.Set("agent", ActivityClassifier.Idle);

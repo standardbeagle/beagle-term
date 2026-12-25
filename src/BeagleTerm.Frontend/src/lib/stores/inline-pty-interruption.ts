@@ -17,7 +17,8 @@
 import type { Execution } from '$lib/types';
 import type { ResumeTarget } from './resume-records';
 import { interruptions } from './interruptions.svelte';
-import { parseContinuable, parseResumable, type RestartChoice, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
+import { parseContinuable, parseResumable, returnsBy, type RestartChoice, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
+import { pressRunsAgain } from '$lib/utils/run-again';
 
 export interface ProcessInterruptedPayload {
   sessionManagerId?: string;
@@ -45,9 +46,9 @@ export interface InlinePtyInterruptionDeps {
   dropFromReverify(sessionId: string): void;
   /** Retires the session's layout record — the user's Dismiss. */
   forgetRecord(sessionId: string): void;
-  /** Starts a fresh inline terminal under `ownerProcessId`, saying whether it did. */
+  /** Starts a fresh inline terminal under `ownerProcessId`, saying whether it did. `byItself`: see `RestartRecord.byItself`. */
   spawnInline(ownerProcessId: string, commandLine: string, sessionManagerId?: string, sessionId?: string,
-    choice?: RestartChoice): RestartResult | Promise<RestartResult>;
+    choice?: RestartChoice, byItself?: boolean): RestartResult | Promise<RestartResult>;
   /** Runs a recorded OSC 7577 resume command as a fresh inline terminal under `ownerProcessId`. */
   resumeInline?(ownerProcessId: string, cmd: ResumeCommand, sessionManagerId?: string, sessionId?: string): RestartResult | Promise<RestartResult>;
   /**
@@ -118,11 +119,12 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
         restartNeedsCwd: deps.restartNeedsCwd
           ? (sessionId) => deps.restartNeedsCwd!(sessionId, lost.find((l) => l.sessionId === sessionId)?.command ?? '')
           : undefined,
-        restart: (sessionId, choice) => {
-          const entry = lost.find((l) => l.sessionId === sessionId);
-          const result = choice
-            ? deps.spawnInline(ownerProcessId, entry?.command ?? '', payload.sessionManagerId, sessionId, choice)
-            : deps.spawnInline(ownerProcessId, entry?.command ?? '', payload.sessionManagerId, sessionId);
+        runsAgain: (sessionId) => pressRunsAgain(continuable[sessionId], {
+          command: lost.find((l) => l.sessionId === sessionId)?.command ?? ''
+        }),
+        restart: (sessionId, choice, byItself) => {
+          const command = lost.find((l) => l.sessionId === sessionId)?.command ?? '';
+          const result = deps.spawnInline(ownerProcessId, command, payload.sessionManagerId, sessionId, choice, byItself);
           return result instanceof Promise ? result.then(replaced(sessionId)) : replaced(sessionId)(result);
         },
         resumeCommand: (sessionId) => resumable[sessionId],
@@ -146,8 +148,8 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
             }
           })
           : undefined,
-        // Not already stopped when the server went: the daemon says it comes back by itself.
-        autoRestart: (sessionId) => continuable[sessionId]?.restart
+        // Whether it comes back by itself, and how, is the daemon's decision.
+        autoRestart: (sessionId) => returnsBy(continuable[sessionId])
       });
     }
     return byOwner.size > 0;

@@ -5,6 +5,7 @@
  */
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { attentionStore } from '$lib/stores/attention.svelte';
+import { planView } from '$lib/stores/plan-view.svelte';
 import { revealAskOf, terminalIdsOf } from '$lib/stores/terminal-marks';
 import type { ActivateRef, AgentProvider } from './rail-nodes';
 import { requestRevealLatest } from './reveal-latest';
@@ -14,8 +15,9 @@ export interface ChatSelector {
   getOrCreateOverlay(desktopId: string): { selectChat(provider: AgentProvider, slotId: string): void };
 }
 
-/** Makes a desktop the open one and puts down its attention signal. */
+/** Makes a desktop the open one, in sight also from a planning page, and puts down its attention signal. */
 export function openDesktop(desktopId: string): void {
+  planView.close();
   desktopStore.setActiveDesktop(desktopId);
   attentionStore.clearDesktop(desktopId);
 }

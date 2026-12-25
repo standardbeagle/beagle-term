@@ -309,6 +309,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     public bool RunOnce { get; set; }
 
     /// <summary>
+    /// Its starter asked for it to be run again after a stop or update cut it off (<c>process.spawn {rerun}</c>,
+    /// <c>bctl op start --rerun</c>). Nothing else that is a command is (<see cref="Shutdown.ComesBack"/>).
+    /// </summary>
+    public bool Rerun { get; set; }
+
+    /// <summary>
     /// An operation's spawn as it was asked (<c>bctl op start</c>, <c>run_command</c>: <c>launch: "operation"</c>), kept
     /// so the daemon after a replace can run it again by itself (<see cref="Shutdown.OperationRelaunch"/>). Null for anything else.
     /// </summary>
@@ -2290,6 +2296,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>The resume command this terminal's programs have recorded, or null: what names its conversation.</summary>
     internal ResumeCommand? CurrentResume => _resume?.Current;
+
+    /// <summary>
+    /// The conversation the daemon found for this terminal's agent, where no program reported one. Not kept where
+    /// nothing is (no transcript store).
+    /// </summary>
+    internal void RecordResume(ResumeCommand command) => _resume?.Synthesize(command);
 
     /// <summary>The process that reported <see cref="CurrentResume"/> (verified by the tracker), or null when none did.</summary>
     internal ProcIdentity? CurrentResumeOwner => _resume?.CurrentOwner;
