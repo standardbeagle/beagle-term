@@ -155,12 +155,12 @@ afterEach(async () => {
 });
 
 /** A second host with the same project. */
-async function secondHost() {
+async function secondHost(id = 'sm2', key = 'me@box:22') {
   sessionManagerStore.adoptSessionManager({
-    id: 'sm2', connectionKind: 'ssh', connectionKey: 'me@box:22', connectionUri: 'workspace://me@box:22', cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected'
+    id, connectionKind: 'ssh', connectionKey: key, connectionUri: `workspace://${key}`, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected'
   } as never);
-  projectRegistry.changed({ sessionManagerId: 'sm2', project: { key: APP, name: 'Acme App', kind: 'git', checkouts: [] } });
-  const listed = backlogStore.refresh('sm2');
+  projectRegistry.changed({ sessionManagerId: id, project: { key: APP, name: 'Acme App', kind: 'git', checkouts: [] } });
+  const listed = backlogStore.refresh(id);
   await settle();
   await answer('backlog:list', { items: [], paused: { global: false, projects: [] }, maxRunning: 2, running: 0, capacity: { provider: 'local', state: 'ok', text: '' }, daemonInstanceId: 'i2', persistent: true });
   await listed;
@@ -595,6 +595,18 @@ describe('adding work', () => {
     await choose(field<HTMLSelectElement>('agent'), 'agy');
     expect(sent('plan:fit').at(-1)).toMatchObject({ agent: 'agy' });
     expect(one('add-work-fit')).toBeNull();
+  });
+
+  it('asks how busy the hosts are anew when one connects, not for each change in a backlog', async () => {
+    await seed([]);
+    await secondHost();
+    await open({ hostKey: 'local', project: APP });
+    const asked = sent('plan:fit').length;
+    backlogStore.changed({ sessionManagerId: 'sm1', item: wire('n1') });
+    await settle();
+    expect(sent('plan:fit')).toHaveLength(asked);
+    await secondHost('sm3', 'me@third:22');
+    expect(sent('plan:fit')).toHaveLength(asked + 1);
   });
 
   it('adds to the project it was opened from, with the agent and priority chosen', async () => {
