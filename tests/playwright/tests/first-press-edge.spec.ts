@@ -5,7 +5,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import { closeAllSessions, textarea } from '../fixtures';
-import { firstPressLands, ordinaryPageCostsNoKey, ordinaryPoster, pagesCanTakeTheFocus, pressPoster } from '../fixtures/press-page';
+import { firstPressLands, ordinaryPageCostsNoKey, ordinaryPoster, pressPoster } from '../fixtures/press-page';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 // The installed Edge, or the run fails: Playwright takes no other browser in its place.
@@ -28,7 +28,6 @@ async function open(page: Page): Promise<void> {
 test('the first press on a shut page does what is under it, in Edge on Windows', async ({ page, browser }) => {
   test.setTimeout(180_000);
   console.log(`Edge ${browser.version()}`);
-  await pagesCanTakeTheFocus(page);
   await open(page);
   try {
     await firstPressLands(page, pressPoster((temp = testTempDir('edge-press'))), 'edge');

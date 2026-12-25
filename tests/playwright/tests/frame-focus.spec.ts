@@ -12,7 +12,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, runCommand, textarea } from '../fixtures';
-import { firstPressLands, ordinaryPageCostsNoKey, ordinaryPoster, pagesCanTakeTheFocus, pressPoster } from '../fixtures/press-page';
+import { firstPressLands, ordinaryPageCostsNoKey, ordinaryPoster, pressPoster, TAKE_FOCUS } from '../fixtures/press-page';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -22,6 +22,7 @@ const EVERY_MS = 300;
 
 const pageOf = (before: string, script: string) => `<h3>A page with a field</h3><p>tries: <b id="tries">0</b></p><p>took: <b id="took">0</b></p><p>heard: <b id="heard"></b></p><input id="field" aria-label="Field">
 <script>
+  ${TAKE_FOCUS}
   ${before}
   let tries = 0, took = 0;
   addEventListener('focus', () => { document.getElementById('took').textContent = ++took; }, true);
@@ -89,7 +90,6 @@ test.describe('a page and the keyboard', () => {
     const { fake, inTerminal, id } = poster(html);
 
     await closeAllSessions();
-    await pagesCanTakeTheFocus(page);
     await page.setViewportSize({ width: 1400, height: 820 });
     await page.goto('/?auto-session');
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
@@ -218,7 +218,6 @@ test.describe('a page and the keyboard', () => {
 
   test('the first press on a shut page does what is under it, by mouse and by finger', async ({ page }) => {
     await closeAllSessions();
-    await pagesCanTakeTheFocus(page);
     await page.setViewportSize({ width: 1400, height: 820 });
     await page.goto('/?auto-session');
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });

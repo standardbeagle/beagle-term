@@ -11,15 +11,22 @@ const SHOTS = resolve(__dirname, '../../../test-results/frame-focus-shots');
 const EVERY_MS = 300;
 
 /**
- * Every page opened after this can take the focus without asking: `takeFocus(field)`. What an ordinary page asks for while the user is
- * elsewhere is not heard (SurfaceFrame.svelte), and the window's own guard would never be tried.
+ * For a page's own script: `takeFocus(field)` takes the focus without asking, by a dialog that opens and shuts at once. What an ordinary
+ * page asks for while the user is elsewhere is not heard (SurfaceFrame.svelte), and the window's own guard would never be tried.
  */
-export async function pagesCanTakeTheFocus(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const [ofWindow, ofField] = [window.focus, HTMLElement.prototype.focus];
-    Object.assign(window, { takeFocus: (field: HTMLElement) => { ofWindow.call(window); ofField.call(field); } });
-  });
-}
+export const TAKE_FOCUS = `
+  let taking = false;
+  const takeFocus = (field) => {
+    // Its own steps move the focus too, and a page can call this whenever that moves.
+    if (taking) return;
+    taking = true;
+    let box = document.getElementById('grab');
+    if (!box) {
+      box = document.body.appendChild(Object.assign(document.createElement('dialog'), { id: 'grab' }));
+      box.append(document.createElement('input'));
+    }
+    try { box.showModal(); box.close(); field.focus(); } finally { taking = false; }
+  };`;
 
 /** A page with a button, a box and a field, which takes the focus on a timer. */
 const HTML = `<h3>A page with a button</h3>
@@ -28,6 +35,7 @@ const HTML = `<h3>A page with a button</h3>
 <p><input id="field" aria-label="Field" style="padding:8px"></p><p>heard: <b id="heard"></b></p><p hidden id="asked">0</p><p hidden id="how"></p><p hidden id="touched">0</p>
 <style>html { touch-action: none }</style>
 <script>
+  ${TAKE_FOCUS}
   const at = (id) => document.getElementById(id);
   let asked = 0;
   addEventListener('keydown', (e) => { at('heard').textContent += e.key; }, true);
