@@ -229,7 +229,7 @@ describe('a goal', () => {
     await show(withGoals());
     await openGoal('Sign-in without passwords');
     expect(all(`${id('goal-pieces')} li`)).toHaveLength(2);
-    expect(words(at('goal-replaced'))).toBe('“Sign-in with passkeys only”, 27 MarChanged 3.0 days ago');
+    expect(words(at('goal-replaced'))).toBe('“Sign-in with passkeys only”, 27 MarChanged 3 days ago');
     expect(words(at('plan-detail'))).toContain('Deleting a goal stops no work.');
     await openGoal('Spring release');
     expect(one(id('goal-replaced'))).toBeNull();
@@ -264,11 +264,7 @@ describe('a goal', () => {
     type(at('goal-day'), '2026-04-10');
     // Another window gives it another day, which this page has not read yet.
     const now = { ...projectGoalsStore.goal('g-1')!.goal, revision: 7, dueOn: '2026-04-02' };
-    const answer = world.answer!;
-    world.answer = async (t, p) => {
-      if (t === 'goal:edit' && p.revision !== 7) throw refusal('changed', 'The goal was changed meanwhile', { goal: now });
-      return answer(t, p);
-    };
+    s.goals = s.goals!.map((h) => (h.result ? { ...h, result: { ...h.result, goals: h.result.goals.map((g) => (g.goal.id === 'g-1' ? { ...g, goal: now } : g)) } } : h));
     await submit();
     expect(changes().map((c) => c.payload.revision)).toEqual([3]);
     expect(words(at('goal-fault'))).toContain('It was changed meanwhile, so nothing was done.');
