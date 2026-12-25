@@ -926,6 +926,48 @@ describe('every terminal, grouped by project', () => {
     store.stop();
   });
 
+  it('a terminal opened while a slow host starts the new one stays in front', async () => {
+    let started!: (outcome: RpcOutcome<unknown>) => void;
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'process:listActivity': () => ok({ processes: [{ processId: 'p-shell', sessionManagerId: 'sm-1', state: 'idle', title: 'bash' }] }),
+      'process:spawnInProject': () => new Promise<RpcOutcome<unknown>>((r) => (started = r))
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+
+    const asked = store.newTerminal({ key: 'repo:/w/web', name: 'web', hostKey: 'local', via: null });
+    expect(store.open('p-shell')).toBe(true);
+    started(ok({ processId: 'p-started', sessionManagerId: 'sm-1' }));
+    expect(await asked).toBeNull();
+    expect(store.opened?.processId).toBe('p-shell');
+    // The new one is in the list.
+    expect(store.open('p-started')).toBe(true);
+    store.stop();
+  });
+
+  it('a terminal that starts after the user went to a chat or another project stays in the list', async () => {
+    let started!: (outcome: RpcOutcome<unknown>) => void;
+    let place = 'terminals';
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'process:listActivity': () => ok({ processes: [] }),
+      'process:spawnInProject': () => new Promise<RpcOutcome<unknown>>((r) => (started = r))
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false, where: () => place });
+    store.start();
+    await settle();
+    const asked = store.newTerminal({ key: 'repo:/w/web', name: 'web', hostKey: 'local', via: null });
+    place = 'chat';
+    started(ok({ processId: 'p-started', sessionManagerId: 'sm-1' }));
+    expect(await asked).toBeNull();
+    expect(store.opened).toBeNull();
+    expect(store.open('p-started')).toBe(true);
+    store.stop();
+  });
+
   it('says why when the web host refuses it (no Full terminal scope)', async () => {
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),

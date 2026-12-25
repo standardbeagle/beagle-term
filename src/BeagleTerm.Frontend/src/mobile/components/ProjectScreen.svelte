@@ -81,9 +81,9 @@
   async function newTerminal(shell?: string): Promise<void> {
     if (!group.key || starting) return;
     starting = true;
-    error = await store.newTerminal({ key: group.key, name: group.name, hostKey: group.hostKey, via: group.via }, shell);
+    // Closed as the new terminal comes up, and only then: by the time a slow host answers, another project may be open.
+    error = await store.newTerminal({ key: group.key, name: group.name, hostKey: group.hostKey, via: group.via }, shell, onclose);
     starting = false;
-    if (!error) onclose();
   }
 </script>
 

@@ -195,6 +195,8 @@ export interface MobileInboxOptions {
   visible?: () => boolean;
   /** Answers consent cards with WebAuthn (the web host only); without it a consent card says to answer at the computer. */
   approvals?: (Pick<Approvals, 'answer'> & Partial<Pick<Approvals, 'answerPrompt'>>) | null;
+  /** What is on the screen now, terminal, chat and sheet alike: a slow start opens only where it was asked for. */
+  where?: () => string;
 }
 
 /** The daemon has not said which question it waits on: a new wait it has not looked at yet, or a server from before it did. */
@@ -1230,7 +1232,14 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
      * (`process:spawnInProject`; the Full terminal scope on the web host). Opens it. Resolves to a refusal, or null.
      * `shell` names one of the host's Windows shells (`windowsShells`) in place of the user's own.
      */
-    async newTerminal(project: Pick<HostProject, 'key' | 'name' | 'hostKey' | 'via'>, shell?: string): Promise<string | null> {
+    async newTerminal(
+      project: Pick<HostProject, 'key' | 'name' | 'hostKey' | 'via'>,
+      shell?: string,
+      /** Called as it comes up on the screen; not when the user went elsewhere meanwhile. */
+      onOpen?: () => void
+    ): Promise<string | null> {
+      const where = options.where ?? (() => opened ?? '');
+      const before = where();
       const outcome = await transport.request<{ processId?: string; sessionManagerId?: string | null }>('process:spawnInProject', {
         project: project.key,
         ...(shell ? { shell } : {}),
@@ -1250,8 +1259,13 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         );
         if (row) activity = { ...activity, [processId]: row };
       }
-      opened = processId;
-      openedAs = activity[processId] ?? null;
+      // The user went elsewhere while a slow host started this one: that stays in front, with what is being typed
+      // there. The new one is in the list.
+      if (where() === before) {
+        opened = processId;
+        openedAs = activity[processId] ?? null;
+        onOpen?.();
+      }
       flushSync();
       return null;
     },
