@@ -5,12 +5,11 @@
  * In the window, and in one as wide as a phone. No browser is launched: `browser:openExternal` is answered here.
  */
 import { test, expect, type Page } from '@playwright/test';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, waitForSession } from '../fixtures';
 import { buildBctl } from '../fixtures/bctl';
-import { e2eTmpdir } from '../fixtures/temp';
+import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
@@ -38,7 +37,11 @@ const HTML = `<h1>Report</h1>
   });
 </script>`;
 
-test.afterEach(() => closeAllSessions().catch(() => {}));
+let dir: TestTempDir | undefined;
+test.afterEach(async () => {
+  await closeAllSessions().catch(() => {});
+  dir?.dispose();
+});
 
 /** The addresses the window asked the user's browser to open. */
 async function openedOutside(page: Page): Promise<string[]> {
@@ -60,7 +63,8 @@ for (const [name, viewport] of [['window', { width: 1280, height: 800 }], ['phon
   test(`a followed link opens outside and the page stays (${name} width)`, async ({ page, context }) => {
     test.setTimeout(240_000);
     const id = `links-${randomUUID().slice(0, 8)}`;
-    const data = join(mkdtempSync(join(e2eTmpdir(), 'beagle-frame-links-')), 'page.json');
+    dir = testTempDir('frame-links');
+    const data = dir.file('page.json');
     writeFileSync(data, JSON.stringify({ html: HTML }));
     const opened = await openedOutside(page);
     await closeAllSessions();
