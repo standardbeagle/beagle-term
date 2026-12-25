@@ -20,7 +20,8 @@ public class ProgramNeverRanTests
     /// <summary>A program that prints nothing and does not end by itself, whether or not it is killed.</summary>
     private sealed class QuietPty : IPtyConnection
     {
-        public int Kills;
+        /// <summary>The ends of the program itself, and those of everything in its terminal (<see cref="PtyTermination"/> asks for both on Windows).</summary>
+        public int Kills, TreeKills;
         public Stream ReaderStream { get; } = new NeverEndingStream();
         public Stream WriterStream { get; } = new MemoryStream();
         public int Pid => 4245;
@@ -29,6 +30,12 @@ public class ProgramNeverRanTests
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
         public bool WaitForExit(int ms) => false;
         public void Kill() => Interlocked.Increment(ref Kills);
+        // The interface's own version calls Kill, so one end on Windows counted as two.
+        public Task KillAsync(bool entireProcessTree = true, TimeSpan? grace = null)
+        {
+            Interlocked.Increment(ref entireProcessTree ? ref TreeKills : ref Kills);
+            return Task.CompletedTask;
+        }
         public void Resize(int cols, int rows) { }
         public void Dispose() { }
 
@@ -89,10 +96,13 @@ public class ProgramNeverRanTests
 
         Assert.True(t.Process.NeverRan);
         Assert.False(t.Process.ExitCodeKnown);
-        Assert.Equal(1, t.Pty.Kills);
+        var endedOnce = (1, OperatingSystem.IsWindows() ? 1 : 0);
+        Assert.Equal(endedOnce, (t.Pty.Kills, t.Pty.TreeKills));
         await t.EndAsync();
         t.Pty.ExitNow(137); // the kill lands after all: nothing more to say
+        t.Clock.Advance(TimeSpan.FromHours(1));
         Assert.Equal(1, t.Reports);
+        Assert.Equal(endedOnce, (t.Pty.Kills, t.Pty.TreeKills));
     }
 
     [Fact]
@@ -103,7 +113,7 @@ public class ProgramNeverRanTests
         t.Clock.Advance(TimeSpan.FromHours(1));
 
         Assert.Equal(1, t.Looks);
-        Assert.Equal(0, t.Pty.Kills);
+        Assert.Equal((0, 0), (t.Pty.Kills, t.Pty.TreeKills));
         Assert.True(t.Process.IsRunning);
     }
 
@@ -116,7 +126,7 @@ public class ProgramNeverRanTests
         Assert.Equal(2, t.Looks);
 
         Assert.False(t.Process.NeverRan);
-        Assert.Equal(0, t.Pty.Kills);
+        Assert.Equal((0, 0), (t.Pty.Kills, t.Pty.TreeKills));
         Assert.Equal(3, await t.EndAsync());
     }
 
@@ -130,7 +140,7 @@ public class ProgramNeverRanTests
         t.Clock.Advance(TimeSpan.FromSeconds(1));
 
         Assert.Equal(2, t.Looks);
-        Assert.Equal(0, t.Pty.Kills);
+        Assert.Equal((0, 0), (t.Pty.Kills, t.Pty.TreeKills));
         Assert.True(t.Process.IsRunning);
     }
 
@@ -236,7 +246,7 @@ public class ProgramNeverRanTests
 
         Assert.Equal(2, t.Looks);
         Assert.False(t.Process.NeverRan);
-        Assert.Equal(0, t.Pty.Kills);
+        Assert.Equal((0, 0), (t.Pty.Kills, t.Pty.TreeKills));
     }
 
     [Fact]
