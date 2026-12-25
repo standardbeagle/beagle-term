@@ -122,6 +122,15 @@ describe('several hosts, one window', () => {
     expect(alone.counts.atLeast).toEqual([]);
   });
 
+  it('is as old as the hosts that answer, not as one that is silent', () => {
+    const s = scenes.normal();
+    Object.assign(s.overview[1], { error: 'The host is not connected', away: true });
+    Object.assign(s.overview[1].result!, { at: NOW - 5 * HOUR, reading: 2 });
+    expect(mergeOverviews(s.overview)).toMatchObject({ at: s.overview[0].result!.at, reading: 0 });
+    s.overview[0].error = 'The host did not answer in time';
+    expect(mergeOverviews(s.overview)!.at).toBe(NOW - 5 * HOUR);
+  });
+
   it('believes a host that answers before one that is silent now', () => {
     const s = scenes.normal();
     const id = 'branch:fix/slow-login';

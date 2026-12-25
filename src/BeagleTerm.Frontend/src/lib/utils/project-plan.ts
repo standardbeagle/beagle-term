@@ -68,6 +68,9 @@ export interface PlanOverview {
 export const from = (h: PlanHost<unknown>): FromHost => ({ hostKey: h.hostKey, hostLabel: hostLabelOf(h.hostKey, h.label), ...(h.error !== null ? { old: true as const } : {}) });
 const answered = <T>(hosts: PlanHost<T>[]) => hosts.filter((h): h is PlanHost<T> & { result: T } => h.result !== null);
 
+/** Those that answered this time; all of them when none did. */
+const heardNow = <T>(ok: Array<PlanHost<T> & { result: T }>) => (ok.some((h) => h.error === null) ? ok.filter((h) => h.error === null) : ok);
+
 const UNDER_WAY = new Set(['working', 'checks-running', 'in-merge-queue']);
 const isRunning = (p: WorkPiece) => UNDER_WAY.has(p.stage?.state ?? '');
 const isQueued = (p: WorkPiece) => p.stage?.state === 'queued';
@@ -194,6 +197,8 @@ function attentionFrom(items: AttentionItem[], h: FromHost): PlanAttentionItem[]
 export function mergeOverviews(hosts: PlanHost<OverviewResult>[]): PlanOverview | null {
   const ok = answered(hosts);
   if (ok.length === 0) return null;
+  // A silent host says for itself how old its answer is (sourcesOf); it makes neither the page old nor a read last for ever.
+  const heard = heardNow(ok);
   const longestFirst = (l: PlanAttentionItem[]) => (ok.length > 1 ? l.sort((a, b) => a.since - b.since) : l);
 
   const needsYou = longestFirst(ok.flatMap((h) => attentionFrom(h.result.attention.needsYou, from(h))));
@@ -219,8 +224,8 @@ export function mergeOverviews(hosts: PlanHost<OverviewResult>[]): PlanOverview 
   const listed = ok.reduce((n, h) => n + h.result.projects.length, 0);
   const total = (n: (o: OverviewResult) => number) => ok.reduce((s, h) => s + n(h.result), 0);
   return {
-    at: Math.min(...ok.map((h) => h.result.at)),
-    reading: total((o) => o.reading),
+    at: Math.min(...heard.map((h) => h.result.at)),
+    reading: heard.reduce((s, h) => s + (h.error === null ? h.result.reading : 0), 0),
     projects, projectsTotal: total((o) => o.projectsTotal) - (listed - projects.length),
     needsYou, needsYouTotal: total((o) => o.attention.needsYouTotal),
     forAgents, forAgentsTotal: total((o) => o.attention.forAgentsTotal) - [...twice.values()].reduce((a, b) => a + b, 0),
@@ -511,7 +516,7 @@ export function sourcesOf(a: PlanAnswers, now: number, project?: PlanProject | n
   }
   const readers = answered(a.accounts);
   if (readers.length > 0) {
-    const times = mergeAccounts(a.accounts).flatMap((x) => (x.asOf === null ? [] : [x.asOf]));
+    const times = mergeAccounts(heardNow(readers)).flatMap((x) => (x.asOf === null ? [] : [x.asOf]));
     out.push(readers.some((h) => h.result.available)
       ? { id: 'accounts', label: 'AI accounts', ...(times.length > 0 ? readAgo(Math.min(...times), now) : { state: 'off' as const, text: 'no limits known' }) }
       : { id: 'accounts', label: 'AI accounts', state: 'off', text: readers.find((h) => h.result.text)?.result.text ?? 'limits cannot be read here' });
