@@ -27,7 +27,11 @@ internal static class ExitTrial
         {
             // It waits for a line, so that it still runs when its pidfd is opened.
             using var child = Process.Start(new ProcessStartInfo("/bin/sh", ["-c", $"read _; exit {Expected}"])
-                { RedirectStandardInput = true, UseShellExecute = false });
+                {
+                    RedirectStandardInput = true,
+                    UseShellExecute = false,
+                    WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
+                });
             if (child is null) return null;
             var pidfd = UnixHandles.PidfdOpen(child.Id);
             if (pidfd < 0) return null;
