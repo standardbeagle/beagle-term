@@ -576,6 +576,13 @@ describe('inline PTY reattach on restore', () => {
     });
   });
 
+  it('says the tab is gone when a restart has none, without asking what the line runs', async () => {
+    mockResolveLaunch.mockClear();
+    const result = await desktopStore.rerunCheck({ command: 'gs' }, 'proc-closed');
+    expect(result).toEqual({ ok: false, message: RESTART_OWNER_GONE });
+    expect(mockResolveLaunch).not.toHaveBeenCalled();
+  });
+
   // Asked of the pane's own host (sm-wsl), in the recorded directory: the hook this replaced asked
   // with no session at all, so a remote terminal's alias was looked up on the LOCAL machine.
   it('launches a record kept before its argv was through its own host, in its recorded directory', async () => {
