@@ -215,8 +215,11 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
 
   function drop(): void {
     if (queue.view().why !== 'refused' || untold !== null) return;
+    const before = queue.view().discards;
     queue.discard();
     queue.forgetThrown();
+    // Whoever typed them has heard that they were refused. What is typed now can still be sent.
+    discards += queue.view().discards - before;
   }
 
   const outcomeOf = (act: () => void): Promise<TypedOutcome> =>

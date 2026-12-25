@@ -87,7 +87,7 @@ internal sealed partial class ProcessRpcHandler
                 TypedVerdict.Unknown => InputRefusalCodes.TypedUnknown,
                 TypedVerdict.Taken when turn.Uncertain => InputRefusalCodes.DeliveryUncertain,
                 TypedVerdict.Write when typed.TryGetProperty("place", out var p) && p.ValueKind == JsonValueKind.String
-                    && (p.GetString()!.Length > MaxPlaceLength || managed.TypingPlace(typist) != p.GetString()) => InputRefusalCodes.TypedElsewhere,
+                    && (p.GetString()!.Length > MaxPlaceLength || !managed.IsStillAt(p.GetString()!, typist)) => InputRefusalCodes.TypedElsewhere,
                 _ => null,
             };
             if (code is not null)

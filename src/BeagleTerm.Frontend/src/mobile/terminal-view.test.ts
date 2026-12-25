@@ -339,6 +339,21 @@ describe('terminal view', () => {
     expect(view.status).toMatchObject({ kind: 'sent' });
   });
 
+  it('a line that went in after a refused one is called sent', async () => {
+    let calls = 0;
+    const t = fakeTransport({
+      'screen:inputAny': (p) => {
+        if (++calls === 1) return refusal('screen:inputAny', 'held', { holderClientId: 'win-1' });
+        const { run, seq } = p.typed as { run: number; seq: number };
+        return { ok: true, value: { typed: { run, through: seq, shows: 'shown', place: 'shell' } } };
+      }
+    });
+    const view = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
+    expect(await view.compose('make')).toBe(false);
+    expect(await view.compose('ls')).toBe(true);
+    expect(view.status).toMatchObject({ kind: 'sent' });
+  });
+
   it('a line that no longer fits is not kept, and its sender hears so', async () => {
     const t = fakeTransport({});
     t.link('disconnected', false);

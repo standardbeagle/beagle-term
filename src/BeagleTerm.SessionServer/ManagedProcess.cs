@@ -2816,6 +2816,26 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{leader}.{asks}");
     }
 
+    /// <summary>
+    /// Whether a key meant for <paramref name="meant"/> may be typed now. A question is only reported once it has stood for a moment;
+    /// one that is on the screen already keeps the key back too.
+    /// </summary>
+    internal bool IsStillAt(string meant, string typist)
+    {
+        if (TypingPlace(typist) != meant) return false;
+        return !meant.EndsWith(".runs", StringComparison.Ordinal) || !AsksUnreported();
+    }
+
+    private bool AsksUnreported()
+    {
+        if (!_pump.HasScreen) return false;
+        lock (_activityLock)
+            if (SpokenLocked(_pump.LastOutputAt, settle: false).Verdict is { } spoken) return spoken.State == ActivityClassifier.NeedsInput;
+        // Outside the lock, as in CurrentActivity.
+        var (tail, cursorLine) = _pump.TryScreenTailAndCursor(ActivityClassifier.ScreenLinesRead, ActivityClassifier.ScreenCharsRead);
+        return MatchPrompt(EffectiveProgram(StatusClock.GetUtcNow().UtcDateTime), tail, cursorLine).State == ActivityClassifier.NeedsInput;
+    }
+
     /// <summary>Keys for a program that has ended. What is not base64 is nobody's typing.</summary>
     private void RefuseTyping(string typist, string base64Data)
     {
