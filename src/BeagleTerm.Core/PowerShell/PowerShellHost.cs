@@ -1,5 +1,6 @@
 using System.Management.Automation.Runspaces;
 using System.Reflection;
+using BeagleTerm.Policy;
 using BeagleTerm.PowerShell.Types;
 using PsBash.Core.Runtime;
 using PsBash.Core.Transpiler;
@@ -63,15 +64,17 @@ public sealed class PowerShellHost : IDisposable
     }
 
     // PsBash module path (extracted once per process, shared across all runspaces)
-    private static readonly Lazy<string?> _psBashModulePath = new(() =>
+    private static readonly Lazy<(string? Path, string? Error)> _psBashModulePath = new(() =>
     {
         try
         {
-            return ModuleExtractor.ExtractEmbedded();
+            return (ModuleExtractor.ExtractEmbedded(), null);
         }
-        catch
+        catch (Exception ex)
         {
-            return null;
+            Console.Error.WriteLine($"[ps-bash-runtime] Failed to unpack the module: {ex.GetType().Name}: {ex.Message}");
+            return (null, "BeagleTerm could not unpack its bash commands into your temporary folder" +
+                (ex is UnauthorizedAccessException ? ": Windows does not let it write there." : $" ({ex.GetType().Name})."));
         }
     });
 
@@ -169,7 +172,7 @@ public sealed class PowerShellHost : IDisposable
         var issMs = Split();
 
         // Extracted once per process (a static Lazy); timed apart from the per-runspace import.
-        var modulePath = _psBashModulePath.Value;
+        var (modulePath, unpackError) = _psBashModulePath.Value;
         var extractMs = Split();
 
         // Set up proper PSModulePath so PowerShellGet and other modules are available
@@ -298,7 +301,7 @@ public sealed class PowerShellHost : IDisposable
         // Invoke-BashGrep, Invoke-BashHead, etc. Silently skipped if extraction fails.
         var injectMs = Split();
 
-        ImportPsBashModule(modulePath);
+        ImportPsBashModule(modulePath, unpackError);
         InstallSmartCd();
         var psbashMs = Split();
 
@@ -980,13 +983,13 @@ public sealed class PowerShellHost : IDisposable
     /// the stage timings (psbashExtract / psbashModule) rather than by assumption.
     /// </para>
     /// </summary>
-    private void ImportPsBashModule(string? modulePath)
+    private void ImportPsBashModule(string? modulePath, string? unpackError)
     {
         if (modulePath == null)
         {
             // Embedded extraction failed — fall back to a host-installed (PSGallery) module
             // so ps-bash commands still work where one happens to be present.
-            _psBashLoadError = "PsBash runtime module extraction failed";
+            _psBashLoadError = unpackError;
             LoadPsBash();
             _psBashModuleLoaded = false;
             return;
@@ -1010,10 +1013,20 @@ public sealed class PowerShellHost : IDisposable
                 ps.Invoke();
                 ps.Commands.Clear();
             }
-            ps.AddCommand("Import-Module").AddParameter("Name", modulePath);
-            ps.Invoke();
+            ps.AddCommand("Import-Module").AddParameter("Name", modulePath).AddParameter("PassThru");
+            var imported = ps.Invoke();
             ps.Commands.Clear();
-            ps.Commands.Clear();
+            // Import-Module reports a refusal (an execution policy, a blocked file) on the error stream and returns.
+            // Without a module every bash command would then fail one by one, with nothing having said why.
+            foreach (var error in ps.Streams.Error)
+                Console.Error.WriteLine($"[ps-bash-runtime] import: {error}");
+            if (imported.Count == 0)
+            {
+                var first = ps.Streams.Error.FirstOrDefault();
+                _psBashLoadError = PowerShellBlock.Explain(first) ?? first?.Exception?.Message ?? "PowerShell did not load the module and gave no reason.";
+                _psBashModuleLoaded = false;
+                return;
+            }
 
             // ps-bash drops the psm1's Invoke-BashGrep / Invoke-BashSed function proxies in its own
             // host. They exist for DIRECT PowerShell calls (keeping the binder out of a repeated
@@ -1031,7 +1044,7 @@ public sealed class PowerShellHost : IDisposable
         catch (Exception ex)
         {
             _psBashModuleLoaded = false;
-            _psBashLoadError = ex.Message;
+            _psBashLoadError = PowerShellBlock.WithExplanation(ex.Message, (ex as System.Management.Automation.RuntimeException)?.ErrorRecord);
             Console.Error.WriteLine($"[ps-bash-runtime] Failed to import module: {ex.Message}");
         }
     }
