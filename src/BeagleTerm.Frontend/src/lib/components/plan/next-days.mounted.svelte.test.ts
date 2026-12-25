@@ -131,9 +131,13 @@ describe('the next days', () => {
   });
 
   it('says which goal a move makes late, and nothing of those it leaves alone', async () => {
-    await show(withGoals());
-    await pick('b-load', 'bottom');
-    expect(all(`${id('move-goals')} li`).map(words)).toEqual([expect.stringMatching(/^Spring release \(11 Mar\) may miss its day: /)]);
+    const s = withGoals();
+    // The last in the line is done after midnight, when the goal's day is over.
+    const last = s.backlog[0].result!.items.at(-1)!;
+    Object.assign(last, { ends: { halfBy: NOW + 5 * 3_600_000, mostBy: NOW + 11 * 3_600_000 }, unknown: null });
+    await show(s);
+    await pick('b-load', 'later');
+    expect(all(`${id('move-goals')} li`).map(words)).toEqual([expect.stringMatching(/^Spring release \(11 Mar\) may miss its day: its last piece is done /)]);
     press(one(id('move-cancel'))!);
     await settle();
     expect(one(id('move-goals'))).toBeNull();

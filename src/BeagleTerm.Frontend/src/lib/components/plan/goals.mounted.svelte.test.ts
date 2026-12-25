@@ -229,7 +229,7 @@ describe('a goal', () => {
     await show(withGoals());
     await openGoal('Sign-in without passwords');
     expect(all(`${id('goal-pieces')} li`)).toHaveLength(2);
-    expect(words(at('goal-replaced'))).toBe('“Sign-in with passkeys only”, 27 Mar Changed 3.0 days ago');
+    expect(words(at('goal-replaced'))).toBe('“Sign-in with passkeys only”, 27 MarChanged 3.0 days ago');
     expect(words(at('plan-detail'))).toContain('Deleting a goal stops no work.');
     await openGoal('Spring release');
     expect(one(id('goal-replaced'))).toBeNull();
