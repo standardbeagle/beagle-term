@@ -66,7 +66,7 @@
     {/if}
   {:else}
     <p class="file" data-testid="post-round-path" title={round.path ?? ''}>
-      <code>{round.path}</code>{#if round.line} · line {round.line}{/if}
+      <code>{round.path}</code>{#if round.line}{' '}· line {round.line}{/if}
     </p>
     {#if isDiff}
       <p class="muted against" data-testid="post-round-against">Compared with <code>{againstLabel(round)}</code></p>

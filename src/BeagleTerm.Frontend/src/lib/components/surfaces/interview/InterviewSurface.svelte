@@ -261,8 +261,8 @@
       <ol>
         {#each data.history as e, i (`${e.id}-${i}`)}
           <li>
-            <span>{e.title} — </span><span class="a">{e.answer || '—'}</span>
-            {#if e.accepted}<span class="n"> (recommended)</span>{/if}
+            <span>{e.title} —{' '}</span><span class="a">{e.answer || '—'}</span>
+            {#if e.accepted}<span class="n">{' '}(recommended)</span>{/if}
             {#if canRevisit}<button type="button" class="link" onclick={() => void send('revisit', { question: e.id })}>revisit</button>{/if}
             {#if e.note}<div class="n">{e.note}</div>{/if}
           </li>

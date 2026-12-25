@@ -279,7 +279,7 @@ func msgHook(args []string, in io.Reader, out, errOut io.Writer, getenv func(str
 		}
 	}
 	// hook: where the agent's turn is. An answer to its own question it is shown counts as heard when a turn ends, and is
-	// shown again at the next prompt or session start when the turn did not (an interrupt, a crash, a compaction).
+	// shown again at the next session start when the turn did not (a crash, a resume, a compaction), never at a prompt.
 	reply, err := c.Call("msg.recv", map[string]any{"render": "agent", "peek": true, "max": 50, "hook": event})
 	if err != nil {
 		return 0
