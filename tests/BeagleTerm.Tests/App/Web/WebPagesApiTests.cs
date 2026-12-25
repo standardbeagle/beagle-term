@@ -152,7 +152,8 @@ public sealed class WebPagesApiTests : IAsyncLifetime
     [Theory]
     [InlineData("{0}; __host-bt_session=planted")]
     [InlineData("__HOST-BT_SESSION=planted; {0}")]
-    public async Task ASignInCookieInAnotherSpelling_DoesNotCount(string cookies)
+    [InlineData("__Host-bt_session=planted; {0}")]
+    public async Task APlantedSignInCookie_DoesNotCount(string cookies)
     {
         Assert.Equal(200, (await SendAsync(HttpMethod.Get, "/api/session", string.Format(cookies, SignIn()))).Status);
         Assert.Equal(401, (await SendAsync(HttpMethod.Get, "/api/session", SignIn().Replace("__Host", "__host"))).Status);

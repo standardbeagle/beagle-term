@@ -284,7 +284,7 @@ internal sealed class WebHost : IAsyncDisposable
             await WriteAsync(context, ServedContent.Error(400, "Bad request"), upgrade: true).ConfigureAwait(false);
             return;
         }
-        if (_auth.Sessions.Validate(DeviceSessions.TokenIn(context.Request.Headers.Cookie)) is not { } session)
+        if (_auth.Sessions.Validate(_auth.Sessions.TokenIn(context.Request.Headers.Cookie)) is not { } session)
         {
             await WriteAsync(context, ServedContent.Error(401, "No session"), upgrade: true).ConfigureAwait(false);
             return;
@@ -437,7 +437,8 @@ internal sealed class WebHost : IAsyncDisposable
 
             await using var pages = await StartPagesAsync(options, auth, router.HostPorts, host.Port, ct).ConfigureAwait(false);
             // Nobody waits for it: tailscale may answer much later, and the app is served meanwhile.
-            if (chosen?.IsSharedWithout(pages?.Port) == true)
+            // A choice that could not be read is read again there.
+            if (chosen?.IsSharedWithout(pages?.Port) ?? (pages is null && File.Exists(choicePath)))
                 takeBack = PhonePagesSwitch.TakeBackAsync(new TailscaleCli(), choicePath, hubTime, homeStop.Token);
 
             await using var control = new WebControlSocket(WebControlClient.PathFor(settings), auth.HandleControlAsync);

@@ -51,16 +51,18 @@ internal sealed class DeviceSessions
     }
 
     /// <summary>
-    /// The token of a request, by the cookie's exact name. ASP.NET's own collection does not tell capitals apart, and a script of a page on
-    /// another port can set the name in another spelling: that one would count instead of ours, and the phone could not sign in any more.
+    /// The token of a request, by the cookie's exact name. ASP.NET's own collection does not tell capitals apart, and a script of a
+    /// page on another port can set the name in another spelling: that one would count instead of ours, and the phone could not sign in any
+    /// more. Some browsers may send a planted one under the exact name, so the first that is a session counts.
     /// </summary>
-    public static string? TokenIn(Microsoft.Extensions.Primitives.StringValues cookies)
+    public string? TokenIn(Microsoft.Extensions.Primitives.StringValues cookies)
     {
         const string Ours = CookieName + "=";
-        foreach (var header in cookies)
-            foreach (var cookie in (header ?? "").Split(';', StringSplitOptions.TrimEntries))
-                if (cookie.StartsWith(Ours, StringComparison.Ordinal)) return cookie[Ours.Length..];
-        return null;
+        var tokens = cookies.SelectMany(h => (h ?? "").Split(';', StringSplitOptions.TrimEntries))
+            .Where(c => c.StartsWith(Ours, StringComparison.Ordinal)).Select(c => c[Ours.Length..])
+            .Take(8).ToArray();
+        // None is live: still the one to end when the phone signs out.
+        return tokens.FirstOrDefault(t => Validate(t) is not null) ?? tokens.FirstOrDefault();
     }
 
     /// <summary><c>POST /api/session/challenge</c>.</summary>
