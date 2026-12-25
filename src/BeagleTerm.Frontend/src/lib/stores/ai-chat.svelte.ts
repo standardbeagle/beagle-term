@@ -184,9 +184,14 @@ export interface AiChatSession {
    * Bumped by {@link requestRecheck}: the chat's daemon may no longer hold the agent this chat is bound to (a reconnect's
    * re-verify found it only as a recovered transcript — the daemon was restarted or replaced under it). A chat that
    * still shows itself live re-attaches, so the daemon's own answer (`*:attached {recovered}`) puts it right.
+   * `sessionManagerId`: the manager that has the agent now, when the reconnect made a new one.
    */
   readonly recheckRequest: number;
-  requestRecheck(): void;
+  requestRecheck(sessionManagerId?: string): void;
+  /** The manager the last {@link requestRecheck} named. */
+  readonly recheckManager: string | undefined;
+  /** A request {@link requestRecheck} made that nobody has acted on. A plain field. */
+  readonly recheckPending: boolean;
   /** The request {@link requestRecheck} made, once — so a remount does not re-run an old one. */
   takeRecheck(): boolean;
   /**
@@ -454,6 +459,7 @@ export function createAiChatSession(
   let _recheckRequest = $state(0);
   // Plain: consumed once by the chat (takeRecheck).
   let _recheckPending = false;
+  let _recheckManager: string | undefined;
   // Plain: where focus was at the request, consumed once by AiChat.
   let _pendingFocus: { origin: Element | null } | null = null;
   let _lastActivityAt = $state(Date.now());
@@ -601,8 +607,11 @@ export function createAiChatSession(
       return pending;
     },
     get recheckRequest() { return _recheckRequest; },
-    requestRecheck() {
+    get recheckManager() { return _recheckManager; },
+    get recheckPending() { return _recheckPending; },
+    requestRecheck(sessionManagerId) {
       _recheckPending = true;
+      _recheckManager = sessionManagerId;
       _recheckRequest++;
     },
     takeRecheck() {

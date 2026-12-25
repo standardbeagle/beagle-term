@@ -4,7 +4,7 @@
  */
 import { aheadOfUtc, time, weekday } from './formats.svelte';
 import { emptyRefillsAt, likelyText, refillOf, spanText, whenText } from './project-plan';
-import type { Account, LikelyRange, MachineRun, PlannedItem, WorkFinish, WorkStage } from '$lib/types/project-plan';
+import type { Account, LikelyRange, Machine, MachineRun, PlannedItem, WorkFinish, WorkStage } from '$lib/types/project-plan';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -145,6 +145,11 @@ export function accountLane(a: Account, axis: PlanAxis): Lane {
   };
 }
 
+/** When a machine is not there. */
+export function maintenanceLane(m: Pick<Machine, 'maintenance'>, now: number): Lane {
+  return { bars: m.maintenance.map((x) => ({ kind: 'away', from: Math.max(now, x.from), to: x.until, label: `${x.what ?? 'Maintenance'} until ${whenText(x.until, now)}` })), note: null };
+}
+
 /** One run on a machine. A held start is drawn as the promise it is. */
 export function runLane(r: MachineRun, axis: PlanAxis): Lane {
   const { now } = axis;
@@ -152,6 +157,11 @@ export function runLane(r: MachineRun, axis: PlanAxis): Lane {
     return r.expectedEndAt !== null && r.expectedEndAt > now
       ? { bars: [{ kind: 'running', from: now, to: r.expectedEndAt, label: `${r.label}: likely done ${whenText(r.expectedEndAt, now)}` }], note: null }
       : { bars: [], note: { text: 'running, end not known', at: now } };
+  }
+  if (r.state === 'held') {
+    return r.expectedEndAt !== null && r.expectedEndAt > now
+      ? { bars: [{ kind: 'reserved', from: now, to: r.expectedEndAt, label: `${r.label}: held until ${whenText(r.expectedEndAt, now)}` }], note: null }
+      : { bars: [], note: { text: 'held, end not known', at: now } };
   }
   if (r.expectedStartAt === null) return { bars: [], note: { text: 'start not known', at: now } };
   const start = Math.max(now, r.expectedStartAt);

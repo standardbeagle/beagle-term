@@ -23,6 +23,8 @@ internal sealed class DaemonShutdownHost(
 
     public IReadOnlyList<LedgerTerminal> OtherWork() => otherWork?.Invoke() ?? [];
 
+    public (string Key, string Name)? ProjectOf(string folder) => processes.ProjectOfCwd?.Invoke(folder);
+
     public LiveUpgradeReadiness LiveUpgrade()
         => liveUpgrade?.Invoke() ?? LiveUpgradeReadiness.Unavailable("this session server cannot upgrade live");
 

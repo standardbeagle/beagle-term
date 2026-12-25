@@ -176,7 +176,7 @@ commands; each command is optimistic-local on the frontend and persisted here. T
 | `desktop:setForeground` | `{ desktopId: string, processId: string }` | Set the foreground process |
 | `desktop:updateProcess` | `{ processId: string, state?: string, pid?: number, cwd?: string }` | Update mutable process fields |
 | `desktop:recordAttachment` | `{ desktopId: string, id: string, kind: string, command?, ownerProcessId?, sourceKind?, sourceUri?, daemonInstanceId?, payload? }` | Record something a desktop displays that is not a process. `kind` is open: session kinds include `pty`, `acp`, `claude`, and `copilot`; other kinds include `widget`, `editor`, `viewer`, `task`, `browser`, `notice`, `panes`, and `agent-detail` |
-| `desktop:forgetAttachment` | `{ id: string }` | Drop an attachment's desktop linkage |
+| `desktop:forgetAttachment` | `{ id: string, reason?: "continued" }` | Drop an attachment's desktop linkage. `reason: "continued"`: its terminal was reopened, so what is kept for reopening it stays |
 
 ### Backend to Frontend
 

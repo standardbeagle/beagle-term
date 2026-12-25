@@ -1,5 +1,6 @@
 import type { Component } from 'svelte';
 import AllProjects from './AllProjects.svelte';
+import NextDays from './NextDays.svelte';
 import ProjectPage from './ProjectPage.svelte';
 import type { PlanPage } from '$lib/stores/plan-view.svelte';
 
@@ -12,5 +13,6 @@ export interface PlanPageProps {
 /** The planning pages (list a new one in PLAN_PAGES_HERE too): a component each, which draws itself in a PlanFrame. Loaded with PlanHost, the first time one is opened. */
 export const PLAN_PAGES: Partial<Record<PlanPage, Component<PlanPageProps>>> = {
   overview: AllProjects,
-  project: ProjectPage
+  project: ProjectPage,
+  days: NextDays
 };

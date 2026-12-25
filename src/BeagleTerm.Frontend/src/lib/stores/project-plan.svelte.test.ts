@@ -25,8 +25,21 @@ vi.mock('./rpc', () => ({
   }
 }));
 
+const { heard } = vi.hoisted(() => ({ heard: new Map<string, Set<(payload: unknown) => void>>() }));
+vi.mock('./messages', () => ({
+  send: () => {},
+  on: (type: string, handler: (payload: unknown) => void) => {
+    heard.set(type, (heard.get(type) ?? new Set()).add(handler));
+    return () => heard.get(type)?.delete(handler);
+  },
+  onConnectionChange: () => () => {},
+  discardQueued: () => {},
+  getConnectionStatus: () => 'connected'
+}));
+const emit = (type: string) => { for (const h of [...(heard.get(type) ?? [])]) h({}); };
+
 const { PLAN_POLL_MS, projectPlanStore: store } = await import('./project-plan.svelte');
-const { PLAN_READING_MS } = await import('./plan-source.svelte');
+const { PLAN_CHANGED_MS, PLAN_READING_MS } = await import('./plan-source.svelte');
 const { planView } = await import('./plan-view.svelte');
 const { pageVisibility } = await import('./page-visibility.svelte');
 const { pageUse, UNUSED_AFTER_MS, UNUSED_POLL_MS } = await import('./page-use');
@@ -60,6 +73,24 @@ describe('asking', () => {
     stops[0]();
     await vi.advanceTimersByTimeAsync(10 * PLAN_POLL_MS.overview);
     expect(times('plan:overview')).toBe(2);
+  });
+
+  it('reads the backlog soon after it changed, a burst of changes once, and nothing once nobody looks', async () => {
+    const stop = store.start('backlog', 'overview');
+    await settle();
+    expect(times('plan:backlog')).toBe(1);
+    for (const type of ['backlog:changed', 'backlog:changed', 'backlog:state', 'backlog:removed']) emit(type);
+    await vi.advanceTimersByTimeAsync(PLAN_CHANGED_MS);
+    expect(times('plan:backlog')).toBe(2);
+    expect(times('plan:overview')).toBe(1);
+    // One that never rests is read all the same.
+    for (let i = 0; i < 4; i++) { emit('backlog:changed'); await vi.advanceTimersByTimeAsync(PLAN_CHANGED_MS / 2); }
+    expect(times('plan:backlog')).toBe(4);
+    emit('backlog:state');
+    stop();
+    emit('backlog:state');
+    await vi.advanceTimersByTimeAsync(PLAN_POLL_MS.backlog);
+    expect(times('plan:backlog')).toBe(4);
   });
 
   it('asks nothing of a window nobody can see, and at once when it is seen again', async () => {

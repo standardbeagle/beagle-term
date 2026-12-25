@@ -438,6 +438,29 @@ function lateWork(): PlanScene {
   return s;
 }
 
+const RELAYS = 'origin:github.com/acme/paper-relay';
+/** A line with three projects in it, one of them paused, on a second host too; runs of every kind, and an idle machine. */
+function busyLine(): PlanScene {
+  const s = normal();
+  const at = (h: number) => range(NOW + h * HOUR, NOW + (h + 2) * HOUR);
+  const tide = { project: TIDEPOOL, projectName: 'tidepool' };
+  s.backlog[0].result = backlog([
+    ...LINE(),
+    planned('b-tiles', 'Draw the map in tiles', { ...tide, place: 4, starts: at(6), ends: at(9) }),
+    planned('b-dutch', 'Dutch text for the sign-in page', { place: 5, starts: at(9), ends: at(12) }),
+    planned('b-storms', 'Storm warnings on the map', { ...tide, place: 6, priority: 'low', starts: at(28), ends: at(31) }),
+    planned('b-relay', 'Send the relay log somewhere safe', { project: RELAYS, projectName: 'paper-relay', place: null, starts: null, ends: null, unknown: 'paused' })
+  ], { paused: { global: false, projects: [RELAYS] } });
+  s.backlog[1].result = backlog([planned('c-index', 'Rebuild the search index', { ...tide, place: 1 })], { host: 'cellar', order: 'order-b', runs: 4 });
+  const more = [
+    run('r-5', 'Kept free for the release', { state: 'held', kind: null, cores: 8, expectedEndAt: null, basisRuns: null }),
+    run('r-6', 'Package for every system', { state: 'waiting', project: 'tidepool', startedAt: null, expectedStartAt: NOW + 3 * HOUR, expectedEndAt: NOW + 4 * HOUR, place: 3, waitingOn: 'memory' })
+  ];
+  s.machines = [host(machines([{ ...CELLAR, runs: [...RUNS, ...more], runsTotal: 7 }, ATTIC, GARAGE, machine('loft', [])]))];
+  s.accounts = [host(accounts([CLAUDE, WEEK_RUNS_OUT, CODEX, GEMINI]))];
+  return s;
+}
+
 /** What can be said of late before everything is read: a first commit still to come, more issues than were read, a branch name used again. */
 function lateUnread(): PlanScene {
   const s = lateWork();
@@ -499,7 +522,7 @@ function heldBack(): PlanScene {
 }
 
 /** Every world a screen has to look right in. */
-export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, hostGone, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, standsStill, heldBack } as const;
+export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, hostGone, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, standsStill, heldBack, busyLine } as const;
 export type SceneName = keyof typeof scenes;
 
 // ---- goals ----------------------------------------------------------------------------------------------------------
@@ -525,11 +548,12 @@ export function asSent<T>(v: T): T {
 }
 
 /** The line after `move`, with what it does to each item. Made up by swapping places and times; the daemon measures them. */
-export function previewOf(plan: BacklogPlan, move: { id: string; beforeId?: string; position?: string }): BacklogPlan {
+export function previewOf(plan: BacklogPlan, move: { id: string; beforeId?: string; position?: string; priority?: string }): BacklogPlan {
   const line = plan.items.filter((i) => i.place !== null);
-  const moved = line.find((i) => i.id === move.id);
-  if (!moved) return plan;
-  const rest = line.filter((i) => i !== moved);
+  const real = line.find((i) => i.id === move.id);
+  if (!real) return plan;
+  const moved = { ...real, priority: move.priority ?? line.find((i) => i.id === move.beforeId)?.priority ?? real.priority };
+  const rest = line.filter((i) => i !== real);
   const at = move.beforeId ? rest.findIndex((i) => i.id === move.beforeId) : move.position === 'top' ? 0 : rest.length;
   const next = [...rest.slice(0, at), moved, ...rest.slice(at)].map((i, n): PlannedItem => {
     const slot = line[n];
@@ -537,6 +561,25 @@ export function previewOf(plan: BacklogPlan, move: { id: string; beforeId?: stri
     return i.place === slot.place ? i : { ...i, place: slot.place, starts: slot.starts, ends: slot.ends, effect: slot.place! < i.place! ? 'earlier' : 'later', was };
   });
   return { ...plan, items: [...plan.items.filter((i) => i.place === null), ...next] };
+}
+
+/** The lines as they were before a move that a scene has made. */
+const before = new WeakMap<PlanScene, PlanScene['backlog']>();
+
+/** Makes the move, or puts the last one back: the next read of the line shows it. */
+function makeMove(scene: PlanScene, payload: Record<string, unknown>) {
+  const back = before.get(scene);
+  if ('from' in payload) {
+    if (back) scene.backlog = back;
+    before.delete(scene);
+    return;
+  }
+  before.set(scene, scene.backlog);
+  scene.backlog = scene.backlog.map((h) => {
+    if (h.hostKey !== payload.hostKey || !h.result) return h;
+    const next = previewOf(h.result, payload as { id: string });
+    return { ...h, result: { ...next, order: `${next.order}-moved`, items: next.items.map((i) => ({ ...i, effect: null, was: null })) } };
+  });
 }
 
 export const UNDO: BacklogUndo = { id: 'b-digest', priority: 'normal', rank: 2000, from: { priority: 'normal', rank: 500 } };
@@ -600,7 +643,9 @@ export function answerPlan(scene: PlanScene, type: string, payload: Record<strin
       const result = scene.work[workAt(String(payload.hostKey), String(payload.project))] ?? null;
       return asSent({ hosts: [host(result, { hostKey: String(payload.hostKey), label: at?.label, kind: at?.kind, error: result ? null : 'The project is not on this host' })] });
     }
-    case 'plan:move': return asSent({ hostKey: payload.hostKey, undo: UNDO });
+    case 'plan:move':
+      makeMove(scene, payload);
+      return asSent({ hostKey: payload.hostKey, undo: UNDO });
     default: throw new Error(`No such question: ${type}`);
   }
 }

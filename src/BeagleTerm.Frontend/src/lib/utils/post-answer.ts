@@ -79,6 +79,12 @@ export function acceptedWord(p: Pick<Post, 'pressed' | 'actions' | 'from'>): str
   return p.from.processId ? `Sent to ${p.from.name ?? p.from.agent ?? 'its terminal'}: ${action.label}.` : `Sent: ${action.label}.`;
 }
 
+/**
+ * The text to read with a post. None once the daemon did what its own question asked: that text argues for a choice that is made
+ * ("ignored until you trust it"), and `pressed.said` tells how things stand.
+ */
+export const textOf = (p: Pick<Post, 'body' | 'pressed'>): string | null => (p.pressed?.said ? null : p.body);
+
 /** Said beside an open question whose agent has ended: an answer is worth giving, and who will hear it. */
 export function awaitsWord(p: Post): string | null {
   return p.answerable && p.awaitsResume ? 'Its agent has ended. Your answer is kept here, and an agent that resumes its conversation gets it.' : null;

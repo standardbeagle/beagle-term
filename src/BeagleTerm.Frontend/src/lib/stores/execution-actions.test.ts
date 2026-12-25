@@ -70,6 +70,7 @@ import { processStore } from './process.svelte';
 import { environmentStore } from './environment.svelte';
 import { notificationStore } from './notifications.svelte';
 import { consolePrompts } from './console-prompts.svelte';
+import { forgetPayload } from './continued-terminals';
 import type { Execution } from '$lib/types';
 import type { Desktop } from '$lib/types/desktop';
 
@@ -1633,6 +1634,9 @@ describe('a restart of a cut-off terminal spawns now, not when its block is firs
     expect(spawnInlineNow).toHaveBeenCalledWith(restart, {
       sessionManagerId: 'sm-1', command: 'claude', args: ['--dangerously-skip-permissions', '-c'], cwd: '/w', continueOf: 'old-1'
     });
+
+    // Its record goes with the tombstone; the server must hear that it was reopened, not dismissed.
+    expect(forgetPayload('old-1')).toEqual({ id: 'old-1', reason: 'continued' });
 
     // A typed command, and an attach, still spawn (or attach) from their terminal as before.
     actions.createPtyExecutionForProcess('tab-on-hidden-desktop', 'htop', { command: 'htop', args: [], sessionManagerId: 'sm-1' });

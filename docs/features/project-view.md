@@ -327,6 +327,18 @@ with nothing waiting they are shown. Once they were on screen, a question that a
 the pane that shows it, else its closed desktop brought back, else put on the desktop in front (an agent started from
 the backlog is on none). When the window cannot, `whyNotShown` says why beside the button (`ShowTerminalButton`).
 
+**Next days** (`lib/components/plan/NextDays.svelte`, sidebar, Projects) is BeagleTerm's own backlog in the order it
+starts, across projects and per host, with the machines' runs and the AI accounts beside it. A move has two steps:
+`plan:backlog {hostKey, move}` asks that host's daemon what the move does and changes nothing, and `plan:move` makes it with
+the `order` of that answer, so it is refused (`changed`) when the line is no longer the one on screen. The answer holds the
+undo, which stays in sight until it is used or put away. The page works out no place and no time. An item can be placed
+before one of its own project only; between projects the priority decides, and the menu says when a choice changes it. A
+machine or account that is not read is said to be so and never counted as free, and only a reserved start is said as one.
+A paired device may change the order when it has the "Start agents" permission (`mayMovePlan` of its session, the device
+gate's own answer). Without it the page says so beside the line and where that is given, and a preview has those words in
+place of its button (`stores/plan-access.svelte.ts`). When the permission is taken away while the page is open, the gate
+refuses the next move, the page says why and shows the line as it is, and the buttons go.
+
 Components (`lib/components/project/`): `ProjectDockLines`, `ProjectRunSparkline`, `ProjectPanel`,
 and one component per section (`ProjectWaitingSection`, `ProjectTimingSection`, `ProjectAgentsSection`,
 `ProjectResourcesSection`, `ProjectChecksSection`, `ProjectFeaturesSection`,

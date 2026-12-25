@@ -14,6 +14,16 @@
     <SkipFrontend>true</SkipFrontend>
   </PropertyGroup>
 
+  <!--
+    The test host keeps its heap compact instead of letting it grow. Measured on `tman gate` (Linux, 6 cores, two
+    rounds in turn): peak 3209/3335 -> 2676/2455 MB, average 2081/2375 -> 1663/1648 MB, wall 323/287 -> 343/284 s,
+    which is within the scatter. Only this host gets it: the servers and shells the tests start keep their own
+    settings. DOTNET_GCConserveMemory still overrides it. TestHostGcSettingsTests checks that it arrives.
+  -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.*" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.*" />
