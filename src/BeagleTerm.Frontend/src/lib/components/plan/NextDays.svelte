@@ -10,7 +10,7 @@
   import {
     accountNote, accountWhen, assumptions, lineParts, machineWords, madeWords, moveByKey, moveChoices, moveEffect, pausedWords, SPANS, type MoveEffect as Effect, type SpanHours
   } from '$lib/utils/plan-days';
-  import { severalHosts, shownOf } from '$lib/utils/plan-overview';
+  import { namesRepeat, shownOf } from '$lib/utils/plan-overview';
   import { ageText, OLD_AFTER_MS, type PlanLine } from '$lib/utils/project-plan';
   import { joined, plural } from '$lib/utils/plan-words';
   import { accountLane, type BarKind, type PlanAxis } from '$lib/utils/plan-time';
@@ -212,7 +212,7 @@
     <p class="plan-sr" role="status">{said}</p>
 
     <div class="legend"><TimeLegend {kinds} /></div>
-    <div class="heads" class:loose={looking} aria-hidden="true"><span class="first">Work, first to last</span><TimeAxis {axis} /><span>Done, and what that is based on</span></div>
+    <div class="heads" class:loose={looking} aria-hidden="true"><span class="first">Work, first to last</span><TimeAxis {axis} /><span>Done by</span></div>
 
     {#if lines.length === 0}
       <section aria-label="In line" data-testid="plan-no-line">
@@ -258,7 +258,7 @@
         <ul>
           {#each accounts as a (`${a.hostKey} ${a.id}`)}
             <li class="account" data-testid="plan-account">
-              <span class="what">{a.name}<small>{accountNote(a, now, severalHosts(accounts))}</small></span>
+              <span class="what">{a.name}<small>{accountNote(a, now, namesRepeat(accounts))}</small></span>
               <span class="lane"><TimeLane lane={accountLane(a, axis)} {axis} /></span>
               <span><WhenDone words={accountWhen(a, now)} keepBasis /></span>
             </li>
