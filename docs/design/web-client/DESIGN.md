@@ -544,7 +544,7 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   file (`POST /api/files/view/begin`), gets a link for this device and this one file (`GET …/file/<link>`), and ends it with
   `…/close`. Every request needs the signed-in device's cookie and the files scope, and one another site caused is refused;
   the link is in none of our logs. One range per request (206), streamed a slice at a time, of any size; a file that
-  changed gets another ETag and is sent whole, whatever part was asked for, so that it is never mixed with the old one. What is in a file is not trusted: each answer
+  changed gets another ETag, and the first request after that is answered with the whole of it, whatever part was asked for, so that a player starts over instead of putting it to parts of the old one. What is in a file is not trusted: each answer
   is a CSP sandbox without scripts that loads nothing, only the app may frame it, and the frame has an empty `sandbox` of its own. Bounds: 8 open files
   per device (the one not read for longest goes) and 64 in all, 6 connections per device, 2 minutes without a byte taken, 4 hours
   without a request. Revoking the device, taking the scope away or signing out ends all of it at once, also a file still being

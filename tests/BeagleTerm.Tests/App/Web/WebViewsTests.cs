@@ -132,8 +132,10 @@ public sealed class WebViewsTests : IAsyncLifetime
     /// <summary>The host breaks the connection. This side giving up at the hang bound is not that.</summary>
     private static async Task AssertBroken(HttpResponseMessage response)
     {
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() => response.Content.CopyToAsync(Stream.Null, TestTimeouts.HangToken().Token));
-        Assert.False(ex is OperationCanceledException, "The connection was never broken.");
+        // The one stream there is, also where a test has read from it: asking the content to copy itself again would throw by itself.
+        var rest = await response.Content.ReadAsStreamAsync();
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => rest.CopyToAsync(Stream.Null, TestTimeouts.HangToken().Token));
+        Assert.True(ex is IOException or HttpRequestException, $"The connection was not broken: {ex.GetType().Name}");
     }
 
     private static byte[] Bytes(long from, long to, int salt = 0) =>
@@ -412,12 +414,18 @@ public sealed class WebViewsTests : IAsyncLifetime
         var (_, link) = await Begin(cookie);
         using var response = await Get(link, cookie);
         using var hang = TestTimeouts.HangToken();
-        // The clock moves again and again: the host may still be filling the socket when it moves first.
+        // The clock moves once the host has stopped filling the socket, and by an hour at most: later the sign-in would end it.
+        var (read, moves) = (-1L, 0);
         while (_auth.Views!.ConnectionsOf(_id) > 0)
         {
-            hang.Token.ThrowIfCancellationRequested();
-            _time.Advance(WebViews.ReceiverPatience);
-            await Task.Yield();
+            await Task.Delay(50, hang.Token);
+            var now = Interlocked.Read(ref _readTo);
+            if (now == read)
+            {
+                Assert.True(++moves <= 30, "The connection was never let go.");
+                _time.Advance(WebViews.ReceiverPatience);
+            }
+            read = now;
         }
         await AssertBroken(response);
     }
