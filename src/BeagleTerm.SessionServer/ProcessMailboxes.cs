@@ -69,6 +69,9 @@ internal sealed class ProcessMailboxes
     /// </summary>
     internal sealed record Receipt(string To, string? ToProcessId, string State, DateTime At, string? Via);
 
+    /// <summary>How a message was read when the agent itself said so (<c>bctl msg ack</c>, <c>message_ack</c>), not the reader that handed it over.</summary>
+    internal const string ByName = "ack";
+
     internal const string Queued = "queued";
     internal const string Read = "read";
     internal const string Dropped = "dropped";
@@ -90,7 +93,8 @@ internal sealed class ProcessMailboxes
     /// The message is the user's own act on something the recipient asked (<see cref="Posts.AnswerMail"/>): the act's id and
     /// the post it was on. Only this daemon sets it; nothing a sender says can.
     /// </summary>
-    internal sealed record AnswerRef(string EventId, string? PostId);
+    /// <param name="Masked">It carries a masked value, which is in this daemon's memory only and which the message names but does not hold.</param>
+    internal sealed record AnswerRef(string EventId, string? PostId, bool Masked = false);
 
     /// <summary>
     /// The act a message tells of, if it is one: set when it was mailed, or read from what the store kept (its id, signed by
@@ -476,14 +480,14 @@ internal sealed class ProcessMailboxes
 
     /// <summary>
     /// Removes the named messages (or all, when <paramref name="ids"/> is null), recording each as read
-    /// <paramref name="via"/> (<c>ack</c>, or how the reader says it took them: <c>recv</c>, <c>hook</c>, <c>socket</c>).
+    /// <paramref name="via"/> (<see cref="ByName"/>, or how the reader says it took them: <c>recv</c>, <c>hook</c>, <c>socket</c>).
     /// </summary>
     public int Ack(string address, IReadOnlyCollection<string>? ids, string via = "ack")
     {
         int removed;
         lock (_lock)
         {
-            removed = _boxes.TryGetValue(address, out var box) ? ReadLocked(box, i => ids is null || ids.Contains(i.Message.Id), via) : 0;
+            removed = _boxes.TryGetValue(address, out var box) ? ReadLocked(box, i => ids is null || ids.Contains(i.Message.Id), via, named: ids is not null) : 0;
         }
         if (removed > 0) Changed?.Invoke();
         TellHeard();
@@ -512,18 +516,25 @@ internal sealed class ProcessMailboxes
     /// <summary>
     /// Read, as the reader says. An answer handed to an agent that says when its turns end is only <see cref="Item.Shown"/>, however
     /// it read it (a hook, <c>message_read</c>): a turn that is interrupted, crashes or is compacted away has not heard it. An
-    /// agent without such hooks has heard it when it reads it.
+    /// agent without such hooks has heard it when it reads it. An agent that acks an answer itself (<see cref="ByName"/>), by its id
+    /// (<paramref name="named"/>) or with all it was shown, says it has it: heard, whatever becomes of the turn.
     /// </summary>
-    private int ReadLocked(Box box, Predicate<Item> which, string via)
+    private int ReadLocked(Box box, Predicate<Item> which, string via, bool named = false)
     {
-        var shown = 0;
-        if (box.SaysTurnEnds)
-            foreach (var i in box.Items.Where(i => AnswerOf(i.Message) is not null && which(i)))
-            {
-                if (!i.Shown) shown++;
-                (i.Shown, i.OfferedTo, i.WillAck) = (true, null, false);
-            }
-        return shown + RemoveLocked(box, i => which(i) && !i.Shown, Read, via);
+        var byName = via == ByName;
+        List<Item> unsettled = box.SaysTurnEnds
+            ? box.Items.FindAll(i => AnswerOf(i.Message) is { } a && which(i) && !(byName && !a.Masked && (named || i.Shown)))
+            : [];
+        var read = RemoveLocked(box, i => which(i) && !unsettled.Contains(i), Read, via);
+        // Left by an ack: with all acked, answers this agent was never shown; and any with a masked value, which hearing it would
+        // drop before a wait has read it. They stay as they were.
+        if (byName) return read;
+        foreach (var i in unsettled)
+        {
+            if (!i.Shown) read++;
+            (i.Shown, i.OfferedTo, i.WillAck) = (true, null, false);
+        }
+        return read;
     }
 
     /// <summary>This agent says when its turns end.</summary>
