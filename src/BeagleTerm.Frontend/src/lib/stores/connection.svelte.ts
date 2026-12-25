@@ -16,6 +16,7 @@ import {
   closeStages,
   type ConnectionStageEntry
 } from '$lib/utils/connection-stages';
+import { readEarlyBuild, type EarlyBuild } from '$lib/utils/early-build';
 import { connectionKeyFromUri, managerConnectionKey } from '$lib/utils/connection';
 import {
   isInFlight, onOlderServerAgain, onReplaceReply, onReplaceStarted, onReplaceState, onReplaceTimeout, parseReplacePreview,
@@ -259,6 +260,8 @@ function createConnectionStore() {
   // change: the backend reports it right AFTER `connected`, so any other state means a new attempt
   // (which reports again if it keeps an older server) or a connection that is gone.
   let olderServers = $state<Map<string, OlderServerNotice>>(new Map());
+  // Connected hosts that keep an early build for now, by key. Reported right after `connected`, so any other state ends it.
+  let earlyBuilds = $state<Map<string, EarlyBuild>>(new Map());
   // Replaces this page started, by key, until each lands (dropped once nothing is in flight) or
   // fails (kept, with Retry, until retried or dismissed). The header's progress reads it.
   let replacements = $state<Map<string, ReplaceItem>>(new Map());
@@ -368,6 +371,18 @@ function createConnectionStore() {
     const next = new Map(olderServers);
     next.delete(connectionKey);
     olderServers = next;
+  }
+
+  /** The early build a connected host keeps for now, if it does. */
+  function getEarlyBuild(connectionKey: string | null | undefined): EarlyBuild | undefined {
+    return connectionKey ? earlyBuilds.get(connectionKey) : undefined;
+  }
+
+  function forgetEarlyBuild(connectionKey: string): void {
+    if (!earlyBuilds.has(connectionKey)) return;
+    const next = new Map(earlyBuilds);
+    next.delete(connectionKey);
+    earlyBuilds = next;
   }
 
   /** The answer cap for a replace that is in flight: one that never reports is shown as failed, with Retry. */
@@ -648,7 +663,10 @@ function createConnectionStore() {
             stages
           });
           connectionStates = newStates;
-          if (payload.state !== 'connected') forgetOlderServer(payload.connectionKey);
+          if (payload.state !== 'connected') {
+            forgetOlderServer(payload.connectionKey);
+            forgetEarlyBuild(payload.connectionKey);
+          }
           const replacing = replacements.get(payload.connectionKey);
           if (replacing) {
             const next = onReplaceState(replacing, payload.state, payload.error);
@@ -678,6 +696,12 @@ function createConnectionStore() {
         // was waiting for idle, the user kept the older server).
         const replacing = replacements.get(key);
         if (replacing) setReplacement(key, onOlderServerAgain(replacing, payload.detail));
+        flushSync();
+      }),
+      on<unknown>('connection:earlyBuildAttached', (payload) => {
+        const report = readEarlyBuild(payload);
+        if (!report) return;
+        earlyBuilds = new Map(earlyBuilds).set(report.key, report.early);
         flushSync();
       }),
       // The host answers from a different daemon now: a replace that was waiting on the old one has nothing to wait for.
@@ -715,6 +739,7 @@ function createConnectionStore() {
     cancelTimers.clear();
     connectionStates = new Map();
     olderServers = new Map();
+    earlyBuilds = new Map();
     for (const timer of replaceTimers.values()) clearTimeout(timer);
     replaceTimers.clear();
     replacements = new Map();
@@ -780,6 +805,7 @@ function createConnectionStore() {
 
     getConnectionState,
     getOlderServer,
+    getEarlyBuild,
     replaceOlderServer,
     replaceOlderServers,
     noteReplaceChosen,

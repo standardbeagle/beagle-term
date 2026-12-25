@@ -187,6 +187,16 @@ describe('connectionStore', () => {
     expect(connectionStore.getConnectionState('me@box:22')?.away).toBeUndefined();
   });
 
+  it('a host on an early build says so until its next state change', () => {
+    emit('connection:stateChanged', { connectionKey: 'me@box:22', state: 'connected' });
+    emit('connection:earlyBuildAttached', { connectionKey: 'me@box:22', build: 'a1b2c3d4e5', until: 9 });
+    expect(connectionStore.getEarlyBuild('me@box:22')).toEqual({ build: 'a1b2c3d4e5', until: 9 });
+    expect(connectionStore.getEarlyBuild('other')).toBeUndefined();
+
+    emit('connection:stateChanged', { connectionKey: 'me@box:22', state: 'reconnecting', attempt: 1 });
+    expect(connectionStore.getEarlyBuild('me@box:22')).toBeUndefined();
+  });
+
   describe('a connection kept on an older session server', () => {
     // An unanswered replace prompt used to be logged as the user's decline and left them on a
     // stale daemon with nothing on screen. The backend now says so after Connected.
