@@ -148,6 +148,16 @@ public sealed class WebPagesApiTests : IAsyncLifetime
         Assert.Null(_auth.Pages!.Of(_id));
     }
 
+    /// <summary>A page's script cannot replace the sign-in cookie, but can set one that differs only in capitals.</summary>
+    [Theory]
+    [InlineData("{0}; __host-bt_session=planted")]
+    [InlineData("__HOST-BT_SESSION=planted; {0}")]
+    public async Task ASignInCookieInAnotherSpelling_DoesNotCount(string cookies)
+    {
+        Assert.Equal(200, (await SendAsync(HttpMethod.Get, "/api/session", string.Format(cookies, SignIn()))).Status);
+        Assert.Equal(401, (await SendAsync(HttpMethod.Get, "/api/session", SignIn().Replace("__Host", "__host"))).Status);
+    }
+
     [Fact]
     public async Task AHostWithoutPages_SaysSo()
     {

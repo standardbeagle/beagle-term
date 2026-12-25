@@ -50,6 +50,19 @@ internal sealed class DeviceSessions
         _challenges = new RateLimiter(30, TimeSpan.FromMinutes(1), time);
     }
 
+    /// <summary>
+    /// The token of a request, by the cookie's exact name. ASP.NET's own collection does not tell capitals apart, and a script of a page on
+    /// another port can set the name in another spelling: that one would count instead of ours, and the phone could not sign in any more.
+    /// </summary>
+    public static string? TokenIn(Microsoft.Extensions.Primitives.StringValues cookies)
+    {
+        const string Ours = CookieName + "=";
+        foreach (var header in cookies)
+            foreach (var cookie in (header ?? "").Split(';', StringSplitOptions.TrimEntries))
+                if (cookie.StartsWith(Ours, StringComparison.Ordinal)) return cookie[Ours.Length..];
+        return null;
+    }
+
     /// <summary><c>POST /api/session/challenge</c>.</summary>
     public SessionResult Challenge(string? deviceId)
     {

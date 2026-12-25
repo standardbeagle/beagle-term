@@ -284,7 +284,7 @@ internal sealed class WebHost : IAsyncDisposable
             await WriteAsync(context, ServedContent.Error(400, "Bad request"), upgrade: true).ConfigureAwait(false);
             return;
         }
-        if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } session)
+        if (_auth.Sessions.Validate(DeviceSessions.TokenIn(context.Request.Headers.Cookie)) is not { } session)
         {
             await WriteAsync(context, ServedContent.Error(401, "No session"), upgrade: true).ConfigureAwait(false);
             return;

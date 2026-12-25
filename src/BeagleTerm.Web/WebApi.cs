@@ -120,7 +120,7 @@ internal sealed class WebApi
                 await PageAsync(context, path, root);
                 break;
             case "/api/session/end":
-                var ending = request.Cookies[DeviceSessions.CookieName];
+                var ending = DeviceSessions.TokenIn(request.Headers.Cookie);
                 var leaving = _auth.Sessions.Validate(ending);
                 _auth.Sessions.End(ending);
                 // After the end: a download begun meanwhile is either cut here or finds its session gone (DownloadAsync).
@@ -149,7 +149,7 @@ internal sealed class WebApi
     /// </summary>
     private async Task PageAsync(HttpContext context, string path, JsonElement root)
     {
-        if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } session)
+        if (_auth.Sessions.Validate(DeviceSessions.TokenIn(context.Request.Headers.Cookie)) is not { } session)
         {
             await ErrorAsync(context, 401, "no-session");
             return;
@@ -220,7 +220,7 @@ internal sealed class WebApi
                 var begun = await downloads.BeginAsync(session, new DownloadTarget(file, Str(root, "processId"), Str(root, "sessionManagerId")),
                     context.RequestAborted);
                 // Signed out while the host opened the file: the cut may have come before the download was there to be cut.
-                if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is null)
+                if (_auth.Sessions.Validate(DeviceSessions.TokenIn(context.Request.Headers.Cookie)) is null)
                 {
                     downloads.Cancel(session.DeviceId, begun.Id);
                     await ErrorAsync(context, 401, "no-session");
@@ -275,7 +275,7 @@ internal sealed class WebApi
     private async Task<(WebDownloads Downloads, DeviceSession Session)?> DownloaderAsync(HttpContext context)
     {
         if (_auth.Downloads is not { } downloads) await ErrorAsync(context, 404, "not-found");
-        else if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } session)
+        else if (_auth.Sessions.Validate(DeviceSessions.TokenIn(context.Request.Headers.Cookie)) is not { } session)
             await ErrorAsync(context, 401, "no-session");
         else if (!session.Scopes.Contains(DeviceGate.Files)) await ErrorAsync(context, 403, "scope");
         else return (downloads, session);
@@ -332,7 +332,7 @@ internal sealed class WebApi
 
     private async Task GetSessionAsync(HttpContext context)
     {
-        if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } s)
+        if (_auth.Sessions.Validate(DeviceSessions.TokenIn(context.Request.Headers.Cookie)) is not { } s)
         {
             await ErrorAsync(context, 401, "no-session");
             return;
@@ -353,7 +353,7 @@ internal sealed class WebApi
             await ErrorAsync(context, 404, "not-found");
             return;
         }
-        if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } session)
+        if (_auth.Sessions.Validate(DeviceSessions.TokenIn(context.Request.Headers.Cookie)) is not { } session)
         {
             await ErrorAsync(context, 401, "no-session");
             return;
@@ -405,7 +405,7 @@ internal sealed class WebApi
     /// </summary>
     private async Task ApprovalsAsync(HttpContext context, string path, JsonElement root, string? origin)
     {
-        if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } session)
+        if (_auth.Sessions.Validate(DeviceSessions.TokenIn(context.Request.Headers.Cookie)) is not { } session)
         {
             await ErrorAsync(context, 401, "no-session");
             return;
