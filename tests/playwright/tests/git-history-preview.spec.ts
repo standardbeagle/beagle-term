@@ -1,7 +1,7 @@
 // e2e: linux
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, runCommand } from '../fixtures';
 
@@ -180,6 +180,7 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
 
   // The same from the status panel, which has the restore points after the preview is closed.
   const points = () => git('for-each-ref', '--format=%(objectname)', 'refs/beagle/restore').split('\n');
+  await page.getByRole('tab', { name: `git status · ${basename(repo)}` }).click({ position: { x: 20, y: 10 } });
   await status.getByRole('button', { name: 'Restore points' }).press('Enter');
   const rows = status.locator('.refs-panel .ref-row');
   await expect(rows).toHaveCount(2);
