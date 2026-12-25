@@ -78,7 +78,8 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     private byte[]? _key;
     /// <summary>Which key <see cref="_saved"/> was written under.</summary>
     private byte[]? _savedUnder;
-    private static readonly TimeSpan LockWait = TimeSpan.FromSeconds(2);
+    /// <summary>For another server on the same data, which holds the files for moments only.</summary>
+    internal TimeSpan LockWait { get; init; } = TimeSpan.FromSeconds(2);
     private bool _keyFailed;
     private bool? _on;
     /// <summary>Who made the choice <see cref="_on"/>, when by their clock and by this one's; and whether anybody chose at all.</summary>
@@ -87,8 +88,9 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     private bool _chosen;
     /// <summary>A choice nobody knows the time of: older than any other.</summary>
     private const long Timeless = 1;
-    /// <summary>This computer and user, as other computers are told: a hash, so that it names neither.</summary>
-    private readonly string _own = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{Environment.MachineName}\n{Environment.UserName}\n{Path.GetFullPath(settingsPath)}")))[..32];
+    /// <summary>This computer, as others are told: made up once and kept with the setting. And the time of its last own choice, which every later one is after, also when the clock was set back.</summary>
+    private string _own = Guid.NewGuid().ToString("N");
+    private long _ownAt;
     /// <summary>Since when this server knows the administrator's off.</summary>
     private long _policySince;
     /// <summary>The user's choice that could not be written down: it holds until this server ends.</summary>
@@ -97,7 +99,7 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     private PolicyAnswer _policy = PolicyAnswer.None;
 
     /// <param name="Here">When, by this computer's clock.</param>
-    private sealed record Setting(bool On, string? By = null, long At = 0, long Here = 0);
+    private sealed record Setting(bool On, string? By = null, long At = 0, long Here = 0, string? Own = null, long OwnAt = 0);
 
     /// <summary>For this server: Windows' protection, Linux' memory, or none.</summary>
     /// <param name="forTests">A test's server leaves no key in the user's runtime folder.</param>
@@ -136,23 +138,36 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
                 AskAgainLocked();
                 var on = OnLocked();
                 if (_policy == PolicyAnswer.Off) return new(new(false, _own + ":organization", _policySince), Math.Max(0, Now() - _policySince), false);
-                if (_policy == PolicyAnswer.Unreadable || _settingUnreadable) return new(null, null, true);
-                return _chosen ? new(new(on, _by, _at), _here <= Timeless ? null : Math.Max(0, Now() - _here), false) : new(null, null, false);
+                // The user's off holds whatever the administrator says.
+                if (_settingUnreadable || _policy == PolicyAnswer.Unreadable && !(_chosen && !on)) return new(null, null, true);
+                if (!_chosen) return new(null, null, false);
+                var here = HereLocked();
+                return new(new(on, _by, _at), here <= Timeless ? null : Math.Max(0, Now() - here), false);
             }
         }
     }
 
     private long Now() => _time.GetUtcNow().ToUnixTimeMilliseconds();
 
+    /// <summary>When the choice that stands was made. After now, when the clock was set back since: then an off counts as new, and an on as old, so that no off is lost.</summary>
+    private long HereLocked()
+    {
+        var now = Now();
+        return _here <= now ? _here : _on == false ? now : Timeless;
+    }
+
     /// <summary>The user's switch, pressed on this computer. Off deletes every file and the key. False when the choice could not be kept on disk; it holds until the server ends.</summary>
     public bool Set(bool on)
     {
         lock (_gate)
         {
+            // The user's word: also when the other server keeps the files too long.
+            using var held = TryHold();
             AskAgainLocked();
             OnLocked();
             var now = Now();
-            return SetLocked(new(on, _own, _by == _own ? Math.Max(now, _at + 1) : now), now);
+            _ownAt = Math.Max(now, _ownAt + 1);
+            return SetLocked(new(on, _own, _ownAt), now);
         }
     }
 
@@ -165,18 +180,19 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     {
         lock (_gate)
         {
+            // Another server on the same data writes no off between the reading and the writing.
+            using var held = TryHold();
             AskAgainLocked();
             OnLocked();
-            if (_settingUnreadable && told.On) return false;
+            if ((_settingUnreadable || held is null) && told.On) return false;
             var here = age is { } ms ? Math.Clamp(Now() - ms, Timeless, Now()) : Timeless;
             if (_chosen && !_settingUnreadable)
             {
-                if (told.By == _by && _by.Length > 0)
+                if (told.By == _by)
                 {
                     if (told.At < _at || told.At == _at && !_onIsKeptHere) return true;
                 }
-                // This computer's clock may have been set back since.
-                else if (Math.Min(_here, Now()) is var stands && (here < stands || here == stands && told.On)) return true;
+                else if (HereLocked() is var stands && (here < stands || here == stands && (told.On || _on == false))) return true;
             }
             return SetLocked(told, here);
         }
@@ -190,7 +206,7 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
-            OwnerOnlyFile.WriteAllText(settingsPath + ".tmp", JsonSerializer.Serialize(new Setting(on, choice.By, choice.At, here)), flushToDisk: true);
+            OwnerOnlyFile.WriteAllText(settingsPath + ".tmp", JsonSerializer.Serialize(new Setting(on, choice.By, choice.At, here, _own, _ownAt)), flushToDisk: true);
             File.Move(settingsPath + ".tmp", settingsPath, overwrite: true);
             _onIsKeptHere = false;
             return true;
@@ -405,8 +421,10 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
         {
             var setting = File.Exists(settingsPath)
                 ? JsonSerializer.Deserialize<Setting>(File.ReadAllText(settingsPath)) ?? throw new JsonException("no setting") : null;
-            (_on, _by, _at, _here, _chosen, _settingUnreadable) =
-                (setting?.On ?? true, setting?.By ?? "", setting?.At ?? 0, Math.Max(setting?.Here ?? 0, Timeless), setting is not null, false);
+            if (setting?.Own is { Length: > 0 } own) (_own, _ownAt) = (own, setting.OwnAt);
+            // A file without a name was written on this computer, by hand.
+            (_on, _by, _at, _here, _chosen, _settingUnreadable) = (setting?.On ?? true, setting?.By is { Length: > 0 } by ? by : _own,
+                Math.Max(setting?.At ?? 0, 0), Math.Max(setting?.Here ?? 0, Timeless), setting is not null, false);
         }
         catch (Exception ex)
         {
@@ -426,7 +444,7 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
             PrivateDirectory.Ensure(directory);
             byte[] key;
             // Two servers on the same data: one makes the key, and the other reads it.
-            using (HoldKey()) key = _protector!.LoadOrCreateKey(directory);
+            using (Hold()) key = _protector!.LoadOrCreateKey(directory);
             if (key.Length != 32) throw new CryptographicException("not a 256-bit key");
             _keyFailed = false;
             var which = SHA256.HashData(key);
@@ -442,7 +460,18 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
         }
     }
 
-    private FileStream HoldKey()
+    private FileStream? TryHold()
+    {
+        try { return Hold(); }
+        catch (Exception ex)
+        {
+            Say("hold", $"the setting could not be held for a change ({ex.GetType().Name})");
+            return null;
+        }
+    }
+
+    /// <summary>No other server on the same data makes a key or changes the setting meanwhile.</summary>
+    private FileStream Hold()
     {
         // Beside the setting: the folder of the screens is emptied when they are turned off.
         Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);

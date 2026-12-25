@@ -96,6 +96,14 @@ public sealed class SavedScreensOnHostsTests : IDisposable
         there.Linked(Link("host", host));
         await UntilAsync(() => there.Hosts is [{ State: SavedScreensHost.Differs }]);
         Assert.False(host.Screens.Asked.Choice!.On);
+
+        // Turned on there again: the first computer's window hears it from the host.
+        await UntilAsync(() => here.Hosts is [{ State: SavedScreensHost.Same }]);
+        mine.Time.Advance(TimeSpan.FromMinutes(1));
+        host.Time.Advance(TimeSpan.FromMinutes(1));
+        host.Screens.Set(true);
+        host.SayChanged();
+        await UntilAsync(() => here.Hosts is [{ State: SavedScreensHost.Differs }]);
     }
 
     [Fact]
@@ -149,7 +157,7 @@ public sealed class SavedScreensOnHostsTests : IDisposable
         host.SaveALine();
         here.Linked(Link(null, mine));
         here.Linked(Link("host", host));
-        await UntilAsync(() => mine.Asked > 0);
+        await UntilAsync(() => mine.Answered > 0);
         Assert.Equal([new SavedScreensHost("host", SavedScreensHost.Waiting)], here.Hosts);
         File.WriteAllText(mine.SettingsPath, written);
         await UntilAsync(() =>
@@ -169,7 +177,7 @@ public sealed class SavedScreensOnHostsTests : IDisposable
         File.WriteAllText(host.SettingsPath, "{");
         here.Linked(Link(null, Computer("mine")));
         here.Linked(Link("host", host));
-        await UntilAsync(() => host.Asked > 0);
+        await UntilAsync(() => host.Answered > 0);
         Assert.Equal([new SavedScreensHost("host", SavedScreensHost.Waiting)], here.Hosts);
         File.WriteAllText(host.SettingsPath, written);
         await UntilAsync(() =>
@@ -203,13 +211,15 @@ public sealed class SavedScreensOnHostsTests : IDisposable
         private readonly string folder = Path.Combine(root, "screens");
         private readonly RestartScreens screens = new(Path.Combine(root, "screens"), Path.Combine(root, RestartScreens.SettingsFileName),
             new UnprotectedTestKey(), () => PolicyAnswer.None, time);
-        private int _asked;
+        private int _asked, _answered;
         public FakeTimeProvider Time => time;
         public string SettingsPath => Path.Combine(root, RestartScreens.SettingsFileName);
         public RestartScreens Screens => screens;
         /// <summary>The answers wait for this.</summary>
         public volatile TaskCompletionSource? Held;
         public int Asked => Volatile.Read(ref _asked);
+        /// <summary>Its files are closed again.</summary>
+        public int Answered => Volatile.Read(ref _answered);
         public volatile bool Fails, Old;
         public int Files => Directory.Exists(folder) ? Directory.GetFiles(folder, "*" + RestartScreens.Extension).Length : 0;
         public string Host => "fake";
@@ -241,6 +251,7 @@ public sealed class SavedScreensOnHostsTests : IDisposable
             }
             else Assert.Equal("savedScreens.get", method);
             var asked = screens.Asked;
+            Interlocked.Increment(ref _answered);
             return new JsonRpcResponse(1L, JsonSerializer.SerializeToElement(new
             {
                 kept, unreadable = asked.Unreadable,

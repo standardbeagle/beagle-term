@@ -46,6 +46,21 @@ internal sealed class SavedScreensOnHosts(TimeProvider? time = null) : IDisposab
         /// <summary>Raised by each change: what an earlier pass finds out says nothing any more.</summary>
         public int Change;
         public RetriedPass? Tell;
+        /// <summary>Its choice changed: another computer's window may have told it a newer one.</summary>
+        public EventHandler<WorkspaceNotificationEventArgs>? Heard;
+
+        public void AskAgain()
+        {
+            State = SavedScreensHost.Waiting;
+            Change++;
+            Tell!.Kick();
+        }
+
+        public void Drop()
+        {
+            Link.Bridge.NotificationReceived -= Heard;
+            Gone.Cancel();
+        }
     }
 
     /// <summary>The window is connected to a host, or connected again.</summary>
@@ -62,9 +77,16 @@ internal sealed class SavedScreensOnHosts(TimeProvider? time = null) : IDisposab
             }
             else
             {
-                if (_hosts.Remove(link.Id, out var was)) was.Gone.Cancel();
+                if (_hosts.Remove(link.Id, out var was)) was.Drop();
                 var host = _hosts[link.Id] = new Host(link);
                 host.Tell = new RetriedPass(ct => TellAsync(host, ct), _time, host.Gone.Token, run => _ = Task.Run(run), Log);
+                host.Heard = (_, e) =>
+                {
+                    if (e.Method != Changed) return;
+                    lock (_gate)
+                        if (_hosts.GetValueOrDefault(link.Id) == host) host.AskAgain();
+                };
+                link.Bridge.NotificationReceived += host.Heard;
                 host.Tell.Kick();
                 return;
             }
@@ -85,7 +107,7 @@ internal sealed class SavedScreensOnHosts(TimeProvider? time = null) : IDisposab
             else if (_hosts.TryGetValue(link.Id, out var host) && ReferenceEquals(host.Link.Bridge, link.Bridge))
             {
                 _hosts.Remove(link.Id);
-                host.Gone.Cancel();
+                host.Drop();
             }
         }
     }
@@ -94,12 +116,7 @@ internal sealed class SavedScreensOnHosts(TimeProvider? time = null) : IDisposab
     public void TellAll()
     {
         lock (_gate)
-            foreach (var host in _hosts.Values)
-            {
-                host.State = SavedScreensHost.Waiting;
-                host.Change++;
-                host.Tell!.Kick();
-            }
+            foreach (var host in _hosts.Values) host.AskAgain();
     }
 
     /// <summary>The connected hosts by name. None is listed while this computer's own choice cannot be asked for.</summary>
@@ -191,7 +208,7 @@ internal sealed class SavedScreensOnHosts(TimeProvider? time = null) : IDisposab
             _disposed = true;
             if (_local is { } local) local.Bridge.NotificationReceived -= OnLocal;
             _local = null;
-            foreach (var host in _hosts.Values) host.Gone.Cancel();
+            foreach (var host in _hosts.Values) host.Drop();
             _hosts.Clear();
         }
     }

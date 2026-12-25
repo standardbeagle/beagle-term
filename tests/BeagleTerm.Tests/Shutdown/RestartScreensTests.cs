@@ -148,6 +148,53 @@ public sealed class RestartScreensTests : IDisposable
         Assert.True(Server().Asked.Choice!.On);
     }
 
+    /// <summary>The same files, by a clock that was set back an hour.</summary>
+    private RestartScreens SetBack() => new(Dir, _temp.File(RestartScreens.SettingsFileName), _key, () => _policy, new FakeTimeProvider(_time.GetUtcNow().AddHours(-1)));
+
+    [Fact]
+    public void AfterTheClockWasSetBack_ANewOffIsTaken_AndTheOldOnIsNotToldAsNew()
+    {
+        Server().Set(true);
+        var screens = SetBack();
+        Assert.True(screens.Asked.Choice!.On);
+        Assert.Null(screens.Asked.Age);
+        Assert.True(screens.Take(new(false, "other", 7), 20));
+        Assert.False(screens.Asked.Choice!.On);
+    }
+
+    [Fact]
+    public void AfterTheClockWasSetBack_AnOffStands_AndTheUsersNextChoiceIsTheNewerOne()
+    {
+        Server().Set(false);
+        var off = Server().Asked.Choice!;
+        var screens = SetBack();
+        Assert.Equal(0, screens.Asked.Age);
+        Assert.True(screens.Take(new(true, "other", 7), 0));
+        Assert.Equal(off, screens.Asked.Choice);
+
+        // Another computer's choice stands in between, and this one's own time is not forgotten.
+        _time.Advance(TimeSpan.FromMinutes(1));
+        Server().Take(new(true, "other", 9), 0);
+        Assert.Equal("other", SetBack().Asked.Choice!.By);
+        Assert.True(SetBack().Set(false));
+        var next = SetBack().Asked.Choice!;
+        Assert.Equal(off.By, next.By);
+        Assert.True(next.At > off.At);
+    }
+
+    [Fact]
+    public void WhileAnotherServerChangesTheSetting_AToldOnWaits_AndTheUsersOffHolds()
+    {
+        var screens = new RestartScreens(Dir, _temp.File(RestartScreens.SettingsFileName), _key, () => _policy, _time) { LockWait = TimeSpan.FromMilliseconds(50) };
+        using (new FileStream(_temp.File(RestartScreens.SettingsFileName) + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.False(screens.Take(new(true, "other", 7), 0));
+            Assert.Null(screens.Asked.Choice);
+            Assert.True(screens.Set(false));
+        }
+        Assert.False(Server().Asked.Choice!.On);
+    }
+
     /// <summary>It may say off: only the user of this computer, or an off, stands in for it.</summary>
     [Fact]
     public void WhileTheSettingCannotBeRead_ToldOnIsRefused_AndToldOffIsTaken()
@@ -176,6 +223,9 @@ public sealed class RestartScreensTests : IDisposable
         Assert.Equal(60_000, screens.Asked.Age);
         _policy = PolicyAnswer.Unreadable;
         Assert.True(screens.Asked.Unreadable);
+        // The user's own off needs no administrator.
+        Assert.True(screens.Set(false));
+        Assert.False(screens.Asked.Choice!.On);
     }
 
     /// <summary>What was typed at a prompt that showed it, and whatever else holds a credential, is in no file; the rest is.</summary>

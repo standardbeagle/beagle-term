@@ -219,6 +219,28 @@ public sealed class RestartRecordServerTests
         Assert.True((await client.RequestAsync("savedScreens.set", new { on = true, by = "another-computer", at = "now" })).TryGetProperty("error", out _));
     }
 
+    /// <summary>Over the wire, as a window relays it: also an off that somebody wrote by hand, without a name or a time.</summary>
+    [Fact]
+    public async Task AnOffWrittenByHand_IsTakenByAnotherHost_AsItWasTold()
+    {
+        await using var mine = Daemon.CreateIsolatedForTests();
+        await using var host = Daemon.CreateIsolatedForTests();
+        foreach (var server in new[] { mine, host })
+        {
+            var setting = Path.Combine(server.IsolatedStateRootForTests!, "test-screens.json");
+            Directory.CreateDirectory(server.IsolatedStateRootForTests!);
+            if (server == mine) File.WriteAllText(setting, """{"On":false}""");
+            server.SetRestartScreens(new(Path.Combine(server.IsolatedStateRootForTests!, "test-screens"), setting, new UnprotectedTestKey(), () => BeagleTerm.Utilities.PolicyAnswer.None));
+        }
+        await using var here = await DaemonWireClient.ConnectAsync(mine);
+        await using var there = await DaemonWireClient.ConnectAsync(host);
+        var choice = (await here.RequestAsync("savedScreens.get", new { })).GetProperty("result").GetProperty("choice");
+        var told = await there.RequestAsync("savedScreens.set",
+            new { on = choice.GetProperty("on").GetBoolean(), by = choice.GetProperty("by").GetString(), at = choice.GetProperty("at").GetInt64(), age = choice.GetProperty("age") });
+        Assert.False(told.GetProperty("result").GetProperty("on").GetBoolean());
+        Assert.True(told.GetProperty("result").GetProperty("kept").GetBoolean());
+    }
+
     /// <summary>Every reply a window asks about lost work with says that the computer took it (SIMULATED: a file of another start).</summary>
     [Fact]
     public async Task TheWindowsReplies_CarryWhatTheComputerTook()
