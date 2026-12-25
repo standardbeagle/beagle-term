@@ -269,7 +269,7 @@
     const e = openWork;
     openWorkId = null;
     if (e?.item.failed) dockWork.markSeen(e.item);
-    if (e) void tick().then(() => cardEl(e.item.id)?.focus());
+    if (e) void tick().then(() => cardButton(e.item.id)?.focus());
   }
 
   function workMenu(e: WorkEntry): ContextMenuItem[] {
@@ -363,7 +363,7 @@
     const clear = clearActionFor(desktop.id, proc.id);
     if (clear) items.push({ label: clear.label, testId: 'dock-clear', action: clear.run });
     else items.push({ label: 'Shut down…', testId: 'dock-shutdown', action: () => shutDown(proc) });
-    const card = () => document.querySelector<HTMLElement>(`[data-testid="dock-card"][data-process-id="${CSS.escape(proc.id)}"]`);
+    const card = () => document.querySelector<HTMLElement>(`[data-testid="dock-card"][data-process-id="${CSS.escape(proc.id)}"] > .dock-open`);
     return [...messagesMenuItem(terminalIdsOf(proc), processTitle(proc), card), ...items];
   }
 
@@ -514,13 +514,14 @@
     selectedId && cardIds.includes(selectedId) ? selectedId : entrySelection(cardIds, dockStore.lastDockedFor(desktop.id))
   );
 
-  function cardEl(id: string): HTMLElement | null {
-    return asideEl?.querySelector<HTMLElement>(`.dock-card[data-process-id="${CSS.escape(id)}"]`) ?? null;
+  /** A card's own button (DockOpen): what the keyboard is on. */
+  function cardButton(id: string): HTMLElement | null {
+    return asideEl?.querySelector<HTMLElement>(`.dock-card[data-process-id="${CSS.escape(id)}"] > .dock-open`) ?? null;
   }
 
   function focusCard(id: string) {
     selectedId = id;
-    void tick().then(() => cardEl(id)?.focus());
+    void tick().then(() => cardButton(id)?.focus());
   }
 
   // Ctrl+Shift+F (App focusDock → dockStore.requestFocus): put the keyboard on the asked card. A
@@ -561,19 +562,18 @@
   }
 
   function onDockKey(e: KeyboardEvent) {
-    // The card's own Enter/Space (undock) and its Esc-closes-details come first.
     if (e.defaultPrevented) return;
     const target = e.target as HTMLElement | null;
-    if (!target?.classList?.contains('dock-card')) return; // a button inside a card keeps its keys
+    if (!target?.classList?.contains('dock-open')) return; // a card's other buttons keep their keys
     const action = keybindingsStore.matchDockAction(e);
-    const id = target.dataset.processId ?? '';
+    const id = target.closest<HTMLElement>('.dock-card')?.dataset.processId ?? '';
     const proc = dockedProcesses.find((p) => p.id === id);
     const entry = proc ? undefined : workNow.find((w) => w.item.id === id);
     if (!action || !(proc || entry)) return;
     e.preventDefault();
     e.stopPropagation();
     switch (action) {
-      case 'dock:undock': if (proc) undockToFront(proc); else open(entry!); break;
+      case 'dock:undock': target.click(); break; // whatever a click on the card does
       case 'dock:shutdown': void (proc ? removeFromKeyboard(proc) : removeWorkFromKeyboard(entry!)); break;
       case 'dock:leave': onLeave?.(); break;
       default: {
@@ -585,7 +585,12 @@
 
   function onDockFocusIn(e: FocusEvent) {
     const target = e.target as HTMLElement | null;
-    const id = target?.classList?.contains('dock-card') ? target.dataset.processId : undefined;
+    // A press lands on the card, since its button takes no pointer: the button gets the keyboard.
+    if (target?.classList?.contains('dock-card')) {
+      target.querySelector<HTMLElement>(':scope > .dock-open')?.focus({ preventScroll: true });
+      return;
+    }
+    const id = target?.classList?.contains('dock-open') ? target.closest<HTMLElement>('.dock-card')?.dataset.processId : undefined;
     if (id) selectedId = id;
   }
 

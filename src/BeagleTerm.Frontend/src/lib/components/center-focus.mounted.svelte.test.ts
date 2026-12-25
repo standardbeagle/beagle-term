@@ -201,7 +201,7 @@ describe('the way back puts the keyboard in the center agent', () => {
 
     // The card itself: a click on it undocks.
     const card = dock.querySelector<HTMLElement>('[data-testid="dock-card"]')!;
-    card.focus();
+    card.querySelector<HTMLElement>('.dock-open')!.focus();
     card.click();
     await new Promise((r) => setTimeout(r, 150));
     // The chat body moves into its pane only now.
