@@ -53,6 +53,18 @@ public sealed class FleetMachineOutlookTests
         $$"""{"id":"{{id}}","state":"running","name":"{{id}}","cores":1,"memMb":512,"labels":{"kind":"test"},"admittedAt":"2026-12-19T11:50:00Z"{{more}}}""";
 
     [Fact]
+    public void ARunWithoutAName_HasTheOneItWasStartedUnder_ElseItsProgram()
+    {
+        const string rest = """ "state":"running","command":"env make","cores":1,"memMb":512,"admittedAt":"2026-12-19T11:50:00Z" """;
+        var runs = Outlook(Queue("", string.Join(",",
+            $$"""{"id":"a","name":"suite","labels":{"kind":"test","size.family":"nightly"},{{rest}}}""",
+            $$"""{"id":"b","labels":{"kind":"test","size.family":"nightly"},{{rest}}}""",
+            $$"""{"id":"c","labels":{"kind":"test","size.family":""},{{rest}}}""",
+            $$"""{"id":"d","labels":{"kind":"test"},{{rest}}}"""))).Runs;
+        Assert.Equal(["a suite", "b nightly", "c env", "d env"], runs.Select(r => $"{r.Id} {r.Label}").Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
     public void AMachine_ShowsWhatIsFree_AndItsRunsWithTheOneStartItsTmanStandsBy()
     {
         var machine = Assert.Single(FleetMachineOutlook.From(Snapshot((Spec("big"), Poll("ok"))), NoWindows, Now)!.Machines);
