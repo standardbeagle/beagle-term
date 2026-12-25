@@ -146,12 +146,13 @@ internal sealed partial class BacklogRpcHandler
             await RefuseAsync(client, request, "Say whether the item is held back (held: true) or may go on (false)", "bad-request", ct);
             return;
         }
-        var wasHeld = Service.Store.Get(id)?.HeldAt is not null;
-        // Held for the length of a move, it stays held by whoever held it before.
-        var moving = request.GetParam("moving") is { ValueKind: JsonValueKind.True };
-        var (outcome, item) = Service.SetHeld(id, held.GetBoolean(), client.IsWindow && !(moving && wasHeld));
+        var move = Clean(request.GetStringParam("move"), MaxIdChars);
+        var (outcome, item) = move is null ? Service.SetHeld(id, held.GetBoolean(), client.IsWindow)
+            : held.GetBoolean() ? Service.HoldForMove(id, move) : Service.EndMove(id, move);
         if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
-        else await client.ReplyAsync(request, new { item = Wire(item!), wasHeld }, ct);
+        // For a move: how it was held before.
+        else if (item!.Move is { } before) await client.ReplyAsync(request, new { item = Wire(item), wasHeld = before.HeldAt is not null, heldByUser = before.HeldByUser }, ct);
+        else await client.ReplyAsync(request, new { item = Wire(item) }, ct);
     }
 
     private async Task HandleFinish(ServerClient client, JsonRpcRequest request, CancellationToken ct)

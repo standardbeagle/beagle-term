@@ -294,6 +294,24 @@ describe('the backlog on Next days', () => {
     expect(select.value).toBe('normal');
   });
 
+  it('keeps each refusal until its own item is acted on again or it is put away', async () => {
+    await seed([ready('r1'), ready('r2', { rank: 2048 }), wire('bad', { state: 'failed', reason: 'no folder' })]);
+    await render();
+    const refuse = async (id: string, error: string) => {
+      await click(one('work-start', row(id)));
+      emit('backlog:start:error', { correlationId: sent('backlog:start').at(-1)!.correlationId, error });
+      await settle();
+    };
+    const said = () => [...document.querySelectorAll('[data-testid="work-refused"]')].map((e) => words(e as HTMLElement));
+    await refuse('r1', 'First');
+    await refuse('r2', 'Second');
+    expect(said()).toEqual([expect.stringContaining('First'), expect.stringContaining('Second')]);
+    await click(one('work-start', row('r1')));
+    expect(said()).toEqual([expect.stringContaining('Second')]);
+    await click(one('work-refused')!.querySelector('button'));
+    expect(said()).toEqual([]);
+  });
+
   it('keeps an answer that is being written when its host goes away, and drops it once it is sent', async () => {
     const item = entered('half', 'question', 'A question', { plan: { ...PLAN, questions: ['Keep it?'] } });
     await seed([item]);
@@ -376,6 +394,12 @@ describe('the backlog on Next days', () => {
     await settle();
     expect(words(one('work-refused'))).toContain('It has begun here');
     expect(one('work-detail')).not.toBeNull();
+
+    // The other host has it, and did not hear that it may go on.
+    await click(one('work-go-to-host'));
+    expect(one('work-refused')).toBeNull();
+    await answer('plan:rehost', { hostKey: 'me@box:22', id: 'x1', heldThere: true });
+    expect(words(one('work-refused'))).toMatch(/^"Task e1" is on .* now, and is still held back there: open it and press "Let it go on"\./);
 
     // One that names a folder of its host stays there.
     await click(titleOf('e2'));

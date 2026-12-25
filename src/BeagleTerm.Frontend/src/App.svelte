@@ -329,6 +329,7 @@
     if (!agent.processId) return false;
     const pane = desktopStore.locateDaemonProcessPane(agent.processId);
     if (!pane) return false;
+    planView.close();
     desktopStore.setActiveDesktop(pane.desktopId);
     desktopStore.foregroundProcess(pane.desktopId, pane.processId);
     centerFocus.request(pane.desktopId, { executionId: pane.executionId });
@@ -380,6 +381,7 @@
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
     showConnectionPopup = false;
+    planView.close();
     if (connection.shell) {
       openWindowsShell(desktopId, connection.shell);
       return;
@@ -1555,7 +1557,7 @@
     <DesktopOverview
       desktops={desktopStore.desktops}
       activeDesktopId={desktopStore.activeDesktopId}
-      onSelectDesktop={(did) => { desktopStore.setActiveDesktop(did); centerFocus.request(did); showDesktopOverview = false; }}
+      onSelectDesktop={(did) => { planView.close(); desktopStore.setActiveDesktop(did); centerFocus.request(did); showDesktopOverview = false; }}
       onOpen={(activate) => { openPlace(activate); showDesktopOverview = false; }}
       onNewDesktop={() => desktopStore.createDesktop()}
       onCloseDesktop={(did) => desktopStore.closeDesktop(did)}

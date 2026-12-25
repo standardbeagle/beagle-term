@@ -6,7 +6,7 @@
   import { onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { count } from '$lib/utils/formats.svelte';
-  import { accountRoom, severalHosts, cautions, leadSentence, machineRoom, morePieces, moreWords, projectGroups, shownOf } from '$lib/utils/plan-overview';
+  import { accountRoom, severalHosts, cautions, isAway, leadSentence, machineRoom, morePieces, moreWords, projectGroups, shownOf } from '$lib/utils/plan-overview';
   import { capitalized, least, notListed } from '$lib/utils/plan-words';
   import { tileState, type PlanPiece, type PlanProject } from '$lib/utils/project-plan';
   import type { PlanAxis } from '$lib/utils/plan-time';
@@ -38,10 +38,8 @@
   const sources = $derived(projectPlanStore.sources(now));
   const manyHosts = $derived(projectPlanStore.hosts.overview.length > 1);
   const groups = $derived(projectGroups(o?.projects ?? []));
-  const silentKeys = $derived(new Set(silent.map((h) => h.hostKey)));
-  const away = (p: PlanProject) => p.parts.every((x) => silentKeys.has(x.hostKey));
-  const idleHere = $derived(groups.idle.filter((p) => !away(p)));
-  const idleAway = $derived(groups.idle.filter(away));
+  const idleHere = $derived(groups.idle.filter((p) => !isAway(p)));
+  const idleAway = $derived(groups.idle.filter(isAway));
 
   const machines = $derived(projectPlanStore.machines.map((m) => machineRoom(m, now)));
   const accounts = $derived(projectPlanStore.accounts.map((a, _, all) => accountRoom(a, now, severalHosts(all))));
@@ -61,7 +59,7 @@
 
 {#snippet head(p: PlanProject)}
   <button type="button" class="plan-row name" data-testid="plan-project-name" title={p.name} onclick={() => planView.open('project', { projectKey: p.key })}>
-    <ProjectTile name={p.name} state={tileState(p.counts, away(p))} /><b>{p.name}</b>
+    <ProjectTile name={p.name} state={tileState(p.counts, isAway(p))} /><b>{p.name}</b>
   </button>
 {/snippet}
 

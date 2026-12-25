@@ -87,7 +87,7 @@
     <p class="project">{item.projectName}</p>
     <p class="state"><WorkMark {part} /> <b>{NAMES[part]}</b></p>
     <p data-tone={note.tone}>{part === 'ready' && !planning?.startAsked ? 'Can start now, beside everything else that is ready or running.' : note.text}</p>
-    {#if when}<WhenDone words={when} />{/if}
+    {#if when}<WhenDone words={when} keepBasis />{/if}
 
     {#if asked.length > 0}
       <form class="ask" onsubmit={answer} data-testid="work-answer-form">

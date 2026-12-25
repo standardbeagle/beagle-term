@@ -12,8 +12,9 @@ namespace BeagleTerm.App.Handlers;
 /// (<see cref="BacklogFitRule"/>). <c>plan:rehost {hostKey, id, to}</c> gives an item that has not begun to another host.
 ///
 /// The two hosts know nothing of each other, so the item is held back on both while it changes hands (statewalk model
-/// <c>backlog-rehost</c>): held here, the other host asked whether it can take it, added there held back, removed here if it still has not begun, let go on there. Cut
-/// short anywhere, it is still listed on one of them and runs on neither until the user lets it go on.
+/// <c>backlog-rehost</c>): held here, the other host asked whether it can take it, added there held back, removed here if it is still this move's, let go on there. Cut
+/// short anywhere, it is still listed on one of them and runs on neither until the user lets it go on, or moves it again. The desktop
+/// it was to open on is its host's, so it does not go along.
 /// </summary>
 internal sealed class BacklogHostMessageHandler : IMessageHandler
 {
@@ -75,8 +76,9 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
             return;
         }
         var (newId, error, code) = await MoveAsync(here, there, id).ConfigureAwait(false);
-        if (error is not null) scope.Error(error, code);
-        else scope.Result(new Dictionary<string, object?> { ["hostKey"] = to, ["id"] = newId });
+        if (newId is null) scope.Error(error!, code);
+        // Moved, and with an error still held back there.
+        else scope.Result(new Dictionary<string, object?> { ["hostKey"] = to, ["id"] = newId, ["heldThere"] = error is not null });
     }
 
     /// <summary>What a host said to one step. Neither a result nor a refusal: no word, so it may have been done.</summary>
@@ -88,11 +90,16 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
 
     private static async Task<(string? Id, string? Error, string? Code)> MoveAsync(ISessionBridge here, ISessionBridge there, string id)
     {
-        var held = await AskAsync(here, "backlog.hold", new { id, held = true, moving = true }).ConfigureAwait(false);
+        // Its name on the item: what another window or a second move does to it meanwhile ends this one's say.
+        var move = Guid.NewGuid().ToString("N");
+        var held = await AskAsync(here, "backlog.hold", new { id, held = true, move }).ConfigureAwait(false);
         if (held.Refused) return (null, $"Nothing was changed. {held.Refusal}", held.Reason);
         if (held.Result is not { } answer || !answer.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object)
             return (null, "Its host did not answer. The item stays there, and may be held back now.", "no-word");
-        var wasHeld = answer.TryGetProperty("wasHeld", out var was) && was.ValueKind == JsonValueKind.True;
+        if (!answer.TryGetProperty("wasHeld", out var was))
+            return (null, "Its host's session server is too old for that. The item stays there, held back: let it go on.", "unsupported");
+        var wasHeld = was.ValueKind == JsonValueKind.True;
+        var agentsHold = wasHeld && answer.TryGetProperty("heldByUser", out var who) && who.ValueKind == JsonValueKind.False;
 
         if (OnlyHere(item) is { } why) return (null, await PutBackAsync(why).ConfigureAwait(false), "only-here");
 
@@ -105,35 +112,38 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
         if (Str(able, "refusal", MaxIdChars) is { } cant and not BacklogFitRefusals.Paused)
             return (null, await PutBackAsync(Str(able, "text", 500) ?? "The other host can't take it").ConfigureAwait(false), cant);
 
-        var added = await AskAsync(there, "backlog.add", AddArgs(item)).ConfigureAwait(false);
+        var added = await AskAsync(there, "backlog.add", AddArgs(item, agentsHold)).ConfigureAwait(false);
         if (added.Refused) return (null, await PutBackAsync(added.Refusal!).ConfigureAwait(false), added.Reason);
         if (added.Result is not { } got || !got.TryGetProperty("item", out var copy) || Str(copy, "id", MaxIdChars) is not { } newId)
             return (null, "The other host did not say whether it has the item now. It is held back here and there, so it can't start twice: let one go on, and remove the other.", "no-word");
 
         // Somebody may have let it go on, removed it or moved it meanwhile: then the copy is one too many.
-        var removed = await AskAsync(here, "backlog.remove", new { id, ifWaiting = true }).ConfigureAwait(false);
+        var removed = await AskAsync(here, "backlog.remove", new { id, move }).ConfigureAwait(false);
         if (removed.Refused)
         {
             var gone = await AskAsync(there, "backlog.remove", new { id = newId, ifWaiting = true }).ConfigureAwait(false);
-            var text = $"It was not moved. {removed.Refusal}.";
-            // Not written down there: it is still in line, held back by the first step.
-            if (removed.Reason == "not-saved") text = await PutBackAsync("Its host could not save the change").ConfigureAwait(false);
-            return (null, gone.Done ? text : text + " A copy is held back on the other host: remove it there.", removed.Reason);
+            if (gone.Done || gone.Reason == "not-found")
+                return (null, removed.Reason == "not-saved" ? await PutBackAsync("Its host could not save the change").ConfigureAwait(false) : $"It was not moved. {removed.Refusal}.", removed.Reason);
+            // Somebody let the copy go on. The item here must not go on beside it.
+            if (gone.Reason is "not-queued" or "starting")
+                return removed.Reason == "not-found" ? (newId, null, null)
+                    : (null, "The other host has begun with it, and it is still listed on its own host too: remove it there.", removed.Reason);
+            return (null, $"It was not moved. {removed.Refusal}. It is listed on both hosts now: let one go on, and remove the other.", removed.Reason);
         }
         if (!removed.Done)
             return (null, "Its host did not say whether the item is gone. A copy is held back on the other host: let it go on once the first is removed.", "no-word");
 
         if (wasHeld) return (newId, null, null);
         var goesOn = await AskAsync(there, "backlog.hold", new { id = newId, held = false }).ConfigureAwait(false);
-        // Somebody there was quicker to let it go on, and it has begun.
-        return goesOn.Done || goesOn.Reason == "not-queued" ? (newId, null, null) : (null, "The item is on the other host now, but it is still held back there: let it go on.", goesOn.Reason ?? "no-word");
+        // Somebody there was quicker: it has begun, or was taken out.
+        return goesOn.Done || goesOn.Reason is "not-queued" or "not-found" ? (newId, null, null) : (newId, "held", null);
 
         async Task<string> PutBackAsync(string reason)
         {
             var text = $"It stays on its host. {reason.TrimEnd('.')}.";
-            if (wasHeld) return text;
-            var free = await AskAsync(here, "backlog.hold", new { id, held = false }).ConfigureAwait(false);
-            return free.Done ? text : text + " It is held back there now: let it go on.";
+            var free = await AskAsync(here, "backlog.hold", new { id, held = false, move }).ConfigureAwait(false);
+            // Not this move's any more: whoever changed it said what becomes of it.
+            return free.Done || wasHeld || free.Reason is "not-moving" or "not-queued" or "not-found" ? text : text + " It is held back there now: let it go on.";
         }
     }
 
@@ -146,9 +156,9 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
             || (Prop(item, "worktree") is { } folder && Str(folder, "state", 500) != "removed") ? "An earlier attempt left work in a folder of this host"
         : null;
 
-    private static Dictionary<string, object?> AddArgs(JsonElement item)
+    private static Dictionary<string, object?> AddArgs(JsonElement item, bool agentsHold)
     {
-        var args = new Dictionary<string, object?> { ["held"] = true };
+        var args = new Dictionary<string, object?> { ["held"] = true, ["moved"] = true, ["heldByUser"] = !agentsHold };
         foreach (var name in new[] { "project", "agent", "prompt", "title", "priority", "estimate", "source" })
             if (Prop(item, name) is { } v) args[name] = v;
         if (Prop(item, "planning") is { } planning && Prop(planning, "answers") is { ValueKind: JsonValueKind.Array } answers && answers.GetArrayLength() > 0)

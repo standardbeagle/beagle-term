@@ -76,7 +76,7 @@ internal sealed partial class BacklogService
             if (refuse?.Invoke(item) is { } why) return (why, item);
             if (change(item) is not { } changed) return (Outcome.Changed, item);
             // Whoever wants it planned wants it done.
-            updated = changed with { State = BacklogStates.Entered, PlanAskedAt = item.PlanAskedAt ?? Now, StartAskedAt = null, HeldAt = null, HeldByUser = false };
+            updated = changed with { State = BacklogStates.Entered, PlanAskedAt = item.PlanAskedAt ?? Now, StartAskedAt = null, HeldAt = null, HeldByUser = false, Move = null };
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);

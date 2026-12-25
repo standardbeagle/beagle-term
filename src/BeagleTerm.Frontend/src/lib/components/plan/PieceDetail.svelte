@@ -1,7 +1,7 @@
 <script lang="ts">
   /** A piece of work in full, beside the page it is on: what it waits for, how far it is, when it is likely done, and what belongs to it. */
   import { count, full } from '$lib/utils/formats.svelte';
-  import { accountRisks, onHost, waitsOn } from '$lib/utils/plan-overview';
+  import { accountRisks, lastKnown, onHost, waitsOn } from '$lib/utils/plan-overview';
   import { missingLinks, proofWords } from '$lib/utils/plan-project';
   import { ageText, finishWords, lateDetail, spanText, stageWords, stepMarks, type PlanAccount, type PlanOverview, type PlanPiece, type PlanProject } from '$lib/utils/project-plan';
   import { planShell } from '$lib/stores/plan-shell';
@@ -31,7 +31,7 @@
 {#snippet proof(by: LinkProof)}<small>{proofWords(by)}</small>{/snippet}
 
 <PlanDetail title={piece.title} {onClose}>
-  <p class="project">{project.name}{manyHosts ? `, ${onHost(piece.onHosts.map((h) => h.hostLabel))}` : ''}</p>
+  <p class="project">{project.name}{piece.old ? `, ${lastKnown(piece.hostLabel)}` : manyHosts ? `, ${onHost(piece.onHosts.map((h) => h.hostLabel))}` : ''}</p>
   {#if waits.length > 0}<AttentionList items={waits} {now} forUser={waits.some((w) => overview.needsYou.includes(w))} />{/if}
   {#if refused}<p class="refused" role="alert">{refused}</p>{/if}
 
@@ -40,7 +40,7 @@
   <div class="squares"><StageSquares stage={piece.stage} {now} words={false} /><span>{stepMarks(piece.stage).map((s) => s.words).join(', ')}</span></div>
 
   <h4>When it is done</h4>
-  <WhenDone words={done} />
+  <WhenDone words={done} keepBasis />
   {#if started !== null}<p class="quiet">Started <time datetime={new Date(started).toISOString()} title={full(started)}>{ageText(started, now)}</time></p>{/if}
   {#if late}
     <p data-tone={late.tone} data-testid="plan-late-detail">{late.text}.</p>
@@ -52,7 +52,7 @@
   <dl>
     {#each piece.terminals as t (t.processId)}
       <dt>Agent</dt>
-      <dd>{[t.name, t.agent && t.agent !== t.name ? t.agent : null, STATES[t.state] ?? t.state].filter(Boolean).join(', ')}, for {spanText(now - t.startedAt)}
+      <dd>{[t.name, t.agent && t.agent !== t.name ? t.agent : null, STATES[t.state] ?? t.state].filter(Boolean).join(', ')}, {t.old ? lastKnown(t.hostLabel) : `for ${spanText(now - t.startedAt)}`}
         <button type="button" class="plan-link" aria-label={`Open the terminal ${t.name}`} onclick={() => go(planShell.openTerminal(t.processId))}>Open the terminal</button>{@render proof(t.by)}</dd>
     {/each}
     {#each piece.earlier as e (`${e.processId} ${e.lastSeenAt}`)}
