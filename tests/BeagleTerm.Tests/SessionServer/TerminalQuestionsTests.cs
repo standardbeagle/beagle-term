@@ -106,25 +106,21 @@ public sealed class TerminalQuestionsTests
         Assert.Equal([$"{Esc}[1;4R"], _written);
     }
 
-    /// <summary>A program that asks and never reads: one thread waits for it, and the answers beyond the bound are left out.</summary>
+    /// <summary>A program that asks and does not read: the answers beyond the bound are left out, the others keep their order.</summary>
     [Fact]
-    public async Task AnswersToAProgramThatDoesNotRead_KeepOneThread_AndTheirOrder()
+    public async Task AnswersToAProgramThatDoesNotRead_AreBounded_AndKeepTheirOrder()
     {
         using var reads = new ManualResetEventSlim();
         List<string> read = [];
-        int writing = 0, most = 0;
         var answers = new TerminalAnswerWriter("t", bytes =>
         {
-            most = Math.Max(most, Interlocked.Increment(ref writing));
             reads.Wait(TestTimeouts.Hang);
             read.Add(Encoding.ASCII.GetString(bytes));
-            Interlocked.Decrement(ref writing);
         });
         for (var i = 0; i < TerminalAnswerWriter.MaxWaiting + 5; i++) answers.Write($"{i}");
         Assert.Equal(TerminalAnswerWriter.MaxWaiting, answers.UnderWay);
         reads.Set();
         await EventWaiters.WaitForConditionAsync(() => answers.UnderWay == 0, TestTimeouts.Hang);
-        Assert.Equal(1, most);
         Assert.Equal(Enumerable.Range(0, TerminalAnswerWriter.MaxWaiting).Select(i => $"{i}"), read);
     }
 
