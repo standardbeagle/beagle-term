@@ -33,6 +33,8 @@ function shutPage() {
   it.el.getBoundingClientRect = () => ({ left: 10, right: 110, top: 10, bottom: 110 }) as DOMRect;
   it.el.focus();
   expect(it.el.inert).toBe(true);
+  // The second look after giving the focus back: left waiting, it would forget a key the test presses next.
+  vi.advanceTimersByTime(1);
   return it;
 }
 
