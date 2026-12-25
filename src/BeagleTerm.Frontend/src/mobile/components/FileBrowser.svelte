@@ -156,7 +156,7 @@
     {:else if file?.kind === 'shown' && shown}
       {#if unshown === shown.url}
         <div class="body empty" role="alert" data-testid="file-viewer-unshown">
-          <p>This phone could not show {file.name} ({formatBytes(file.size)}). It may not know this kind of file, or the connection to your computer was lost.</p>
+          <p>This phone could not show {file.name} ({formatBytes(file.size)}). This phone may not know this kind of file, the file may have changed, or the connection to your computer was lost.</p>
           <div class="actions">
             <button type="button" class="ghost" onclick={() => void browser.openPath(file.path)} data-testid="file-viewer-again">Try again</button>
             {@render save(file.path)}

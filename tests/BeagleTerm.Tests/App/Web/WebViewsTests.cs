@@ -210,37 +210,31 @@ public sealed class WebViewsTests : IAsyncLifetime
         Assert.InRange(Interlocked.Read(ref _readTo) - (5L << 40), Slice, 64L << 20);
     }
 
-    [Fact]
-    public async Task AFileThatChanged_IsAnotherVersion_NeverMixed()
-    {
-        _length = 2 * Slice;
-        var cookie = SignIn();
-        var (_, link) = await Begin(cookie);
-        string first;
-        using (var response = await Get(link, cookie, "bytes=0-1")) first = Header(response, "ETag")!;
-        (_version, _salt, _length) = ("v2", 7, 2 * Slice + 5);
-        // The rest of what the browser has does not exist any more.
-        using var rest = await Get(link, cookie, "bytes=100-", first);
-        Assert.Equal(HttpStatusCode.OK, rest.StatusCode);
-        Assert.Equal(Bytes(0, _length, 7), await Read(rest));
-        var second = Header(rest, "ETag");
-        Assert.NotEqual(first, second);
-        using var part = await Get(link, cookie, "bytes=100-199", second);
-        Assert.Equal((HttpStatusCode.PartialContent, $"bytes 100-199/{_length}"), (part.StatusCode, Header(part, "Content-Range")));
-        Assert.Equal(Bytes(100, 200, 7), await Read(part));
-    }
-
-    /// <summary>A player that names no version does not get a part of the new file for its parts of the old one.</summary>
-    [Fact]
-    public async Task APartOfAFileThatChanged_IsTheWholeNewFile()
+    /// <summary>
+    /// A link is for one version. A player that names none would put a part of the new file to its parts of the old one, on this
+    /// request or on the next, so neither is answered. The page opens the file again and gets the new one.
+    /// </summary>
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("bytes=100-", false)]
+    [InlineData("bytes=100-", true)]
+    public async Task AFileThatChanged_EndsItsLink(string? range, bool named)
     {
         var cookie = SignIn();
         var (_, link) = await Begin(cookie);
-        using (var first = await Get(link, cookie, "bytes=0-1")) await Read(first);
+        string tag;
+        using (var first = await Get(link, cookie, "bytes=0-1")) tag = Header(first, "ETag")!;
         (_version, _salt) = ("v2", 7);
-        using var rest = await Get(link, cookie, "bytes=100-");
-        Assert.Equal((HttpStatusCode.OK, null), (rest.StatusCode, Header(rest, "Content-Range")));
-        Assert.Equal(Bytes(0, 1000, 7), await Read(rest));
+        for (var i = 0; i < 2; i++)
+        {
+            using var rest = await Get(link, cookie, range, named ? tag : null);
+            Assert.Equal(HttpStatusCode.Gone, rest.StatusCode);
+        }
+        var (_, again) = await Begin(cookie);
+        using var part = await Get(again, cookie, "bytes=100-199");
+        Assert.Equal((HttpStatusCode.PartialContent, "bytes 100-199/1000"), (part.StatusCode, Header(part, "Content-Range")));
+        Assert.NotEqual(tag, Header(part, "ETag"));
+        Assert.Equal(Bytes(100, 200, 7), await Read(part));
     }
 
     [Fact]

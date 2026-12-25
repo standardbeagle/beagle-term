@@ -18,8 +18,8 @@ internal sealed record BegunView(string? Id, string? Link, string? Name, long Si
 /// (docs/design/web-client/DESIGN.md, "Files"). The page asks for a file (<see cref="BeginAsync"/>), gets a link and gives it to an
 /// element of its own, which reads it in parts as it needs them (<see cref="SendAsync"/>).
 /// <para>The link is for the device that asked and the one path that was resolved then; it is never logged, and works until the
-/// page closes the file, <see cref="IdleFor"/> after it was last read, or until the device's access ends (<see cref="Cut"/>), which
-/// also stops what is being sent.</para>
+/// page closes the file, the file is found to be another version, <see cref="IdleFor"/> after it was last read, or until the device's
+/// access ends (<see cref="Cut"/>). Each of them also stops what is being sent.</para>
 /// <para>What is in a file is nobody's we trust, and this is the app's own address. So every answer is a sandbox without scripts, in
 /// an origin of its own, that can load nothing (<see cref="Policy"/>), and only the app's own page may frame it.</para>
 /// <para>One slice is held per connection, and the next is read when the browser took the last (<see cref="WebDownloads"/>).</para>
@@ -170,11 +170,21 @@ internal sealed class WebViews : IDisposable
         {
             var headers = context.Request.Headers;
             var part = Wanted(headers, version);
-            var content = await ReadAsync(version, part, stop.Token).ConfigureAwait(false);
-            if (content is null)
+            HostFileStream content;
+            if (version.Content.CanResume)
             {
-                // Another file by now, or one whose host cannot say whether it is: looked at again, as another version, and sent whole
-                // whatever was asked. A part of it would be put to the parts the browser has of the old one.
+                try { content = part.From < part.End ? await version.Content.ResumeAsync(part.From, part.End, stop.Token).ConfigureAwait(false) : version.Content; }
+                catch (FileDownloadException ex) when (ex.Reason == FileDownloadFailure.Changed)
+                {
+                    // A link is for one version, on every connection: a browser that names none would put parts of the new file to
+                    // those it has of the old one. The page opens the file again.
+                    End([v]);
+                    return Gone;
+                }
+            }
+            else
+            {
+                // Its host cannot say whether it is another file by now: looked at again, and only ever sent whole.
                 var file = await version.File.Reopen(stop.Token).ConfigureAwait(false);
                 version = new Look(file, NewTag());
                 part = new Part(0, file.Content.TotalSize, Whole: true);
@@ -257,15 +267,6 @@ internal sealed class WebViews : IDisposable
         var from = one.From ?? Math.Max(0, size - one.To!.Value);
         var end = one.From is null ? size : Math.Min(one.To ?? long.MaxValue - 1, size - 1) + 1;
         return from < end ? new Part(from, end, Whole: false) : new Part(0, 0, Whole: false, Satisfiable: false);
-    }
-
-    /// <summary>A reader of the part, of exactly this version; null when the file is another by now, or its host cannot tell.</summary>
-    private static async Task<HostFileStream?> ReadAsync(Look version, Part part, CancellationToken ct)
-    {
-        if (!version.Content.CanResume) return null;
-        if (part.From >= part.End) return part.Satisfiable ? null : version.Content;
-        try { return await version.Content.ResumeAsync(part.From, part.End, ct).ConfigureAwait(false); }
-        catch (FileDownloadException ex) when (ex.Reason == FileDownloadFailure.Changed) { return null; }
     }
 
     /// <summary>The version, without the first slice its opening read: a view may stay open for hours.</summary>

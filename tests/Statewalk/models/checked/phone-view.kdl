@@ -32,12 +32,12 @@ machine "View" {
         move from="Opening" to="Closed"
         roles "host"
     }
-    action "close" description="the page leaves the file, or nobody read it for hours" {
+    action "close" description="the page leaves the file, nobody read it for hours, or it is asked for and is another version by now" {
         move from="Open" to="Closed"
         roles "phone"
         requires "reading in (None, Done, Broken)" bound=#true
     }
-    action "closeWhileReading" description="the page leaves the file while it is being sent" {
+    action "closeWhileReading" description="the page leaves the file while it is being sent, or another connection finds it is another version by now" {
         move from="Open" to="Closed"
         roles "phone"
         requires "reading is Sending" bound=#true
