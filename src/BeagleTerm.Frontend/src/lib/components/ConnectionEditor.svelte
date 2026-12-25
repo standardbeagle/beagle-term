@@ -7,6 +7,7 @@
     buildPsRemoteOptions,
     defaultPsRemoteOptions,
     parsePsRemoteOptions,
+    IDLE_TIMEOUT_CHOICES,
     skipsCertificateChecks,
     type PsRemoteOptions
   } from '$lib/utils/psremote-options';
@@ -135,7 +136,11 @@
     creatableKinds.includes(formKind) ? creatableKinds : [...creatableKinds, formKind]
   );
 
+  /** Which filling of the form this is: a save's answer is about the one it was sent from. */
+  let filled = 0;
+
   function loadFormFromProfile(profile: ConnectionProfile) {
+    filled++;
     formName = profile.name;
     formKind = profile.transportKind;
     formHostname = profile.hostname ?? '';
@@ -161,6 +166,7 @@
   }
 
   function resetForm() {
+    filled++;
     formName = '';
     formKind = 'ssh';
     formHostname = '';
@@ -279,6 +285,7 @@
     }
     const data = buildProfileData();
     const editingId = selectedId;
+    const from = filled;
     saving = true;
     testResult = null;
     try {
@@ -288,7 +295,21 @@
       if (!outcome.ok) {
         // Aborted: the editor closed under its own save. Nothing is left to show it on.
         if (outcome.error.code !== 'aborted') {
-          testResult = { ok: false, message: `Not saved: ${outcome.error.message}` };
+          testResult = {
+            ok: false,
+            message: from === filled ? `Not saved: ${outcome.error.message}` : `${data.name} was not saved: ${outcome.error.message}`
+          };
+        }
+        return;
+      }
+      // The user chose another connection meanwhile. Its form is not the saved one's: naming the saved profile here
+      // would write that form over it at the next Save.
+      if (from !== filled) {
+        // Away and back to the one being saved: it was filled in from what was stored before, which the next Save would
+        // write back over this one.
+        if (editingId && selectedId === editingId && !formDirty) {
+          loadFormFromProfile(outcome.value);
+          testResult = { ok: true, message: 'Saved' };
         }
         return;
       }
@@ -309,6 +330,7 @@
       return;
     }
     const id = selectedId;
+    const name = formName;
     deleting = true;
     testResult = null;
     try {
@@ -316,7 +338,7 @@
       if (!outcome.ok) {
         if (outcome.error.code !== 'aborted') {
           deleteConfirmId = null;
-          testResult = { ok: false, message: `Not deleted: ${outcome.error.message}` };
+          testResult = { ok: false, message: selectedId === id ? `Not deleted: ${outcome.error.message}` : `${name} was not deleted: ${outcome.error.message}` };
         }
         return;
       }
@@ -680,6 +702,15 @@
               <input id="ce-ps-op" class="form-input" type="text" inputmode="numeric"
                 bind:value={psOpts.operationTimeout} oninput={markDirty} placeholder="default" />
 
+              <label class="form-label" for="ce-ps-idle">Keep after a lost connection</label>
+              <select id="ce-ps-idle" class="form-input" bind:value={psOpts.idleTimeout} onchange={markDirty}
+                title="How long the computer keeps the session and what runs in it while you are not connected. Its own maximum wins.">
+                {#each IDLE_TIMEOUT_CHOICES as c (c.value)}<option value={c.value}>{c.label}</option>{/each}
+                {#if !IDLE_TIMEOUT_CHOICES.some((c) => c.value === psOpts.idleTimeout)}
+                  <option value={psOpts.idleTimeout}>{psOpts.idleTimeout} seconds</option>
+                {/if}
+              </select>
+
               <label class="form-label" for="ce-ps-proxy">Proxy</label>
               <select id="ce-ps-proxy" class="form-input" bind:value={psOpts.proxy} onchange={markDirty}>
                 <option value="default">Default</option>
@@ -816,7 +847,7 @@
         {/if}
 
         {#if savedPsRemoteUri && selectedProfile}
-          <PsRemoteSessions uri={savedPsRemoteUri} hostLabel={selectedProfile.hostname ?? ''} />
+          <PsRemoteSessions uri={savedPsRemoteUri} connectionKey={selectedProfile.connectionKey} hostLabel={selectedProfile.hostname ?? ''} />
         {/if}
 
         <div class="form-actions">

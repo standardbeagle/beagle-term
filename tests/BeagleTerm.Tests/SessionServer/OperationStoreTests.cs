@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using BeagleTerm.SessionServer;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
@@ -52,6 +53,15 @@ public class OperationStoreTests
         Assert.Equal(3, op.ExitCode);
         Assert.Equal("boom", op.Tail);
         Assert.Equal(_time.GetUtcNow().UtcDateTime, op.FinishedAt);
+    }
+
+    [Fact]
+    public void Complete_OfAProgramThatNeverStarted_IsNoExitOfIts()
+    {
+        var store = NewStore();
+        var op = store.Begin("process", "p1", "sm1", "make");
+        store.Complete("p1", -1, null, neverRan: true);
+        Assert.Equal((RunOutcome.InfraFailed, ProgramNeverRan.Cause), (op.Outcome!.Outcome, op.Outcome.Cause));
     }
 
     [Fact]

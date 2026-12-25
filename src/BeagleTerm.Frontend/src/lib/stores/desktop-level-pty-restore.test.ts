@@ -499,6 +499,55 @@ describe('desktop-level PTY restore', () => {
     expect(tile()).toBeUndefined();
   });
 
+  describe('a tile moved to another desktop since', () => {
+    const lose = async () => {
+      mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+      restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile', args: [] });
+      await settle();
+      emit('sm:processes', {
+        sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+        verdicts: { 'p-htop': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+      });
+    };
+    const moveAway = () => {
+      const other = desktopStore.createDesktop();
+      expect(desktopStore.moveProcess('tile', other)).toBe(true);
+      return () => desktopStore.desktops.find((d) => d.id === other)!.processes.find((p) => p.id === 'tile');
+    };
+
+    it('restarts on the session it has now, not the one that is gone', async () => {
+      await lose();
+      const moved = moveAway();
+      // Its host came back under a new session.
+      mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-now' });
+      reconnectSocket();
+      await settle();
+      expect(moved()?.sessionManagerId).toBe('sm-now');
+      await interruptions.entryFor('p-htop')!.restart!('p-htop');
+      const on = desktopStore.desktops.find((d) => d.processes.some((p) => p.id === 'tile'))!.id;
+      const block = desktopStore.executionsForDesktop(on).at(-1);
+      expect(block?.outputs[0]).toMatchObject({ type: 'pty', command: 'htop', sessionManagerId: 'sm-now' });
+      expect(moved()?.state).toBe('running');
+    });
+
+    it('is retired by Dismiss', async () => {
+      await lose();
+      const moved = moveAway();
+      desktopStore.dismissLostSession('p-htop');
+      expect(moved()).toBeUndefined();
+    });
+
+    it('is connected by the Retry of a connect that failed before the move', async () => {
+      mockCreateSessionManager.mockRejectedValueOnce(new Error('host is down'));
+      restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
+      await settle();
+      const moved = moveAway();
+      restoreStatus.retryConnect('tile');
+      await settle();
+      expect(moved()?.sessionManagerId).toBe('sm-tile');
+    });
+  });
+
   it('a READ-ONLY tile lost to a restart offers no Restart or Resume: its feed ended, and only Dismiss is left', async () => {
     mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
     // The command a read-only terminal records is its title: running it would start a program named "web".
@@ -1043,6 +1092,48 @@ describe('a desktop-level PTY tile acted on while its verify is in flight', () =
     expect(moved()?.sessionManagerId).toBe('sm-tile');
   });
 
+  const failTheCheck = async () => {
+    restoreDesktopWithPtyTile(LINKED);
+    await settle();
+    const [list] = sent('sm:list-processes');
+    emit('sm:error', { sessionManagerId: 'sm-tile', correlationId: list.correlationId, message: 'busy' });
+    await settle();
+    expect(restoreStatus.verifyFailures).toHaveLength(1);
+  };
+
+  it('a check that failed is tried again where the tile has been moved to', async () => {
+    await failTheCheck();
+    moveTile();
+    restoreStatus.retryVerify(restoreStatus.verifyFailures[0].id);
+    await settle();
+    expect(sent('sm:list-processes')).toHaveLength(2);
+  });
+
+  it.each([
+    ['its desktop is closed', () => desktopStore.closeDesktop('d1')],
+    ['another window moves it to a desktop that is no tab here', () => desktopStore.remote.leaveProcess('tile')],
+    ['another window removes it', () => desktopStore.removeProcess('d1', 'tile')]
+  ])('a check that failed is not offered again once %s', async (_when, goes) => {
+    await failTheCheck();
+    desktopStore.createDesktop('Other');
+    goes();
+    expect(restoreStatus.verifyFailures).toHaveLength(0);
+  });
+
+  it('a tile moved while connecting keeps its terminal when the desktop it went to is closed: closing keeps the work', async () => {
+    let resolve!: (v: { sessionManagerId: string }) => void;
+    mockCreateSessionManager.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    restoreDesktopWithPtyTile(LINKED);
+    await settle();
+    const to = desktopStore.createDesktop();
+    desktopStore.moveProcess('tile', to);
+    desktopStore.closeDesktop(to);
+    mockDisconnect.mockClear();
+    resolve({ sessionManagerId: 'sm-tile' });
+    await settle();
+    expect(mockDisconnect).not.toHaveBeenCalled();
+  });
+
   it.each([['its session is connecting', true], ['its liveness list is out', false]])(
     'a tile another window moves to a desktop that is no tab here while %s keeps its terminal', async (_when, connecting) => {
       let resolve!: (v: { sessionManagerId: string }) => void;
@@ -1076,6 +1167,37 @@ describe('a desktop-level PTY tile acted on while its verify is in flight', () =
     resolves[1]({ sessionManagerId: 'sm-b' });
     await settle();
     expect(mockDisconnect.mock.calls.map((c) => c[0])).toEqual(['sm-a', 'sm-b']);
+  });
+
+  // Its first connect went out before it had a terminal; another window started one while this one's tab was closed.
+  it('a tile closed with a terminal another window started ends it, whichever connect fails last', async () => {
+    const toasts = vi.spyOn(notificationStore, 'showToast').mockImplementation(() => undefined);
+    const rejects: Array<(e: Error) => void> = [];
+    mockCreateSessionManager.mockImplementation(() => new Promise((_r, j) => { rejects.push(j); }));
+    restoreDesktopWithPtyTile({ args: [] });
+    await settle();
+    desktopStore.createDesktop('Other');
+    desktopStore.closeDesktop('d1');
+    desktopStore.reattachDesktop('d1');
+    emit('desktop:reattached', {
+      id: 'd1',
+      correlationId: sent('desktop:reattach')[0].correlationId,
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, foregroundProcessId: 'tile',
+        processes: [{ id: 'tile', name: 'htop', type: 'pty', command: 'htop', state: 'running', isForeground: true, ...LINKED }],
+        attachments: []
+      }]
+    });
+    await settle();
+    expect(rejects, 'the restore and the reattach both connect').toHaveLength(2);
+    desktopStore.killProcess('d1', 'tile');
+    rejects[1](new Error('No route to host'));
+    await settle();
+    expect(toasts, 'the other connect is still out').not.toHaveBeenCalled();
+    rejects[0](new Error('No route to host'));
+    await settle();
+    expect(toasts).toHaveBeenCalledWith('The terminal may still be running', expect.stringContaining('No route to host'), 'warning');
+    toasts.mockRestore();
   });
 
   it('a tile closed before its first spawn reports no failed connect', async () => {
@@ -1143,6 +1265,49 @@ describe('a desktop-level PTY tile acted on while its verify is in flight', () =
 
     expect(mockDisconnect).toHaveBeenCalledWith('sm-tile', expect.objectContaining({ processId: 'tile', daemonProcessId: 'p-htop', sessionKey: 'key-1' }));
   });
+
+  // The tab was closed and opened again while the tile's first connect was out: the reattach sends a second one.
+  it.each(['before', 'after'])(
+    'a connect that fails %s the other one lands is not reported on a tile that has its terminal', async (when) => {
+      const connects: Array<{ land: () => void; fail: () => void }> = [];
+      mockCreateSessionManager.mockImplementation(() => new Promise((resolve, reject) => {
+        connects.push({
+          land: () => resolve({ sessionManagerId: 'sm-tile' }),
+          fail: () => reject(new Error('No route to host'))
+        });
+      }));
+      restoreDesktopWithPtyTile(LINKED);
+      await settle();
+      desktopStore.createDesktop('Other');
+      desktopStore.closeDesktop('d1');
+      desktopStore.reattachDesktop('d1');
+      emit('desktop:reattached', {
+        id: 'd1',
+        correlationId: sent('desktop:reattach')[0].correlationId,
+        desktops: [{
+          id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, foregroundProcessId: 'tile',
+          processes: [{ id: 'tile', name: 'htop', type: 'pty', command: 'htop', state: 'running', isForeground: true, ...LINKED }],
+          attachments: []
+        }]
+      });
+      await settle();
+      expect(connects, 'the restore and the reattach both connect').toHaveLength(2);
+
+      if (when === 'before') connects[0].fail();
+      await settle();
+      connects[1].land();
+      await settle();
+      emit('sm:processes', {
+        sessionManagerId: 'sm-tile', correlationId: sent('sm:list-processes').at(-1).correlationId,
+        processes: [{ id: 'p-htop', state: 'running' }], daemonInstanceId: 'daemon-A'
+      });
+      if (when === 'after') connects[0].fail();
+      await settle();
+
+      expect(ptyBlocks()).toHaveLength(1);
+      expect(restoreStatus.connectFailure('tile')).toBeUndefined();
+      expect(tile()?.connectionStatus).toBeUndefined();
+    });
 
   it('a tile whose tab closed mid-verify is brought back by a same-page reattach, not left blank', async () => {
     let resolve!: (v: { sessionManagerId: string }) => void;

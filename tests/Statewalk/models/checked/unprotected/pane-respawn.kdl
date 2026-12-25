@@ -1,0 +1,46 @@
+// UNPROTECTED VARIANT of ../pane-respawn.kdl, for evidence only: the respawn goes on whether or not its program got the pane.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "pane-respawn"
+fixture "one-pane"
+
+actor "daemon" role="daemon"
+actor "other" role="other"
+
+machine "Pane" {
+    state "Old" initial=#true terminal=#true observe="the program from before runs in it"
+    state "New" terminal=#true observe="the respawn's program runs in it"
+    state "Gone" terminal=#true observe="its program ended, or another respawn has the pane"
+    instance "pane"
+
+    action "paneGoes" description="the program in the pane ends, or another respawn is first" {
+        move from="Old" to="Gone"
+        roles "other"
+    }
+}
+
+machine "Program" {
+    state "NotStarted" initial=#true terminal=#true observe="no respawn asked for"
+    state "Starting" observe="its process is being made"
+    state "Settled" terminal=#true observe="it runs, and the respawn is answered"
+    state "Ended" terminal=#true observe="it was ended, and the caller hears that the pane is gone"
+    instance "program"
+
+    action "start" description="the respawn finds the pane and starts its program" {
+        move from="NotStarted" to="Starting"
+        roles "daemon"
+        requires "pane is Old"
+    }
+    action "settle" description="the program is there, and takes the pane" {
+        move from="Starting" to="Settled"
+        roles "daemon"
+        requires "pane is Old"
+        effect instance="pane" from="Old" to="New"
+    }
+    action "settleAnyway" description="the pane is gone, and the respawn goes on as if it had it" {
+        move from="Starting" to="Settled"
+        roles "daemon"
+        requires "pane is Gone"
+    }
+}
+
+invariant "none-without-a-pane" "not (program is Settled and pane is Gone)"

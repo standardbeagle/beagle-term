@@ -136,7 +136,7 @@ func postedSurfaceMCPTools() []mcpTool {
 	dataProp := map[string]any{
 		"type": "object",
 		"description": "Shape by kind. markdown: {markdown}. table: {columns:[{key,label}], rows:[{…}]}. " +
-			"chart: {type: line|bar|area, x?:{label}, y?:{label}, series:[{name, points:[[x,y],…]}]}. " +
+			"chart: {type: line|area|bar|scatter|pie, x?:{label}, y?:{label}, series:[{name, points:[[x,y],…]}]}. " +
 			"form: {fields:[{name, label, type: text|textarea|select|checkbox|number, options?, value?}], markdown?}. " +
 			"list: {items:[{id, label, detail?, badge?}]}. progress: {value, max?, label?}. " +
 			"frame: {html} — a full HTML page in a sandboxed iframe (no network; inline script and style only). " +

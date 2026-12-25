@@ -1,0 +1,91 @@
+/**
+ * Editing the draft of the before-and-after view: every edit is a new plan, so any of them can be
+ * undone. The host keeps the plans (`git.history.edit`, `git.history.goto`) and works out the result.
+ */
+
+/** Oldest first. Each step becomes one commit, made of its hashes, with the first one's message. */
+export interface Plan { steps: string[][]; dropped: string[] }
+
+/** An edit and what the Versions strip calls it. */
+export interface Edit { name: string; plan: Plan }
+
+const without = (steps: string[][], hash: string): string[][] =>
+  steps.map((s) => s.filter((h) => h !== hash)).filter((s) => s.length);
+
+export const stepOf = (plan: Plan, hash: string): number => plan.steps.findIndex((s) => s.includes(hash));
+
+/** Whether this hash stands for its whole commit: the others in a step are folded into the first. */
+export const leads = (plan: Plan, hash: string): boolean => plan.steps.some((s) => s[0] === hash);
+
+/** One place towards the newest (1) or the oldest (-1) commit; null when it is there already. */
+export function move(plan: Plan, hash: string, by: 1 | -1): Plan | null {
+  const from = stepOf(plan, hash);
+  const to = from + by;
+  if (from < 0 || to < 0 || to >= plan.steps.length) return null;
+  const steps = [...plan.steps];
+  [steps[from], steps[to]] = [steps[to], steps[from]];
+  return { ...plan, steps };
+}
+
+/** Into the commit below, which keeps its message. */
+export function foldDown(plan: Plan, hash: string): Plan | null {
+  const at = stepOf(plan, hash);
+  if (at < 1) return null;
+  const steps = plan.steps.filter((_, i) => i !== at);
+  steps[at - 1] = [...plan.steps[at - 1], ...plan.steps[at]];
+  return { ...plan, steps };
+}
+
+export function drop(plan: Plan, hash: string): Plan | null {
+  const at = stepOf(plan, hash);
+  if (at < 0) return null;
+  return { steps: plan.steps.filter((_, i) => i !== at), dropped: [...plan.dropped, ...plan.steps[at]] };
+}
+
+/**
+ * A dropped or folded commit as one of its own again: after the commit it was folded into, else after the
+ * nearest one that came before it on the branch (`order`, oldest first), else first.
+ */
+export function putBack(plan: Plan, hash: string, order: readonly string[]): Plan | null {
+  if (leads(plan, hash)) return null;
+  const folded = stepOf(plan, hash);
+  if (folded < 0 && !plan.dropped.includes(hash)) return null;
+  const steps = without(plan.steps, hash);
+  let after = folded;
+  for (let i = order.indexOf(hash) - 1; after < 0 && i >= 0; i--) after = steps.findIndex((s) => s.includes(order[i]));
+  steps.splice(after + 1, 0, [hash]);
+  return { steps, dropped: plan.dropped.filter((h) => h !== hash) };
+}
+
+export type Action = 'up' | 'down' | 'fold' | 'drop' | 'back';
+
+/** By character, not by UTF-16 unit: half an emoji is not text any more. */
+function short(subject: string): string {
+  const letters = [...subject.replace(/\p{Cc}/gu, ' ')];
+  return letters.length > 48 ? `${letters.slice(0, 47).join('')}…` : letters.join('');
+}
+
+/** What an action on this commit gives, or null when it cannot be done there. */
+export function edit(action: Action, plan: Plan, hash: string, order: readonly string[], subject: (hash: string) => string): Edit | null {
+  const name = `“${short(subject(hash))}”`;
+  const made = (text: string, next: Plan | null): Edit | null => (next ? { name: text, plan: next } : null);
+  if (action === 'back') return made(plan.dropped.includes(hash) ? `Put back ${name}` : `Took out ${name}`, putBack(plan, hash, order));
+  // What is folded into another commit goes where that one goes.
+  if (!leads(plan, hash)) return null;
+  switch (action) {
+    case 'up': return made(`Moved ${name} up`, move(plan, hash, 1));
+    case 'down': return made(`Moved ${name} down`, move(plan, hash, -1));
+    case 'fold': {
+      const into = plan.steps[stepOf(plan, hash) - 1]?.[0];
+      return into === undefined ? null : made(`Folded ${name} into “${short(subject(into))}”`, foldDown(plan, hash));
+    }
+    case 'drop': return made(`Dropped ${name}`, drop(plan, hash));
+  }
+}
+
+/** The action a key means on a commit, by the key's place: Alt+J types another letter on a Mac. */
+export function actionForKey(e: Pick<KeyboardEvent, 'code' | 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>): Action | null {
+  if (e.ctrlKey || e.metaKey || e.shiftKey) return null;
+  if (e.altKey) return e.code === 'KeyK' || e.key === 'ArrowUp' ? 'up' : e.code === 'KeyJ' || e.key === 'ArrowDown' ? 'down' : null;
+  return e.key === 'f' ? 'fold' : e.key === 'd' ? 'drop' : null;
+}

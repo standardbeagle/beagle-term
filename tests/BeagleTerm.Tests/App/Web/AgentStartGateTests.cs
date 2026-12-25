@@ -91,6 +91,7 @@ public sealed class AgentStartGateTests
     [InlineData("backlog:pause")]
     [InlineData("backlog:resume")]
     [InlineData("backlog:clear")]
+    [InlineData("backlog:choseHost")]
     [InlineData("backlog:listSources")]
     [InlineData("backlog:addSource")]
     [InlineData("backlog:removeSource")]

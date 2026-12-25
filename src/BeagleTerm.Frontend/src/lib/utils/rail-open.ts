@@ -6,6 +6,7 @@
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { attentionStore } from '$lib/stores/attention.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
+import { revealAskOf, terminalIdsOf } from '$lib/stores/terminal-marks';
 import type { ActivateRef, AgentProvider } from './rail-nodes';
 import { requestRevealLatest } from './reveal-latest';
 
@@ -27,11 +28,21 @@ function isCli(desktopId: string, processId: string): boolean {
   return type === 'powershell' || type === 'pty';
 }
 
+/** The terminals a row stands for, as daemon process ids: the one block it names, or the process and all in it. */
+function askersOf(desktopId: string, processId: string, executionId?: string): string[] {
+  const inline = executionId ? desktopStore.getLiveInlinePtySession(executionId) : undefined;
+  if (inline) return [inline];
+  const process = desktopStore.desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
+  return process ? terminalIdsOf(process) : [];
+}
+
 /**
  * Opens a child: its desktop, then the process that owns it brought to the foreground, then — for
  * a chat — the chat selected. An owner that is no longer on the desktop is not brought forward.
+ * A terminal that waits for an answer opens with its question beside it (`revealAskOf`), unless the press was on a
+ * question already (`ask: false`).
  */
-export function openNode(a: ActivateRef, chats?: ChatSelector): void {
+export function openNode(a: ActivateRef, chats?: ChatSelector, opts: { ask?: boolean } = {}): void {
   openDesktop(a.desktopId);
   const owns = (processId: string | null) =>
     !!processId && !!desktopStore.desktops.find((d) => d.id === a.desktopId)?.processes.some((p) => p.id === processId);
@@ -41,6 +52,7 @@ export function openNode(a: ActivateRef, chats?: ChatSelector): void {
     // A CLI (a shell's console, or a terminal tile) opens at its latest output, not wherever it
     // was last scrolled — once, after the panel is laid out (reveal-latest.ts).
     if (isCli(a.desktopId, a.processId)) requestRevealLatest(a.desktopId, a.processId, a.executionId);
+    if (opts.ask !== false) revealAskOf(askersOf(a.desktopId, a.processId, a.executionId));
   } else if (a.to === 'task') {
     if (owns(a.ownerProcessId)) desktopStore.foregroundProcess(a.desktopId, a.ownerProcessId);
   } else {

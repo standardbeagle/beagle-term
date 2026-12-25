@@ -49,7 +49,7 @@ internal sealed partial class ProcessRpcHandler
             return;
         }
         // Ending the program in a terminal is its holder's decision, as process.input and process.kill are.
-        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, terminal.AttachedClientId, ct, SubjectOf(terminal)))
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, terminal.GuardedBy, ct, SubjectOf(terminal)))
             return;
 
         if (ClaudeTerminalToChat.HostCheck(TerminalToChatInspector) is { } unsupported)

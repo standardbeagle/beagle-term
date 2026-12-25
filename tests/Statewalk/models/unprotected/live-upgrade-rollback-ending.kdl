@@ -1,0 +1,262 @@
+// UNPROTECTED VARIANT of ../live-upgrade-rollback.kdl, for evidence only: the old server ends before the outcome is known and leaves the new one running.
+// `statewalk check` on it must report the violations; testwalk does not run it.
+// The last steps of a live upgrade (SessionServer.LiveUpgrade, LiveUpgradeLaunch), and every way back from them. The old session
+// server has described its terminals, paused them and given up its socket path; the new one holds a copy of every terminal. The
+// new one binds the path, takes the terminals over and says "serving", and only then does the old one let go. Until that word
+// comes the old one can take everything back: the terminals live as long as one of the two holds them.
+//
+// The path is free while the new server starts, and a window that connects in that time starts a session server of its own there.
+// The new one then finds the path taken and gives up, and so does the old one when it wants the path back.
+//
+// The protection: the old server lets go only for its successor. When the word did not come and the path is held, it asks the
+// server at the path which one it follows (`health`, predecessorInstanceIds). Any other server there means the old one keeps the
+// terminals, for the windows already connected to it. A server that is still starting holds the path and says nothing: it is
+// taken for the new one only while the new one's process runs and has not given up. The new one takes the terminals over only
+// after it was told the path is free; when the old one fails before that, nobody at the path can have them.
+//
+// The old one gives its claim to the path up only for a server that answers there. One that says nothing may still fail to start,
+// and leaves the path free: the old one goes on without the path, and takes it back then. Given up too early, no new window could
+// reach its terminals any more.
+//
+// While the terminals are paused, their mail and resume records are kept whatever ends, and what does not move is on record as cut
+// off, for the next server to bring back. A failed hand-over takes that back, unless this server has begun to stop meanwhile: what a
+// stop takes down did not end by itself.
+//
+// A stop and the new server's word can come at the same moment, and one of them wins. Before the new one was told that the path is
+// free, the stop does. After that the old one waits a few seconds for the word. When it does not come, it ends the new server
+// first and its terminals then: a new server that is only slow would take over terminals that are dying, and drop their records.
+//
+// Not modelled: a path that cannot be bound again for another reason, and the end of an old server that lost its path, with the
+// last of its work (LiveUpgradeEndpointTests); terminals in the PTY host, which move by its pipe (LiveUpgradeTests); time. The old
+// server waits 2 minutes for the word, then asks the path for 30 s, and then ends a new server that has not said it follows it,
+// so that one cannot take the terminals over later (LiveUpgradeEndpointTests). Nor a new server that cannot be ended, and what the
+// ledger says of the terminal that moves (LiveUpgradeEndpointTests, ShutdownLedgerTests).
+//
+// Safety: the terminal is always held by a server (`never-nobody`), never read by two (`never-both`), and not left paused once
+// the hand-over has ended (`not-left-paused`). The path is given up only for a server that answers (`given-up-for-a-server`), and a
+// stop's marks stay (`a-stop-stays`), also those of a terminal that ended with the old server (`ended-on-record`). Each protection has a variant without it, and statewalk check finds:
+//   unprotected/live-upgrade-rollback.kdl         a held path counts as the successor's: begin, told, otherBinds, refused
+//   unprotected/live-upgrade-rollback-untold.kdl  so does a silent one the new server was never told of: begin, otherBindsMute, cannotSave
+//   unprotected/live-upgrade-rollback-thaws.kdl   the lost word counts as a failure: begin, told, newBinds, servesUnheard
+//   unprotected/live-upgrade-rollback-silent.kdl  a silent server counts as one that serves: begin, told, otherBindsMute, refusedMute
+//   unprotected/live-upgrade-rollback-stop.kdl    a failed hand-over takes a stop's marks back: begin, stop, cannotSave
+//   unprotected/live-upgrade-rollback-ending.kdl  the new server is left running: begin, told, newBinds, stop, endsUndecided, takesOverDying
+//
+// Driven over real session servers in one process, with a real terminal and the real exchange between them (Linux). The driver is
+// the new server's Program, so its steps come one by one; the old one pauses once, between giving up the path and saying so.
+model "unprotected-live-upgrade-rollback-ending"
+fixture "a-server-hands-over"
+
+actor "daemon" role="daemon"
+
+machine "Handover" {
+    state "Before" initial=#true terminal=#true observe="the old server serves"
+    state "Freed" observe="the old server has given up its path and not yet said so"
+    state "Released" observe="it has said so, and waits for the new one's word"
+    state "Moved" terminal=#true observe="the old server has let go"
+    state "Kept" terminal=#true observe="the old server carries on"
+    state "Stopped" terminal=#true observe="the old server has ended before it knew who serves"
+    instance "h"
+
+    action "begin" environment=#true description="the new server has the description and its copies; the old one gives up the path" {
+        move from="Before" to="Freed"
+        roles "daemon"
+        effect machine="Path" from="Old" to="Free"
+        effect machine="Terminal" from="Old" to="Paused"
+        effect machine="Records" from="Own" to="Paused"
+    }
+    action "told" environment=#true description="the old server saves its state and tells the new one that the path is free" {
+        move from="Freed" to="Released"
+        roles "daemon"
+        requires "stop is Running" bound=#true
+    }
+    action "cannotSave" environment=#true description="its state cannot be saved, so it calls the hand-over off" {
+        move from="Freed" to="Kept"
+        roles "daemon"
+        requires "not (path is Other)" bound=#true
+        effect machine="Path" from="Free" to="Old"
+        effect machine="Terminal" from="Paused" to="Old"
+        effect machine="Records" from="Paused" to="Own"
+    }
+    action "cannotSaveOther" environment=#true description="the same, and another server answers at the path by then" {
+        move from="Freed" to="Kept"
+        roles "daemon"
+        requires "path is Other" bound=#true
+        effect machine="Terminal" from="Paused" to="Old"
+        effect machine="Records" from="Paused" to="Own"
+        effect machine="Claim" from="Held" to="GivenUp"
+    }
+    action "calledOff" environment=#true description="it has begun to stop, so it does not tell the new one, which then takes nothing over" {
+        move from="Freed" to="Kept"
+        roles "daemon"
+        requires "stop is Begun" bound=#true
+        requires "not (path is Other)" bound=#true
+        effect machine="Path" from="Free" to="Old"
+        effect machine="Terminal" from="Paused" to="Old"
+    }
+    action "calledOffOther" environment=#true description="the same, and another server answers at the path by then" {
+        move from="Freed" to="Kept"
+        roles "daemon"
+        requires "stop is Begun" bound=#true
+        requires "path is Other" bound=#true
+        effect machine="Terminal" from="Paused" to="Old"
+        effect machine="Claim" from="Held" to="GivenUp"
+    }
+    action "endsUndecided" environment=#true description="the word has not come and the old server waits no longer: it ends the new one, then itself" {
+        move from="Released" to="Stopped"
+        roles "daemon"
+        requires "stop is Begun" bound=#true
+        effect machine="Terminal" from="Paused" to="Ended"
+    }
+    action "serves" environment=#true description="the new server takes the terminals over and says so" {
+        move from="Released" to="Moved"
+        roles "daemon"
+        requires "path is New" bound=#true
+        effect machine="Terminal" from="Paused" to="New"
+    }
+    action "servesUnheard" environment=#true description="the same, and its word does not arrive" {
+        move from="Released" to="Moved"
+        roles "daemon"
+        requires "path is New" bound=#true
+        effect machine="Terminal" from="Paused" to="New"
+    }
+    action "refused" environment=#true description="the new server finds the path taken by a server that answers, says it gives up, and ends" {
+        move from="Released" to="Kept"
+        roles "daemon"
+        requires "path is Other" bound=#true
+        effect machine="Terminal" from="Paused" to="Old"
+        effect machine="Records" from="Paused" to="Own"
+        effect machine="Claim" from="Held" to="GivenUp"
+    }
+    action "refusedMute" environment=#true description="the same, and the server at the path says nothing yet" {
+        move from="Released" to="Kept"
+        roles "daemon"
+        requires "path is Mute" bound=#true
+        effect machine="Terminal" from="Paused" to="Old"
+        effect machine="Records" from="Paused" to="Own"
+    }
+    action "fails" environment=#true description="the new server cannot go on: it gives the path up, says so, and ends" {
+        move from="Released" to="Kept"
+        roles "daemon"
+        requires "not (path in (Other, Mute))" bound=#true
+        effect machine="Path" from="Free" to="Old"
+        effect machine="Path" from="New" to="Old"
+        effect machine="Terminal" from="Paused" to="Old"
+        effect machine="Records" from="Paused" to="Own"
+    }
+    action "dies" environment=#true description="the new server ends without a word" {
+        move from="Released" to="Kept"
+        roles "daemon"
+        requires "not (path is Other)" bound=#true
+        effect machine="Path" from="Free" to="Old"
+        effect machine="Path" from="New" to="Old"
+        effect machine="Terminal" from="Paused" to="Old"
+        effect machine="Records" from="Paused" to="Own"
+    }
+    action "diesOther" environment=#true description="the same, while another server answers at the path" {
+        move from="Released" to="Kept"
+        roles "daemon"
+        requires "path is Other" bound=#true
+        effect machine="Terminal" from="Paused" to="Old"
+        effect machine="Records" from="Paused" to="Own"
+        effect machine="Claim" from="Held" to="GivenUp"
+    }
+}
+
+machine "Path" {
+    state "Old" initial=#true terminal=#true observe="the old server answers at the socket path"
+    state "Free" observe="nobody does"
+    state "New" terminal=#true observe="the new server does"
+    state "Other" terminal=#true observe="a server that a window started does"
+    state "Mute" terminal=#true observe="a server that a window started holds it, and does not answer yet"
+    instance "path"
+
+    action "newBinds" environment=#true description="the new server binds the path" {
+        move from="Free" to="New"
+        roles "daemon"
+        requires "h is Released" bound=#true
+    }
+    action "otherBindsMute" environment=#true description="the same, and that server takes its time to start" {
+        move from="Free" to="Mute"
+        roles "daemon"
+        requires "h in (Freed, Released)" bound=#true
+    }
+    action "otherBinds" environment=#true description="a window finds no server there and starts one" {
+        move from="Free" to="Other"
+        roles "daemon"
+        requires "h in (Freed, Released, Stopped)" bound=#true
+    }
+    action "muteAnswers" environment=#true description="the server that said nothing has started, and answers" {
+        move from="Mute" to="Other"
+        roles "daemon"
+        requires "h in (Freed, Released, Kept)" bound=#true
+    }
+    action "muteEnds" environment=#true description="the server that said nothing failed to start: the path is free again" {
+        move from="Mute" to="Free"
+        roles "daemon"
+        requires "h is Kept" bound=#true
+    }
+    action "takenBack" environment=#true description="the old server's next look at its path binds it" {
+        move from="Free" to="Old"
+        roles "daemon"
+        requires "h is Kept" bound=#true
+        requires "claim is Held" bound=#true
+    }
+}
+
+machine "Terminal" {
+    state "Old" initial=#true terminal=#true observe="the old server holds and reads it"
+    state "Paused" observe="the old server holds it and does not read it"
+    state "New" terminal=#true observe="only the new server holds it"
+    state "Both" terminal=#true observe="both read it"
+    state "Nobody" terminal=#true observe="no server holds it: its program ends with the old server"
+    state "Ended" terminal=#true observe="its program ended with the old server, whose stop has it on record"
+    instance "t"
+}
+
+machine "Claim" {
+    state "Held" initial=#true terminal=#true observe="the path is the old server's, or it will take it back"
+    state "GivenUp" terminal=#true observe="another server's: the old one never tries again, and ends with its last terminal"
+    instance "claim"
+
+    action "seesOther" environment=#true description="the old server's next look at its path finds another server that answers there" {
+        move from="Held" to="GivenUp"
+        roles "daemon"
+        requires "h is Kept" bound=#true
+        requires "path is Other" bound=#true
+    }
+}
+
+machine "Stop" {
+    state "Running" initial=#true terminal=#true observe="nobody asked the old server to stop"
+    state "Begun" terminal=#true observe="it has begun to stop"
+    instance "stop"
+
+    action "stop" environment=#true description="the old server is told to stop during the hand-over" {
+        move from="Running" to="Begun"
+        roles "daemon"
+        requires "h in (Freed, Released)" bound=#true
+        effect machine="Records" from="Paused" to="Going"
+    }
+}
+
+machine "Records" {
+    state "Own" initial=#true terminal=#true observe="a program that ends, ended by itself: its unread mail and its resume record go, and nothing is on record as cut off"
+    state "Paused" terminal=#true observe="kept for the new server"
+    state "Going" terminal=#true observe="kept for the next start"
+    instance "records"
+
+    action "takesOverDying" environment=#true description="the new server takes over what the old one took down, and drops its records" {
+        move from="Going" to="Own"
+        roles "daemon"
+        requires "h is Stopped" bound=#true
+        requires "path is New" bound=#true
+    }
+}
+
+invariant "never-nobody" "not (t is Nobody)"
+invariant "never-both" "not (t is Both)"
+invariant "not-left-paused" "not (h in (Moved, Kept) and t is Paused)"
+invariant "given-up-for-a-server" "not (claim is GivenUp and path in (Free, Mute))"
+invariant "a-stop-stays" "not (stop is Begun and records is Own)"
+invariant "ended-on-record" "not (t is Ended and records in (Own, Paused))"

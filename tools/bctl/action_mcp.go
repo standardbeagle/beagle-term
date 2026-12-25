@@ -23,7 +23,7 @@ func actionMCPTools() []mcpTool {
 				"folder with BEAGLE_ACTION_PATH/REPO/BRANCH/... set; the script reports back with `bctl action result`. " +
 				"Without install it is this terminal's and goes when it ends; install keeps it across restarts.",
 			InputSchema: schema(map[string]map[string]any{
-				"id":          str("1-64 of a-z 0-9 . _ : - starting with a letter or digit; registering your own id again replaces it."),
+				"id":          str("1-64 of a-z 0-9 . _ - starting with a letter or digit; registering your own id again replaces it."),
 				"title":       str("One line, at most 80 characters: what the menu shows."),
 				"description": str("Tooltip, at most 300 characters."),
 				"targets":     targets,

@@ -100,7 +100,7 @@
   {#if trust.length > 0}
     <p class="trust" data-testid="fleet-trust-modes">
       Trust real use:
-      {#each trust as [machine, mode], i (machine)}{#if i > 0}<span class="sep"> · </span>{/if}<span
+      {#each trust as [machine, mode], i (machine)}{#if i > 0}<span class="sep">{' '}·{' '}</span>{/if}<span
           class="trust-mode" data-testid="fleet-trust-mode" data-machine={machine} data-mode={mode} title={trustModeTitle(mode)}>{machine}: {mode}</span>{/each}
     </p>
   {/if}
@@ -121,7 +121,7 @@
         aria-label="Queue of {g.label}">
         <header class="project-head">
           <span class="project-name">{g.label}</span>
-          <span class="muted">{g.runs.length} waiting{#if g.falseBottlenecks} · {g.falseBottlenecks} could start now{/if}{#if g.shortages} · {g.shortages} short of room{/if}</span>
+          <span class="muted">{g.runs.length} waiting{#if g.falseBottlenecks}{' '}· {g.falseBottlenecks} could start now{/if}{#if g.shortages}{' '}· {g.shortages} short of room{/if}</span>
           {#if g.repo !== NO_PROJECT}
             <span class="prio-ctl" title="The project's priority: its waiting runs everywhere, and its future runs">
               <button type="button" class="fleet-btn small" data-testid="fleet-project-prio-down" disabled={busy.has(`project:${g.repo}`) || stepPriority(g.priority, -1) === null}
@@ -139,7 +139,7 @@
             {@const status = startNowStatus(a)}
             <li class="run" class:quiet-run={quietNames.has(a.machine)} data-testid="fleet-queue-run" data-allocation-id={a.id} data-bottleneck={a.bottleneck ?? ''}>
               <span class="run-title" title={a.waitReason ?? ''}>{allocationTitle(a)}</span>
-              <span class="muted">{a.machine}{#if a.position} · #{a.position}{/if}</span>
+              <span class="muted">{a.machine}{#if a.position}{' '}· #{a.position}{/if}</span>
               <span class="muted" data-testid="fleet-queue-waited" title="Waiting so far">waited {waitedText(a, now)}</span>
               {#if badge}
                 <span class="badge {badge.kind}" data-testid="fleet-queue-badge" data-kind={badge.kind} title={badge.title}>{badge.label}</span>
