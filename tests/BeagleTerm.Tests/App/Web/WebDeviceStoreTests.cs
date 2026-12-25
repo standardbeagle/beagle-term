@@ -76,4 +76,30 @@ public sealed class WebDeviceStoreTests : IDisposable
         Assert.Equal(1, laterDeleted);
         Assert.Null(_store.GetWebDevice("idle"));
     }
+
+    /// <summary>
+    /// A scope a phone turns on for itself is added to the row as it is at that moment: whether the phone still may, and
+    /// which other scopes it has, are not what they were when it asked.
+    /// </summary>
+    [Fact]
+    public void AddingAScope_NeedsTheOther_KeepsTheRest_AndAddsItOnce()
+    {
+        _store.AddWebDevice(Device("d1"));
+        _store.SetWebDeviceScopes("d1", ["observe", "respond"]);
+        Assert.False(_store.AddWebDeviceScope("d1", "chats", ifItHas: "approve"));
+        Assert.Equal(["observe", "respond"], _store.GetWebDevice("d1")!.Scopes);
+
+        // Part of another scope's name is not that scope.
+        _store.SetWebDeviceScopes("d1", ["observe", "approved"]);
+        Assert.False(_store.AddWebDeviceScope("d1", "chats", ifItHas: "approve"));
+
+        _store.SetWebDeviceScopes("d1", ["observe", "approve", "files"]);
+        Assert.True(_store.AddWebDeviceScope("d1", "chats", ifItHas: "approve"));
+        Assert.True(_store.AddWebDeviceScope("d1", "chats", ifItHas: "approve"));
+        Assert.Equal(["observe", "approve", "files", "chats"], _store.GetWebDevice("d1")!.Scopes);
+
+        _store.RevokeWebDevice("d1", T0);
+        Assert.False(_store.AddWebDeviceScope("d1", "terminal", ifItHas: "approve"));
+        Assert.False(_store.AddWebDeviceScope("missing", "chats", ifItHas: "approve"));
+    }
 }

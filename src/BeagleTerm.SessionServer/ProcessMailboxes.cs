@@ -515,7 +515,7 @@ internal sealed class ProcessMailboxes
 
     /// <summary>
     /// Read, as the reader says. An answer handed to an agent that says when its turns end is only <see cref="Item.Shown"/>, however
-    /// it read it (a hook, <c>message_read</c>): a turn that is interrupted, crashes or is compacted away has not heard it. An
+    /// it read it (a hook, <c>message_read</c>): a turn that crashes or is compacted away has not heard it. An
     /// agent without such hooks has heard it when it reads it. An agent that acks an answer itself (<see cref="ByName"/>), by its id
     /// (<paramref name="named"/>) or with all it was shown, says it has it: heard, whatever becomes of the turn.
     /// </summary>
@@ -563,7 +563,7 @@ internal sealed class ProcessMailboxes
         TellHeard();
     }
 
-    /// <summary>The turn that was shown them did not end (interrupted, crashed), or its context was compacted: unread again.</summary>
+    /// <summary>The conversation that was shown them starts anew (a crash, a resume, a compaction): unread again.</summary>
     internal void ShowAgain(string address)
     {
         lock (_lock)
@@ -640,6 +640,12 @@ internal sealed class ProcessMailboxes
     internal string? StateOf(string id, string process)
     {
         lock (_lock) return _receipts.TryGetValue(id, out var by) && by.TryGetValue(process, out var r) ? r.State : null;
+    }
+
+    /// <summary>Whether its reader was shown this message and has not said it has it (<see cref="Item.Shown"/>): delivered, not read.</summary>
+    internal bool WasShown(string id)
+    {
+        lock (_lock) return _boxes.Values.Any(b => b.Items.Exists(i => i.Shown && i.Message.Id == id));
     }
 
     private int RemoveLocked(Box box, Predicate<Item> which, string state, string? via)

@@ -1,0 +1,176 @@
+// Who gets one of the session server's places for connections (ClientPlaces.cs, and bctl's side in server_full.go).
+// Three kinds of connection come to it: the user's window, a program that asks for something and goes (`bctl` and its MCP
+// server), and a program that waits for something to happen (`bctl op wait`, `events watch`, a question to the user).
+//
+// What a connection is shows only in its first request. Until then it is arriving, in a room of its own; with that room
+// full the server accepts nobody, and the next connection waits in the socket's queue instead of being refused.
+// Then it takes a place of its own kind. A wait that finds none is told so, gives up its connection and asks again.
+//
+// Safety: the window is never refused because of programs (`the-window-gets-in`), and neither is a program that asks
+// because of programs that wait (`a-call-gets-in`). The places stay counted (`waits-are-bounded`).
+// The unprotected variant (unprotected/client-places.kdl) is the old rule, one count for everybody: statewalk check finds
+// that a wait takes the last place and the window is refused.
+//
+// One place of each kind stands for the real numbers (32 windows, 32 calls, 64 waits, 32 arriving).
+// Not covered:
+//   - a connection that says nothing. It is counted as a program after ten seconds, so the arriving room empties.
+//   - one that only asks how the server is, or tells it to stop or upgrade. It has places of its own (32), so that a full
+//     server can still be stopped with its state saved. A window from before this rule starts as one of those, and is
+//     counted as a window once it says so.
+//   - a second window: windows are refused by windows only, and the model has one of each.
+// Checked only: ClientPlacesTests and ClientCapacityTests drive the server, server_full_test.go drives bctl.
+model "client-places"
+
+actor "user" role="user"
+actor "agent" role="agent"
+actor "server" role="server"
+
+machine "Room" {
+    state "Free" initial=#true terminal=#true observe="health: places.arriving is 0" description="The server accepts the next connection."
+    state "Taken" observe="health: places.arriving is 1" description="Somebody has connected and has not said what it is; the next one waits in the socket's queue."
+    instance "room"
+}
+
+machine "WindowPlace" {
+    state "Free" initial=#true terminal=#true observe="health: places.windows"
+    state "Taken" terminal=#true observe="health: places.windows"
+    instance "windows"
+}
+
+machine "CallPlace" {
+    state "Free" initial=#true terminal=#true observe="health: places.calls"
+    state "Taken" terminal=#true observe="health: places.calls"
+    instance "calls"
+}
+
+machine "WaitPlace" {
+    state "Free" initial=#true terminal=#true observe="health: places.waits"
+    state "Taken" terminal=#true observe="health: places.waits"
+    instance "waits"
+}
+
+machine "Window" {
+    state "Away" initial=#true terminal=#true observe="(no connection)"
+    state "Arriving" observe="(connected; its first request is on its way)"
+    state "Connected" terminal=#true observe="the window shows the host's terminals"
+    state "Refused" terminal=#true observe="error server-full, kind window" description="The user cannot get at the terminals."
+    instance "w"
+
+    action "windowComes" environment=#true description="the user opens the window, or it reconnects" {
+        move from="Away" to="Arriving"
+        roles "user"
+        requires "room is Free"
+        effect instance="room" from="Free" to="Taken"
+    }
+    action "windowGetsPlace" environment=#true description="its first request says that it is a window" {
+        move from="Arriving" to="Connected"
+        roles "server"
+        requires "windows is Free"
+        effect instance="windows" from="Free" to="Taken"
+        effect instance="room" from="Taken" to="Free"
+    }
+    action "windowRefused" environment=#true {
+        move from="Arriving" to="Refused"
+        roles "server"
+        requires "not (windows is Free)"
+        effect instance="room" from="Taken" to="Free"
+    }
+    action "windowGoes" environment=#true {
+        move from="Connected" to="Away"
+        roles "user"
+        effect instance="windows" from="Taken" to="Free"
+    }
+}
+
+machine "Call" {
+    state "Away" initial=#true terminal=#true observe="(no connection)"
+    state "Arriving" observe="(connected; its first request is on its way)"
+    state "Served" observe="its answer"
+    state "Waits" terminal=#true observe="(no answer yet; $/progress every two seconds)" description="It has begun to wait on the same connection."
+    state "WaitRefused" observe="error server-full, kind wait; the connection stays" description="No place to wait. It keeps the one it has."
+    state "Refused" terminal=#true observe="error server-full, kind call; bctl exits 75"
+    instance "c"
+
+    action "callComes" environment=#true description="an agent runs bctl" {
+        move from="Away" to="Arriving"
+        roles "agent"
+        requires "room is Free"
+        effect instance="room" from="Free" to="Taken"
+    }
+    action "callGetsPlace" environment=#true {
+        move from="Arriving" to="Served"
+        roles "server"
+        requires "calls is Free"
+        effect instance="calls" from="Free" to="Taken"
+        effect instance="room" from="Taken" to="Free"
+    }
+    action "callRefused" environment=#true {
+        move from="Arriving" to="Refused"
+        roles "server"
+        requires "not (calls is Free)"
+        effect instance="room" from="Taken" to="Free"
+    }
+    action "callGoes" environment=#true {
+        move from="Served" to="Away"
+        move from="WaitRefused" to="Away"
+        roles "agent"
+        effect instance="calls" from="Taken" to="Free"
+    }
+    action "callBeginsToWait" environment=#true description="its next request waits: it gives its place back for a waiter's" {
+        move from="Served" to="Waits"
+        roles "server"
+        requires "waits is Free"
+        effect instance="waits" from="Free" to="Taken"
+        effect instance="calls" from="Taken" to="Free"
+    }
+    action "callMayNotWait" environment=#true {
+        move from="Served" to="WaitRefused"
+        roles "server"
+        requires "not (waits is Free)"
+    }
+    action "callWaitEnds" environment=#true {
+        move from="Waits" to="Away"
+        roles "agent"
+        effect instance="waits" from="Taken" to="Free"
+    }
+}
+
+machine "Wait" {
+    state "Away" initial=#true terminal=#true observe="(no connection)"
+    state "Arriving" observe="(connected; its first request is on its way)"
+    state "Waiting" terminal=#true observe="(no answer yet; $/progress every two seconds)"
+    state "AskingAgain" observe="bctl says that it is asking again; it has no connection" description="There was no place for it. The run it waits for goes on."
+    instance "x"
+    instance "y"
+
+    action "waitComes" environment=#true description="an agent waits for a run" {
+        move from="Away" to="Arriving"
+        move from="AskingAgain" to="Arriving"
+        roles "agent"
+        requires "room is Free"
+        effect instance="room" from="Free" to="Taken"
+    }
+    action "waitGetsPlace" environment=#true {
+        move from="Arriving" to="Waiting"
+        roles "server"
+        requires "waits is Free"
+        effect instance="waits" from="Free" to="Taken"
+        effect instance="room" from="Taken" to="Free"
+    }
+    action "waitRefused" environment=#true {
+        move from="Arriving" to="AskingAgain"
+        roles "server"
+        requires "not (waits is Free)"
+        effect instance="room" from="Taken" to="Free"
+    }
+    action "waitEnds" environment=#true description="what it waited for happened" {
+        move from="Waiting" to="Away"
+        roles "agent"
+        effect instance="waits" from="Taken" to="Free"
+    }
+}
+
+invariant "the-window-gets-in" "not (w is Refused)"
+invariant "a-call-gets-in" "not (c is Refused)"
+invariant "waits-are-bounded" "not (x is Waiting and y is Waiting) and not (c is Waits and (x is Waiting or y is Waiting))"
+invariant "who-is-served-holds-a-place" "not (calls is Free and (c is Served or c is WaitRefused))"

@@ -5,6 +5,9 @@
 // Disconnect included, is the shared rule, and the same three invariants hold.
 //
 // Not modelled: what host-connection.kdl does not model, and Reconnect now during a connect.
+//
+// Unprotected (unprotected/host-connection-ssh.kdl), the end of the 30 attempts is the end, as for host-connection.kdl: statewalk
+// check finds linkLost, rampEnds.
 model "host-connection-ssh"
 fixture "ssh-host-connected"
 

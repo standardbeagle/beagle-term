@@ -88,6 +88,15 @@ internal sealed class ManagedSession : IExitedPtyHolder
     public DateTime LastAttached { get; private set; } = DateTime.UtcNow;
     public string? AttachedClientId => _pump.AttachedClientId;
 
+    /// <summary>What <see cref="OwnershipGuard"/> is asked with (<see cref="PtyOutputPump.GuardedBy"/>).</summary>
+    public string? GuardedBy => _pump.GuardedBy;
+
+    /// <summary>Whether the user's window holds it (<see cref="PtyOutputPump.IsWindowHeld"/>).</summary>
+    internal bool IsWindowHeld => _pump.IsWindowHeld;
+
+    /// <summary>See <see cref="PtyOutputPump.KeepForWindow"/>.</summary>
+    internal void KeepForWindow() => _pump.KeepForWindow();
+
     /// <summary>Decoded bytes currently held in the detach buffer (diagnostics/tests).</summary>
     internal long BufferedBytes => _pump.BufferedBytes;
 
@@ -295,6 +304,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
     internal IPtyConnection Connection => _connection;
     internal (int Cols, int Rows) Geometry => (Volatile.Read(ref _cols), Volatile.Read(ref _rows));
     internal int? CollectedExitCode => PendingExitCode;
+    internal bool IsFrozen => Volatile.Read(ref _frozen) == 1;
 
     internal async Task<bool> FreezeAsync(TimeSpan timeout)
     {
@@ -441,7 +451,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         finally { _exitSettled.TrySetResult(); }
     }
 
-    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => OnExited(e.ExitCode);
+    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => OnExited(UnheardExit.Of(e));
 
     /// <summary>Its program has ended. Runs twice when the event comes as the missed exit is found; the second changes nothing.</summary>
     private void OnExited(int exitCode)

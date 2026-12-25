@@ -133,9 +133,8 @@ internal sealed class FleetMachinePoller : IDisposable
     /// <summary>How long one read of the machine's process chains may take: the connect, then the probe.</summary>
     internal static readonly TimeSpan ChainReadTimeout = TimeSpan.FromSeconds(TmanExec.ConnectTimeoutSeconds + 10);
 
-    /// <summary>Test seam: runs the process probe (program, arguments, stdin) and returns its stdout, or null.</summary>
-    internal Func<string, IReadOnlyList<string>, string, CancellationToken, Task<string?>> RunShell { get; set; } =
-        (file, args, stdin, ct) => ProcChain.RunShAsync(file, args, stdin, ChainReadTimeout, ct);
+    /// <summary>Test seam: runs the process probe (program, arguments, stdin) and returns its stdout, or null. Unset, it runs over the transport.</summary>
+    internal Func<string, IReadOnlyList<string>, string, CancellationToken, Task<string?>>? RunShell { get; set; }
 
     // The process chains of the runs listed at the last poll, by start pid (a run's process, its runner's), on a machine reached
     // over ssh, where each read is an ssh start. Read in one go by the poll that first lists them, kept while they are listed:
@@ -472,7 +471,8 @@ internal sealed class FleetMachinePoller : IDisposable
             var words = new List<string> { "-s", "--" };
             words.AddRange(pids.Select(p => p.ToString(System.Globalization.CultureInfo.InvariantCulture)));
             if (_transport.ShellFor(words) is not { } cmd) return null;
-            output = await RunShell(cmd.File, cmd.Args, ProcChain.Script, ct).ConfigureAwait(false);
+            output = await (RunShell is { } seam ? seam(cmd.File, cmd.Args, ProcChain.Script, ct)
+                : TmanExec.RunScriptAsync(_transport, words, ProcChain.Script, ChainReadTimeout, ct)).ConfigureAwait(false);
             if (output is null) return null;
         }
         var byStart = ProcChain.ParseByStart(output);
@@ -579,6 +579,7 @@ internal sealed class FleetMachinePoller : IDisposable
     public void Dispose()
     {
         _cts.Cancel();
+        _transport.Shell?.Dispose();
         try { if (_watcher is { HasExited: false }) _watcher.Kill(entireProcessTree: true); }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
         _watcher?.Dispose();

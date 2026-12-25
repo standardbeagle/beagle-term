@@ -19,6 +19,9 @@
 // terminal of the same daemon that holds nothing; `user` is the window acting as the user (force: "user",
 // no token). Not modelled: kind targets over several resources, capacity above 1, the queued lease tied to
 // a waiting connection (whileConnected), restore after the owner's restart, forwarding through a window.
+//
+// Unprotected (unprotected/lease.kdl), a holder whose terminal exits gives the machine back and nobody looks at the line:
+// statewalk check finds lease, leaseWaits, holderExitsHandoff.
 model "fleet-lease"
 fixture "runner-a-e2e"
 

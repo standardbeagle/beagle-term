@@ -1,0 +1,118 @@
+// UNPROTECTED VARIANT of ../phone-held-accept.kdl, for evidence only: an accepted line leaves its words in the box.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A line sent from the phone into a terminal that a window has open (mobile/typing.ts). The session server refuses it and names that
+// window; the phone says so and offers "Type anyway", which repeats the same request with the window named. The window keeps the
+// terminal. Between the refusal and the accept another window may take the terminal, it may be let go, or it may end.
+//
+// Safety: the words stay in the box until they are typed, whatever refused them (`words-kept`), and leave it once they are, also when
+// that was only after an accept (`not-sent-twice`): a box still full after "Sent" is sent again. An accept types past the window the
+// user was asked about and no other (`only-the-window-asked-about`); another one is asked about anew.
+//
+// Unprotected, only a send that goes in at once empties the box, and statewalk check finds: send, refused, accept. Unprotected
+// (unprotected/phone-held-accept-emptied-early.kdl) the box empties on Send, and it finds: send, refused. Unprotected
+// (unprotected/phone-held-accept-any-window.kdl) an accept names whichever window has the terminal by then, and it finds: send,
+// refused by A, B takes it, accept.
+//
+// Not here: that an accept is remembered for the sign-in and the terminal (HeldTerminalGrants, on the web host), so a LATER send goes in
+// past whichever window has it; a second send that takes the refused one's place on the screen; and a send whose answer never comes.
+//
+// Check and TLC only: this is the page's own state. typing.test.ts walks every order of it against the phone's
+// sender, and HeldTerminal.mounted.test.ts a holder that changes against the real compose box.
+model "unprotected-phone-held-accept"
+
+actor "user" role="user"
+actor "host" role="host"
+
+machine "Terminal" {
+    state "OpenInA" initial=#true terminal=#true observe="window A has the terminal open"
+    state "OpenInB" terminal=#true observe="window B has the terminal open"
+    state "Free" terminal=#true observe="no window has it open"
+    state "Gone" terminal=#true observe="its program has ended"
+    instance "terminal"
+
+    action "otherTakes" environment=#true description="another window takes the terminal" {
+        move from="OpenInA" to="OpenInB"
+        move from="Free" to="OpenInB"
+        roles "host"
+        requires "line in (Written, RefusedByA)" bound=#true
+    }
+    action "letGo" environment=#true description="the window closes the terminal's view; its program runs on" {
+        move from="OpenInA" to="Free"
+        move from="OpenInB" to="Free"
+        roles "host"
+        requires "line in (Written, RefusedByA, RefusedByB)" bound=#true
+    }
+    action "end" environment=#true description="the program ends" {
+        move from="OpenInA" to="Gone"
+        move from="OpenInB" to="Gone"
+        move from="Free" to="Gone"
+        roles "host"
+        requires "line in (Written, RefusedByA, RefusedByB)" bound=#true
+    }
+}
+
+machine "Line" {
+    state "Written" initial=#true observe="the user has written it and not sent it"
+    state "RefusedByA" observe="refused: window A has the terminal open; Type anyway is offered"
+    state "RefusedByB" observe="refused: window B has the terminal open; Type anyway is offered"
+    state "Typed" terminal=#true observe="typed with no window in the way"
+    state "TypedPastA" terminal=#true observe="typed while window A has the terminal open"
+    state "TypedPastB" terminal=#true observe="typed while window B has the terminal open"
+    state "Ended" terminal=#true observe="refused: the terminal has ended; nothing is offered"
+    instance "line"
+
+    action "sendHeldA" description="Send; window A has it" {
+        move from="Written" to="RefusedByA"
+        roles "user"
+        requires "terminal is OpenInA" bound=#true
+    }
+    action "sendHeldB" description="Send; window B has it" {
+        move from="Written" to="RefusedByB"
+        roles "user"
+        requires "terminal is OpenInB" bound=#true
+    }
+    action "sendFree" description="Send; no window has it" {
+        move from="Written" to="Typed"
+        roles "user"
+        requires "terminal is Free" bound=#true
+        effect instance="words" from="InBox" to="Empty"
+    }
+    action "sendGone" description="Send or Type anyway; the terminal has ended" {
+        move from="Written" to="Ended"
+        move from="RefusedByA" to="Ended"
+        move from="RefusedByB" to="Ended"
+        roles "user"
+        requires "terminal is Gone" bound=#true
+    }
+    action "acceptA" description="Type anyway, naming A, which still has it" {
+        move from="RefusedByA" to="TypedPastA"
+        roles "user"
+        requires "terminal is OpenInA" bound=#true
+    }
+    action "acceptB" description="Type anyway, naming B, which still has it" {
+        move from="RefusedByB" to="TypedPastB"
+        roles "user"
+        requires "terminal is OpenInB" bound=#true
+    }
+    action "acceptAfterChange" description="Type anyway, naming A; window B has it by now" {
+        move from="RefusedByA" to="RefusedByB"
+        roles "user"
+        requires "terminal is OpenInB" bound=#true
+    }
+    action "acceptFree" description="Type anyway; no window has it any more" {
+        move from="RefusedByA" to="Typed"
+        move from="RefusedByB" to="Typed"
+        roles "user"
+        requires "terminal is Free" bound=#true
+    }
+}
+
+machine "Words" {
+    state "InBox" initial=#true terminal=#true observe="the words are in the compose box"
+    state "Empty" terminal=#true observe="the compose box is empty"
+    instance "words"
+}
+
+invariant "words-kept" "not (words is Empty and line in (Written, RefusedByA, RefusedByB, Ended))"
+invariant "not-sent-twice" "not (words is InBox and line in (Typed, TypedPastA, TypedPastB))"
+invariant "only-the-window-asked-about" "not (line is TypedPastA and terminal is OpenInB)"

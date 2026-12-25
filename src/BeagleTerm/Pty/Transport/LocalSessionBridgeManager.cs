@@ -289,7 +289,9 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
         {
             DiagnosticLog.Log($"[LocalSessionBridgeManager] Initialization failed: {ex}");
             if (ex is LocalDaemonNotAnsweringException silent) SetNotAnswering(new Silent(silent.Pid));
-            Volatile.Write(ref _lastStartFailure, LocalServerUnavailableException.From(ex));
+            // A request that stopped waiting while the server waits too: what it waits for is the answer.
+            Volatile.Write(ref _lastStartFailure, ex is OperationCanceledException && ServerStart.Problem is { } waits
+                ? LocalServerUnavailableException.Because(waits) : LocalServerUnavailableException.From(ex));
             return (false, null);
         }
         finally
@@ -479,6 +481,7 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
     private void NoteConnected(ISessionBridge bridge)
     {
         SetNotAnswering(null);
+        ServerStart.Served();
         _ = WatchAnsweringAsync(bridge, _disposeCts.Token);
         CheckForOlderDaemon(bridge);
         Volatile.Write(ref _loggedHolderKey, null);

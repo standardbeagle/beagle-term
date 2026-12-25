@@ -1,0 +1,108 @@
+// Which session on a WinRM host the server remembers for a tab (PsRemoteLedger), so that a server started again picks that one up
+// instead of opening another beside it.
+// A session can be lost on the host (its time ran out) while the tab stays open. A new one then takes its place, and from that
+// moment the record has to name the new one. When the user ends the tab's session, there is nothing left to look for.
+//
+// One tab, the session it began with, the one that replaced it, one record, and a server that can stop and start again.
+//
+// Safety: a started server never opens a session beside one that lives (`none-is-left-behind`), and nothing is remembered of a
+// session the user ended (`an-ended-session-is-not-looked-for`). The unprotected variant writes the record only when the tab is
+// first connected.
+//
+// Not here: a server that crashes between the host's answer and the write, which costs one session that times out on the host.
+// Checked only: PsRemoteManagerTests drops, replaces and ends a session and reads the record.
+model "psremote-session-record"
+
+actor "server" role="server"
+actor "user" role="user"
+
+machine "Tab" {
+    state "Open" initial=#true terminal=#true observe="the tab is there"
+    state "Ended" terminal=#true observe="sm.stop answered"
+    instance "tab"
+
+    action "ends-first" description="the user ends the tab while its first session lives" {
+        move from="Open" to="Ended"
+        roles "user"
+        requires "server in (Runs, RunsAgain) and first is Live" bound=#true
+        effect instance="first" from="Live" to="Gone"
+        effect instance="record" from="NamesFirst" to="Nothing"
+    }
+    action "ends-second" description="the user ends the tab after its first session was replaced" {
+        move from="Open" to="Ended"
+        roles "user"
+        requires "server in (Runs, RunsAgain) and second is Live" bound=#true
+        effect instance="second" from="Live" to="Gone"
+        effect instance="record" from="NamesSecond" to="Nothing"
+    }
+    action "ends-while-lost" description="the user ends the tab while its session is lost and none has replaced it" {
+        move from="Open" to="Ended"
+        roles "user"
+        requires "server in (Runs, RunsAgain) and first is Gone and second is None" bound=#true
+        effect instance="record" from="NamesFirst" to="Nothing"
+    }
+}
+
+machine "First" {
+    state "Live" initial=#true terminal=#true observe="the host lists the first session"
+    state "Gone" terminal=#true observe="the host no longer lists it"
+    instance "first"
+
+    action "times-out" environment=#true description="the host ends the session: its idle time ran out" {
+        move from="Live" to="Gone"
+        roles "server"
+        requires "tab is Open" bound=#true
+    }
+}
+
+machine "Second" {
+    state "None" initial=#true terminal=#true observe="the host has only the first session"
+    state "Live" terminal=#true observe="the host lists the session that took its place"
+    state "Gone" terminal=#true observe="the host no longer lists it"
+    instance "second"
+
+    action "takes-its-place" description="the server finds the first one gone and opens a new session" {
+        move from="None" to="Live"
+        roles "server"
+        requires "server in (Runs, RunsAgain) and tab is Open and first is Gone" bound=#true
+        effect instance="record" from="NamesFirst" to="NamesSecond"
+    }
+}
+
+machine "Record" {
+    state "NamesFirst" initial=#true terminal=#true observe="psremote-sessions.json holds the first session's id"
+    state "NamesSecond" terminal=#true observe="psremote-sessions.json holds the second session's id"
+    state "Nothing" terminal=#true observe="psremote-sessions.json has no entry for the tab"
+    instance "record"
+}
+
+machine "Server" {
+    state "Runs" initial=#true terminal=#true observe="health answers"
+    state "Stopped" terminal=#true observe="nothing answers; WinRM keeps the session disconnected"
+    state "RunsAgain" terminal=#true observe="health answers with another instance id"
+    instance "server"
+
+    action "stops" environment=#true description="an update, or the computer restarts" {
+        move from="Runs" to="Stopped"
+        roles "server"
+    }
+    action "starts" description="the server is there again and the tab connects" {
+        move from="Stopped" to="RunsAgain"
+        roles "server"
+    }
+}
+
+machine "Third" {
+    state "None" initial=#true terminal=#true observe="the host has no session beside the tab's"
+    state "OpenedBeside" terminal=#true observe="the host lists two sessions of the tab, and nobody holds the older"
+    instance "third"
+
+    action "opened-beside" description="the started server looks for a session that is gone and opens one more" {
+        move from="None" to="OpenedBeside"
+        roles "server"
+        requires "server is RunsAgain and tab is Open and record is NamesFirst and second is Live" bound=#true
+    }
+}
+
+invariant "none-is-left-behind" "not (third is OpenedBeside)"
+invariant "an-ended-session-is-not-looked-for" "tab is Ended => record is Nothing"

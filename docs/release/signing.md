@@ -10,9 +10,9 @@ says so in a `::warning` on the run's summary page.
 | --- | --- | --- |
 | Service | Microsoft Artifact Signing, an Azure service (formerly Trusted Signing) | Apple Developer Program |
 | Cost (check the current price pages) | Basic plan USD 9.99 a month, 5,000 signatures, USD 0.005 for each further one; billed from the day the account is created | USD 99 a year |
-| What gets signed | every `.exe`/`.dll` Velopack packs, `Setup.exe`, `Update.exe`, and `bctl-windows-amd64.exe` | every Mach-O file in `BeagleTerm-osx-*.tar.gz`, hardened runtime + timestamp, then notarized |
+| What gets signed | every `.exe`/`.dll` Velopack packs, the package's PowerShell scripts, `Setup.exe`, `Update.exe`, and `bctl-windows-amd64.exe` | every Mach-O file in `BeagleTerm-osx-*.tar.gz`, hardened runtime + timestamp, then notarized |
 | Done by | `scripts/azure-signing.ps1` (signtool + the Artifact Signing dlib), through `vpk pack --signTemplate` in `scripts/release-windows.ps1` | `scripts/sign-macos.sh`, from `scripts/release-unix.sh` |
-| Checked by | `release-windows.ps1` (Setup.exe and the packaged executables must be `Valid`); the installer smoke (`Get-AuthenticodeSignature`) | `sign-macos.sh` (`codesign --verify --strict`, `spctl --assess`); the installer smoke (`codesign --verify --deep --strict`, `spctl` must say *Notarized Developer ID*) |
+| Checked by | `release-windows.ps1` (`Setup.exe`, and through `scripts/check-signatures.ps1` every Windows program and script in the package, must be `Valid`); the installer smoke, which also keeps the list as `signatures.tsv` | `sign-macos.sh` (`codesign --verify --strict`, `spctl --assess`); the installer smoke (`codesign --verify --deep --strict`, `spctl` must say *Notarized Developer ID*) |
 | Effect | SmartScreen shows the publisher instead of "Unknown publisher"; it can still warn until the publisher and the file have a reputation | Gatekeeper opens a browser-downloaded copy without the quarantine workaround |
 
 Apple's secrets go in **standardbeagle/beagle-term > Settings > Environments > `release` > Environment secrets**,

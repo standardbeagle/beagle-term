@@ -10,7 +10,7 @@
  * the models (tests/Statewalk/models/outbox-answer.kdl); only this shows the page, two daemons and the window that carries between them together.
  */
 import { test, expect, type Page } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -26,7 +26,12 @@ const HOST = `workspace://testuser@${ALIAS}`;
 /** Docker, in WSL on Windows, where a shell reads the arguments again: none here has anything for it to expand. */
 function docker(args: string[], input?: Buffer | string): string {
   const [file, argv] = isWindows ? ['wsl', ['docker', ...args]] as const : ['docker', args] as const;
-  return execFileSync(file, argv, { input, encoding: 'utf8', timeout: 60_000, stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 });
+  const began = Date.now();
+  const ran = spawnSync(file, argv, { input, encoding: 'utf8', timeout: 60_000, stdio: 'pipe', maxBuffer: 64 * 1024 * 1024 });
+  if (ran.status === 0 && !ran.error) return ran.stdout;
+  // wsl.exe writes its own errors to stdout, as UTF-16: without it such a failure has no reason at all.
+  const told = `${ran.stderr ?? ''}${ran.stdout ?? ''}`.replaceAll('\0', '').trim().slice(-500);
+  throw new Error(`${file} ${argv.slice(0, 8).join(' ')} ended with ${ran.error?.message ?? ran.signal ?? ran.status} after ${Date.now() - began} ms: ${told || 'it said nothing'}`);
 }
 const onHost = (...argv: string[]) => docker(['exec', '-u', 'testuser', CONTAINER, ...argv]);
 function writeOnHost(path: string, content: Buffer | string): void {

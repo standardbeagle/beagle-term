@@ -81,7 +81,22 @@ internal sealed class SecretMessageHandler : IMessageHandler
         register("secret:resolveHost", payload => { ResolveHost(payload); return Task.CompletedTask; });
         // The consent dialog (SPEC §6.2): its answer, and a mounting page asking for open questions.
         register("secret:consent", payload => { _consent?.HandleAnswer(payload); return Task.CompletedTask; });
-        register("secret:consentPending", _ => { _consent?.ReplayPending(); return Task.CompletedTask; });
+        register("secret:consentPending", _ => { _consent?.ReplayPending(); _broker.AnnounceWaiting(); return Task.CompletedTask; });
+        register("secret:askAgain", AskAgainAsync);
+    }
+
+    /// <summary>Puts the consent question for a host back on screen; the answer still comes from its dialog.</summary>
+    private async Task AskAgainAsync(JsonElement payload)
+    {
+        await HandlerYield.OffReadThread();
+        var ids = RequestIds.From(payload);
+        if (JsonPayload.String(payload, "connectionKey") is not { Length: > 0 } key
+            || !await _broker.AskAgainAsync(key, JsonPayload.String(payload, "name")))
+        {
+            _sender.ReplyError("secret:askAgain", ids, "BeagleTerm could not ask right now. It asks again when that host next connects.");
+            return;
+        }
+        _sender.Reply("secret:askAgain", ids, new Dictionary<string, object?>());
     }
 
     /// <summary>
