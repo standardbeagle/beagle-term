@@ -30,6 +30,8 @@ sealed class FeedPty : IPtyConnection
     public Stream WriterStream { get; }
     public int Pid { get; }
     public int ExitCode => 0;
+    /// <summary>Whether a live upgrade can stop the read loop (<see cref="BeagleTerm.SessionServer.ManagedProcess.FreezeAsync"/>).</summary>
+    public bool SupportsCancellableRead { get; init; }
 #pragma warning disable CS0067
     public event EventHandler<PtyExitedEventArgs>? ProcessExited;
 #pragma warning restore CS0067

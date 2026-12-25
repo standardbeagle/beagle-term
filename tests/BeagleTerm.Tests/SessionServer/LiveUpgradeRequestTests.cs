@@ -310,6 +310,82 @@ public sealed class LiveUpgradeRequestTests
         }
     }
 
+    /// <summary>
+    /// Numbered keys typed all through a hand-over, by a window that hears no answer and sends every one again afterwards: the program
+    /// has each once, in order, whichever daemon wrote it (tests/Statewalk/models/typed-once.kdl).
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(null)]
+    [InlineData("adopter-after-released")]
+    public async Task NumberedKeysTypedThroughAHandOver_AndSentAgain_AreTypedOnce(string? fault)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        using var folder = TestTempDir.Create("numbered-through-handover");
+        var file = Path.Combine(folder.Path, "typed");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var (_, _, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(donor, "numbered-session");
+            await using var window = await WindowAsync(donor);
+            Result(await window.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey = "numbered-session" }), "sm.connect");
+            var processId = Result(await window.RequestAsync("process.spawn", new
+            {
+                sessionManagerId = smId, command = "bash", args = new[] { "--norc", "--noprofile", "-c", $"stty -echo; cat > '{file}'" }, cols = 80, rows = 24,
+            }), "process.spawn").GetProperty("processId").GetString()!;
+            object Key(int seq, bool again) => new { processId, data = Keys($"{seq}\n"), typist = "block-1", typed = new { run = 1, seq, again } };
+            using var bound = new CancellationTokenSource(TestTimeouts.Hang);
+            while (!File.Exists(file)) await Task.Delay(5, bound.Token);
+
+            var last = 0;
+            using var over = new CancellationTokenSource();
+            var typing = Task.Run(async () =>
+            {
+                while (!over.IsCancellationRequested)
+                {
+                    window.Send("process.input", Key(++last, again: false));
+                    await Task.Delay(2, bound.Token);
+                }
+            });
+            successor = Daemon.CreateSuccessorForTests(donor);
+            Task? adoption = null;
+            LiveUpgradeFaults.Override = fault;
+            try
+            {
+                var outcome = await donor.UpgradeAsync(path => { adoption = LiveUpgradeTests.AdoptAsync(successor, path); return 0; }, CancellationToken.None);
+                Assert.Equal(fault is null, outcome.Upgraded);
+            }
+            finally
+            {
+                LiveUpgradeFaults.Override = null;
+                await over.CancelAsync();
+            }
+            await typing.WaitAsync(TestTimeouts.Hang);
+            if (fault is null) await adoption!.WaitAsync(TestTimeouts.Hang);
+            else await Assert.ThrowsAnyAsync<Exception>(() => adoption!.WaitAsync(TestTimeouts.Hang));
+
+            // Called off, the window never lost its link, and the terminal is still its own.
+            await using var reconnected = fault is null ? await WindowAsync(successor) : null;
+            var after = reconnected ?? window;
+            for (var seq = 1; seq <= last; seq++) Result(await after.RequestAsync("process.input", Key(seq, again: true)), $"key {seq} sent again");
+            Result(await after.RequestAsync("process.input", Key(++last, again: false)), "the next key");
+            string[] lines;
+            do
+            {
+                await Task.Delay(5, bound.Token);
+                lines = await File.ReadAllLinesAsync(file, bound.Token);
+            } while (lines.LastOrDefault() != $"{last}");
+            Assert.Equal(Enumerable.Range(1, last).Select(n => $"{n}"), lines);
+            await after.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
     private static string Keys(string text) => Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text));
 
     /// <summary>
