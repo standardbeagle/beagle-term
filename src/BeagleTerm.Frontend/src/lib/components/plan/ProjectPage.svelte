@@ -84,8 +84,11 @@
   const manyHosts = $derived(projectPlanStore.hosts.overview.length > 1 || backlogStore.hosts.length > 1);
   const away = $derived(project !== null && isAway(project));
 
-  /** Of a folder that the overview does not have, the summary still knows whose terminal asks. */
-  const needsYou = $derived(project || !view ? (o?.needsYou ?? []).filter((i) => i.projectKey === key) : waitingTerminalsAsItems(view, now));
+  /** Of a folder that the overview does not have, the summary still knows whose terminal asks, but not what a plan asks. */
+  const needsYou = $derived.by(() => {
+    const here = (o?.needsYou ?? []).filter((i) => i.projectKey === key);
+    return project || !view ? here : [...here.filter((i) => i.itemId !== null), ...waitingTerminalsAsItems(view, now)];
+  });
   const needsYouTotal = $derived(project?.counts.needsYou ?? needsYou.length);
   const forAgents = $derived((o?.forAgents ?? []).filter((i) => i.projectKey === key));
   const pieces = $derived.by(() => {

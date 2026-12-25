@@ -320,7 +320,11 @@ describe('a project', () => {
     Object.assign(asking, { state: 'needs-input', stateSinceMs: NOW - 180_000, prompt: {
       id: 'p-1', question: 'Do you want to proceed?', detail: ['npm test'], choices: [{ index: 1, label: 'Yes', title: 'Yes' }, { index: 2, label: 'No', title: 'No' }]
     } });
-    await show('empty', ORCHARD, summary);
+    const s = scenes.empty();
+    s.overview[0].result!.attention.needsYou = [{ ...scenes.normal().overview[0].result!.attention.needsYou[0], kind: 'question', title: 'Keep it?', key: ORCHARD, surfaceId: null, noticeId: null, owner: null, itemId: 'e1' }];
+    await show(s, ORCHARD, summary);
+    // What a plan asks is known to the overview only.
+    expect(all('[data-testid="plan-waits"] .t').map(words)).toEqual(['Keep it?', 'Do you want to proceed?']);
     const row = all('[data-testid="plan-waits"]').find((r) => r.dataset.processId === asking.processId)!;
     expect(words(row.querySelector('.t'))).toBe('Do you want to proceed?');
     expect(words(row)).toContain('waiting 3 min');
