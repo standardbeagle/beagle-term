@@ -31,11 +31,13 @@ internal sealed partial class FleetRpcHandler
         {
             case "fleet.allocation":
                 // {since, instanceId}: the revision a reader that takes steps already holds. {watching: false}: a window that only shows the fleet in passing.
+                // {looking: false}: one nobody has touched for a while.
                 if (alloc.Aggregates)
                 {
                     long? since = request.GetParam("since") is { ValueKind: JsonValueKind.Number } n && n.TryGetInt64(out var rev) ? rev : null;
                     await client.ReplyAsync(request, alloc.SnapshotSince(since, request.GetStringParam("instanceId"),
-                        watching: request.GetParam("watching") is not { ValueKind: JsonValueKind.False }), ct);
+                        watching: request.GetParam("watching") is not { ValueKind: JsonValueKind.False },
+                        looking: request.GetParam("looking") is not { ValueKind: JsonValueKind.False }), ct);
                 }
                 else await ForwardFromHereAsync(client, request, method, needsHolder: false, ct);
                 return;

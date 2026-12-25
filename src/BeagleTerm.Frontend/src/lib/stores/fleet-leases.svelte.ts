@@ -8,7 +8,8 @@
  */
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
-import { pageVisibility, whileVisible } from './page-visibility.svelte';
+import { whileInUse } from './page-use';
+import { pageVisibility } from './page-visibility.svelte';
 import { on } from './messages';
 
 export interface FleetLease {
@@ -94,7 +95,7 @@ function createFleetLeaseStore() {
   function start(): () => void {
     if (polling++ === 0) {
       void refresh();
-      stopPoll = whileVisible(onVisible, FLEET_POLL_MS);
+      stopPoll = whileInUse(onVisible, FLEET_POLL_MS);
       stopEvents = on('fleet:changed', () => void refresh());
     }
     let stopped = false;

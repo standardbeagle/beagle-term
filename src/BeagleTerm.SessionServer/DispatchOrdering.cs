@@ -375,6 +375,8 @@ internal static class DispatchOrdering
         Add(Unordered, "project.attention");
         // machines.outlook reads a snapshot, or measures this computer. No stream.
         Add(Unordered, "machines.outlook");
+        // accounts.outlook waits for one shared read of the providers, under its own lock. No stream.
+        Add(Unordered, "accounts.outlook");
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
         Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",
