@@ -46,7 +46,7 @@ There are two ways to stop a panel:
 
 ## The git status panel
 
-The panel has six tabs. Number keys `1` to `6` switch between them when the panel has focus.
+The panel has seven tabs. Number keys `1` to `7` switch between them when the panel has focus.
 
 - **Changes:**
   - Stage or unstage a file, a single hunk, or everything.
@@ -76,10 +76,12 @@ The panel has six tabs. Number keys `1` to `6` switch between them when the pane
   - **Branch here** recovers a lost commit by creating a branch at it.
 - **Restore points:**
   - The commits each branch had before you applied a [rebase preview](#apply-it), newest first, with how many of them
-    are on no branch or tag.
-  - **Go back** puts the branch you are on back on those commits. Where it was becomes a restore point too. It is grey,
-    with the reason in its tooltip, when files on disk would change; **Branch here** works then.
-  - **Delete** is the only thing that removes a restore point. After it, git can clean up the commits that are on no branch or tag.
+    are on none of your branches and tags. A copy on a remote doesn't count, because your next push can take it away.
+  - **Go back** puts the branch you are on back on those commits, after telling you how many commits leave the branch.
+    Where it was becomes a restore point too. It is grey, with the reason below it, when files on disk would change;
+    **Branch here** works then.
+  - A restore point stays until you **Delete** it. After that, git can clean up the commits that are on no branch or tag.
+    If more commits depend on it by then than you were shown, nothing is deleted and the list is read again.
     If you rewrote history to take a secret out, the old commits still hold it until you do.
 
 Branch and tag names are checked as you type, against the same rules as `git check-ref-format`.
@@ -94,7 +96,7 @@ These actions are:
 - Rebase onto
 - Cherry-pick
 - Stash Drop
-- Restore point Delete
+- Restore point Go back and Delete
 - Tag Delete
 - Abort and Skip in the conflict view
 
@@ -260,7 +262,7 @@ fetches its contents fresh:
 | Apply it | `git:historyApply` | `head`, `ontoHash`, `version`, `onto` |
 | Go back to a restore point | `git:historyGoBack` | `restorePoint`, `head` |
 | List the restore points | `git:historyRestorePoints` | none |
-| Delete a restore point | `git:historyForget` | `restorePoint`, `hash` |
+| Delete a restore point | `git:historyForget` | `restorePoint`, `hash`, `onlyHere` |
 
 A blame object that names no file can't be refilled, so it is not stored. A panel you
 disconnected comes back disconnected.

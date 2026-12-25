@@ -11,10 +11,17 @@ public sealed record HistoryRestorePoint
     public required string Subject { get; init; }
     /// <summary>When the Apply was, or null when the ref's name does not say.</summary>
     public DateTimeOffset? Made { get; init; }
-    /// <summary>Commits on no branch or tag, here or on a remote: git may clean them up once this is deleted. Null: git did not say.</summary>
+    /// <summary>
+    /// Commits on none of this repository's branches and tags: git may clean them up once this is deleted. A remote's
+    /// copy does not count, because the next push can take it away. Null: git did not say.
+    /// </summary>
     public int? OnlyHere { get; init; }
     /// <summary>Its files are the ones of the commit HEAD is on, so going back changes none.</summary>
     public bool SameFiles { get; init; }
+    /// <summary>For one HEAD's branch can go back to: how many commits would leave the branch. Null: git did not say.</summary>
+    public int? Leaving { get; init; }
+    /// <summary>git cannot read the commit: the repository is damaged.</summary>
+    public bool Broken { get; init; }
 }
 
 /// <summary>Newest first. <see cref="Total"/> counts those beyond the ones listed too.</summary>
@@ -26,6 +33,8 @@ public sealed record HistoryRestorePoints
     public string? Head { get; init; }
     /// <summary>This host can put a branch back (<see cref="GitHistoryApplyService.GoBackAsync"/>).</summary>
     public bool CanGoBack { get; init; }
+    /// <summary>A merge, rebase, cherry-pick or revert is under way, which going back would get in the way of.</summary>
+    public bool InProgress { get; init; }
     public int Total { get; init; }
     public IReadOnlyList<HistoryRestorePoint> Points { get; init; } = [];
 }
@@ -42,45 +51,76 @@ public sealed class GitRestorePointService(GitHistoryPreviewService preview) : G
     {
         var head = await RunGitAsync(["rev-parse", "HEAD", "HEAD^{tree}"], cwd, ct).ConfigureAwait(false);
         var here = head.ExitCode == 0 ? head.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries) : [];
-        // The time is the first part of the name, so sorting by name sorts by time.
-        var refs = await RunGitAsync(["for-each-ref", "--sort=-refname",
-            $"--format=%(refname){FieldSep}%(objectname){FieldSep}%(tree){FieldSep}%(contents:subject)", GitHistoryApplyService.RestoreRefs],
-            cwd, ct).ConfigureAwait(false);
-        // Never an empty list for one that could not be read.
-        if (refs.ExitCode != 0) return new HistoryRestorePoints { Refusal = HistoryPreviewRefusal.Failed };
+        var branch = await preview.BranchHere(cwd, ct).ConfigureAwait(false);
+        if (await ReadAll(cwd, ct).ConfigureAwait(false) is not { } all)
+            return new HistoryRestorePoints { Refusal = HistoryPreviewRefusal.Failed };
 
-        var all = refs.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r').Split(FieldSep, 4))
-            .Where(l => l.Length == 4 && BranchOf(l[0]) is not null).ToList();
         var points = new List<HistoryRestorePoint>();
-        foreach (var line in all.Take(MaxListed))
+        foreach (var (name, hash, commit) in all.Take(MaxListed))
         {
-            points.Add(new HistoryRestorePoint
+            var read = commit ?? await ReadOne(cwd, hash, ct).ConfigureAwait(false);
+            var point = new HistoryRestorePoint
             {
-                Name = line[0], Branch = BranchOf(line[0])!, Hash = line[1], Subject = line[3],
-                Made = GitHistoryApplyService.MadeAt(line[0][GitHistoryApplyService.RestoreRefs.Length..]),
-                SameFiles = here.Length == 2 && here[1] == line[2],
-                OnlyHere = await OnlyHere(cwd, line[1], ct).ConfigureAwait(false),
-            });
+                Name = name, Branch = BranchOf(name)!, Hash = hash, Subject = read?.Subject ?? "", Broken = read is null,
+                Made = GitHistoryApplyService.MadeAt(name[GitHistoryApplyService.RestoreRefs.Length..]),
+                SameFiles = here.Length == 2 && here[1] == read?.Tree,
+                OnlyHere = await OnlyHere(cwd, hash, ct).ConfigureAwait(false),
+            };
+            points.Add(point.SameFiles && point.Branch == branch
+                ? point with { Leaving = await Count(cwd, ct, here[0], "^" + hash).ConfigureAwait(false) }
+                : point);
         }
         return new HistoryRestorePoints
         {
-            Branch = await preview.BranchHere(cwd, ct).ConfigureAwait(false),
-            Head = here.FirstOrDefault(), Total = all.Count, Points = points,
+            Branch = branch, Head = here.FirstOrDefault(), Total = all.Count, Points = points,
+            InProgress = await preview.OperationInProgress(cwd, ct).ConfigureAwait(false),
         };
     }
 
     /// <summary>
-    /// Deletes the restore point if it still names <paramref name="hash"/>, the commit the user saw. An Apply that is
-    /// about to rely on it checks in its own transaction that it is there (<c>history-apply-race.kdl</c>).
+    /// Deletes the restore point if it still names <paramref name="hash"/>, and no more commits hang on it than the
+    /// user was told (<paramref name="onlyHere"/>, null when they were told it is not known). An Apply that is about to
+    /// rely on it checks in its own transaction that it is there (<c>history-apply-race.kdl</c>).
     /// </summary>
-    public async Task<bool> DeleteAsync(string cwd, string name, string hash, CancellationToken ct = default) =>
-        BranchOf(name) is not null
-        && (await RunGitAsync(["check-ref-format", name], cwd, ct).ConfigureAwait(false)).ExitCode == 0
-        && (await RunGitAsync(["update-ref", "--no-deref", "-d", name, hash], cwd, ct).ConfigureAwait(false)).ExitCode == 0;
-
-    private async Task<int?> OnlyHere(string cwd, string hash, CancellationToken ct)
+    public async Task<bool> DeleteAsync(string cwd, string name, string hash, int? onlyHere, CancellationToken ct = default)
     {
-        var count = await RunGitAsync(["rev-list", "--count", hash, "--not", "--branches", "--tags", "--remotes"], cwd, ct).ConfigureAwait(false);
+        // For git a hash of zeros means "whatever it names".
+        if (BranchOf(name) is null || hash.Trim('0').Length == 0
+            || (await RunGitAsync(["check-ref-format", name], cwd, ct).ConfigureAwait(false)).ExitCode != 0) return false;
+        if (onlyHere is { } told && (await OnlyHere(cwd, hash, ct).ConfigureAwait(false) is not { } now || now > told)) return false;
+        return (await RunGitAsync(["update-ref", "--no-deref", "-d", name, hash], cwd, ct).ConfigureAwait(false)).ExitCode == 0;
+    }
+
+    /// <summary>
+    /// Every restore point, newest first: the time is the first part of the name. The commit is null when it has to be
+    /// read on its own, because git answers for none as soon as one is missing. Null when the refs cannot be read.
+    /// </summary>
+    private async Task<List<(string Name, string Hash, (string Tree, string Subject)? Commit)>?> ReadAll(string cwd, CancellationToken ct)
+    {
+        const string names = $"%(refname){FieldSep}%(objectname)";
+        foreach (var format in new[] { $"{names}{FieldSep}%(tree){FieldSep}%(contents:subject)", names })
+        {
+            var refs = await RunGitAsync(["for-each-ref", "--sort=-refname", "--format=" + format, GitHistoryApplyService.RestoreRefs],
+                cwd, ct).ConfigureAwait(false);
+            if (refs.ExitCode != 0) continue;
+            return [.. refs.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r').Split(FieldSep, 4))
+                .Where(l => l.Length >= 2 && BranchOf(l[0]) is not null)
+                .Select(l => (l[0], l[1], l.Length == 4 ? ((string, string)?)(l[2], l[3]) : null))];
+        }
+        return null;
+    }
+
+    private async Task<(string Tree, string Subject)?> ReadOne(string cwd, string hash, CancellationToken ct)
+    {
+        var log = await RunGitAsync(["log", "-1", "--no-show-signature", $"--format=%T{FieldSep}%s", hash, "--"], cwd, ct).ConfigureAwait(false);
+        return log.ExitCode == 0 && log.Stdout.TrimEnd().Split(FieldSep, 2) is [var tree, var subject] ? (tree, subject) : null;
+    }
+
+    private Task<int?> OnlyHere(string cwd, string hash, CancellationToken ct) => Count(cwd, ct, hash, "--not", "--branches", "--tags");
+
+    private async Task<int?> Count(string cwd, CancellationToken ct, params string[] commits)
+    {
+        var count = await RunGitAsync(["rev-list", "--count", .. commits], cwd, ct).ConfigureAwait(false);
         return count.ExitCode == 0 && int.TryParse(count.Stdout.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : null;
     }
 

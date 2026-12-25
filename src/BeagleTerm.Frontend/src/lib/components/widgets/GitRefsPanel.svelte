@@ -14,7 +14,7 @@
   } from './git-ops';
   import { extractApplied } from './history-apply';
   import {
-    parseRestorePoints, goBackBlocked, goBackRefusalText, keptText, deleteHint,
+    parseRestorePoints, goBackBlocked, goBackHint, goBackRefusalText, keptText, deleteHint,
     type RestorePoint, type RestorePoints
   } from './restore-points';
 
@@ -39,7 +39,10 @@
   let tags = $state<GitTagEntry[]>([]);
   let reflog = $state<GitReflogEntry[]>([]);
   let restore = $state.raw<RestorePoints | null>(null);
-  let restoreFailed = $state(false);
+  /** Stays until the next act: it can be about where the branch is. */
+  let restoreProblem = $state<string | null>(null);
+  let listProblem = $state<string | null>(null);
+  let latestReload = 0;
 
   let stashMessage = $state('');
   let includeUntracked = $state(false);
@@ -69,19 +72,25 @@
 
   export async function reload(): Promise<void> {
     loading = true;
+    const mine = ++latestReload;
     const method = LIST[kind];
     const outcome = await client.call(method, kind === 'reflog' ? { count: 50 } : {});
+    // An answer that a later one has overtaken shows the repository as it was.
+    if (mine !== latestReload) return;
     loading = false;
     if (!outcome.ok) {
-      if (outcome.error.code !== 'aborted') onFeedback(outcome.error.message, 'error');
+      if (outcome.error.code === 'aborted') return;
+      if (kind === 'restore') listProblem = `The restore points could not be read. ${outcome.error.message}`;
+      else onFeedback(outcome.error.message, 'error');
       return;
     }
     if (kind === 'stash') stashes = parseStashList(outcome.value);
     else if (kind === 'tags') tags = parseTags(outcome.value);
     else if (kind === 'reflog') reflog = parseReflog(outcome.value);
     else {
-      restore = parseRestorePoints(outcome.value);
-      restoreFailed = restore === null;
+      const list = parseRestorePoints(outcome.value);
+      listProblem = list ? null : 'git could not read the restore points.';
+      if (list) restore = list;
     }
   }
 
@@ -97,12 +106,13 @@
     busy = false;
     if (!outcome.ok) {
       if (outcome.error.code !== 'aborted') onFeedback(outcome.error.message, 'error');
+      if (kind === 'restore') await reload();
       return false;
     }
     if (outcome.value.success === false) {
       onFeedback(outcome.value.error ?? failed, 'error');
       // A pop or apply that conflicted still changed the tree: the status must show it.
-      await onChanged();
+      await Promise.all([onChanged(), kind === 'restore' ? reload() : undefined]);
       return false;
     }
     onFeedback(done, 'success');
@@ -139,15 +149,17 @@
   }
 
   async function goBack(p: RestorePoint) {
-    if (!restore || goBackBlocked(restore, p)) return;
+    if (!restore || goBackBlocked(restore, p) || !confirmed(`back:${p.name}`)) return;
+    restoreProblem = null;
     busy = true;
     const outcome = await client.call<Record<string, unknown>>('git:historyGoBack', { restorePoint: p.name, head: restore.head });
     busy = false;
     if (!outcome.ok) {
-      if (outcome.error.code !== 'aborted') onFeedback(outcome.error.message, 'error');
+      // It can have been done all the same: only the answer is missing.
+      restoreProblem = `${outcome.error.message} See in the Log tab where the branch is before you try again.`;
     } else {
       const reply = extractApplied(outcome.value);
-      if ('refusal' in reply) onFeedback(goBackRefusalText(reply.refusal), 'error');
+      if ('refusal' in reply) restoreProblem = goBackRefusalText(reply.refusal);
       else onFeedback(`${reply.branch} is back on ${reply.after.slice(0, 7)}. Where it was is a restore point too.`, 'success');
     }
     // Also after a refusal or a lost answer: the branch may have moved.
@@ -156,7 +168,8 @@
 
   function restoreDelete(p: RestorePoint) {
     if (!confirmed(`restore:${p.name}`)) return;
-    void run('git:historyForget', { restorePoint: p.name, hash: p.hash }, 'Restore point deleted', 'Delete failed');
+    restoreProblem = null;
+    void run('git:historyForget', { restorePoint: p.name, hash: p.hash, ...(p.onlyHere === null ? {} : { onlyHere: p.onlyHere }) }, 'Restore point deleted', 'Delete failed');
   }
 </script>
 
@@ -214,8 +227,11 @@
       {/each}
     {/if}
   {:else if kind === 'restore'}
+    {#each [restoreProblem, listProblem] as problem, i (i)}
+      {#if problem}<div class="field-problem" role="alert">{problem}</div>{/if}
+    {/each}
     {#if restore === null}
-      <div class="panel-loading">{restoreFailed ? 'git could not list the restore points.' : 'Loading restore points...'}</div>
+      {#if !listProblem}<div class="panel-loading">Loading restore points...</div>{/if}
     {:else if restore.points.length === 0}
       <div class="panel-empty">No restore points. Applying a rebase preview makes one.</div>
     {:else}
@@ -230,15 +246,17 @@
           <span class="ref-action">{keptText(p)}</span>
           {#if p.made}<span class="ref-date"><When at={p.made}>{formatRelativeTime(p.made)}</When></span>{/if}
           <button type="button" class="row-btn" disabled={!connected || busy || blocked !== null} onclick={() => goBack(p)}
-            title={blocked ?? `Put ${p.branch} back on these commits`}>Go back</button>
+            title={blocked ?? `Put ${p.branch} back on these commits`}>{armed === `back:${p.name}` ? 'Confirm go back' : 'Go back'}</button>
           {#if onBranchAt}
-            <button type="button" class="row-btn" disabled={!connected} onclick={() => onBranchAt?.(p.hash)} title="Create a branch at this commit">Branch here</button>
+            <button type="button" class="row-btn" disabled={!connected || p.broken} onclick={() => onBranchAt?.(p.hash)} title="Create a branch at this commit">Branch here</button>
           {/if}
           <button type="button" class="row-btn danger" disabled={!connected || busy} onclick={() => restoreDelete(p)} title={deleteHint(p)}>
             {armed === `restore:${p.name}` ? 'Confirm delete' : 'Delete'}
           </button>
         </div>
-        {#if armed === `restore:${p.name}`}<div class="field-problem" role="status">{deleteHint(p)}</div>{/if}
+        {#if armed === `restore:${p.name}`}<div class="field-problem" role="status">{deleteHint(p)}</div>
+        {:else if armed === `back:${p.name}`}<div class="field-problem" role="status">{goBackHint(p)}</div>
+        {:else if blocked}<div class="blocked">Go back: {blocked}</div>{/if}
       {/each}
       {#if list.total > list.points.length}
         <div class="panel-note">Showing the newest {list.points.length} of {list.total}.</div>
@@ -332,6 +350,11 @@
   .field-problem {
     color: var(--accent-red, #d66);
     font-size: calc(11 * var(--px));
+  }
+  .blocked {
+    color: var(--fg-muted);
+    font-size: calc(10 * var(--px));
+    padding-bottom: 4px;
   }
   .ref-row {
     display: flex;

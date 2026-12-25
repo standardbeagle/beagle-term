@@ -1419,7 +1419,9 @@ public sealed class GitRpcHandlerTests
                 (list.GetProperty("canGoBack").GetBoolean(), point.GetProperty("sameFiles").GetBoolean(),
                     point.GetProperty("name").GetString(), point.GetProperty("hash").GetString()));
             var forget = new GitHistoryForgetRequest(root, point.GetProperty("name").GetString()!, head);
-            Assert.True((await InvokeAsync(handler, GitCapabilityMethods.HistoryForget, forget)).GetProperty("success").GetBoolean());
+            // After going back every commit of it is on the branch again, so a number too low is none.
+            Assert.False((await InvokeAsync(handler, GitCapabilityMethods.HistoryForget, forget with { OnlyHere = -1 })).GetProperty("success").GetBoolean());
+            Assert.True((await InvokeAsync(handler, GitCapabilityMethods.HistoryForget, forget with { OnlyHere = 0 })).GetProperty("success").GetBoolean());
             Assert.False((await InvokeAsync(handler, GitCapabilityMethods.HistoryForget, forget)).GetProperty("success").GetBoolean());
             Assert.Equal(head, back.GetProperty("after").GetString());
             Assert.Equal(head, (await Look()).GetProperty("head").GetString());

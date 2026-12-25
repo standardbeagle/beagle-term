@@ -980,9 +980,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
         await _restorePoints.ListAsync(p.Cwd, ct).ConfigureAwait(false) with { CanGoBack = _apply.WorksHere };
 
     private async Task<object> ForgetRestorePoint(GitHistoryForgetRequest p, CancellationToken ct) =>
-        await _restorePoints.DeleteAsync(p.Cwd, p.RestorePoint, p.Hash, ct).ConfigureAwait(false)
+        await _restorePoints.DeleteAsync(p.Cwd, p.RestorePoint, p.Hash, p.OnlyHere, ct).ConfigureAwait(false)
             ? new { success = true }
-            : new { success = false, error = "git did not delete it. It may be gone already: refresh the list." };
+            : new { success = false, error = "Nothing was deleted: the restore point is gone or something about it has changed. Look at the list again." };
 
     private static object DraftReply((bool Accepted, HistoryDraft Draft) r) => new { accepted = r.Accepted, draft = r.Draft.State };
 

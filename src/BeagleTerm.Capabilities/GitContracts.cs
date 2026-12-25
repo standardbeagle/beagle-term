@@ -34,8 +34,11 @@ public sealed record GitHistoryGoToRequest(string Cwd, long Version, int At, str
 public sealed record GitHistoryApplyRequest(string Cwd, string Head, string OntoHash, long Version, string? Onto = null) : GitCwdRequest(Cwd);
 /// <summary>Put the branch back on the commits of <c>RestorePoint</c>, if it is still at <c>Head</c>.</summary>
 public sealed record GitHistoryGoBackRequest(string Cwd, string RestorePoint, string Head) : GitCwdRequest(Cwd);
-/// <summary>Delete <c>RestorePoint</c>, if it still names the commit <c>Hash</c>.</summary>
-public sealed record GitHistoryForgetRequest(string Cwd, string RestorePoint, string Hash) : GitCwdRequest(Cwd);
+/// <summary>
+/// Delete <c>RestorePoint</c>, if it still names the commit <c>Hash</c> and no more commits are on no branch or tag
+/// than <c>OnlyHere</c>, the number the user was shown; null when they were shown that it is not known.
+/// </summary>
+public sealed record GitHistoryForgetRequest(string Cwd, string RestorePoint, string Hash, int? OnlyHere = null) : GitCwdRequest(Cwd);
 /// <summary>The commit graph: the last <c>Count</c> commits of HEAD, or of every ref when <c>All</c>.</summary>
 public sealed record GitDagRequest(string Cwd, int Count = 50, bool All = false) : GitCwdRequest(Cwd);
 public sealed record GitNameRequest(string Cwd, string Name) : GitCwdRequest(Cwd);
