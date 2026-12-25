@@ -116,7 +116,10 @@ describe('what a silent host said last', () => {
     const orchard = project(o, ORCHARD);
     const who = (id: string) => pieceWho(orchard.pieces.find((p) => p.id === id)!, true);
     expect(who('branch:feat/passkeys')).toBe('auth, as last known, cellar does not answer');
-    expect(who('branch:feat/rate-limits')).toBe('load and 1 more, #41, on this PC and cellar');
+    expect(who('branch:feat/rate-limits')).toBe('load, #41, on this PC');
+    // Its only terminal was on the silent host; the pull request is known from here.
+    const limits = orchard.pieces.find((p) => p.id === 'branch:feat/rate-limits')!;
+    expect(pieceWho({ ...limits, terminals: limits.terminals.filter((t) => t.old) }, true)).toBe('limits, as last known, cellar does not answer, #41, on this PC');
     expect(attentionWords(o.needsYou[0], NOW, true).why).toBe('Question from auth, since 14:28, as last known, cellar does not answer');
     expect([isAway(orchard), isAway(project(o, TIDEPOOL))]).toEqual([false, true]);
     expect(say).toContain(' cellar does not answer. What it said last is counted in.');
