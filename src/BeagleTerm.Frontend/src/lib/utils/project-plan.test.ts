@@ -183,11 +183,15 @@ describe('several hosts, one window', () => {
     away.result!.projects[0].counts.forAgents = 1;
     here.result!.projects[0].counts.forAgents = 0;
     away.error = 'The host is not connected';
-    here.result!.projects[0].github = { ...here.result!.projects[0].github, state: 'ok' };
+    here.result!.projects[0].github = { ...here.result!.projects[0].github, state: 'ok', readAt: away.result!.projects[0].github.readAt };
     const gone = mergeOverviews(s.overview)!;
     expect([gone.forAgents, gone.forAgentsTotal, gone.projects[0].counts.forAgents]).toEqual([[], 0, 0]);
+    // Read before the silent host found it, the answer knows nothing of it yet.
+    const github = { ...here.result!.projects[0].github };
+    here.result!.projects[0].github = { ...github, readAt: away.result!.projects[0].github.readAt! - 1 };
+    expect(mergeOverviews(s.overview)!.forAgents).toHaveLength(1);
     // One that could not read GitHub can't say that it is over.
-    here.result!.projects[0].github = { ...here.result!.projects[0].github, state: 'failed' };
+    here.result!.projects[0].github = { ...github, state: 'failed' };
     const kept = mergeOverviews(s.overview)!;
     expect([kept.forAgents.length, kept.forAgentsTotal, kept.projects[0].counts.forAgents]).toEqual([1, 1, 1]);
   });

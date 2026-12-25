@@ -256,13 +256,27 @@ export function mergeOverviews(hosts: PlanHost<OverviewResult>[]): PlanOverview 
   const over = new Map<string, number>();
   const cutAt = (h: { result: OverviewResult }) => h.result.attention.forAgents.length < h.result.attention.forAgentsTotal;
   // Read off GitHub by a host that answers and names every trouble it knows: what only a silent host still names there is over.
-  const settled = new Set(ok.filter((h) => h.error === null && !cutAt(h)).flatMap((h) => h.result.projects.filter((p) => p.github.state === 'ok').map((p) => windowKeyOf(p.key, h.hostKey))));
+  // That needs a read that is not older than the silent host's own: a trouble can be newer than what the other has read.
+  const settledAt = new Map<string, number>();
+  const readBy = new Map<string, number>();
+  for (const h of ok) {
+    for (const p of h.result.projects) {
+      const key = windowKeyOf(p.key, h.hostKey);
+      if (p.github.readAt === null) continue;
+      readBy.set(`${h.hostKey} ${key}`, p.github.readAt);
+      if (h.error === null && !cutAt(h) && p.github.state === 'ok') settledAt.set(key, Math.max(settledAt.get(key) ?? 0, p.github.readAt));
+    }
+  }
+  const isOver = (i: PlanAttentionItem, project: string) => {
+    const read = settledAt.get(project);
+    return i.old && read !== undefined && read >= (readBy.get(`${i.hostKey} ${project}`) ?? 0);
+  };
   // Of the same trouble, the word of a host that answers now.
   const nowFirst = [...heard, ...ok.filter((h) => !heard.includes(h))];
   const forAgents = longestFirst(nowFirst.flatMap((h) => attentionFrom(h.result.attention.forAgents, from(h))).filter((i) => {
     if (i.number === null || i.projectKey === null) return true;
     const id = `${i.projectKey} ${i.kind} ${i.number}`;
-    if (!seen.has(id) && !(i.old && settled.has(i.projectKey))) return seen.add(id), true;
+    if (!seen.has(id) && !isOver(i, i.projectKey)) return seen.add(id), true;
     over.set(i.projectKey, (over.get(i.projectKey) ?? 0) + 1);
     return false;
   }));

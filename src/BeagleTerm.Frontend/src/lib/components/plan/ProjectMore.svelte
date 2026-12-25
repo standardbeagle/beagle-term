@@ -8,6 +8,7 @@
   import { openTerminalOf } from '$lib/stores/plan-open';
   import { PROJECT_DETAIL_POLL_MS, projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
+  import { onlyHosts } from '$lib/utils/project-summary';
   import ProjectChecksSection from '../project/ProjectChecksSection.svelte';
   import ProjectFeaturesSection from '../project/ProjectFeaturesSection.svelte';
   import ProjectPromptsSection from '../project/ProjectPromptsSection.svelte';
@@ -22,7 +23,8 @@
   let refused = $state<string | null>(null);
   let asking = false;
   let gone = false;
-  const shown = $derived(detailed ?? view);
+  /** Without the part of a host the listing no longer has: what was read of it is not so now. */
+  const shown = $derived((detailed && onlyHosts(detailed, view.parts.map((p) => p.hostKey))) ?? view);
 
   async function read() {
     if (asking) return;
