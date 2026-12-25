@@ -725,10 +725,46 @@ describe('an inline terminal\'s screen across a remount', () => {
 });
 
 describe('an inline terminal with no box on screen', () => {
-  const box = (width: number, height: number) => vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+  const measured = (width: number, height: number) => vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
     { x: 0, y: 0, top: 0, left: 0, right: width, bottom: height, width, height, toJSON: () => ({}) } as DOMRect);
-  beforeEach(() => { box(0, 0); });
-  afterEach(() => { box(808, 300); });
+  let size = { width: 0, height: 0 };
+  const observers = new Set<{ report(): void }>();
+  /** The box every element has from now on, reported to whoever observes one, as the browser does. */
+  const box = (width: number, height: number) => {
+    size = { width, height };
+    const spy = measured(width, height);
+    for (const observer of [...observers]) observer.report();
+    return spy;
+  };
+  beforeEach(() => {
+    size = { width: 0, height: 0 };
+    measured(0, 0);
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: (entries: unknown[]) => void) {}
+      report() { this.callback([{ contentRect: size }]); }
+      observe() { observers.add(this); queueMicrotask(() => { if (observers.has(this)) this.report(); }); }
+      unobserve() {}
+      disconnect() { observers.delete(this); }
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    observers.clear();
+    measured(808, 300);
+  });
+
+  it('does not measure itself again until the browser reports a box, and has its size by the end of that report', async () => {
+    mountBlock({ executionId: 'exec-unseen-idle', attachSessionId: 'proc-idle' });
+    await vi.waitFor(() => expect(observers.size).toBeGreaterThan(0));
+    await pastFirstLayout();
+    const spy = measured(0, 0);
+    spy.mockClear();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(spy).not.toHaveBeenCalled();
+    box(808, 300);
+    // At once, so before this frame is painted.
+    expect(FakeTerminal.instances.at(-1)).toMatchObject({ cols: 99, rows: 18 });
+  });
 
   it('starts its program all the same, and tells it the real size once it is seen', async () => {
     mountBlock({ executionId: 'exec-unseen' });
@@ -793,23 +829,15 @@ describe('an inline terminal with no box on screen', () => {
   });
 
   it('follows a pane dragged right after it is first seen', async () => {
-    const observers: Array<(entries: unknown[]) => void> = [];
-    vi.stubGlobal('ResizeObserver', class {
-      constructor(callback: (entries: unknown[]) => void) { observers.push(callback); }
-      observe() {} unobserve() {} disconnect() {}
-    });
-    try {
-      mountBlock({ executionId: 'exec-unseen-drag' });
-      await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1), { timeout: 3000 });
-      const before = observers.length;
-      deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-drag', pid: 9, sessionManagerId: 'sm-1' });
-      await vi.waitFor(() => expect(observers.length).toBeGreaterThan(before), { timeout: 4000 });
-      box(808, 300);
-      await vi.waitFor(() => expect(sent('process:resize').at(-1)).toMatchObject({ cols: 99 }));
-      box(1010, 300);
-      for (const notify of observers) notify([{ contentRect: { width: 1010, height: 300 } }]);
-      await vi.waitFor(() => expect(sent('process:resize').at(-1)).toMatchObject({ processId: 'proc-drag', cols: 125 }));
-    } finally { vi.unstubAllGlobals(); }
+    mountBlock({ executionId: 'exec-unseen-drag' });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1), { timeout: 3000 });
+    const before = observers.size;
+    deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-drag', pid: 9, sessionManagerId: 'sm-1' });
+    await vi.waitFor(() => expect(observers.size).toBeGreaterThan(before), { timeout: 4000 });
+    box(808, 300);
+    await vi.waitFor(() => expect(sent('process:resize').at(-1)).toMatchObject({ cols: 99 }));
+    box(1010, 300);
+    await vi.waitFor(() => expect(sent('process:resize').at(-1)).toMatchObject({ processId: 'proc-drag', cols: 125 }));
   });
 
   it('attaches to nothing until it is seen: the program runs already', async () => {

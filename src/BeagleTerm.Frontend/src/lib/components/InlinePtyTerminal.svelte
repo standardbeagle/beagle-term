@@ -48,6 +48,7 @@
   import { createGpuVisibility, type GpuVisibility } from '$lib/terminal/gpu-renderer';
   import { createOutputFlow, type OutputFlow } from '$lib/terminal/output-flow';
   import { questionAnswersOf, type AnswerName } from '$lib/terminal/question-answers';
+  import { hasTerminalBox, onFirstBox } from '$lib/terminal/first-box';
   import { createOutputGate, type OutputGate, type OutputGateMode } from '$lib/terminal/output-gate';
   import { isUserTyping } from '$lib/terminal/input-activity';
   import { inputLatency, registerOutputGate } from '$lib/terminal/input-latency-reporter';
@@ -316,7 +317,9 @@
   let boxObserver: ResizeObserver | null = null;
   let gpuVisibility: GpuVisibility | null = null;
   let resizeTimeoutId: ReturnType<typeof setTimeout> | null = null;
-  let layoutRetryTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  /** Waiting for a first box (first-box.ts), and for the program to start without one. */
+  let stopBoxWait: (() => void) | null = null;
+  let unseenStartTimeoutId: ReturnType<typeof setTimeout> | null = null;
   /** Fallback kick for the first layout pass when rAF is suspended (hidden document). */
   let layoutKickTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let resizeObserverDelayId: ReturnType<typeof setTimeout> | null = null;
@@ -1050,7 +1053,9 @@
       estimateRefit?.dispose();
       estimateRefit = null;
       if (resizeTimeoutId !== null) clearTimeout(resizeTimeoutId);
-      if (layoutRetryTimeoutId !== null) clearTimeout(layoutRetryTimeoutId);
+      stopBoxWait?.();
+      stopBoxWait = null;
+      if (unseenStartTimeoutId !== null) clearTimeout(unseenStartTimeoutId);
       if (layoutKickTimeoutId !== null) clearTimeout(layoutKickTimeoutId);
       if (resizeObserverDelayId !== null) clearTimeout(resizeObserverDelayId);
       if (effectRefitTimeoutId !== null) clearTimeout(effectRefitTimeoutId);
@@ -1457,31 +1462,29 @@
       /** When the first layout was asked for: how long this terminal has been without a box. */
       const layoutAskedAt = Date.now();
 
-      async function waitForLayoutAndCreate() {
-        if (!pty || !containerRef) return;
-        try { await document.fonts.ready; } catch {}
+      async function sizeAndCreate() {
+        // Awaited only while a font loads: a box is reported before its first paint, and the size belongs in that frame.
+        if (document.fonts?.status === 'loading') {
+          try { await document.fonts.ready; } catch {}
+        }
+        if (!pty || !containerRef || destroyed) return;
+        if (!hasTerminalBox(containerRef)) {
+          waitForBox();
+          return;
+        }
         cellWidth = 0;
         cellHeight = 0;
-        const rect = containerRef.getBoundingClientRect();
-        if (rect.width < 100 || rect.height < 30) {
-          if (destroyed || exited) return;
-          // A pane drawn as a strip or as text, a docked tile, a desktop nobody looks at: no box may ever come, and the
-          // program was asked for all the same. It used to start only when the user went there.
-          if (Date.now() - layoutAskedAt >= UNSEEN_START_MS && !attachSessionId && !spawnCorrelationId) startUnseen();
-          layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
-          return;
-        }
         const result = fitTerminal();
-        if (!result) {
-          if (!destroyed) layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
-          return;
-        }
+        if (!result) return;
+        if (unseenStartTimeoutId !== null) clearTimeout(unseenStartTimeoutId);
+        unseenStartTimeoutId = null;
+        const { height } = containerRef.getBoundingClientRect();
         lastCols = result.cols;
         lastRows = result.rows;
         if (cellsEstimated) refitOnceMeasured();
         // A program that runs already (started unseen) follows every size from here on.
         if (!ourSessionCreated) ignoreResizeUntil = Date.now() + 2000;
-        beginLiveFit(rect.height);
+        beginLiveFit(height);
 
         if (ourSessionCreated || spawnCorrelationId) {
           // Started unseen: the program learns its real size now, or once its spawn is answered (spawnAdopted).
@@ -1511,6 +1514,22 @@
         } else {
           startProgram();
         }
+      }
+
+      /**
+       * A pane drawn as a strip or as text, a docked tile, a desktop nobody looks at: no box may ever come. The browser
+       * says when one does, and the program is asked for all the same (it used to start only when the user went there).
+       */
+      function waitForBox() {
+        if (destroyed || exited || stopBoxWait || !containerRef) return;
+        stopBoxWait = onFirstBox(containerRef, () => {
+          stopBoxWait = null;
+          if (!exited) void sizeAndCreate();
+        });
+        if (unseenStartTimeoutId !== null) return;
+        unseenStartTimeoutId = setTimeout(() => {
+          if (!destroyed && !exited && !attachSessionId && !spawnCorrelationId) startUnseen();
+        }, Math.max(0, layoutAskedAt + UNSEEN_START_MS - Date.now()));
       }
 
       /** Ask for the program at `lastCols` x `lastRows`. */
@@ -1569,7 +1588,7 @@
       function startLayout() {
         if (layoutStarted || destroyed) return;
         layoutStarted = true;
-        void waitForLayoutAndCreate();
+        void sizeAndCreate();
       }
       requestAnimationFrame(startLayout);
       layoutKickTimeoutId = setTimeout(startLayout, 100);
