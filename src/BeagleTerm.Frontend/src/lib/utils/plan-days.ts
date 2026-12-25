@@ -3,9 +3,9 @@
  * words, and what a machine, a run and an account come to. Places and times are the daemon's; a move is only ever described
  * from its answer.
  */
-import { count, upTo } from './formats.svelte';
+import { count } from './formats.svelte';
 import { machineRoom } from './plan-overview';
-import { capitalized, joined, plural } from './plan-words';
+import { capitalized, coresText, joined, plural } from './plan-words';
 import {
   ageText, effectWords, emptyRefillsAt, likelyText, OLD_AFTER_MS, plannedWords, rangeText, spanText, whenText, type PlanAccount, type PlanLine, type PlanMachine, type WhenWords
 } from './project-plan';
@@ -218,7 +218,7 @@ export function runsInOrder(m: PlanMachine): MachineRun[] {
 
 /** The quiet half of a run's row. */
 export function runNote(r: MachineRun, now: number): string {
-  const size = r.cores !== null ? `${upTo(r.cores, 1)} ${upTo(r.cores, 1) === upTo(1, 1) ? 'core' : 'cores'}` : null;
+  const size = r.cores !== null ? coresText(r.cores) : null;
   const doing = r.state === 'running' ? (r.startedAt !== null ? `running for ${spanText(now - r.startedAt)}` : 'running')
     : r.state === 'held' ? 'held, nothing runs in it'
     : `${r.place !== null ? `${count(r.place)} in line` : 'in line'}${r.waitingOn ? `, waiting: ${r.waitingOn}` : ''}`;
