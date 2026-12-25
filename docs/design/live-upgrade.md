@@ -323,7 +323,7 @@ donor  → adopter released  {}
 adopter          constructs its SessionServer, binds the socket, adopts the terminals,
                  starts reading, rebuilds session managers in the background
 adopter → donor  serving   {pid, instanceId}
-donor            forgets the terminals WITHOUT killing them, passes the waiting requests on,
+donor            finishes what is being asked of a terminal (§5.6), forgets the terminals WITHOUT killing them, passes the waiting requests on,
                  replies to server.upgrade, waits (bounded) for those answers, exits through its normal shutdown
 ```
 
@@ -402,7 +402,9 @@ with no rule fails `HandoverGateTests`:
 
 | Rule | Requests | Once the adopter serves |
 |---|---|---|
-| `Here` | reads, streams, input, subscriptions, the courier's claims and the list of what waits (the outbox is a file read on every call; who watches it is known by connection), sessions and chats that are rebuilt anyway | never waits: the donor serves it throughout |
+| `HereThenPassOn` | typing, resizing and answering a prompt; the lists and reads of terminals | served by the donor while it has the terminals, then sent to the adopter |
+| `HereThenHangUp` | attach, detach, watch and the like; `sm.*` | served by the donor while it has the terminals, then no answer, as `HangUp` |
+| `Here` | other reads, subscriptions, the courier's claims and the list of what waits (the outbox is a file read on every call; who watches it is known by connection), sessions and chats that are rebuilt anyway | never waits: the donor serves it throughout |
 | `PassOn` | what changes handed-over state (the table above) | sent to the adopter; the client gets its answer |
 | `PassOnUnwaited` | a `msg.send` that is typed or goes to another host, `leftover.reap`, `secret.backup.configure` | the same, but one under way does not delay the upgrade |
 | `AskAgain` | `msg.recv`, `fleet.lease`, `fleet.reserve`, `secret.store`, `secret.restore` on a host without a vault, and anything with `force: "user"` | refused as `upgrading`, nothing done: the answer belongs to the client's own connection |
@@ -414,6 +416,19 @@ A passed-on request goes over the adopter's own socket, one connection each, as 
 parameters, and the window declaration when the client is a window. Parameters are never logged. If the adopter
 could not be reached the request was not done and is refused as `upgrading`; if it was sent and not answered in 10 s the
 client gets no answer, because "not done" would be a guess.
+
+**A terminal's requests never wait for the upgrade**, but the donor forgets the terminals a moment before it stops, and its
+connections last until it does. A key typed then was refused as if the terminal had ended, and a list came back without it. Before it
+forgets them the donor therefore finishes the requests under way for a terminal (`HandoverGate.LetGoAsync`, at most 1 s, with
+the terminals already running in the adopter); what arrives from then on is settled as the table says. The order is a checked model,
+[terminal-let-go](../states/terminal-let-go.md). Not covered: an input that waits longer than that second (an agent's Enter behind
+the user's unfinished line), and `process.waitActivity`, are told that the terminal is not there.
+
+**A terminal the user's window held stays the user's.** The adopter has it before the window has connected again, and a terminal
+nobody holds is anyone's to type into or end. The manifest therefore says which ones a window held (`windowHeld`), and the adopter refuses
+agents there as `user-held`, or asks the user, until a client attaches, for a minute at most. The session it runs in is kept the same way.
+That goes for typing, ending it, a stop of its session, and an attach that carries a terminal's token; an attach without one is taken for the window's, which attaches before it declares itself, and that client counts as the window meanwhile
+(`PtyOutputPump.KeepForWindow`; [hold-through-upgrade](../states/hold-through-upgrade.md)). A donor from before this says nothing.
 
 **A change that takes longer than 5 s** calls the upgrade off, and the daemon tries again by itself when that request has
 ended (`SessionServer.HandOverAsync`): three tries in all, waiting at most 30 s for such requests, with everything served

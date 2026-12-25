@@ -23,7 +23,7 @@ import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import { isViewProcess } from '$lib/types/desktop';
 import type { DesktopOverlayState, AgentChatSlot } from './desktop-overlay.svelte';
 import type { OverlayManager, PtyRequestEvent } from './overlay-manager.svelte';
-import type { EditorController } from '$lib/utils/editor-file';
+import { editedFile, type EditorController } from '$lib/utils/editor-file';
 import { WindowCommandError, type WindowCallContext, type WindowDomain } from './window-calls';
 import { findColumn, type DockColumn } from '$lib/utils/dock-columns';
 
@@ -256,7 +256,7 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
   function editors(args: Record<string, unknown>) {
     return listedDesktops(deps, args).flatMap((desktop) => {
       const overlay = deps.overlayOf(desktop.id);
-      const path = overlay?.editingFilePath;
+      const path = overlay ? editedFile(overlay) : null;
       if (!overlay || !path) return [];
       const resolved = overlay.editorIdentity?.resolvedPath;
       return [{ id: `editor:${desktop.id}`, desktop, overlay, path, paths: resolved && resolved !== path ? [path, resolved] : [path] }];
@@ -322,12 +322,15 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
       // An unsaved buffer of a different file (or the same path on another host) is the user's work on
       // screen: another program never takes its place, though openEditor would keep the draft.
       if (overlay.editingFilePath) {
-        const sameFile = overlay.editingFilePath === path && hostOfId(desktop, overlay.editorOwnerProcessId) === ctx.host;
+        const edited = editedFile(overlay) ?? overlay.editingFilePath;
+        const sameHost = hostOfId(desktop, overlay.editorOwnerProcessId) === ctx.host;
+        const sameFile = sameHost && edited === path;
         if (!sameFile && overlay.editorDirty) {
-          throw new WindowCommandError('dirty', `the editor on that desktop has unsaved changes to ${short(overlay.editingFilePath)}`);
+          throw new WindowCommandError('dirty', `the editor on that desktop has unsaved changes to ${short(edited)}`);
         }
         // The user is editing it for a program that waits: only the user ends that (edit-rounds).
-        if (!sameFile && deps.answersRound?.(desktop.id, overlay.editingFilePath)) {
+        // It waits for the file the editor was opened on, also once that was saved as another one.
+        if (!(sameHost && overlay.editingFilePath === path) && deps.answersRound?.(desktop.id, overlay.editingFilePath)) {
           throw new WindowCommandError('busy', `the user is editing ${short(overlay.editingFilePath)} for another program on that desktop`);
         }
       }
@@ -379,7 +382,7 @@ export function createWindowCommandDomains(deps: WindowCommandDeps): Record<stri
         throw new WindowCommandError('dirty', `unsaved changes to ${short(e.path)}`);
       }
       // As in open: a program waits for this edit, and only the user ends it.
-      if (deps.answersRound?.(e.desktop.id, e.path)) {
+      if (deps.answersRound?.(e.desktop.id, e.overlay.editingFilePath ?? e.path)) {
         throw new WindowCommandError('busy', `the user is editing ${short(e.path)} for another program on that desktop`);
       }
       deps.overlays.closeEditor(e.overlay);
