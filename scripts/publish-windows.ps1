@@ -165,7 +165,10 @@ if (-not $env:BEAGLE_COMMIT_DATE) {
     $commitDate = git -C $repo log -1 --format=%cI 2>$null
     if ($LASTEXITCODE -eq 0 -and $commitDate) { $env:BEAGLE_COMMIT_DATE = "$commitDate".Trim() }
 }
-dotnet publish $project -c $Configuration -r $rid -o $publishDir @versionArgs @(Get-FleetMsBuildArgs)
+# The app and its local server load the same copies of the shared files, so both publishes precompile them
+# (Precompile.targets). The payload publishes the app runs through Exec do not get the property.
+$precompile = '-p:BeaglePrecompile=true'
+dotnet publish $project -c $Configuration -r $rid -o $publishDir $precompile @versionArgs @(Get-FleetMsBuildArgs)
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
 
 # --- re-sync wwwroot ---------------------------------------------------------------
@@ -258,7 +261,7 @@ $serverProj  = Join-Path $repo 'src\BeagleTerm.SessionServer\BeagleTerm.SessionS
 
 Write-Host "==> Publishing local session server (win-x64)" -ForegroundColor Cyan
 if (Test-Path $serverStage) { Remove-Item -Recurse -Force $serverStage }
-dotnet publish $serverProj -c $Configuration -r $rid -p:SkipSessionServer=true -p:SkipFrontend=true -o $serverStage --nologo -v:q @versionArgs @(Get-FleetMsBuildArgs)
+dotnet publish $serverProj -c $Configuration -r $rid $precompile -p:SkipSessionServer=true -p:SkipFrontend=true -o $serverStage --nologo -v:q @versionArgs @(Get-FleetMsBuildArgs)
 if ($LASTEXITCODE -ne 0) { throw "local session server publish failed ($LASTEXITCODE)" }
 
 $copied = 0
