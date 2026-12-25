@@ -127,12 +127,15 @@ public partial class SurfaceRpcTests
     }
 
     [Fact]
-    public async Task ASurfaceNobodyWaitsOn_TakesEveryPress()
+    public async Task ASurfaceNobodyWaitsOn_TakesOnePress_AndAChangeOfMind()
     {
         var rig = NewRig();
         await CallAsync(rig, rig.Cli, "surface.post", Approval());
         Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "reject" }));
-        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" }));
+        var again = await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" });
+        Assert.Equal("answer-given", again.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.Equal(1, rig.Handler.Store.EventCount("p-agent"));
+        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve", change = true }));
         Assert.Equal(2, rig.Handler.Store.EventCount("p-agent"));
     }
 

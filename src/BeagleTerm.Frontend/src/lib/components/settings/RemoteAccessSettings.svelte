@@ -281,7 +281,7 @@
         {/if}
         {#if webHost?.note}
           <p class="ra-note" data-testid="remote-host-note">
-            {#if webHost.noteAt}{when(webHost.noteAt)}: {/if}{webHost.note}
+            {#if webHost.noteAt}{when(webHost.noteAt)}:{' '}{/if}{webHost.note}
           </p>
         {/if}
       </dd>
@@ -461,7 +461,7 @@
               </span>
             {/if}
             <span class="ra-push" data-push={d.push ?? 'none'} data-testid="remote-push-state">
-              {PUSH_WORDS[d.push ?? 'none']}{#if d.push === 'none'} (turn them on from the phone){/if}
+              {PUSH_WORDS[d.push ?? 'none']}{#if d.push === 'none'}{' '}(turn them on from the phone){/if}
             </span>
             {#if d.push && d.push !== 'none' && webHost?.running}
               <button class="sk-btn" disabled={busy !== null} onclick={() => testPush(d)} data-testid="remote-test-push">Send a test notification</button>

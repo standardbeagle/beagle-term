@@ -1,0 +1,78 @@
+// UNPROTECTED VARIANT of ../own-earlier-hold.kdl, for evidence only: only a connection the window reconnected by itself tells the host.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A window's own earlier connection to a host, and the terminals it still holds there (EventBridge `EndPreviousConnectionAsync`,
+// `client.supersede`).
+//
+// A network link can drop without the host noticing for minutes. The window's next connection is then refused every terminal, as
+// "held by another window", which is itself. So the window names the connection before this one to the host, and the host lets
+// go of what it held. That was done only for a connection the window reconnected by itself. When the user had left the host in
+// between (Disconnect, later Reconnect), the next one is an ordinary connect, and nothing was said.
+//
+// Safety: once a new connection has settled, no terminal is held by this window's earlier one (`not-kept-from-itself`).
+//
+// Not here: another window that holds a terminal, which is a takeover the user is asked about, and a server too old to be told.
+// Checked only: EventBridgeSupersedeTests makes the ordinary connect.
+model "unprotected-own-earlier-hold"
+
+actor "window" role="window"
+actor "host" role="host"
+actor "user" role="user"
+actor "network" role="network"
+
+machine "Link" {
+    state "First" initial=#true terminal=#true observe="connected"
+    state "Dropped" observe="the window tries again by itself"
+    state "Left" terminal=#true observe="the user has disconnected the host"
+    state "Rejoined" observe="connected again by the window"
+    state "Reopened" observe="connected again by the user"
+    state "Settled" terminal=#true observe="connected, and the host was told what there is to tell"
+    instance "link"
+
+    action "drops" environment=#true {
+        move from="First" to="Dropped"
+        roles "network"
+    }
+    action "leaves" description="Disconnect" {
+        move from="Dropped" to="Left"
+        roles "user"
+    }
+    action "reconnects" {
+        move from="Dropped" to="Rejoined"
+        roles "window"
+    }
+    action "opens" description="Reconnect, or a new tab" {
+        move from="Left" to="Reopened"
+        roles "user"
+    }
+    action "settlesTold" description="the host lets go of what the earlier connection held" {
+        move from="Rejoined" to="Settled"
+        roles "window"
+        requires "hold is Earlier" bound=#true
+        effect instance="hold" from="Earlier" to="Free"
+    }
+    action "settlesFree" description="the host had noticed by itself" {
+        move from="Rejoined" to="Settled"
+        move from="Reopened" to="Settled"
+        roles "window"
+        requires "hold is Free" bound=#true
+    }
+    action "settlesUntold" description="an ordinary connect says nothing" {
+        move from="Reopened" to="Settled"
+        roles "window"
+        requires "hold is Earlier" bound=#true
+    }
+}
+
+machine "Hold" {
+    state "Earlier" initial=#true terminal=#true observe="the first connection holds the terminals"
+    state "Free" terminal=#true observe="the next one may take them"
+    instance "hold"
+
+    action "notices" description="the host finds the dead connection" environment=#true {
+        move from="Earlier" to="Free"
+        roles "host"
+        requires "not (link is First)" bound=#true
+    }
+}
+
+invariant "not-kept-from-itself" "link is Settled => hold is Free"

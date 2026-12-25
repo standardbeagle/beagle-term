@@ -207,6 +207,28 @@ describe('editor', () => {
     expect(t.overlays.get('d1')!.editingFilePath).toBe('/round.txt');
   });
 
+  it('after Save As it names, finds and guards the new file, never the one the editor was opened on', async () => {
+    const t = setup();
+    await t.call('editor', 'open', { path: '/a.txt' });
+    const ov = t.overlays.get('d1')!;
+    ov.editorIdentity = { resolvedPath: '/b.txt', baseVersion: null, textEncoding: null, newline: null, savedAs: true };
+    ov.editorDirty = true;
+    expect(await t.call('editor', 'write', { path: '/a.txt', text: 'for a' })).toMatchObject({ ok: false, reason: 'not-found' });
+    expect(await t.call('editor', 'write', { path: '/b.txt', text: 'for b' })).toMatchObject({ ok: true });
+    expect(await t.call('editor', 'list')).toMatchObject({ result: { editors: [{ path: '/b.txt' }] } });
+    expect(await t.call('editor', 'open', { path: '/a.txt' })).toMatchObject({ ok: false, reason: 'dirty' });
+  });
+
+  it('after Save As, opening the new file by its name does not end the edit another program waits for', async () => {
+    const t = setup();
+    await t.call('editor', 'open', { path: '/a.txt' });
+    t.overlays.get('d1')!.editorIdentity = { resolvedPath: '/b.txt', baseVersion: null, textEncoding: null, newline: null, savedAs: true };
+    t.deps.answersRound = (_desktop, path) => path === '/a.txt';
+    expect(await t.call('editor', 'open', { path: '/b.txt' })).toMatchObject({ ok: false, reason: 'busy' });
+    expect(await t.call('editor', 'close', { path: '/b.txt' })).toMatchObject({ ok: false, reason: 'busy' });
+    expect(await t.call('editor', 'open', { path: '/a.txt' })).toMatchObject({ ok: true });
+  });
+
   it('reads the buffer, and says so when nothing is loaded yet', async () => {
     const t = setup();
     await t.call('editor', 'open', { path: '/a.txt' });

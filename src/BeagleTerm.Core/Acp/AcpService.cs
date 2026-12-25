@@ -384,6 +384,11 @@ public sealed class AcpService : IAsyncDisposable
             baseEnvironment: host?.Process,
             redact: host?.Redact);
         }
+        // Said before "not installed": it is installed, and a rule stopped it.
+        catch (Win32Exception ex) when (Policy.WindowsBlock.CodeOf(ex) is { } code)
+        {
+            throw new AcpUserFacingException(Policy.WindowsBlock.Say(CommandLog.Program(cmd), code), ex);
+        }
         catch (Win32Exception ex)
         {
             // ENOENT / "The system cannot find the file specified": the executable itself. The

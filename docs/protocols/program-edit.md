@@ -388,14 +388,14 @@ These are in addition to the Program Question Protocol's decisions:
 
 ## Appendix A: BeagleTerm reference implementation
 
-Informative.
+Informative. `edit.open`, `edit.request`, `edit.wait`, `edit.withdraw`, `edit.list`, and `bctl edit` are implemented. BeagleTerm has no setting that sets `EDITOR` or `VISUAL`; set `EDITOR="bctl edit --wait"` yourself.
 
-| Protocol | BeagleTerm today | Change needed |
+| Protocol | Related primitives | Program Edit |
 | --- | --- | --- |
 | Endpoint, token | — | The same per-daemon listener (see the Program Question Protocol's appendix) also serves `edit.*`, and the shared `hello` lists both protocols. |
-| File access | The daemon's `file.*` on the program's host, capped at 50 MB. `FileRpcHandler.ResolveRemotePath` is not containment (AGENTS.md, security item 1). | `edit.*` resolves through a new checked open in the `GitRpcHandler.ResolveContainedChild` + `EnsureHandleRemainsContained` shape: resolve, open, check the handle (regular file, same owner). It adds a compare-and-write (`expectedSha256`) to the daemon's write path, with a staged write that keeps mode and owner. |
-| Offer | `bctl editor open` / `viewer open` and `ui {domain:"editor"}` open an overlay beside the caller at once. | `edit.open` and `edit.request` become posts with a marker on the owner's terminal. Clicking the marker opens the editor or viewer overlay, as questions do. The existing `bctl editor` verbs stay for agents that drive an editor the user already has open. |
+| File access | The daemon's `file.*` operations run on the program's host. Whole-file reads and writes are capped at 50 MiB; ranged `file.serve` reads return up to 8 MiB per request with no limit on the file's total size. `FileRpcHandler.ResolveRemotePath` is not containment (AGENTS.md, security item 1). | `edit.*` resolves through a checked open in the `GitRpcHandler.ResolveContainedChild` + `EnsureHandleRemainsContained` shape: resolve the path, open the file and verify that it is a regular file. On Unix, the daemon also verifies that the file belongs to its user. On Windows, it relies on the user's file access rights. The editor sends `expectedVersion` with a conditional write. The daemon checks the current file version and verifies it again before replacing the file. |
+| Offer | `bctl editor open` / `viewer open` and `ui {domain:"editor"}` open an overlay beside the caller at once. | `edit.open` and `edit.request` are posts with a marker on the owner's terminal. Clicking the marker opens the post column. From the post, the user can open the editor, viewer or diff. The `bctl editor` verbs stay for agents that drive an editor the user already has open. |
 | Drafts | The `editor` desktop attachment carries the unsaved draft in its payload, and a reload hands back unsaved edits. | Unchanged. The attachment also records the edit round id, so a restored editor still answers its round. If the round is `owner-gone`, the editor shows a "program ended" notice and keeps Save and Discard. |
 | Outcome | — | Closing the overlay ends the round. `saved`/`cancelled`/`conflict` go through the same `Settled`/waiter path as `question.wait`. |
-| Shim | — | `bctl edit --wait` implements [the shim](#program-behavior-the-editor-shim). BeagleTerm sets `EDITOR`/`VISUAL` to it only if the user opts in, with the user's previous editor as `PROGRAM_EDIT_EDITOR`. |
+| Shim | — | `bctl edit --wait` implements [the shim](#program-behavior-the-editor-shim). Set `EDITOR` or `VISUAL` yourself. Set `PROGRAM_EDIT_EDITOR` to choose a fallback editor; otherwise the shim uses `vi`. |
 | Remote | A WSL/SSH workspace's daemon owns its files. | Nothing extra. The daemon on that host is the program's host, and content crosses the bridge only to the editor that displays it. |

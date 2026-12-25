@@ -84,7 +84,7 @@
       <p class="match">Only allow it if your device shows this code:</p>
       <p class="fingerprint" data-testid="web-device-fingerprint">{r.fingerprint}</p>
       <p class="note">
-        Not answering declines it{#if left !== null} ({left}s){/if}.
+        Not answering declines it{#if left !== null}{' '}({left}s){/if}.
         {#if more > 0}{more} more {more === 1 ? 'device' : 'devices'} waiting.{/if}
       </p>
       <div class="actions">
