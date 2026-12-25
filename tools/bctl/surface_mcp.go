@@ -32,7 +32,7 @@ func objArg(a map[string]any, k string) (any, bool, error) {
 
 // surfaceParams copies the optional surface fields an agent passed into the RPC's params.
 func surfaceParams(a map[string]any, params map[string]any) error {
-	for _, k := range []string{"title", "placement", "state", "kind"} {
+	for _, k := range []string{"title", "placement", "state", "kind", "keep"} {
 		if v := strArg(a, k); v != "" {
 			params[k] = v
 		}
@@ -143,6 +143,7 @@ func postedSurfaceMCPTools() []mcpTool {
 			"From the page, window.beagle.action(id, values) raises an event back to you and " +
 			"window.beagle.onData(fn) receives the latest data on every surface_update.",
 	}
+	keepProp := str("Why this page must stay after its answer (shown to the user). Leave it out: an answered page closes itself.")
 	return []mcpTool{
 		{
 			Name: "surface_post",
@@ -151,7 +152,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"table, a chart, a form, a list, a progress bar, or a full HTML page (frame). Posting the same id again " +
 				"replaces it in place. placement: panel (beside the terminal, the default), pinned (a strip at the top " +
 				"that never scrolls away), overlay, inline. Add actions to ask the user something, then call " +
-				"surface_wait_event — or use surface_ask to do both at once. Kinds: " + surfaceKinds + ".",
+				"surface_wait_event — or use surface_ask to do both at once. Once answered it closes itself; the answer stays in the history. Kinds: " + surfaceKinds + ".",
 			InputSchema: schema(map[string]map[string]any{
 				"id":        str("Your stable id for this surface (letters, digits, - _ . :; up to 64)."),
 				"kind":      str(surfaceKinds),
@@ -159,6 +160,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"placement": {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
 				"data":      dataProp,
 				"actions":   actionsProp,
+				"keep":      keepProp,
 				"as":        asProp,
 			}, "id", "kind", "data"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -186,6 +188,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"state":     {"type": "string", "enum": []string{"fresh", "stale"}},
 				"data":      dataProp,
 				"actions":   actionsProp,
+				"keep":      keepProp,
 				"as":        asProp,
 			}, "id"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -300,6 +303,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"kind":         str("markdown (default), form, table, chart, list or frame."),
 				"data":         dataProp,
 				"actions":      actionsProp,
+				"keep":         keepProp,
 				"placement":    {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
 				"comment":      {"type": "boolean", "description": "false: no field for the user's own words (default true). Only when you cannot use them."},
 				"wait_seconds": num("How long to wait for the answer (default 600)."),
