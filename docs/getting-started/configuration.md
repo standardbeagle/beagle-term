@@ -153,9 +153,13 @@ command, if it can tell which one that was. It never runs that command.
 - **On Linux** the key is only in memory, in `$XDG_RUNTIME_DIR/beagle-term-keys`. The lines survive an update of BeagleTerm, but
   can't be read after the computer restarts or your last session there ends. One exception: Linux can move memory to its swap
   space, so use encrypted swap if that matters to you. Where that folder isn't in memory, nothing is saved.
-- **WSL and SSH hosts** save their own terminals, by the rule for Linux. The switch below is for this computer only. To turn it
-  off on a host, write `{"On":false}` to `saved-screens.json` in BeagleTerm's data folder there.
-- **On macOS** nothing is saved.
+- **WSL and SSH hosts** save their own terminals' lines on the host, by the rule for Linux. The switch below covers them too:
+  BeagleTerm tells each connected host what you chose, and one that isn't connected at its next connection. Settings names a
+  host that hasn't confirmed it yet. A host that was never told saves, as the default is.
+- **On macOS** nothing is saved. The switch is there for the hosts you connect to.
+
+Some lines are never saved: one that holds a password or a key BeagleTerm can recognize, and what you cleared from the screen.
+After you clear a terminal, its saved copy follows within about a minute.
 
 What to know about these files:
 
@@ -166,7 +170,9 @@ What to know about these files:
   knows the setting.
 - An administrator can turn it off for everyone: a DWORD value `SaveTerminalScreens` = `0` in
   `Software\Policies\BeagleTerm`, under `HKEY_LOCAL_MACHINE` or `HKEY_CURRENT_USER`. It always wins, and what was saved is
-  deleted. No value turns saving on. If the value can't be read, nothing is saved.
+  deleted. No value turns saving on. If the value can't be read, nothing is saved. Connected hosts are told to turn it off
+  too, and stay off after the value is removed, until you set the switch again.
+- If you use the same host from two computers, the host keeps the newest choice.
 - Uninstalling BeagleTerm keeps these files, still encrypted. To remove them, delete `%LOCALAPPDATA%\beagle-term\screens`
   (for a named instance, `%LOCALAPPDATA%\beagle-term\instances\<name>\screens`). If you moved the `data` folder, the
   folder's name starts with `screens-`.

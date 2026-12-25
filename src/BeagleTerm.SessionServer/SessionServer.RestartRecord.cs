@@ -42,7 +42,8 @@ public sealed partial class SessionServer
         _processHandler.RestartRecord = _smHandler.RestartRecord = _restartRecord;
         SetRestartScreens(RestartScreens.In(_isolatedStateRoot is { } root ? Path.Combine(root, "screens") : BeagleTermPaths.ScreensDirectory,
             _isolatedStateRoot ?? BeagleTermPaths.DataDirectory, forTests: _isolatedStateRoot is not null));
-        _savedScreensHandler = new(() => _restartScreens);
+        _savedScreensHandler = new(() => _restartScreens, () => NotifyAllBoundedAsync(_clients.Values.ToArray(),
+            JsonRpcProtocol.SerializeNotification(SavedScreensRpcHandler.ChangedNotification, new { }), ShutdownNotifyBound));
         _processHandler.RestartFactsChanged = RestartFactsChanged;
         _processHandler.ClosedByUser = ForgetForRestart;
         _desktopHandler.LostClosedByUser = ForgetLostForRestart;

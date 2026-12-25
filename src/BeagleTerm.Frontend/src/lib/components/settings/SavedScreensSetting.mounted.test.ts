@@ -52,6 +52,18 @@ describe('saving the last lines of each terminal', () => {
     expect(document.body.textContent).not.toContain('or a restart of your computer');
   });
 
+  it('names the hosts that have not confirmed it, and those with a newer choice', async () => {
+    await show({ supported: true, on: false, why: null, hosts: [{ host: 'box', state: 'same' }, { host: 'far', state: 'waiting' }, { host: 'other', state: 'differs' }] });
+    expect(document.querySelector('[data-testid="saved-screens-waiting"]')?.textContent).toContain('by far.');
+    expect(document.querySelector('[data-testid="saved-screens-differs"]')?.textContent).toContain('on other.');
+    expect(document.body.textContent).not.toContain('box');
+  });
+
+  it('is there for the hosts where this computer saves nothing itself', async () => {
+    await show({ supported: false, on: false, why: null, choice: { on: false, at: 5 }, hosts: [{ host: 'box', state: 'same' }] });
+    expect(theSwitch()?.getAttribute('aria-checked')).toBe('false');
+  });
+
   it('is not shown where nothing is saved', async () => {
     await show({ supported: false, on: false, why: null });
     expect(document.body.textContent?.trim()).toBe('');

@@ -5,10 +5,14 @@ namespace BeagleTerm.App.Handlers;
 
 /// <summary>
 /// Settings > Privacy: <c>savedScreens:get</c> and <c>savedScreens:set {on}</c> → this computer's daemon, which decides
-/// (its <c>savedScreens.*</c>). Not a paired phone's (<c>DeviceGate</c>).
+/// (its <c>savedScreens.*</c>). The answer also says in <c>hosts</c> how far each connected host has it
+/// (<see cref="SavedScreensOnHosts"/>). Not a paired phone's (<c>DeviceGate</c>).
 /// </summary>
-internal sealed class SavedScreensMessageHandler(MessageSender sender, BridgeRequestPipeline pipeline) : IMessageHandler
+internal sealed class SavedScreensMessageHandler(MessageSender sender, BridgeRequestPipeline pipeline, SavedScreensOnHosts? onHosts = null) : IMessageHandler
 {
+    /// <summary>How long the answer to a change waits for the hosts. One that takes longer is named as waiting, and told all the same.</summary>
+    private static readonly TimeSpan HostsWait = TimeSpan.FromSeconds(2);
+
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         register("savedScreens:get", p => RelayAsync("savedScreens:get", "savedScreens.get", p, new { }));
@@ -38,6 +42,14 @@ internal sealed class SavedScreensMessageHandler(MessageSender sender, BridgeReq
             scope.Error(BridgeRefusals.NoResult(rpcMethod));
             return;
         }
-        scope.Result(result.EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value.Clone(), StringComparer.Ordinal));
+        var answer = result.EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value.Clone(), StringComparer.Ordinal);
+        if (onHosts is not null)
+        {
+            var changed = rpcMethod == "savedScreens.set";
+            if (changed) onHosts.TellAll();
+            var hosts = changed ? await onHosts.SettledAsync(HostsWait) : onHosts.Hosts;
+            answer["hosts"] = hosts.Select(h => new { host = h.Host, state = h.State }).ToArray();
+        }
+        scope.Result(answer);
     }
 }

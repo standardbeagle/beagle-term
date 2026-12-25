@@ -12,6 +12,9 @@ namespace BeagleTerm.SessionServer.Shutdown;
 /// <param name="UntilRestart">The key is only in memory: a restart of the computer makes what was saved unreadable.</param>
 internal sealed record SavedScreensState(bool Supported, bool On, string? Why, bool UntilRestart = false);
 
+/// <summary>What the user chose, and when (Unix milliseconds): of two choices the newer one counts, whichever computer it was made on.</summary>
+internal sealed record SavedScreensChoice(bool On, long At);
+
 /// <summary>What a terminal showed, and the command its shell was given last, when it could be told (<see cref="LastCommand"/>).</summary>
 internal sealed record SavedScreen(string Rows, string? Command);
 
@@ -69,12 +72,15 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     private static readonly TimeSpan LockWait = TimeSpan.FromSeconds(2);
     private bool _keyFailed;
     private bool? _on;
+    /// <summary>When <see cref="_on"/> was chosen; 0 for a file without it. And whether anybody chose at all.</summary>
+    private long _at;
+    private bool _chosen;
     /// <summary>The user's choice that could not be written down: it holds until this server ends.</summary>
     private bool _onIsKeptHere;
     private bool _settingUnreadable;
     private PolicyAnswer _policy = PolicyAnswer.None;
 
-    private sealed record Setting(bool On);
+    private sealed record Setting(bool On, long At = 0);
 
     /// <summary>For this server: Windows' protection, Linux' memory, or none.</summary>
     /// <param name="forTests">A test's server leaves no key in the user's runtime folder.</param>
@@ -102,17 +108,55 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
         }
     }
 
+    /// <summary>
+    /// What a window tells the hosts it is connected to: the user's choice here, or the administrator's off. Null when nobody
+    /// chose (a host then keeps the default, which is the same) and when it cannot be read.
+    /// </summary>
+    public SavedScreensChoice? Choice
+    {
+        get
+        {
+            lock (_gate)
+            {
+                AskPolicyLocked();
+                AskAgainLocked();
+                var on = OnLocked();
+                return _policy switch
+                {
+                    PolicyAnswer.Off => new(false, Now()),
+                    PolicyAnswer.Unreadable => null,
+                    _ => _settingUnreadable || !_chosen ? null : new(on, Math.Max(_at, 1)),
+                };
+            }
+        }
+    }
+
+    private long Now() => _time.GetUtcNow().ToUnixTimeMilliseconds();
+
     /// <summary>The user's switch. Off deletes every file and the key. False when the choice could not be kept on disk; it holds until the server ends.</summary>
-    public bool Set(bool on)
+    /// <param name="chosenAt">
+    /// When the user chose it on the computer whose window tells it here; null for a choice made now. An older choice changes
+    /// nothing, and of two at the same time off counts (statewalk model saved-screens-on-hosts).
+    /// </param>
+    public bool Set(bool on, long? chosenAt = null)
     {
         lock (_gate)
         {
-            (_on, _onIsKeptHere, _settingUnreadable) = (on, true, false);
+            AskAgainLocked();
+            var was = OnLocked();
+            // A clock that is ahead would make its choice stand for good.
+            var at = chosenAt is { } told ? Math.Min(told, Now()) : Math.Max(Now(), _at + 1);
+            if (chosenAt is not null && _chosen && !_settingUnreadable)
+            {
+                if (at < _at || at == _at && on && !was) return true;
+                if (at == _at && on == was && !_onIsKeptHere) return true;
+            }
+            (_on, _at, _chosen, _onIsKeptHere, _settingUnreadable) = (on, at, true, true, false);
             if (!on) DeleteAllLocked();
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
-                OwnerOnlyFile.WriteAllText(settingsPath + ".tmp", JsonSerializer.Serialize(new Setting(on)), flushToDisk: true);
+                OwnerOnlyFile.WriteAllText(settingsPath + ".tmp", JsonSerializer.Serialize(new Setting(on, at)), flushToDisk: true);
                 File.Move(settingsPath + ".tmp", settingsPath, overwrite: true);
                 _onIsKeptHere = false;
                 return true;
@@ -162,6 +206,8 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
         var set = _secrets();
         var text = PastText.Clean(rows, kept => SecretRedactor.RedactRows(set, kept));
         var (found, command) = LastCommand.In(text, running);
+        var full = PastText.IsFull(text);
+        text = PastText.Clean(text, SavedLines.WithoutCredentials);
         lock (_gate)
         {
             if (!MaySaveLocked() || _closed.Contains(id)) return;
@@ -169,7 +215,7 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
             if (_saved.TryGetValue(id, out var was) && was.Revision > revision) return;
             if (found) _commands[id] = command;
             // Lines are missing because there were too many, not because the user cleared them.
-            else if (PastText.IsFull(text)) command = _commands.GetValueOrDefault(id);
+            else if (full) command = _commands.GetValueOrDefault(id);
             else _commands.Remove(id);
             var plain = text.Length == 0 ? "" : command + CommandEnd + text;
             var lines = text.Length == 0 ? null : SHA256.HashData(Encoding.UTF8.GetBytes(plain));
@@ -322,9 +368,9 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
         if (_on is { } known) return known;
         try
         {
-            _on = !File.Exists(settingsPath) || (JsonSerializer.Deserialize<Setting>(File.ReadAllText(settingsPath))
-                ?? throw new JsonException("no setting")).On;
-            _settingUnreadable = false;
+            var setting = File.Exists(settingsPath)
+                ? JsonSerializer.Deserialize<Setting>(File.ReadAllText(settingsPath)) ?? throw new JsonException("no setting") : null;
+            (_on, _at, _chosen, _settingUnreadable) = (setting?.On ?? true, setting?.At ?? 0, setting is not null, false);
         }
         catch (Exception ex)
         {

@@ -108,6 +108,72 @@ public sealed class RestartScreensTests : IDisposable
         Assert.Equal(new SavedScreensState(true, false, null), Server().State);
     }
 
+    /// <summary>A window tells this host what the user chose on another computer, and when.</summary>
+    [Fact]
+    public void OfTwoComputersChoices_TheNewerCounts_InWhateverOrderTheyAreTold()
+    {
+        var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
+        var host = Saved();
+        Assert.Null(host.Choice);
+
+        Assert.True(host.Set(false, now - 1000));
+        Assert.Empty(Directory.GetFiles(Dir));
+        Assert.True(host.Set(true, now - 2000));
+        Assert.True(host.Set(true, now - 1000));
+        Assert.Equal(new SavedScreensChoice(false, now - 1000), Server().Choice);
+        Assert.False(Server().Begin());
+
+        Assert.True(host.Set(true, now - 500));
+        Assert.True(Server().Begin());
+        // A clock that is ahead: its choice does not outlive one made here afterwards.
+        Assert.True(host.Set(true, now + 86_400_000));
+        Assert.True(host.Set(false));
+        Assert.False(Server().Choice!.On);
+    }
+
+    [Fact]
+    public void AFileWithoutATime_IsOlderThanAnyChoice_AndTheAdministratorsOffIsToldAsOne()
+    {
+        File.WriteAllText(_temp.File(RestartScreens.SettingsFileName), """{"On":false}""");
+        var screens = Server();
+        Assert.Equal(new SavedScreensChoice(false, 1), screens.Choice);
+        Assert.True(screens.Set(true, 5));
+        Assert.True(Server().Choice!.On);
+        _policy = PolicyAnswer.Off;
+        Assert.False(Server().Choice!.On);
+        _policy = PolicyAnswer.Unreadable;
+        Assert.Null(Server().Choice);
+    }
+
+    /// <summary>What was typed at a prompt that showed it, and whatever else holds a credential, is in no file; the rest is.</summary>
+    [Fact]
+    public void ALineWithACredential_IsNotSaved_AndNoOlderCommandStandsForIt()
+    {
+        var screens = Saved(text: "me@box:~$ ls\r\none.txt\r\nPassword: hunter2\r\nme@box:~$ export API_TOKEN=abcdefgh12345\r\nme@box:~$ ");
+        var saved = Server().Read("p-1")!;
+        Assert.Contains("one.txt", saved.Rows, StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", saved.Rows, StringComparison.Ordinal);
+        Assert.DoesNotContain("abcdefgh12345", saved.Rows, StringComparison.Ordinal);
+        Assert.Null(saved.Command);
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(screens.PathOf("p-1")));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(Dir));
+        }
+    }
+
+    [Theory]
+    [InlineData("-----BEGIN OPENSSH PRIVATE KEY-----\r\nb3BlbnNzaC1r\r\nZXktdjEAAAAA\r\n-----END OPENSSH PRIVATE KEY-----\r\n$ ls -l")]
+    [InlineData("b3BlbnNzaC1r\r\nZXktdjEAAAAA\r\n-----END OPENSSH PRIVATE KEY-----\r\n$ ls -l")]
+    [InlineData("-----BEGIN RSA PRIVATE KEY-----\r\nb3BlbnNzaC1r\r\nZXktdjEAAAAA\r\n$ ls -l")]
+    public void APrintedPrivateKey_IsLeftOut_AlsoWithoutOneOfItsEnds(string rows)
+    {
+        var kept = SavedLines.WithoutCredentials(rows);
+        Assert.DoesNotContain("b3Blbn", kept, StringComparison.Ordinal);
+        Assert.DoesNotContain("ZXktdj", kept, StringComparison.Ordinal);
+        Assert.EndsWith("$ ls -l", kept, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheAdministratorsOff_Wins_AndDeletes()
     {
