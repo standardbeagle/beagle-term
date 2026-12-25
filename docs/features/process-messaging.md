@@ -431,7 +431,8 @@ Now every act — an answer, a pressed action, a dismissal — that no wait is o
 (`AnswerMail`), signed `user (answer)`, with the id `a-<eventId>`. It arrives as mail does: the plugin's hooks put it in the
 agent's context, `message_read` reads it, and the idle ping wakes an idle agent. Its text names the question and the post's
 id, the labels chosen and the user's own words; a value of a masked field is never in it, only the field's name, with the
-wait that returns it. An act given more than two minutes before it is read says when ("answered 3 h ago (…)"), and when the
+wait that returns it (`bctl surface wait <id>`; the post keeps no masked value, so `notice_wait` has none). An act given
+more than two minutes before it is read says when ("answered 3 h ago (…)"), and when the
 card was since asked again under the same key or taken back, it says that too, so the agent does not act on a stale
 question. A panel that asked nothing, or a card put away after its answer, is named and said to be closed: never a question
 dismissed without an answer.
@@ -447,8 +448,10 @@ compacted away has not acted on it. Such a read makes the message `Shown` — no
 `delivered`. The `Stop` hook ends the turn and makes what was shown heard. A `SessionStart` (a crash, a resume, a compaction) shows anything
 still `Shown` again, because the conversation may have lost it. A prompt does not: Claude Code sends that hook for every prompt queued in a
 running turn, and an interrupted turn keeps what it was shown. Until it is heard, a wait still returns it. An agent that acks the answer itself (`bctl msg ack <id>`, `message_ack`) says it has it: heard at once. `--all` settles only
-what was already shown; an answer the agent has not seen stays unread. An answer
-with a masked field is settled by the wait that returns the value, or by the end of the turn, not by an ack. `Shown` is held in memory: a new daemon shows it again. Agents without such hooks
+what was already shown; an answer the agent has not seen stays unread.
+An answer with a masked field is heard with its mail like any other. Its value stays in the daemon's memory for
+`bctl surface wait <id>`, because the mail only names the field: until a wait on that surface returns it, the surface asks
+something new (posted again, or updated with other data or actions), the terminal ends, or an hour after the mail was read. It is never on disk. `Shown` is held in memory: a new daemon shows it again. Agents without such hooks
 (Codex, OpenCode, Gemini CLI, Copilot CLI, and Claude Code without the plugin) keep the plain rule: what they read is heard.
 
 **When the asker is gone for good.** The answer stays on its card and the card says the asker never received it (`answer.

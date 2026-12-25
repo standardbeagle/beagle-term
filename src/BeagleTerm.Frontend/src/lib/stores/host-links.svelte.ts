@@ -112,8 +112,12 @@ function createHostLinks() {
     },
     /** A session manager on the host, a connected one first. */
     managerOn(hostKey: string): string | undefined {
+      return this.managerIdsOn(hostKey)[0];
+    },
+    /** Every session manager this page knows on the host, connected ones first. One may have ended without word. */
+    managerIdsOn(hostKey: string): string[] {
       const ms = sessionManagerStore.managersOn(hostKey);
-      return (ms.find((m) => m.state === 'connected') ?? ms[0])?.id;
+      return [...ms.filter((m) => m.state === 'connected'), ...ms.filter((m) => m.state !== 'connected')].map((m) => m.id);
     },
     start() {
       if (unsubs.length) return;

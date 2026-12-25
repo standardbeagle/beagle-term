@@ -171,7 +171,8 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         }, wake: partial, ownerNow: OwnerNow, answered: owner => HasAnswer(owner, thread, postId)
             || (shown is not null && !partial && Surfaces.Get(owner, thread) is { Chosen: { } chosen } given && given.StillAsks(shown)
                 && (!change || (chosen.ActionId == actionId && values is null && Surfaces.IsUnheard(owner, chosen.EventId)))
-                && given.Actions.Any(a => a.Id == actionId)));
+                && given.Actions.Any(a => a.Id == actionId)),
+            masked: () => saved?.Withheld);
         switch (raised)
         {
             case SurfaceStore.RaiseResult.Queued: break;

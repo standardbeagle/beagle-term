@@ -7,6 +7,7 @@
  * asked while no viewer is there or nobody can see the window.
  */
 import { flushSync, untrack } from 'svelte';
+import { LINK_DOWN_CODE } from './late-delivery';
 import { tryRequest, type RpcError } from './rpc';
 import { MAY_NOT_MOVE, planAccess } from './plan-access.svelte';
 import { REQUEST_TIMEOUT_MS, answerOf, createSource, type Source } from './plan-source.svelte';
@@ -26,6 +27,8 @@ export const PLAN_READS: readonly PlanRead[] = ['overview', 'machines', 'account
 
 export const PLAN_POLL_MS: Record<PlanRead | 'work', number> = { overview: 15_000, machines: 15_000, backlog: 15_000, work: 15_000, accounts: 60_000 };
 const NOT_CONNECTED = 'The host is not connected';
+/** Refusals that say nothing about the move itself: the host was not asked, or could not write it down. */
+const MAY_ASK_AGAIN: readonly unknown[] = [LINK_DOWN_CODE, 'not-connected', 'not-saved'];
 const noAnswer = (h: FromHost, error: string): PlanHost<never> => ({ hostKey: h.hostKey, label: h.hostLabel, kind: '', result: null, error, unsupported: false });
 const asked = (reread: boolean) => (reread ? { refresh: true } : {});
 
@@ -115,14 +118,18 @@ function createProjectPlanStore() {
         const payload = r.do === 'move' ? { hostKey: r.hostKey, ...r.move, order: r.order } : { hostKey: r.hostKey, ...r.undo };
         const a = await tryRequest<{ undo?: unknown }>('plan:move', payload, { timeoutMs: REQUEST_TIMEOUT_MS });
         if (a.ok) return tell({ is: 'applied', undo: parseUndo(a.value?.undo) });
-        const why = a.error.code === 'backend' ? (a.error.payload as { code?: unknown } | undefined)?.code : 'no-word';
-        if (why === 'forbidden') {
+        const why = (a.error.payload as { code?: unknown } | undefined)?.code;
+        if (a.error.code === 'backend' && why === 'forbidden') {
           planAccess.refused();
-          return tell({ is: 'refused', sure: true, text: `${r.do === 'move' ? 'Nothing was moved.' : 'The move was not undone.'} ${MAY_NOT_MOVE}` });
+          return tell({ is: 'refused', sure: true, again: false, text: `${r.do === 'move' ? 'Nothing was moved.' : 'The move was not undone.'} ${MAY_NOT_MOVE}` });
+        }
+        const again = MAY_ASK_AGAIN.includes(why);
+        if (why === LINK_DOWN_CODE) {
+          return tell({ is: 'refused', sure: true, again, text: `${r.do === 'move' ? 'Nothing was moved.' : 'The move was not undone.'} This window has no connection to BeagleTerm at the moment.` });
         }
         // The backend says `no-word` when the host was asked and gave no answer.
-        const sure = why !== 'no-word';
-        tell({ is: 'refused', sure, text: sure ? a.error.message : 'No answer came, so it is not known whether this was done. The line is being read again.' });
+        const sure = a.error.code === 'backend' && why !== 'no-word';
+        tell({ is: 'refused', sure, again, text: sure ? a.error.message : 'No answer came, so it is not known whether this was done. The line is being read again.' });
       }
     }
   }

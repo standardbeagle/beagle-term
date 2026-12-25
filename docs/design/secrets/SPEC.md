@@ -539,7 +539,14 @@ it — an `auto` secret on a new host's first terminal, or an `on-request` fetch
 "Allow on this host" adds a `host:` scope; "Allow once" grants that one lease without changing
 policy; "Deny" is remembered for the session so a loop does not re-ask every second.
 
-The question is an Inbox request — a new `InboxRequestKind`, `'secret'`, beside `credential` and
+The dialog closes after three minutes, and a refusal lasts until the app exits; what is held back
+stays visible. The broker keeps, per connected host, the names it withheld and since when
+(`SecretBroker.Waiting`), until the connection ends, and sends the whole list as `secret:waitingChanged`. Settings > Secrets
+names each host still waiting ("Not on buildhost3 yet: it waits for your answer") with a button, and
+the Inbox lists an unanswered one under Needs you. Both buttons send `secret:askAgain`, which puts
+the dialog back and allows nothing by itself.
+
+The question is an Inbox request — an `InboxRequestKind`, `'secret'`, beside `credential` and
 `replace`, with the same "answered in its dialog, never by Enter on the row" rule. While it is
 unanswered the asking terminal shows `needs-input` in the shared activity vocabulary, because that
 is exactly what it is.
@@ -602,6 +609,8 @@ it comes, it re-prompts the OS (Windows Hello / the login password) first.
 | `secret:allow` / `secret:revoke` | name, connectionKey | metadata |
 | `secret:delete` | name | — |
 | `secret:consent` | requestId, allow-host / once / deny | — |
+| `secret:askAgain` | connectionKey, name? | — (or why it could not ask) |
+| `secret:waitingChanged` (GUI → frontend) | every `{connectionKey, name, denied, since, ask}` held back | — |
 | `secret:request` (GUI → frontend) | requestId, name, connectionKey, program?, process | — |
 
 All go through `lib/stores/rpc.ts` with correlation ids. The daemon methods mirror them as

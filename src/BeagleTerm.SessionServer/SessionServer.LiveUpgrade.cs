@@ -691,8 +691,9 @@ public sealed partial class SessionServer
                 // move is given back as each terminal is let go.
                 if (adopterClaimsSlots && pid is { } successor) await _processHandler.HandSlotsToAsync(processes.Concat(pipes), successor).ConfigureAwait(false);
                 // Typed on a connection to this daemon: it is written first, or goes to the successor.
-                if (!await _handoverGate.LetGoAsync(LetGoTimeout).ConfigureAwait(false))
-                    ServerLog.Log($"live-upgrade: a request for a terminal did not finish within {LetGoTimeout.TotalSeconds:0}s");
+                var letGoBound = LetGoTimeoutForTests ?? LetGoTimeout;
+                if (!await _handoverGate.LetGoAsync(letGoBound).ConfigureAwait(false))
+                    ServerLog.Log($"live-upgrade: a request for a terminal did not finish within {letGoBound.TotalSeconds:0}s");
                 // Unsure, the records stay: the successor drops them when it serves (Adopted), and should it never, they bring the work back.
                 if (!unsure) _processHandler.Ledger?.HandedOn();
                 // Let go of them without a signal.
@@ -1072,7 +1073,7 @@ public sealed partial class SessionServer
         }
         // The donor went on recording after this daemon read the file: its answered questions are answered here too.
         _noticeHandler.Store.Reload();
-        _projectWorkHandler.Sightings.Reload();
+        _projectWorkHandler.Host.Sightings.Reload();
         if (!manifest.AnswersOnDisk)
             _surfaceHandler.Store.ForgetSaved(manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id));
         foreach (var owner in manifest.Surfaces ?? []) _surfaceHandler.Store.ImportOwner(owner);
