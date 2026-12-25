@@ -755,7 +755,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       title: names.length === 1 ? `Use ${names[0]}?` : `Use ${names.length} secrets?`,
       orb: 'needs',
       phrases: [`${host} is waiting`, ...(names.length > 1 ? [names.join(', ')] : [])],
-      where: [host],
+      where: [], // the line above names the host
       status: onScreen ? 'Dialog open' : undefined,
       since: Math.min(...secrets.map((s) => s.since)),
       act: ask,

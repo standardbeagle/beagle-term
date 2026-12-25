@@ -244,7 +244,7 @@ describe('buildInbox', () => {
     });
 
     const single = buildInbox(sources({ secrets: secrets.slice(1, 2) }));
-    expect(single.needs[0]).toMatchObject({ title: 'Use A_KEY?', phrases: ['k1 is waiting'] });
+    expect(single.needs[0]).toMatchObject({ title: 'Use A_KEY?', phrases: ['k1 is waiting'], where: [] });
 
     const open = buildInbox(sources({ secrets, secretDialogs: ['k1'] }));
     expect(open.needs[0]).toMatchObject({ status: 'Dialog open', act: null });
