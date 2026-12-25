@@ -83,6 +83,18 @@ test.describe('the order of the docked cards', () => {
     await dockOpen(dockCards(page).last()).focus();
     await page.keyboard.press('Alt+ArrowUp');
     await expect.poll(ids).toEqual([second, first]);
+    await expect(dockOpen(dockCards(page).first())).toBeFocused();
+    // In a contrast theme the ring is the button's own outline: drawn inside, since the card clips what is outside it.
+    await page.emulateMedia({ forcedColors: 'active' });
+    try {
+      expect(await dockOpen(dockCards(page).first()).evaluate((el) => {
+        const { outlineStyle, outlineWidth, outlineOffset } = getComputedStyle(el);
+        const card = el.closest<HTMLElement>('.dock-card')!;
+        return { outlineStyle, outlineWidth, outlineOffset, fills: (el as HTMLElement).offsetWidth === card.clientWidth && (el as HTMLElement).offsetHeight === card.clientHeight };
+      })).toEqual({ outlineStyle: 'solid', outlineWidth: '3px', outlineOffset: '-3px', fills: true });
+    } finally {
+      await page.emulateMedia({ forcedColors: null });
+    }
 
     await page.reload();
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 45_000 });

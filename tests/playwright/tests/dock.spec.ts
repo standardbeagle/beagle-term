@@ -232,17 +232,6 @@ test.describe('Process docking', () => {
     const firstCard = dockOpen(page.locator(`aside.dock-sidebar .dock-card[data-process-id="${first}"]`));
     await expect(frontCard).toBeFocused({ timeout: 5_000 });
     await expect(frontCard).toHaveAttribute('tabindex', '0');
-    // In a contrast theme the ring is the button's own outline: drawn inside, since the card clips what is outside it.
-    await page.emulateMedia({ forcedColors: 'active' });
-    try {
-      expect(await frontCard.evaluate((el) => {
-        const { outlineStyle, outlineWidth, outlineOffset } = getComputedStyle(el);
-        const card = el.closest<HTMLElement>('.dock-card')!;
-        return { outlineStyle, outlineWidth, outlineOffset, fills: (el as HTMLElement).offsetWidth === card.clientWidth && (el as HTMLElement).offsetHeight === card.clientHeight };
-      })).toEqual({ outlineStyle: 'solid', outlineWidth: '3px', outlineOffset: '-3px', fills: true });
-    } finally {
-      await page.emulateMedia({ forcedColors: null });
-    }
     await expect(firstCard).toHaveAttribute('tabindex', '-1');
 
     // Up walks to the other card; Down and Up again prove the walk goes both ways.
