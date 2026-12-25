@@ -1,0 +1,104 @@
+// e2e: linux
+import { test, expect } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { closeAllSessions, runCommand, textarea, waitForSession } from '../fixtures';
+
+/**
+ * A working mark that is scrolled out of view stands still (lib/utils/turn-in-view.ts) and costs no frames. What it
+ * says does not wait for that: a terminal that starts to need the user while its card is out of view shows it in the
+ * first frame its card is painted in, and one that still works turns again.
+ *
+ * The program is a fake that says the state written in its own file (OSC 7501).
+ */
+const CARDS = 5;
+
+async function setMotion(page: Page, value: 'auto' | 'always'): Promise<void> {
+  await page.evaluate(async (v) => {
+    const mod = (await import('/src/lib/stores/settings.svelte.ts' as string)) as { settingsStore: { setMotionPreference(p: string): void } };
+    mod.settingsStore.setMotionPreference(v);
+  }, value);
+}
+
+/** Every dock card: whether its middle is inside the dock's visible part, and whether a loop on it runs. */
+function cards(page: Page): Promise<{ name: string; inView: boolean; moving: boolean; state: string | null }[]> {
+  return page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('aside.dock-sidebar .dock-card')).map((card) => {
+    const ring = card.querySelector<HTMLElement>('.state-ring');
+    const r = card.getBoundingClientRect();
+    let box = { top: 0, bottom: innerHeight };
+    for (let up = card.parentElement; up; up = up.parentElement) {
+      if (getComputedStyle(up).overflowY === 'visible') continue;
+      const b = up.getBoundingClientRect();
+      box = { top: Math.max(box.top, b.top), bottom: Math.min(box.bottom, b.bottom) };
+    }
+    return {
+      name: /mark-\d+/.exec(card.textContent ?? '')?.[0] ?? '',
+      inView: r.bottom > box.top + 1 && r.top < box.bottom - 1,
+      moving: card.getAnimations({ subtree: true }).some((a) => a.playState === 'running' && a.effect?.getTiming().iterations === Infinity),
+      state: ring?.dataset.state ?? null
+    };
+  }));
+}
+
+test('a mark out of view stands still, and is right in the first frame it is seen again', async ({ browser }) => {
+  test.setTimeout(240_000);
+  await closeAllSessions();
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 420 } });
+  const page = await ctx.newPage();
+  const base = `/tmp/bt-marks-${randomUUID().slice(0, 8)}`;
+  try {
+    await waitForSession(page, '/?auto-session');
+    await setMotion(page, 'always');
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.motion), { timeout: 10_000 }).toBe('full');
+    const fake = `#!/bin/sh\nprintf '\\033]0;mark-%s\\007' "$1"\nwhile :; do s=$(cat ${base}.$1 2>/dev/null || echo working); printf '\\033]7501;state=%s\\033\\\\' "$s"; sleep 0.5; done\n`;
+    await runCommand(page, `[IO.File]::WriteAllBytes('${base}', [Convert]::FromBase64String('${Buffer.from(fake).toString('base64')}')); chmod +x ${base}`);
+    const live = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
+    for (let i = 1; i <= CARDS; i++) {
+      await textarea(page).fill(`/x ${base} ${i}`);
+      await textarea(page).press('Enter');
+      await expect(live.last().locator('.inline-pty .xterm')).toBeVisible({ timeout: 30_000 });
+      const dock = live.last().getByTestId('pane-dock');
+      if (await dock.isVisible()) await dock.click();
+      else { await live.last().getByTestId('pane-more').click(); await page.getByTestId('pane-menu-dock').click(); }
+      await expect(page.locator('aside.dock-sidebar .dock-card')).toHaveCount(i, { timeout: 15_000 });
+    }
+    await expect.poll(async () => (await cards(page)).map((c) => c.state), { timeout: 20_000 }).toEqual(Array(CARDS).fill('working'));
+
+    // The dock is taller than the window: some cards are in view and turn, the rest stand still.
+    const settled = async () => { const all = await cards(page); return all.every((c) => c.moving === c.inView) && all.some((c) => c.inView) && all.some((c) => !c.inView); };
+    await expect.poll(settled, { timeout: 10_000, message: JSON.stringify(await cards(page)) }).toBe(true);
+
+    // The last one starts to need the user while nobody can see its card.
+    const last = (await cards(page)).at(-1)!;
+    expect(last.inView).toBe(false);
+    expect(last.name).toMatch(/^mark-\d+$/);
+    await runCommand(page, `Set-Content -NoNewline ${base}.${last.name.slice(5)} 'blocked:kind=permission'`);
+    await expect.poll(async () => (await cards(page)).find((c) => c.name === last.name)?.state, { timeout: 15_000 }).toBe('needs-input');
+    expect((await cards(page)).find((c) => c.name === last.name)!.inView, 'its card stays out of view').toBe(false);
+
+    // Scrolled in: every painted frame from the first on says so, in colour and in words.
+    const frames = await page.evaluate(async (name) => {
+      const card = Array.from(document.querySelectorAll<HTMLElement>('aside.dock-sidebar .dock-card')).find((c) => c.textContent?.includes(name))!;
+      const ring = () => card.querySelector<HTMLElement>('.state-ring')!;
+      card.scrollIntoView({ block: 'end', behavior: 'instant' });
+      const seen: string[] = [];
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => requestAnimationFrame(r));
+        seen.push(`${ring().dataset.state} ${getComputedStyle(ring()).getPropertyValue('--ring-color').trim()} ${card.querySelector('.ring-light') ? 'light' : ''}`);
+      }
+      return [...new Set(seen)];
+    }, last.name);
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toMatch(/^needs-input \S/);
+    expect(frames[0]).not.toContain('light');
+
+    // What came into view with it turns again, what left stands still.
+    await expect.poll(async () => (await cards(page)).filter((c) => c.state === 'working').every((c) => c.moving === c.inView), { timeout: 10_000 }).toBe(true);
+    expect((await cards(page)).some((c) => c.state === 'working' && !c.inView)).toBe(true);
+  } finally {
+    await setMotion(page, 'auto').catch(() => {});
+    await runCommand(page, `Remove-Item ${base}*`).catch(() => {});
+    await ctx.close();
+    await closeAllSessions();
+  }
+});
