@@ -61,7 +61,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
     private WebApplication? _app;
     private int _connections, _sockets;
     /// <summary>Cookies the dev server at this address set for one path only: no other request names them (<see cref="ForgetCookies"/>).</summary>
-    private readonly HashSet<(string Name, string Path)> _onPaths = [];
+    private readonly HashSet<(PageTarget From, string Expiry)> _onPaths = [];
     private const int MaxOnPaths = 64;
 
     /// <param name="host">The one name this address has, <c>name:port</c>, exactly as the browser sends Host.</param>
@@ -211,23 +211,26 @@ internal sealed class WebPageRelay : IAsyncDisposable
 
     /// <summary>
     /// Expires the cookies of the page before by name: all the browser sent along but ours, and the ones for a path that were seen being
-    /// set. One that a script set for a path of its own is not known here and stays.
+    /// set since this web host started. One that a script set for a path of its own is not known here and stays.
     /// </summary>
     private IEnumerable<string> ForgetCookies(HttpRequest request, string path)
     {
         var seen = CookieJar.Expired(TheirCookies(request.Headers.Cookie), request.Host.Host, path);
         lock (_onPaths)
         {
-            var onPaths = _onPaths.Select(c => $"{c.Name}=; Path={c.Path}; Max-Age=0; Secure").ToArray();
-            _onPaths.Clear();
-            return onPaths.Concat(seen);
+            return _onPaths.Select(c => c.Expiry).ToArray().Concat(seen);
         }
     }
 
-    private void Remember(string setCookie, string target)
+    private void Remember(string setCookie, string target, PageTarget from)
     {
-        if (CookieJar.OnPath(setCookie, target) is not { } cookie) return;
-        lock (_onPaths) if (_onPaths.Count < MaxOnPaths) _onPaths.Add(cookie);
+        if (CookieJar.ExpiryOnPath(setCookie, target) is not { } expiry) return;
+        lock (_onPaths)
+        {
+            // This page is loaded, so the browser has expired those of the one before.
+            _onPaths.RemoveWhere(c => (c.From.Host, c.From.Port) != (from.Host, from.Port));
+            if (_onPaths.Count < MaxOnPaths) _onPaths.Add((from with { Path = "" }, expiry));
+        }
     }
 
     /// <summary>The app's sign-in cookie and the page's own, in any spelling: no dev server gets or sets one.</summary>
@@ -359,7 +362,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
                 else if (name.Equals("Location", StringComparison.OrdinalIgnoreCase)) kept = kept.Select(l => Shown(l, page.Target.Port));
                 var copied = kept.ToArray();
                 if (copied.Length > 0) response.Headers[name] = copied;
-                if (name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)) foreach (var cookie in copied) Remember(cookie, target);
+                if (name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)) foreach (var cookie in copied) Remember(cookie, target, page.Target);
             }
     }
 

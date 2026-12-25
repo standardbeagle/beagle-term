@@ -14,7 +14,7 @@ namespace BeagleTerm.Web;
 internal sealed record PageTarget(string? Host, string Computer, int Port, string Path);
 
 /// <summary>What <see cref="WebPages.Open"/> answers: the page, its ticket and the computer it is on, or why not.</summary>
-/// <param name="Closed">Another dev server's page that was open until now, and closed for this one.</param>
+/// <param name="Closed">Another dev server's page that this device had open until now, and that closed for this one.</param>
 internal readonly record struct OpenedPage(string? Id, string? Ticket, string? Error = null, string? Computer = null, PageTarget? Closed = null);
 
 /// <summary>
@@ -118,7 +118,10 @@ internal sealed class WebPages : IDisposable
         PageTarget? closed = null;
         if (before is not null)
         {
-            if (!Over(before) && (before.Target.Host, before.Target.Port) != (found.Host, port)) closed = before.Target;
+            // Only one this phone had in a tab, which is still there.
+            bool shown;
+            lock (_lock) shown = before.Phase is Phase.Open && before.DeviceId == session.DeviceId;
+            if (shown && !Over(before) && (before.Target.Host, before.Target.Port) != (found.Host, port)) closed = before.Target;
             Close(before);
         }
         // Listed before this look at the table: access taken away from here on finds the page (Cut).
@@ -147,10 +150,7 @@ internal sealed class WebPages : IDisposable
             if (_page is not { Phase: Phase.Waiting, TicketHash: { } hash } page
                 || !CryptographicOperations.FixedTimeEquals(hash, WebDownloads.Hash(ticket))) return null;
             (page.TicketHash, page.CookieHash, page.Phase, page.Used) = (null, WebDownloads.Hash(cookie), Phase.Open, _auth.Time.GetUtcNow());
-            var shown = (page.Target.Host, page.Target.Port);
-            var changed = _shownLast != shown;
-            _shownLast = shown;
-            return (cookie, page.Target.Path, changed);
+            return (cookie, page.Target.Path, _shownLast != (page.Target.Host, page.Target.Port));
         }
     }
 
@@ -164,6 +164,8 @@ internal sealed class WebPages : IDisposable
             if (_page is not { Phase: Phase.Open, CookieHash: { } hash } page
                 || !CryptographicOperations.FixedTimeEquals(hash, WebDownloads.Hash(cookie))) return null;
             page.Used = _auth.Time.GetUtcNow();
+            // Only now: the browser has the cookie, so it did what the same answer said about the page before.
+            _shownLast = (page.Target.Host, page.Target.Port);
             return page;
         }
     }

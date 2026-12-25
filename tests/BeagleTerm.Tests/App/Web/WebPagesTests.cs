@@ -471,16 +471,20 @@ public sealed class WebPagesTests : IAsyncLifetime
     [Fact]
     public async Task AnotherServerAtTheAddress_ClearsWhatThePageBeforeStored_ButNeverCookies()
     {
-        async Task<string?> Cleared(string host)
+        async Task<string?> Cleared(string host, bool arrives = true)
         {
             var opened = Open(SignIn().Session, host: host);
             using var response = await Get(WebPageRelay.TicketPath + opened.Ticket, null);
+            if (arrives) (await Get("/", response.Headers.GetValues("Set-Cookie").First().Split(';')[0])).Dispose();
             return response.Headers.TryGetValues("Clear-Site-Data", out var v) ? string.Join(",", v) : null;
         }
         const string All = "\"cache\", \"storage\"";
         Assert.Equal(All, await Cleared("ssh:one"));
         Assert.Null(await Cleared("ssh:one"));
+        // An answer that never reached the browser cleared nothing.
+        Assert.Equal(All, await Cleared("ssh:two", arrives: false));
         Assert.Equal(All, await Cleared("ssh:two"));
+        Assert.Null(await Cleared("ssh:two"));
     }
 
     [Fact]
@@ -491,6 +495,7 @@ public sealed class WebPagesTests : IAsyncLifetime
             c.Response.Headers.Append("Set-Cookie", "everywhere=1; Path=/");
             c.Response.Headers.Append("Set-Cookie", "admin=1; Path=/admin");
             c.Response.Headers.Append("Set-Cookie", "deep=1");
+            c.Response.Headers.Append("Set-Cookie", "wide=1; Path=/w; Domain=mybox.tail1234.ts.net");
             return Task.CompletedTask;
         };
         var (session, token) = SignIn();
@@ -502,7 +507,9 @@ public sealed class WebPagesTests : IAsyncLifetime
             var opened = Open(session, "/a/b", host: host);
             using var response = await Get(WebPageRelay.TicketPath + opened.Ticket, $"theme=dark; {DeviceSessions.CookieName}={token}; {cookie}");
             Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
-            return response.Headers.GetValues("Set-Cookie").ToArray();
+            var all = response.Headers.GetValues("Set-Cookie").ToArray();
+            (await Get("/", all[0].Split(';')[0])).Dispose();
+            return all;
         }
         var set = await Opened("ssh:two");
         Assert.StartsWith(WebPages.CookieName + "=", set[0]);
@@ -510,6 +517,7 @@ public sealed class WebPagesTests : IAsyncLifetime
         Assert.Contains("theme=; Path=/a; Max-Age=0; Secure", set);
         Assert.Contains("admin=; Path=/admin; Max-Age=0; Secure", set);
         Assert.Contains("deep=; Path=/shop; Max-Age=0; Secure", set);
+        Assert.Contains("wide=; Path=/w; Domain=mybox.tail1234.ts.net; Max-Age=0; Secure", set);
         Assert.DoesNotContain(set[1..], c => WebPageRelay.IsOurs(c));
         // The same server again: it keeps what it has.
         Assert.Single(await Opened("ssh:two"));
@@ -518,21 +526,25 @@ public sealed class WebPagesTests : IAsyncLifetime
     [Theory]
     [InlineData("a=1; Path=/", "/x/y", null)]
     [InlineData("a=1", "/x", null)]
-    [InlineData("a=1; path=/x/; Secure", "/", "/x/")]
-    [InlineData("a=1; Path=x", "/p/q/r?s", "/p/q")]
+    [InlineData("a=1; path=/x/; Secure", "/", "a=; Path=/x/; Max-Age=0; Secure")]
+    [InlineData("a=1; Path=x", "/p/q/r?s", "a=; Path=/p/q; Max-Age=0; Secure")]
     [InlineData("a; Path=/x", "/", null)]
     [InlineData("a=1; Path=/x y", "/", null)]
-    public void ACookieForOnePath_IsKnownByIt(string cookie, string target, string? path) => Assert.Equal(path, CookieJar.OnPath(cookie, target)?.Path);
+    public void ACookieForOnePath_IsExpiredThere(string cookie, string target, string? expiry) => Assert.Equal(expiry, CookieJar.ExpiryOnPath(cookie, target));
 
     [Fact]
-    public void ThePageThatClosedForThisOne_IsNamed_UnlessItIsTheSameOrWasOver()
+    public async Task ThePageThatClosedForThisOne_IsNamed_WhenThisPhoneHadItOpen()
     {
         var (session, _) = SignIn();
         Assert.Null(Open(session).Closed);
-        Assert.Null(Open(session).Closed);
-        Assert.Equal(("other-box", _devPort), (Open(session, port: 1).Closed!.Computer, _devPort));
-        _time.Advance(WebPages.TicketFor);
-        Assert.Null(Open(session).Closed);
+        Assert.Null(Open(session, port: 1).Closed);   // the ticket was never used
+        await Swap(Open(session));
+        Assert.Null(Open(session).Closed);            // the same server
+        await Swap(Open(session));
+        Assert.Equal(("other-box", _devPort), Open(session, port: 1).Closed is { } c ? (c.Computer, c.Port) : default);
+        await Swap(Open(session));
+        _time.Advance(WebPages.IdleFor);
+        Assert.Null(Open(session, port: 1).Closed);   // over already
     }
 
     /// <summary>It would stay at this address and answer for the next dev server.</summary>
