@@ -6,8 +6,8 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.App.Capabilities;
 
 /// <summary>
-/// GUI-side thin forwarder for what the planning pages ask a host: its projects, one project's work, its machines, its accounts
-/// and its line of work. The daemon decides everything in an answer, so it is carried as it came: a field a newer daemon adds
+/// GUI-side thin forwarder for what the planning pages ask a host: its projects, one project's work, its machines, its accounts,
+/// its line of work and the user's goals. The daemon decides everything in an answer, so it is carried as it came: a field a newer daemon adds
 /// reaches the page without a change here.
 /// </summary>
 internal sealed class PlanProxy(ISessionBridge bridge)
@@ -27,6 +27,13 @@ internal sealed class PlanProxy(ISessionBridge bridge)
     /// <summary>The line of work as it is planned; with <paramref name="move"/>, as it would be after that move. Changes nothing.</summary>
     public Task<(object? Result, string? Error, bool Unsupported)> BacklogAsync(IReadOnlyDictionary<string, object?>? move, CancellationToken ct) =>
         AskAsync("backlog.plan", move is null ? null : new { move }, ct);
+
+    /// <summary>The user's goals as this host has them, with their pieces and what agents suggest.</summary>
+    public Task<(object? Result, string? Error, bool Unsupported)> GoalsAsync(CancellationToken ct) => AskAsync(ProjectGoalCapabilityMethods.Goals, null, ct);
+
+    /// <summary>What a merge replaced on this host, of a goal or of a piece's goal.</summary>
+    public Task<(object? Result, string? Error, bool Unsupported)> GoalHistoryAsync(IReadOnlyDictionary<string, object?> of, CancellationToken ct) =>
+        AskAsync(ProjectGoalCapabilityMethods.History, of, ct);
 
     /// <summary>How well the host could take one more agent for a project (<see cref="BacklogFit"/>).</summary>
     public async Task<(BacklogFit? Result, string? Error, bool Unsupported)> FitAsync(string project, string? agent, CancellationToken ct)
