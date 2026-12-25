@@ -18,7 +18,8 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// <c>bookedOverPeakMem</c> booked memory over peak memory (wall-weighted, runs reporting both): how far bookings
 /// overstate use (1 = exact). Both are over the runs tman could measure: <c>unmeasuredCoreHours</c> of the booked hours, in
 /// <c>unmeasuredRuns</c> runs, are for work it could not see (a Windows job booked from WSL), whose CPU is not in
-/// <c>cpuHours</c> or <c>utilisation</c> either.
+/// <c>cpuHours</c> or <c>utilisation</c> either. <c>otherMayBeHolds</c> is the <c>other</c> runs of hours counted while a container's
+/// standing hold still counted as one: up to that many of <c>runs</c> are not work.
 /// </para>
 /// </summary>
 internal sealed record FleetRunDayWire(
@@ -30,7 +31,7 @@ internal sealed record FleetRunDayWire(
     int CancelledByOwner = 0, int CancelledBySystem = 0, int Relocated = 0, int Unknown = 0,
     int FleetFaults = 0, double? InfraFailureRate = null, int UnclassifiedRuns = 0, int UnclassifiedFailures = 0,
     double? BookedOverUsedCores = null, double? BookedOverPeakMem = null,
-    double UnmeasuredCoreHours = 0, int UnmeasuredRuns = 0);
+    double UnmeasuredCoreHours = 0, int UnmeasuredRuns = 0, int OtherMayBeHolds = 0);
 
 internal sealed record FleetRunHostStatsWire(string Host, List<string> Machines, double? CapacityCores, List<FleetRunDayWire> Days, FleetRunDayWire Total);
 
@@ -178,7 +179,7 @@ internal static class FleetRunStats
         public int Runs, Failures, Cancelled, Waited;
         public int Passed, Verdicts, Infra, ByOwner, BySystem, Relocated, Unknown, ClassifiedCount, UnclassifiedRuns, UnclassifiedFailures;
         public readonly Dictionary<string, int> Causes = new(StringComparer.Ordinal);
-        public int UnmeasuredRuns;
+        public int UnmeasuredRuns, OtherMayBeHolds;
         public double Cpu, Wall, Booked, Unmeasured, WaitMax, BookedMem, PeakMem;
         public readonly int[] Hist = new int[FleetRunWaits.Buckets];
         public readonly Dictionary<string, int> Kinds = new(StringComparer.Ordinal);
@@ -197,6 +198,7 @@ internal static class FleetRunStats
             Booked += r.BookedCoreSeconds;
             Unmeasured += r.UnmeasuredCoreSeconds;
             UnmeasuredRuns += r.UnmeasuredRuns;
+            if (!r.HoldsLeftOut) OtherMayBeHolds += r.Kinds.GetValueOrDefault("other");
             BookedMem += r.BookedMemMbSeconds;
             PeakMem += r.PeakMemMbSeconds;
             if (r.OutcomeVersion >= 1)
@@ -233,6 +235,7 @@ internal static class FleetRunStats
             Booked += a.Booked;
             Unmeasured += a.Unmeasured;
             UnmeasuredRuns += a.UnmeasuredRuns;
+            OtherMayBeHolds += a.OtherMayBeHolds;
             BookedMem += a.BookedMem;
             PeakMem += a.PeakMem;
             Passed += a.Passed;
@@ -272,7 +275,7 @@ internal static class FleetRunStats
                 UnclassifiedRuns, UnclassifiedFailures,
                 Cpu > 0 ? R(Math.Max(0, Booked - Unmeasured) / Cpu) : null,
                 PeakMem > 0 ? R(BookedMem / PeakMem) : null,
-                R(Unmeasured / 3600), UnmeasuredRuns);
+                R(Unmeasured / 3600), UnmeasuredRuns, OtherMayBeHolds);
         }
     }
 }

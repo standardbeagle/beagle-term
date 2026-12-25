@@ -69,6 +69,8 @@ is not dialled, counts as using nothing, and its host's line stays what its othe
 
 **A budget of nothing says who has it** (`noCoresWhy`). A surface's budget is what its sibling leaves of the machine, so a healthy
 Windows box beside a busy distro reads `0/0`; the panel and `bctl fleet top` name the side that has the cores.
+Its bookings and other work can add up to more than the hardware: then it has all of them, never 10 of 8. Every budget is the one of
+that reading: it moves with what else runs there, so two views read seconds apart can differ.
 
 **A machine's times are read by its own clock.** Its queue report says what time it is there (`now`). When that is more than
 30 seconds from ours, every time in the report is moved by the difference and the machine carries `clockAheadSeconds`: a
@@ -159,18 +161,21 @@ against capacity). `program` is a program NAME, never its arguments (they can ca
 **Free disk per machine** (`volumes`, `alerts`; `Fleet/FleetDisk.cs`). tman's queue report has no disk figure,
 so the poller reads the filesystem holding the machine's home (where builds and worktrees live) itself, every
 2 minutes (`FleetMachinePoller.DiskEvery`): this host through `DriveInfo`, a POSIX machine (ssh, a WSL distro)
-with one bounded `df -Pk "$HOME"` through its tman transport's shell. `volumes` is that one `{mount, totalMb,
-freeMb, level}` and `alerts` the `disk` alert under the floor — the same `HostHealth` verdict and bars as a
-host BeagleTerm measures itself (low under 10% or 20 GB, an error under 3% or 5 GB, `BEAGLE_DISK_*` on the
-aggregating daemon). Unknown is absent, never an ok volume: a Windows machine reached over ssh (no POSIX shell
-to ask), a failed read (the figure before it is not kept) and an unreachable machine have neither field. The
+with one bounded `df -Pk "$HOME"` through its tman transport's shell, and a Windows machine reached over ssh
+with one PowerShell line for the drive of the user's profile, every 10 minutes (`WindowsDiskEvery`),
+over a connection of its own and after the poll is out, so a slow PowerShell costs the polls nothing (the next one shows it).
+A read that keeps failing is tried after 2, 4 and 8 minutes, then as often as a good one. `volumes`
+is that one `{mount, totalMb, freeMb, level}` and `alerts` the `disk` alert under the floor — the same
+`HostHealth` verdict and bars as a host BeagleTerm measures itself (low under 10% or 20 GB, an error under 3%
+or 5 GB, `BEAGLE_DISK_*` on the aggregating daemon). Unknown is absent, never an ok volume: a failed read (the
+figure before it is not kept) and an unreachable machine have neither field. The
 panel draws it on the machine's line (`/ 675 MB free` and the ◧ icon); where BeagleTerm's own session server
 measures the same host, its fuller `volumes` replace the fleet's figure and its verdict replaces the fleet's
 disk alert. `bctl fleet status` and `fleet top` print it per machine (`unknown` where it is absent) with
 the daemon's warnings.
 
 `actions` (`cancel`, `unreserve`) is what the asker may do, from the daemon's rules: the window may
-cancel anything; a terminal may act on what it owns (owner process, or its Claude session). A lease's
+cancel anything; a terminal may act on what it owns (what it or a process it provably started runs). A lease's
 id is its lease id and it is cancelled with `fleet:release`.
 A tman run or hold is cancelled with `tman kill <id>` on its machine: one that ended before the kill
 landed answers `not-found` (tman exits 3 when nothing matched; an older tman exits 0 and it reads as
@@ -249,10 +254,16 @@ daemon of the host they judge.
 
 The snapshot marks every allocation that is **work** with its `group` — `build`; `test` (test, lint, e2e,
 review); `ci` (kind `ci`, or labelled `runner`/`job` by a CI runner's `fleet-run hold`); `other` (`job`, `other`,
-unlabelled) — and its `repo` (the `repo` label, else the last segment of the run's project root). Work is a
+unlabelled) — and its `repo` (the `repo` label, else the last segment of the run's project root, marked `repoIsFolder`: shown as "folder x", with no project priority, since tman finds a
+project's runs by the label). Work is a
 tman run or hold, or a reservation, of any kind but `agent`/`subagent`, outside the `agents` queue, that is
 not a service (a dev server is not a build) and not a lease. The kinds `ci` and `job` are shown but never
 booked from BeagleTerm (`FleetKinds.Shown` vs `FleetKinds.All`).
+
+A tman run started inside another one carries that run's id as `tmanParentId`. Running, it
+usually uses that run's booking and is not counted as another run; one that waits for a booking of its own, or
+whose outer entry is no counted run (an agent's slot, a service), is counted. `bctl fleet top` lists it under the run it is inside, by its own name, and
+the panel's table marks it "inside …".
 
 Each host carries `runs {running, waiting, oldestWaitSince?, attention?, stalledAfterMinutes}`, with
 `running`/`waiting` counted per group (`{build, test, ci, other, total}`); absent on a host with none. A
@@ -280,7 +291,8 @@ cpu: booked vs used), the machine's cores, and the queue wait — exact nearest-
 hour, plus a fixed histogram (`FleetRunWaits`: 0 / 5s / 15s / … / 2h buckets) that a day's percentiles are
 merged from. Counted: runs and holds that are work (not agent slots, services, containers' standing holds, or runs
 nested inside another tman run, whose cpu is their parent's). The live counts leave out the same, except
-that a nested run still waiting in line is counted as waiting. The daemon marks what counts with its `group`; the window counts those.
+that a nested run still waiting in line is counted as waiting. An hour counted before the holds were left out (`holdsLeftOut`
+false) keeps its numbers, and `fleet.stats` says how many of its runs may be holds (`otherMayBeHolds`). The daemon marks what counts with its `group`; the window counts those.
 
 **Outcomes, not "failures".** Failing tests are a success for the fleet: the run executed and delivered a
 verdict. Each run is counted by one vocabulary (`FleetRunOutcome`; the same rule and the same vectors,
@@ -346,7 +358,7 @@ wallHours, bookedCoreHours, waited, waitP50Seconds, waitP90Seconds, waitMaxSecon
 usedCores, utilisation, passed, verdicts, infraFailures, infraCauses, cancelledByOwner, cancelledBySystem,
 relocated, unknown, fleetFaults, infraFailureRate, unclassifiedRuns, unclassifiedFailures,
 bookedOverUsedCores, bookedOverPeakMem,
-unmeasuredCoreHours, unmeasuredRuns}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
+unmeasuredCoreHours, unmeasuredRuns, otherMayBeHolds}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
 classified runs, cancelled ones included; `verdicts` are the work's result; `failures` = `fleetFaults` +
 `unclassifiedFailures`, for older readers; the two `bookedOver…` ratios are booked over used, 1 = exact) (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
 over the host's cores, the largest any of its machines reported); `trend {verdict, windowDays,
@@ -559,7 +571,8 @@ wait for. Load nobody booked, and a machine slowed with no run over its booking,
 
 **Whose run** — the agent first. A terminal of this daemon named by the run (`FleetOveruse.ResolveOwner`:
 its `btproc` label, the snapshot's owner `btop`, the one agent terminal with its Claude `session`, the one
-named by its `agent` / `parent` label; ambiguous is none). Else core's provenance ([provenance.md](provenance.md)):
+named by its `agent` / `parent` label; ambiguous is none). For over-use, a run that
+carries only a name or a session is traced. An operation that has ended still names the agent that started it. Else core's provenance ([provenance.md](provenance.md)):
 the origin the snapshot already carries (`FleetOrigins`), else `provenance.of {host, run}` asked now — which
 finds a terminal on this daemon or on another host the window reaches (by its `origin` label, its process
 ancestry, or back through ssh). That is how a run started with a raw `ssh runner 'tman run …'` still reaches
@@ -592,8 +605,14 @@ And how to answer:
     bctl fleet overuse reply <incident> --action killed|finishing|fixed-future|restarting|needs-user [--note …]
 
 (MCP `fleet_overuse_reply`; RPC `fleet.overuseReply {incident, action, note}`, forwarded through the window
-from another host's daemon). Naming the incident, which only the told agent was sent, is what lets a reply
-through; a reply to an incident that has ended is accepted and changes nothing.
+from another host's daemon). Only the run's own terminal may answer, by the rule that lets it cancel the run
+(`FleetRpcHandler.IsCallersRun`), or the user's window; the incident's id and names on the run play no part in it. The run is a
+terminal's own when its label, owner or origin names that terminal, or a process that terminal provably started: an agent's `op start` is
+a process of its own, and the daemon records who started it from the token the start presented (`ProcessRpcHandler.StartersOf`). For a
+terminal on another host its own daemon says so, in the run's origin (`provenance.describe`, `startedBy`). Anyone else is refused as
+`not-yours`, with the name of the terminal that may answer where this host knows it. The note goes to the nearest agent over the operation (`AgentOver`), since an
+operation reads none; a run that only carries an agent's name is traced first. A reply from the run's terminal or the user to an incident
+that has ended is accepted and changes nothing.
 
 **Asking the user** — only when the agent cannot or does not deal with it (`FleetOveruse.EscalationOf`). The states of an incident are generated from
 the model that tests them, [overuse](../states/overuse.md); [overuse-escalation-race](../states/overuse-escalation-race.md)
@@ -757,12 +776,14 @@ The rule
 its own; an agent may lower its own run (the proof `fleet.cancel` uses) or its own project.
 Raising, and starting a waiting run now (`start-is-the-users`), are the user's: an agent sees its own run waiting, not whose place it takes. A run is lowered against the priority
 its machine reports when asked (`not-lower`, `priority-unknown`).
-A run is an agent's own when its terminal started it (the run's `btproc` label or its wrap) or carries its agent
-session. That is for a terminal of the aggregating daemon. A terminal on another host is proved by its own host's
+A run is an agent's own when its terminal started it (the run's `btproc` label, its wrap or its origin), or started the operation that did,
+also once that operation has ended (the last 4096 are remembered, until the daemon restarts). An agent session plays no part
+in it. That is for a terminal of the aggregating daemon. A terminal on another host is proved by its own host's
 daemon and relayed by the window, and owns the runs whose `origin` names that host and that terminal, both as the
 window says them. The host is compared by the id its daemon keeps (the window learns it when it connects), so an
 alias or a second route is the same host; where an id is not known, by the window's address for it. A run whose
 origin has no host is looked up once more when such a terminal asks, and is nobody's but the user's if that finds none.
+Only the run's own terminal or the user's window may answer, cancel or lower it (an agent may also lower its own project as a whole); a request without a proven terminal is refused on its own host (`no-identity`).
 Its own is what the daemon knows, never what the request says: the project its terminal is filed under (a remote
 agent's is written by its own host's daemon, `callerProject`, and believed only through the window), or a live or
 waiting run of its own with that repo label; any other is `not-your-project`. Lower means at or below the project's

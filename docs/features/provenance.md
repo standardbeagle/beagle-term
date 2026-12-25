@@ -56,7 +56,9 @@ may not be the one that started this run.
 
 ## Across hosts: through the window
 
-Daemons never talk to each other. `provenance.describe` (a terminal by id or pid) and `provenance.bySocket` (the
+Daemons never talk to each other. A described terminal also names who provably started it (`startedBy`, nearest first) and the agent among
+those to tell about what it runs (`agentOver`): that is how a run started by an agent's operation on another host is that agent's.
+`provenance.describe` (a terminal by id or pid) and `provenance.bySocket` (the
 client end of an ssh connection) answer for THIS host only (a live process of this daemon, or a tab whose shell is
 one of its session managers: a desktop recorded here can show another host's terminals, so a row is no proof); one this daemon cannot answer goes to ONE window as
 `provenance.forwardRequested {forwardId, op, params}`, which asks every other host it holds a live bridge to at

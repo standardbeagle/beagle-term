@@ -23,6 +23,15 @@ function snap(allocations: FleetAllocation[]): FleetSnapshot {
 }
 
 describe('the queue, by project', () => {
+  it('calls a folder a folder: it is no project, and no project of the same name', () => {
+    const allocations = [run('a1', { repo: 'proj-a' }), run('f1', { repo: 'proj-a', repoIsFolder: true })];
+    const groups = projectQueues(snap(allocations));
+    expect(groups.map((g) => [g.label, g.named])).toEqual([['folder proj-a', false], ['proj-a', true]]);
+    // A notice sends the user to lower a project's priority: a folder has none.
+    expect(noticeProjects(snap([allocations[1]]), 'build-a')).toEqual([]);
+    expect(noticeProjects(snap([allocations[0]]), 'build-a')).toEqual(['proj-a']);
+  });
+
   it('groups waiting tman runs by project, a project with a false bottleneck first, runs by priority then wait', () => {
     const groups = projectQueues(snap([
       run('a1', { repo: 'proj-a', priority: 0, queuedAt: NOW - 5 * min }),
