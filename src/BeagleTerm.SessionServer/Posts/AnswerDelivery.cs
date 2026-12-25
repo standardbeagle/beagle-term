@@ -280,7 +280,11 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     {
         var kept = AwaitsResume(ownerId);
         var asked = Posts.OpenFrom(ownerId).Where(p => p.Asks && p.Answer is null).ToLookup(p => kept && p.OfAgent);
-        foreach (var p in Posts.Resolve([.. asked[false].Select(p => p.Id)], InboxRule.PosterGoneReason)) Closed(p);
+        foreach (var p in Posts.Resolve([.. asked[false].Select(p => p.Id)], InboxRule.PosterGoneReason))
+        {
+            ServerLog.Log($"answer delivery: question {p.Id} closed unanswered: {ownerId}, which asked it, has ended and no agent of it is known that could resume");
+            Closed(p);
+        }
         foreach (var p in asked[true]) Posts.Announce(p);
         if (!kept) NeverHeard(ownerId);
     }
@@ -334,7 +338,10 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         var draft = new Post("", key, name, "action", "info", null, null, r.Title, body, null, [],
             new PostFrom(r.OwnerProcessId, r.Emitter.Name, AgentOf(r.OwnerProcessId), r.Emitter.PaneId), default, default, null, null,
             Surface: surface, Thread: r.Id, Cwd: cwd, Repo: repo);
-        var post = Posts.Add(draft).Post;
+        Post post;
+        // The surface itself stands, and its answer still reaches the terminal: only the record beside it finds no room.
+        try { post = Posts.Add(draft).Post; }
+        catch (PostStore.PostStoreFull) { return null; }
         // Answered or gone while the post was made: the answer found no post to close, and this one would ask it again.
         if (Surfaces.WithAnswersSaved(() => Surfaces.Get(r.OwnerProcessId, r.Id)) is { Review: not { State: SurfaceReview.Submitted } }) return post;
         Withdrawn(r.OwnerProcessId, r.Id);

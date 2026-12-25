@@ -303,9 +303,13 @@ internal sealed class ProgramQuestionService : IDisposable
                 var (projectKey, projectName) = _posts.ProjectFor(null, who?.LaunchCwd);
                 var round = fill(new PostRound(protocol, NewRoundId(protocol), bind, key, App: app, ExpiresAt: expiresAt,
                     Pid: bindProcess ? pid : null, PidStart: pidStart, OfAgent: agent is not null));
-                (stored, _) = _posts.Store.Add(new Post("", projectKey, projectName, "action", "info", null, null, title, body, null, [],
-                    new PostFrom(owner, who?.Name, who?.Agent), default, default, null, null, Thread: thread, Cwd: who?.LaunchCwd,
-                    Round: round));
+                try
+                {
+                    (stored, _) = _posts.Store.Add(new Post("", projectKey, projectName, "action", "info", null, null, title, body, null, [],
+                        new PostFrom(owner, who?.Name, who?.Agent), default, default, null, null, Thread: thread, Cwd: who?.LaunchCwd,
+                        Round: round));
+                }
+                catch (PostStore.PostStoreFull ex) { throw new PqException(new PqError(PqError.Unavailable, ex.Message)); }
             }
             if (bind == PostRound.BindConnection) conn.Bound[stored.Id] = 0;
             else conn.Bound.TryRemove(stored.Id, out _);

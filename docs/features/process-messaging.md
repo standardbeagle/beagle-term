@@ -489,6 +489,10 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
 - **Dismiss gets rid of one you no longer care about,** on the card in the window and on the phone. The agent that resumes
   the conversation is told that it was dismissed, and `bctl notice wait` says so at once. The Inbox does not ask you to
   resume an agent for a dismissal.
+- **A question never goes without a word.** No bound on the number of notices takes one that still waits; when a host is full
+  of them, the next post is refused (`full`). It ends answered, dismissed, withdrawn, replaced under its key, or `poster-gone`
+  (its terminal ended and no agent could resume it). `bctl notice wait` then exits 3 and says which, also in a terminal that did
+  not ask, and `bctl notice list --closed` lists the ones that ended.
 - **Not before the daemon knows who runs.** Nothing is given away while terminals may still arrive from another daemon: during a
   live upgrade, a crash recovery, or while a terminal's host does not answer.
 - **The resumed agent is told** by a message from BeagleTerm, which lists the answers and the questions that are still open.
