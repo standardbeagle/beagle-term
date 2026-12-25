@@ -73,6 +73,8 @@ function emit(type: string, payload: unknown) {
 }
 
 import { tick } from 'svelte';
+import { editedFile } from '$lib/utils/editor-file';
+import { editRounds } from './edit-rounds.svelte';
 import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRestore, chatsToRecheck } from './overlay-manager.svelte';
 import { createDesktopOverlayState, agentChatLabel } from './desktop-overlay.svelte';
 import { chatActivityState, chatNeedsClock } from './ai-chat.svelte';
@@ -544,6 +546,54 @@ describe('overlay lifetime across detach and shutdown', () => {
     manager.openEditor(overlay, '/notes.md', { ownerProcessId: 'p' });
     expect(overlay.editorContent).toBe('half-written');
     expect(overlay.editorDirty).toBe(true);
+  });
+
+  /** An editor opened on /a.txt, saved as /b.txt, then edited further. */
+  function savedAsAnother() {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openEditor(overlay, '/a.txt', { ownerProcessId: 'p' });
+    manager.updateEditorIdentity(overlay, { resolvedPath: '/b.txt', baseVersion: 'sha256:b', textEncoding: null, newline: null, savedAs: true });
+    manager.updateEditorBuffer(overlay, 'more for b', true);
+    return { manager, overlay };
+  }
+
+  it('text written after Save As belongs to the new file: closing keeps it there, not under the first one', () => {
+    const { manager, overlay } = savedAsAnother();
+    expect(editedFile(overlay)).toBe('/b.txt');
+    manager.closeEditor(overlay);
+
+    manager.openEditor(overlay, '/a.txt', { ownerProcessId: 'p' });
+    expect(overlay.editorIdentity).toBeNull();
+    expect(overlay.editorContent).toBeNull();
+
+    manager.openEditor(overlay, '/b.txt', { ownerProcessId: 'p' });
+    expect(overlay.editorContent).toBe('more for b');
+    expect(overlay.editorIdentity).toMatchObject({ resolvedPath: '/b.txt', baseVersion: 'sha256:b' });
+  });
+
+  it('opening the first file again after Save As opens that file, in an editor that starts afresh', () => {
+    const { manager, overlay } = savedAsAnother();
+    const generation = overlay.editorGeneration;
+    manager.openEditor(overlay, '/a.txt', { ownerProcessId: 'p' });
+    expect(editedFile(overlay)).toBe('/a.txt');
+    expect(overlay.editorIdentity).toBeNull();
+    expect(overlay.editorContent).toBeNull();
+    expect(overlay.editorGeneration).toBe(generation + 1);
+  });
+
+  it('a program waiting for the first file goes on waiting when the editor returns to it, and hears when it does not', () => {
+    const closed = vi.spyOn(editRounds, 'closed');
+    const back = savedAsAnother();
+    back.manager.openEditor(back.overlay, '/a.txt', { ownerProcessId: 'p' });
+    expect(closed).not.toHaveBeenCalled();
+
+    const away = savedAsAnother();
+    closed.mockClear();
+    away.manager.openEditor(away.overlay, '/b.txt', { ownerProcessId: 'p' });
+    expect(closed).toHaveBeenCalledExactlyOnceWith('d1', '/a.txt');
+    expect(away.overlay.editorContent).toBe('more for b');
+    closed.mockRestore();
   });
 
   it('a clean editor keeps nothing when it closes', () => {

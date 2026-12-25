@@ -1,0 +1,53 @@
+// How a backlog item's run ended (BacklogService.Reconcile and OnExited, ProcessRpcHandler.RunsOrEndIsUntold). A program's end is known
+// before its last output has been read; its exit code is told after that. The backlog's tick also ends items whose terminal is gone
+// without a word, as after a restart.
+//
+// The protection: a terminal whose end is still to be told is not gone, and the tick leaves its item alone.
+//
+// Safety: `a-result-is-not-lost`: an item whose program ended here says how, and its task is completed or given back by that.
+// Without the protection (unprotected/backlog-end.kdl) statewalk check finds: exit, tickEndsIt.
+// Checked only: BacklogTerminalStartTests forces the order with a terminal whose output stays open.
+model "backlog-end"
+fixture "a-running-item"
+
+actor "agent" role="agent"
+actor "daemon" role="daemon"
+
+machine "Terminal" {
+    state "Running" initial=#true terminal=#true observe="process.list: running"
+    state "Ending" observe="exited, and its last output is being read"
+    state "Told" terminal=#true observe="process.exited was sent, with the exit code"
+    state "Lost" terminal=#true observe="it ended with an earlier daemon"
+    instance "t"
+
+    action "exit" {
+        move from="Running" to="Ending"
+        roles "agent"
+    }
+    action "tell" description="the last output has been read: OnExited" {
+        move from="Ending" to="Told"
+        roles "daemon"
+        requires "i is Running" bound=#true
+        effect instance="i" from="Running" to="FinishedWithResult"
+    }
+    action "restart" description="the daemon was killed and its terminals with it" {
+        move from="Running" to="Lost"
+        roles "daemon"
+    }
+}
+
+machine "Item" {
+    state "Running" initial=#true terminal=#true observe="backlog.list: running"
+    state "FinishedWithResult" terminal=#true observe="finished, with its exit code; the task was completed or given back by it"
+    state "Interrupted" terminal=#true observe="finished without one: its terminal is gone"
+    state "ResultLost" terminal=#true observe="finished without one, though its program ended here; a done task is given back"
+    instance "i"
+
+    action "tick" description="Reconcile: its terminal is gone" {
+        move from="Running" to="Interrupted"
+        roles "daemon"
+        requires "t is Lost" bound=#true
+    }
+}
+
+invariant "a-result-is-not-lost" "count(Item, ResultLost) == 0"

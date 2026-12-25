@@ -67,7 +67,7 @@
     "message.read": { "type": "object", "required": ["address", "acked", "via"], "properties": {
       "address": { "type": "string" }, "ids": { "type": ["array", "null"], "items": { "type": "string" } },
       "all": { "type": "boolean" }, "acked": { "type": "integer", "minimum": 1 },
-      "via": { "enum": ["ack", "hook", "socket"] } } },
+      "via": { "enum": ["ack", "recv", "hook", "socket"] } } },
     "message.typed": { "type": "object", "required": ["messageId", "outcome", "queued", "waitedMs"], "properties": {
       "messageId": { "type": "string" }, "from": { "type": ["string", "null"] },
       "outcome": { "enum": ["typed", "not-submitted", "timed-out", "exited", "draft-present", "held", "user-held",

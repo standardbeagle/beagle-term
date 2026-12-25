@@ -94,6 +94,7 @@ describe('identity payload', () => {
 
   it('round-trips through the attachment payload', () => {
     expect(identityFromPayload({ path: 'same.txt', ...identityPayload(identity), draft: 'x' })).toEqual(identity);
+    expect(identityFromPayload(identityPayload({ ...identity, savedAs: true }))).toEqual({ ...identity, savedAs: true });
   });
 
   it('is absent for a legacy record and contributes nothing when there is no pin', () => {

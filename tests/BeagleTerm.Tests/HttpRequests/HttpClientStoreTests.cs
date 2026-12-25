@@ -56,6 +56,43 @@ public sealed class HttpClientStoreTests : IDisposable
     }
 
     [Fact]
+    public void SavingOneRequest_KeepsTheOthersInItsCollection()
+    {
+        Assert.Null(_store.SaveCollection(Collection("api", 2)).Error);
+        var before = _store.ListCollections().Items[0].Items[1];
+
+        Assert.Null(_store.SaveRequest("api", new HttpCollectionItem { Name = "new", Request = new HttpRequestSpec { Url = "https://x.test/new" } }).Error);
+        Assert.Null(_store.SaveRequest("api", new HttpCollectionItem { Name = "r1", Request = new HttpRequestSpec { Url = "https://x.test/changed" } }).Error);
+
+        var items = Assert.Single(_store.ListCollections().Items).Items;
+        Assert.Equal(["r0", "r1", "new"], items.Select(i => i.Name));
+        Assert.Equal((before.Id, before.Folder, "https://x.test/changed"), (items[1].Id, items[1].Folder, items[1].Request.Url));
+    }
+
+    [Fact]
+    public void SavingOneRequest_IntoANewCollection_MakesIt()
+    {
+        Assert.Null(_store.SaveRequest("fresh", Collection("x").Items[0]).Error);
+        Assert.Equal("fresh", Assert.Single(_store.ListCollections().Items).Name);
+        Assert.NotNull(_store.SaveRequest(" ", Collection("x").Items[0]).Error);
+    }
+
+    [Fact]
+    public void AFileThatCannotBeOpenedNow_IsNeitherReplacedNorMovedAside()
+    {
+        Assert.Null(_store.SaveCollection(Collection("api", 2)).Error);
+        var path = Path.Combine(_root, HttpClientStore.CollectionsFile);
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.NotNull(_store.ListCollections().Problem);
+            Assert.NotNull(_store.SaveRequest("api", Collection("x").Items[0]).Error);
+            Assert.NotNull(_store.SaveCollection(Collection("other")).Error);
+        }
+        Assert.Equal(2, Assert.Single(_store.ListCollections().Items).Items.Count);
+        Assert.Equal([HttpClientStore.CollectionsFile], Directory.GetFiles(_root).Select(Path.GetFileName));
+    }
+
+    [Fact]
     public void Bounds_AreEnforcedOnSave()
     {
         Assert.NotNull(_store.SaveCollection(Collection("big", HttpClientStore.MaxItemsPerCollection + 1)).Error);

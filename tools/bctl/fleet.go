@@ -249,8 +249,7 @@ func (r *redialConn) Close() error {
 // runs. A SIGKILL cannot be caught, so on Linux the child is also told to end when this process dies
 // (childEndsWithParent); the lease then expires on its TTL with nothing running under it.
 func runFleetChild(argv []string, env []string) int {
-	signal.Ignore(os.Interrupt)
-	defer signal.Reset(os.Interrupt)
+	defer leaveInterruptToChild()()
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = append(os.Environ(), env...)
@@ -280,7 +279,7 @@ func runFleetChild(argv []string, env []string) int {
 			if err != nil {
 				var exitErr *exec.ExitError
 				if errors.As(err, &exitErr) {
-					return exitErr.ExitCode()
+					return childExitCode(exitErr)
 				}
 				fmt.Fprintf(os.Stderr, "bctl: fleet: %v\n", err)
 				return 127
@@ -472,6 +471,8 @@ func (f *fleetCLI) lease(args []string) int {
 			}
 		}
 	}()
+	// Until the lease is given back, not only while the child runs: a second Ctrl+C would leave the machine held.
+	defer leaveInterruptToChild()()
 	code := f.runChild(cmd, []string{"BEAGLE_FLEET_RESOURCE=" + l.Resource, "BEAGLE_FLEET_LEASE=" + l.ID})
 	close(stop)
 	wg.Wait()
