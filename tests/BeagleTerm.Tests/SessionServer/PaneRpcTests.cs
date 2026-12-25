@@ -298,6 +298,7 @@ public class PaneRpcTests
     {
         var rig = NewRig();
         var mate = await SplitAsync(rig); // t1
+        GiveTile(rig, "t1");
         var spawn = rig.Handler.SpawnPaneOverride!;
         rig.Handler.SpawnPaneOverride = (s, ct) =>
         {
@@ -310,6 +311,8 @@ public class PaneRpcTests
         Assert.Equal("no-pane", Reason(reply));
         Assert.True(rig.Ptys["t2"].Killed);
         Assert.Null(rig.Handler.Panes.ResolveProcess(mate));
+        // A restart of the tile names t1: told of t2, which was ended, it would start nothing.
+        Assert.Equal(("t1", false), rig.Handler.TileStarts.Of("tile"));
     }
 
     [Fact]
@@ -317,6 +320,7 @@ public class PaneRpcTests
     {
         var rig = NewRig();
         var mate = await SplitAsync(rig); // t1
+        GiveTile(rig, "t1");
         var spawn = rig.Handler.SpawnPaneOverride!;
         var other = NewPeer(rig.Clients); // each tmux command is a connection of its own, so the two run side by side
         rig.Handler.SpawnPaneOverride = async (s, ct) =>
@@ -335,6 +339,15 @@ public class PaneRpcTests
         Assert.False(rig.Ptys["t2"].Killed);
         Assert.Equal("no-pane", Reason(reply));
         Assert.True(rig.Ptys["t3"].Killed);
+        // What a shutdown of the desktop ends for the tile: the program that has the pane.
+        Assert.Equal(("t2", false), rig.Handler.TileStarts.Of("tile"));
+    }
+
+    /// <summary>The window made the pane's tile, and its row names the pane's first program: nothing has written it since.</summary>
+    private static void GiveTile(Rig rig, string processId)
+    {
+        rig.Handler.TileStarts.RowTile = id => id == processId ? "tile" : null;
+        rig.Handler.TileStarts.RowProcess = tile => tile == "tile" ? (processId, null) : null;
     }
 
     [Fact]

@@ -426,11 +426,30 @@ internal sealed partial class ProcessRpcHandler
         }
         var cwd = ValidCwd(request) ?? pane.Cwd;
         ManagedProcess managed;
+        ServerClient? holder;
+        var went = false;
         // Under way until the new one is its tile's: a desktop that is shut down meanwhile waits for it.
         var start = TileStarts.Replacing(old.Id, TileStarts.DigestOf(old.Model.Command, StringArray(request, "argv") ?? old.Model.Args));
         try
         {
             managed = await StartPaneAsync(old, pane.Number, StringArray(request, "argv"), cwd, ct);
+            // The window the pane is in now: it may have been broken out or joined while the new program was starting.
+            if (_panes.TryGet(old.Id, out var stands)) pane = stands;
+            // Tell whoever holds the window BEFORE the pane moves: the old process may be the only one
+            // in it with a holder yet.
+            holder = WindowHolder(pane.Window);
+            if (!_panes.Rebind(old.Id, managed.Id))
+            {
+                went = true;
+                // The pane went while its new program was starting: it ended, or another respawn took it. The new one has no pane
+                // to be seen in and no window that hears of it, so it does not stay. Nor is it ever its tile's: the tile would
+                // name a program that was ended, and a shutdown of its desktop miss the one that has the pane.
+                ServerLog.Log($"pane.respawn: {PaneRegistry.PaneId(pane.Number)} went meanwhile; ending process={managed.Id}");
+                managed.AttachAndStartReading(null);
+                await EndProcessAsync(managed, ct);
+                await NoPaneAsync(client, request, ct);
+                return;
+            }
             TileStarts.Replaced(old.Id, managed.Id, TileStarts.DigestOf(managed.Model.Command, managed.Model.Args));
             start?.StartedAs(managed.Id);
         }
@@ -445,22 +464,8 @@ internal sealed partial class ProcessRpcHandler
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "pane.respawn", ex, ct);
             return;
         }
-        finally { start?.Finish(abandoned: false); }
-        // The window the pane is in now: it may have been broken out or joined while the new program was starting.
-        if (_panes.TryGet(old.Id, out var stands)) pane = stands;
-        // Tell whoever holds the window BEFORE the pane moves: the old process may be the only one
-        // in it with a holder yet.
-        var holder = WindowHolder(pane.Window);
-        if (!_panes.Rebind(old.Id, managed.Id))
-        {
-            // The pane went while its new program was starting: it ended, or another respawn took it. The new one has no pane
-            // to be seen in and no window that hears of it, so it does not stay.
-            ServerLog.Log($"pane.respawn: {PaneRegistry.PaneId(pane.Number)} went meanwhile; ending process={managed.Id}");
-            managed.AttachAndStartReading(null);
-            await EndProcessAsync(managed, ct);
-            await NoPaneAsync(client, request, ct);
-            return;
-        }
+        // Who waited for this start looks again when the pane went: another respawn's program may have it.
+        finally { start?.Finish(abandoned: went); }
         // A new command of whoever asked for it; a pane that respawns itself still runs for the one that started it.
         var asker = CallerIdentity.Of(client, request).ProcessId;
         RecordStarter(managed.Id, asker == old.Id ? _startedBy.GetValueOrDefault(old.Id) : asker);
