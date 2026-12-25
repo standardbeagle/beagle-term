@@ -83,7 +83,7 @@
   <PlanList title="In line in the backlog" testId="project-backlog" items={line} keyOf={(i) => `${i.hostKey} ${i.item.id}`}
     note={line.length > 0 ? 'This is BeagleTerm\'s own line of work, not the task tracker.' : null}
     none={projectPlanStore.loaded('backlog') ? 'Nothing of this project is in BeagleTerm\'s own line of work.' : (projectPlanStore.error('backlog') ?? reading)}>
-    {#snippet row(i)}{i.item.title}<small>{placeWords(i, manyHosts)}</small><WhenDone words={i.words} />{/snippet}
+    {#snippet row(i)}{i.item.title}<small>{placeWords(i, manyHosts)}</small><WhenDone words={i.words} keepBasis />{/snippet}
   </PlanList>
 
   <PlanList title="Issues" testId="project-issues" items={github?.issues ?? []} total={github?.issuesTotal} atLeast={github?.partial} keyOf={(i) => i.number}

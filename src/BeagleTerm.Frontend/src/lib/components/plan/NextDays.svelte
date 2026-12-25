@@ -10,7 +10,7 @@
   import {
     accountNote, accountWhen, assumptions, lineParts, machineWords, madeWords, moveByKey, moveChoices, moveEffect, pausedWords, SPANS, type MoveEffect as Effect, type SpanHours
   } from '$lib/utils/plan-days';
-  import { shownOf } from '$lib/utils/plan-overview';
+  import { severalHosts, shownOf } from '$lib/utils/plan-overview';
   import { ageText, OLD_AFTER_MS, type PlanLine } from '$lib/utils/project-plan';
   import { joined, plural } from '$lib/utils/plan-words';
   import { accountLane, type BarKind, type PlanAxis } from '$lib/utils/plan-time';
@@ -258,9 +258,9 @@
         <ul>
           {#each accounts as a (`${a.hostKey} ${a.id}`)}
             <li class="account" data-testid="plan-account">
-              <span class="what">{a.name}<small>{accountNote(a, now)}</small></span>
+              <span class="what">{a.name}<small>{accountNote(a, now, severalHosts(accounts))}</small></span>
               <span class="lane"><TimeLane lane={accountLane(a, axis)} {axis} /></span>
-              <span><WhenDone words={accountWhen(a, now)} /></span>
+              <span><WhenDone words={accountWhen(a, now)} keepBasis /></span>
             </li>
           {/each}
         </ul>

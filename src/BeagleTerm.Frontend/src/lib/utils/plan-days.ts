@@ -244,10 +244,11 @@ export function runWhen(r: MachineRun, now: number): WhenWords {
 
 // ---- accounts ----------------------------------------------------------------------------------------------------------------------------
 
-/** What is left, and as of when. */
-export function accountNote(a: PlanAccount, now: number): string {
-  if (a.leftPct === null) return 'What is left is not known, so it is not counted as free';
-  return `${count(Math.round(a.leftPct))}% left${a.asOf !== null && now - a.asOf > OLD_AFTER_MS ? `, as of ${ageText(a.asOf, now)}` : ''}`;
+/** What is left, and as of when. `withHost`: several hosts list accounts (`severalHosts`), so each is told with its own. */
+export function accountNote(a: PlanAccount, now: number, withHost = false): string {
+  const on = withHost ? `${a.hostLabel}: ` : '';
+  if (a.leftPct === null) return on ? `${on}what is left is not known, so it is not counted as free` : 'What is left is not known, so it is not counted as free';
+  return `${on}${count(Math.round(a.leftPct))}% left${a.asOf !== null && now - a.asOf > OLD_AFTER_MS ? `, as of ${ageText(a.asOf, now)}` : ''}`;
 }
 
 export function accountWhen(a: PlanAccount, now: number): WhenWords {
