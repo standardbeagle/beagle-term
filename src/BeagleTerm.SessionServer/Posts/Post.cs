@@ -8,8 +8,11 @@ namespace BeagleTerm.SessionServer.Posts;
 /// <summary>A button on a post. <see cref="Effect"/>: <c>event</c>, <c>open-panel:&lt;id&gt;</c>, <c>open-file:&lt;path&gt;[:&lt;line&gt;]</c>, <c>command:&lt;line&gt;</c>.</summary>
 internal sealed record PostAction(string Id, string Label, string Effect);
 
-/// <summary>Who posted: the terminal its token proved, by name, the agent running in it, and its pane.</summary>
-internal sealed record PostFrom(string? ProcessId, string? Name, string? Agent, string? PaneId = null);
+/// <summary>
+/// Who posted: the terminal its token proved, by name, the agent running in it, and its pane; and the owner it proved by a
+/// secret, for a program that is another process next time.
+/// </summary>
+internal sealed record PostFrom(string? ProcessId, string? Name, string? Agent, string? PaneId = null, NoticeOwner? Owner = null);
 
 /// <summary>The user pressed one of a post's actions.</summary>
 internal sealed record PostPressed(string ActionId, DateTime At);

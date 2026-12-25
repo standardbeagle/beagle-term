@@ -64,6 +64,8 @@ export interface TerminalActivity {
   why?: ActivityWhy;
   /** What the user put away of its asks (`ask-attention.ts`): `state` and `why` already say so. */
   attention?: AskAttention;
+  /** It does wait for the user, who put that away: `state` says idle, and `stateSince` is when the wait began. */
+  waitPutAway?: boolean;
   /** The window title the program set: for Claude Code, what the session is about. */
   title: string | null;
   /** The agent CLI the daemon found running in it (`claude`, `codex`, …). */
@@ -77,8 +79,10 @@ export interface TerminalActivity {
   quiet?: Quiet | null;
   /** Its last turn ended and nobody has read it (the daemon keeps it). */
   outcome: { at: number; said: string | null; kind: 'finished' | 'asked' } | null;
-  /** When this state began, as this page saw it (epoch ms). */
+  /** When this state began (epoch ms): `stateSince` when the daemon knows it, else when this page first saw it. */
   since: number;
+  /** When the daemon says this state began; null when it does not know, or is too old to say. */
+  stateSince?: number | null;
   /** The project it was started in, as its host's daemon names it (`process:listActivity`); null when none or not said. */
   project: { key: string; name: string; branch?: string | null } | null;
   /** Where a terminal in no project works, as its daemon labels the folder (`~/notes`, `scratch/notes`); listing only. */
@@ -415,7 +419,8 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
   const p = raw as Record<string, unknown>;
   if (typeof p.processId !== 'string' || !p.processId) return null;
   const attention = readAttention(p.attention);
-  const state = shownState(KNOWN.has(p.state as DaemonState) ? (p.state as DaemonState) : 'unknown', attention);
+  const told = KNOWN.has(p.state as DaemonState) ? (p.state as DaemonState) : 'unknown';
+  const state = shownState(told, attention);
   const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
   const o = p.outcome && typeof p.outcome === 'object' ? (p.outcome as Record<string, unknown>) : null;
   const said = o ? str(o.said) : null;
@@ -424,6 +429,9 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
       ? { at: o.at, said, kind: o.kind === 'asked' || o.kind === 'finished' ? o.kind : said?.trimEnd().endsWith('?') ? ('asked' as const) : ('finished' as const) }
       : null;
   const last = str(p.lastOutputAt);
+  // A daemon that lost the time (restarted, or updated from one that did not say) sends null: what it said before stands.
+  const held = prev && prev.state === state ? prev : null;
+  const stateSince = typeof p.stateSince === 'number' && p.stateSince > 0 ? p.stateSince : held?.stateSince ?? null;
   return {
     processId: p.processId,
     sessionManagerId: str(p.sessionManagerId),
@@ -434,12 +442,15 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     evidence: str(p.evidence),
     why: shownWhy(readWhy(p.why), attention),
     ...(attention ? { attention } : {}),
+    ...(told === 'needs-input' && state !== told ? { waitPutAway: true } : {}),
     title: str(p.title),
     agent: str(p.agent),
     lastOutputAt: last ? time(last) || null : null,
     quiet: state === 'working' ? quietOf(p.quiet) : null,
     outcome,
-    since: prev && prev.state === state ? prev.since : now,
+    // Nothing reads a plain shell's state: `unknown` began when it started, whatever it has run since. Its output is newer.
+    since: (state === 'unknown' && !str(p.agent) && last ? time(last) || null : null) ?? stateSince ?? (held ? held.since : now),
+    stateSince,
     // Only the listing says it; a push keeps what the listing said.
     project: withBranch(p.project, prev?.project) ?? prev?.project ?? null,
     folder: str(p.folder) ?? prev?.folder ?? null,

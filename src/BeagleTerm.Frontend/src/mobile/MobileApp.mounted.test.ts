@@ -206,6 +206,9 @@ describe('MobileApp', () => {
     });
     expect(host.textContent).not.toContain('Answer this one on your computer');
     expect(row.querySelector('[aria-checked="true"]')).toBeNull();
+    // Only the question the program can do without says so; Send waits for the other alone.
+    expect(row.querySelector('[data-question="why"] [data-testid="optional-mark"]')?.textContent).toBe('Optional');
+    expect(row.querySelector('[data-question="when"] legend [data-testid="optional-mark"]')).toBeNull();
     const send = row.querySelector<HTMLButtonElement>('[data-testid="mobile-round-send"]')!;
     expect(send.disabled).toBe(true);
     row.querySelector<HTMLButtonElement>('[data-option="late"]')!.click();
@@ -224,7 +227,7 @@ describe('MobileApp', () => {
     });
     expect(sent.find(([m]) => m === 'post:answer')?.[1]).toEqual({ sessionManagerId: 'sm-1', id: 'n-round', seen: now, answers: { when: { choices: ['late'], text: 'after ten' } } });
     const done = host.querySelector('[data-testid="mobile-section-done"] [data-testid="mobile-round"]')!;
-    expect([...done.querySelectorAll('[data-testid="post-round-answer"]')].map((e) => e.textContent)).toEqual(['Tonight — after ten', 'Skipped']);
+    expect([...done.querySelectorAll('[data-testid="post-round-answer"]')].map((e) => e.textContent)).toEqual(['Tonight — after ten', 'Left empty']);
     expect(done.querySelector('[data-testid="post-round-unsent"]')).toBeNull();
   });
 
@@ -320,6 +323,21 @@ describe('MobileApp', () => {
       expect(host.textContent).toContain('Answer this one on your computer');
     });
     expect(host.querySelector('[data-testid="mobile-round"]')).toBeNull();
+  });
+
+  it('beside options, the field for the user’s own words says it is optional; with nothing to choose it is the answer', async () => {
+    const choose = { ...asked, id: 'n-choose', title: 'Which one?', surface: undefined, question: { options: [{ id: 'a', label: 'This' }], multiple: false, freeText: true } };
+    const words = { ...asked, id: 'n-words', title: 'What is it called?', surface: undefined, question: { options: [], multiple: false, freeText: true } };
+    const host = await render(transport({ kind: 'ready' }, [], { 'post:list': () => ({ sessionManagerId: 'sm-1', posts: [choose, words] }) }));
+    const replies = await vi.waitFor(async () => {
+      await tick();
+      const found = [...host.querySelectorAll<HTMLElement>('[data-testid="mobile-section-needs"] label.reply')];
+      if (found.length < 2) throw new Error('not yet');
+      return found;
+    });
+    const marked = replies.filter((r) => r.querySelector('[data-testid="optional-mark"]'));
+    expect(marked).toHaveLength(1);
+    expect(marked[0].textContent).toContain('Something else, or anything to add');
   });
 
   it('clears a Done row with its ✕ (post:dismiss on its host), and Clear all clears the section', async () => {
@@ -431,6 +449,23 @@ describe('MobileApp', () => {
     });
     expect(card.querySelector<HTMLElement>('[data-testid="mobile-card-task"]')?.title).toBe(doing);
     expect(host.querySelector(`#${card.getAttribute('aria-describedby')}`)?.textContent).toBe(doing);
+  });
+
+  it('says how long a terminal has stood as it does, not how long this page has been open', async () => {
+    const threeHours = Date.now() - 3 * 3600_000;
+    const host = await render(transport({ kind: 'ready' }, [], {
+      'process:listActivity': () => ({ processes: [{ processId: 'p-agent', sessionManagerId: 'sm-1', state: 'idle', stateSince: threeHours,
+        agent: 'claude', name: 'Nightly check', nameSource: 'user', project: { key: 'repo:demo', name: 'demo' } }] })
+    }));
+    (host.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    const card = await vi.waitFor(async () => {
+      await tick();
+      const el = host.querySelector('[data-testid="mobile-terminal-card"][data-process-id="p-agent"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(card.textContent).toMatch(/\b3 ?h\b/);
+    expect(card.textContent).not.toContain('just now');
   });
 
   it('the Terminals tab lists every terminal by project — an idle shell too — and offers a new one where none runs', async () => {

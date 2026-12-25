@@ -1,0 +1,47 @@
+// UNPROTECTED VARIANT of ../backlog-pause.kdl, for evidence only: a start asks about the pause only when it takes the item.
+model "backlog-pause"
+fixture "a-queued-item"
+
+actor "user" role="user"
+actor "daemon" role="daemon"
+
+machine "Pause" {
+    state "Off" initial=#true terminal=#true observe="backlog.list: not paused"
+    state "On" terminal=#true observe="backlog.list: paused"
+    instance "s"
+
+    action "pause" {
+        move from="Off" to="On"
+        roles "user"
+    }
+    action "resume" {
+        move from="On" to="Off"
+        roles "user"
+    }
+}
+
+machine "Item" {
+    state "Queued" initial=#true terminal=#true observe="backlog.list: queued"
+    state "Starting" observe="its room, its tracker and its worktree are being got"
+    state "Running" terminal=#true observe="its agent runs"
+    state "StartedPaused" terminal=#true observe="its agent began after the pause was confirmed"
+    instance "i"
+
+    action "take" {
+        move from="Queued" to="Starting"
+        roles "daemon"
+        requires "s is Off" bound=#true
+    }
+    action "start" {
+        move from="Starting" to="Running"
+        roles "daemon"
+        requires "s is Off" bound=#true
+    }
+    action "startAnyway" description="the pause was looked at only when the item was taken" {
+        move from="Starting" to="StartedPaused"
+        roles "daemon"
+        requires "s is On" bound=#true
+    }
+}
+
+invariant "nothing-starts-after-a-confirmed-pause" "count(Item, StartedPaused) == 0"

@@ -114,12 +114,23 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         };
     }
 
+    /// <summary>One lending at a time, from the vault's read to the cache's write: a slower one would put back a secret deleted meanwhile.</summary>
+    private readonly object _lending = new();
+
+    /// <summary>Runs with what the vault said in hand, before the cache takes it.</summary>
+    internal Action? LendingForTest { get; set; }
+
     private void LendToSelf()
     {
         if (_vault is null) return;
         try
         {
-            _cache.Lease(_vault.LeasesFor(SecretPolicy.LocalConnectionKey, DateTimeOffset.MaxValue), replace: true);
+            lock (_lending)
+            {
+                var leases = _vault.LeasesFor(SecretPolicy.LocalConnectionKey, DateTimeOffset.MaxValue);
+                LendingForTest?.Invoke();
+                _cache.Lease(leases, replace: true);
+            }
         }
         catch (Exception ex)
         {
@@ -132,12 +143,15 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
     private async Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (await NoVaultAsync(client, request, ct) is not { } vault) return;
+        // `forHost`: only what that host may be given. Said back, so a caller asking for a host's part never takes the whole for it.
+        var forHost = request.GetStringParam("forHost");
         await client.ReplyAsync(request, new
         {
             protection = vault.Protector.Kind,
             osProtected = vault.Protector.IsOsProtected,
-            secrets = vault.List().Select(Describe),
-            conflicts = vault.Conflicts().Select(WireConflict),
+            secrets = vault.List().Where(m => forHost is null || SecretPolicy.Allows(m.Scopes, forHost)).Select(Describe),
+            conflicts = forHost is null ? vault.Conflicts().Select(WireConflict) : [],
+            forHost,
         }, ct);
     }
 

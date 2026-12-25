@@ -27,7 +27,7 @@ internal sealed class StatusRpcHandler : RpcHandlerBase, IDisposable
     {
         Store = store ?? new StatusItemStore();
         Runner = runner ?? new StatusCommandRunner(Store);
-        Store.Changed = Broadcast;
+        Store.Changed = () => Announcements.Say(Broadcast);
         Register("status.set", RpcWork.Plumbing, HandleSet);
         Feature("status.items.rich"); // StatusItemRich.FeatureName, spelled out for the capabilities check
         Register("status.clear", RpcWork.Plumbing, HandleClear);
@@ -40,6 +40,9 @@ internal sealed class StatusRpcHandler : RpcHandlerBase, IDisposable
     public StatusCommandRunner Runner { get; }
 
     internal int SubscriberCountForTest => _subscribers.Count;
+
+    /// <summary>One list at a time: two read together could reach a window with the older one last.</summary>
+    internal Announcements Announcements { get; } = new("status items");
 
     /// <summary>A client left: it hears nothing more, and the commands only it configured stop.</summary>
     public void CleanupClient(string clientId)

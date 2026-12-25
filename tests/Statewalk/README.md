@@ -34,6 +34,9 @@ Never edit a page. After a change to a model run `tman state-docs` (statewalk on
 `StateDocsTests` (fast gate) fails when a model and its page are out of step, and `tman state-docs -Check`
 compares the whole text, where statewalk is installed.
 
+The models under `models/window/` are the window's own lifecycles, driven against its TypeScript by a driver of their own (see
+"The window driver" below).
+
 Some models are checked only, because their cases are driven by .NET tests, by the page's own tests, or need two
 processes. They live in `models/checked/`, and each one's header says so in a line that begins `Checked only:` or `Check and TLC
 only:` and names what drives its cases, so its page says it too. `testwalk.kdl` names each directory once, with a glob
@@ -44,6 +47,21 @@ their headers.
 
 A model under `unprotected/` (beside its model, in either directory) is the model it names without its protection. It is evidence that the rule needs the
 protection, so it must fail `statewalk check`: generating the pages stops when one passes.
+
+## The window driver
+
+`src/BeagleTerm.Frontend/scripts/statewalk-driver.mjs` speaks the same protocol on node. Vite loads the window's modules
+with its server build (`$state` is a plain variable and effects do not run, so no component is driven), happy-dom stands in for the page, and the real message bus talks to the scenario, which plays the
+backend. Timers are node's mock timers, so a deadline passes at once. The scenarios are in
+`src/BeagleTerm.Frontend/src/test-setup/statewalk/`, one per fixture, listed in `scenarios.ts`; the type check covers them. It
+draws nothing: what is on screen, focus and typing stay with the mounted tests.
+
+- `a-chat-asking-for-its-agent` (`agent-chat-start.ts`): the start and end of an agent chat
+  (`stores/agent-chat-lifecycle.ts`), with the scenario as the host and as the component's calls to it.
+- `a-chat-taking-up-its-agent` (`agent-chat-attach.ts`): the same lifecycle for a chat that attaches to an agent which already
+  runs, with what the agent says before, during and after.
+- `a-terminal-tile-to-bring-back` (`terminal-tile-restore.ts`): one terminal tile after a reload (`stores/desktop-restore.ts`),
+  through the whole desktop store: its connects, the host's word on its terminal, and a tab or tile closed meanwhile.
 
 ## The driver
 
@@ -109,6 +127,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
   folders played by the driver. The hand-over to the thread's queue parks between its two saves (`chat.thread.saved`); a
   restart is a second queue over a copy of the files.
 - `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`): the same queue and judge in a project that moves separate work by itself.
+- `an-agent-chat` (`Chat/AgentChatJournalDriver`): the journal behind every agent chat over its real files; the driver plays the
+  agent. A restart is a second store and journal over the same files.
 - `chat-being-judged` (`Chat/ChatJudgeDriver`): the chat queue and the judge, with the model, the agent and the folders played
   by the driver. The judge's answer parks before the queue hears of it (`chat.judge.answered`).
 - `claude-asks-in-rounds` (`Durable/AnswersDriver`) and `lead-and-mate-over-a-file` (`Durable/MailboxDurableDriver`):
@@ -126,6 +146,9 @@ daemon process has no test clock a client can move. The model's fixture picks th
   request goes through (`HandoverGate`) between the client and the old one; a request parked at `handover.admitted` has
   been let in and has not started. Passing on is the same request to the second daemon's handlers: the socket
   between them is `LiveUpgradeRequestTests`'.
+- `a-server-hands-over` (`Upgrade/LiveUpgradeRollbackDriver`): real session servers in one process, with a real terminal (`cat`)
+  and the real exchange of a live upgrade between them. The driver takes the new server's steps one at a time, so no pause point
+  is needed. The only driver that binds a socket: one named after its own temp directory. Linux only.
 - `claude-under-bash` (`Status/ProgramStatusDriver`): one bash terminal whose process table, as the daemon reads
   it, has claude under it; the terminal and `process.listActivity` read the test clock
   (`ManagedProcess.StatusClock`, `ProcessRpcHandler.ActivityClock`).
@@ -134,8 +157,8 @@ Common to all:
 
 - Isolation: every reset is a fresh handler, table, clock and temp directory; the process sets
   `BEAGLETERM_INSTANCE=statewalk`, its own `BEAGLE_SERVER_LOG`, and a `BEAGLE_PATHS_FILE` that does not
-  exist. It opens no socket, so it cannot reach a running daemon, the user's desktops or any machine. A terminal
-  is a `FeedPty`: no program, no OS process; what its program prints is fed, what the daemon types is kept.
+  exist. It opens no socket (`a-server-hands-over` opens its own), so it cannot reach a running daemon, the user's desktops or any machine. A terminal
+  is a `FeedPty` (there: a real `cat`): no program, no OS process; what its program prints is fed, what the daemon types is kept.
 - Identity: each terminal is a process id with a token minted by `ProcessTokens`, exactly as the daemon
   mints one per terminal; the window is a connection that declares `window: true`.
 - Environment actions are the one place a driver reaches past the RPC surface, and each driver's summary
@@ -198,6 +221,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `prompt-asked-again` | `an-answered-prompt-still-up` (`Activity/PromptAskedAgainDriver`) | none (the test clock is its order) |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
 | `backlog-folder-race` | `two-items-in-one-project` (`Backlog/BacklogFolderDriver`) | the driver's own source: `Claim` answers when the step says so |
+| `backlog-lease-end-race` | `an-imported-run-about-to-end` (`Backlog/BacklogLeaseEndDriver`) | the service's own words, none in the product: `Changed` (an exit on record, not yet reported) and `Removed` (the item is out); the driver's own tracker answers when the step says so |
 | `chat-thread-race` | `chat-with-a-waiting-message` (`Chat/ChatThreadDriver`) | `chat.thread.saved` |
 | `chat-auto-move-race` | `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`) | `chat.judge.answered` |
 | `chat-judge-race` | `chat-being-judged` (`Chat/ChatJudgeDriver`) | `chat.judge.answered` |

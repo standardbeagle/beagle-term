@@ -16,14 +16,15 @@ import { neverSent } from '$lib/stores/late-delivery';
 import { flushSync } from 'svelte';
 import { on, send } from '$lib/stores/messages';
 
-export type SecretConsentAnswer = 'allow-host' | 'allow-once' | 'deny' | 'not-now' | 'store';
+export type SecretConsentAnswer = 'allow-host' | 'allow-once' | 'deny' | 'not-now' | 'store' | 'change';
 
 /**
  * `lend`: may secrets already in the vault go to this host? `store`: a program on this host
  * (`bctl secret set` / `import`) asked to ADD secrets to the vault — answered `store`, `deny`
- * or `not-now`.
+ * or `not-now`. `delivery`: a program there (`bctl secret delivery`) asked to change how secrets
+ * already in the vault are handed to new terminals — answered `change`, `deny` or `not-now`.
  */
-export type SecretConsentKind = 'lend' | 'store';
+export type SecretConsentKind = 'lend' | 'store' | 'delivery';
 
 export interface SecretConsentQuestion {
   correlationId: string;
@@ -34,6 +35,8 @@ export interface SecretConsentQuestion {
   kind: SecretConsentKind;
   /** For a store: the names already in the vault, which storing would replace. */
   replacing: string[];
+  /** For a delivery change: what the secrets would become. */
+  delivery: 'auto' | 'on-request';
   /** How long the backend waits, in ms; the dialog counts down from this. */
   timeoutMs: number;
   /** When the backend stops waiting (ms since epoch), stamped on arrival. */
@@ -51,8 +54,9 @@ function normalize(payload: unknown, now: number): SecretConsentQuestion | null 
     correlationId: p.correlationId,
     connectionKey: typeof p.connectionKey === 'string' ? p.connectionKey : '',
     names,
-    kind: p.kind === 'store' ? 'store' : 'lend',
+    kind: p.kind === 'store' || p.kind === 'delivery' ? p.kind : 'lend',
     replacing: Array.isArray(p.replacing) ? p.replacing.filter((n): n is string => typeof n === 'string') : [],
+    delivery: p.delivery === 'auto' ? 'auto' : 'on-request',
     timeoutMs,
     deadline: now + timeoutMs
   };

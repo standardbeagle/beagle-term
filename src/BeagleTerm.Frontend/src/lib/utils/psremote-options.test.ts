@@ -15,7 +15,7 @@ describe('psremote profile options', () => {
 
   it('round-trips every WSMan option', () => {
     const query =
-      'transport=wsman&ssl=1&skipca=1&configuration=JEA.Ops&auth=kerberos&credential=secret%3AOPS_PW&opentimeout=20&operationtimeout=600&proxy=winhttp';
+      'transport=wsman&ssl=1&skipca=1&configuration=JEA.Ops&auth=kerberos&credential=secret%3AOPS_PW&opentimeout=20&operationtimeout=600&idletimeout=259200&proxy=winhttp';
     const parsed = parsePsRemoteOptions(query);
     expect(parsed).toMatchObject({
       transport: 'wsman',
@@ -28,6 +28,7 @@ describe('psremote profile options', () => {
       secretName: 'OPS_PW',
       openTimeout: '20',
       operationTimeout: '600',
+      idleTimeout: '259200',
       proxy: 'winhttp'
     });
     expect(parsePsRemoteOptions(buildPsRemoteOptions(parsed))).toEqual(parsed);
@@ -41,7 +42,7 @@ describe('psremote profile options', () => {
   });
 
   it('writes only what the SSH transport uses', () => {
-    const o = { ...defaultPsRemoteOptions(), transport: 'ssh' as const, ssl: true, configuration: 'X', credential: 'prompt' as const, keyFile: '~/.ssh/id_ed25519' };
+    const o = { ...defaultPsRemoteOptions(), transport: 'ssh' as const, ssl: true, configuration: 'X', idleTimeout: '7200', credential: 'prompt' as const, keyFile: '~/.ssh/id_ed25519' };
     expect(buildPsRemoteOptions(o)).toBe('transport=ssh&keyfile=%7E%2F.ssh%2Fid_ed25519');
   });
 

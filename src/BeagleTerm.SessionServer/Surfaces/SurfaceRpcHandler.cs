@@ -129,13 +129,20 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         Consent = new UserConsent(Store);
         Store.Changed = r =>
         {
-            Broadcast("surface.changed", new { surface = Wire(r) });
+            // As it stands when it is said: another client may have changed or closed it since.
+            Announcements.Say(() =>
+            {
+                if (Store.Get(r.OwnerProcessId, r.Id) is { } now) Broadcast("surface.changed", new { surface = Wire(now) });
+            });
             // A question redrawn while it waits on the user: its post shows what it shows now.
             if (r.Review is { State: SurfaceReview.Pending }) Delivery?.Refreshed(r);
             // A question its emitter finished without an answer: its open post shows the end and closes, as withdrawn.
             else if (r.Finished) Delivery?.Finished(r);
         };
-        Store.Removed = (owner, id, reason) => Broadcast("surface.removed", new { ownerProcessId = owner, id, reason });
+        Store.Removed = (owner, id, reason) => Announcements.Say(() =>
+        {
+            if (Store.Get(owner, id) is null) Broadcast("surface.removed", new { ownerProcessId = owner, id, reason });
+        });
         Register("surface.post", RpcWork.Plumbing, HandlePost);
         Register("surface.publish", RpcWork.Plumbing, HandlePublish);
         Register("surface.update", RpcWork.Plumbing, HandleUpdate);
@@ -301,6 +308,8 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
 
     /// <summary>Clients subscribed to surface changes now (tests).</summary>
     internal int SubscriberCountForTest => _subscribers.Count;
+
+    internal Announcements Announcements { get; } = new("surfaces");
 
     /// <summary>A string's size in UTF-8 bytes — what every surface limit is stated in.</summary>
     private static int Utf8(string? s) => s is null ? 0 : Encoding.UTF8.GetByteCount(s);
@@ -850,6 +859,11 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         var (result, answered) = Delivery.Deliver(ownerId, id!, actionId!, values, partial: partial, shown: surface);
         if (result == Posts.AnswerDelivery.Result.Changed)
         {
+            if (Store.Get(ownerId, id!) is null)
+            {
+                await RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
+                return;
+            }
             await RefuseAsync(client, request, new(Posts.PostRpcHandler.SupersededMessage, new { reason = Posts.PostRpcHandler.Superseded }), ct);
             return;
         }

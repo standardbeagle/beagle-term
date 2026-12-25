@@ -248,6 +248,29 @@ describe('postNeedsYou / postIsDone', () => {
 });
 
 describe('parseActivity', () => {
+  it('takes when a state began from the daemon, and keeps it when a later word does not know', () => {
+    const row = (over: Record<string, unknown>) => ({ processId: 'p', state: 'idle', ...over });
+    const first = parseActivity(row({ stateSince: 100 }), 5000)!;
+    expect([first.since, first.stateSince]).toEqual([100, 100]);
+    const lost = parseActivity(row({ stateSince: null }), 6000, first)!;
+    expect([lost.since, lost.stateSince]).toEqual([100, 100]);
+    // Another state: what is known of the last one says nothing of it.
+    const next = parseActivity(row({ state: 'working', stateSince: null }), 7000, lost)!;
+    expect([next.since, next.stateSince]).toEqual([7000, null]);
+    // An older daemon says nothing: counted from when this page saw it, and not claimed as known.
+    const old = parseActivity(row({}), 8000)!;
+    expect([old.since, old.stateSince]).toEqual([8000, null]);
+    // The page saw it first, then the daemon says when it was.
+    expect(parseActivity(row({ stateSince: 200 }), 9000, old)!.since).toBe(200);
+    // A plain shell nobody reads: its last output, not when it started.
+    const shell = { state: 'unknown', agent: null, stateSince: 100, lastOutputAt: new Date(5000).toISOString() };
+    expect(parseActivity(row(shell), 9000)!.since).toBe(5000);
+    expect(parseActivity(row({ ...shell, agent: 'claude' }), 9000)!.since).toBe(100);
+    const asked = { state: 'needs-input', stateSince: 100, attention: { ask: 1, cleared: true } };
+    expect(parseActivity(row(asked), 9000)).toMatchObject({ state: 'idle', waitPutAway: true, since: 100 });
+    expect(parseActivity(row({ ...asked, state: 'idle' }), 9000)!.waitPutAway).toBeUndefined();
+  });
+
   it('keeps what a row shows, and when the state began', () => {
     const first = parseActivity({ processId: 'p', state: 'working', sessionManagerId: 'sm', agent: 'claude', title: 'Fix the build' }, 100);
     expect(first).toMatchObject({ processId: 'p', state: 'working', agent: 'claude', title: 'Fix the build', since: 100 });
