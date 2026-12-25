@@ -36,8 +36,9 @@ Paths are relative to the repository root.
 - **Request checks:**
   - Host allowlist: the configured ts.net name, or 127.0.0.1 for tests.
   - Exact Origin match. No CORS headers at all.
-  - Headers: `CSP default-src 'self'; img-src 'self' data:` (a picture written into a message; no other address), `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
+  - Headers: `CSP default-src 'self'`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
   - `/session-file` and `/plugins/*` are refused.
+  - Pictures may also be `data:` (CSP `img-src 'self' data:`): one written into a message shows, one at another address does not.
   - Spike first: does `HttpListener` accept a forwarded `Host: *.ts.net`? If not, use Kestrel bound to 127.0.0.1.
 - **Daemon identity:** `ServerClient.WindowOrigin { Local, Remote }`; a remote window declares `window: true, remote: …`.
   - `IsWindow` stays true for it, so it hears activity, surfaces and notices.
