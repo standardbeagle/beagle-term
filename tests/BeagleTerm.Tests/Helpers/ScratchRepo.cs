@@ -70,6 +70,8 @@ internal sealed class ScratchRepo : IDisposable
         var start = new ProcessStartInfo(LaunchDirectory.Program("git"), args)
         {
             WorkingDirectory = Path, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
+            // Git writes UTF-8; without this a Windows console's own code page decodes it.
+            StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8,
         };
         start.Environment["GIT_CONFIG_GLOBAL"] = Beside("no-config");
         start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
