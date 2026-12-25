@@ -568,14 +568,14 @@ public sealed class RestartScreensTests : IDisposable
     [InlineData("/run/user/1000/beagle-term-keys", true)]
     [InlineData("/run/user/10001", false)]
     [InlineData("/home/me", false)]
-    [InlineData("/tmp/over", false)]
+    [InlineData("/mem/over", false)]
     [InlineData("/with space/x", true)]
     public void WhetherAFolderIsInMemory_IsReadOffItsMount(string path, bool expected) =>
         Assert.Equal(expected, MemoryKeyProtector.IsInMemory(path, """
             22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
-            30 22 0:25 / /tmp rw shared:5 - tmpfs tmpfs rw
-            31 30 0:26 / /tmp/over rw - tmpfs tmpfs rw
-            32 30 8:2 / /tmp/over rw - ext4 /dev/sdb rw
+            30 22 0:25 / /mem rw shared:5 - tmpfs tmpfs rw
+            31 30 0:26 / /mem/over rw - tmpfs tmpfs rw
+            32 30 8:2 / /mem/over rw - ext4 /dev/sdb rw
             40 22 0:30 / /run/user/1000 rw,nosuid shared:9 master:2 - tmpfs tmpfs rw,size=1k
             41 22 0:31 / /with\040space rw - tmpfs tmpfs rw
             """));
