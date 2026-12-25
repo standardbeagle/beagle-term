@@ -11,6 +11,8 @@ import { tryRequest, type RpcError } from './rpc';
 import { REQUEST_TIMEOUT_MS, answerOf, createSource, type Source } from './plan-source.svelte';
 import { NO_MOVE, isBusy, isFromBefore, step, type MoveEvent, type MoveRequest, type PlanMove } from './plan-move';
 import { readingOf } from '$lib/utils/plan-pace';
+import { withNeedsYou } from '$lib/utils/needs-you-list';
+import { needsYou } from './needs-you.svelte';
 import { parseAccounts, parseBacklogPlan, parseMachines, parseOverview, parseUndo, parseWork } from '$lib/utils/project-plan-parse';
 import {
   backlogLines, mergeAccounts, mergeMachines, mergeOverviews, silentHosts, sourcesOf, type FromHost, type PlanAccount, type PlanLine, type PlanMachine, type PlanOverview,
@@ -42,7 +44,12 @@ function createProjectPlanStore() {
   });
   const reads = { overview, machines, accounts, backlog };
 
-  const merged = $derived(mergeOverviews(overview.hosts));
+  const read = $derived(mergeOverviews(overview.hosts));
+  /** What needs the user is the window's one list, the same as in its bar; the phone has only its read. */
+  const merged = $derived.by(() => {
+    const list = needsYou.list;
+    return read && list ? withNeedsYou(read, list) : read;
+  });
   const allMachines = $derived(mergeMachines(machines.hosts));
   const allAccounts = $derived(mergeAccounts(accounts.hosts));
   const lines = $derived(backlogLines(backlog.hosts).map((l) => (l.hostKey === move.hostKey && move.preview ? { ...l, plan: move.preview } : l)));
