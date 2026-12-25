@@ -76,7 +76,7 @@ internal static class StoreCheck
         return cmd.ExecuteScalar() as string;
     }
 
-    private static int SchemaVersion(SqliteConnection db)
+    internal static int SchemaVersion(SqliteConnection db)
     {
         using var cmd = db.CreateCommand();
         cmd.CommandText = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'";

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Precompiling the app's own session server (Precompile.targets) must not reach what is uploaded to WSL/SSH hosts:
-#   - no payload carries a file it precompiles, and verify-package.ps1 says so when one does;
-#   - a payload's version hash is the same when it is built again in the same folders with a precompiled server built
-#     in between. Another hash makes every host ask for, and upload, a server that did not change;
+# Precompiling the session server (Precompile.targets), beside the app and in what is uploaded to WSL/SSH hosts:
+#   - both are machine code, and verify-package.ps1 says so when one is not;
+#   - a payload's version hash is the same when it is built again, in the same folders and from scratch. Another hash
+#     makes every host ask for, and upload, a server that did not change;
+#   - BEAGLE_PRECOMPILE_PAYLOAD=off, the way back, gives payloads without machine code and leaves nothing behind that
+#     changes the next precompiled one;
 #   - the session server that the app's publish builds from inside itself stays in the folder without a RID, where
 #     scripts/publish-windows.ps1 looks for the tool that computes those hashes.
-# Publishes the session server eight times (a few minutes).
+# Publishes the session server twelve times (some minutes).
 #
 #   bash scripts/tests/precompiled.test.sh
 set -euo pipefail
@@ -21,13 +23,22 @@ export BEAGLE_COMMIT_DATE
 
 publish() { dotnet publish "$project" -c Release -r linux-x64 --no-restore --nologo -v:q "$@"; }
 # As scripts/build.sh publishes them: the framework-dependent one in an output tree of its own.
-publish_payloads() {
-    publish -p:SelfContained=true -o "$payloads/linux-x64"
-    publish -p:SelfContained=false -p:OutputPath=bin/Release/net10.0/linux-x64-fd/ \
+publish_payloads() { # <true|false>: precompiled
+    rm -rf "$payloads"
+    publish "-p:BeaglePrecompile=$1" -p:SelfContained=true -o "$payloads/linux-x64"
+    publish "-p:BeaglePrecompile=$1" -p:SelfContained=false -p:OutputPath=bin/Release/net10.0/linux-x64-fd/ \
         -p:IntermediateOutputPath=obj/Release/net10.0/linux-x64-fd/ -o "$payloads/linux-x64-fd"
 }
+from_scratch() {
+    rm -rf "$repo/src/BeagleTerm.SessionServer/obj/Release/net10.0/linux-x64" "$repo/src/BeagleTerm.SessionServer/bin/Release/net10.0/linux-x64" \
+        "$repo/src/BeagleTerm.SessionServer/obj/Release/net10.0/linux-x64-fd" "$repo/src/BeagleTerm.SessionServer/bin/Release/net10.0/linux-x64-fd"
+}
 hashes() { for v in linux-x64 linux-x64-fd; do echo "$v $(dotnet "$payloads/linux-x64-fd/BeagleTerm.SessionServer.dll" --hash-dir "$payloads/$v")"; done; }
-verify() { pwsh -NoProfile -File "$repo/scripts/verify-package.ps1" -Path "$pkg" -Rid linux-x64 -PrecompiledOnly -ExpectPrecompiled 2>&1; }
+verify() { pwsh -NoProfile -File "$repo/scripts/verify-package.ps1" -Path "$pkg" -Rid linux-x64 -PrecompiledOnly -ExpectPrecompiled -PayloadPrecompiled "$1" 2>&1; }
+refused() { # <on|off> <pattern> <what>
+    local out
+    if out="$(verify "$1")"; then bad "$3 passed"; elif grep -q "$2" <<<"$out"; then ok "$3 is refused"; else bad "$3 was refused for another reason: $out"; fi
+}
 
 fails=0
 ok() { echo "ok   $1"; }
@@ -42,31 +53,52 @@ dotnet msbuild "$repo/src/BeagleTerm/BeagleTerm.csproj" -t:BuildLocalSessionServ
     -p:Configuration=Release -p:RuntimeIdentifier=linux-x64 -p:_IsPublishing=true -p:BeaglePrecompile=true
 if [ -f "$nested" ]; then ok "the server built inside the app's publish is where the hash tool is looked for"; else bad "the server built inside the app's publish is not at $nested"; fi
 
-publish_payloads
+publish_payloads true
 first="$(hashes)"
+# Two empty answers would be equal too.
+if [ "$(grep -cE '^linux-x64(-fd)? [0-9a-f]{64}$' <<<"$first")" = 2 ]; then ok "both payloads have a hash"; else bad "no hash for both payloads: $first"; fi
+# A last result that is newer than its input must not be taken for this build's: here another library under Core's name.
+r2r="$repo/src/BeagleTerm.SessionServer/obj/Release/net10.0/linux-x64-fd/R2R"
+if [ -f "$r2r/BeagleTerm.Core.dll" ]; then ok "the last results are where the next step puts a stale one"; else bad "no $r2r/BeagleTerm.Core.dll"; fi
+cp -f "$r2r/BeagleTerm.Services.dll" "$r2r/BeagleTerm.Core.dll"
+touch -d '1 hour' "$r2r/BeagleTerm.Core.dll"
+if [ "$("$payloads/linux-x64/BeagleTerm.SessionServer" --hash-dir "$payloads/linux-x64")" = "$(sed -n 's/^linux-x64 //p' <<<"$first")" ]; then ok "the self-contained payload starts"; else bad "the self-contained payload does not start"; fi
 # Both kinds: the self-contained one shares its folders with the self-contained payload.
 publish -p:BeaglePrecompile=true -p:SelfContained=true -o "$work/server-sc"
 publish -p:BeaglePrecompile=true -o "$work/server"
-find "$work/server" -maxdepth 1 -type f -exec cp -f {} "$pkg/" \;
 
-# The same folders again, from scratch, the precompiled build's leftovers included in what must not matter.
-rm -rf "$payloads"
-publish_payloads
+publish_payloads true
 second="$(hashes)"
-if [ "$first" = "$second" ]; then ok "a payload keeps its hash beside a precompiled server"; else bad "a payload's hash changed: $first -> $second"; fi
-rm -rf "$payloads" "$repo/src/BeagleTerm.SessionServer/obj/Release/net10.0/linux-x64" "$repo/src/BeagleTerm.SessionServer/bin/Release/net10.0/linux-x64" \
-    "$repo/src/BeagleTerm.SessionServer/obj/Release/net10.0/linux-x64-fd" "$repo/src/BeagleTerm.SessionServer/bin/Release/net10.0/linux-x64-fd"
-publish_payloads
+if [ "$first" = "$second" ]; then ok "a payload keeps its hash when it is built again"; else bad "a payload's hash changed: $first -> $second"; fi
+from_scratch
+publish_payloads true
 third="$(hashes)"
 if [ "$first" = "$third" ]; then ok "and when it is compiled again"; else bad "a rebuilt payload's hash changed: $first -> $third"; fi
 
-if out="$(verify)"; then ok "the server is precompiled and the payloads are not"; else bad "verify-package refuses a right package: $out"; fi
+find "$work/server" -maxdepth 1 -type f -exec cp -f {} "$pkg/" \;
+if out="$(verify on)"; then ok "the server and the payloads are precompiled"; else bad "verify-package refuses a right package: $out"; fi
+refused off 'session-server/linux-x64-fd carries precompiled files' "a precompiled payload in a package built without them"
 cp -f "$payloads/linux-x64-fd/BeagleTerm.Core.dll" "$work/core.dll"
-cp -f "$pkg/BeagleTerm.Core.dll" "$payloads/linux-x64-fd/BeagleTerm.Core.dll"
-if out="$(verify)"; then bad "a precompiled file in a payload passed"; elif grep -q 'session-server/linux-x64-fd carries precompiled files (BeagleTerm.Core.dll)' <<<"$out"; then ok "a precompiled file in a payload is refused"; else bad "refused for another reason: $out"; fi
-cp -f "$work/core.dll" "$payloads/linux-x64-fd/BeagleTerm.Core.dll"
-cp -f "$work/core.dll" "$pkg/BeagleTerm.Core.dll"
-if out="$(verify)"; then bad "a server that is not precompiled passed"; elif grep -q 'BeagleTerm.Core.dll is not precompiled' <<<"$out"; then ok "a server that is not precompiled is refused"; else bad "refused for another reason: $out"; fi
+
+# The way back. Straight after the precompiled ones, in the same folders.
+publish_payloads false
+if out="$(verify off)"; then ok "BEAGLE_PRECOMPILE_PAYLOAD=off: no payload carries machine code"; else bad "the payloads built without it: $out"; fi
+refused on 'session-server/linux-x64-fd: BeagleTerm.SessionServer.dll, BeagleTerm.Core.dll, System.Management.Automation.dll missing or not precompiled' "a payload that is not precompiled"
+plain="$payloads/linux-x64-fd/BeagleTerm.Core.dll"
+cp -f "$plain" "$work/plain.dll"
+cp -f "$work/core.dll" "$plain"
+refused off 'session-server/linux-x64-fd carries precompiled files (BeagleTerm.Core.dll)' "one precompiled file in a plain payload"
+cp -f "$work/plain.dll" "$plain"
+cp -f "$work/plain.dll" "$pkg/BeagleTerm.Core.dll"
+refused off 'BeagleTerm.Core.dll is not precompiled' "a server that is not precompiled"
+
+publish_payloads true
+fourth="$(hashes)"
+if [ "$first" = "$fourth" ]; then ok "the next precompiled payload is what it was before"; else bad "a build without machine code changed the next payload: $first -> $fourth"; fi
+
+rc=0
+BEAGLE_PRECOMPILE_PAYLOAD=yes bash "$repo/scripts/build.sh" >"$work/refused.log" 2>&1 || rc=$?
+if [ "$rc" = 2 ] && grep -q "is 'on' or 'off'" "$work/refused.log"; then ok "build.sh refuses another value of the switch"; else bad "build.sh with another value of the switch: exit $rc"; fi
 
 if [ "$fails" -ne 0 ]; then echo "$fails failed"; exit 1; fi
 echo "all passed"

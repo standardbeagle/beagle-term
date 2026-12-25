@@ -489,7 +489,8 @@ internal sealed class PostStore
     }
 
     /// <summary><see cref="Add(Post)"/>, with the post it replaced as it was; null when it replaced none.</summary>
-    internal Post Add(Post draft, out Post? before)
+    /// <param name="answer">Its answer, when it was given before there was a post: it is added as answered, and never as a question.</param>
+    internal Post Add(Post draft, out Post? before, PostAnswer? answer = null)
     {
         before = null;
         Post stored;
@@ -510,10 +511,12 @@ internal sealed class PostStore
             {
                 stored = draft with { Id = string.IsNullOrEmpty(draft.Id) ? NewId() : draft.Id, CreatedAt = now, UpdatedAt = now, PostedAt = now, ReadAt = null, ClearedAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
             }
+            if (answer is not null)
+                stored = stored with { Answer = answer, State = Post.Answered, ReadAt = now, Resolved = new PostResolved(InboxRule.Answered, answer.At) };
             _posts.Add(stored);
             evicted = EvictLocked(stored);
             // BeagleTerm's own posts are few and keyed; what terminals post is what the bounds are for.
-            full = stored.From.ProcessId is not null && OverBoundsLocked();
+            full = answer is null && stored.From.ProcessId is not null && OverBoundsLocked();
             if (full)
             {
                 _posts.Remove(stored);
