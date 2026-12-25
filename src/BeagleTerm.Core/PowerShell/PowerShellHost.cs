@@ -179,11 +179,14 @@ public sealed class PowerShellHost : IDisposable
             string.Join(Path.PathSeparator, modulePaths),
             "Module search paths"));
 
-        // Inject caller-provided environment variables (PATH, EDITOR, etc.)
+        // Inject caller-provided environment variables (PATH, EDITOR, etc.). They land in the
+        // PROCESS environment, which every runspace here shares. So never PSBASH_HOME: it says
+        // where THIS host's rc file is, SourcePsBashRc reads it from the argument, and written to
+        // the process it would point every later host at the same home.
         if (environmentVariables != null)
         {
             foreach (var (key, value) in environmentVariables)
-                iss.EnvironmentVariables.Add(new SessionStateVariableEntry(key, value, null));
+                if (key != PsBashHomeVariable) iss.EnvironmentVariables.Add(new SessionStateVariableEntry(key, value, null));
         }
 
         // The host owns the registered services from here on: a service that holds a socket or a
@@ -1033,6 +1036,9 @@ public sealed class PowerShellHost : IDisposable
         }
     }
 
+    /// <summary>Overrides the home folder <c>.psbashrc</c> is read from, as in ps-bash.</summary>
+    private const string PsBashHomeVariable = "PSBASH_HOME";
+
     /// <summary>
     /// The <c>~/.psbashrc</c> a host constructed with <paramref name="environmentVariables"/>
     /// sources. Public so a caller that keeps a built host for later (the daemon's spare host)
@@ -1046,14 +1052,14 @@ public sealed class PowerShellHost : IDisposable
         // racing on a shared process-level variable.
         string home;
         if (environmentVariables != null
-            && environmentVariables.TryGetValue("PSBASH_HOME", out var injectedHome)
+            && environmentVariables.TryGetValue(PsBashHomeVariable, out var injectedHome)
             && !string.IsNullOrEmpty(injectedHome))
         {
             home = injectedHome;
         }
         else
         {
-            home = Environment.GetEnvironmentVariable("PSBASH_HOME")
+            home = Environment.GetEnvironmentVariable(PsBashHomeVariable)
                 ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         }
         return Path.Combine(home, ".psbashrc");
