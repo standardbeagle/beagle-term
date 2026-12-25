@@ -484,9 +484,12 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
   resumes the conversation. An open question can still be answered (`awaitsResume` on the post), and a reply to a notice is
   kept. A message from another process to the ended one is refused (`exited`), as before.
 - **An agent whose conversation is not known** (it reported no id) leaves its open questions open too, for the same 90 days. The
-  user can answer them; the answer stands on the card, and no other terminal is given it. Mail from others is not kept for it:
-  they are told that it was not read. The process is the terminal: while its shell still runs, the next agent started there reads
-  what the one before it asked and was answered, as it reads its mail.
+  user can answer them, and the answer stands on the card. What the user sent it is kept too. Mail from others is not:
+  they are told that it was not read. BeagleTerm's own notes to it go. No other terminal is given any of it, with one
+  exception: when another agent was started in the same shell afterwards and its conversation is known, what the terminal
+  still had open counts as that conversation's, and whoever resumes it gets the earlier agent's questions and answers too. The
+  process is the terminal: while its shell still runs, the next agent started there reads what the one before it asked and was
+  answered, as it reads its mail.
 - **Another agent goes on with the work.** An agent in a new conversation says so with `bctl notice takeover <question-id>`
   (MCP `notice_takeover`, `notice.takeOver` on the wire). Saying it gives it nothing. The user gets one card that names both
   agents, where each runs or ran, and the questions. Only a press on it gives what waits to the other agent, all of it, as if it had
@@ -506,7 +509,8 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
   waits for the conversation (`Post.OfAgent`).
 - **Dismiss gets rid of one you no longer care about,** on the card in the window and on the phone. The agent that resumes
   the conversation is told that it was dismissed, and `bctl notice wait` says so at once. The Inbox does not ask you to
-  resume an agent for a dismissal.
+  resume an agent for a dismissal. One whose question another terminal asked again under its key is told `replaced`, for up to
+  90 days after it ended.
 - **A question never goes without a word.** No bound on the number of notices takes one that still waits; when a host is full
   of them, the next post is refused (`full`). It ends answered, dismissed, withdrawn, replaced under its key, or `poster-gone`
   (its terminal ended and it was no agent's, or nobody took it up in 90 days). `bctl notice wait` then exits 3 and says which, also in a terminal that did
