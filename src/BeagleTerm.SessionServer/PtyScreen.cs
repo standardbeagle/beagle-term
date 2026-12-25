@@ -391,8 +391,9 @@ internal sealed class PtyScreen
     /// Rows <paramref name="first"/> .. +<paramref name="count"/> as right-trimmed text, with every live
     /// process token masked (<see cref="ProcessTokens.MaskInPlace"/>) — the one way screen text leaves
     /// here. A token is looked for in the whole logical line, a row and the rows wrapped onto it, so one
-    /// that wraps at the right edge (a narrow pane) is caught; rows outside the range are read only when
-    /// a logical line crosses its edge. <paramref name="masked"/> marks the rows that changed (null: none).
+    /// that wraps at the right edge (a narrow pane) is caught. A row that is full to its last column counts as
+    /// wrapped too: a line feed through the rows ends their marks and leaves the token standing. Rows outside
+    /// the range are read only when a logical line crosses its edge. <paramref name="masked"/> marks the rows that changed (null: none).
     /// The holder's attach snapshot (<see cref="TrySerializeUtf8"/>) does not come through here: it goes
     /// only to the client that can type into the terminal, and the stream it shows was already redacted
     /// where it entered (<see cref="Secrets.SecretRedactor"/>).
@@ -406,7 +407,8 @@ internal sealed class PtyScreen
             lines[i] = buffer.GetLine(first + i)?.TranslateToString(trimRight: true) ?? string.Empty;
         if (!ProcessTokens.AnyLive) return lines;
 
-        bool Wrapped(int row) => row >= 0 && row < buffer.Length && buffer.GetLine(row)?.IsWrapped == true;
+        bool Full(int row) => row >= 0 && buffer.GetLine(row) is { Length: > 0 } line && line.GetTrimmedLength() == line.Length;
+        bool Wrapped(int row) => row >= 0 && row < buffer.Length && (buffer.GetLine(row)?.IsWrapped == true || Full(row - 1));
 
         // A token is 43 characters, so it reaches at most that many rows past either edge.
         var lo = first;
