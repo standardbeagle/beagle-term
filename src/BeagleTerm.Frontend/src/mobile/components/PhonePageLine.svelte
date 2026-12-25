@@ -17,7 +17,7 @@
         <span class="more">No new tab? <a href={pages.link} target="_blank" rel="noopener noreferrer" data-testid="phone-page-link">Open the page</a></span>
       {/if}
     </span>
-    <button type="button" onclick={() => void pages.close()} aria-label="Close the page of localhost:{pages.page.port}" data-testid="phone-page-close">Close</button>
+    <button type="button" data-panel-close onclick={() => void pages.close()} aria-label="Close the page of localhost:{pages.page.port}" data-testid="phone-page-close">Close</button>
   </div>
 {/if}
 
