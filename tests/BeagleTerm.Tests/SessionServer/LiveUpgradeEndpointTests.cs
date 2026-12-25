@@ -2,6 +2,7 @@ using System.Net.Sockets;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.LiveUpgrade;
+using BeagleTerm.SessionServer.Shutdown;
 using BeagleTerm.Tests.Helpers;
 using Daemon = BeagleTerm.SessionServer.SessionServer;
 using Xunit;
@@ -389,6 +390,162 @@ public sealed class LiveUpgradeEndpointTests
             socket.Listen(16);
             return socket;
         }
+    }
+
+    /// <summary>
+    /// A signal ends the old server while the new one has not said yet whether it serves. The terminal died with the old server and
+    /// nothing said that it had been cut off; or, had it been handed over, a record would start it a second time.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AServerEndedDuringTheHandOver_LeavesTheTerminalRunningOrOnRecord(bool serves)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "a terminal moves by its descriptor on Linux only");
+        var donor = Daemon.CreateIsolatedForTests();
+        donor.KeepStateRootOnDisposeForTests = true;
+        donor.HandoverStopBound = TestTimeouts.Hang;
+        var root = donor.IsolatedStateRootForTests!;
+        Daemon? successor = null;
+        try
+        {
+            await donor.StartAsync();
+            var (processId, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor, "endpoint-ended");
+            var received = new TaskCompletionSource<LiveUpgradeLaunch?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var upgrade = donor.UpgradeAsync(path =>
+            {
+                _ = Task.Run(async () =>
+                {
+                    try { received.SetResult(await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", path])); }
+                    catch (Exception ex) { received.SetException(ex); }
+                });
+                return 0;
+            }, CancellationToken.None);
+            using var launch = (await received.Task.WaitAsync(TestTimeouts.Hang))!;
+            Assert.False(OnRecord(), "it is moving");
+
+            donor.RecordAndSaveOnSignal();
+            Assert.True(OnRecord(), "the server can be killed from here on");
+            var ending = donor.DisposeAsync().AsTask();
+            if (serves)
+            {
+                successor = Daemon.CreateSuccessorForTests(donor);
+                launch.Expect(successor);
+                await successor.StartAsync();
+                await launch.CompleteAsync(successor);
+            }
+            else await launch.AbortAsync("it could not start");
+
+            Assert.Equal(serves, (await upgrade.WaitAsync(TestTimeouts.Hang)).Upgraded);
+            await ending.WaitAsync(TestTimeouts.Hang);
+            Assert.Equal(!serves, OnRecord());
+            if (serves) Assert.Null(Record.Exception(() => System.Diagnostics.Process.GetProcessById(pid).Dispose()));
+
+            bool OnRecord() => new ShutdownLedger(Path.Combine(root, ShutdownLedger.FileName), "the-next").Peek(processId) is not null;
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// The new server was told that it may take over and has not said that it does when the old one ends. It is ended first: it took
+    /// over terminals that the old one was taking down, and dropped the records that would have brought them back. One that cannot
+    /// be ended may have them already, so they are left to it, and it drops the records itself.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AServerThatEndsBeforeTheSuccessorServes_EndsIt_OrLeavesItTheTerminals(bool canBeEnded)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "a terminal moves by its descriptor on Linux only");
+        var donor = Daemon.CreateIsolatedForTests();
+        donor.KeepStateRootOnDisposeForTests = true;
+        donor.HandoverStopBound = TimeSpan.Zero;
+        var root = donor.IsolatedStateRootForTests!;
+        Daemon? successor = null;
+        try
+        {
+            await donor.StartAsync();
+            var (processId, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor, "endpoint-ends-first");
+            var received = new TaskCompletionSource<LiveUpgradeLaunch?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var upgrade = donor.UpgradeAsync(path =>
+            {
+                _ = Task.Run(async () =>
+                {
+                    try { received.SetResult(await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", path])); }
+                    catch (Exception ex) { received.SetException(ex); }
+                });
+                return 0;
+            }, CancellationToken.None);
+            using var launch = (await received.Task.WaitAsync(TestTimeouts.Hang))!;
+            bool? ranThen = null;
+            donor.EndAdopter = (_, _) =>
+            {
+                ranThen = LiveUpgradeTests.IsAlive(pid);
+                if (canBeEnded) launch.Dispose();
+                return canBeEnded;
+            };
+
+            donor.RecordAndSaveOnSignal();
+            await donor.DisposeAsync().AsTask().WaitAsync(TestTimeouts.Hang);
+
+            Assert.True(ranThen, "the successor was not ended, or only after the terminal");
+            Assert.Equal(!canBeEnded, (await upgrade.WaitAsync(TestTimeouts.Hang)).Upgraded);
+            Assert.True(OnRecord(), "nobody said that it serves");
+            if (canBeEnded) return;
+
+            Assert.True(LiveUpgradeTests.IsAlive(pid), "the successor may have it");
+            successor = Daemon.CreateSuccessorForTests(donor);
+            launch.Expect(successor);
+            await successor.StartAsync();
+            await launch.CompleteAsync(successor);
+            Assert.False(OnRecord(), "it runs there");
+
+            bool OnRecord() => new ShutdownLedger(Path.Combine(root, ShutdownLedger.FileName), "the-next").Peek(processId) is not null;
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// The server is binding its path again when an upgrade begins. Bound after the path was released to the successor, it would
+    /// be this server's own answer there that makes it give the path up.
+    /// </summary>
+    [SkippableFact]
+    public async Task AnUpgrade_WaitsForALookAtThePathThatIsUnderWay()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "a terminal moves by its descriptor on Linux only");
+        await using var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor, "endpoint-look-under-way");
+        var held = await LocalSocketGuard.LockForBindAsync(donor.SocketPath, TestTimeouts.Hang, CancellationToken.None);
+        File.Delete(donor.SocketPath);
+        donor.BindLockWait = TestTimeouts.Hang;
+        var look = donor.CheckEndpointAsync(verify: false);
+        Assert.False(look.IsCompleted);
+
+        var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var upgrade = donor.UpgradeAsync(_ =>
+        {
+            started.SetResult(look.IsCompleted);
+            throw new IOException("no successor in this test");
+        }, CancellationToken.None);
+        await Task.WhenAny(started.Task, Task.Delay(500));
+        held?.Dispose();
+
+        Assert.True(await started.Task.WaitAsync(TestTimeouts.Hang), "the successor was started while this server was still binding its path");
+        Assert.Equal(EndpointCheck.Restored, await look.WaitAsync(TestTimeouts.Hang));
+        Assert.False((await upgrade.WaitAsync(TestTimeouts.Hang)).Upgraded);
+        await using var window = await DaemonWireClient.ConnectAsync(donor);
+        await window.RequestAsync("process.kill", new { processId });
     }
 
     /// <summary>

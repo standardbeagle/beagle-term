@@ -252,6 +252,14 @@ internal sealed partial class ProcessRpcHandler
             }
 
             var seed = await ChatTranscriptAsync(chatId, CancellationToken.None).ConfigureAwait(false);
+            // Told to end since it took its slot: the CLI would be killed at its start, perhaps with the message in it. The
+            // next server finds the chat at rest, and the message in its queue (tests/Statewalk/models/checked/thread-wake.kdl).
+            if (ThreadSlots?.NothingStarts is { } ends)
+            {
+                grant?.Release("the session server is stopping");
+                WaitForRoom(chatId, ends, hasSlot: true);
+                return;
+            }
             // The old process goes first: what is kept under its id is dropped with it, not with the new one.
             if (sm.GetProcess(chatId) is { } old && !sm.ReleaseExited(old))
                 throw new InvalidOperationException("the old CLI has not ended");

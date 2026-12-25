@@ -185,7 +185,7 @@ special once it runs.
 - A start that **could not be tried** for a reason that is not the item's does not count as an attempt.
   The item stays queued with `waitingFor: no-session` ("Waiting for a session on this host (open
   BeagleTerm)") when the host has no live session manager to start it in.
-- A restart that catches an item `starting` puts it back in the queue, with reason `interrupted`. One whose
+- A restart that catches an item `starting` puts it back in the queue, with reason `interrupted`, and this is no counted try. One whose
   terminal was already opening counts as `running` under the earlier daemon: its agent may have done some of the work, or
   still be at it. Its terminal's id was saved before the terminal opened, so step 1 above finds it or ends the item.
 - A start that fails after its terminal opened has been made: the item is `running`, and no second agent is started.
@@ -332,6 +332,8 @@ says that its turn is over`.
 - Pause never stops, signals or detaches a running agent. Running agents finish.
 - An item that is still getting ready (waiting for room, its tracker or its worktree) goes back to the queue, gives back
   what it took, and this is no counted try (`tests/Statewalk/models/checked/backlog-pause.kdl`).
+- A session server that is stopping starts nothing either, and puts an item that is still getting ready back the same way;
+  it still records what ends (`tests/Statewalk/models/checked/backlog-ending.kdl`).
 - Both switches persist in `backlog.db`.
 - Any client may pause and resume, including an agent: pausing starts nothing, and "hold the queue
   while I fix the build" is a reasonable thing for an agent to say. See open decision 5.
