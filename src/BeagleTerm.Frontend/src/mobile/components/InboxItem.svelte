@@ -27,7 +27,7 @@
   import { noStatusWord } from '$lib/utils/activity-why';
   import { HOLD_MS } from '$lib/utils/question-hold.svelte';
   import { type Post } from '$lib/stores/post-model';
-  import { ago, clearsByReading, dismissible, postHeadline, type InboxRow } from '../inbox-model';
+  import { ago, clearsByReading, dismissible, isRemoteRoute, postHeadline, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { swipeToDismiss } from '../swipe-dismiss';
   import { swipePanel, type SwipeDirection } from '$lib/utils/swipe-gesture';
@@ -257,6 +257,8 @@
   data-kind={row.kind}
   data-section={row.section}
   data-surface-id={post?.surface?.id}
+  data-link-process={subjectId}
+  data-link-route={[activity?.via, post?.sessionManagerId, consent?.via].find(isRemoteRoute)}
   data-unread={row.section === 'notice' && post?.readAt === null ? 'true' : undefined}
   data-dismissible={canDismiss || undefined}
   aria-busy={busy}

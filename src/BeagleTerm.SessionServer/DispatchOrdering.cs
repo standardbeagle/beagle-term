@@ -332,7 +332,7 @@ internal static class DispatchOrdering
             // A wait reads activity for up to an hour: queued on the process's chain it would hold its input.
             "process.waitActivity",
             // A request to the window, not to the process: nothing of the process's own is touched.
-            "process.openUrl",
+            "process.openUrl", "process.followUrl",
             // Flow control acts on the reader, not the stream: an ack must never queue behind the
             // process's own chain (an input or attach stuck there would hold the reader).
             "process.ackOutput");

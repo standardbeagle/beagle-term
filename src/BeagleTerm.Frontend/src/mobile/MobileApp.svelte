@@ -15,6 +15,8 @@
   import IgnoredTerminals from './components/IgnoredTerminals.svelte';
   import { NO_STATUS_WORD } from '$lib/utils/activity-why';
   import TerminalView from './components/TerminalView.svelte';
+  import PathSheet from './components/PathSheet.svelte';
+  import { computerLinkOf, computerOffer, type ComputerLink } from './computer-link';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { knownTime } from './terminals-model';
   import { rowKeyForRef, terminalName, type InboxHost } from './inbox-model';
@@ -315,7 +317,19 @@
   const linkWord = $derived(
     store?.link === 'connected' ? 'Connected' : store?.link === 'disconnected' ? 'Offline' : 'Connecting…'
   );
+
+  // A page on the computer itself: a tap on a link to it, wherever it is shown, says so instead of opening a dead page.
+  let computerLink = $state<ComputerLink | null>(null);
+  function keepComputerLink(e: MouseEvent): void {
+    const link = computerLinkOf(e.target);
+    if (!link) return;
+    e.preventDefault();
+    e.stopPropagation();
+    computerLink = link;
+  }
 </script>
+
+<svelte:window onclickcapture={keepComputerLink} />
 
 <div class="mobile" data-testid="mobile-app"
   use:edgeSwipeOpen={{ enabled: session.kind === 'ready' && !drawerOpen && !project && !opened, onOpen: () => (drawerOpen = true) }}>
@@ -442,6 +456,10 @@
   {#if store && transport && addonsOpen}
     <AddonsSheet {transport} {scopes} onclose={() => (addonsOpen = false)}
       remote={store.remoteHosts.filter((h) => h.state === 'online').map((h) => ({ via: h.sessionManagerId, key: h.connectionKey, label: h.hostLabel }))} />
+  {/if}
+
+  {#if computerLink}
+    <PathSheet link={{ kind: 'url', url: computerLink.url }} onclose={() => (computerLink = null)} {...computerOffer(transport, computerLink, scopes)} />
   {/if}
 
   {#if whatsNewOpen && news}
