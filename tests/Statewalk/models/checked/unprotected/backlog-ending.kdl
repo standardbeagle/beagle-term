@@ -1,0 +1,54 @@
+// UNPROTECTED VARIANT of ../backlog-ending.kdl, for evidence only: the loop never asks whether the server ends.
+model "unprotected-backlog-ending"
+fixture "a-queued-item"
+
+actor "os" role="os"
+actor "daemon" role="daemon"
+
+machine "Server" {
+    state "Serving" initial=#true terminal=#true observe="health answers"
+    state "Frozen" observe="a hand-over to a successor is under way"
+    state "Ending" terminal=#true observe="it was told to end, and takes its terminals down"
+    instance "s"
+
+    action "handOver" environment=#true description="a live upgrade stops the loop once no start is under way" {
+        move from="Serving" to="Frozen"
+        roles "daemon"
+        requires "not (i is Starting)" bound=#true
+    }
+    action "callOff" environment=#true description="the hand-over fails: the loop goes on" {
+        move from="Frozen" to="Serving"
+        roles "daemon"
+    }
+    action "stop" environment=#true description="a signal, server.shutdown or dispose; a hand-over under way is called off by it" {
+        move from="Serving" to="Ending"
+        move from="Frozen" to="Ending"
+        roles "os"
+    }
+}
+
+machine "Item" {
+    state "Queued" initial=#true terminal=#true observe="backlog.list: queued"
+    state "Starting" observe="its room, its tracker and its worktree are being got"
+    state "Running" terminal=#true observe="its agent runs"
+    state "StartedToDie" terminal=#true observe="its agent began on a server that was ending already"
+    instance "i"
+
+    action "take" {
+        move from="Queued" to="Starting"
+        roles "daemon"
+        requires "not (s is Frozen)" bound=#true
+    }
+    action "start" {
+        move from="Starting" to="Running"
+        roles "daemon"
+        requires "s is Serving" bound=#true
+    }
+    action "startAnyway" {
+        move from="Starting" to="StartedToDie"
+        roles "daemon"
+        requires "s is Ending" bound=#true
+    }
+}
+
+invariant "nothing-starts-on-an-ending-server" "count(Item, StartedToDie) == 0"

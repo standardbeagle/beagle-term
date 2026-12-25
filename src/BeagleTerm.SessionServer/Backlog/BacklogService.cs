@@ -195,6 +195,14 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>Whether this host has a session to start a terminal in (the start would answer no-session otherwise).</summary>
     public Func<bool> HasSession { get; set; } = () => true;
 
+    /// <summary>
+    /// Whether this server has begun to end. It takes its terminals down with it, so an agent started then is killed at its
+    /// start and its item is over. What ends is still recorded.
+    /// </summary>
+    public Func<bool> ServerEnds { get; set; } = () => false;
+
+    internal const string ServerEndsText = "Waiting for the session server, which is stopping";
+
     internal const string NoSessionText = "Waiting for a session on this host (open BeagleTerm)";
 
     /// <summary>Whether a terminal is alive on this daemon, or has ended and <see cref="OnExited(string, int?)"/> is still to be told of it.</summary>
@@ -535,6 +543,11 @@ internal sealed partial class BacklogService : IDisposable
                 SetBlocked(null, null);
                 return false;
             }
+            if (ServerEnds())
+            {
+                SetBlocked(BacklogWaits.NoSession, ServerEndsText);
+                return false;
+            }
             // Nothing could start here now: say so without touching the item, so no source lease is taken and given
             // back on every tick while the host waits for a session.
             if (!HasSession())
@@ -589,7 +602,7 @@ internal sealed partial class BacklogService : IDisposable
                 inLine = false;
             }
             // Room can take long, and the user may have paused meanwhile. Its source is not asked for work that is not to begin.
-            if (PausedNow(next) is { } held) throw new BacklogPausedException(held);
+            if (MayNotBegin(next) is { } held) throw new BacklogHeldException(held);
             // Its source's lease, taken now and never earlier, so a queued item stays free for others in its source until
             // it really starts (DESIGN.md §8). Taken elsewhere: skip it; source unreachable: it waits, uncounted.
             var claimed = Claim is { } claim ? await claim(next, ct).ConfigureAwait(false) : BacklogClaim.None;
@@ -639,11 +652,12 @@ internal sealed partial class BacklogService : IDisposable
                     // On record before it is so, with the id it will have: what became of the start may not be saved, and a
                     // killed daemon would leave an item that looks as if it had never begun, beside an agent at work.
                     // Asked under the lock that takes a pause: one confirmed before this record is kept, one after it finds the
-                    // agent running (tests/Statewalk/models/checked/backlog-pause.kdl).
+                    // agent running (tests/Statewalk/models/checked/backlog-pause.kdl). A server told to end meanwhile starts
+                    // it no more (backlog-ending.kdl).
                     bool recorded;
                     lock (_gate)
                     {
-                        if (PausedNow(next) is { } heldNow) throw new BacklogPausedException(heldNow);
+                        if (MayNotBegin(next) is { } heldNow) throw new BacklogHeldException(heldNow);
                         next = (_store.Get(next.Id) ?? next) with
                         {
                             ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, StartedAt = Now,
@@ -666,7 +680,7 @@ internal sealed partial class BacklogService : IDisposable
         {
             result = BacklogStartResult.Waiting(BacklogWaits.NotSaved, NotSavedText);
         }
-        catch (BacklogPausedException ex)
+        catch (BacklogHeldException ex)
         {
             result = BacklogStartResult.Waiting(ex.Wait, ex.Message);
         }
@@ -696,11 +710,12 @@ internal sealed partial class BacklogService : IDisposable
             result = BacklogStartResult.Failed($"start-failed: {ex.GetType().Name}");
         }
 
-        // A pause does not end a wait for room or a worktree, and one that came to nothing under it was no try of the agent.
-        if (result is { ProcessId: null, Wait: null, Final: false, Skipped: false, RetryIn: null } && opening is null && PausedNow(next) is { } pausedMeanwhile)
+        // Neither a pause nor the server's end ends a wait for room or a worktree, and one that came to nothing under it was no
+        // try of the agent.
+        if (result is { ProcessId: null, Wait: null, Final: false, Skipped: false, RetryIn: null } && opening is null && MayNotBegin(next) is { } heldMeanwhile)
         {
-            ServerLog.Log($"backlog: {next.Id} was paused while it got ready, which came to nothing ({result.Reason})");
-            result = BacklogStartResult.Waiting(pausedMeanwhile.Wait, pausedMeanwhile.Text);
+            ServerLog.Log($"backlog: {next.Id} was held back while it got ready ({heldMeanwhile.Text}), which came to nothing ({result.Reason})");
+            result = BacklogStartResult.Waiting(heldMeanwhile.Wait, heldMeanwhile.Text);
         }
 
         // It failed after its terminal had opened: the agent is at work, or was, and another start would be a second one.
@@ -1457,10 +1472,17 @@ internal sealed partial class BacklogService : IDisposable
             : null;
     }
 
-    /// <summary>A pause came while the item was getting ready to start: it goes back to the queue, and it is no failed try.</summary>
-    private sealed class BacklogPausedException((string Wait, string Text) pause) : Exception(pause.Text)
+    /// <summary>Why an item that was taken to start may not begin after all, or null.</summary>
+    private (string Wait, string Text)? MayNotBegin(BacklogItem item) =>
+        ServerEnds() ? (BacklogWaits.NoSession, ServerEndsText) : PausedNow(item);
+
+    /// <summary>
+    /// A pause, or the server's end, came while the item was getting ready to start: it goes back to the queue, and it is no
+    /// failed try.
+    /// </summary>
+    private sealed class BacklogHeldException((string Wait, string Text) held) : Exception(held.Text)
     {
-        public string Wait { get; } = pause.Wait;
+        public string Wait { get; } = held.Wait;
     }
 
     // ---- slots (DESIGN.md §5.2) -----------------------------------------------------------------------------------
