@@ -199,6 +199,8 @@ export function startServe(sessionManagerId: string, detection: ServeDetection, 
   const tile = desktopStore.createPtyProcess(desktopId, entry.command, entry.args, undefined, {
     name: entry.title,
     byUser: true,
+    // A server the user started here is meant to stay up: it may be run again after the session server went.
+    rerun: true,
     cwd: detection.directory,
     ...(source ? { source } : {}),
     ...(beside ? { beside } : {})

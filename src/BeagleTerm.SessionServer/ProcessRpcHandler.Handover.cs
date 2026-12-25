@@ -76,6 +76,7 @@ internal sealed partial class ProcessRpcHandler
             StartersRecorded = true,
             EndWithParentLabel = _endWithParent.TryGetValue(id, out var label) ? label : null,
             RunOnce = managed.RunOnce,
+            Rerun = managed.Rerun,
             EndsWithParent = managed.EndsWithParent,
             RelaunchSpec = managed.RelaunchSpec,
             RelaunchAttempt = managed.RelaunchAttempt,
@@ -162,6 +163,10 @@ internal sealed partial class ProcessRpcHandler
             _chatQueue.Post(q => q.ContinueAfterHandoverAsync(id));
         }
         _operations?.Begin("process", id, managed.Model.SessionManagerId, managed.Model.Command);
+        CameBackAs(id, id);
+        // At once, not at a later look: it may end before that, and one that ended by itself is not run again. After the line above:
+        // mail for it finds it either way.
+        Ledger?.DropTakenOver(id);
         managed.HeldResume = HeldShellResume.From(handed.HeldResume); // typed only once this daemon serves (StartHeldResumes)
         managed.AttachAndStartReading(null);
         if (managed.UnseenArrow is { } arrow) StartArrowWatch(managed, arrow);

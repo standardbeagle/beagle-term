@@ -45,7 +45,7 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         Register("operation.cancel", RpcWork.Plumbing, HandleCancel);
     }
 
-    private static object Project(OperationStore.Operation op) => new
+    internal static object Project(OperationStore.Operation op) => new
     {
         operationId = op.Id,
         kind = op.Kind,
@@ -65,7 +65,9 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         // A re-run after a server replace (Shutdown.OperationRelaunch): which run, and the first run's id.
         attempt = op.Attempt > 1 ? op.Attempt : (int?)null,
         restartedFrom = op.RestartedFrom,
-        note = op.Attempt > 1 ? Shutdown.OperationRelaunch.Note(op.Attempt) : null,
+        note = op.Cut?.Note ?? op.PendingNote ?? (op.Attempt > 1 ? Shutdown.OperationRelaunch.Note(op.Attempt) : null),
+        // The server before this one stopped while it ran, and it was not run again (state "cut-off").
+        cutOff = op.Cut is { } cut ? new { action = cut.Action, why = cut.Why, at = cut.At } : null,
     };
 
     private async Task<OperationStore.Operation?> ResolveAsync(ServerClient client, JsonRpcRequest request,
@@ -115,7 +117,7 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
             ? TimeSpan.FromMilliseconds(Math.Min(ms, MaxWait.TotalMilliseconds))
             : DefaultWait;
 
-        await _store.WaitAsync(op, timeout, ct);
+        op = await _store.WaitForEndAsync(op, timeout, ct);
         await client.WriteResponseAsync(request.Id, Project(op), ct);
     }
 
@@ -166,12 +168,16 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         Bus?.Emit(Events.EventTypes.OperationFinished,
             new Events.EventSubject(ProcessId: op.ResourceId, SessionManagerId: op.SessionManagerId),
             new { operationId = op.Id, state = op.State, exitCode = op.ExitCode, outcome = op.Outcome?.Wire() });
+        // One that ran here reports its own exit (ProcessRpcHandler.RetireExited); nobody else speaks for one a stop cut off.
+        if (op is { State: OperationStore.States.CutOff, ReportTo: { } parent }) _processes.ReportCutOff(op, parent);
         string? notification = null;
         foreach (var (clientId, wanted) in _subscriptions)
         {
-            if (!wanted.ContainsKey(AllOperations) && !wanted.ContainsKey(op.Id)) continue;
+            // By an id from before a server replace too: it was subscribed to while nobody knew yet what became of it.
+            if (!wanted.ContainsKey(AllOperations) && !wanted.ContainsKey(op.Id) && !op.PriorIds.Any(wanted.ContainsKey)) continue;
             // A one-shot subscription ends with the operation.
             wanted.TryRemove(op.Id, out _);
+            foreach (var prior in op.PriorIds) wanted.TryRemove(prior, out _);
             if (!_clients.TryGetValue(clientId, out var client)) continue;
 
             notification ??= JsonRpcProtocol.SerializeNotification("operation.finished", Project(op));
@@ -193,6 +199,13 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         if (op.IsDone)
         {
             if (!request.IsNotification) await client.WriteResponseAsync(request.Id, Project(op), ct);
+            return;
+        }
+
+        if (op.State == OperationStore.States.Pending)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Operation '{op.Id}' is not settled yet: {op.PendingNote} Try again in a moment.", new { operationId = op.Id, reason = "pending" }, ct);
             return;
         }
 

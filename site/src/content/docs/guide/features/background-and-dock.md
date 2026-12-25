@@ -55,7 +55,9 @@ bctl op wait <id> --timeout 600
 bctl op cancel <id>
 ```
 
-`op wait` exits with the operation's own exit code, 124 if it is still running, 125 if unknown, and 130 if cancelled. The GUI does not need to be open.
+`op wait` exits with the operation's own exit code, 122 if the session server stopped while it ran, 124 if it is still running, 125 if unknown, and 130 if cancelled. The GUI does not need to be open.
+
+A command cut off by a stop of the session server does not run again by itself. Start it with `--rerun` if it should.
 
 ## Driving terminals from a script or an agent
 

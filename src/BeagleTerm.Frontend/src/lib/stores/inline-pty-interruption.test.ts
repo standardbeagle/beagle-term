@@ -86,7 +86,7 @@ describe('inline PTY daemon-restart interruption', () => {
     expect(deps.forgetRecord).toHaveBeenCalledWith('p-1');
     entry.restart?.('p-1');
     // The session id rides along so the restart can look up the directory it was recorded in.
-    expect(deps.spawnInline).toHaveBeenCalledWith('proc-a', '/x htop', 'sm-1', 'p-1');
+    expect(deps.spawnInline).toHaveBeenCalledWith('proc-a', '/x htop', 'sm-1', 'p-1', undefined, undefined);
   });
 
   it('ignores any other reason, and sessions restore already reported', () => {
@@ -153,17 +153,35 @@ describe('inline PTY daemon-restart interruption: a replaced daemon (sm:retired)
 });
 
 describe("inline PTY daemon-restart interruption: the daemon's continuable answer", () => {
-  it('carries the per-session restart verdict and names the lost id on the restart', () => {
-    const { deps, handler } = setup([['proc-a', { executions: [block('e1', 'p-1'), block('e2', 'p-2')] }]]);
+  const answer = (back?: string, more: object = {}) => ({ restart: true, continue: false, why: 'x', ...(back ? { back } : {}), ...more });
+
+  it('reads how each session comes back, and names the lost id on the restart', () => {
+    const ids = ['p-shell', 'p-chat', 'p-asked', 'p-none', 'p-old', 'p-odd'];
+    const { deps, handler } = setup([['proc-a', { executions: ids.map((id, i) => block(`e${i}`, id)) }]]);
     handler.handle({
-      sessionManagerId: 'sm-1', processIds: ['p-1', 'p-2'], reason: 'daemon-restarted',
-      continuable: { 'p-1': { restart: true, continue: true, why: 'agent-was-working' }, 'p-2': { restart: false, continue: false, why: 'not-rerunnable' } }
+      sessionManagerId: 'sm-1', processIds: ids, reason: 'daemon-restarted',
+      continuable: {
+        'p-shell': answer('shell'), 'p-chat': answer('conversation'), 'p-asked': answer('asked'),
+        'p-none': answer('none', { restart: false, why: 'not-run-again' }),
+        // An older server says restart and not what it means; a newer one may use a word this page doesn't know.
+        'p-old': answer(), 'p-odd': answer('somehow')
+      }
     });
     const entry = interruptions.interruptions[0];
-    expect(entry.autoRestart?.('p-1')).toBe(true);
-    expect(entry.autoRestart?.('p-2')).toBe(false);
-    expect(entry.autoRestart?.('p-3')).toBeUndefined();
-    void entry.restart?.('p-1');
-    expect(deps.spawnInline).toHaveBeenCalledWith('proc-a', '/x htop', 'sm-1', 'p-1');
+    expect(ids.map((id) => entry.autoRestart?.(id))).toEqual(['restart', 'conversation', 'restart', null, null, null]);
+    expect(entry.autoRestart?.('p-unknown')).toBeNull();
+
+    void entry.restart?.('p-shell');
+    expect(deps.spawnInline).toHaveBeenCalledWith('proc-a', '/x htop', 'sm-1', 'p-shell', undefined, undefined);
+    void entry.restart?.('p-asked', undefined, true);
+    expect(deps.spawnInline).toHaveBeenLastCalledWith('proc-a', '/x htop', 'sm-1', 'p-asked', undefined, true);
+  });
+
+  it('says whether a press would run a command again', () => {
+    const { handler } = setup([['proc-a', { executions: [
+      block('e1', 'p-cmd', '/x npm run build'), block('e2', 'p-shell', '/x pwsh -NoLogo'), block('e3', 'p-chat', 'claude')] }]]);
+    handler.handle({ sessionManagerId: 'sm-1', processIds: ['p-cmd', 'p-shell', 'p-chat'], reason: 'daemon-restarted' });
+    const entry = interruptions.interruptions[0];
+    expect(['p-cmd', 'p-shell', 'p-chat'].map((id) => entry.runsAgain?.(id))).toEqual([true, false, false]);
   });
 });
