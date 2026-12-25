@@ -761,12 +761,20 @@ internal sealed partial class FleetAllocations : IDisposable
     /// before the client sees its output), a quote that does not close, or any other program makes it a local run.
     /// 2026-12-21: <c>bash -c "fleet-run …"</c> from <c>bctl op start</c> held a core of the hub's 2-core default queue
     /// while its fleet-run waited for a runner, and the next such op waited behind it.
+    /// <c>env NAME=value …</c> is what it starts (its options are not read: booked). 2026-12-25: a fleet-run started through
+    /// it was wrapped, and the folder's max-time ended it after 28 minutes in a runner's queue.
     /// </summary>
     internal static bool BookedElsewhere(string command, IReadOnlyList<string>? args)
     {
         var program = ActivityClassifier.ProgramName(command)?.ToLowerInvariant();
         if (program is null) return false;
         if (BookingClients.Contains(program)) return true;
+        if (program == "env" && args is not null)
+        {
+            var e = 0;
+            while (e < args.Count && IsAssignment(args[e])) e++;
+            return e < args.Count && BookedElsewhere(args[e], args.Skip(e + 1).ToArray());
+        }
         if (!Shells.Contains(program) || args is null) return false;
         var i = 0;
         while (i < args.Count && args[i].StartsWith('-') && !IsCommandFlag(args[i])) i++;
@@ -787,8 +795,7 @@ internal sealed partial class FleetAllocations : IDisposable
         foreach (var words in commands)
         {
             var w = 0;
-            while (w < words.Count && IsAssignment(words[w])) w++;
-            while (w < words.Count && words[w] is "exec" or "time" or "command") w++;
+            while (w < words.Count && (IsAssignment(words[w]) || words[w] is "exec" or "time" or "command" or "env")) w++;
             if (w >= words.Count) continue;                              // only assignments: rc=$?
             var name = words[w];
             var slash = name.LastIndexOf('/');
@@ -797,12 +804,12 @@ internal sealed partial class FleetAllocations : IDisposable
             else if (!NoWork.Contains(name)) return false;
         }
         return client;
+    }
 
-        static bool IsAssignment(string word)
-        {
-            var eq = word.IndexOf('=');
-            return eq > 0 && word[..eq].All(c => char.IsAsciiLetterOrDigit(c) || c == '_') && !char.IsAsciiDigit(word[0]);
-        }
+    private static bool IsAssignment(string word)
+    {
+        var eq = word.IndexOf('=');
+        return eq > 0 && word[..eq].All(c => char.IsAsciiLetterOrDigit(c) || c == '_') && !char.IsAsciiDigit(word[0]);
     }
 
     /// <summary>
