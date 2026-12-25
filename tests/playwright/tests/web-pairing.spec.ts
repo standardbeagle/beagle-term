@@ -11,7 +11,7 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, createReadStream, existsSync, ftruncateSync, openSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, copyFileSync, createReadStream, existsSync, ftruncateSync, openSync, writeFileSync, writeSync } from 'node:fs';
 import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -66,16 +66,18 @@ test.afterAll(async () => {
  */
 async function flakyNetwork(cutAfter: number) {
   const files: { range?: string; ifRange?: string; status?: number; contentRange?: string }[] = [];
+  const views: typeof files = [];
   const server = http.createServer((req, res) => {
     const to = new URL(req.url!);
     if (to.port !== String(port)) return void res.destroy();
-    const file = to.pathname.startsWith('/api/files/download/file/') ? {} as (typeof files)[number] : null;
+    const saved = to.pathname.startsWith('/api/files/download/file/');
+    const file = saved || to.pathname.startsWith('/api/files/view/file/') ? {} as (typeof files)[number] : null;
     if (file) {
       file.range = req.headers.range;
       file.ifRange = req.headers['if-range'] as string | undefined;
-      files.push(file);
+      (saved ? files : views).push(file);
     }
-    const cut = file && files.length === 1;
+    const cut = saved && files.length === 1;
     const up = http.request({ host: to.hostname, port: to.port, method: req.method, path: to.pathname + to.search, headers: req.headers }, (from) => {
       if (file) {
         file.status = from.statusCode;
@@ -112,12 +114,40 @@ async function flakyNetwork(cutAfter: number) {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   return {
     files,
+    views,
     address: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     close: () => {
       server.close();
       server.closeAllConnections();
     }
   };
+}
+
+/** Files a phone shows without saving them, and a program that stands in their folder. */
+function filesToShow(dir: string): string {
+  copyFileSync(path.join(__dirname, '../fixtures/clip.webm'), path.join(dir, 'clip.webm'));
+  writeFileSync(path.join(dir, 'broken.mp4'), 'no video at all');
+  // Above what the phone draws itself (10 MB): 2100 x 2100, one colour.
+  const side = 2100;
+  const bmp = Buffer.alloc(54 + side * side * 3, 0x90);
+  bmp.fill(0, 0, 54);
+  bmp.write('BM');
+  bmp.writeUInt32LE(bmp.length, 2);
+  bmp.writeUInt32LE(54, 10);
+  bmp.writeUInt32LE(40, 14);
+  bmp.writeInt32LE(side, 18);
+  bmp.writeInt32LE(side, 22);
+  bmp.writeUInt16LE(1, 26);
+  bmp.writeUInt16LE(24, 28);
+  writeFileSync(path.join(dir, 'large.bmp'), bmp);
+  writeFileSync(path.join(dir, 'drawing.svg'),
+    '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200" fill="teal"/><circle cx="150" cy="100" r="60" fill="gold"/></svg>');
+  writeFileSync(path.join(dir, 'report.html'),
+    `<!doctype html><style>body{font:20px sans-serif;background:#eef}</style><h1>Größe</h1><p id="p">as written</p>
+<script>document.getElementById('p').textContent = 'changed by a script'</script>`);
+  const stand = path.join(dir, 'stand.cjs');
+  writeFileSync(stand, `process.chdir(${JSON.stringify(dir)});`);
+  return stand;
 }
 
 async function sha256(file: string): Promise<string> {
@@ -140,7 +170,8 @@ async function closeSettings(page: Page) {
 test('a phone pairs with a code, is allowed on the desktop, and a revoked phone is cut off', async ({ localPage: desktop, browser }, testInfo) => {
   test.setTimeout(180_000);
   // A real terminal, for the paired phone's list.
-  await runCommand(desktop, '/x node -i');
+  const shown = testTempDir('show');
+  await runCommand(desktop, `/x node -r ${filesToShow(shown.path)} -i`);
   await expect(desktop.locator('.desktop-content:not(.hidden) .xterm').last()).toContainText('Welcome to Node.js', { timeout: 30_000 });
   await openRemoteAccess(desktop);
   await desktop.getByTestId('remote-pair-code').click();
@@ -227,6 +258,62 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
       expect(network.files[1].ifRange).toMatch(/^"[^"]+"$/);
       expect(network.files[1].contentRange).toMatch(new RegExp(`^bytes [1-9]\\d*-${size + 4}/${size + 5}$`));
       await expect(sheet.getByTestId('mobile-files-status')).toHaveAttribute('data-kind', 'done', { timeout: 15_000 });
+
+      // Files that are looked at, not saved: from the web host's own address too, the only one this phone reaches.
+      await sheet.getByTestId('mobile-files-browse').tap();
+      const files = phone.getByTestId('mobile-file-browser');
+      const open = async (name: string) => {
+        const back = files.getByTestId('file-viewer-back');
+        if (await back.isVisible()) await back.tap();
+        await files.locator(`[data-testid="file-browser-entry"][data-name="${name}"]`).tap({ timeout: 30_000 });
+      };
+      const shot = (name: string) => phone.screenshot({ path: testInfo.outputPath(`phone-${name}.png`) });
+      const width = (id: string) => files.getByTestId(id).evaluate((el) => (el as HTMLImageElement).naturalWidth);
+
+      await open('clip.webm');
+      const video = files.getByTestId('file-viewer-video');
+      await expect.poll(() => video.evaluate((el) => (el as HTMLVideoElement).videoWidth), { timeout: 30_000 }).toBe(320);
+      // Played, and gone to a later place.
+      await video.evaluate(async (el) => {
+        const v = el as HTMLVideoElement;
+        v.muted = true;
+        await v.play();
+        v.pause();
+        const there = new Promise((done) => v.addEventListener('seeked', done, { once: true }));
+        v.currentTime = 2;
+        await there;
+      });
+      expect(await video.evaluate((el) => (el as HTMLVideoElement).currentTime)).toBeCloseTo(2, 1);
+      expect(network.views.every((v) => v.status === 206 && /^bytes \d+-\d+\/\d+$/.test(v.contentRange ?? ''))).toBe(true);
+      await shot('video');
+
+      await open('large.bmp');
+      await expect.poll(() => width('file-viewer-picture'), { timeout: 30_000 }).toBe(2100);
+      await open('drawing.svg');
+      await expect.poll(() => width('file-viewer-picture'), { timeout: 30_000 }).toBe(300);
+      await shot('drawing');
+
+      await open('report.html');
+      const report = files.getByTestId('file-viewer-page').contentFrame();
+      await expect(report.getByRole('heading')).toHaveText('Größe', { timeout: 30_000 });
+      await expect(report.locator('#p')).toHaveText('as written'); // no script ran
+      await shot('page');
+      // As wide as an Android phone.
+      const size390 = phone.viewportSize()!;
+      await phone.setViewportSize({ width: 412, height: 800 });
+      await shot('page-android');
+      await phone.setViewportSize(size390);
+      const address = await files.getByTestId('file-viewer-page').getAttribute('src');
+      await files.getByTestId('file-viewer-as-text').tap();
+      await expect(files.getByTestId('mobile-code-view')).toContainText('changed by a script', { timeout: 30_000 });
+      // Left: its address is dead.
+      await expect.poll(() => phone.evaluate(async (a) => (await fetch(a!)).status, address)).toBe(410);
+
+      await open('broken.mp4');
+      await expect(files.getByTestId('file-viewer-unshown')).toBeVisible({ timeout: 30_000 });
+      await shot('unshown');
+      await files.getByTestId('file-viewer-save').tap();
+      await expect(sheet.getByTestId('mobile-files-path')).toHaveValue(/broken\.mp4$/);
     } finally {
       dir.dispose();
     }
@@ -253,5 +340,6 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
     await phoneContext.close();
     network.close();
     await closeSettings(desktop);
+    shown.dispose();
   }
 });
