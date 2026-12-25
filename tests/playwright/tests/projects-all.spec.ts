@@ -38,7 +38,7 @@ if (SCENE_FILE) {
     ['heldBack', (f) => f.getByTestId('plan-caution').getByText('read again from')],
     ['firstRead', (f) => f.getByTestId('plan-caution').getByText('still being read')],
     ['longTitles', (f) => f.getByTestId('plan-say')],
-    ['many', (f) => f.getByTestId('plan-resting').first()],
+    ['many', (f) => f.getByText('Nothing open:')],
     ['noSources', (f) => f.getByRole('list', { name: 'Machines' }).getByText('laptop')],
     ['empty', (f) => f.getByText('No projects yet')]
   ];
