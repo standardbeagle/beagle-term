@@ -252,6 +252,20 @@ func TestFleetStats_ShowsFleetFaultsApartFromVerdicts_AndTheirCauses(t *testing.
 	}
 }
 
+func TestFleetStats_OverTwoYears_SaysWhichYearADayIsIn(t *testing.T) {
+	reply := strings.NewReplacer(`"from":"2026-12-04"`, `"from":"2025-12-04"`, `"days":[],"total"`, `"days":[{"date":"2025-12-04","runs":1,"kinds":{}}],"total"`).Replace(statsOutcomeReply)
+	f := &fakeFleet{replies: map[string][]string{"fleet.stats": {reply}}}
+	cli, out, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"stats", "--days", "366"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	for _, want := range []string{"Fleet runs Thu 4 Dec 2025 to Fri 4 Dec 2026 (UTC)", "  Thu 4 Dec 2025      1 ", "  total              40 "} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("stats lacks %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestFleetStats_Json_IsTheDaemonsAnswer_AndABadDaysIsRefused(t *testing.T) {
 	f := &fakeFleet{replies: map[string][]string{"fleet.stats": {statsReply}}}
 	cli, out, _ := newFleetCLI(f)

@@ -1084,12 +1084,12 @@ var trendWords = map[string]string{
 }
 
 func renderFleetStats(w io.Writer, s fleetRunStats) {
-	fmt.Fprintf(w, "Fleet runs %s to %s (%s)\n", statsDay(s.From), statsDay(s.To), s.TimeZone)
+	fmt.Fprintf(w, "Fleet runs %s to %s (%s)\n", statsDay(s.From, s.yearly()), statsDay(s.To, s.yearly()), s.TimeZone)
 	if missing := missingWork(s); len(missing) > 0 {
 		fmt.Fprintf(w, "Missing recent work: %s\n", strings.Join(missing, "; "))
 	}
 	fmt.Fprintln(w)
-	renderStatsDays(w, "fleet", s.Fleet)
+	renderStatsDays(w, "fleet", s.Fleet, s.yearly())
 	t := s.Trend
 	fmt.Fprintf(w, "\nTrend: %s\n", firstNonEmpty(trendWords[t.Verdict], t.Verdict))
 	if t.RunsPerDayBefore != nil && t.RunsPerDayRecent != nil {
@@ -1101,7 +1101,7 @@ func renderFleetStats(w io.Writer, s fleetRunStats) {
 	sort.SliceStable(hosts, func(i, j int) bool { return hosts[i].Host < hosts[j].Host })
 	for _, h := range hosts {
 		fmt.Fprintln(w)
-		renderStatsDays(w, h.Host, h)
+		renderStatsDays(w, h.Host, h, s.yearly())
 	}
 	fmt.Fprintf(w, "\n%d stored hours, kept %d days.\n", s.StoredHours, s.RetentionDays)
 }
@@ -1129,16 +1129,24 @@ func missingWork(s fleetRunStats) []string {
 	return out
 }
 
-// statsDay is a calendar day as bctl writes any other date ("Thu 3 Dec"). It has no instant, so no zone moves it.
-func statsDay(date string) string {
+// yearly says whether the days reach into two years, and so need theirs said: up to 400 are asked for at once.
+func (s fleetRunStats) yearly() bool {
+	return len(s.From) >= 4 && len(s.To) >= 4 && s.From[:4] != s.To[:4]
+}
+
+// statsDay is a calendar day for a person ("Thu 3 Dec", with the year when yearly). It has no instant, so no zone moves it.
+func statsDay(date string, yearly bool) string {
 	d, err := time.Parse(time.DateOnly, date)
 	if err != nil {
 		return date
 	}
+	if yearly {
+		return d.Format("Mon 2 Jan 2006")
+	}
 	return d.Format("Mon 2 Jan")
 }
 
-func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
+func renderStatsDays(w io.Writer, title string, h fleetRunHostStats, yearly bool) {
 	cores := ""
 	if h.CapacityCores != nil {
 		cores = fmt.Sprintf(" (%s cores)", trimFloat(*h.CapacityCores))
@@ -1146,7 +1154,11 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 	fmt.Fprintf(w, "%s%s\n", strings.ToUpper(title), cores)
 	// INFRA is the fleet's own failures (infra + cancelled by the system); VERDICT is failing tests, lint and builds:
 	// the work's result, a success for the fleet.
-	fmt.Fprintf(w, "  %-10s %5s %7s %6s %7s %5s %8s %8s %6s %6s %8s %8s %6s  %s\n", "DAY", "RUNS", "INFRA", "INFRA%", "VERDICT", "CANCL",
+	dayWidth := 10
+	if yearly {
+		dayWidth = 15
+	}
+	fmt.Fprintf(w, "  %-*s %5s %7s %6s %7s %5s %8s %8s %6s %6s %8s %8s %6s  %s\n", dayWidth, "DAY", "RUNS", "INFRA", "INFRA%", "VERDICT", "CANCL",
 		"CPU-H", "BOOKED-H", "BK/CPU", "BK/MEM", "P50", "P90", "UTIL", "KINDS")
 	unsplit := false
 	row := func(label string, d fleetRunDay) {
@@ -1156,12 +1168,12 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 			infra += fmt.Sprintf("+%d?", old)
 			unsplit = true
 		}
-		fmt.Fprintf(w, "  %-10s %5d %7s %6s %7d %5d %8s %8s %6s %6s %8s %8s %6s  %s\n", label, d.Runs, infra, statsPct(d.InfraFailureRate),
+		fmt.Fprintf(w, "  %-*s %5d %7s %6s %7d %5d %8s %8s %6s %6s %8s %8s %6s  %s\n", dayWidth, label, d.Runs, infra, statsPct(d.InfraFailureRate),
 			d.Verdicts, d.Cancelled, trimFloat(d.CPUHours), trimFloat(d.BookedCoreHours), statsRatio(d.BookedOverUsedCores),
 			statsRatio(d.BookedOverPeakMem), statsSecs(d.WaitP50Seconds), statsSecs(d.WaitP90Seconds), statsPct(d.Utilisation), statsKinds(d.Kinds))
 	}
 	for _, d := range h.Days {
-		row(statsDay(d.Date), d)
+		row(statsDay(d.Date, yearly), d)
 	}
 	row("total", h.Total)
 	if len(h.Total.InfraCauses) > 0 {
