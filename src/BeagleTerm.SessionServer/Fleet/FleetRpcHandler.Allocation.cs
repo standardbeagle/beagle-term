@@ -155,7 +155,6 @@ internal sealed partial class FleetRpcHandler
     /// </summary>
     private async Task OveruseReplyAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (Allocations!.Overuse is not { } overuse) { await FailAsync(client, request, "not-here", ct); return; }
         var pid = CallerIdentity.Of(client, request).ProcessId;
         string? relayedPid = null;
         var by = pid is not null ? _nameOf(pid) ?? pid
@@ -169,12 +168,13 @@ internal sealed partial class FleetRpcHandler
         // The same answers, about a lease that looks stuck.
         if (incident?.StartsWith(FleetStuckLeases.IncidentPrefix, StringComparison.Ordinal) == true)
         {
-            var said = Allocations.StuckLeases?.Reply(incident, request.GetStringParam("action"), request.GetStringParam("note"), by, pid ?? relayedPid)
+            var said = Allocations!.StuckLeases?.Reply(incident, request.GetStringParam("action"), request.GetStringParam("note"), by, pid ?? relayedPid)
                 ?? new FleetOveruse.ReplyOutcome(false, "not-found");
             if (!said.Ok) await FailAsync(client, request, said.Reason switch { "not-found" => "no-incident", "not-yours" => "not-yours", _ => "bad-request" }, ct);
             else await client.ReplyAsync(request, new { incident, stage = said.Stage, open = said.Open }, ct);
             return;
         }
+        if (Allocations!.Overuse is not { } overuse) { await FailAsync(client, request, "not-here", ct); return; }
         var outcome = overuse.Reply(incident, request.GetStringParam("action"), request.GetStringParam("note"), by);
         if (!outcome.Ok) { await FailAsync(client, request, outcome.Reason == "not-found" ? "no-incident" : "bad-request", ct); return; }
         await client.ReplyAsync(request, new { incident, stage = outcome.Stage, open = outcome.Open }, ct);
