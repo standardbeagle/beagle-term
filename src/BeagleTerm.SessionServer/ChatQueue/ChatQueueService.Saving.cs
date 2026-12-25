@@ -24,7 +24,8 @@ internal sealed partial class ChatQueueService
     /// <summary>What a live upgrade cannot hand on now, for the user, or null: tried once more within <paramref name="tryFor"/>.</summary>
     public string? NotSaved(TimeSpan tryFor)
     {
-        if (!_chats.Values.Any(IsBehind) || (tryFor > TimeSpan.Zero && SaveAll(lastBeforeHandover: false, tryFor))) return null;
+        if (tryFor > TimeSpan.Zero && (HasDeletes || _chats.Values.Any(IsBehind))) SaveAll(lastBeforeHandover: false, tryFor);
+        if (!_chats.Values.Any(IsBehind)) return null;
         return _chats.Values.Where(IsBehind).Select(st => st.SaveProblem).FirstOrDefault(p => p is not null) is { } why
             ? $"{HandoverNotSaved}: {why}" : HandoverNotSaved;
     }
@@ -34,13 +35,14 @@ internal sealed partial class ChatQueueService
     /// <summary>
     /// "Send anyway": the prompt goes without its record on disk, and so do the next ones until a save works, so that a full disk never
     /// ends a conversation. The file may still list what was sent: after a restart it can be there again, which the user was told.
+    /// In a queue that was paused before the save failed, only the prompt that was asked for goes.
     /// </summary>
     private async Task SendUnsavedAsync(ChatState st)
     {
         if (!CanSendUnsaved(st)) return; // saved meanwhile: it goes, or went, as any other
         st.SendUnsaved = true;
         st.SendWhenSaved = false;
-        st.Paused = null;
+        st.Paused = st.PausedBefore;
         if (st.WaitsForSave is { } id && Find(st, id) is { State: ChatQueueStates.Queued } item && !_agent.IsTurnRunning(st.ChatId))
             await TryDispatchAsync(st, item, explicitByUser: true);
         else await TryDrainAsync(st);
@@ -70,6 +72,7 @@ internal sealed partial class ChatQueueService
         }
         List<ChatQueueItem> items;
         lock (st.Items) items = [.. st.Items];
+        var wrote = false;
         try
         {
             if (items.Count > 0 || st.Persisted)
@@ -78,7 +81,7 @@ internal sealed partial class ChatQueueService
                     throw new IOException("the file still holds the prompts of the chat that continued this one");
                 await _store.SaveAsync(st.ChatId, items).ConfigureAwait(false);
                 st.Persisted = items.Count > 0;
-                st.SendUnsaved = false; // a write worked; with nothing to write, nothing is known
+                wrote = true;
                 lock (st.Items)
                 {
                     st.OnDisk.Clear();
@@ -91,6 +94,7 @@ internal sealed partial class ChatQueueService
                 st.OldQueueIds = st.OldQueueIds.Remove(id);
             }
             st.Unsaved = false;
+            if (wrote) st.SendUnsaved = false; // saving works again; with nothing to write, nothing is known
             st.WaitsForSave = null;
             st.SaveProblem = null;
             return true;
@@ -170,6 +174,8 @@ internal sealed partial class ChatQueueService
     private readonly HashSet<(string Id, bool ThreadList)> _deletes = [];
     private ITimer? _deleteRetry;
 
+    private bool HasDeletes { get { lock (_deletes) return _deletes.Count > 0; } }
+
     private void ArmDeleteRetry()
     {
         lock (_deletes)
@@ -232,6 +238,7 @@ internal sealed partial class ChatQueueService
                     await TryDrainAsync(st);
                 }
             }
+            else if (st is { Paused: ChatQueuePauses.NotSaved, PausedBefore: { } before }) st.Paused = before;
             Publish(st);
         }
         finally { st.Gate.Release(); }
@@ -243,7 +250,7 @@ internal sealed partial class ChatQueueService
     /// </summary>
     public void SaveBeforeStop(TimeSpan within)
     {
-        if (_writesHeld || !_chats.Values.Any(IsBehind)) return;
+        if (_writesHeld || !(HasDeletes || _chats.Values.Any(IsBehind))) return;
         if (!SaveAll(lastBeforeHandover: false, within)) _log?.Invoke("[queue] prompts could not be saved before the stop");
     }
 
@@ -294,6 +301,8 @@ internal sealed partial class ChatQueueService
             }
             finally { st.Gate.Release(); }
         }
+        // A closed chat's file: the next daemon would show its prompts again. It keeps nobody from going on.
+        if (!lastBeforeHandover && HasDeletes) await DeleteAgainAsync().WaitAsync(ct).ConfigureAwait(false);
         return all;
     }
 }

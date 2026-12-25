@@ -83,7 +83,14 @@ internal sealed partial class ChatQueueService : IDisposable
         public List<ChatQueueItem> Items { get; } = [];
         /// <summary>The threads this chat started, oldest first. Under the same lock as <see cref="Items"/>.</summary>
         public List<ChatThread> Threads { get; } = [];
-        public string? Paused { get; set; }
+        public string? Paused
+        {
+            get => _paused;
+            set => (_paused, PausedBefore) = (value, null);
+        }
+        private string? _paused;
+        /// <summary>What it was paused for when a failed save (<see cref="ChatQueuePauses.NotSaved"/>) took that place, and is again after it.</summary>
+        public string? PausedBefore { get; set; }
         public bool HeldForUpgrade { get; set; }
         public string? InterruptItemId { get; set; }
         public ITimer? InterruptTimer { get; set; }
@@ -743,7 +750,9 @@ internal sealed partial class ChatQueueService : IDisposable
     private static bool PauseIfAny(ChatState st, string reason)
     {
         if (st.Items.Count == 0 || st.Paused == reason) return false;
+        var before = reason == ChatQueuePauses.NotSaved ? st.Paused : null;
         st.Paused = reason;
+        st.PausedBefore = before;
         return true;
     }
 

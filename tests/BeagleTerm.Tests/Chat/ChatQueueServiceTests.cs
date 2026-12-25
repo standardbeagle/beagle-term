@@ -610,8 +610,45 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         await SavedLater(svc, Chat);
         await WaitFor(() => LastPublished().SaveProblem is null); // said after it was decided what goes
         Assert.Empty(_agent.Sent);
+        Assert.Equal(ChatQueuePauses.Stopped, svc.Snapshot(Chat).Paused);
         await svc.ApplyAsync(Chat, "resume", null, null);
         Assert.Equal(["a"], _agent.Sent);
+    }
+
+    /// <summary>"Send anyway" is about the prompt that was asked for: the rest of a queue the user stopped stays stopped.</summary>
+    [Fact]
+    public async Task SendAnyway_InAStoppedQueue_SendsOnlyThePromptAskedFor()
+    {
+        using var svc = NewService(persistent: true);
+        _agent.Running = true;
+        var id = Id(await svc.ApplyAsync(Chat, "add", "a", null), 0);
+        await svc.ApplyAsync(Chat, "add", "b", null);
+        await svc.OnUserStopAsync(Chat);
+        _agent.Running = false;
+        BlockWrites(Chat);
+        Assert.Equal(ChatQueuePauses.NotSaved, (await svc.ApplyAsync(Chat, "sendNow", null, id)).Paused);
+
+        await svc.ApplyAsync(Chat, "sendUnsaved", null, null);
+        Assert.Equal(["a"], _agent.Sent);
+        await EndTurn(svc, AgentTurnOutcomes.Done);
+        Assert.Equal(["a"], _agent.Sent);
+        Assert.Equal(ChatQueuePauses.Stopped, svc.Snapshot(Chat).Paused);
+    }
+
+    /// <summary>The new file takes it, only the old one cannot go: pressing it works there too.</summary>
+    [Fact]
+    public async Task SendAnyway_WhileOnlyTheOldFileIsHeld_SendsThePrompt()
+    {
+        var (svc, inTheWay) = await RestartedButNotSaved(contextRestored: true);
+        using var _ = svc;
+        Directory.CreateDirectory(Path.ChangeExtension(_store!.PathFor(ChatQueueStore.Kind, "old-chat"), ".archive"));
+        Directory.Delete(inTheWay);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await WaitFor(() => _store.Exists(ChatQueueStore.Kind, "new-chat"));
+        Assert.Empty(_agent.Sent);
+
+        await svc.ApplyAsync("new-chat", "sendUnsaved", null, null);
+        Assert.Equal(["next"], _agent.Sent);
     }
 
     [Fact]
@@ -764,6 +801,28 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
             _time.Advance(TimeSpan.FromMinutes(1));
             return !File.Exists(held) && !_store.Exists(ChatQueueStore.Kind, Chat);
         });
+    }
+
+    /// <summary>The next daemon would show the closed chat's prompts again, so its file is tried once more before that.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AClosedChat_WhoseFileWasHeld_IsDeletedBeforeTheNextDaemonReads(bool liveUpgrade)
+    {
+        using var svc = NewService(persistent: true);
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "a", null);
+        var held = Path.ChangeExtension(_store!.PathFor(ChatQueueStore.Kind, Chat), ".archive");
+        Directory.CreateDirectory(held);
+        await Assert.ThrowsAnyAsync<Exception>(() => svc.ForgetAsync(Chat));
+
+        Assert.Null(svc.NotSaved(TestTimeouts.Hang)); // still held: it keeps no upgrade waiting
+        Directory.Delete(held);
+        await File.WriteAllTextAsync(held, "older prompts");
+        if (liveUpgrade) Assert.Null(svc.NotSaved(TestTimeouts.Hang));
+        else svc.SaveBeforeStop(TestTimeouts.Hang);
+        Assert.False(File.Exists(held));
+        Assert.Empty(OnDisk());
     }
 
     [Fact]
