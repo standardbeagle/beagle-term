@@ -59,15 +59,15 @@ describe('dockHostLines', () => {
     expect(ab.problems).toEqual(['basebox-win: did not answer in time']);
   });
 
-  it('counts agent slots and runs over every surface of the host', () => {
-    const lines = dockHostLines(fixtureSnapshot());
+  it('counts agent slots and the runs the daemon grouped over every surface of the host', () => {
+    const lines = dockHostLines(withRuns());
     const hub = lines.find((l) => l.name === 'hub')!;
     expect(hub.agents).toEqual({ used: 3, budget: 4 });
-    // r1 running + a1 admitted; r2 waiting; r4 exited counts as neither.
-    expect([hub.running, hub.waiting]).toEqual([2, 1]);
+    // r1 running, r2 waiting; a1 is an agent's slot, r4 has exited.
+    expect([hub.running, hub.waiting]).toEqual([1, 1]);
     const ab = lines.find((l) => l.name === 'basebox')!;
     expect(ab.agents).toBeNull();
-    expect([ab.running, ab.waiting]).toEqual([2, 0]); // r3 on the WSL side, the lease l1 on the Windows side
+    expect([ab.running, ab.waiting]).toEqual([2, 0]); // r3 and ci1; the lease l1 on the Windows side is no run
   });
 
   it('says, never hides, that a surface tman cannot measure counts its bookings only', () => {
@@ -93,7 +93,7 @@ describe('dockHostLines', () => {
 
   it('says the whole line in words, for its accessible name and tooltip', () => {
     const lines = dockHostLines(fixtureSnapshot({ usage }));
-    expect(dockHostLineLabel(lines[0])).toBe('hub, ok, CPU 40%, memory 50%, agents 3 of 4, 2 running, 1 waiting');
+    expect(dockHostLineLabel(lines[0])).toBe('hub, ok, CPU 40%, memory 50%, agents 3 of 4, 0 running, 0 waiting');
     expect(dockHostLineLabel(lines.find((l) => l.name === 'buildhost3')!))
       .toBe('buildhost3, unreachable, 0 running, 0 waiting. buildhost3: ssh: connect to host buildhost3 port 22: timed out');
     // A surface that is off by design does not make its host look broken.

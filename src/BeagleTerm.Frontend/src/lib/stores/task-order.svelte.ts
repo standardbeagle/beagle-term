@@ -27,13 +27,20 @@ function createTaskOrderStore() {
   /** Persist only once the stored value has arrived, so a default never overwrites it. */
   let loaded = false;
   let lifetime: AbortController | null = null;
+  let loading = false;
+  /** Desktops ordered or forgotten before the stored value arrived: these stand, the stored ones join them. */
+  const touched = new Set<string>();
 
   function persist(): void {
     if (loaded) send('ui:pref:set', { key: KEY_TASK_ORDER, value: JSON.stringify(byDesktop) });
   }
 
-  function set(next: Record<string, string[]>): void {
+  function set(desktopId: string, next: Record<string, string[]>): void {
     byDesktop = next;
+    if (!loaded) {
+      touched.add(desktopId);
+      load();
+    }
     flushSync();
     persist();
   }
@@ -47,15 +54,15 @@ function createTaskOrderStore() {
   function reorder(desktopId: string, ids: readonly string[]): void {
     const clean = ids.filter((id, i) => typeof id === 'string' && ids.indexOf(id) === i);
     if ((byDesktop[desktopId] ?? []).join('\u001f') === clean.join('\u001f')) return;
-    set({ ...byDesktop, [desktopId]: clean });
+    set(desktopId, { ...byDesktop, [desktopId]: clean });
   }
 
   /** The desktop is gone (shut down): its order goes with it. */
   function forgetDesktop(desktopId: string): void {
-    if (!(desktopId in byDesktop)) return;
+    if (!(desktopId in byDesktop) && loaded) return;
     const next = { ...byDesktop };
     delete next[desktopId];
-    set(next);
+    set(desktopId, next);
   }
 
   function applyStored(value: string | null): void {
@@ -65,11 +72,11 @@ function createTaskOrderStore() {
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
       const next: Record<string, string[]> = {};
       for (const [desktopId, ids] of Object.entries(parsed as Record<string, unknown>)) {
-        if (!Array.isArray(ids)) continue;
+        if (!Array.isArray(ids) || touched.has(desktopId)) continue;
         const clean = ids.filter((id): id is string => typeof id === 'string');
         if (clean.length > 0) next[desktopId] = clean;
       }
-      byDesktop = next;
+      byDesktop = { ...next, ...byDesktop };
       flushSync();
     } catch {
       // A corrupt entry reads as "no order", never as a crash on startup.
@@ -78,12 +85,24 @@ function createTaskOrderStore() {
 
   function initialize(): void {
     cleanup();
-    const controller = new AbortController();
-    lifetime = controller;
+    lifetime = new AbortController();
+    load();
+  }
+
+  /** Asks for the stored value; again at the next change when it did not answer. */
+  function load(): void {
+    const controller = lifetime;
+    if (!controller || loading) return;
+    loading = true;
     void loadUiPrefs([KEY_TASK_ORDER], (_key, value) => applyStored(value), {
       signal: controller.signal, label: 'task-order'
     }).then((complete) => {
-      if (complete && !controller.signal.aborted) loaded = true;
+      if (controller.signal.aborted) return;
+      loading = false;
+      if (!complete) return;
+      loaded = true;
+      if (touched.size > 0) persist();
+      touched.clear();
     });
   }
 
@@ -91,6 +110,8 @@ function createTaskOrderStore() {
     lifetime?.abort();
     lifetime = null;
     loaded = false;
+    loading = false;
+    touched.clear();
     byDesktop = {};
   }
 

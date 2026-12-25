@@ -9,7 +9,7 @@ test.beforeEach(async ({ localPage }) => { await resetAppState(localPage); });
 // A panel is part of the desktop: leave none for the next spec.
 test.afterEach(async ({ localPage }) => { await resetAppState(localPage); });
 
-test('Preview rebase shows the conflict beside the branch as it is, and changes nothing', async ({ localPage: page, tempDir }) => {
+test('Preview rebase shows the result beside the branch as it is, can be edited, and changes nothing', async ({ localPage: page, tempDir }) => {
   const repo = tempDir.path;
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
   const commit = (file: string, text: string, message: string) => {
@@ -53,6 +53,26 @@ test('Preview rebase shows the conflict beside the branch as it is, and changes 
   const shot = test.info().outputPath('rebase-preview.png');
   await view.screenshot({ path: shot });
   await test.info().attach('rebase-preview', { path: shot, contentType: 'image/png' });
+
+  // Edited: the conflicting commit goes to the bottom, then out.
+  await after.getByRole('button', { name: /Sort the list/ }).click();
+  await page.keyboard.press('Alt+j');
+  await expect(after.getByRole('button')).toHaveText([/Explain the filter/, /Add a filter/, /Sort the list.*Conflict in list\.txt/s]);
+  await page.keyboard.press('d');
+  await expect(view.getByRole('heading', { name: '3 commits become 2 on top of main' })).toBeVisible();
+  await expect(view.locator('[data-cell=conflicts]')).toContainText('None');
+  await expect(after.getByRole('button', { name: /Add a filter/ })).toBeFocused();
+  const editedShot = test.info().outputPath('rebase-edited.png');
+  await view.screenshot({ path: editedShot });
+  await test.info().attach('rebase-edited', { path: editedShot, contentType: 'image/png' });
+  await page.keyboard.press('Control+z');
+  await expect(view.locator('[data-cell=conflicts]')).toContainText('1');
+  await page.keyboard.press('Control+Shift+z');
+  await expect(view.locator('[data-cell=conflicts]')).toContainText('None');
+
+  // The host keeps the draft: it is there after the window was loaded again.
+  await page.reload();
+  await expect(view.getByRole('heading', { name: '3 commits become 2 on top of main' })).toBeVisible({ timeout: 60_000 });
 
   expect(state()).toBe(before);
   expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('not committed\n');

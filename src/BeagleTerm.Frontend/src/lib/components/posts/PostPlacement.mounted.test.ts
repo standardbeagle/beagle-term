@@ -46,6 +46,7 @@ vi.mock('$lib/stores/rpc', async (orig) => ({
 import { mount, unmount, tick, flushSync } from 'svelte';
 import SurfaceStrip from '$lib/components/surfaces/SurfaceStrip.svelte';
 import NoticeColumn from '$lib/components/NoticeColumn.svelte';
+import PostCard from '$lib/components/posts/PostCard.svelte';
 import InterviewPopup from '$lib/components/surfaces/interview/InterviewPopup.svelte';
 import { notices } from '$lib/stores/posts.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
@@ -166,6 +167,22 @@ describe('where a post may show', () => {
     await settle();
     expect(document.querySelectorAll('[data-testid="post-card"]')).toHaveLength(1);
     expect(document.querySelector<HTMLElement>('[data-testid="post-card"]')!.dataset.owner).toBe('p-a');
+  });
+
+  it('beside options, a notice says the field for the user\'s own words is optional; with nothing to choose it does not', async () => {
+    const question = (options: unknown[]) => ({ question: { options, multiple: false, freeText: true } });
+    await listed([
+      post('choose', 'p-a', question([{ id: 'ship', label: 'Ship it' }])),
+      post('words', 'p-a', question([]))
+    ]);
+    const optional = async (id: string) => {
+      const target = render(PostCard, { post: notices.all.find((p) => p.id === id)! });
+      await settle();
+      expect(target.querySelector('[data-testid="post-reply"]')).not.toBeNull();
+      return target.querySelectorAll('.reply [data-testid="optional-mark"]').length;
+    };
+    expect(await optional('choose')).toBe(1);
+    expect(await optional('words')).toBe(0);
   });
 
   it("another agent's question beside a terminal never counts on that terminal's marker", async () => {

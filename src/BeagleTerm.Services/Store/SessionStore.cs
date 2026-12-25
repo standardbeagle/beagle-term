@@ -1,5 +1,4 @@
 using Microsoft.Data.Sqlite;
-using BeagleTerm.Utilities;
 using System.Text.Json;
 
 namespace BeagleTerm.Store;
@@ -19,27 +18,25 @@ public sealed partial class SessionStore : IDisposable
     private bool _disposed;
 
     /// <summary>
-    /// Creates a SessionStore for THIS INSTANCE — <c>~/.config/beagleterm/sessions.db</c> by
-    /// default, or <c>~/.config/beagleterm/instances/&lt;name&gt;/sessions.db</c> when the process
-    /// was given an instance name. See <see cref="BeagleTermPaths"/>.
-    ///
-    /// <para>
-    /// Tests must NOT use this constructor: it opens the developer's real database and runs
-    /// migrations against it. That is not hypothetical — two `ServiceContainer` tests reached it
-    /// and quietly upgraded the live database on every gate run, which only became visible when a
-    /// migration first dropped a table. Pass an explicit path.
-    /// </para>
+    /// Creates a SessionStore at the specified database path.
+    /// Opens the connection, enables WAL mode, and runs pending migrations.
     /// </summary>
-    public SessionStore()
-        : this(BeagleTermPaths.SessionDatabasePath)
+    public SessionStore(string dbPath) : this(dbPath, verify: false, everyPage: false, mayBeNew: true)
     {
     }
 
     /// <summary>
-    /// Creates a SessionStore at the specified database path.
-    /// Opens the connection, enables WAL mode, and runs pending migrations.
+    /// Opens the store after checking the file (<see cref="StoreCheck"/>) and that it takes writes. Throws what is wrong and
+    /// leaves the file as it was. <see cref="SessionStoreOpener"/> decides what follows.
     /// </summary>
-    public SessionStore(string dbPath)
+    /// <param name="everyPage">Read all of it, however large.</param>
+    /// <param name="mayBeNew">See <see cref="StoreCheck.Run"/>.</param>
+    internal static SessionStore OpenVerified(string dbPath, bool everyPage, bool mayBeNew) => new(dbPath, verify: true, everyPage, mayBeNew);
+
+    /// <summary>This process uses the file: nobody moves it aside meanwhile.</summary>
+    private readonly IDisposable? _hold;
+
+    private SessionStore(string dbPath, bool verify, bool everyPage, bool mayBeNew)
     {
         var dir = Path.GetDirectoryName(dbPath);
         if (dir is not null && !Directory.Exists(dir))
@@ -65,9 +62,32 @@ public sealed partial class SessionStore : IDisposable
             DefaultTimeout = BusyTimeoutSeconds,
         }.ToString();
 
+        _hold = StoreHold.Share(dbPath);
         _connection = new SqliteConnection(connectionString);
-        _connection.Open();
+        // Whatever fails below, the file is released: the caller gets the exception, not a handle it could dispose.
+        try
+        {
+            _connection.Open();
+            // SQLite opens a file it may not write read-only, without an error. Asked before the first read: that would make a
+            // -wal and -shm as read-only as the file, and they would keep refusing once the user has put the file right.
+            if (verify && StoreCheck.IsReadOnly(_connection)) throw new SqliteException($"{dbPath} was opened read-only", 8);
+            // Before anything can write: a file that is not ours to judge, or broken, is left as it was found.
+            if (verify) StoreCheck.Run(_connection, everyPage || new FileInfo(dbPath) is not { Exists: true, Length: > StoreCheck.MaxBytesAtStart }, mayBeNew);
+            Configure();
+            // Whether another program holds the write lock.
+            if (verify) Execute("BEGIN IMMEDIATE; ROLLBACK");
+            RunMigrations();
+            if (verify) StoreCheck.KeepWalOnClose(_connection, false);
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
 
+    private void Configure()
+    {
         Execute("PRAGMA journal_mode = WAL");
         // NORMAL, not the default FULL: under WAL, FULL fsyncs the log on EVERY commit (measured
         // 7.7 ms per history insert, 1.2 ms with NORMAL), while NORMAL fsyncs only
@@ -81,18 +101,6 @@ public sealed partial class SessionStore : IDisposable
         // SQLite's own wait on a locked database, so the wait is a blocked call rather than the
         // driver's retry loop. Matches DefaultTimeout above.
         Execute($"PRAGMA busy_timeout = {BusyTimeoutSeconds * 1000}");
-
-        try
-        {
-            RunMigrations();
-        }
-        catch
-        {
-            // A store that failed to open must not keep the file locked: the caller gets the
-            // exception, not a handle it could dispose.
-            Dispose();
-            throw;
-        }
     }
 
     /// <summary>How long a statement waits on a database locked by another process (see the constructor).</summary>
@@ -995,6 +1003,7 @@ public sealed partial class SessionStore : IDisposable
             _disposed = true;
             _connection.Close();
             _connection.Dispose();
+            _hold?.Dispose();
         }
     }
 

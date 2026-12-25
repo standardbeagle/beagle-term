@@ -106,6 +106,22 @@ describe('preference store: the load gate', () => {
     expect(sets()).toEqual([{ key: 'pref.w.view', value: '"tiles"' }]);
   });
 
+  it('a value edited as a whole is written only over one that was read, and a refusal reads it again', async () => {
+    const store = createPreferenceStore();
+    store.contribute(VIEW);
+    expect(store.mayReplace('w.view')).toBe(true); // nothing is persisted here at all
+    store.ensureLoaded();
+    expect(store.mayReplace('w.view')).toBe(false);
+    const first = loads.get('pref.w.view')!;
+    await first.fail();
+    expect(store.isLoaded('w.view')).toBe(true);
+    expect(store.mayReplace('w.view')).toBe(false);
+    expect(loads.get('pref.w.view')).not.toBe(first);
+    await loads.get('pref.w.view')!.answer('"grid"');
+    expect(store.mayReplace('w.view')).toBe(true);
+    expect(store.get('w.view')).toBe('grid');
+  });
+
   it('a failed read still opens the gate, keeping the default', async () => {
     const store = createPreferenceStore();
     const view = store.contribute(VIEW);

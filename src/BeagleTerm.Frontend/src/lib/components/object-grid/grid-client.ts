@@ -48,34 +48,54 @@ export async function planEdit(
   return outcome.value ?? { editable: false, reason: 'No answer' };
 }
 
-/** The desktop process that produced rows of `sessionManagerId`: on the active desktop first. */
-async function producingProcess(sessionManagerId: string | undefined) {
-  const { desktopStore } = await import('$lib/stores/desktop.svelte');
-  const desktops = desktopStore.desktops;
+/** Where rows of `sessionManagerId` came from, on the active desktop first: a process, or another machine of a console. */
+async function producer(sessionManagerId: string | undefined) {
+  const [{ desktopStore }, { consoleStore }] = await Promise.all([import('$lib/stores/desktop.svelte'), import('$lib/stores/console.svelte')]);
   const active = desktopStore.activeDesktop;
-  const ordered = active ? [active, ...desktops.filter(d => d.id !== active.id)] : desktops;
-  for (const desktop of ordered) {
-    const proc = desktop.processes.find(p => sessionManagerId && p.sessionManagerId === sessionManagerId);
-    if (proc) return { desktopStore, desktopId: desktop.id, processId: proc.id };
+  const ordered = active ? [active, ...desktopStore.desktops.filter(d => d.id !== active.id)] : desktopStore.desktops;
+  for (const desktop of sessionManagerId ? ordered : []) {
+    for (const proc of desktop.processes) {
+      if (proc.sessionManagerId === sessionManagerId) return { desktopStore, consoleStore, from: { desktopId: desktop.id, proc } };
+      const shell = consoleStore.machineShellsOf(proc.id).find(s => s.sessionManagerId === sessionManagerId);
+      if (shell) return { desktopStore, consoleStore, from: { desktopId: desktop.id, proc, shell } };
+    }
   }
-  return { desktopStore, desktopId: active?.id ?? null, processId: null };
+  return { desktopStore, consoleStore, from: null };
 }
 
-/** Runs a confirmed command on the session that produced the rows (as typed: history, transcript, its own block). */
+/**
+ * Runs a confirmed command on the session that produced the rows (as typed: history, transcript, its own block).
+ * False when that session is on no desktop any more: the line was made for that machine, and the tab in front may be
+ * another one. Only a line that names no session goes to the tab in front.
+ */
 export async function runOnProducer(sessionManagerId: string | undefined, command: string): Promise<boolean> {
-  const { desktopStore, desktopId, processId } = await producingProcess(sessionManagerId);
-  if (!desktopId || !processId) {
+  const { desktopStore, from } = await producer(sessionManagerId);
+  if (!from) {
+    if (sessionManagerId) return false;
     desktopStore.execute(command, false);
     return true;
   }
-  return desktopStore.executeOn({ desktopId, processId }, command, false);
+  const { desktopId, proc, shell } = from;
+  return desktopStore.executeOn({
+    desktopId, processId: proc.id, ...(shell ? { shell: { sessionManagerId: shell.sessionManagerId, hostKey: shell.hostKey } } : {})
+  }, command, false);
 }
 
-/** Puts `text` in the producing session's command input and gives it focus ("pipe to…"). */
-export async function prefillInput(sessionManagerId: string | undefined, text: string): Promise<void> {
-  const { desktopStore, desktopId, processId } = await producingProcess(sessionManagerId);
-  if (processId) desktopStore.setInputOf(processId, text);
-  else desktopStore.setInput(text);
+/**
+ * Puts `text` in the producing session's command input and gives it focus ("pipe to…"), with a console pointed at the
+ * machine the rows came from. False, with nothing written, when that session is gone or the console could not be pointed.
+ */
+export async function prefillInput(sessionManagerId: string | undefined, text: string): Promise<boolean> {
+  const { desktopStore, consoleStore, from } = await producer(sessionManagerId);
+  if (!from) {
+    if (sessionManagerId) return false;
+    desktopStore.setInput(text);
+  } else {
+    const hostKey = from.shell?.hostKey ?? consoleStore.machinesOf(from.proc).find(m => m.home)?.hostKey;
+    if (hostKey && consoleStore.targetOf(from.proc)?.hostKey !== hostKey && await consoleStore.setTarget(from.proc, hostKey, null)) return false;
+    desktopStore.setInputOf(from.proc.id, text);
+  }
   const { centerFocus } = await import('$lib/stores/center-focus.svelte');
-  centerFocus.request(desktopId);
+  centerFocus.request(from?.desktopId ?? desktopStore.activeDesktop?.id ?? null);
+  return true;
 }

@@ -13,11 +13,14 @@
      * unticked. It is this dialog's own state, so every question starts unticked.
      */
     offerRemember?: boolean;
-    onSubmit: (requestId: string, credential: string, remember: boolean) => void;
+    /** False when the answer could not be sent: the question is still open, and so is this dialog. */
+    onSubmit: (requestId: string, credential: string, remember: boolean) => boolean;
     onCancel: (requestId: string) => void;
+    /** The backend's wait for an answer is over. */
+    onTimeout: (requestId: string) => void;
   }
 
-  let { prompt, requestId, host = null, offerRemember = false, onSubmit, onCancel }: Props = $props();
+  let { prompt, requestId, host = null, offerRemember = false, onSubmit, onCancel, onTimeout }: Props = $props();
 
   let remember = $state(false);
 
@@ -33,24 +36,24 @@
   // The secret lives in the input element only — never in component state, a store or a log —
   // and is wiped from it the moment the dialog is answered, dismissed or torn down.
   let answered = false;
+  /** The last press never left: the window's link was down. The dialog stays usable, with what was typed. */
+  let notSent = $state(false);
 
-  function takeSecret(): string {
-    const secret = inputRef?.value ?? '';
-    if (inputRef) inputRef.value = '';
-    return secret;
+  /** Answered only once the answer is on its way: marked before, a press during a dropped link left a dialog nothing could close. */
+  function settle(sent: boolean) {
+    answered = sent;
+    notSent = !sent;
+    if (sent && inputRef) inputRef.value = '';
   }
 
   function submit() {
     if (answered) return;
-    answered = true;
-    const secret = takeSecret();
-    onSubmit(answeringId, secret, offerRemember && remember);
+    settle(onSubmit(answeringId, inputRef?.value ?? '', offerRemember && remember));
   }
 
   function cancel() {
     if (answered) return;
-    answered = true;
-    takeSecret();
+    settle(true);
     onCancel(answeringId);
   }
 
@@ -71,7 +74,9 @@
     // human 180s (CredentialPrompter.DefaultPromptTimeoutMs); cancelling at 60 took the question
     // off the screen while the connect was still waiting for an answer, so a user who was reading
     // the fingerprint lost the connect to a dialog that had already given up on them.
-    const timeout = setTimeout(cancel, 180_000);
+    const timeout = setTimeout(() => {
+      if (!answered) onTimeout(answeringId);
+    }, 180_000);
     const asked = inputRef;
     return () => {
       clearTimeout(timeout);
@@ -113,6 +118,9 @@
         Remember this password
       </label>
       <p class="remember-note">Kept in BeagleTerm's secrets for this login only, and saved only if it works. Settings &gt; Secrets forgets it.</p>
+    {/if}
+    {#if notSent}
+      <p class="remember-note" role="alert" data-testid="auth-not-sent">Not sent: BeagleTerm is reconnecting. Try again in a moment.</p>
     {/if}
     <div class="actions">
       <button type="button" class="cancel-btn" onclick={cancel}>Cancel</button>

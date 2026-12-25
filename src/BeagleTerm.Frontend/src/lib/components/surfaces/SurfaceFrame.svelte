@@ -1,4 +1,6 @@
 <script lang="ts" module>
+  import { MAX_HREF, type PageLink } from './page-links';
+
   /**
    * The document a `frame` surface runs in. The policy is the FIRST thing in the head, before any of
    * the program's markup: a page's own `<head>` cannot come earlier, and a policy met later (in the
@@ -12,33 +14,133 @@
   /**
    * What a page reaches the app through: window.beagle.action(id, values), onData(fn), data. It also tells the
    * window the page's height and scroll position, and takes a new body in place (`html`, see `swapsInPlace`) or a
-   * scroll position to return to (`scroll`) — only from the window that holds it.
+   * scroll position to return to (`scroll`). All of it goes over one port, made here and handed to the window
+   * with the load's key (frame-life.ts); `there` asks whether the page is still in its frame.
+   * What the window sends is handed on over a second channel, so the program's code never runs inside an event of that port.
    *
    * The height is the root's box, never `scrollHeight`: that is at least the frame's own viewport, so a page
    * could only ever report itself taller and its panel never shrank back after its content did.
    */
-  const BRIDGE = `(() => {
+  const bridge = (key: string) => `(() => {
+    'use strict';
+    const { port1: port, port2 } = new MessageChannel();
+    const say = port.postMessage.bind(port);
+    const { port1: relay, port2: inner } = new MessageChannel();
+    const pass = relay.postMessage.bind(relay);
+    const get = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data').get;
+    const read = get.call.bind(get);
+    const copy = structuredClone;
+    parent.postMessage({ beagle: 1, type: 'hello', key: ${JSON.stringify(key)} }, '*', [port2]);
+    // Writing the document anew drops every listener and the root: ours are put back before the program goes on.
+    const hear = addEventListener.bind(window), run = Reflect.apply, define = Object.defineProperty;
+    const box = Function.prototype.call.bind(Element.prototype.getBoundingClientRect), ceil = Math.ceil;
+    const report = () => { const root = document.documentElement; if (root) say({ beagle: 1, type: 'height', height: ceil(box(root).height) }); };
+    const sizes = new ResizeObserver(report), observe = sizes.observe.bind(sizes), forget = sizes.disconnect.bind(sizes);
+    const measure = () => {
+      forget();
+      if (document.documentElement) observe(document.documentElement);
+      if (document.body) observe(document.body);
+    };
+    const hrefOf = (a) => {
+      const href = (a.getAttribute('href') ?? a.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ?? '\\0').trim();
+      // An empty javascript: address (\`javascript:void(0)\`) belongs to a click handler of the page's, which has done the work.
+      return href === '\\0' || /^javascript:(void)?\\W*(0|null)?\\W*$/i.test(href.replace(/[\\t\\n\\r]/g, '')) ? null : href;
+    };
+    // From the event's path, so a link around a shadow root counts.
+    const linkAt = (e) => {
+      for (const at of e.composedPath()) if (at instanceof Element && at.matches('a, area') && hrefOf(at) !== null) return at;
+      return null;
+    };
+    const follow = (e, a) => {
+      const href = hrefOf(a);
+      if (href === null) return;
+      if (href[0] !== '#') {
+        if (e.isTrusted) say({ beagle: 1, type: 'link', href: href.slice(0, ${MAX_HREF + 1}), middle: e.button === 1, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey });
+        return;
+      }
+      if (e.button === 1) return;
+      let id = href.slice(1);
+      try { id = decodeURIComponent(id); } catch {}
+      const part = id && (document.getElementById(id) || document.getElementsByName(id)[0]);
+      if (part) part.scrollIntoView(); else if (!id || id === 'top') scrollTo(0, 0);
+    };
+    const followed = (e) => {
+      const a = e.defaultPrevented || e.button > 1 ? null : linkAt(e);
+      if (!a) return;
+      e.preventDefault();
+      follow(e, a);
+    };
+    // A handler of the page's that stops the event keeps it from \`followed\`; the engine would then load the address in here.
+    const later = setTimeout.bind(window);
+    const unstopped = (e) => {
+      const a = e.button > 1 ? null : linkAt(e);
+      if (!a) return;
+      const prevent = e.preventDefault.bind(e);
+      let declined = false;
+      define(e, 'preventDefault', { value: () => { declined = true; prevent(); } });
+      for (const name of ['stopPropagation', 'stopImmediatePropagation']) {
+        const stop = e[name].bind(e);
+        define(e, name, { value: () => {
+          stop();
+          if (e.defaultPrevented) return;
+          prevent();
+          later(() => { if (!declined) follow(e, a); });
+        } });
+      }
+    };
+    let top = -1;
+    const ours = [
+      ['pagehide', () => say({ beagle: 1, type: 'gone' }), true],
+      ['load', (e) => {
+        if (!e.isTrusted) return;
+        say({ beagle: 1, type: 'loaded' });
+        report();
+        measure();
+      }, true],
+      ['scroll', () => {
+        const t = Math.round(scrollY);
+        if (t !== top) { top = t; say({ beagle: 1, type: 'scroll', top: t }); }
+      }, { passive: true }],
+      // This document has no address of its own: left to the browser, "#part" would load the window's page in here.
+      // Any other link is the window's to open, and only when the user followed it (page-links.ts).
+      ['click', unstopped, true],
+      ['auxclick', unstopped, true],
+      ['click', followed, false],
+      ['auxclick', followed, false],
+      // Middle-button down would start the engine's autoscroll over a link.
+      ['mousedown', (e) => { if (e.button === 1 && linkAt(e)) e.preventDefault(); }, false],
+    ];
+    const listen = () => { for (let i = 0; i < ours.length; i++) hear(ours[i][0], ours[i][1], ours[i][2]); };
+    listen();
+    const write = Document.prototype.write;
+    for (const name of ['open', 'write', 'writeln']) {
+      const own = Document.prototype[name];
+      const ourOwn = function () {
+        if (name !== 'open') { run(write, this, ['']); listen(); }
+        try { return run(own, this, arguments); } finally { listen(); measure(); }
+      };
+      // A page may give its document one of its own, as it could before.
+      define(Document.prototype, name, {
+        get: () => ourOwn, configurable: false,
+        set(value) { define(this, name, { value, writable: true, enumerable: true, configurable: true }); },
+      });
+    }
     let data = null; const fns = [];
     window.beagle = Object.freeze({
       get data() { return data; },
       onData(fn) { if (typeof fn === 'function') { fns.push(fn); if (data !== null) fn(data); } },
-      action(id, values) { parent.postMessage({ beagle: 1, type: 'action', actionId: String(id), values: values ?? null }, '*'); },
+      action(id, values) { say({ beagle: 1, type: 'action', actionId: String(id), values: copy(values ?? null) }); },
     });
-    const root = document.documentElement;
-    addEventListener('message', (e) => {
-      if (e.source !== parent || !e.data || e.data.beagle !== 1) return;
+    port.onmessage = (e) => {
+      const m = read(e);
+      if (m.type === 'there') say({ beagle: 1, type: 'here', n: m.n }); else pass(m);
+    };
+    inner.onmessage = (e) => {
       const m = e.data;
       if (m.type === 'data') { data = m.data; for (const fn of fns) { try { fn(data); } catch (err) { console.error(err); } } }
       else if (m.type === 'html' && typeof m.html === 'string') { const top = scrollY; document.body.innerHTML = m.html; scrollTo(0, top); }
       else if (m.type === 'scroll' && typeof m.top === 'number') scrollTo(0, m.top);
-    });
-    const report = () => parent.postMessage({ beagle: 1, type: 'height', height: Math.ceil(root.getBoundingClientRect().height) }, '*');
-    let top = -1;
-    addEventListener('scroll', () => {
-      const t = Math.round(scrollY);
-      if (t !== top) { top = t; parent.postMessage({ beagle: 1, type: 'scroll', top: t }, '*'); }
-    }, { passive: true });
-    addEventListener('load', () => { report(); const ro = new ResizeObserver(report); ro.observe(root); ro.observe(document.body); });
+    };
   })();`;
 
   /**
@@ -47,9 +149,9 @@
    */
   const FRAME_STYLE = 'html{color-scheme:light dark;font:12px system-ui,sans-serif;overscroll-behavior:contain}';
 
-  export function frameDocument(html: string): string {
+  export function frameDocument(html: string, key: string): string {
     return `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}">` +
-      `<meta charset="utf-8"><script>${BRIDGE}<\/script>` +
+      `<meta charset="utf-8"><script>${bridge(key)}<\/script>` +
       `<style>${FRAME_STYLE}</style></head><body>${html}</body></html>`;
   }
 
@@ -92,10 +194,21 @@
     | { type: 'action'; actionId: string; values: Record<string, unknown> | undefined }
     | { type: 'height'; height: number }
     | { type: 'scroll'; top: number }
+    | { type: 'here'; n: number }
+    | { type: 'gone' | 'loaded' }
+    | ({ type: 'link' } & PageLink)
     | null {
     if (!raw || typeof raw !== 'object') return null;
-    const m = raw as { beagle?: unknown; type?: unknown; actionId?: unknown; values?: unknown; height?: unknown; top?: unknown };
+    const m = raw as { beagle?: unknown; type?: unknown; actionId?: unknown; values?: unknown; height?: unknown; top?: unknown; n?: unknown };
     if (m.beagle !== 1) return null;
+    if (m.type === 'here') return typeof m.n === 'number' ? { type: 'here', n: m.n } : null;
+    if (m.type === 'gone' || m.type === 'loaded') return { type: m.type };
+    if (m.type === 'link') {
+      const { href, middle, shiftKey, ctrlKey, metaKey } = raw as Record<string, unknown>;
+      if (typeof href !== 'string') return null;
+      // One too long keeps a character over the limit, so it is refused in words.
+      return { type: 'link', href: href.slice(0, MAX_HREF + 1), middle: middle === true, shiftKey: shiftKey === true, ctrlKey: ctrlKey === true, metaKey: metaKey === true };
+    }
     if (m.type === 'height') return typeof m.height === 'number' && Number.isFinite(m.height) ? { type: 'height', height: m.height } : null;
     if (m.type === 'scroll') return typeof m.top === 'number' && Number.isFinite(m.top) && m.top >= 0 ? { type: 'scroll', top: m.top } : null;
     if (m.type !== 'action' || typeof m.actionId !== 'string' || !ACTION_ID.test(m.actionId)) return null;
@@ -113,58 +226,82 @@
 
 <script lang="ts">
   /**
-   * A `frame` surface: a program's full HTML page, in an iframe with an opaque origin
-   * (`sandbox="allow-scripts"` and nothing else — no same-origin, forms, popups or navigation of
-   * this window). The only way out is postMessage, and only from THIS frame's window, in the
-   * shapes `readFrameMessage` accepts (an action, its height, its scroll position). An action goes back to the emitter like a button press.
+   * A program's HTML page, in an iframe with an opaque origin (`sandbox="allow-scripts"` and nothing else — no same-origin, forms,
+   * popups or navigation of this window). The only way out is the port of the document the window put there (frame-life.ts), in the
+   * shapes `readFrameMessage` accepts (an action, a link the user followed, its height, its scroll position). An action goes to `onaction`, which sends it to the
+   * emitter like a button press; without one the page answers nothing. A page that leaves its frame is put back once, then taken down.
    */
   import { onMount, untrack } from 'svelte';
-  import { surfaces, type Surface } from '$lib/stores/surfaces.svelte';
+  import { originOf } from '$lib/stores/link-open.svelte';
+  import { followPageLink, notNow, type LinkOutcome } from './page-links';
+  import { FrameLife, LAST_WORD_MS, STILL_THERE_MS } from './frame-life';
 
   interface Props {
-    surface: Surface;
+    html: string;
+    title: string;
+    /** Pushed into the page (`beagle.data`). */
+    data?: Record<string, unknown>;
+    /** Sends an action the page raised; resolves to a refusal in words, or null. */
+    onaction?: (actionId: string, values: Record<string, unknown> | undefined) => Promise<string | null>;
+    /** Takes the height it is given, not its content's. */
+    fill?: boolean;
   }
 
-  let { surface }: Props = $props();
+  let { html, title, data, onaction, fill = false }: Props = $props();
 
   let iframe = $state<HTMLIFrameElement | null>(null);
   /** Null until the page has reported its height once; drawn at 160px until then. */
   let height = $state<number | null>(null);
   let error = $state<string | null>(null);
-  let tokens = ACTION_BURST;
-  let refilled = Date.now();
+  /** The last link the user followed. */
+  let link = $state<LinkOutcome | null>(null);
+  const actions = allowance();
+  const links = allowance();
 
-  const html = $derived(typeof surface.data.html === 'string' ? surface.data.html : '');
+  const life = new FrameLife();
+  /** The page left twice: its frame is taken down. */
+  let left = $state(false);
   // Only a new `html` changes the page; other data is pushed. A new `html` is swapped into the running page
   // when it can be (swapsInPlace), and otherwise reloads it, back at the scroll position the user left it at.
   // The first document is set before the frame is first drawn, so it loads once and never as an empty page.
-  let srcdoc = $state(untrack(() => frameDocument(html)));
+  let srcdoc = $state(untrack(() => frameDocument(html, life.key)));
   /** Plain: the html the frame shows (or is loading), whether its document has loaded, where it was scrolled. */
-  let shownHtml: string | null = untrack(() => html);
+  let shownHtml: string = untrack(() => html);
   let loaded = false;
   let scrollTop = 0;
+  /** The frame's window when its document spoke: another one means the frame was moved in this window's own document. */
+  let frameWindow: Window | null = null;
+  let asked: ReturnType<typeof setTimeout> | undefined;
+  /** Numbers the questions, so a late answer to an earlier one does not stand for the last. */
+  let question = 0;
+
+  function open(key: string) {
+    clearTimeout(asked);
+    loaded = false;
+    left = false;
+    srcdoc = frameDocument(shownHtml, key);
+  }
+
   $effect(() => {
     const next = html;
     untrack(() => {
       if (next === shownHtml) return;
       const prior = shownHtml;
       shownHtml = next;
-      const win = iframe?.contentWindow;
-      if (loaded && win && prior !== null && swapsInPlace(prior) && swapsInPlace(next)) {
-        win.postMessage({ beagle: 1, type: 'html', html: next }, '*');
-        return;
+      if (loaded && life.state === 'live' && swapsInPlace(prior) && swapsInPlace(next)) life.tell({ type: 'html', html: next });
+      else {
+        link = null;
+        open(life.openFresh());
       }
-      loaded = false;
-      srcdoc = frameDocument(next);
     });
   });
   const pageData = $derived.by(() => {
-    const { html: _html, ...rest } = surface.data;
+    const { html: _html, ...rest } = data ?? {};
     return rest;
   });
 
   function push() {
-    iframe?.contentWindow?.postMessage({ beagle: 1, type: 'data', data: $state.snapshot(pageData) }, '*');
+    if (data) life.tell({ type: 'data', data: $state.snapshot(pageData) });
   }
 
   $effect(() => {
@@ -172,45 +309,115 @@
     push();
   });
 
-  function onLoad() {
-    loaded = true;
-    push();
-    if (scrollTop > 0) iframe?.contentWindow?.postMessage({ beagle: 1, type: 'scroll', top: scrollTop }, '*');
+  function gone() {
+    clearTimeout(asked);
+    if (life.gone(!!iframe && iframe.contentWindow !== frameWindow) === 'again') open(life.open());
+    else left = true;
   }
 
-  function take(): boolean {
-    const now = Date.now();
-    tokens = Math.min(ACTION_BURST, tokens + ((now - refilled) / 1000) * ACTION_PER_SECOND);
-    refilled = now;
-    if (tokens < 1) return false;
-    tokens -= 1;
-    return true;
+  /** Asks the page whether it is still there (frame-life.ts). */
+  function check() {
+    clearTimeout(asked);
+    if (!life.doubtful) return;
+    asked = setTimeout(() => (asked = setTimeout(gone, LAST_WORD_MS)), STILL_THERE_MS);
+    life.tell({ type: 'there', n: ++question });
+  }
+
+  function onLoad() {
+    loaded = true;
+    life.loaded();
+    if (scrollTop > 0) life.tell({ type: 'scroll', top: scrollTop });
+    check();
+  }
+
+  /** What a page may send of one kind; the user's links do not wait for its actions. */
+  function allowance(): () => boolean {
+    let tokens = ACTION_BURST;
+    let refilled = Date.now();
+    return () => {
+      const now = Date.now();
+      tokens = Math.min(ACTION_BURST, tokens + ((now - refilled) / 1000) * ACTION_PER_SECOND);
+      refilled = now;
+      if (tokens < 1) return false;
+      tokens -= 1;
+      return true;
+    };
+  }
+
+  async function onPage(port: MessagePort, raw: unknown) {
+    if (!life.speaks(port)) return;
+    const m = readFrameMessage(raw);
+    if (!m) return;
+    if (m.type === 'gone') return gone();
+    if (m.type === 'here') {
+      if (m.n === question) clearTimeout(asked);
+      return;
+    }
+    if (m.type === 'loaded') {
+      life.saidLoaded();
+      return check();
+    }
+    if (m.type === 'height') {
+      const next = nextFrameHeight(height, m.height);
+      if (next !== height) height = next;
+      return;
+    }
+    if (m.type === 'scroll') {
+      scrollTop = m.top;
+      return;
+    }
+    if (m.type === 'link') {
+      if (iframe) link = links() ? await followPageLink(m, originOf(iframe)) : notNow(m);
+      return;
+    }
+    if (m.type !== 'action' || !onaction || !actions()) return;
+    error = await onaction(m.actionId, m.values);
   }
 
   onMount(() => {
-    const onMessage = async (event: MessageEvent) => {
+    const onHello = (event: MessageEvent) => {
       if (!iframe || event.source !== iframe.contentWindow) return;
-      const m = readFrameMessage(event.data);
-      if (!m) return;
-      if (m.type === 'height') {
-        const next = nextFrameHeight(height, m.height);
-        if (next !== height) height = next;
-        return;
-      }
-      if (m.type === 'scroll') {
-        scrollTop = m.top;
-        return;
-      }
-      if (surface.state === 'closed' || !take()) return;
-      error = await surfaces.act(surface, m.actionId, m.values);
+      const m = event.data as { beagle?: unknown; type?: unknown; key?: unknown } | null;
+      const port = event.ports[0];
+      if (!port || m?.beagle !== 1 || m.type !== 'hello') return;
+      // The frame was moved in this window's own document, which loads the document it had once more.
+      if (life.state === 'live' && m.key === life.key && iframe.contentWindow !== frameWindow) return gone();
+      if (!life.hello(m.key, port)) return;
+      frameWindow = iframe.contentWindow;
+      port.onmessage = (e) => void onPage(port, e.data);
+      // Chromium tells when the document is gone.
+      port.addEventListener('close', () => { if (life.speaks(port)) gone(); });
+      push();
+      // A small page can be done loading before its first word is read here.
+      if (loaded && scrollTop > 0) life.tell({ type: 'scroll', top: scrollTop });
+      check();
     };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
+    window.addEventListener('message', onHello);
+    return () => {
+      window.removeEventListener('message', onHello);
+      clearTimeout(asked);
+      life.end();
+    };
   });
 </script>
 
-<iframe bind:this={iframe} title={surface.title ?? surface.id} sandbox="allow-scripts" {srcdoc}
-  referrerpolicy="no-referrer" style:height="{height ?? 160}px" onload={onLoad}></iframe>
+{#if left}
+  <div class="left" role="status" data-testid="frame-left">
+    <p>This page left or reloaded itself twice within a few seconds, so it was closed.</p>
+    <button type="button" onclick={() => open(life.openFresh())}>Show the page again</button>
+  </div>
+{:else}
+  <!-- A new frame for each load the window starts (each has a key of its own). -->
+  {#key srcdoc}
+    <iframe bind:this={iframe} {title} sandbox="allow-scripts" {srcdoc} class:fill
+      referrerpolicy="no-referrer" style:height={fill ? null : `${height ?? 160}px`} onload={onLoad}></iframe>
+  {/key}
+{/if}
+{#if link}
+  <div class="link" class:error={!link.opened} role={link.opened ? 'status' : 'alert'} data-testid="frame-link">
+    {link.opened ? 'Opened' : 'Not opened:'}{' '}<span class="address">{link.address}</span>{#if link.why}{'. '}{link.why}{/if}
+  </div>
+{/if}
 {#if error}<div class="error" role="alert">{error}</div>{/if}
 
 <style>
@@ -226,7 +433,28 @@
     flex: 0 1 auto;
     min-height: 40px;
   }
+  iframe.fill {
+    flex: 1 1 0;
+    max-height: none;
+  }
+  .left {
+    padding: 12px;
+    color: var(--text-muted);
+  }
+  .link {
+    flex: none;
+    max-height: 5em;
+    overflow: auto;
+    padding: 4px 14px;
+    color: var(--text-muted);
+    font-size: calc(11 * var(--px));
+  }
+  .address {
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
   .error {
+    padding: 4px 14px;
     color: var(--accent-red, #d66);
     font-size: calc(11 * var(--px));
   }

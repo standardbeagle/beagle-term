@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  addItem, annotate, annotationAt, collectAnswers, confirmChart, correct, correctionText, takeBranch, walkTree, IDLE_CAP_MS, isAnswered, KIND_LOGIC, logMarkdown, newTiming, placeItem, progress,
+  addItem, annotate, annotationAt, closingField, collectAnswers, confirmChart, correct, correctionText, takeBranch, walkTree, IDLE_CAP_MS, isAnswered, KIND_LOGIC, logMarkdown, newTiming, placeItem, progress,
   readInterview, recordActivity, removeAdded, renderableNatively, summaryEdits, togglePick, unplaced, useRecommendation,
   type Draft, type InterviewQuestion
 } from './interview-model';
@@ -154,7 +154,51 @@ describe('Send what I\'ve answered', () => {
 
   it('progress counts what a partial send would send', () => {
     const p = progress([choice, scale, text], { q1: { choice: 'a', touched: true }, q2: init(scale), q3: {} });
-    expect(p).toEqual({ answered: 2, touched: 1, total: 3, complete: false });
+    expect(p).toEqual({ answered: 2, total: 3, complete: false, partial: true });
+  });
+
+  it('an optional question is never left to do, and left empty it is settled, not skipped', () => {
+    const more = { ...text, required: false };
+    const slider = { ...scale, required: false };
+    const drafts = { q1: { choice: 'a', touched: true }, q2: init(slider), q3: { text: '  ', touched: true } };
+    expect(progress([choice, slider, more], drafts)).toEqual({ answered: 1, total: 1, complete: true, partial: false });
+    for (const partial of [false, true])
+      expect(collectAnswers([choice, slider, more], drafts, undefined, partial)).toEqual({
+        q1: { choice: 'a', seconds: 0 }, q2: { leftEmpty: true, seconds: 0 }, q3: { leftEmpty: true, seconds: 0 }
+      });
+    // What the user did answer goes as ever.
+    expect(collectAnswers([choice, slider, more], { ...drafts, q2: { value: 0, touched: true }, q3: { text: 'x' } }, undefined))
+      .toMatchObject({ q2: { value: 0 }, q3: { text: 'x' } });
+  });
+
+  it('what is begun on an optional question is sent, not called empty', () => {
+    const begun: Array<[InterviewQuestion, Draft, Record<string, unknown>]> = [
+      [q({ kind: 'chart' }), { annotations: [{ series: 's', from: 1, tag: 'why' }] }, { annotations: [{ series: 's', from: 1, tag: 'why' }] }],
+      [q({ kind: 'tree', tree: { id: 'n', title: 'N', branches: [{ id: 'b', label: 'B', next: { id: 'm', title: 'M', branches: [{ id: 'c', label: 'C' }] } }] } }),
+        { path: ['b'] }, { path: ['b'] }],
+      [q({ kind: 'pickorder', options: opts('a', 'b', 'c'), min: 2 }), { order: ['c'] }, { order: ['c'] }]
+    ];
+    for (const [question, d, sent] of begun)
+      for (const partial of [false, true]) {
+        const optional = { ...question, required: false };
+        expect(collectAnswers([optional], { q1: { ...init(question), ...d, touched: true } }, undefined, partial).q1).toMatchObject(sent);
+        expect(collectAnswers([optional], { q1: init(question) }, undefined, partial).q1).toEqual({ leftEmpty: true, seconds: 0 });
+      }
+  });
+
+  it('an answered optional question can be sent before the required ones', () => {
+    expect(progress([choice, { ...text, required: false }], { q1: {}, q3: { text: 'x', touched: true } }))
+      .toEqual({ answered: 0, total: 1, complete: false, partial: true });
+  });
+
+  it('the quiet last field is an optional last text question with nothing but its title', () => {
+    const more = { ...text, required: false };
+    expect(closingField([choice, more])).toBe(more);
+    expect(closingField([choice, text])).toBeNull();
+    expect(closingField([more, choice])).toBeNull();
+    expect(closingField([choice, { ...more, body: 'Read this first' }])).toBeNull();
+    expect(closingField([choice, { ...scale, required: false }])).toBeNull();
+    expect(closingField([])).toBeNull();
   });
 });
 

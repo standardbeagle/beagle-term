@@ -13,7 +13,7 @@ A Windows desktop terminal whose sessions live on a server process, not in the w
 
 ## What you get
 
-- **Persistent sessions.** A session server owns every terminal, agent chat, desktop layout, and command history. The window is a client that attaches and detaches. Closing a tab detaches it; the work keeps running and the tab returns from the Detached list.
+- **Persistent sessions.** A session server owns every terminal, agent chat, desktop layout, and command history. The window is a client that attaches and detaches. Closing a tab detaches it; the work keeps running and the tab returns from the **Closed here** list.
 - **Remoting to WSL and SSH hosts.** `/wsl` and `/workspace user@host` open sessions served by a daemon on that machine. BeagleTerm uploads the daemon the first time and redeploys it when the app changes. Remote hosts must be Linux x64.
 - **Dropping files and folders onto a host.** Drop them on a directory listing or the terminal, or use `/upload` and `/sync up`; bring a whole folder back with `/sync down` or a listing's **Download**. There is no mounted file share.
 - **Automatic port forwarding for SSH workspaces.** The daemon notices a new listening TCP port, and the Ports drawer offers Forward, Always, Ignore, or Never.
@@ -27,13 +27,13 @@ A Windows desktop terminal whose sessions live on a server process, not in the w
 
 **Install.** One line, no admin rights, no prerequisites; run it again to upgrade.
 
-Windows 11 x64, in PowerShell (or download [`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/BeagleTerm-beta-win-Setup.exe) and run it):
+Windows 11 x64, in PowerShell (or download [`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.2/BeagleTerm-beta-win-Setup.exe) and run it):
 
 ```powershell
 irm https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.ps1 | iex
 ```
 
-Linux x64 and macOS (macOS from the first release that carries its archive; the current beta has none):
+Linux x64 and macOS (preview, archive in the current beta):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.sh | sh
@@ -53,15 +53,15 @@ The installer checks the download against the release's `SHA256SUMS`, installs f
 
 ## Status
 
-- **Client platform:** Windows 11 x64 (installer, self-updating), Linux x64, and macOS on Apple silicon or Intel as an unsigned **preview**, not yet tested on a Mac. From the next release the Linux and macOS archives are self-contained (no .NET needed); they do not update themselves, so re-run the install line to upgrade, and the app tells you when there is a newer release. See [Install](site/src/content/docs/guide/install.md).
+- **Client platform:** Windows 11 x64 (installer, self-updating), Linux x64, and macOS on Apple silicon or Intel as an unsigned **preview**, not yet tested on a Mac. The Linux and macOS archives are self-contained (no .NET needed); they do not update themselves, so re-run the install line to upgrade, and the app tells you when there is a newer release. See [Install](site/src/content/docs/guide/install.md).
 - **Remote hosts:** Linux x64 only.
-- **Releases:** the current release is the beta [v1.2.0-beta.1](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.1) (no macOS archive; its Linux archive still needs the .NET 10 runtime, which `install.sh` installs into `~/.dotnet` for you); all releases are on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases). The asset links name the beta because GitHub's `releases/latest` skips prereleases; they move to `releases/latest/download/` at the first stable release.
-- **bctl** on its own (v1.2.0-beta.1 still installs it under its old name, `beaglectl`): `curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/install-beaglectl.sh | BEAGLECTL_VERSION=v1.2.0-beta.1 sh`, or `go install github.com/standardbeagle/beagle-term/tools/bctl@latest`.
+- **Releases:** the current release is the beta [v1.2.0-beta.2](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.2); all releases are on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases). The asset links name the beta because GitHub's `releases/latest` skips prereleases; they move to `releases/latest/download/` at the first stable release.
+- **bctl** on its own: `curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.2/install-bctl.sh | sh`, or `go install github.com/standardbeagle/beagle-term/tools/bctl@latest`.
 - **Updates and signing:** the Windows app updates itself from [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases) using a signed feed. Installers are not code-signed with Authenticode yet, so SmartScreen warns when a browser downloaded `Setup.exe` (the one-line installer downloads it without that prompt and checks its checksum).
 
 ## Build and run from source
 
-Requirements: .NET 10 SDK, Node with pnpm, PowerShell 7, and the `tman` task runner.
+Requirements: .NET 10 SDK, Node with pnpm, PowerShell 7, Go (`tman publish-win` builds `bctl` with it), and the `tman` task runner.
 
 ```powershell
 tman gate                 # build and run the test suite
@@ -87,11 +87,7 @@ fails on a broken internal link, and proves every URL the earlier sites publishe
 
 ## Privacy
 
-Usage statistics are off until you say yes. On first run
-you are asked once, and shown the exact payload first. They are counts and ranges only, with no commands,
-output, paths, host names or prompts. `DO_NOT_TRACK=1` or `BEAGLE_TELEMETRY=off` turns them off for good.
-[docs/privacy/telemetry.md](docs/privacy/telemetry.md) lists every field, and the collector's source is in
-[services/telemetry-collector](services/telemetry-collector).
+Packaged builds of v1.2.0-beta.2 have no usage statistics. The app does not ask about them, and it does not collect, store, or send any usage data. The code for opt-in statistics is in this repository but switched off in packaged builds; [docs/privacy/telemetry.md](docs/privacy/telemetry.md) describes it, and [services/telemetry-collector](services/telemetry-collector) holds the collector source.
 
 ## Security
 

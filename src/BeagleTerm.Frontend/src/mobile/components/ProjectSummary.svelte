@@ -249,7 +249,7 @@
             <li class="line" data-testid="mobile-summary-trend" data-direction={tr.direction}>
               <span class="name">{tr.kind}{tr.tool ? ` (${tr.tool})` : ''}</span>
               <span class="dots" aria-hidden="true">{#each tr.outcomes as o, i (i)}<span class="dot state-{o}"></span>{/each}</span>
-              <span class="muted small">{tr.passedRuns}/{tr.runs} passed · median {durationText(tr.medianDurationMs)} · {TREND_WORD[tr.direction]}</span>
+              <span class="muted small">{tr.passedRuns}/{tr.runs} passed · median {durationText(tr.medianDurationMs)} · {TREND_WORD[tr.direction]}{tr.hostKey !== 'local' ? ` · ${hostLabelOf(tr.hostKey, tr.hostLabel)}` : ''}</span>
             </li>
           {/each}
         </ul>
@@ -258,15 +258,15 @@
           <ul class="plain">
             {#each view.checks.flaky as f (f.hostKey + '/' + f.tool + '/' + f.name)}
               <li class="line"><span class="mono name">{f.name}</span>
-                <span class="muted small">failed {f.failures} of {f.runs} runs · last <When at={f.lastFailedAtMs}>{agoText(f.lastFailedAtMs, now)}</When></span></li>
+                <span class="muted small">failed {f.failures} of {f.runs} runs · last <When at={f.lastFailedAtMs}>{agoText(f.lastFailedAtMs, now)}</When>{f.hostKey !== 'local' ? ` · ${hostLabelOf(f.hostKey, f.hostLabel)}` : ''}</span></li>
             {/each}
           </ul>
         {/if}
         <h4>Recent runs</h4>
         <ul class="plain">
-          {#each view.checks.recent.slice(0, 5) as r (r.id)}
+          {#each view.checks.recent.slice(0, 5) as r (r.hostKey + '/' + r.id)}
             <li class="line state-{r.state}" data-testid="mobile-summary-run">
-              <span class="name">{runText(r)}</span><span class="muted small"><When at={r.startedAtMs}>{agoText(r.startedAtMs, now)}</When></span>
+              <span class="name">{runText(r)}</span><span class="muted small"><When at={r.startedAtMs}>{agoText(r.startedAtMs, now)}</When>{r.hostKey !== 'local' ? ` · ${hostLabelOf(r.hostKey, r.hostLabel)}` : ''}</span>
             </li>
           {/each}
         </ul>

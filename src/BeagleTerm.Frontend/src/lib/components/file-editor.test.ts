@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
+import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { EditorView, runScopeHandlers } from '@codemirror/view';
 import { openSearchPanel, searchPanelOpen } from '@codemirror/search';
 import FileEditor from './FileEditor.svelte';
+import { transferStore } from '$lib/stores/transfer.svelte';
 
 // This file needs the real client lifecycle; the repo's Node tests resolve Svelte's server entry.
 vi.mock('svelte', async () => {
@@ -14,6 +16,13 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(
     resolve(dirname(packagePath), pkg.module)
   );
+});
+
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
 });
 
 const { request, unsubscribeTheme } = vi.hoisted(() => ({
@@ -104,6 +113,169 @@ afterEach(async () => {
   component = undefined;
   target.remove();
   vi.unstubAllGlobals();
+});
+
+describe('a save asked for while the editor is busy', () => {
+  const ctrlS = () => runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 's', ctrlKey: true }), 'editor');
+  const writes = () => request.mock.calls.filter((c) => c[0] === 'file:write').map((c) => c[1]);
+
+  it('while a restored draft is still being checked against the disk: it is saved after that', async () => {
+    const read = deferredReply();
+    request.mockReturnValueOnce(read.promise).mockResolvedValueOnce({ ok: true, value: { success: true } });
+    await render('my draft');
+    ctrlS();
+    expect(writes()).toHaveLength(0);
+
+    await reply(read, { ok: true, value: { content: 'disk' } });
+    await settle();
+
+    expect(writes()).toEqual([expect.objectContaining({ path: '/draft.txt', content: 'my draft' })]);
+    expect(target.querySelector('.modified-indicator')).toBeNull();
+  });
+
+  it('while an earlier save runs: what was typed since is saved after it', async () => {
+    const first = deferredReply();
+    request.mockResolvedValueOnce({ ok: true, value: { content: 'disk' } })
+      .mockReturnValueOnce(first.promise).mockResolvedValueOnce({ ok: true, value: { success: true } });
+    await render();
+    edit('A');
+    ctrlS();
+    edit('B');
+    ctrlS();
+    edit('C, not saved');
+    expect(writes()).toHaveLength(1);
+
+    await reply(first, { ok: true, value: { success: true } });
+    await settle();
+
+    expect(writes().map((w) => w.content)).toEqual(['A', 'B']);
+    expect(view().state.doc.toString()).toBe('C, not saved');
+    expect(target.querySelector('.modified-indicator')).not.toBeNull();
+  });
+
+  it('creates a new file that is empty', async () => {
+    const read = deferredReply();
+    request.mockReturnValueOnce(read.promise).mockResolvedValueOnce({ ok: true, value: { success: true } });
+    await render('');
+    ctrlS();
+    await reply(read, { ok: true, value: { content: '', isNew: true, version: 'absent' } });
+    await settle();
+    expect(writes()).toEqual([expect.objectContaining({ content: '', expectedVersion: 'absent' })]);
+  });
+
+  it('is kept when the owner reconnects and the file is read again: only the later read counts', async () => {
+    const [first, second] = [deferredReply(), deferredReply()];
+    request.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      .mockResolvedValue({ ok: true, value: { success: true } });
+    const owner = new SvelteMap([['id', 'before']]);
+    component = mount(FileEditor, {
+      target,
+      props: { filePath: '/draft.txt', get sessionId() { return owner.get('id'); }, savedContent: 'my draft', savedDirty: true }
+    });
+    await settle();
+    ctrlS();
+    owner.set('id', 'after');
+    await settle();
+    expect(request).toHaveBeenCalledTimes(2);
+
+    await reply(first, { ok: true, value: { content: 'disk' } });
+    await settle();
+    expect(writes()).toEqual([]);
+    await reply(second, { ok: true, value: { content: 'disk' } });
+    await settle();
+    expect(writes()).toEqual([expect.objectContaining({ sessionId: 'after', content: 'my draft' })]);
+  });
+
+  it('after a failed read: the save checks the file first, then writes the text it was asked for', async () => {
+    const check = deferredReply();
+    request.mockResolvedValueOnce({ ok: false, error: { message: 'gone' } })
+      .mockReturnValueOnce(check.promise).mockResolvedValue({ ok: true, value: { success: true } });
+    await render('my draft');
+    ctrlS();
+    edit('my draft, not saved');
+    await reply(check, { ok: true, value: { content: 'disk' } });
+    await settle();
+    expect(writes().map((w) => w.content)).toEqual(['my draft']);
+    expect(view().state.doc.toString()).toBe('my draft, not saved');
+  });
+
+  it('writes once when it is asked for again while the save itself checks the file first', async () => {
+    const check = deferredReply();
+    request.mockResolvedValueOnce({ ok: false, error: { message: 'gone' } })
+      .mockReturnValueOnce(check.promise).mockResolvedValue({ ok: true, value: { success: true } });
+    await render('my draft');
+    ctrlS();
+    edit('my draft, more');
+    ctrlS();
+    edit('my draft, more, not saved');
+    await reply(check, { ok: true, value: { content: 'disk' } });
+    await settle();
+    expect(writes().map((w) => w.content)).toEqual(['my draft, more']);
+    expect(target.querySelector('.modified-indicator')).not.toBeNull();
+  });
+
+  it('does not write over a file that changed meanwhile, also when the text was then edited to match it', async () => {
+    const again = deferredReply();
+    request.mockResolvedValueOnce({ ok: true, value: { content: 'one', version: 'v1' } })
+      .mockResolvedValueOnce({ ok: false, error: { message: 'gone' } })
+      .mockReturnValueOnce(again.promise);
+    await render();
+    edit('mine');
+    ctrlS();
+    await settle();
+    button('.retry-btn').click();
+    flushSync();
+    ctrlS();
+    edit('theirs');
+    await reply(again, { ok: true, value: { content: 'theirs', version: 'v2' } });
+    await settle();
+    expect(writes().map((w) => w.content)).toEqual(['mine']);
+    expect(view().state.doc.toString()).toBe('theirs');
+  });
+
+  it('a Save As waits for the read: only the new file is written, also by a Ctrl+S pressed meanwhile', async () => {
+    const read = deferredReply();
+    const saveAs = deferredReply();
+    request.mockReturnValueOnce(read.promise).mockReturnValueOnce(saveAs.promise)
+      .mockResolvedValue({ ok: true, value: { success: true, version: 'b2' } });
+    await render('my draft');
+    runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 'S', keyCode: 83, ctrlKey: true, shiftKey: true }), 'editor');
+    flushSync();
+    const path = target.querySelector<HTMLInputElement>('#file-editor-save-as')!;
+    path.value = '/other.txt';
+    path.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const submit = () => target.querySelector('.save-as-form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    submit();
+    flushSync();
+    expect(writes()).toEqual([]);
+    expect(button('.save-as-confirm').disabled).toBe(true);
+
+    await reply(read, { ok: true, value: { content: 'disk' } });
+    await settle();
+    expect(button('.save-as-confirm').disabled).toBe(false);
+    submit();
+    flushSync();
+    edit('my draft, more');
+    ctrlS();
+    await reply(saveAs, { ok: true, value: { success: true, path: '/other.txt', version: 'b1' } });
+    await settle();
+    expect(writes().map((w) => [w.path, w.content, w.expectedVersion])).toEqual([
+      ['/other.txt', 'my draft', 'absent'], ['/other.txt', 'my draft, more', 'b1']
+    ]);
+    expect(view().state.doc.toString()).toBe('my draft, more');
+  });
+
+  it('is forgotten when the read fails: a later Retry does not save by itself', async () => {
+    const read = deferredReply();
+    request.mockReturnValueOnce(read.promise).mockResolvedValueOnce({ ok: true, value: { content: 'disk' } });
+    await render('my draft');
+    ctrlS();
+    await reply(read, { ok: false, error: { message: 'gone' } });
+    button('.retry-btn').click();
+    await settle();
+    expect(writes()).toHaveLength(0);
+  });
 });
 
 describe('mounted FileEditor draft recovery', () => {
@@ -403,11 +575,16 @@ describe('FileEditor external-change protection (B04)', () => {
     await click('.save-as-confirm');
 
     expect(onIdentity).toHaveBeenLastCalledWith(expect.objectContaining({
-      resolvedPath: '/home/u/b/rescued.txt', baseVersion: 'sha256:new'
+      resolvedPath: '/home/u/b/rescued.txt', baseVersion: 'sha256:new', savedAs: true
     }));
     expect(target.querySelector('.file-path-full')?.textContent).toBe('/home/u/b/rescued.txt');
     expect(target.querySelector('.editor-conflict')).toBeNull();
     expect(target.querySelector('.save-as-form')).toBeNull();
+
+    const download = vi.spyOn(transferStore, 'run').mockResolvedValue({ ok: false, error: 'cancelled' } as never);
+    await click('[data-testid="editor-save-local"]');
+    expect(download).toHaveBeenCalledWith('transfer:download', expect.objectContaining({ path: '/home/u/b/rescued.txt' }));
+    download.mockRestore();
   });
 
   it('a restored draft whose file changed while away is held for a choice the moment it loads', async () => {
@@ -455,6 +632,26 @@ describe('FileEditor external-change protection (B04)', () => {
     expect(calls('file:write')).toHaveLength(0);
     expect(calls('file:read')).toHaveLength(2);
     expect(target.querySelector('.editor-conflict')?.getAttribute('data-reason')).toBe('modified');
+  });
+});
+
+describe('a file whose host is not connected', () => {
+  // The backend takes "no session" as this computer, so a request without one opens the same path here.
+  it('Save as and saving the file on disk to this computer send nothing, and keep the draft', async () => {
+    await render('my draft', { sessionId: null });
+    expect(target.querySelector('.error-message')?.textContent).toContain('not connected');
+
+    view().focus();
+    runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 'S', code: 'KeyS', keyCode: 83, ctrlKey: true, shiftKey: true }), 'editor');
+    await settle();
+    await click('.save-as-confirm');
+    expect(target.querySelector('.save-as-error')?.textContent).toContain('not connected');
+
+    await click('[data-testid="editor-save-local"]');
+    document.querySelector<HTMLElement>('[data-testid="editor-save-local-disk"]')!.click();
+    await settle();
+    expect(request).not.toHaveBeenCalled();
+    expect(view().state.doc.toString()).toBe('my draft');
   });
 });
 

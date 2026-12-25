@@ -16,12 +16,14 @@
 #      line number — line numbers drift on unrelated edits and cause false CI
 #      failures / silent misses. The normalized subscription text is stable.
 #      An entry that matches no callsite is STALE and fails the lint too: the
-#      list only shrinks.
+#      list only shrinks. The `# max-entries: N` line in the list is its ceiling:
+#      more entries fail, and so do fewer until N is lowered to match.
 #   3. Only src/** is scanned — tests/** is out of scope.
 #
 # Exit code:
 #   0 = no new unguarded subscriptions
-#   1 = unguarded subscriptions found outside the allowlist, or stale allowlist entries
+#   1 = unguarded subscriptions found outside the allowlist, stale allowlist entries,
+#       or an entry count that differs from the list's max-entries
 #   2 = usage / environment error
 #
 # Usage: ./tools/lint/check-event-subscriptions.sh [--inventory | --keys]
@@ -156,9 +158,11 @@ done <<< "$ALLOWED_KEYS"
 FAILED=0
 if [ -n "${VIOLATIONS//[[:space:]]/}" ]; then
   echo "ERROR: Unguarded event subscriptions found outside allowlist."
-  echo "       Wrap them with EventSubscriptionTracker.Track(subscribe, unsubscribe)"
-  echo "       or add an allowlist entry with rationale to:"
-  echo "       tools/lint/event-subscription-allowlist.txt"
+  echo "       A publisher that outlives its subscriber keeps it: after each reconnect the"
+  echo "       event is handled once more, and the old listener is never freed."
+  echo "       Wrap them with EventSubscriptionTracker.Track(subscribe, unsubscribe)."
+  echo "       An entry whose text you changed is updated in place in"
+  echo "       tools/lint/event-subscription-allowlist.txt; the list does not grow."
   echo ""
   echo "$VIOLATIONS"
   FAILED=1
@@ -171,6 +175,23 @@ if [ -n "${STALE//[[:space:]]/}" ]; then
   echo "$STALE"
   FAILED=1
 fi
+
+ENTRIES=$(printf '%s\n' "$ALLOWED_KEYS" | grep -c .)
+MAX_ENTRIES=$(sed -nE 's/^# max-entries: ([0-9]{1,6})[[:space:]]*$/\1/p' "$ALLOWLIST" 2>/dev/null)
+case "$MAX_ENTRIES" in
+  ''|*[!0-9]*)
+    echo "ERROR: tools/lint/event-subscription-allowlist.txt needs exactly one '# max-entries: N' line."
+    FAILED=1 ;;
+  *)
+    if [ "$ENTRIES" -gt "$MAX_ENTRIES" ]; then
+      echo "ERROR: The allowlist holds $ENTRIES entries and may hold $MAX_ENTRIES. It only shrinks:"
+      echo "       wrap the new subscription with EventSubscriptionTracker.Track(subscribe, unsubscribe)."
+      FAILED=1
+    elif [ "$ENTRIES" -lt "$MAX_ENTRIES" ]; then
+      echo "ERROR: The allowlist shrank to $ENTRIES entries. Lower its max-entries line from $MAX_ENTRIES to $ENTRIES."
+      FAILED=1
+    fi ;;
+esac
 
 [ "$FAILED" -eq 0 ] || exit 1
 

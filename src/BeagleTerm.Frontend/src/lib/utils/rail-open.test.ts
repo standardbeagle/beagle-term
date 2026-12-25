@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { desktops, requestRevealLatest } = vi.hoisted(() => ({
+const { desktops, requestRevealLatest, revealAskOf } = vi.hoisted(() => ({
+  revealAskOf: vi.fn(),
   requestRevealLatest: vi.fn(),
   desktops: [{
     id: 'd1',
@@ -14,8 +15,12 @@ const { desktops, requestRevealLatest } = vi.hoisted(() => ({
 }));
 
 vi.mock('$lib/stores/desktop.svelte', () => ({
-  desktopStore: { desktops, setActiveDesktop: vi.fn(), foregroundProcess: vi.fn() }
+  desktopStore: {
+    desktops, setActiveDesktop: vi.fn(), foregroundProcess: vi.fn(),
+    getLiveInlinePtySession: (executionId: string) => (executionId === 'e1' ? 'inline-1' : undefined)
+  }
 }));
+vi.mock('$lib/stores/terminal-marks', () => ({ revealAskOf, terminalIdsOf: (p: { id: string }) => [`dp-${p.id}`, `in-${p.id}`] }));
 vi.mock('$lib/stores/attention.svelte', () => ({ attentionStore: { clearDesktop: vi.fn() } }));
 vi.mock('./reveal-latest', () => ({ requestRevealLatest }));
 vi.mock('$lib/stores/code-intel.svelte', () => ({ projectPath: (root: string, path: string) => `${root}/${path}` }));
@@ -65,6 +70,24 @@ describe('openNode reveals a CLI at its latest output', () => {
     openNode({ to: 'chat', desktopId: 'd1', provider: 'claude', slotId: 's', ownerProcessId: 'ps' });
     openNode({ to: 'task', desktopId: 'd1', taskId: 't', ownerProcessId: 'ps' });
     expect(requestRevealLatest).not.toHaveBeenCalled();
+  });
+});
+
+describe('openNode shows what the terminal asks', () => {
+  it('a process: the question of its terminal, or of one inside its transcript', () => {
+    openNode({ to: 'process', desktopId: 'd1', processId: 'tile' });
+    expect(revealAskOf).toHaveBeenCalledWith(['dp-tile', 'in-tile']);
+  });
+
+  it('one terminal of a console: that one alone', () => {
+    openNode({ to: 'process', desktopId: 'd1', processId: 'ps', executionId: 'e1' });
+    expect(revealAskOf).toHaveBeenCalledWith(['inline-1']);
+  });
+
+  it("a card's own way to its terminal, or a process that is gone: nothing opens", () => {
+    openNode({ to: 'process', desktopId: 'd1', processId: 'tile' }, undefined, { ask: false });
+    openNode({ to: 'process', desktopId: 'd1', processId: 'gone' });
+    expect(revealAskOf).not.toHaveBeenCalled();
   });
 });
 

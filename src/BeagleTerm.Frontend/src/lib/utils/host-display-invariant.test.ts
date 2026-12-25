@@ -57,6 +57,8 @@ const ALLOWED: Record<string, string> = {
     'already the rule: resolveCodeProject is handed getHostname (code-project.ts)',
   'lib/components/SecretConsentDialog.svelte::hostOf(q.connectionKey)':
     'already the rule: hostOf is hostLabelOf with the user kept, which matters for a secret',
+  'lib/components/ProjectPicker.svelte::host.label':
+    'already the rule: the caller names its hosts with hostLabelOf (BacklogLens pickerHosts)',
   'lib/components/rail/NodeRow.svelte::node.hostLabel':
     'already the rule: rail-nodes computes hostLabel with hostLabelOf',
   'lib/components/rail/NodeRow.svelte::`on ${node.hostLabel}`':
@@ -83,6 +85,7 @@ const PRODUCERS: Record<string, { file: string; uses: RegExp[] }> = {
   // Not chips: a line of text a person asked for (a goto result, a consent question) names its host every time.
   "lib/components/GotoOverlay.svelte::project.hostLabel ? ` · ${project.hostLabel}` : ''": { file: 'lib/utils/code-project.ts', uses: [/\bgetHostname\(/] },
   'lib/components/SecretConsentDialog.svelte::hostOf(q.connectionKey)': { file: 'lib/components/SecretConsentDialog.svelte', uses: [/\bhostLabelOf\(/] },
+  'lib/components/ProjectPicker.svelte::host.label': { file: 'lib/components/rail/BacklogLens.svelte', uses: [/\bhostLabelOf\(/] },
   'lib/components/rail/NodeRow.svelte::node.hostLabel': { file: 'lib/utils/rail-nodes.ts', uses: [/\bhostLabelOf\(/, /\bsameComputer\(/] },
   'lib/components/rail/NodeRow.svelte::`on ${node.hostLabel}`': { file: 'lib/utils/rail-nodes.ts', uses: [/\bhostLabelOf\(/, /\bsameComputer\(/] },
   'lib/components/rail/DesktopRow.svelte::host.label': {

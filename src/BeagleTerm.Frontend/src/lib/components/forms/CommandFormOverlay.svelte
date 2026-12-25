@@ -9,13 +9,18 @@
   async function run(line: string) {
     const sm = commandForm.request?.sessionManagerId;
     close();
-    await runOnProducer(sm, line);
+    if (!await runOnProducer(sm, line)) await notDone(line, 'Not run');
   }
 
   async function insert(line: string) {
     const sm = commandForm.request?.sessionManagerId;
     close();
-    await prefillInput(sm, line);
+    if (!await prefillInput(sm, line)) await notDone(line, 'Not inserted');
+  }
+
+  async function notDone(line: string, what: string) {
+    const { desktopStore } = await import('$lib/stores/desktop.svelte');
+    desktopStore.addSystemError(line, `${what}: the session this form was opened for is no longer connected.`);
   }
 
   function onKey(e: KeyboardEvent) {
