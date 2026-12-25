@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asksUser, isCurrent, type Post } from '$lib/stores/post-model';
+import { asksUser, asRead, isCurrent, type Post } from '$lib/stores/post-model';
 import type { Surface } from '$lib/stores/surfaces.svelte';
 import type { AttentionItem, PlanHost } from '$lib/types/project-plan';
 import { nextEligible, type InboxEntry, type InboxItem, type InboxLists, type InboxSection } from './inbox-items';
@@ -194,6 +194,15 @@ describe('a message', () => {
     // Any other counts until it is read.
     expect([ours('mail.given-up', { demand: 'blocked' }), ours('mail.given-up', { demand: 'blocked', ...read })]).toEqual([true, false]);
     expect(ours('upgraded', { demand: 'ambient' })).toBe(false);
+  });
+
+  it('about a broken add-on stays when it is opened, until it is put away or taken back', () => {
+    const own = (key: string, over: Partial<Post> = {}) => post('n', { question: null, answerable: false, kind: 'update', key: `beagleterm.server.${key}`, category: 'beagleterm.server', demand: 'outcome', ...over });
+    expect(asRead(own('addon.state.x'), iso(AT)).cleared).toBe(false);
+    expect(asRead(own('addon.state.x'), iso(AT), true).cleared).toBe(true);
+    expect(asRead(own('addon.state.x', { state: 'withdrawn' }), iso(AT)).cleared).toBe(true);
+    // What only informs is done with once it was read.
+    expect(asRead(own('upgraded'), iso(AT)).cleared).toBe(true);
   });
 
   it('that asks though it was listed under To review comes to Needs you, once', () => {

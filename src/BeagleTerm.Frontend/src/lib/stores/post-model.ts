@@ -86,10 +86,11 @@ function waitOfOldDaemon(r: Record<string, unknown>): PostWait {
 
 /**
  * This client's own act, shown before the daemon confirms it: opened, or with `clear` taken off the user's lists. Read, it still
- * waits; it only stops being new, and one that asks something stays listed (the daemon's `PostStore.Cleared`).
+ * waits; it only stops being new, and one that asks something stays listed (the daemon's `PostStore.Cleared`), as does an add-on
+ * that does not work.
  */
 export const asRead = <P extends Post>(p: P, at: string, clear = false): P =>
-  ({ ...p, readAt: p.readAt ?? at, cleared: p.cleared || clear || !needsUser(p), waits: p.waits === 'new' ? 'seen' : p.waits });
+  ({ ...p, readAt: p.readAt ?? at, cleared: p.cleared || clear || !(needsUser(p) || stillBroken(p)), waits: p.waits === 'new' ? 'seen' : p.waits });
 
 export interface Post {
   id: string;
@@ -338,6 +339,8 @@ const RESERVED = 'beagleterm.';
 const CONSOLE_PROMPT = 'beagleterm.server.prompt.';
 const ADDON_STATE = 'beagleterm.server.addon.state.';
 const SERVER_BUSY = 'beagleterm.server.busy.';
+/** An add-on that does not work: reading that mends nothing (the daemon's `PostStore.StillBroken`). */
+const stillBroken = (p: Post): boolean => inQueue(p) && p.state === 'open' && p.resolved === null && p.key?.startsWith(ADDON_STATE) === true;
 const endsAsking = (s: string | null | undefined): boolean => /[?？]$/.test(s?.trimEnd() ?? '');
 
 /**
