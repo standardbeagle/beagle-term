@@ -12,7 +12,9 @@ reusing a name replaces that table. It works in PowerShell 7 and Windows PowerSh
 host running BeagleTerm's session server. It works only in PowerShell terminals that BeagleTerm starts.
 
 **What leaves the session:** Only text leaves the PowerShell session: column headings, cell text, numeric sort values, and row
-numbers. The original objects stay in the PowerShell session, and `-PassThru` returns those same objects. The table title is
+numbers. The original objects stay in the PowerShell session, and `-PassThru` returns those same objects. For a hashtable or
+other dictionary, `tbl` shows one row per entry, and `-PassThru` returns the ticked entries (`DictionaryEntry` objects with a
+key and a value), not the dictionary. The table title is
 the first command's name only, never its arguments. Columns match PowerShell's table view for the type. If the type has no table view,
 `tbl` uses its default properties. If it has no default properties, `tbl` uses all its properties.
 
@@ -72,6 +74,6 @@ on this host.
 
 ## Limits
 
-A table holds at most 500 rows, 24 columns, 500 characters per cell, and 240 KiB total. When data is left out, the line above
+A table holds at most 500 rows, 24 columns, 500 characters per cell, and 240 KiB total. When data is left out, the line below
 the table states how much. Every cell is rendered as text regardless of its contents; control characters and terminal colors
 are removed.
