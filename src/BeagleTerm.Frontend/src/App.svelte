@@ -340,6 +340,11 @@
   function focusProjectTerminal(processId: string): boolean {
     if (!showTerminal(processId)) return false;
     projectPanel.close();
+    if (planView.isOpen) {
+      // The panel was opened from a planning page, which hides the desktop: the terminal takes the keyboard once that is gone.
+      planView.close();
+      void tick().then(() => showTerminal(processId));
+    }
     return true;
   }
 
@@ -1517,7 +1522,7 @@
   {#if showProcessPicker && desktopStore.activeDesktop}
     <ProcessPicker
       desktop={desktopStore.activeDesktop}
-      onSelect={(pid) => { desktopStore.foregroundProcess(desktopStore.activeDesktopId!, pid); showProcessPicker = false; }}
+      onSelect={(pid) => { planView.close(); desktopStore.foregroundProcess(desktopStore.activeDesktopId!, pid); showProcessPicker = false; }}
       onKill={(pid) => desktopStore.killProcess(desktopStore.activeDesktopId!, pid)}
       onClose={() => { showProcessPicker = false; }}
     />
