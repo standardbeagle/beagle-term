@@ -29,7 +29,7 @@
     group: ProjectGroup;
     onclose: () => void;
     /** The wire, for the project's backlog ("Start agent"); absent, the tab offers no agents. */
-    transport?: Pick<MobileTransport, 'request' | 'on'>;
+    transport?: Pick<MobileTransport, 'request' | 'on' | 'onLink'>;
     /** The device's scopes (`agents` = Start agents). */
     scopes?: readonly string[];
     /** The `/acp` chats: this project's are listed beside its terminals, and "Start agent" can start one. */
