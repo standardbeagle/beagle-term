@@ -169,7 +169,7 @@ internal sealed partial class DeliveryStore(MailboxStore file, TimeProvider? tim
                     f.Write(System.Text.Encoding.ASCII.GetBytes("h-" + RandomHex()));
                     f.Flush(flushToDisk: true);
                 }
-                File.Move(temp, path, overwrite: true);
+                SharedFile.Replace(temp, path);
                 var was = _hostId;
                 _hostId = ReadHostId(path);
                 // Under its old id it is another host now, and not one a window reaches by this host's names.

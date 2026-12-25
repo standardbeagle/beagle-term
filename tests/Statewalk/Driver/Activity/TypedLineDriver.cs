@@ -10,7 +10,8 @@ namespace BeagleTerm.Statewalk;
 
 /// <summary>
 /// models/typed-line.kdl against process.input at a terminal whose shell is the driver: it draws the prompt, reads when the model
-/// says, and the write of the Enter returns when the model says. The kernel's answers (what is unread, who is in front with
+/// says, and the write of the Enter returns when the model says, so a program can start before process.input has returned. Or an
+/// agent presses Enter there, and the driver looks at what the window was told before it got the next output. The kernel's answers (what is unread, who is in front with
 /// which line mode) are the driver's. Observed: whether the window would show a letter typed now, from what it was told last.
 /// </summary>
 sealed class TypedLineDriver : IScenarioDriver
