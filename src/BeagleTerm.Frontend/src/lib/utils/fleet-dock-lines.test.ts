@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  dockHostLines, dockHostLineLabel, dockRunRows, percentText, runningGroups, sparklineGeometry, usageIncomplete, waitingTotal, workText
+  dockHostLines, dockHostLineLabel, dockRunRows, drawnUse, percentText, runningGroups, sparklineGeometry, usageIncomplete, useText, useWords, waitingTotal, workText
 } from './fleet-dock-lines';
 import { fixtureSnapshot, NOW } from '$lib/components/fleet/fleet-fixtures';
 import type { FleetHostRuns, FleetSnapshot, FleetUsage } from '$lib/types/fleet';
@@ -108,7 +108,7 @@ describe('dockHostLines', () => {
     const b3 = since.find((l) => l.name === 'buildhost3')!;
     expect(b3.downSince).toBe(NOW - 12 * 60_000);
     expect(dockHostLineLabel(b3, NOW)).toContain('buildhost3, offline 12m, 0 running');
-    expect(dockHostLineLabel(lines.find((l) => l.name === 'mac')!)).toContain('CPU – booked');
+    expect(dockHostLineLabel(lines.find((l) => l.name === 'mac')!)).toContain('mac, stale, CPU not measured, memory not measured, 0 running');
   });
 });
 
@@ -168,6 +168,19 @@ describe('the work of each host (builds, tests, CI)', () => {
     expect(dockHostLineLabel(hub, NOW)).toContain('builds, tests and CI: 1 test running; 1 build waiting');
     expect(workText(null, NOW)).toBe('no builds, tests or CI');
     expect(runningGroups(null)).toEqual([]);
+  });
+});
+
+describe('a machine tman reads bookings from', () => {
+  it('draws no line along the bottom for a machine that cannot be measured', () => {
+    expect(drawnUse([0, 0.2, 25, null], true)).toEqual([null, null, 25, null]);
+    expect(sparklineGeometry(drawnUse([0, 0], true), 36, 12)).toMatchObject({ path: '', dots: [], last: null });
+    expect(drawnUse([0, 25], false)).toEqual([0, 25]);
+  });
+
+  it('is not measured while nothing is booked, never 0%', () => {
+    expect([useText(0, true), useText(0.2, true), useText(null, true), useText(25, true), useText(0, false)]).toEqual(['–', '–', '–', '25%', '0%']);
+    expect([useWords('CPU', 0, true), useWords('CPU', 25, true), useWords('CPU', 0, false)]).toEqual(['CPU not measured', 'CPU 25% booked', 'CPU 0%']);
   });
 });
 

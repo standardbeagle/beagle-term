@@ -916,6 +916,10 @@ public abstract class RemoteConnectionBase : ISessionBridge
         if (revised.IsNoOp || again.SocketRunning)
         {
             LogBridge($"Deploy lock on {Host} is held elsewhere and a daemon is serving — attaching to it");
+            if (revised.IsNoOp) return;
+            // Still the older build: unsaid, the upgrade this connect came for would count as done.
+            LastKnownRemoteVersion = state.RemoteHash;
+            RecordFailedUpgrade(server.LocalHash, "another window may be installing on this host, its install lock could not be taken");
             return;
         }
 

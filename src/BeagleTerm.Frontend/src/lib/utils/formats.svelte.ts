@@ -136,6 +136,11 @@ export function clock(at: number, now: number): string {
     : say(at, { weekday: 'short', day: 'numeric', month: 'short', ...hourMinute() });
 }
 
+/** "Fri": a day on an axis. */
+export function weekday(at: number): string {
+  return say(at, { weekday: 'short' });
+}
+
 /** Everything, with the zone: what a relative or shortened time says on hover and tap. */
 export function full(at: number): string {
   return say(at, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', ...hourMinute(), timeZoneName: 'short' });
@@ -175,14 +180,17 @@ export function dayTime(at: number, now: number): string {
 export function wallClock(text: string): number {
   const utc = Date.parse(`${text}Z`);
   if (Number.isNaN(utc)) return NaN;
-  const f = new Intl.DateTimeFormat('en-u-nu-latn', {
+  return utc - aheadOfUtc(utc - aheadOfUtc(utc));
+}
+
+/** How far the reader's clock is ahead of UTC at a moment: `at` plus this, read as UTC, is what their clock shows. */
+export function aheadOfUtc(at: number): number {
+  let f = made.get(current.timeZone);
+  if (!f) made.set(current.timeZone, (f = new Intl.DateTimeFormat('en-u-nu-latn', {
     timeZone: current.timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
-  });
-  const ahead = (at: number) => {
-    const p = Object.fromEntries(f.formatToParts(at).map((x) => [x.type, Number(x.value)]));
-    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(at / 1000) * 1000;
-  };
-  return utc - ahead(utc - ahead(utc));
+  })));
+  const p = Object.fromEntries(f.formatToParts(at).map((x) => [x.type, Number(x.value)]));
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(at / 1000) * 1000;
 }
 
 /** A calendar day that names no zone ("2026-12-18", a day the daemon counted) in the reader's form: "Dec 18, 2026". */

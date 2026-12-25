@@ -19,6 +19,33 @@ public sealed class HandoverGateTests
 
     private static Task Within(Task task) => task.WaitAsync(TestTimeouts.Hang);
 
+    /// <summary>
+    /// The donor's exit is waited for before what it cut off comes back. In a container whose first process collects nobody
+    /// its entry stays for good: that one has exited. One that runs has not.
+    /// </summary>
+    [SkippableFact]
+    public async Task ADonorNobodyCollects_HasExited()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "an exited process keeps its entry only on Unix");
+        var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, WorkingDirectory = AppContext.BaseDirectory };
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add("sleep 0 & echo $!; exec sleep 600");
+        using var parent = System.Diagnostics.Process.Start(start)!;
+        try
+        {
+            var child = int.Parse((await parent.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang))!, System.Globalization.CultureInfo.InvariantCulture);
+            await Within(LiveUpgradeAdopter.WaitForExitAsync(child, Timeout.InfiniteTimeSpan));
+            var running = LiveUpgradeAdopter.WaitForExitAsync(parent.Id, Timeout.InfiniteTimeSpan);
+            Assert.False(running.IsCompleted);
+            parent.Kill();
+            await Within(running);
+        }
+        finally
+        {
+            if (!parent.HasExited) parent.Kill();
+        }
+    }
+
     [Fact]
     public async Task Open_ServesEverything()
     {
@@ -199,7 +226,7 @@ public sealed class HandoverGateTests
     [InlineData("msg.send", """{"mode":"typed"}""", (int)HandoverRule.PassOnUnwaited)]
     [InlineData("msg.send", """{"to":"host/%1"}""", (int)HandoverRule.PassOnUnwaited)]
     [InlineData("msg.send", "{}", (int)HandoverRule.PassOn)]
-    [InlineData("process.transcript", "{}", (int)HandoverRule.HereThenPassOn)]
+    [InlineData("process.transcript", "{}", (int)HandoverRule.HereThenHangUp)]
     [InlineData("process.input", "{}", (int)HandoverRule.HereThenPassOn)]
     [InlineData("process.input", """{"typed":{"run":1,"seq":1}}""", (int)HandoverRule.HereUntilDescribed)]
     [InlineData("process.typing", "{}", (int)HandoverRule.HereThenPassOn)]

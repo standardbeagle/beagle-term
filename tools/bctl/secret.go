@@ -33,7 +33,7 @@ const secretUsage = `bctl secret — use and add the keys the user stores in Bea
   bctl secret run --askpass <name> [--askpass-user <u>] -- <cmd> [args]
                                                   answer <cmd>'s ssh / sudo -A / git password prompts with <name>
                                                   instead of putting it in the environment
-  bctl secret set <name> [--from-env VAR] [--alias VAR]... [--description d] [--delivery auto|on-request]
+  bctl secret set <name> [--from-env VAR] [--alias VAR]... [--description d] [--delivery auto|auto-agents|on-request]
                     [--hosts scope,...] [--replace]
                                                   add a secret to the vault; it is set as <name> and as each --alias (for
                                                   projects that expect another name; --env VAR is the old spelling of one).
@@ -44,9 +44,9 @@ const secretUsage = `bctl secret — use and add the keys the user stores in Bea
   bctl secret import <VAR>... [--description d] [--hosts scope,...] [--replace]
                                                   store each variable from this environment under its own name:
                                                   direnv exec . bctl secret import B2_APPLICATION_KEY_ID B2_APPLICATION_KEY
-  bctl secret delivery auto|on-request <name>...
-                                                  how secrets already in the vault reach new terminals: in every one, or
-                                                  only through "secret run". The value stays as it is. All of them change
+  bctl secret delivery auto|auto-agents|on-request <name>...
+                                                  how secrets already in the vault reach new terminals: in every one but
+                                                  an agent's, in agents' too, or only through "secret run". The value stays as it is. All of them change
                                                   or none; on a WSL/SSH host the window asks you to approve, once for all
   bctl secret git-helper [--secret <name>] [--username <u>] get
                                                   a git credential helper: git config credential.https://github.com.helper
