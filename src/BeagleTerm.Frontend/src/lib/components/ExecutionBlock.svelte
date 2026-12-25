@@ -648,7 +648,7 @@
     {:else if execution.endTime}
       <!-- Ended with no status to report (one the daemon could not learn — a terminal adopted in a
            live upgrade — or a block ended for it): no verdict, never a ✗. -->
-      <span class="badge exit-unknown" data-testid="exit-unknown" title="Ended — its exit status is not known">ended</span>
+      <span class="badge exit-unknown" data-testid="exit-unknown" title={causeWords(execution.outcome) ?? 'Ended — its exit status is not known'}>ended</span>
     {/if}
     {@render stateBadges()}
     {#if ptyContext}

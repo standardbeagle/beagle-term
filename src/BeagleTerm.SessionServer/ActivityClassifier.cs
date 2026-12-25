@@ -27,7 +27,7 @@ namespace BeagleTerm.SessionServer;
 /// <c>ActivityClassifierTests</c>; a real capture should replace a synthetic one when a CLI changes.
 /// </para>
 /// </summary>
-internal static class ActivityClassifier
+internal static partial class ActivityClassifier
 {
     public const string NeedsInput = "needs-input";
     public const string Working = "working";
@@ -283,12 +283,15 @@ internal static class ActivityClassifier
     /// more of the same type folded into the row, two spaces, its line — and, right-aligned after a wide
     /// gap, its running time and tokens ("32m 19s · ↓ 291.6k tokens"), which is not what it is doing.
     /// </summary>
-    private static readonly Regex SubagentRow = R(@"^\s*[◯○◌]\s+(\S+)(?:\s\(\+(\d+)\))?(?:\s{2,}(\S.*?))?\s*$");
+    [GeneratedRegex(@"^\s*[◯○◌]\s+(\S+)(?:\s\(\+(\d+)\))?(?:\s{2,}(\S(?:.*\S)?))?\s*$", Exact)]
+    private static partial Regex SubagentRow { get; }
 
     /// <summary>The gap before a panel row's right-aligned columns.</summary>
-    private static readonly Regex WideGap = R(@"\s{3,}");
+    [GeneratedRegex(@"\s{3,}", Exact)]
+    private static partial Regex WideGap { get; }
 
-    private static readonly Regex WaitingOnPart = R(@"^waiting on (.+)$", RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"^waiting on (.+)$", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex WaitingOnPart { get; }
 
     private const int MaxSubagents = 8;
 
@@ -329,14 +332,63 @@ internal static class ActivityClassifier
     private sealed record Rule(Regex Question, Regex Choice, int Reach = InspectedLines);
 
     /// <summary>
-    /// Every pattern here runs on the linear-time engine and has no time limit. A limit is the clock's: it also runs
-    /// out for a thread a busy machine does not schedule, or while code is first compiled, and a question waiting on
-    /// the user then read as unknown. What bounds a match is that it cannot backtrack, over a screen that is itself
-    /// bounded (<see cref="ScreenCharsRead"/>). So a pattern uses nothing that engine lacks: no atomic group, no
-    /// lookaround, no backreference (the constructor throws on one).
+    /// Every pattern here is compiled at build time and has no time limit. A limit is the clock's: it also runs out for a
+    /// thread a busy machine does not schedule, or while code is first compiled, and a question waiting on the user then
+    /// read as unknown. What bounds a match is the pattern: a run is given back to nothing that could take it another way
+    /// (an atomic group where two runs of blanks meet) and a gap between two words has a limit or ends with its row, so
+    /// a hostile screen is never gone over again and again. <c>ScreenPatternTests</c> holds each one to that and to the
+    /// answers of the linear-time engine.
+    /// <para>They ran on that engine itself. It keeps tables of 0.1 to 2.5 MB per pattern for the daemon's life, 22 MB
+    /// for the ones here, most of it for <c>\b</c> and for ignoring case.</para>
     /// </summary>
-    private static Regex R(string pattern, RegexOptions extra = RegexOptions.None) =>
-        new(pattern, RegexOptions.NonBacktracking | RegexOptions.CultureInvariant | extra, Regex.InfiniteMatchTimeout);
+    private const RegexOptions Exact = RegexOptions.CultureInvariant;
+
+    [GeneratedRegex(@"\besc to interrupt\b", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex EscToInterrupt { get; }
+
+    [GeneratedRegex(@"\(esc to cancel, \d+s\)", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex EscToCancelClock { get; }
+
+    [GeneratedRegex(@"\b(\d+) (?:background )?agents?\b", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex AgentCount { get; }
+
+    [GeneratedRegex(@"\b(\d+) (?:background )?shells?\b", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex ShellCount { get; }
+
+    [GeneratedRegex(@"\b(\d+) (?:background )?monitors?\b", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex MonitorCount { get; }
+
+    [GeneratedRegex(@"\b(\d+) background tasks?\b", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex TaskCount { get; }
+
+    [GeneratedRegex(@"^\s*[●⏺]\s+(\S.*)$", Exact)]
+    private static partial Regex ReplyBullet { get; }
+
+    [GeneratedRegex(@"\bDo you want to\b[^\n]*\?", Exact)]
+    private static partial Regex DoYouWantTo { get; }
+
+    [GeneratedRegex(@"\bWould you like to\b[^\n]*\?", Exact)]
+    private static partial Regex WouldYouLikeTo { get; }
+
+    [GeneratedRegex(@"\b(?:Allow execution|Apply this change|Do you want to)\b[^\n]*\?", Exact)]
+    private static partial Regex GeminiQuestion { get; }
+
+    [GeneratedRegex(@"^(?>\s*)(?:[│|](?>\s*))?(?:[❯>›●](?>\s*))?1\.\s+Yes\b", Exact)]
+    private static partial Regex FirstChoiceYes { get; }
+
+    [GeneratedRegex(@"\bYes, proceed\b|\(y\)\s*$|^(?>\s*)(?:[│|](?>\s*))?(?:[❯>›●](?>\s*))?1\.\s+Yes\b", Exact)]
+    private static partial Regex CodexChoice { get; }
+
+    [GeneratedRegex(@"\bAllow (?:once|always|for this session)\b|^(?>\s*)(?:[│|](?>\s*))?(?:[❯>›●](?>\s*))?1\.\s+Yes\b", Exact)]
+    private static partial Regex GeminiChoice { get; }
+
+    [GeneratedRegex(@"(?m)^(?>[ \t│|]*)(?:☐|☒|✔|□|■)?(?>[ \t]*)([^ \t│|\n?][^\n?]{1,239}\?)[ \t│|]*$", Exact)]
+    private static partial Regex QuestionRow { get; }
+
+    // A footer's words are a few characters apart ("to navigate · Esc to cancel"). Without a limit a row that repeats
+    // "to navigate" is read to its end each time, and that once more for each question above it.
+    [GeneratedRegex(@"\bEnter to (?:select|confirm)\b|\bto navigate\b[^\n]{0,80}\bEsc to cancel\b", Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex DialogFooter { get; }
 
     /// <summary>
     /// What an agent CLI draws while a turn is in progress, keyed like <see cref="Rules"/>. On the live
@@ -351,11 +403,11 @@ internal static class ActivityClassifier
         {
             // Claude Code: "esc to interrupt" in the footer ("⏵⏵ bypass permissions on · esc to interrupt")
             // or, in older builds, the spinner line ("✻ Cooking… (12s · esc to interrupt)").
-            ["claude"] = R(@"\besc to interrupt\b", RegexOptions.IgnoreCase),
+            ["claude"] = EscToInterrupt,
             // Codex CLI: "• Working (12s • Esc to interrupt)".
-            ["codex"] = R(@"\besc to interrupt\b", RegexOptions.IgnoreCase),
+            ["codex"] = EscToInterrupt,
             // Gemini CLI: "⠏ Thinking… (esc to cancel, 12s)".
-            ["gemini"] = R(@"\(esc to cancel, \d+s\)", RegexOptions.IgnoreCase),
+            ["gemini"] = EscToCancelClock,
         };
 
     /// <summary>
@@ -373,7 +425,7 @@ internal static class ActivityClassifier
     private static readonly IReadOnlyDictionary<string, Regex> BackgroundMarkers =
         new Dictionary<string, Regex>(StringComparer.OrdinalIgnoreCase)
         {
-            ["claude"] = R(@"\b(\d+) (?:background )?agents?\b", RegexOptions.IgnoreCase),
+            ["claude"] = AgentCount,
         };
 
     /// <summary>
@@ -383,9 +435,7 @@ internal static class ActivityClassifier
     private static readonly IReadOnlyDictionary<string, (Regex Shells, Regex Monitors, Regex Tasks)> BackgroundTasks =
         new Dictionary<string, (Regex, Regex, Regex)>(StringComparer.OrdinalIgnoreCase)
         {
-            ["claude"] = (R(@"\b(\d+) (?:background )?shells?\b", RegexOptions.IgnoreCase),
-                          R(@"\b(\d+) (?:background )?monitors?\b", RegexOptions.IgnoreCase),
-                          R(@"\b(\d+) background tasks?\b", RegexOptions.IgnoreCase)),
+            ["claude"] = (ShellCount, MonitorCount, TaskCount),
         };
 
     /// <summary>
@@ -396,11 +446,12 @@ internal static class ActivityClassifier
     private static readonly IReadOnlyDictionary<string, Regex> ReplyMarkers =
         new Dictionary<string, Regex>(StringComparer.OrdinalIgnoreCase)
         {
-            ["claude"] = R(@"^\s*[●⏺]\s+(\S.*)$"),
+            ["claude"] = ReplyBullet,
         };
 
     /// <summary>A row that is only a horizontal rule: the edges of an agent CLI's input box.</summary>
-    private static readonly Regex RuleLine = R(@"^\s*[─━]{8,}\s*$");
+    [GeneratedRegex(@"^\s*[─━]{8,}\s*$", Exact)]
+    private static partial Regex RuleLine { get; }
 
     /// <summary>
     /// A line-oriented program waiting for the user to type: the prompt is the END of the cursor's row,
@@ -408,14 +459,15 @@ internal static class ActivityClassifier
     /// same words anywhere else — prose, a log line, a TUI's footer, a menu entry — are not a prompt, and
     /// an answer typed after the prompt ("[Y/n] y") ends the match before Enter is pressed.
     /// </summary>
-    private static readonly Regex GenericPrompt = R(
+    [GeneratedRegex(
         // apt, dnf, pip, npm init, rm -i, ssh's host-key question, a PowerShell Read-Host "…[Y/n]: "
         @"(?:\[(?:Y/n|y/N|y/n|Y/N|yes/no)\]|\((?:Y/n|y/N|y/n|Y/N|yes/no)(?:/\[fingerprint\])?\)|\byes/no\b|\by/n\b)\s*[:?]?$" +
         // sudo, su, ssh, ssh-keygen, gpg, a database client
         @"|\b(?:password|passphrase)(?: for [^:]{1,120})?\s*:$" +
         // pause, read -n1, an installer ("Press any key to continue . . .")
         @"|\bPress any key(?: to continue)?(?:\s*\.){0,3}$",
-        RegexOptions.IgnoreCase);
+        Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex GenericPrompt { get; }
 
     /// <summary>
     /// A program asking for a secret on the cursor's row: a password, passphrase, PIN, one-time or verification
@@ -424,10 +476,11 @@ internal static class ActivityClassifier
     /// terminal showing it, DESIGN.md "Approvals"), so a false match costs a refusal and a missed one could put
     /// a secret on a phone's screen and keyboard.
     /// </summary>
-    private static readonly Regex SecretPromptLine = R(
+    [GeneratedRegex(
         @"\b(?:password|passphrase|passcode|pin|otp|one[- ]time (?:code|password)|verification code|2fa code|" +
         @"authenticat(?:ion|or) code|security code|token|secret|api key|private key)\b[^\n]{0,160}?:\s*$",
-        RegexOptions.IgnoreCase);
+        Exact | RegexOptions.IgnoreCase)]
+    private static partial Regex SecretPromptLine { get; }
 
     /// <summary>
     /// Whether the cursor's row (<see cref="PtyScreen.TryCursorLine"/>) is a prompt for a secret. Null or a long
@@ -455,31 +508,29 @@ internal static class ActivityClassifier
             // numbered list whose first choice is "Yes".
             ["claude"] =
             [
-                new(R(@"\bDo you want to\b[^\n]*\?"), R(@"^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                new(DoYouWantTo, FirstChoiceYes),
                 // Plan mode's hand-back: "Would you like to proceed?" over "1. Yes, and auto-accept edits".
-                new(R(@"\bWould you like to\b[^\n]*\?"), R(@"^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                new(WouldYouLikeTo, FirstChoiceYes),
                 // A question Claude asks the user (AskUserQuestion): the question on a line of its own,
                 // its options, and the dialog's own footer, "Enter to select · ↑/↓ to navigate · Esc to
                 // cancel". The footer is Claude's chrome, never prose, and it is drawn only while the
                 // dialog is up — which is what lets the question be any line ending in "?".
                 // The question starts at its first character that is neither blank nor border: right-aligned
                 // chrome (a status line padded across a wide terminal) is no question made of its own padding.
-                new(R(@"(?m)^[ \t│|]*(?:☐|☒|✔|□|■)?[ \t]*([^ \t│|\n?][^\n?]{1,239}\?)[ \t│|]*$"),
-                    R(@"\bEnter to (?:select|confirm)\b|\bto navigate\b[^\n]*\bEsc to cancel\b", RegexOptions.IgnoreCase),
+                new(QuestionRow, DialogFooter,
                     Reach: 40),
             ],
 
             // Codex CLI: "Would you like to run the following command?" with "Yes, proceed (y)".
             ["codex"] =
             [
-                new(R(@"\bWould you like to\b[^\n]*\?"), R(@"\bYes, proceed\b|\(y\)\s*$|^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                new(WouldYouLikeTo, CodexChoice),
             ],
 
             // Gemini CLI: "Allow execution of: 'x'?" / "Apply this change?" with Allow once/always.
             ["gemini"] =
             [
-                new(R(@"\b(?:Allow execution|Apply this change|Do you want to)\b[^\n]*\?"),
-                    R(@"\bAllow (?:once|always|for this session)\b|^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b")),
+                new(GeminiQuestion, GeminiChoice),
             ],
         };
 
@@ -703,13 +754,15 @@ internal static class ActivityClassifier
     }
 
     /// <summary>Claude Code's line under a finished turn: "✻ Cooked for 2m 51s", "※ recap: …".</summary>
-    private static readonly Regex TurnFooter = R(@"^[✻✽✶✳✢·※]\s");
+    [GeneratedRegex(@"^[✻✽✶✳✢·※]\s", Exact)]
+    private static partial Regex TurnFooter { get; }
 
     /// <summary>The most rows an input box may span before two rules are taken for something else.</summary>
     internal const int MaxInputBoxRows = 24;
 
     /// <summary>A prompt glyph at the start of an input box's first row.</summary>
-    private static readonly Regex InputBoxPrompt = R(@"^[❯>›▌]\s?");
+    [GeneratedRegex(@"^[❯>›▌]\s?", Exact)]
+    private static partial Regex InputBoxPrompt { get; }
 
     /// <summary>
     /// The text in an agent CLI's input box: the rows between the last two horizontal rules (the box's top
