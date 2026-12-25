@@ -17,7 +17,11 @@ export function devTransport(): MobileTransport {
     }),
     // The dev server is the desktop's own backend: what a newly paired device gets (no Full terminal), plus what the
     // page's `?scopes=` names, so a test can show the controls a granted scope offers (there is no gate here to ask).
-    scopes: async () => [...DEV_SCOPES, ...devGrantedScopes(typeof location === 'undefined' ? '' : location.search)],
+    scopes: async () => {
+      const scopes = [...DEV_SCOPES, ...devGrantedScopes(typeof location === 'undefined' ? '' : location.search)];
+      planAccess.ofDevice(scopes.includes('agents'));
+      return scopes;
+    },
     saveFile: devSaveFile
   };
 }

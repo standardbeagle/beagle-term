@@ -92,6 +92,7 @@
    * exactly as in Desktops. An empty pinned project's Enter starts "New session here".
    */
   import { onMount, tick, untrack } from 'svelte';
+  import '$lib/stores/plan-shell-window';
   import { projectsStore } from '$lib/stores/projects.svelte';
   import { railClock, railStore } from '$lib/stores/rail.svelte';
   import { registerNavView } from '$lib/stores/view-nav';

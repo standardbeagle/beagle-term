@@ -6,7 +6,7 @@
   import { capitalized } from '$lib/utils/plan-words';
   import { agentName, needsWords, partOf, placeBeside, rowNote, rowWhen, usageWords, type WorkRow } from '$lib/utils/work-list';
   import { backlogStore } from '$lib/stores/backlog.svelte';
-  import { openWebPage } from '$lib/stores/plan-open';
+  import { planShell } from '$lib/stores/plan-shell';
   import { planAccess } from '$lib/stores/plan-access.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
@@ -170,7 +170,7 @@
           </select>
         {:else}{capitalized(item.priority)}{/if}
       </dd>
-      {#if origin}<dt>Came from</dt><dd>{#if origin.url}<button type="button" class="plan-link" onclick={() => openWebPage(origin.url!)}>{origin.text}</button>{:else}{origin.text}{/if}</dd>{/if}
+      {#if origin}<dt>Came from</dt><dd>{#if origin.url}<button type="button" class="plan-link" onclick={() => planShell.openWebPage(origin.url!)}>{origin.text}</button>{:else}{origin.text}{/if}</dd>{/if}
       {#if leaseText(item)}<dt>Its lease</dt><dd>{leaseText(item)}</dd>{/if}
       {#if worktreeText(item)}<dt>Folder</dt><dd>{worktreeText(item)}</dd>{/if}
       {#if item.attempts > 1}<dt>Started</dt><dd>{count(item.attempts)} times</dd>{/if}

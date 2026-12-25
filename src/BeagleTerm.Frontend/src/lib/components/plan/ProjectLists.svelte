@@ -6,7 +6,7 @@
   } from '$lib/utils/plan-project';
   import type { PlanPiece, PlanProject } from '$lib/utils/project-plan';
   import type { ProjectView } from '$lib/types/project-summary';
-  import { openTerminalOf, openWebPage } from '$lib/stores/plan-open';
+  import { planShell } from '$lib/stores/plan-shell';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import PlanList from './PlanList.svelte';
 
@@ -44,7 +44,7 @@
 {#snippet said(at: string)}{#if refused?.at === at}<span class="refused" role="alert">{refused.why}</span>{/if}{/snippet}
 {#snippet words(list: Say[])}<small>{#each list as s, i (i)}{i > 0 ? ', ' : ''}<span data-tone={s.tone}>{s.text}</span>{/each}</small>{/snippet}
 {#snippet page(at: string, text: string, url: string | null)}
-  {#if url}<button type="button" class="plan-link" onclick={() => go(at, openWebPage(url))}>{text}</button>{:else}{text}{/if}{@render said(at)}
+  {#if url}<button type="button" class="plan-link" onclick={() => go(at, planShell.openWebPage(url))}>{text}</button>{:else}{text}{/if}{@render said(at)}
 {/snippet}
 
 <div class="lists">
@@ -71,7 +71,7 @@
 
   <PlanList title="Agents and terminals here" testId="project-terminals" items={here} keyOf={(t) => t.processId} none="No agent is working here.">
     {#snippet row(t)}
-      <button type="button" class="plan-link" aria-label={`Show the terminal ${t.name}`} onclick={() => go(t.processId, openTerminalOf(t.processId))}>{t.name}</button>
+      <button type="button" class="plan-link" aria-label={`Show the terminal ${t.name}`} onclick={() => go(t.processId, planShell.openTerminal(t.processId))}>{t.name}</button>
       <span class="state" data-tone={t.state.tone}>{t.state.text}</span>{@render said(t.processId)}
       {#if t.what}<small>{t.what}</small>{/if}
     {/snippet}

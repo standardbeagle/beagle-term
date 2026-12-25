@@ -18,6 +18,9 @@ const OUT = process.env.BEAGLE_E2E_UI_SWEEP_OUT;
 export const SCENE_FILE = process.env.BEAGLE_PLAN_SCENE_FILE;
 export const picture = async (page: Page, name: string) => { if (OUT) await page.screenshot({ path: `${OUT}/${name}.png` }); };
 
+/** The window is connected to this computer: whose backlog it lists, and through which id. */
+const HERE = { sessionManagerId: 'host:local', connectionKey: 'local', hostLabel: 'workbench', connectionKind: 'local', epoch: 1 };
+
 /** The scene's agents as terminals of the window, so the sidebar has the same projects. */
 const terminalsOf = (scene: PlanScene): FixedTerminal[] => scene.overview.filter((h) => h.kind === 'local').flatMap((h) => h.result?.projects ?? []).flatMap((p) =>
   p.pieces.flatMap((x) => x.terminals.map((t) => ({
@@ -29,7 +32,7 @@ export class World {
   host: FixedHost;
   constructor(public page: Page, public size: Size, public scene: PlanScene, prefs: Record<string, string> = {}) {
     this.host = { terminals: terminalsOf(scene), seen: [], prefs: { 'sidebar.introSeen': 'true', 'rail.lensIntroSeen': 'true', ...prefs },
-      replies: (type, payload) => (type.startsWith('plan:') ? answerPlan(this.scene, type, payload) : type === 'project:summary' ? summaryFor(summaryOf(this.scene), payload) : undefined) };
+      replies: (type, payload) => (type === 'host:links' ? { links: [HERE] } : type === 'backlog:start' ? {} : type.startsWith('plan:') || (type === 'backlog:list' && this.scene.listed) ? answerPlan(this.scene, type, payload) : type === 'project:summary' ? summaryFor(summaryOf(this.scene), payload) : undefined) };
   }
   frame = () => this.page.getByTestId('plan-frame');
   press = (l: Locator) => (this.size.touch ? l.tap() : l.click());
@@ -56,7 +59,7 @@ export class World {
   }
 }
 
-export async function open(browser: Browser, baseURL: string | undefined, size: Size, scene: PlanScene, run: (w: World) => Promise<void>, prefs?: Record<string, string>) {
+export async function open(browser: Browser, baseURL: string | undefined, size: Size, scene: PlanScene, run: (w: World) => Promise<void>, prefs?: Record<string, string>, path = '/') {
   const context = await browser.newContext({
     baseURL, viewport: { width: size.width, height: size.height }, hasTouch: size.touch, isMobile: false, deviceScaleFactor: 2, locale: 'en-GB', timezoneId: 'UTC', reducedMotion: 'reduce'
   });
@@ -66,7 +69,7 @@ export async function open(browser: Browser, baseURL: string | undefined, size: 
     await page.clock.setFixedTime(SCENE_FILE && at ? at : NOW);
     const world = new World(page, size, scene, prefs);
     await routeFixedHost(page, world.host);
-    await page.goto('/');
+    await page.goto(path);
     await run(world);
   } finally {
     await context.close();

@@ -14,22 +14,19 @@
   import { capitalized, least, notListed, plural } from '$lib/utils/plan-words';
   import { projectRootOf } from '$lib/utils/ui-actions';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { openTerminalOf, openWebPage } from '$lib/stores/plan-open';
+  import { planShell } from '$lib/stores/plan-shell';
   import { planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
-  import { projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
+  import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import { addWork } from '$lib/stores/add-work.svelte';
   import { backlogStore } from '$lib/stores/backlog.svelte';
   import { pickerProjectsOf } from '$lib/stores/picker-projects';
   import { MAY_NOT_WORK, planAccess } from '$lib/stores/plan-access.svelte';
   import { workActs } from '$lib/stores/work-acts.svelte';
   import { createWorkMove } from '$lib/stores/work-move.svelte';
-  import { actionRoute } from '$lib/stores/ui-actions-wiring';
-  import { unplacedStore } from '$lib/stores/unplaced.svelte';
   import type { PromptChoice } from '$lib/types/project-summary';
   import ContextMenu, { type ContextMenuItem } from '../ContextMenu.svelte';
   import PromptChoices from '../project/PromptChoices.svelte';
-  import UiActionButtons from '../UiActionButtons.svelte';
   import AttentionList from './AttentionList.svelte';
   import MoveTop from './MoveTop.svelte';
   import MoveUndo from './MoveUndo.svelte';
@@ -59,7 +56,8 @@
   $effect(() => projectSummaryStore.start());
   /** The terminals and checks are of the summary: a "Read again" without it kept a project on screen that no host had any more. */
   const readAgain = async () => { await Promise.all([projectPlanStore.refresh(), projectSummaryStore.refresh(), backlogStore.refreshAll()]); };
-  onMount(() => unplacedStore.start());
+  onMount(planShell.watchTerminals);
+  const { Actions, earlierPanel } = planShell;
 
   const o = $derived(projectPlanStore.overview);
   const project = $derived(projectPlanStore.project(key));
@@ -114,8 +112,8 @@
   const menu = $derived.by((): ContextMenuItem[] => {
     const url = project?.url;
     return [
-      ...(view ? [{ label: 'Open the earlier project panel', action: () => { menuButton?.focus(); projectPanel.open(key); }, testId: 'open-earlier-panel' }] : []),
-      ...(url ? [{ label: 'Open the repository in your browser', action: () => void go(openWebPage(url)) }] : [])
+      ...(view && earlierPanel ? [{ label: 'Open the earlier project panel', action: () => { menuButton?.focus(); earlierPanel.open(key); }, testId: 'open-earlier-panel' }] : []),
+      ...(url ? [{ label: 'Open the repository in your browser', action: () => void go(planShell.openWebPage(url)) }] : [])
     ];
   });
   function openMenu() {
@@ -125,12 +123,12 @@
   function closeMenu() {
     menuAt = null;
     // An item that opened something has given it the keyboard.
-    if (!projectPanel.isOpen) menuButton?.focus();
+    if (!earlierPanel?.isOpen) menuButton?.focus();
   }
 
   const places = $derived((view?.parts ?? []).flatMap((p) => {
     const path = projectRootOf(p.summary);
-    const sessionManagerId = actionRoute(p.hostKey);
+    const sessionManagerId = planShell.actionRoute(p.hostKey);
     return path && sessionManagerId ? [{ id: `${p.hostKey} ${path}`, label: hostLabelOf(p.hostKey, p.hostLabel), place: { sessionManagerId, target: 'project' as const, path } }] : [];
   }));
 
@@ -162,7 +160,7 @@
     {#if planAccess.mayMove}<button type="button" class="plan-btn" data-testid="project-add" onclick={() => addWork.open({ hostKey: queues[0].hostKey, project: queues[0].project })}>Add work</button>{/if}
   {/if}
   {#if terminals.length > 0}
-    <button type="button" class="plan-btn" onclick={() => go(openTerminalOf(terminals[0].processId))}>{terminals.length === 1 ? 'Show its terminal' : terminals[0].state.tone === 'need' ? 'Show the waiting terminal' : 'Show a terminal'}</button>
+    <button type="button" class="plan-btn" onclick={() => go(planShell.openTerminal(terminals[0].processId))}>{terminals.length === 1 ? 'Show its terminal' : terminals[0].state.tone === 'need' ? 'Show the waiting terminal' : 'Show a terminal'}</button>
   {/if}
   {#if menu.length > 0}
     <button type="button" class="plan-btn" aria-haspopup="menu" aria-expanded={menuAt !== null} data-testid="project-menu" bind:this={menuButton} onclick={openMenu}>More</button>
@@ -271,8 +269,8 @@
 
     <ProjectLists {name} {project} {work} {view} {pieces} {now} {manyHosts} />
 
-    {#if places.length > 0}
-      <div class="places">{#each places as a (a.id)}<UiActionButtons place={a.place} label={`Actions on ${a.label}`} />{/each}</div>
+    {#if Actions && places.length > 0}
+      <div class="places">{#each places as a (a.id)}<Actions place={a.place} label={`Actions on ${a.label}`} />{/each}</div>
     {/if}
     {#if view}
       <div class="fold">

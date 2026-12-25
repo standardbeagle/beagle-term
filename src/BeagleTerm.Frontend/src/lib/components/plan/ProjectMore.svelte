@@ -5,7 +5,7 @@
    */
   import { onMount } from 'svelte';
   import { whileInUse } from '$lib/stores/page-use';
-  import { openTerminalOf } from '$lib/stores/plan-open';
+  import { planShell } from '$lib/stores/plan-shell';
   import { PROJECT_DETAIL_POLL_MS, projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
   import { onlyHosts } from '$lib/utils/project-summary';
@@ -44,7 +44,7 @@
   });
 
   function show(processId: string): boolean {
-    void openTerminalOf(processId).then((why) => { if (!gone) refused = why; });
+    void planShell.openTerminal(processId).then((why) => { if (!gone) refused = why; });
     return true;
   }
 </script>
