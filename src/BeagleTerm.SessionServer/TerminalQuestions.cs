@@ -1,4 +1,5 @@
 using System.Text;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -127,7 +128,7 @@ internal sealed class TerminalAnswerWriter(string label, Action<byte[]> write)
             if (_writing) return;
             _writing = true;
         }
-        ThreadPool.UnsafeQueueUserWorkItem(static me => me.WriteAll(), this, preferLocal: false);
+        ThreadPool.UnsafeQueueUserWorkItem(static me => CallbackGuard.Run("terminal answers", m => ServerLog.Log(m), me.WriteAll), this, preferLocal: false);
     }
 
     /// <summary>One thread writes, however many answers wait: a program that does not read its input holds up no more than that.</summary>
