@@ -1,0 +1,117 @@
+// UNPROTECTED VARIANT of ../plan-move.kdl, for evidence only: an answer from before a move is shown after it.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// Moving an item in a host's line of work (stores/plan-move.ts, project-plan.svelte.ts). The page first shows what a move would do, as
+// the daemon worked it out for the line it had then. The user uses it, and the page tells the daemon. Meanwhile an agent or another
+// window can change the same line, and the page reads the line again every few seconds, by answers that nothing orders with the move.
+//
+// Safety: a move that was made is the one the user looked at (`made-as-shown`): it carries the order its preview was made on, and the
+// daemon refuses it once the line is another. The page then looks again. And what the page shows after a move is not replaced by an
+// answer from before it (`the-move-stays`): it counts the changes it heard the outcome of, and asks again instead.
+//
+// Unprotected (unprotected/plan-move.kdl) the move goes out without the order and is made on a line nobody looked at.
+// Unprotected (unprotected/plan-move-old-answer.kdl) any answer is applied, and the moved item jumps back to its old place.
+//
+// Check and TLC only: the order of the answers is the page's own. plan-move.test.ts and project-plan.svelte.test.ts drive the cases;
+// the daemon's refusal is BacklogPlanTests'.
+model "unprotected-plan-move-old-answer"
+
+actor "user" role="user"
+actor "page" role="page"
+actor "daemon" role="daemon"
+
+machine "Move" {
+    state "Previewed" initial=#true observe="the page shows what the move would do"
+    state "Asking" observe="the page has asked again what it would do"
+    state "Sent" observe="plan:move is on its way, with the order of the preview"
+    state "Made" terminal=#true observe="the daemon has moved the item, and the page offers to undo it"
+    state "Refused" terminal=#true observe="the page says that the line has changed, and shows it"
+    instance "move"
+
+    action "use" description="the user uses the move that is shown" {
+        move from="Previewed" to="Sent"
+        roles "user"
+    }
+    action "make" environment=#true description="the line is still the one of the preview: the daemon moves the item. The page goes on showing the preview" {
+        move from="Sent" to="Made"
+        roles "daemon"
+        requires "preview is OfThisLine" bound=#true
+        effect instance="line" from="Before" to="After"
+        effect instance="page" from="ShowsBefore" to="ShowsAfter"
+    }
+    action "refuse" environment=#true description="the line is another by now: the daemon changes nothing" {
+        move from="Sent" to="Refused"
+        roles "daemon"
+        requires "preview is OfAnOlderLine" bound=#true
+    }
+    action "lookAgain" environment=#true description="the page has read a line with another order: the preview no longer holds" {
+        move from="Previewed" to="Asking"
+        roles "page"
+        requires "preview is OfAnOlderLine" bound=#true
+    }
+    action "answer" environment=#true description="the daemon works the move out for the line as it is now" {
+        move from="Asking" to="Previewed"
+        roles "daemon"
+        effect instance="preview" from="OfAnOlderLine" to="OfThisLine"
+    }
+}
+
+machine "Preview" {
+    state "OfThisLine" initial=#true terminal=#true observe="its order is the line's"
+    state "OfAnOlderLine" terminal=#true observe="the line has changed since"
+    instance "preview"
+
+    action "changeByAnother" environment=#true description="an agent or another window changes the line" {
+        move from="OfThisLine" to="OfAnOlderLine"
+        roles "daemon"
+        requires "move in (Previewed, Sent)" bound=#true
+    }
+}
+
+machine "Line" {
+    state "Before" initial=#true terminal=#true observe="the item is where it was"
+    state "After" terminal=#true observe="the item is at its new place"
+    instance "line"
+}
+
+machine "Read" {
+    state "Asked" initial=#true observe="the page has asked for the line; the daemon has not read it"
+    state "AnswerBefore" observe="an answer from before the move is on its way"
+    state "AnswerAfter" observe="an answer from after the move is on its way"
+    state "Done" terminal=#true observe="no answer is out"
+    instance "read"
+
+    action "readBefore" environment=#true description="the daemon reads the line, the move not made" {
+        move from="Asked" to="AnswerBefore"
+        roles "daemon"
+        requires "line is Before" bound=#true
+    }
+    action "readAfter" environment=#true description="the daemon reads the line, the move made" {
+        move from="Asked" to="AnswerAfter"
+        roles "daemon"
+        requires "line is After" bound=#true
+    }
+    action "show" environment=#true description="no move was made since the page asked: the answer is shown" {
+        move from="AnswerBefore" to="Done"
+        roles "page"
+        requires "move in (Previewed, Asking, Sent, Refused)" bound=#true
+    }
+    action "showOld" environment=#true description="the answer is shown, whatever was made since the page asked" {
+        move from="AnswerBefore" to="Done"
+        roles "page"
+        requires "move is Made" bound=#true
+        effect instance="page" from="ShowsAfter" to="ShowsBefore"
+    }
+    action "showAfter" environment=#true description="the answer has the move in it" {
+        move from="AnswerAfter" to="Done"
+        roles "page"
+    }
+}
+
+machine "Page" {
+    state "ShowsBefore" initial=#true terminal=#true observe="the item is drawn where it was, or in the preview"
+    state "ShowsAfter" terminal=#true observe="the item is drawn at its new place"
+    instance "page"
+}
+
+invariant "made-as-shown" "not (move is Made and preview is OfAnOlderLine)"
+invariant "the-move-stays" "not (move is Made and page is ShowsBefore)"

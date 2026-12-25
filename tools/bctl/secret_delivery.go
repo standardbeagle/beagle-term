@@ -8,15 +8,18 @@ import (
 	"strings"
 )
 
-// runSecretDelivery is `bctl secret delivery auto|on-request NAME...`: how secrets the vault already holds
+// validDelivery mirrors the daemon's SecretDelivery.IsValid.
+func validDelivery(d string) bool { return d == "auto" || d == "auto-agents" || d == "on-request" }
+
+// runSecretDelivery is `bctl secret delivery auto|auto-agents|on-request NAME...`: how secrets the vault already holds
 // reach new terminals (secret.setDelivery). No value is read, asked for or sent. On a host without a vault
 // the call waits for the user's answer in the BeagleTerm window, one question for all of the names.
 func runSecretDelivery(c caller, args []string, out, errOut io.Writer) int {
 	fail := func(code int, format string, a ...any) int {
 		return failSaidWith(code, errOut, "bctl: ", format, a...)
 	}
-	if len(args) < 2 || (args[0] != "auto" && args[0] != "on-request") {
-		return fail(1, "usage: bctl secret delivery auto|on-request <name>...")
+	if len(args) < 2 || !validDelivery(args[0]) {
+		return fail(1, "usage: bctl secret delivery auto|auto-agents|on-request <name>...")
 	}
 	delivery, names := args[0], args[1:]
 	for _, n := range names {

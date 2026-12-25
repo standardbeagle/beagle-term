@@ -27,12 +27,12 @@ internal sealed record FleetHolder(string Host, string ProcessId, string? Name)
         && (string.Equals(Host, other.Host, StringComparison.Ordinal) || (HostId is not null && HostId == other.HostId));
 
     /// <summary>
-    /// Whether this is the terminal on another host that <paramref name="origin"/> names: the same process on the same host, both as the
-    /// window knows them. The hosts' ids decide when both are known; else the window's name for each. An origin nobody found is nobody's.
+    /// Whether this is the terminal on another host that <paramref name="origin"/> names, or one that provably started it there (an agent's
+    /// <c>op start</c> is a process of its own): the same process on the same host, both as the window knows them. The hosts' ids decide when both are known; else the window's name for each. An origin nobody found is nobody's.
     /// </summary>
     public bool Started(FleetOriginWire? origin) =>
         Host != LocalHost && origin is { HostKey: { } hostKey, ProcessId: { } started }
-        && string.Equals(started, ProcessId, StringComparison.Ordinal)
+        && (string.Equals(started, ProcessId, StringComparison.Ordinal) || origin.StartedBy?.Contains(ProcessId, StringComparer.Ordinal) == true)
         && (HostId is not null && origin.HostId is not null ? HostId == origin.HostId : string.Equals(hostKey, Address, StringComparison.Ordinal));
 }
 

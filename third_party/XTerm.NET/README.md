@@ -85,6 +85,10 @@ a fix that disappears on the next sync and never reaches upstream.
   go to `XTermTrace.Sink` (new, `XTermTrace.cs`), null by default, in which case nothing is formatted. The daemon wires
   it to its log when `BEAGLE_XTERM_TRACE=1`. Covered by `tests/BeagleTerm.Tests/SessionServer/XTermTraceTests.cs`.
 
+- **A wrap mark ends** (2026-12-25). A line feed to a row, and an erase of it, clear `IsWrapped`, as xterm.js does
+  (`Terminal.LineFeed`, `InputHandler.EraseInDisplay`, `EraseInLine`). The mark stayed, so a reflow joined two lines and moved
+  the cursor. Covered by `tests/BeagleTerm.Tests/SessionServer/PtyScreenStaleWrapTests.cs`.
+
 - **Bulk ASCII print path** (2026-10-16, performance). The emulator runs in the session daemon's
   PTY read loop, under the lock that orders delivery, so its speed capped live terminal throughput
   (Release, 120x40: `cat` of a log 3.9 MB/s, coloured output 5.9, a full-screen redraw 11.5).

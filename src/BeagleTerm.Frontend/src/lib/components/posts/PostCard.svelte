@@ -32,7 +32,7 @@
   import SurfaceFrame from '$lib/components/surfaces/SurfaceFrame.svelte';
   import ActRow from './ActRow.svelte';
   import { noticeHeadline, noticeStateWord, openNoticePage, pressNoticeAction, type NoticeViewerHost } from '$lib/utils/notice-acts';
-  import { answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, unsentWord } from '$lib/utils/post-answer';
+  import { acceptedWord, answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, unsentWord } from '$lib/utils/post-answer';
   import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
   import type { Draft } from '$lib/components/surfaces/interview/interview-model';
   import OptionalMark from '$lib/components/OptionalMark.svelte';
@@ -40,6 +40,7 @@
   import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
   import GivenNote from './GivenNote.svelte';
   import { given } from '$lib/stores/given.svelte';
+  import { HOLD_MS } from '$lib/utils/question-hold.svelte';
   import { postExtrasFor } from '$lib/utils/post-extras';
   import type { EditRoundHost } from '$lib/stores/edit-rounds.svelte';
 
@@ -156,6 +157,40 @@
     onError(refused);
   }
 
+  /** The button pressed here whose host has not answered yet: it says so at once, and none can be pressed twice. */
+  let pressing = $state<{ on: string; actionId: string | null } | null>(null);
+  const cardOf = (p: Post) => `${p.hostKey}\u0000${p.id}`;
+  const pressed = $derived(pressing?.on === cardOf(post) ? pressing : null);
+  const pressingId = $derived(pressed?.actionId ?? null);
+  /** The press that was refused here: its post may say pressed all the same (its terminal ended meanwhile). */
+  let refusedAt = $state<string | null>(null);
+  const accepted = $derived(refusedAt === cardOf(post) ? null : acceptedWord(post));
+  /** What the daemon asked and did itself is settled by the press; an agent's buttons can be pressed again. */
+  const noticeActions = $derived(open && !post.pressed?.said ? post.actions : []);
+
+  async function pressAction(button: HTMLElement, actionId: string, effect: string) {
+    if (pressed) return;
+    const on = cardOf(post);
+    pressing = { on, actionId };
+    refusedAt = null;
+    onError(null);
+    // The button is off now and may go: the keyboard stays in the card.
+    if (document.activeElement === button) button.closest<HTMLElement>('.post-card')?.focus();
+    try {
+      const refused = await pressNoticeAction(post, actionId, effect, overlays);
+      if (!refused) return;
+      if (on === cardOf(post)) {
+        refusedAt = on;
+        onError(refused);
+      }
+      // The question may have been asked anew with the refusal: the second press of a double click is not for that one.
+      pressing = { on, actionId: null };
+      await new Promise((r) => setTimeout(r, HOLD_MS));
+    } finally {
+      if (pressing?.on === on) pressing = null;
+    }
+  }
+
   async function dismiss() {
     const refused = await posts.dismiss([post]);
     onError(refused);
@@ -255,7 +290,7 @@
         <p>{unsent}</p>
         <blockquote data-testid="post-unsent-text">{text}</blockquote>
       </div>
-    {:else if ended}
+    {:else if ended && !accepted}
       <p class="answered" data-testid="post-ended">{ended}</p>
     {:else if awaits}
       <p class="answered" data-testid="post-awaits">{awaits}</p>
@@ -277,6 +312,11 @@
     {/if}
   </div>
 
+  <!-- Below the scroll, where the button was: at the end of a long text nobody would see it. -->
+  {#if accepted}
+    <p class="accepted" role="status" data-testid="post-accepted"><span aria-hidden="true">&#x2713;</span> {accepted}</p>
+  {/if}
+
   {#if live}
     <ActRow>
       {#if takesAnswer && (post.question || post.replyable)}
@@ -296,16 +336,17 @@
       {#if post.hasHtml && !pageHtml}
         <button type="button" onclick={() => void openPage()}>Open page</button>
       {/if}
-      {#if open}
-        {#each post.actions as a (a.id)}
-          <button
-            type="button"
-            class:pressed={post.pressed?.actionId === a.id}
-            title={a.effect === 'event' ? undefined : a.effect}
-            onclick={() => void pressNoticeAction(post, a.id, a.effect, overlays).then(onError)}
-          >{a.label}</button>
-        {/each}
-      {/if}
+      {#each noticeActions as a (a.id)}
+        <button
+          type="button"
+          class:pressed={post.pressed?.actionId === a.id}
+          class:chosen={pressingId === a.id}
+          title={a.effect === 'event' ? undefined : a.effect}
+          disabled={pressed !== null}
+          aria-busy={pressingId === a.id || undefined}
+          onclick={(e) => void pressAction(e.currentTarget, a.id, a.effect)}
+        >{pressingId === a.id ? 'Sending…' : a.label}</button>
+      {/each}
       <span class="grow"></span>
       {#if open && onMarkRead && !post.answerable}
         <button type="button" class="link" data-testid="post-mark-read" title="Mark read and go to the next message"
@@ -452,6 +493,15 @@
   .answered {
     margin: 0;
     color: var(--text-muted);
+  }
+  .accepted {
+    flex: none;
+    margin: 0 14px 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--accent-green);
+    border-radius: 4px;
+    color: var(--text-primary);
+    font-weight: 600;
   }
   .unsent p {
     margin: 0 0 6px;

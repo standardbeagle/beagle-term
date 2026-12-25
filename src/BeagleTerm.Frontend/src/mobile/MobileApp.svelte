@@ -24,6 +24,7 @@
   import { createApprovals, type Approvals } from './approvals';
   import TerminalsView from './components/TerminalsView.svelte';
   import ChatPermission from './components/ChatPermission.svelte';
+  import AcceptedSnackbar from './components/AcceptedSnackbar.svelte';
   import UndoSnackbar from './components/UndoSnackbar.svelte';
   import {
     browserUpdateEnv,
@@ -456,6 +457,7 @@
 
   {#if store && !opened}
     <UndoSnackbar pending={store.pending} onundo={(key) => store?.undoClear(key)} />
+    <AcceptedSnackbar text={store.accepted} raised={store.pending.length > 0} />
   {/if}
 
   {#if chats && openedChat && transport && !opened}
