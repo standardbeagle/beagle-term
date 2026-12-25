@@ -62,7 +62,10 @@ export interface ProcessStateDeps {
    */
   endInlinePtys(processId: string, opts?: { spawnsOnly?: boolean }): void;
   /** The user closed a tile. True when its session is still being connected: that connect then ends its terminal. */
-  closedWhileConnecting?(processId: string): boolean;
+  closedWhileConnecting?(tile: DesktopProcess): boolean;
+  /** A connect of `processId` is out, and has settled: a second one can overlap it (desktop-restore `connectsOut`). */
+  connectStarted?(processId: string): { bound: boolean };
+  connectSettled?(processId: string, connected: boolean): 'open' | 'overtaken' | 'ends' | 'closed';
   /** Where a process is once a connect started for it on `desktopId` settles (desktop-restore). */
   standingOf(desktopId: string, processId: string): ConnectStanding;
   /**
@@ -112,6 +115,18 @@ export function endThroughItsHost(proc: Pick<DesktopProcess, 'daemonProcessId' |
 
 export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) {
 
+  /** The connect of a tab just made, on the record of those that are out: closing the tab and opening it again sends another. */
+  function firstConnect(processId: string) {
+    const out = deps.connectStarted?.(processId);
+    let landed = false;
+    return {
+      landed() { landed = true; deps.connectSettled?.(processId, true); },
+      bound() { if (out) out.bound = true; },
+      /** It failed, and the other one is still out or gave the tab its session: nothing to report. */
+      overtaken: () => !landed && deps.connectSettled?.(processId, false) === 'overtaken'
+    };
+  }
+
   function createPowerShellProcess(desktopId: string, sessionManagerId?: string, processId?: string): void {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!desktop) return;
@@ -136,7 +151,9 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
         startedAt: new Date().toISOString(),
         connectionStatus: 'Connecting...'
       });
+      const first = firstConnect(pid);
       sessionManagerStore.createSessionManager('local', null, undefined, pid).then((result) => {
+        first.landed();
         // The stub was killed, or its desktop closed or shut down, while the connect was out:
         // nothing will address this manager again, so stop it instead of orphaning its runspace.
         const now = deps.standingOf(desktopId, pid);
@@ -147,9 +164,11 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
           return;
         }
         ctx.updateProcess(now.desktopId, pid, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
+        first.bound();
         deps.openSession(pid, { sessionManagerId: result.sessionManagerId, host: null });
       }).catch((err: Error) => {
         console.error('[process-state] createSessionManager failed:', err.message);
+        if (first.overtaken()) return;
         // A local open that did not happen leaves nothing behind but the toast, as before.
         const now = deps.standingOf(desktopId, pid);
         if (now.presence === 'present') ctx.removeProcess(now.desktopId, pid);
@@ -250,9 +269,11 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     // The process id doubles as the session key, exactly as the local paths above do: this tab
     // gets its OWN runspace on the host (its own cwd and variables) and reattaches to that same
     // runspace after a reload. Passing nothing here is what made every tab on a host share one.
+    const first = firstConnect(processId);
     const connect = sessionManagerStore.createSessionManager(kind, uri, undefined, processId,
       ...connectOptions(opts.profileId, opts.byUser));
     connect.then((result) => {
+      first.landed();
       const now = deps.standingOf(desktopId, processId);
       console.debug(`[connect-stub] ${processId} connected (${result.sessionManagerId}); presence=${now.presence}`);
       if (now.elsewhere) return;
@@ -264,11 +285,14 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
         return;
       }
       ctx.updateProcess(now.desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
+      first.bound();
       deps.openSession(processId, { sessionManagerId: result.sessionManagerId, host: uri });
       opts.onConnected?.();
     }).catch((err: Error) => {
       const now = deps.standingOf(desktopId, processId);
       console.debug(`[connect-stub] ${processId} connect failed: ${err.message}; presence=${now.presence}`);
+      // Its tab was closed and opened again meanwhile: the connect that made is out, or gave the tab its session.
+      if (first.overtaken()) return;
       // The user closed the tab while it was connecting: they cancelled it. Its connect then
       // failing (or timing out) is not news, and a "Connection failed" toast for a tab they
       // already dismissed reads as a second, unrelated problem.
@@ -582,6 +606,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     // live — read before they are ended, since a row lags its spawn.
     const shownInline = liveInlineDaemonIds(processId);
     deps.endInlinePtys(processId, { spawnsOnly: proc.type === 'pty' });
+    restoreStatus.clearVerifyFailureOf(processId);
 
     if (proc.type === 'agent') {
       // The chat is what the process shows; ending it is the user's end of the agent. The overlay
@@ -621,7 +646,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // a tile with no daemonProcessId yet names its session and the terminal its block shows, never "every
       // process the manager runs" — a docked or moved terminal's manager holds others' terminals.
       if (proc.sessionManagerId) endInSessionManager(desktopId, proc, shownInline);
-      else if (proc.daemonProcessId && !deps.closedWhileConnecting?.(processId)) {
+      else if (proc.daemonProcessId && !deps.closedWhileConnecting?.(proc)) {
         // Its session never connected. One still connecting ends it, or says why not, when the connect settles
         // (desktop-restore `releaseClosedTile`).
         endThroughItsHost(proc, 'Its computer is not connected, so it could not be ended.');

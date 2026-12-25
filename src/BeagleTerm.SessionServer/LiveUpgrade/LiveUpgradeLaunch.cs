@@ -40,6 +40,9 @@ internal sealed class LiveUpgradeLaunch : IDisposable
         return new LiveUpgradeLaunch(adopter, package);
     }
 
+    /// <summary>The daemon is made and not started yet.</summary>
+    internal void Expect(SessionServer server) => server.ExpectHandover(_package.Manifest);
+
     /// <summary>The daemon is bound: adopt everything and tell the donor it may go.</summary>
     internal async Task CompleteAsync(SessionServer server)
     {

@@ -1152,7 +1152,8 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// <summary>The headline, then as much of the screen's END as fits: the last lines are the verdict.</summary>
     internal static string ExitReportText(ProcessRpcHandler.ExitReport report)
     {
-        var head = report.CutOff is null ? $"[op {report.ProcessId} exited {report.ExitCode}] {report.Command}" : $"[op {report.ProcessId} cut off] {report.Command}";
+        var head = report.CutOff is null ? $"[op {report.ProcessId} {(report.NeverRan ? "never started" : $"exited {report.ExitCode}")}] {report.Command}"
+            : $"[op {report.ProcessId} cut off] {report.Command}";
         var tail = (report.CutOff ?? report.Tail)?.TrimEnd();
         if (string.IsNullOrEmpty(tail)) return head.Length > ProcessMailboxes.MaxTextChars ? head[..ProcessMailboxes.MaxTextChars] : head;
         var room = ProcessMailboxes.MaxTextChars - head.Length - 1;

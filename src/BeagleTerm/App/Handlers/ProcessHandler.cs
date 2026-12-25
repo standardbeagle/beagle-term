@@ -1150,7 +1150,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
-            scope.Error(reply.Refusal!.Message ?? "process.resolvePath failed");
+            // With its code: a caller goes on with the path as typed unless it is told the folder is on another host.
+            scope.Error(reply.Refusal!.Message ?? "process.resolvePath failed", BridgeRefusals.DataString(reply.Refusal, "code"));
             return;
         }
         if (!reply.TryGetResult(out var result))
@@ -1513,7 +1514,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// <c>nameSource</c> reads as an old daemon's spawn name, and the phone fell back to naming the terminal itself.
     /// </summary>
     internal static readonly string[] ActivityRowFields =
-        ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "phase",
+        ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "stateSince", "phase",
          "startedAt", "lastOutputAt", "evidence", "background", "tags", "readonly", "ended", "badges", "programStatus", "agent",
          "title", "mail", "status", "progress", "progressState", "userVars", "outcome", "project", "folder", "pane",
          // Who holds it, as THIS window sees it (the daemon's ProcessHolding): a "held in another window" card re-checks it.

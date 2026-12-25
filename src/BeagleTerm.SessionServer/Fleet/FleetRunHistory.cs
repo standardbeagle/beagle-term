@@ -208,7 +208,7 @@ internal sealed class FleetRunHistory
 
     /// <summary>Whether a finished record is work the history counts.</summary>
     internal static bool Counts(TmanRunRecord r) =>
-        !r.Service && !r.Nested && r.Kind is not ("agent" or "subagent") && r.Queue != FleetAllocations.AgentsQueue;
+        !r.Service && !r.Nested && !FleetLiveRuns.IsStandingHold(r.Hold, r.Labels) && r.Kind is not ("agent" or "subagent") && r.Queue != FleetAllocations.AgentsQueue;
 
     /// <summary>A fault of the fleet's own (<see cref="RunOutcome.Alerts"/>) — never a failing test.</summary>
     internal static bool Failed(TmanRunRecord r) => r.Outcome.Alerts;

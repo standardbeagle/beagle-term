@@ -75,7 +75,7 @@
   {:else}
     {#each fields as field (field.key)}
       <fieldset class="acp-q-field" data-field={field.key}>
-        <legend>{field.title}{#if field.required}<span class="req" aria-hidden="true"> *</span>{/if}</legend>
+        <legend>{field.title}{#if field.required}<span class="req" aria-hidden="true">{' '}*</span>{/if}</legend>
         {#if field.description && field.description !== field.title}
           <div class="acp-q-desc">{field.description}</div>
         {/if}

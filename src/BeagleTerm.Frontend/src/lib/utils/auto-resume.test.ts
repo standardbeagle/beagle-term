@@ -40,7 +40,7 @@ describe('honest resume', () => {
 
   it('says plainly that the agent does not remember the messages above', () => {
     expect(freshConversationNotice('Claude')).toBe(
-      'Claude could not resume the previous conversation, so this is a new session. The messages above are kept here, but Claude does not remember them.');
-    expect(freshConversationNotice('the agent')).toMatch(/^The agent could not resume .* but the agent does not remember them\.$/);
+      'Claude could not resume the previous conversation, so this is a new one and Claude does not remember the old one. The old one is kept: it opens again, as a chat of its own, when this window reloads.');
+    expect(freshConversationNotice('the agent')).toMatch(/^The agent could not resume .* the agent does not remember the old one\./);
   });
 });

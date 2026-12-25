@@ -47,6 +47,9 @@ internal sealed class AdoptionPackage : IDisposable
 
     public HandoverManifest Manifest { get; }
 
+    /// <summary>The processes a crashed server left whose program had ended before this server took them over.</summary>
+    internal IReadOnlySet<string> Ended { get; init; } = new HashSet<string>();
+
     public IEnumerable<Porta.Pty.IPtyConnection> Connections => _processes.Concat(_sessions).Concat(_pipes);
 
     /// <summary>The connection of <c>Manifest.Processes[index]</c>.</summary>

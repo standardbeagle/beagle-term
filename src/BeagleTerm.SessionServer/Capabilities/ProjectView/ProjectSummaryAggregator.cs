@@ -29,10 +29,10 @@ internal sealed record TerminalFact(
 
 /// <summary>One operation (<see cref="OperationStore"/>) with the project it was started in.</summary>
 internal sealed record OperationFact(string Id, ProjectRef Project, string State, int? ExitCode, DateTime StartedAt, DateTime? FinishedAt,
-    string? Command = null)
+    string? Command = null, bool NeverRan = false)
 {
     /// <summary>How it ended (<see cref="OperationStore.OutcomeOf"/>), null while it runs.</summary>
-    public RunOutcome? Outcome => OperationStore.OutcomeOf(State, ExitCode, Command);
+    public RunOutcome? Outcome => OperationStore.OutcomeOf(State, ExitCode, Command, neverRan: NeverRan);
 }
 
 /// <summary>One check run (<see cref="CheckStore"/>) with the project of its repository root.</summary>

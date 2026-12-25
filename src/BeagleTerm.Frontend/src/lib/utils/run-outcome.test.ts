@@ -47,6 +47,7 @@ describe('exitWords', () => {
     expect(exitWords(2)).toBe('exit 2');
     expect(exitWords(127, { outcome: 'infra-failed', cause: 'tool-missing', alerts: true })).toBe('failed · exit 127');
     expect(exitWords(null, { outcome: 'infra-failed', cause: 'lost', alerts: true })).toBe('failed · lost');
+    expect(exitWords(null, { outcome: 'infra-failed', cause: 'never-ran', alerts: true })).toBe('did not start');
   });
 
   it('says of a run the session server took with it that it was cut off, muted, whatever code it left', () => {

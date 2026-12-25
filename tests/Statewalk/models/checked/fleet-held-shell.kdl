@@ -1,0 +1,124 @@
+// The one ssh connection a daemon keeps to a machine for its polls' reads (Fleet/HeldSshShell.cs). It can end between two reads without
+// anybody noticing. The model takes a machine that goes away to end the connection some time after.
+//
+// Safety: a read whose connection has ended is asked again on a new one, so a machine is unreachable only when ssh says so, and a login is
+// made only when no connection is held. If an ended connection were the answer, a machine that is up would be drawn as unreachable
+// (unprotected/fleet-held-shell.kdl).
+//
+// Check and TLC only: driven by HeldSshShellTests.
+model "fleet-held-shell"
+
+actor "daemon" role="daemon"
+
+machine "Shell" {
+    state "None" initial=#true terminal=#true observe="no ssh client of the daemon's to the machine" description="No connection is held."
+    state "Open" terminal=#true observe="one ssh client, its shell waiting for a line" description="The connection is up and waits for the next read."
+    state "Dropped" terminal=#true observe="an ssh client that has ended, or says nothing" description="The connection has ended, and nobody has noticed yet."
+    state "Paused" terminal=#true observe="no ssh client held; each read starts its own" description="The machine lets no shell be held, or two new connections in a row timed out: nothing is held for a while."
+    instance "sh"
+
+    action "drops" environment=#true description="the network, the server or this computer's sleep ends the connection" {
+        move from="Open" to="Dropped"
+        roles "daemon"
+    }
+    action "triesAgain" environment=#true description="the pause is over" {
+        move from="Paused" to="None"
+        roles "daemon"
+    }
+}
+
+machine "Machine" {
+    state "There" initial=#true terminal=#true observe="ssh reaches it" description="The machine is up."
+    state "Away" terminal=#true observe="ssh does not reach it" description="The machine is off or cut off."
+    instance "m"
+
+    action "goes" environment=#true description="the machine goes away" {
+        move from="There" to="Away"
+        roles "daemon"
+    }
+}
+
+machine "Read" {
+    state "Due" initial=#true terminal=#true observe="(the next read)" description="Nothing is being read."
+    state "Asked" observe="a line sent to the shell" description="The open connection has been sent the command."
+    state "Login" observe="ssh <machine> sh" description="A new connection is being made for it."
+    state "Read" terminal=#true observe="the command's output and exit code" description="The machine answered."
+    state "Own" observe="ssh <machine> <command>" description="The read has an ssh of its own, as every read had before."
+    state "Late" terminal=#true observe="no answer in time" description="The read timed out, and its connection was ended with it."
+    state "Lost" terminal=#true observe="exit 255" description="The machine is taken for unreachable."
+    instance "r"
+
+    action "asks" environment=#true description="a connection is held: the command goes over it" {
+        move from="Due" to="Asked"
+        roles "daemon"
+        requires "sh is Open or sh is Dropped" bound=#true
+    }
+    action "logsIn" environment=#true description="none is held" {
+        move from="Due" to="Login"
+        roles "daemon"
+        requires "sh is None" bound=#true
+    }
+    action "answers" environment=#true description="the answer comes back over it" {
+        move from="Asked" to="Read"
+        roles "daemon"
+        requires "sh is Open" bound=#true
+        requires "m is There" bound=#true
+    }
+    action "findsDropped" environment=#true description="the connection ended without the answer: the read is asked again on a new one" {
+        move from="Asked" to="Login"
+        roles "daemon"
+        requires "sh is Dropped" bound=#true
+        effect instance="sh" from="Dropped" to="None"
+    }
+    action "connected" environment=#true description="ssh reaches it, and the shell answers and stays" {
+        move from="Login" to="Read"
+        roles "daemon"
+        requires "m is There" bound=#true
+        effect instance="sh" from="None" to="Open"
+    }
+    action "refused" environment=#true description="ssh does not reach it" {
+        move from="Login" to="Lost"
+        roles "daemon"
+        requires "m is Away" bound=#true
+    }
+    action "asksAlone" environment=#true description="nothing is to be held now: an ssh of its own" {
+        move from="Due" to="Own"
+        roles "daemon"
+        requires "sh is Paused" bound=#true
+    }
+    action "answersAlone" environment=#true description="ssh reaches it" {
+        move from="Own" to="Read"
+        roles "daemon"
+        requires "m is There" bound=#true
+    }
+    action "refusedAlone" environment=#true description="ssh does not reach it" {
+        move from="Own" to="Lost"
+        roles "daemon"
+        requires "m is Away" bound=#true
+    }
+    action "hangs" environment=#true description="the command does not end in time: the connection is ended with it" {
+        move from="Asked" to="Late"
+        roles "daemon"
+        requires "sh is Open" bound=#true
+        effect instance="sh" from="Open" to="None"
+    }
+    action "slowLogin" environment=#true description="a new connection says nothing in time, once" {
+        move from="Login" to="Late"
+        roles "daemon"
+    }
+    action "holdsNoShell" environment=#true description="the machine ends the shell, or a second new connection in a row timed out: asked the other way" {
+        move from="Login" to="Own"
+        roles "daemon"
+        effect instance="sh" from="None" to="Paused"
+    }
+    action "next" environment=#true description="the next read is due" {
+        move from="Read" to="Due"
+        move from="Late" to="Due"
+        move from="Lost" to="Due"
+        roles "daemon"
+    }
+}
+
+invariant "a-machine-ssh-reaches-is-not-lost" "r is Lost => m is Away"
+invariant "a-login-only-when-none-is-held" "r is Login => sh is None"
+invariant "an-ssh-of-its-own-only-while-paused" "r is Own => not sh is Open"
