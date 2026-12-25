@@ -1110,8 +1110,13 @@ public sealed partial class SessionServer
                 p.Id, TileStarts.DigestOf(p.Command, p.Args));
         _messageHandler.OnProcessesAdopted();
         foreach (var participant in HandoverParticipants()) participant.OnProcessesAdopted(manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id));
+        // Before any of them can be taken for ended: whether a question outlives its terminal hangs on it. Read from the disk only
+        // for a terminal whose conversation is not known, so at most once for each terminal at a takeover.
+        _follow.OnProcessesAdopted(manifest.Processes.Select(p => p.Id),
+            id => _transcripts is { } records ? ProgramResumeStore.LoadAsync(records, id, CancellationToken.None).GetAwaiter().GetResult() : null);
         _hasHandedTerminals = true;
-        _follow.OnProcessesAdopted();
+        // The pass above may have run before that was said, and then did nothing.
+        _ = _follow.Schedule();
         for (var index = 0; index < manifest.Sessions.Count; index++)
         {
             var handed = manifest.Sessions[index];
