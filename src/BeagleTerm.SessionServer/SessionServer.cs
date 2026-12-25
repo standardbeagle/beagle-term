@@ -1474,7 +1474,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             Main = plansFirst ? new Backlog.BacklogMain() : null,
             BranchesOf = item => item.ProcessId is { } pid
-                ? [.. _projectWorkHandler.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
+                ? [.. _projectWorkHandler.Host.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
             PlanFolders = new Backlog.GitBacklogWorktrees("plan"),
             PlanWriter = plansFirst ? Backlog.ClaudePlanWriter.Detect() : null,
             AskAccountShort = async ct => Capabilities.AccountOutlook.AccountOutlookRules.WouldRunOut((await _accountOutlookHandler.OutlookAsync(ct)).Accounts, "claude"),
