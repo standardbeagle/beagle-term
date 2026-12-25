@@ -3,8 +3,8 @@
  * the backlog and an account make. One axis for every row of a page: it begins now and is `spanMs` long.
  */
 import { aheadOfUtc, time, weekday } from './formats.svelte';
-import { likelyText, spanText, whenText } from './project-plan';
-import type { Account, LikelyRange, MachineRun, PlannedItem, WorkFinish, WorkStage } from '$lib/types/project-plan';
+import { emptyRefillsAt, likelyText, refillOf, spanText, whenText } from './project-plan';
+import type { Account, LikelyRange, Machine, MachineRun, PlannedItem, WorkFinish, WorkStage } from '$lib/types/project-plan';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -111,6 +111,8 @@ export function plannedLane(item: PlannedItem, axis: PlanAxis): Lane {
   const bars: LaneBar[] = [];
   const was = item.effect && item.was ? known(item.was.starts) : null;
   if (was && item.was) bars.push({ kind: 'before', from: was.half, to: known(item.was.ends)?.half ?? was.half + HOUR, label: 'Before the change' });
+  // A paused one has no place either.
+  if (item.unknown === 'paused') return { bars, note: { text: 'paused', at: now } };
   if (!starts) return { bars, note: null };
   if (!ends) return { bars, note: { text: running ? 'running, end not known' : 'end not known', at: Math.max(now, starts.half) } };
   if (starts.half >= now + axis.spanMs) return { bars, note: { text: `starts ${whenText(starts.half, now)}`, at: now + axis.spanMs } };
@@ -121,18 +123,31 @@ export function plannedLane(item: PlannedItem, axis: PlanAxis): Lane {
 export function accountLane(a: Account, axis: PlanAxis): Lane {
   const { now } = axis;
   if (a.leftPct === null) return { bars: [], note: { text: 'limit not known', at: now } };
-  if (a.refillsAt === null) return { bars: [], note: { text: 'no refill time known', at: now } };
-  if (a.emptyFrom === null && a.refillsAt <= now) return { bars: [], note: { text: 'was to refill, not read since', at: now } };
-  if (a.emptyFrom === null) return { bars: [{ kind: 'running', from: now, to: a.refillsAt, label: 'Has room until it refills' }], note: null };
+  if (a.emptyFrom === null && a.refillsAt === null && a.leftPct > 0) return { bars: [], note: { text: 'no refill time known', at: now } };
+  const refillsAt = refillOf(a, now);
+  if (a.emptyFrom === null && refillsAt !== null && refillsAt <= now) return { bars: [], note: { text: 'was to refill, not read since', at: now } };
+  if (a.leftPct <= 0) {
+    return refillsAt === null ? { bars: [], note: { text: 'empty, refill time not known', at: now } }
+      : { bars: [{ kind: 'away', from: now, to: refillsAt, label: `Empty until it refills ${whenText(refillsAt, now)}` }], note: null };
+  }
+  // No time to run out in: it lasts, or its pace is not known. The daemon does not say which.
+  if (a.emptyFrom === null) return { bars: [{ kind: 'running', from: now, to: a.refillsAt!, label: `Has room now, refills ${whenText(a.refillsAt!, now)}` }], note: null };
   const until = Math.max(a.emptyFrom, a.emptyUntil ?? a.emptyFrom);
+  // The limit that runs out refills it, not the one with the least left now.
+  const refills = emptyRefillsAt(a);
   return {
     bars: [
       { kind: 'running', from: now, to: a.emptyFrom, label: 'Has room' },
       { kind: 'could', from: Math.max(now, a.emptyFrom), to: until, label: 'Runs out in this time' },
-      { kind: 'away', from: Math.max(now, until), to: a.refillsAt, label: 'Empty until it refills' }
+      { kind: 'away', from: Math.max(now, until), to: refills ?? now + axis.spanMs, label: refills === null ? 'Empty, refill time not known' : `Empty until it refills ${whenText(refills, now)}` }
     ],
     note: null
   };
+}
+
+/** When a machine is not there. */
+export function maintenanceLane(m: Pick<Machine, 'maintenance'>, now: number): Lane {
+  return { bars: m.maintenance.map((x) => ({ kind: 'away', from: Math.max(now, x.from), to: x.until, label: `${x.what ?? 'Maintenance'} until ${whenText(x.until, now)}` })), note: null };
 }
 
 /** One run on a machine. A held start is drawn as the promise it is. */
@@ -142,6 +157,11 @@ export function runLane(r: MachineRun, axis: PlanAxis): Lane {
     return r.expectedEndAt !== null && r.expectedEndAt > now
       ? { bars: [{ kind: 'running', from: now, to: r.expectedEndAt, label: `${r.label}: likely done ${whenText(r.expectedEndAt, now)}` }], note: null }
       : { bars: [], note: { text: 'running, end not known', at: now } };
+  }
+  if (r.state === 'held') {
+    return r.expectedEndAt !== null && r.expectedEndAt > now
+      ? { bars: [{ kind: 'reserved', from: now, to: r.expectedEndAt, label: `${r.label}: held until ${whenText(r.expectedEndAt, now)}` }], note: null }
+      : { bars: [], note: { text: 'held, end not known', at: now } };
   }
   if (r.expectedStartAt === null) return { bars: [], note: { text: 'start not known', at: now } };
   const start = Math.max(now, r.expectedStartAt);

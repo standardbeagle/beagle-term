@@ -22,9 +22,10 @@
   import StateRing from '$lib/components/StateRing.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { answerSummary, awaitsWord, choicesWhileWriting, closedWord, initialChoices, OWN_WORDS, OWN_WORDS_ALONE, surfaceAnswerActions, takesOwnWords, unsentWord } from '$lib/utils/post-answer';
+  import { acceptedWord, answerSummary, awaitsWord, choicesWhileWriting, closedWord, initialChoices, OWN_WORDS, OWN_WORDS_ALONE, surfaceAnswerActions, takesOwnWords, textOf, unsentWord } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
   import { noStatusWord } from '$lib/utils/activity-why';
+  import { HOLD_MS } from '$lib/utils/question-hold.svelte';
   import { type Post } from '$lib/stores/post-model';
   import { ago, clearsByReading, dismissible, postHeadline, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
@@ -144,6 +145,20 @@
     if (!err) store.setDraft(row.key, '');
   }
 
+  /** The notice button pressed last: it says that it is on its way. */
+  let pressing = $state<string | null>(null);
+  let held = $state(false);
+  async function pressNotice(p: Post, actionId: string): Promise<void> {
+    if (held) return;
+    pressing = actionId;
+    const refused = await store.press(p, actionId);
+    pressing = null;
+    if (!refused) return;
+    // It may have been asked anew with the refusal: the second tap of a double tap is not for that one.
+    held = true;
+    setTimeout(() => (held = false), HOLD_MS);
+  }
+
   async function press(p: Post, actionId: string): Promise<void> {
     const err = await store.answer(p, { actionId, ...(ownWords && text.trim() ? { values: { [OWN_WORDS]: text.trim() } } : {}) });
     if (!err && ownWords) store.setDraft(row.key, '');
@@ -152,7 +167,7 @@
   const markdown = $derived.by(() => {
     if (!post) return '';
     const fromSurface = post.surface?.data && typeof post.surface.data.markdown === 'string' ? post.surface.data.markdown : '';
-    return fromSurface || post.body || '';
+    return fromSurface || textOf(post) || '';
   });
 
   // --- a consent card ---------------------------------------------------------------------------
@@ -336,7 +351,8 @@
       {#if noticeActs.length || (post.kind === 'action' && !post.question && !post.surface && !post.replyable && !post.round)}
         <div class="actions">
           {#each noticeActs as a (a.id)}
-            <button type="button" class="act" disabled={busy} onclick={() => void store.press(post, a.id)}>{a.label}</button>
+            <button type="button" class="act" disabled={busy || held} aria-busy={(busy && pressing === a.id) || undefined}
+              onclick={() => void pressNotice(post, a.id)}>{busy && pressing === a.id ? 'Sending…' : a.label}</button>
           {/each}
           <button type="button" class="act" data-style="primary" data-testid="mobile-got-it" disabled={busy} onclick={() => void store.markRead(post)}>Got it</button>
         </div>
@@ -355,14 +371,15 @@
       {#if noticeActs.length}
         <div class="actions">
           {#each noticeActs as a (a.id)}
-            <button type="button" class="act" disabled={busy} onclick={() => void store.press(post, a.id)}>{a.label}</button>
+            <button type="button" class="act" disabled={busy || held} aria-busy={(busy && pressing === a.id) || undefined}
+              onclick={() => void pressNotice(post, a.id)}>{busy && pressing === a.id ? 'Sending…' : a.label}</button>
           {/each}
         </div>
       {/if}
     {:else if post.round}
       <MobileRound {store} {post} {busy} />
     {:else}
-      <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? closedWord(post) ?? 'Done.'}</p>
+      <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? (status?.error ? null : acceptedWord(post)) ?? closedWord(post) ?? 'Done.'}</p>
     {/if}
     {#if unsent}
       <div class="unsent" role="alert" data-testid="mobile-unsent">

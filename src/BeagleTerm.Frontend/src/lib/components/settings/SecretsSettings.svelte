@@ -247,7 +247,7 @@
   <div class="name-line">
     <code class="var">{s.name}</code>
     {#each s.aliases ?? [] as alias (alias)}<code class="var alias" title="Also set as {alias}">{alias}</code>{/each}
-    <span class="sk-badge">{s.delivery === 'on-request' ? 'only when asked' : 'every new terminal'}</span>
+    <span class="sk-badge">{s.delivery === 'on-request' ? 'only when asked' : s.delivery === 'auto-agents' ? 'new terminals and agents' : 'every new terminal'}</span>
     {#if !s.redacted}<span class="sk-badge warn" title="Values under 8 characters are not masked in terminal output">not masked</span>{/if}
   </div>
   {#if s.description}<div class="sk-muted">{s.description}</div>{/if}
@@ -356,7 +356,8 @@
         value={d.delivery}
         onChange={(v) => (d.delivery = v)}
         options={[
-          { value: 'auto', label: 'Every new terminal', hint: 'Set in the environment of each terminal started on an allowed host. Simplest; any program in that terminal can read it.' },
+          { value: 'auto', label: 'Every new terminal', hint: 'Set in the environment of each terminal started on an allowed host. Any program in that terminal can read it. A terminal started as an agent (claude, codex) does not get it, unless its host still runs an older session server.' },
+          { value: 'auto-agents', label: 'Every new terminal, agents too', hint: 'As above, and agents get it at their start. An agent can print a key or send it on.' },
           { value: 'on-request', label: 'Only when asked', hint: 'Not in any environment. A program gets it with bctl secret run. Better for keys that can change production.' },
         ]}
       />

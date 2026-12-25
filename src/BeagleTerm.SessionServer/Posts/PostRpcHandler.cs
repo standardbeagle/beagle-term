@@ -69,10 +69,16 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     internal AnswerDelivery Delivery { get; private set; }
 
     /// <summary>
-    /// The user pressed an action on a post (after it is recorded). The daemon's own questions — a project
-    /// config's trust (<see cref="ProjectConfigService"/>) — hear their answer here.
+    /// The user pressed an action on a post (after it is recorded). The daemon's own notices about this host
+    /// (<see cref="HostNotices"/>) hear it here.
     /// </summary>
     internal Func<Post, bool>? Pressed { get; set; }
+
+    /// <summary>
+    /// Carries out a press on a question the daemon asked itself, before it is recorded, and says what came of it — a project config's
+    /// trust (<see cref="ProjectConfigService"/>). Null for any other post.
+    /// </summary>
+    internal Func<Post, string, PressOutcome?>? Carries { get; set; }
 
     /// <summary>A post that came from a surface left the store (over the cap): an older window's review archive hears it.</summary>
     internal Action<IReadOnlyList<string>, string>? SurfacePostsRemoved { get; set; }
@@ -100,6 +106,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
 
     /// <summary>A live terminal's display name, agent and launch directory, by process id.</summary>
     internal Func<string, (string? Name, string? Agent, string? LaunchCwd)?> DescribeProcess { get; set; } = _ => null;
+
+    /// <summary>The terminal a post names as the one it is about (<see cref="TerminalReference"/>).</summary>
+    internal Func<string, TerminalReference.Answer> LocateTerminal { get; set; } = TerminalReference.Answer.Unknown;
 
     /// <summary>Whether an older window sees a post as a notice: it did not come from a surface, and is in the queue.</summary>
     internal static bool IsLegacyNotice(Post p) => p.Surface is null && p.InQueue;
@@ -327,6 +336,13 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if ((body ?? html)?.Contains('\0') == true) { await BadAsync(client, request, "The body is invalid", ct); return; }
         if (ParseActions(request.GetParam("actions")) is not { } actions)
         { await BadAsync(client, request, $"actions: up to {MaxActions} of {{id, label, effect}}", ct); return; }
+        var about = TerminalReference.Read(request.GetParam("terminal"), LocateTerminal);
+        if (about.Error is null && TerminalReference.Settle(actions, LocateTerminal) is var (settled, refusedAction))
+        {
+            actions = settled;
+            about = refusedAction ?? about;
+        }
+        if (about.Error is not null) { await RefuseAsync(client, request, about.Error, new { reason = about.Reason }, ct); return; }
         var question = PostAsks.Parse(request.GetParam("question"), out var questionError);
         if (questionError is not null) { await BadAsync(client, request, questionError, ct); return; }
         if (question is not null)
@@ -360,7 +376,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             string.IsNullOrWhiteSpace(title) ? null : title, body, html, actions, new PostFrom(pid, who.Name, who.Agent, Owner: owner),
             default, default, null, null, Summary: string.IsNullOrWhiteSpace(summary) ? null : summary.Trim(), Ask: question,
             Cwd: request.GetStringParam("cwd") is { } postCwd && IsClean(postCwd, ProjectRpcHandler.MaxPathChars) ? postCwd : who.LaunchCwd,
-            Scope: host ? Post.HostScope : null, Demand: demand), out before);
+            Scope: host ? Post.HostScope : null, Demand: demand) { Terminal = about.Terminal }, out before);
         }
         catch (PostStore.PostStoreFull ex)
         {
@@ -465,14 +481,14 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         return list;
     }
 
-    /// <summary><c>event</c>, <c>open-panel:&lt;id&gt;</c>, <c>open-file:&lt;path&gt;[:&lt;line&gt;]</c> or <c>command:&lt;line&gt;</c>.</summary>
+    /// <summary><c>event</c>, <c>open-panel:&lt;id&gt;</c>, <c>open-file:&lt;path&gt;[:&lt;line&gt;]</c>, <c>open-terminal:&lt;terminal&gt;</c> or <c>command:&lt;line&gt;</c>.</summary>
     internal static bool IsValidEffect(string effect)
     {
         if (effect.Length > MaxEffectChars || effect.Contains('\0') || effect.Contains('\n') || effect.Contains('\r')) return false;
         if (effect == "event") return true;
         var colon = effect.IndexOf(':');
         if (colon <= 0 || colon == effect.Length - 1) return false;
-        return effect[..colon] is "open-panel" or "open-file" or "command";
+        return effect[..colon] is "open-panel" or "open-file" or "open-terminal" or "command";
     }
 
     // ---- reads ------------------------------------------------------------------------------------
@@ -664,7 +680,23 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, refusal.Message!, refusal.Data!, ct);
             return;
         }
-        if (id is null || actionId is null || Store.Press(id, actionId) is not { Pressed: not null } updated)
+        var asked = id is null ? null : Store.Get(id);
+        // Pressed on a version that was posted again since: the user has not read what it asks now (as SettledAs, for an answer).
+        var seen = SeenOf(request);
+        if (asked is not null && (seen is { } at ? asked.UpdatedAt.ToUniversalTime() > at.AddMilliseconds(1)
+            : asked.From.ProcessId is null && Store.JustReplaced(asked)))
+        {
+            await RefuseAsync(client, request, "This notice changed since you saw it. Read it again, then press again.", new { reason = Superseded }, ct);
+            return;
+        }
+        var outcome = asked is null || actionId is null ? null : Carry(asked, actionId);
+        if (outcome?.Refused is { } why)
+        {
+            await RefuseAsync(client, request, why, new { reason = "not-done" }, ct);
+            return;
+        }
+        if (id is null || actionId is null
+            || Store.Press(id, actionId, outcome?.Said, outcome is null && seen is null ? null : asked) is not { Pressed: not null } updated)
         {
             await RefuseAsync(client, request, "No such notice or action", new { reason = "not-found" }, ct);
             return;
@@ -680,8 +712,17 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, unheard.Message!, unheard.Data!, ct);
             return;
         }
-        await client.ReplyAsync(request, new { delivered = true, id, actionId }, ct);
+        await client.ReplyAsync(request, new { delivered = true, id, actionId, said = updated.Pressed.Said }, ct);
 
+        PressOutcome? Carry(Post post, string action)
+        {
+            try { return Carries?.Invoke(post, action); }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"post {post.Id}: press failed ({ex.GetType().Name})");
+                return PressOutcome.Refuse($"This could not be done ({ex.GetType().Name}). The session server's log has the time and the notice.");
+            }
+        }
         bool Unheard(Post n) => !Store.Hears(n) && n.Actions.Any(a => a.Id == actionId && PostStore.TellsPoster(n, a));
     }
 

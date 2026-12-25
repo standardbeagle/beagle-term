@@ -437,7 +437,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         handler.Config = config;
         processes.DockLinesFor = config.DockLinesFor;
         processes.RecognizersFor = cwd => config.RecognizersFor(cwd, ask: false);
-        notices.Pressed = config.OnPressed;
+        notices.Carries = config.Answer;
         return (handler, notices);
     }
 
@@ -455,17 +455,43 @@ public sealed partial class SessionServer : IAsyncDisposable
     private void WireBackupAlerts(Secrets.SecretBackupService backup)
     {
         const string category = "secrets-backup";
-        var store = _noticeHandler.Store;
-        backup.Alert = (key, title, body) => store.Add(new Posts.Post("", Posts.AnswerDelivery.UnfiledKey, Posts.AnswerDelivery.UnfiledName,
+        backup.Alert = (key, title, body) => RaiseAlert(category, key, title, body);
+        backup.ClearAlert = key => ClearAlert(category, key);
+    }
+
+    /// <summary>
+    /// A chat taken over after a crash is not read until this daemon can replace the secrets it was given: said while it
+    /// lasts, or the chat would stand still for no reason anybody can see.
+    /// </summary>
+    private void SayWhenChatsWaitForSecrets()
+    {
+        const string category = "chat-waits-for-secrets";
+        // A server that went down while it said so left it standing, and a chat that ended since is not asked about again.
+        ClearAlert(category);
+        _processHandler.ChatWaitsForSecrets = (chat, names) =>
+        {
+            if (names is null) ClearAlert(category, chat.Id);
+            else RaiseAlert(category, chat.Id, "A chat is waiting for its secrets",
+                $"BeagleTerm's background service was restarted while {chat.GivenName ?? chat.Model.Name} was running. What the chat "
+                + $"writes is not read until the service has {string.Join(", ", names)} again, so that no value ends up in the saved conversation. "
+                + "If a window asks whether to share them with this computer, allow it, or open Settings > Secrets and make them available. "
+                + "Without them the chat stays as it is; of what it writes meanwhile, the oldest may be lost.");
+        };
+    }
+
+    /// <summary>A standing problem of this daemon's own, one per key, shown in the Inbox until <see cref="ClearAlert"/> (with no key, all of its category).</summary>
+    private void RaiseAlert(string category, string key, string title, string body) =>
+        _noticeHandler.Store.Add(new Posts.Post("", Posts.AnswerDelivery.UnfiledKey, Posts.AnswerDelivery.UnfiledName,
             "action", "warning", category, key, title, body, null, [], new Posts.PostFrom(null, "BeagleTerm", null),
             default, default, null, null));
-        backup.ClearAlert = key =>
-        {
-            var open = store.List(Posts.AnswerDelivery.UnfiledKey)
-                .Where(p => p.Category == category && p.Key == key && p.From.ProcessId is null && p.Resolved is null)
-                .Select(p => p.Id).ToList();
-            if (open.Count > 0) store.Resolve(open, "fixed");
-        };
+
+    private void ClearAlert(string category, string? key = null)
+    {
+        var store = _noticeHandler.Store;
+        var open = store.List(Posts.AnswerDelivery.UnfiledKey)
+            .Where(p => p.Category == category && (key is null || p.Key == key) && p.From.ProcessId is null && p.Resolved is null)
+            .Select(p => p.Id).ToList();
+        if (open.Count > 0) store.Resolve(open, "fixed");
     }
 
     /// <summary>
@@ -508,6 +534,12 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A terminal, or an /acp chat while it runs (AgentChatCallers): a question either posted is still waiting on it.
         _noticeHandler.Delivery.IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _) || AgentChatCallers.IsLive(pid);
         _noticeHandler.SurfacePostsRemoved = _surfaceHandler.ArchiveRemoved;
+        // A post can be about another terminal than its poster's, on any host a window told this daemon about.
+        _noticeHandler.LocateTerminal = _surfaceHandler.LocateTerminal = who => _desktopHandler.LocateTerminal(who, TerminalAt,
+            name => _processHandler.LiveProcesses().Where(p => string.Equals(_processHandler.NameOf(p.Id), name, StringComparison.OrdinalIgnoreCase))
+                .Select(p => TerminalAt(p.Id)).OfType<Posts.PostTerminal>());
+        Posts.PostTerminal? TerminalAt(string id) =>
+            _messageHandler.Resolve(id) is { } peer ? new(peer.Id, _processHandler.NameOf(peer.Id) ?? peer.Name, peer.PaneId) : null;
         _noticeHandler.MailReply = async (pid, sender, text, id, ct) =>
             (await _messageHandler.SendFromDaemonAsync(pid, sender, text, typed: false, ct, id).ConfigureAwait(false)).Delivered;
         _messageHandler.WireAnswers(_noticeHandler.Delivery, pid => _processHandler.TryGetLiveProcess(pid, out _));
@@ -620,6 +652,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
+    internal DesktopRpcHandler DesktopsForTests => _desktopHandler;
 
     internal System.Collections.Concurrent.ConcurrentDictionary<string, SessionManagerInstance> SessionManagersForTests => _sessionManagers;
 
@@ -634,6 +667,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         if (_transcripts is { } t) await t.FlushAsync().ConfigureAwait(false);
     }
+
+    /// <summary>Test seam: the store whose one writer puts every transcript and queue on disk.</summary>
+    internal TranscriptStore? TranscriptsForTests => _transcripts;
 
     /// <summary>Test seam: a program that ends now keeps its resume record, as in a stop.</summary>
     internal bool KeepsResumeRecordsForTests => _transcripts?.DaemonStopping == true;
@@ -747,7 +783,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             own: new OwnHostProof(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,
                 byAddress: OwnHostProof.AnswersSshHere(_localMode)), startOf: _processHandler.TileStarts.Of,
             tileOf: id => _desktopHandler.TileOfDaemonProcess(id) ?? _processHandler.TileStarts.TileOf(id),
-            continuedBy: _processHandler.TileStarts.ContinuedBy, onAnother: _desktopHandler.IsOnAnotherDesktop);
+            continuedBy: _processHandler.TileStarts.ContinuedBy, onAnother: _desktopHandler.IsOnAnotherDesktop)
+            { Ended = ForgetForRestart };
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // A remote daemon has no vault: what it holds is leased to it, in memory (SPEC §5.2).
@@ -886,7 +923,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             own: new OwnHostProof(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,
                 byAddress: OwnHostProof.AnswersSshHere(_localMode)), startOf: _processHandler.TileStarts.Of,
             tileOf: id => _desktopHandler.TileOfDaemonProcess(id) ?? _processHandler.TileStarts.TileOf(id),
-            continuedBy: _processHandler.TileStarts.ContinuedBy, onAnother: _desktopHandler.IsOnAnotherDesktop);
+            continuedBy: _processHandler.TileStarts.ContinuedBy, onAnother: _desktopHandler.IsOnAnotherDesktop)
+            { Ended = ForgetForRestart };
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // Only the production local daemon keeps the user's vault (docs/design/secrets/SPEC.md §4.1);
@@ -954,6 +992,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             StartAccepting();
             StartAbandonedSweep();
             StartCrashNotes();
+            StartRestartRecord();
             BringBackCutOperations(cutOperations);
             // No runspace prewarm here. The daemon's Program warms a COMPLETE PowerShellHost in
             // the background (WarmPowerShellInBackground, gated by PowerShellWarmup); a bare
@@ -1017,6 +1056,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         StartAccepting();
         StartAbandonedSweep();
         StartCrashNotes();
+        StartRestartRecord();
         BringBackCutOperations(cutOperations);
 
         await Task.CompletedTask;
@@ -1028,6 +1068,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private void WireEvents()
     {
+        SayWhenChatsWaitForSecrets();
         _eventLog = _isolatedStateRoot is null
             ? Events.EventLog.Open(BeagleTermPaths.DataDirectory)
             : new Events.EventLog(Path.Combine(_isolatedStateRoot, "events"));
@@ -1042,10 +1083,12 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.Ledger = ledger;
         ledger.MayStillRun = MayStillRun;
         ledger.WhenGone = DonorGoneAsync;
+        ledger.FileIsAnothers = () => _displaced;
         _smHandler.Ledger = ledger;
         _processHandler.LeftRunning = _smHandler.LeftRunning = () => LeftRunning;
         _processHandler.RetryLeft = _smHandler.RetryLeft = RetryLeftAsync;
         _acpHandler.Ledger = ledger;
+        WireRestartRecord(ledger);
         // The host's own notices are posts the daemon writes; the window renders them from the post feed.
         _hostNotices = new Posts.HostNotices(_noticeHandler.Store) { ShutdownChoice = ChooseShutdownAsync };
         // A console prompt nobody answered at once is said where a phone sees it, with where to answer it.
@@ -1066,8 +1109,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _hostNotices.NewId = _messageHandler.TakeNewHostId;
         // One window acts on it: the page must open once. NotifyOneWindow finds the local one, never a phone's.
         _hostNotices.ClaudeSwitch = () => _desktopHandler.Feed.NotifyOneWindow(BeagleTerm.Capabilities.ClaudeAccountMethods.SwitchRequested, new { }) is not null;
-        var pressedBefore = _noticeHandler.Pressed;
-        _noticeHandler.Pressed = post => _hostNotices.OnPressed(post) || (pressedBefore?.Invoke(post) ?? false);
+        _noticeHandler.Pressed = _hostNotices.OnPressed;
         _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,
             () => _clients.Values.ToArray(), FinalStopAsync,
             // Not terminals, cut off all the same: PowerShell commands still running, and agent chats.
@@ -1800,6 +1842,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private readonly Lock _endMarks = new();
 
+    private int _queuesSavedForStop;
+
     /// <param name="handingOver">The terminals are paused for a successor: nothing it does not read is waited for.</param>
     private void SaveState(bool handingOver)
     {
@@ -1816,6 +1860,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (!HandedOver)
             try { _registry.Save(_sessionHandler.GetSessionInfos()); }
         catch (Exception ex) { ServerLog.Log($"SaveState: registry save failed: {ex.GetType().Name}: {ex.Message}"); }
+        if (!handingOver)
+        {
+            // Once, though a stop comes by here twice, and both at a time: whoever stops this server waits only a few seconds.
+            if (Interlocked.Exchange(ref _queuesSavedForStop, 1) == 0)
+                Parallel.Invoke(() => _processHandler.SaveQueuesBeforeStop(TimeSpan.FromSeconds(1)),
+                    () => _acpHandler.SaveQueuesBeforeStop(TimeSpan.FromSeconds(1)));
+        }
         // The transcripts are written continuously; this only drains what is still queued, so a
         // signal-driven exit does not lose the last few seconds of every session.
         try { _transcripts?.FlushBlocking(TimeSpan.FromSeconds(3)); }
@@ -2932,6 +2983,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _acceptCts?.Cancel();
         _abandonedSweepTimer?.Dispose();
         _crashNoteTimer?.Dispose();
+        _restartRecordTimer?.Dispose();
         StopHostWatches();
         _backlogHandler?.Sources?.Dispose();
         _backlogHandler?.Service.Dispose();

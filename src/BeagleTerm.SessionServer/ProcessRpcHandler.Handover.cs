@@ -131,6 +131,12 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>
+    /// Told when a chat taken over is not read because this daemon lacks secrets it was given (their names), and with
+    /// null when it goes on. Set before anything is taken over.
+    /// </summary>
+    internal Action<ManagedProcess, IReadOnlyList<string>?>? ChatWaitsForSecrets { get; set; }
+
+    /// <summary>
     /// The adopter's half: indexes a terminal it was handed, restoring its record, and starts reading.
     /// Nobody holds it until a client attaches (exactly a detached terminal after a reload), but one the user's window held stays
     /// guarded as that window's meanwhile (<see cref="PtyOutputPump.KeepForWindow"/>).
@@ -160,6 +166,9 @@ internal sealed partial class ProcessRpcHandler
         if (IsClaudeChat(managed))
         {
             WireChatQueue(managed, midStream: true);
+            // The donor's place in the line it was reading; without it (an older one) the first line is skipped.
+            if (handed.PipeState is { WatcherTail: { } tail } pipe)
+                managed.StreamWatcher!.RestoreFromHandover(Convert.FromBase64String(tail), pipe.WatcherDiscarding);
             _chatQueue.Post(q => q.ContinueAfterHandoverAsync(id));
         }
         _operations?.Begin("process", id, managed.Model.SessionManagerId, managed.Model.Command);
@@ -168,6 +177,8 @@ internal sealed partial class ProcessRpcHandler
         // mail for it finds it either way.
         Ledger?.DropTakenOver(id);
         managed.HeldResume = HeldShellResume.From(handed.HeldResume); // typed only once this daemon serves (StartHeldResumes)
+        managed.WaitsForSecrets = ChatWaitsForSecrets;
+        managed.ReadStoredToReaders();
         managed.AttachAndStartReading(null);
         if (managed.UnseenArrow is { } arrow) StartArrowWatch(managed, arrow);
         ServerLog.Log($"process.adopt: id={id} pid={handed.Pid} sm={managed.Model.SessionManagerId} (live upgrade)");

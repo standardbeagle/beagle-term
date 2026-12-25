@@ -59,7 +59,7 @@ internal sealed partial class DesktopRpcHandler
     private sealed record DesktopCandidate(string Id, string Name, string? Owner, bool Local, bool Detached);
 
     private sealed record ProcessCandidate(string Id, string? DaemonProcessId, string Name, string DesktopId,
-        string DesktopName, string? Owner, bool Local);
+        string DesktopName, string? Owner, bool Local, BeagleTerm.Layout.ProcessSnapshot? Row = null);
 
     /// <summary>
     /// <c>desktop.resolve {desktop?, process?}</c> → <c>{desktop?: answer, process?: answer}</c>, each
@@ -113,12 +113,7 @@ internal sealed partial class DesktopRpcHandler
 
         if (processRef is not null)
         {
-            var processes = own.SelectMany(d => d.Processes.Select(p =>
-                    new ProcessCandidate(p.Id, p.DaemonProcessId, p.Name, d.Id, d.Name, null, true)))
-                .Concat(elsewhere.SelectMany(e => e.Processes.Select(p =>
-                    new ProcessCandidate(p.Id, p.DaemonProcessId, p.Name, e.Id, e.Name, e.Owner, false))))
-                .ToList();
-            var (m, hits) = DesktopReference.Resolve(processes, processRef, p => p.Id, p => p.Name, p => p.DaemonProcessId);
+            var (m, hits) = ResolveProcess(processRef);
             var answer = new Dictionary<string, object?>(StringComparer.Ordinal) { ["match"] = DesktopReference.Word(m) };
             if (m == DesktopReferenceMatch.One)
             {
@@ -135,6 +130,54 @@ internal sealed partial class DesktopRpcHandler
         }
 
         await client.WriteResponseAsync(request.Id, reply, ct);
+    }
+
+    /// <summary>The processes a reference names, over this daemon's desktops and the ones windows told it other hosts own.</summary>
+    private (DesktopReferenceMatch Match, IReadOnlyList<ProcessCandidate> Hits) ResolveProcess(string reference)
+    {
+        var own = _layout.ListDesktops().Desktops;
+        var ownIds = own.Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
+        var processes = own.SelectMany(d => d.Processes.Select(p =>
+                new ProcessCandidate(p.Id, p.DaemonProcessId, p.Name, d.Id, d.Name, null, true, p)))
+            .Concat(_forwarding.Directory.Where(e => !ownIds.Contains(e.Id)).SelectMany(e => e.Processes.Select(p =>
+                new ProcessCandidate(p.Id, p.DaemonProcessId, p.Name, e.Id, e.Name, e.Owner, false))))
+            .ToList();
+        return DesktopReference.Resolve(processes, reference, p => p.Id, p => p.Name, p => p.DaemonProcessId);
+    }
+
+    /// <summary>The host a tile's terminal runs on when it is not this one: a desktop here can show another host's.</summary>
+    /// <remarks>A row names the address the window reached the host by, so on a host reached over ssh its own rows name one too.</remarks>
+    private string? OtherHostOf(BeagleTerm.Layout.ProcessSnapshot row) =>
+        row.SourceKind == "local" || (row.SourceKind is null && string.IsNullOrEmpty(row.SourceUri)) || WorkStop?.ProvesOwn(row) == true
+            ? null : row.SourceUri ?? row.SourceKind;
+
+    /// <summary>
+    /// The terminal a post names (<see cref="TerminalReference"/>): one that runs here by its pane or process id
+    /// (<paramref name="live"/>), or by the name every list shows (<paramref name="called"/>, also one on no desktop), else
+    /// what <c>desktop.resolve</c> finds for it. One of this host's that has ended is none.
+    /// </summary>
+    internal TerminalReference.Answer LocateTerminal(string who, Func<string, Posts.PostTerminal?> live, Func<string, IEnumerable<Posts.PostTerminal>> called)
+    {
+        if (live(who) is { } here) return new(here);
+        if (who[0] == '%') return TerminalReference.Answer.Unknown(who);
+        var found = new Dictionary<string, Posts.PostTerminal>(StringComparer.Ordinal);
+        foreach (var t in called(who)) found.TryAdd(t.ProcessId, t);
+        var byName = found.Count > 0;
+        // One terminal can be drawn on two desktops, also on another host's: that is still one.
+        foreach (var h in ResolveProcess(who).Hits)
+        {
+            if (h.DaemonProcessId is not { Length: > 0 } id || found.ContainsKey(id)) continue;
+            // Beside a terminal of exactly this name, only another of exactly this name makes it a guess.
+            if (byName && !string.Equals(h.Name, who, StringComparison.OrdinalIgnoreCase)) continue;
+            if (live(id) is { } running) found[id] = running;
+            else if ((h.Row is { } row ? OtherHostOf(row) : h.Owner ?? "") is { } host) found[id] = new(id, h.Name, Host: host);
+        }
+        return found.Count switch
+        {
+            0 => TerminalReference.Answer.Unknown(who),
+            1 => new(found.Values.First()),
+            _ => TerminalReference.Answer.Ambiguous(who),
+        };
     }
 
     /// <summary>

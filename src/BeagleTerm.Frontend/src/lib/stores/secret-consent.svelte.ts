@@ -16,6 +16,7 @@
  */
 
 import { neverSent } from '$lib/stores/late-delivery';
+import type { SecretDelivery } from '$lib/stores/secrets.svelte';
 import { flushSync } from 'svelte';
 import { on, send } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
@@ -40,7 +41,7 @@ export interface SecretConsentQuestion {
   /** For a store: the names already in the vault, which storing would replace. */
   replacing: string[];
   /** For a delivery change: what the secrets would become. */
-  delivery: 'auto' | 'on-request';
+  delivery: SecretDelivery;
   /** How long the backend waits, in ms; the dialog counts down from this. */
   timeoutMs: number;
   /** When the backend stops waiting (ms since epoch), stamped on arrival. */
@@ -60,7 +61,7 @@ function normalize(payload: unknown, now: number): SecretConsentQuestion | null 
     names,
     kind: p.kind === 'store' || p.kind === 'delivery' ? p.kind : 'lend',
     replacing: Array.isArray(p.replacing) ? p.replacing.filter((n): n is string => typeof n === 'string') : [],
-    delivery: p.delivery === 'auto' ? 'auto' : 'on-request',
+    delivery: p.delivery === 'auto' || p.delivery === 'auto-agents' ? p.delivery : 'on-request',
     timeoutMs,
     deadline: now + timeoutMs
   };

@@ -15,9 +15,13 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
   sessionManagerStore: { get sessionManagers() { return open.managers; } }
 }));
 vi.mock('$lib/stores/rpc', () => ({ tryRequest: vi.fn() }));
+const desktop = vi.hoisted(() => ({ activeDesktopId: 'd1', createAndConnectProcess: vi.fn() }));
+vi.mock('$lib/stores/desktop.svelte', () => ({ desktopStore: desktop }));
 
 import { mount, unmount, flushSync } from 'svelte';
 import PsRemoteSessions from './PsRemoteSessions.svelte';
+import { tryRequest } from '$lib/stores/rpc';
+import { planView } from '$lib/stores/plan-view.svelte';
 
 let mounted: ReturnType<typeof mount> | null = null;
 afterEach(() => {
@@ -60,4 +64,17 @@ describe('PsRemoteSessions: what the host granted', () => {
     unmount(mounted!);
     expect(page('psremote://ops@srv01', 'psremote:wsman:ops@srv01:5985')).toBeNull();
   });
+});
+
+it('a session that is attached comes out from under a planning page', async () => {
+  vi.mocked(tryRequest).mockResolvedValue({ ok: true, value: { sessions: [{ instanceId: 'i1', name: 'Night job', state: 'Disconnected', availability: 'None', uri: 'psremote://me@srv01?session=i1' }] } } as never);
+  mounted = mount(PsRemoteSessions, { target: document.body, props: SAVED });
+  planView.open('overview');
+  const press = (text: string) => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)!.click();
+  press('List');
+  await vi.waitFor(() => { flushSync(); expect(document.body.textContent).toContain('Night job'); });
+  expect(planView.isOpen).toBe(true);
+  press('Attach');
+  await vi.waitFor(() => expect(desktop.createAndConnectProcess).toHaveBeenCalledOnce());
+  expect(planView.isOpen).toBe(false);
 });

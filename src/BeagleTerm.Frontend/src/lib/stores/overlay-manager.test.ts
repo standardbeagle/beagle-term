@@ -75,13 +75,14 @@ function emit(type: string, payload: unknown) {
 import { tick } from 'svelte';
 import { editedFile } from '$lib/utils/editor-file';
 import { editRounds } from './edit-rounds.svelte';
-import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRestore, chatsToRecheck } from './overlay-manager.svelte';
+import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRestore, chatsToRecheck, recheckTakenOver } from './overlay-manager.svelte';
 import { createDesktopOverlayState, agentChatLabel } from './desktop-overlay.svelte';
 import { chatActivityState, chatNeedsClock } from './ai-chat.svelte';
 import { STALL_AFTER_MS } from '$lib/utils/activity-state';
 import { heardDisconnect, resetHeardDisconnects } from './user-open';
 import { desktopStore } from './desktop.svelte';
 import { agentProcesses } from './agent-processes.svelte';
+import { interruptions } from './interruptions.svelte';
 
 // Ends the requests a test leaves open, which would otherwise run out during a later test or file.
 afterEach(() => desktopStore.cleanup());
@@ -892,6 +893,31 @@ describe('multiple agent chats of one kind per desktop', () => {
     expect(a.session.init).toEqual({ args: [], resumeSessionId: 'cli-1', restartOf: 'proc-old' });
   });
 
+  it('a quiet restart keeps what was typed and leaves the keyboard alone', async () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('claude', {});
+    a.session.takeFocusRequest();
+    a.session.inputValue = 'half a question';
+
+    await overlay.restartChat('claude', a.id, { attachProcessId: 'proc-1' }, { quiet: true });
+    expect(a.session.inputValue).toBe('half a question');
+    expect(a.session.takeFocusRequest()).toBeNull();
+
+    await overlay.restartChat('claude', a.id, { attachProcessId: 'proc-1' });
+    expect(a.session.inputValue).toBe('');
+    expect(a.session.takeFocusRequest()).not.toBeNull();
+  });
+
+  it('a quiet restart keeps what the chat is and which folds are open, not how it was once started', async () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('claude', { command: 'claude', initialPrompt: 'fix it', resumeSessionId: 'cli-1', recovered: true });
+    a.session.toggleFold('turn-1');
+
+    await overlay.restartChat('claude', a.id, { attachProcessId: 'proc-1' }, { quiet: true });
+    expect(a.session.init).toEqual({ command: 'claude', attachProcessId: 'proc-1' });
+    expect(a.session.openFolds['turn-1']).toBe(true);
+  });
+
   it('closeAllChats ends every chat of every kind', () => {
     const overlay = createDesktopOverlayState();
     const slots = [
@@ -978,6 +1004,21 @@ describe('multiple agent chats of one kind per desktop', () => {
       expect(overlay.chatsOf('acp')).toHaveLength(1);
     });
 
+    it('attaches a /claude chat again that the new server reached late, unless its reporter verifies it', () => {
+      const overlay = createDesktopOverlayState();
+      const [late, reported, other] = ['p-late', 'p-reported', 'p-other'].map((id) => {
+        const slot = overlay.openChat('claude', {});
+        slot.session.sessionId = id;
+        return slot.session;
+      });
+      interruptions.report({ sessionManagerId: 'sm-1', sessionIds: ['p-reported'], reason: 'unverified', what: '/claude chat', retry: () => {} });
+
+      recheckTakenOver([overlay], ['p-late', 'p-reported', 'p-unknown']);
+
+      expect([late, reported, other].map((s) => s.recheckPending)).toEqual([true, false, false]);
+      interruptions.clearSession('p-reported');
+    });
+
     it('leaves an open chat alone when the re-verify finds its agent alive', () => {
       const overlay = createDesktopOverlayState();
       const open = overlay.openChat('acp', {});
@@ -985,6 +1026,20 @@ describe('multiple agent chats of one kind per desktop', () => {
 
       applyAgentRestore(overlay, { sessionId: 'acp-live', kind: 'acp', sessionManagerId: 'sm-1' });
 
+      expect(open.session.takeRecheck()).toBe(false);
+    });
+
+    it('asks an open /claude chat to attach again when its CLI runs on, under the manager it has now', () => {
+      const overlay = createDesktopOverlayState();
+      const open = overlay.openChat('claude', {});
+      open.session.sessionId = 'proc-1';
+
+      expect(applyAgentRestore(overlay, { sessionId: 'proc-1', kind: 'claude', sessionManagerId: 'sm-2' })).toBeNull();
+      expect(open.session.recheckManager).toBe('sm-2');
+      expect(open.session.takeRecheck()).toBe(true);
+
+      // One whose CLI is gone is told by the reconcile (`process:interrupted`), with its resume record.
+      applyAgentRestore(overlay, { sessionId: 'proc-1', kind: 'claude', sessionManagerId: 'sm-2', recovered: true });
       expect(open.session.takeRecheck()).toBe(false);
     });
 

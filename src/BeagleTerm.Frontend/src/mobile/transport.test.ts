@@ -1,8 +1,26 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { mobileRoute } from '../../vite.config';
+import { planAccess } from '$lib/stores/plan-access.svelte';
 import { pairedTransport, sessionStateOf, gateOf } from './paired-transport';
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe('paired transport', () => {
+  it('lets the device move work only when its host says so, whatever its scopes', async () => {
+    planAccess.ofDevice(true);
+    const t = pairedTransport(async () => 'ok');
+    expect(planAccess.mayMove).toBe(false);
+    const answers = async (body: unknown) => {
+      vi.stubGlobal('fetch', async () => new Response(JSON.stringify(body), { status: 200 }));
+      await t.scopes();
+      return planAccess.mayMove;
+    };
+    expect(await answers({ scopes: ['observe', 'agents'], mayMovePlan: true })).toBe(true);
+    expect(await answers({ scopes: ['observe', 'agents'], mayMovePlan: false })).toBe(false);
+    // An older host does not say.
+    expect(await answers({ scopes: ['observe', 'agents'] })).toBe(false);
+  });
+
   it('reads a device session: ok is ready, unpaired asks to pair, offline is a retry', () => {
     expect(sessionStateOf('ok')).toEqual({ kind: 'ready' });
     expect(sessionStateOf('unpaired').kind).toBe('unpaired');

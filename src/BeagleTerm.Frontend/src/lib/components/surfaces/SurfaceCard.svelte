@@ -201,6 +201,19 @@
 
   const sessionOnHost = () => hostLinks.managerOn(hostKeyOfRoute(surface.sessionManagerId) ?? '');
 
+  const goThereLabel = $derived(surface.terminal ? `Go to ${processActivity.nameOf(surface.terminal.processId)?.name ?? surface.terminal.name}` : '');
+
+  /** To the terminal it is about. Imported where it is used, as below: the card does not pull the desktop store in. */
+  async function goThere() {
+    if (!surface.terminal) return;
+    try {
+      const { goToTerminal } = await import('$lib/utils/post-owner');
+      error = await goToTerminal(surface.terminal);
+    } catch {
+      error = 'The button could not be carried out.';
+    }
+  }
+
   async function press(action: SurfaceAction) {
     if (closed || busy) return;
     error = null;
@@ -416,6 +429,10 @@
       </div>
     {/if}
 
+    {#if surface.terminal && !bare && !readOnly}
+      <ActRow><button type="button" data-testid="surface-go-terminal" onclick={() => void goThere()}>{goThereLabel}</button></ActRow>
+    {/if}
+
     {#if actions.length}
       <ActRow>
         {#each actions.filter((a) => a.id !== OWN_WORDS_ALONE || !takesOwnWords(surface) || String(formValues[OWN_WORDS] ?? '').trim()) as a (a.id)}
@@ -438,6 +455,7 @@
         {:else if chosen !== null}Sent to {sentTo}: &ldquo;{chosenLabel}&rdquo;.{/if}
       </div>
     {/if}
+    {#if surface.keep && !readOnly && (answered || chosen !== null)}<div class="told" data-testid="surface-keep">Kept open: {surface.keep}</div>{/if}
     {#if error}<div class="error" role="alert">{error}</div>{/if}
   {/if}
 </section>

@@ -88,7 +88,8 @@ internal interface IDesktopBackend
         string? daemonInstanceId, string? sessionKey, string? name, string? command = null, string? nameSource = null, string? place = null);
     Task RecordAttachmentAsync(string desktopId, string id, string kind, string? command, string? ownerProcessId,
         string? sourceKind, string? sourceUri, string? daemonInstanceId, string? payload);
-    Task ForgetAttachmentAsync(string id);
+    /// <param name="continued">Its terminal was reopened, so the user did not close it.</param>
+    Task ForgetAttachmentAsync(string id, bool continued = false);
     /// <summary>Moves a process to another desktop in one write (two when the desktops have different owners).</summary>
     Task MoveProcessAsync(string processId, string toDesktopId);
     /// <summary>A change to a desktop's pane tabs, applied by its owner; answers <c>{seq, groups}</c>.</summary>
@@ -196,7 +197,7 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
         return Task.CompletedTask;
     }
 
-    public Task ForgetAttachmentAsync(string id) { layout.ForgetAttachment(id); return Task.CompletedTask; }
+    public Task ForgetAttachmentAsync(string id, bool continued = false) { layout.ForgetAttachment(id); return Task.CompletedTask; }
     public Task MoveProcessAsync(string processId, string toDesktopId) { layout.MoveProcess(processId, toDesktopId); return Task.CompletedTask; }
     public Task<JsonElement> ChangePaneTabsAsync(string desktopId, JsonElement change) =>
         Task.FromResult(JsonSerializer.SerializeToElement(layout.ChangePaneTabs(desktopId, change), ConsoleJson));
@@ -583,9 +584,9 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
             _attachmentHost[a.Id] = to;
             _attachmentDesktop[a.Id] = toDesktopId;
         }
-        await CallAsync(from, "desktop.removeProcess", new { processId }).ConfigureAwait(false);
+        await CallAsync(from, "desktop.removeProcess", new { processId, reason = "moved" }).ConfigureAwait(false);
         foreach (var a in owned)
-            await CallAsync(from, "desktop.forgetAttachment", new { id = a.Id }).ConfigureAwait(false);
+            await CallAsync(from, "desktop.forgetAttachment", new { id = a.Id, reason = "moved" }).ConfigureAwait(false);
     }
 
     public async Task RemoveProcessAsync(string processId)
@@ -618,10 +619,10 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         _attachmentDesktop[id] = desktopId;
     }
 
-    public async Task ForgetAttachmentAsync(string id)
+    public async Task ForgetAttachmentAsync(string id, bool continued = false)
     {
         var host = _attachmentHost.TryGetValue(id, out var h) ? h : null;
-        await CallAsync(host, "desktop.forgetAttachment", new { id }).ConfigureAwait(false);
+        await CallAsync(host, "desktop.forgetAttachment", new { id, reason = continued ? "continued" : null }).ConfigureAwait(false);
         _attachmentHost.TryRemove(id, out _);
         _attachmentDesktop.TryRemove(id, out _);
     }
