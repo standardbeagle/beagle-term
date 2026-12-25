@@ -15,7 +15,8 @@ import { textarea, addDesktop, tabs, selectSessionsLens, resetAppState } from '.
  * The scenario is a full `agents` queue: one slot, held, one booking already waiting. So:
  *  - the Fleet panel (from the go-to overlay and from the rail's Fleet lens) shows the host card with
  *    a slots bar and the allocation rows, and Cancel on a run asks first;
- *  - `/x claude` waits for an agent slot, 2nd in line, and Cancel ends the wait without starting it;
+ *  - `/x claude` typed by the user starts at once, however full the queue is (SpawnAdmission);
+ *  - a launch nobody clicked waits for an agent slot, 2nd in line, and Cancel ends the wait without starting it;
  *  - the fake behaves as tman up to 0.8.1: a waiter judges itself by the slot budget it STARTED with.
  *    Raising `agentsSlots` mid-wait therefore admits nothing by itself, and the daemon re-takes the
  *    wait (a second booking, `<id>.1`, after the first one ended — the fake's holds.log shows it);
@@ -44,6 +45,31 @@ function holdEvents(): HoldEvent[] {
   }
 }
 
+/**
+ * Types an agent command that reaches the daemon as a launch no click is behind (`launch` without `byUser`: what an
+ * operation re-run after a replace sends), which waits for its slot. The same line typed plainly is the user's own and
+ * never waits. Only the marker is added on its way out; the daemon decides as it always does.
+ */
+async function typeUnclickedLaunch(page: Page, line: string): Promise<void> {
+  await page.evaluate(() => {
+    const proto = WebSocket.prototype;
+    const send = proto.send;
+    proto.send = function (this: WebSocket, data: Parameters<WebSocket['send']>[0]) {
+      if (typeof data === 'string' && data.includes('"process:spawn"')) {
+        const message = JSON.parse(data);
+        if (message.type === 'process:spawn' && message.payload?.command === 'claude') {
+          proto.send = send;
+          message.payload.launch = 'rerun';
+          return send.call(this, JSON.stringify(message));
+        }
+      }
+      return send.call(this, data);
+    };
+  });
+  await textarea(page).fill(line);
+  await textarea(page).press('Enter');
+}
+
 /** Types an agent command and waits for its block to wait for a slot, 2nd in line; returns the strip and its allocation id. */
 async function startWaitingAgent(page: Page) {
   await openFleetLens(page);
@@ -53,8 +79,7 @@ async function startWaitingAgent(page: Page) {
     .toHaveAttribute('aria-label', /agents 1 of 1/, { timeout: POLL_BUDGET });
   const before = await page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`).count();
   // `claude` is the mock here (BEAGLE_CLAUDE_PATH, AiCliOverride); the box's own is never started.
-  await textarea(page).fill('/x claude --version');
-  await textarea(page).press('Enter');
+  await typeUnclickedLaunch(page, '/x claude --version');
   await expect(page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`)).toHaveCount(before + 1, { timeout: 30_000 });
   const block = page.locator(`${ACTIVE} .exec-slot:not(.parked) .execution-block`).filter({ has: page.locator('[data-testid="pty-slot-wait"]') }).last();
   const executionId = await block.getAttribute('data-execution-id');
@@ -167,6 +192,26 @@ test.describe('fleet allocation (fake tman)', () => {
     await closePanel(page);
   });
 
+  test('an agent the user types starts at once, with every slot taken', async ({ localPage: page }) => {
+    test.setTimeout(POLL_BUDGET + 60_000);
+    writeScenario(1);
+    await openFleetLens(page);
+    await expect(page.locator('[data-testid="dock-fleet-host"][data-host="e2e-box"]'))
+      .toHaveAttribute('aria-label', /agents 1 of 1/, { timeout: POLL_BUDGET });
+    const count = (event: HoldEvent['event']) => holdEvents().filter((e) => e.event === event).length;
+    const booked = count('hold');
+    const admitted = count('admitted');
+
+    await textarea(page).fill('/x claude --version');
+    await textarea(page).press('Enter');
+    // The mock says its version and ends: it can only have done so if it ran, and nothing frees a slot here.
+    await expect(page.locator(`${ACTIVE} .execution-block`).last()).toContainText('0.0.0 (Mock Claude)', { timeout: 30_000 });
+    await expect(page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`)).toHaveCount(0);
+    // Its slot is booked all the same, so the queue counts it.
+    await expect.poll(() => count('hold'), { timeout: 15_000 }).toBe(booked + 1);
+    expect(count('admitted')).toBe(admitted);
+  });
+
   test('an agent waits for its slot, and Cancel ends the wait without starting it', async ({ localPage: page }) => {
     test.setTimeout(POLL_BUDGET + 60_000);
     // The gate reads the last poll: wait until the daemon has seen the full queue.
@@ -175,8 +220,7 @@ test.describe('fleet allocation (fake tman)', () => {
       .toHaveText('1', { timeout: POLL_BUDGET });
 
     const before = await page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`).count();
-    await textarea(page).fill('/x claude');
-    await textarea(page).press('Enter');
+    await typeUnclickedLaunch(page, '/x claude');
 
     const wait = page.locator(`${ACTIVE} .exec-slot:not(.parked) [data-testid="pty-slot-wait"]`).last();
     await expect(page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`)).toHaveCount(before + 1, { timeout: 30_000 });
