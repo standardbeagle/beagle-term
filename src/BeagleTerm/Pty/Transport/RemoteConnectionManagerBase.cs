@@ -271,7 +271,8 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// <summary>
     /// The builds an upgrade ran between without coming through, by key, whoever asked for it. A swap that takes the connection with
     /// it leaves the host on the old build, so the reconnect that follows would start the same upgrade again, and again after that
-    /// one. It is offered instead, until the user asks for it or either build is another.
+    /// one. It is offered instead, until an upgrade comes through or either build is another. Asking for one and cancelling it changes
+    /// nothing here.
     /// </summary>
     private readonly ConcurrentDictionary<string, (string? Server, string? Build)> _triedUpgrades = new();
 
@@ -306,6 +307,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         var gone = false;
         var decided = false; // upgraded, replaced or left for later: what the run was for is settled
         var failed = false; // tried, and the host is still on the old build
+        var cancelled = false; // the user kept the older server
         var followed = attached; // the connection the last wait for chats began on
         var steps = new AutoLiveUpgradeSteps(
             key, attached.HostLabel, notice.RemoteVersion, notice.LocalVersion,
@@ -369,7 +371,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             {
                 decided = false; // a refusal before this settled nothing: it waits again
                 if (Connections.TryGetValue(key, out var current)) followed = current;
-                return WaitForChatsAsync(key, askAfter, () => decided = true, ct);
+                return WaitForChatsAsync(key, askAfter, () => decided = cancelled = true, ct);
             },
             CancelPlan = async ct =>
             {
@@ -394,9 +396,10 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             // Reconnected just as this ended: that connect found this one still registered and left the upgrade to it.
             // The same when it lost the connection while it waited for the chats: the server still holds their queues for it.
             // And when its attempt failed: that connect offers the older server now.
-            if (Connections.TryGetValue(key, out var now) && (gone || failed || (!decided && !ReferenceEquals(now, followed)))
+            // A Cancel offers it too, unless it was quicker than the end of this.
+            if (Connections.TryGetValue(key, out var now) && (gone || failed || cancelled || (!decided && !ReferenceEquals(now, followed)))
                 && now.OlderServer is { Answer: Utilities.ServerReplacementAnswer.UpgradeLiveIfNoImpact })
-                ReportOlderServer(key, now);
+                ReportOlderServer(key, now, actOnAnswer: !cancelled);
         });
     }
 
@@ -531,7 +534,6 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
 
     private bool StartReplace(string connectionKey, TConn attached, ServerReplaceMode mode, bool liveOnly = false)
     {
-        _triedUpgrades.TryRemove(connectionKey, out _); // the user asked for it
         // Live-only only when asked for: a user's own Replace now keeps the historical live-then-restart swap.
         if (liveOnly) _liveOnly[connectionKey] = 0;
         else _liveOnly.TryRemove(connectionKey, out _);
