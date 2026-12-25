@@ -6,6 +6,8 @@
   import { notListed } from '$lib/utils/plan-words';
   import { tileState, type PlanAttentionItem, type PlanProject } from '$lib/utils/project-plan';
   import { planShell } from '$lib/stores/plan-shell';
+  import { backlogStore } from '$lib/stores/backlog.svelte';
+  import { planView } from '$lib/stores/plan-view.svelte';
   import ProjectTile from './ProjectTile.svelte';
 
   interface Props {
@@ -31,9 +33,18 @@
   let refused = $state<Record<string, string>>({});
   let list: HTMLUListElement;
 
+  /** The item is part of the planning pages, so its detail opens on one: this one where it lists the backlog, else its project's. */
+  function openItem(i: PlanAttentionItem): string | null {
+    const id = i.itemId!;
+    if (backlogStore.host(i.hostKey) && !backlogStore.itemsOn(i.hostKey).some((x) => x.id === id)) return 'It is not in the backlog any more.';
+    if (planView.page === 'days') planView.pick(id);
+    else planView.open(i.projectKey === null ? 'days' : 'project', { projectKey: i.projectKey, pieceId: id });
+    return null;
+  }
+
   async function press(i: PlanAttentionItem) {
     const id = attentionId(i);
-    const why = await planShell.openAttention(i);
+    const why = attentionAct(i).act === 'item' ? openItem(i) : await planShell.openAttention(i);
     refused = why ? { ...refused, [id]: why } : {};
   }
 
