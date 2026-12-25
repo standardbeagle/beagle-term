@@ -234,6 +234,106 @@ public sealed class SecretConsentTests
         Assert.Single(asker.Asked);
     }
 
+    [Fact]
+    public async Task AConnectionThatEnds_TakesItsListWithIt_WithoutALend()
+    {
+        var vault = new FakeVault().With("WILD", byWildcard: true);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), new ScriptedAsker());
+        IReadOnlyList<SecretWaiting> told = [];
+        broker.WaitingChanged = w => told = w;
+        var host = new RecordingHost();
+        broker.OnBridgeConnected(host, Config());
+        await broker.LastLend.WaitAsync(Bound);
+        Assert.Single(told);
+
+        host.Close();
+
+        Assert.Empty(told);
+        Assert.Equal(0, broker.HostCount);
+    }
+
+    [Fact]
+    public async Task AskingAgainThatFails_KeepsTheRefusal()
+    {
+        var vault = new FakeVault().With("WILD", byWildcard: true);
+        var asker = new ScriptedAsker(SecretConsentAnswer.Deny);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), asker);
+        broker.OnBridgeConnected(new RecordingHost(), Config());
+        await broker.LastLend.WaitAsync(Bound);
+        await broker.LastConsent.WaitAsync(Bound);
+
+        vault.Travelling = _ => throw new IOException("the vault's daemon is away");
+        Assert.False(await broker.AskAgainAsync(Host, "WILD").WaitAsync(Bound));
+        Assert.True(Assert.Single(broker.Waiting).Denied);
+
+        vault.Travelling = null;
+        await broker.RefreshAllAsync().WaitAsync(Bound);
+        Assert.Single(asker.Asked);
+    }
+
+    /// <summary>
+    /// The answer is given and its re-lend is still on its way to a slow host: the next question is asked, once, and the
+    /// first one's end does not make room for a second dialog beside it.
+    /// </summary>
+    [Fact]
+    public async Task ASecondQuestion_IsAskedWhileTheFirstAnswerIsStillBeingLent_AndOnlyOnce()
+    {
+        var vault = new FakeVault().With("FIRST", byWildcard: true);
+        var open = new TaskCompletionSource<SecretConsentAnswer>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = new ConcurrentQueue<(string Key, string Names)>();
+        var asker = new FuncAsker((key, names) =>
+        {
+            asked.Enqueue((key, string.Join(",", names)));
+            return key != Host ? Task.FromResult(SecretConsentAnswer.NotNow)
+                : names.Contains("FIRST") ? Task.FromResult(SecretConsentAnswer.AllowHost)
+                : open.Task;
+        });
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), asker);
+        var other = new RecordingHost();
+        broker.OnBridgeConnected(other, Config("slowhost"));
+        await broker.LastLend.WaitAsync(Bound);
+        await broker.LastConsent.WaitAsync(Bound);
+        var slow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        other.Travelling = _ => slow.Task;
+        var host = new RecordingHost();
+        broker.OnBridgeConnected(host, Config());
+        var firstAnswer = broker.LastConsent;
+        Assert.True(SpinWait.SpinUntil(() => host.LendCount >= 2, Bound), "the answer was not lent");
+        Assert.False(firstAnswer.IsCompleted);
+
+        vault.With("SECOND", byWildcard: true);
+        broker.OnBridgeConnected(new RecordingHost(), Config());
+        await broker.LastLend.WaitAsync(Bound);
+        Assert.Contains((Host, "SECOND"), asked);
+
+        slow.SetResult();
+        await firstAnswer.WaitAsync(Bound);
+        await broker.RefreshAllAsync().WaitAsync(Bound);
+        Assert.Single(asked, a => a == (Host, "SECOND"));
+    }
+
+    [Fact]
+    public async Task EachQuestion_HasItsOwnName_AndARenewalWithoutOneKeepsIt()
+    {
+        var vault = new FakeVault().With("WILD", byWildcard: true);
+        var open = new TaskCompletionSource<SecretConsentAnswer>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asker = new HeldAsker(open.Task);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), asker);
+        broker.OnBridgeConnected(new RecordingHost(), Config());
+        await broker.LastLend.WaitAsync(Bound);
+        var first = Assert.Single(broker.Waiting);
+
+        await broker.RefreshAllAsync().WaitAsync(Bound);
+        Assert.Equal(first, Assert.Single(broker.Waiting));
+
+        open.SetResult(SecretConsentAnswer.NotNow);
+        await broker.LastConsent.WaitAsync(Bound);
+        await broker.AskAgainAsync(Host, "WILD").WaitAsync(Bound);
+        var second = Assert.Single(broker.Waiting);
+        Assert.NotEqual(first.Ask, second.Ask);
+        Assert.Equal(first.Since, second.Since);
+    }
+
     /// <summary>A reconnect leaves the old connection behind; its end must not take the new one's list with it.</summary>
     [Fact]
     public async Task AnOldConnectionsEnd_KeepsWhatTheNewOneWaitsFor()
@@ -452,6 +552,17 @@ public sealed class SecretConsentTests
         }
     }
 
+    private sealed class FuncAsker(Func<string, IReadOnlyList<string>, Task<SecretConsentAnswer>> ask) : ISecretConsentAsker
+    {
+        public Task<SecretConsentAnswer> AskAsync(string connectionKey, IReadOnlyList<string> names, CancellationToken ct) => ask(connectionKey, names);
+    }
+
+    /// <summary>A question that stays on screen until the test answers it.</summary>
+    private sealed class HeldAsker(Task<SecretConsentAnswer> answer) : ISecretConsentAsker
+    {
+        public Task<SecretConsentAnswer> AskAsync(string connectionKey, IReadOnlyList<string> names, CancellationToken ct) => answer;
+    }
+
     /// <summary>The local daemon's vault: leasesFor, list, update. A host scope makes a lease explicit.</summary>
     private sealed class FakeVault : StubBridge
     {
@@ -523,6 +634,8 @@ public sealed class SecretConsentTests
         /// <summary>How long an answer, already given, takes to arrive.</summary>
         public Func<string, Task>? Travelling;
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+        public event EventHandler? Closed;
+        public void Close() => Closed?.Invoke(this, EventArgs.Empty);
         protected abstract object? Answer(string method, JsonElement p);
         public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {

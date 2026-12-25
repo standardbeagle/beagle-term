@@ -272,6 +272,8 @@ export interface InboxSecret {
   name: string;
   denied: boolean;
   since: number;
+  /** The question it was last part of. */
+  ask: string;
 }
 
 export interface InboxSources {
@@ -733,13 +735,13 @@ export function buildInbox(src: InboxSources): InboxLists {
     });
   }
 
-  // A secret question that left the screen unanswered. One per host; a "no" is an answer, so it asks for nothing.
-  const secretsByHost = new Map<string, InboxSecret[]>();
-  for (const s of src.secrets ?? []) if (!s.denied) secretsByHost.set(s.connectionKey, [...(secretsByHost.get(s.connectionKey) ?? []), s]);
-  for (const [hostKey, secrets] of secretsByHost) {
+  // A secret question that left the screen unanswered: one card per question. A "no" is an answer, so it asks for nothing.
+  const secretAsks = new Map<string, InboxSecret[]>();
+  for (const s of src.secrets ?? []) if (!s.denied) secretAsks.set(s.ask, [...(secretAsks.get(s.ask) ?? []), s]);
+  for (const [askId, secrets] of secretAsks) {
     const names = secrets.map((s) => s.name).sort();
-    // The names are part of the key: clearing this card does not hide a question about another secret.
-    const key = `secret:${hostKey}:${names.join(',')}`;
+    const hostKey = secrets[0].connectionKey;
+    const key = `secret:${askId}`;
     if (src.isCleared?.(key)) continue;
     const host = labelOf(hostKey) ?? hostKey;
     const onScreen = src.secretDialogs?.includes(hostKey) ?? false;

@@ -279,7 +279,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         {
             WaitingChanged = waiting => _dispatcher.Sender.Send("secret:waitingChanged", new
             {
-                waiting = waiting.Select(w => new { connectionKey = w.ConnectionKey, name = w.Name, denied = w.Denied, since = w.Since }),
+                waiting = waiting.Select(w => new { connectionKey = w.ConnectionKey, name = w.Name, denied = w.Denied, since = w.Since, ask = w.Ask }),
             }),
         };
         // The vault is lent to hosts by the window at the computer. The web host relays the user's other devices and

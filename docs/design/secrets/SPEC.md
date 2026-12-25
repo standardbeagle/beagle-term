@@ -541,7 +541,7 @@ policy; "Deny" is remembered for the session so a loop does not re-ask every sec
 
 The dialog closes after three minutes, and a refusal lasts until the app exits; what is held back
 stays visible. The broker keeps, per connected host, the names it withheld and since when
-(`SecretBroker.Waiting`), and sends the whole list as `secret:waitingChanged`. Settings > Secrets
+(`SecretBroker.Waiting`), until the connection ends, and sends the whole list as `secret:waitingChanged`. Settings > Secrets
 names each host still waiting ("Not on buildhost3 yet: it waits for your answer") with a button, and
 the Inbox lists an unanswered one under Needs you. Both buttons send `secret:askAgain`, which puts
 the dialog back and allows nothing by itself.
@@ -610,7 +610,7 @@ it comes, it re-prompts the OS (Windows Hello / the login password) first.
 | `secret:delete` | name | — |
 | `secret:consent` | requestId, allow-host / once / deny | — |
 | `secret:askAgain` | connectionKey, name? | — (or why it could not ask) |
-| `secret:waitingChanged` (GUI → frontend) | every `{connectionKey, name, denied, since}` held back | — |
+| `secret:waitingChanged` (GUI → frontend) | every `{connectionKey, name, denied, since, ask}` held back | — |
 | `secret:request` (GUI → frontend) | requestId, name, connectionKey, program?, process | — |
 
 All go through `lib/stores/rpc.ts` with correlation ids. The daemon methods mirror them as

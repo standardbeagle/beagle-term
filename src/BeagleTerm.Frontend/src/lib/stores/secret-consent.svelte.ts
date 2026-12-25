@@ -74,6 +74,8 @@ export interface SecretWaiting {
   denied: boolean;
   /** When the host first had to go without it (ms since epoch). */
   since: number;
+  /** The last question about it; a new question has a new one. */
+  ask: string;
 }
 
 function normalizeWaiting(payload: unknown): SecretWaiting[] | null {
@@ -81,7 +83,7 @@ function normalizeWaiting(payload: unknown): SecretWaiting[] | null {
   if (!Array.isArray(list)) return null;
   return list.flatMap((w: Record<string, unknown> | null) =>
     typeof w?.connectionKey === 'string' && typeof w.name === 'string'
-      ? [{ connectionKey: w.connectionKey, name: w.name, denied: w.denied === true, since: Date.parse(String(w.since)) || Date.now() }]
+      ? [{ connectionKey: w.connectionKey, name: w.name, denied: w.denied === true, since: Date.parse(String(w.since)) || Date.now(), ask: String(w.ask ?? '') }]
       : []);
 }
 

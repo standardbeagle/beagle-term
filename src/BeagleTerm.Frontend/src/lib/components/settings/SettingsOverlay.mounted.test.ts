@@ -222,9 +222,16 @@ describe('Settings → Secrets on the collection editor', () => {
     h.calls = [];
     h.failNext = 'That host is not connected right now.';
     button('Answer now').click();
+    // The host is gone, and its line with it; why nothing was asked is still said.
+    h.handlers.get('secret:waitingChanged')!({ waiting: [] });
     await settle();
     expect(h.calls).toEqual([{ method: 'secret:askAgain', payload: { connectionKey: 'beagle@buildhost3:22', name: 'DEV_KEY' } }]);
     expect(byText('[role="alert"]', /not connected right now/)).toBeTruthy();
+
+    h.handlers.get('secret:consentRequested')!({ correlationId: 'c1', connectionKey: 'beagle@buildhost3:22', names: ['DEV_KEY'], timeoutMs: 60_000 });
+    key(document.body, 'Escape');
+    expect(onClose, 'Escape belongs to the question above Settings').not.toHaveBeenCalled();
+    secretConsentStore.close({ correlationId: 'c1' });
 
     say(true);
     await settle();

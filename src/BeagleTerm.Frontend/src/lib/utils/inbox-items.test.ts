@@ -231,22 +231,25 @@ describe('buildInbox', () => {
 
   it('keeps an unanswered secret question per host, and none for a refused one', () => {
     const secrets = [
-      { connectionKey: 'k1', name: 'B_KEY', denied: false, since: NOW - 5_000 },
-      { connectionKey: 'k1', name: 'A_KEY', denied: false, since: NOW - 9_000 },
-      { connectionKey: 'k2', name: 'A_KEY', denied: true, since: NOW }
+      { connectionKey: 'k1', name: 'B_KEY', denied: false, since: NOW - 5_000, ask: 'q1' },
+      { connectionKey: 'k1', name: 'A_KEY', denied: false, since: NOW - 9_000, ask: 'q1' },
+      { connectionKey: 'k2', name: 'A_KEY', denied: true, since: NOW, ask: 'q2' }
     ];
     const lists = buildInbox(sources({ secrets }));
     expect(lists.needs).toHaveLength(1);
     expect(lists.needs[0]).toMatchObject({
-      key: 'secret:k1:A_KEY,B_KEY', title: 'Use 2 secrets on k1?', since: NOW - 9_000,
+      key: 'secret:q1', title: 'Use 2 secrets on k1?', since: NOW - 9_000,
       act: { act: 'ask-secret', hostKey: 'k1' }
     });
 
     const open = buildInbox(sources({ secrets, secretDialogs: ['k1'] }));
     expect(open.needs[0]).toMatchObject({ status: 'Dialog open', act: null });
 
-    const cleared = buildInbox(sources({ secrets, isCleared: (k) => k === 'secret:k1:A_KEY' }));
-    expect(cleared.needs).toHaveLength(1);
+    // Cleared is that question, also with one of its secrets answered elsewhere; the next question shows again.
+    const isCleared = (k: string) => k === 'secret:q1';
+    expect(buildInbox(sources({ secrets, isCleared })).needs).toEqual([]);
+    expect(buildInbox(sources({ secrets: secrets.slice(1), isCleared })).needs).toEqual([]);
+    expect(buildInbox(sources({ secrets: secrets.map((s) => ({ ...s, ask: 'q3' })), isCleared })).needs).toHaveLength(1);
   });
 
   it('offers Show dialog for a put-off replace question, and nothing while a password dialog is in front', () => {

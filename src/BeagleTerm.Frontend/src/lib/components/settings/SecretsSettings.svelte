@@ -61,13 +61,12 @@
   /** "Keep current value" was pressed: focus goes back to the Replace value button it hid. */
   let focusReplace = $state(false);
 
-  /** Why "Answer now" could not ask, by secret and host. */
-  let askProblems = $state<Record<string, string>>({});
-  const askKey = (name: string, host: string) => `${name} ${host}`;
+  /** Why the last "Answer now" could not ask. Its host may have left the list with it, so it is not said in the host's line. */
+  let askProblem = $state<{ name: string; text: string } | null>(null);
   async function askAgain(name: string, host: string) {
+    askProblem = null;
     const problem = await secretConsentStore.askAgain(host, name);
-    if (problem) askProblems[askKey(name, host)] = problem;
-    else delete askProblems[askKey(name, host)];
+    if (problem) askProblem = { name, text: `${hostLabelOf(host)}: ${problem}` };
   }
 
   /** Focus an element as it appears, when asked to (the field Replace value reveals, and back). */
@@ -265,8 +264,8 @@
       <button type="button" class="sk-btn sk-btn-quiet" onclick={() => askAgain(s.name, w.connectionKey)}
         aria-label={`${w.denied ? 'Ask again' : 'Answer now'}: ${s.name} on ${host}`}>{w.denied ? 'Ask again' : 'Answer now'}</button>
     </div>
-    {#if askProblems[askKey(s.name, w.connectionKey)]}<div class="sk-error" role="alert">{askProblems[askKey(s.name, w.connectionKey)]}</div>{/if}
   {/each}
+  {#if askProblem?.name === s.name}<div class="sk-error" role="alert">{askProblem.text}</div>{/if}
   <div class="sk-hint">{lastUsedText(s)}</div>
   {#if stale.length > 0}
     <div class="sk-warn" title={stale.map((p) => `${hostLabelOf(p.connectionKey)}: ${p.processId}`).join('\n')}>
