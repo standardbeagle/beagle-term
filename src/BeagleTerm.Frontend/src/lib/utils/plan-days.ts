@@ -7,7 +7,7 @@ import { count } from './formats.svelte';
 import { machineRoom } from './plan-overview';
 import { capitalized, coresText, joined, plural } from './plan-words';
 import {
-  ageText, effectWords, emptyRefillsAt, likelyText, OLD_AFTER_MS, plannedWords, rangeText, spanText, whenText, type PlanAccount, type PlanLine, type PlanMachine, type WhenWords
+  ageText, effectWords, emptyRefillsAt, likelyText, OLD_AFTER_MS, plannedWords, rangeText, refillOf, spanText, whenText, type PlanAccount, type PlanLine, type PlanMachine, type WhenWords
 } from './project-plan';
 import type { BacklogMove, BacklogPlan, MachineRun, PlannedItem } from '$lib/types/project-plan';
 
@@ -252,7 +252,7 @@ export function accountNote(a: PlanAccount, now: number, withHost = false): stri
 export function accountWhen(a: PlanAccount, now: number): WhenWords {
   if (a.leftPct === null) return { main: 'Not known', basis: 'its limit is not reported', tone: 'quiet' };
   // The limit that runs out refills it, not the one with the least left now.
-  const at = a.emptyFrom !== null ? emptyRefillsAt(a) : a.refillsAt;
+  const at = a.emptyFrom !== null ? emptyRefillsAt(a) : refillOf(a, now);
   const refills = at !== null && at > now ? `refills ${whenText(at, now)}` : null;
   if (a.emptyFrom !== null) {
     const until = a.emptyUntil ?? a.emptyFrom;
@@ -262,7 +262,7 @@ export function accountWhen(a: PlanAccount, now: number): WhenWords {
       basis: `at today's pace${refills ? `, ${refills}` : ''}`, tone: 'trouble'
     };
   }
-  return refills ? { main: capitalized(refills), basis: 'nothing says that it runs out before', tone: 'plain' } : { main: 'Refill time not known', basis: null, tone: 'quiet' };
+  return refills ? { main: capitalized(refills), basis: a.leftPct <= 0 ? 'nothing is left until then' : 'nothing says that it runs out before', tone: 'plain' } : { main: 'Refill time not known', basis: null, tone: 'quiet' };
 }
 
 // ---- what it all rests on ---------------------------------------------------------------------------------------------------------------------

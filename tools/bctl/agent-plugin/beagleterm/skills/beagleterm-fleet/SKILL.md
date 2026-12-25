@@ -149,6 +149,11 @@ bctl fleet overuse reply ov-0123456789ab --action finishing --note "2 min left, 
 Restarting pays when most of the run is still ahead; a run near its end is cheaper to let finish and fix
 for next time. MCP: `fleet_overuse_reply {incident, action, note}`.
 
+**"Your lease on … looks stuck"** (incident `sl-…`): the command holding your lease has used no CPU and read or written nothing for
+half an hour or more, and no run of yours is active. Look at it: if it hangs, stop it (the lease ends with it) and run it again
+with a time limit (`timeout 2h …`, `ssh -o ServerAliveInterval=15`). If it is fine, answer with `--action finishing --note "why"`.
+Nothing is stopped for you; the user is asked only when somebody has waited 15 minutes for the machine without an answer from you.
+
 ## Whose run is this: provenance
 
 Every run and hold in `fleet top` and the Fleet panel says who started it ("started by <project> ·

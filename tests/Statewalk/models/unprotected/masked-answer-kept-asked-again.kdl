@@ -1,0 +1,109 @@
+// UNPROTECTED VARIANT of ../masked-answer-kept.kdl, for evidence only: a new question drops only the values already kept.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// An answer with a masked field (type "password" and the like) and the mail about it (docs/features/process-messaging.md,
+// "Answers reach the asker"). The mail names the field and never holds its value; the value is in the daemon's memory, with the
+// act a wait returns (surface.waitEvent). Reading the mail is hearing the act, as for any answer
+// (answer-is-heard.kdl): its row on disk goes. Only the value stays, for a wait on that surface, until one returns it or the
+// surface is posted again. Not modelled: it also goes after an hour and with its terminal (AnswerMailTests).
+//
+// Safety: `a-masked-value-is-not-dropped`: once the user has answered, the value is held, the agent has it, or it asked again.
+// Dropping the value with the read act (unprotected/masked-answer-kept.kdl) finds: answered, ackUnseen.
+// `an-old-value-is-no-new-answer`: once the surface asks again and the old mail is read, a wait is not given the old value.
+// Dropping only values already kept (unprotected/masked-answer-kept-asked-again.kdl) finds: answered, askedAgainUnread, ackUnseen.
+// `a-read-answer-is-not-unheard`: what the agent read is not on disk as unheard, where it is reported to the user once the
+// terminal ends. Keeping the whole act for the value (unprotected/masked-answer-kept-unheard.kdl) finds: answered, ackUnseen.
+//
+// Driven (tests/Statewalk/Driver/Durable/MaskedAnswerDriver.cs): a daemon over files with one claude terminal that posted a form
+// with a password field and went on. Observed: the mail's receipt and unread count, what a wait that does not acknowledge
+// is offered, and the rows of unheard answers on disk.
+model "unprotected-masked-answer-kept-asked-again"
+fixture "agent-asked-for-a-password"
+
+actor "daemon" role="daemon"
+
+machine "Mail" {
+    state "None" initial=#true terminal=#true observe="the user has not answered"
+    state "Unread" terminal=#true observe="the message is unread in the agent's mailbox"
+    state "Shown" terminal=#true observe="a hook gave it to the agent in this turn"
+    state "Gone" terminal=#true observe="read, or taken back by a wait"
+    instance "m"
+
+    action "answered" environment=#true description="the user submits the form while no wait is open" {
+        move from="None" to="Unread"
+        roles "daemon"
+        effect instance="v" from="None" to="Held"
+        effect instance="r" from="None" to="Unheard"
+    }
+    action "hookShows" environment=#true description="the PostToolUse hook: msg.recv {hook}, msg.ack {via: hook}" {
+        move from="Unread" to="Shown"
+        roles "daemon"
+    }
+    action "ackUnseen" environment=#true description="the agent acks it by id (bctl msg ack <id>) after a peek" {
+        move from="Unread" to="Gone"
+        roles "daemon"
+        // unprotected: the old value is kept for the new question
+        effect instance="r" from="Unheard" to="Heard"
+    }
+    action "ackShown" environment=#true description="the agent acks what it was shown" {
+        move from="Shown" to="Gone"
+        roles "daemon"
+        // unprotected: the old value is kept for the new question
+        effect instance="r" from="Unheard" to="Heard"
+    }
+    action "turnEnds" environment=#true description="the Stop hook after it was shown the mail" {
+        move from="Shown" to="Gone"
+        roles "daemon"
+        // unprotected: the old value is kept for the new question
+        effect instance="r" from="Unheard" to="Heard"
+    }
+    action "waitTakesUnread" environment=#true description="surface.waitEvent and its surface.ack: the value is the agent's, the mail is taken back" {
+        move from="Unread" to="Gone"
+        roles "daemon"
+        effect instance="v" from="Held" to="Taken"
+        effect instance="v" from="Superseded" to="Taken"
+        effect instance="r" from="Unheard" to="Heard"
+    }
+    action "waitTakesShown" environment=#true description="the same after a hook showed the mail" {
+        move from="Shown" to="Gone"
+        roles "daemon"
+        effect instance="v" from="Held" to="Taken"
+        effect instance="v" from="Superseded" to="Taken"
+        effect instance="r" from="Unheard" to="Heard"
+    }
+}
+
+machine "Value" {
+    state "None" initial=#true terminal=#true observe="no value here"
+    state "Held" terminal=#true observe="a wait is offered the act with its value"
+    state "Taken" terminal=#true observe="a wait returned the value"
+    state "Superseded" terminal=#true observe="the surface was posted again and a wait on it is still offered the old act"
+    state "Dropped" terminal=#true observe="the surface was posted again and a wait on it is offered nothing old"
+    instance "v"
+
+    action "waitTakes" environment=#true description="surface.waitEvent and its surface.ack after the mail was read" {
+        move from="Held" to="Taken"
+        roles "daemon"
+        requires "m is Gone" bound=#true
+    }
+    action "askedAgainUnread" environment=#true description="surface.post with the same id before the mail is settled" {
+        move from="Held" to="Superseded"
+        roles "daemon"
+        requires "m in (Unread, Shown)" bound=#true
+    }
+    action "askedAgain" environment=#true description="surface.post with the same id after the mail was read" {
+        move from="Held" to="Dropped"
+        roles "daemon"
+        requires "m is Gone" bound=#true
+    }
+}
+
+machine "Row" {
+    state "None" initial=#true terminal=#true observe="no answer yet"
+    state "Unheard" terminal=#true observe="the answer is on disk as unheard"
+    state "Heard" terminal=#true observe="it was, and is not any more"
+    instance "r"
+}
+
+invariant "a-masked-value-is-not-dropped" "not (m in (Unread, Shown, Gone) and v is None)"
+invariant "a-read-answer-is-not-unheard" "not (m is Gone and r is Unheard)"
+invariant "an-old-value-is-no-new-answer" "not (m is Gone and v is Superseded)"

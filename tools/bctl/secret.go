@@ -160,8 +160,7 @@ type childRunner func(argv []string, env map[string]string) (int, error)
 // runSecret is cmdSecret after the connection is open, returning the exit status; the tests drive it.
 func runSecret(c caller, sub string, args []string, run childRunner, out, errOut io.Writer) int {
 	fail := func(code int, format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return code
+		return failSaidWith(code, errOut, "bctl: ", format, a...)
 	}
 	status := func() (secretStatus, json.RawMessage, error) {
 		var st secretStatus
@@ -297,6 +296,10 @@ func runSecret(c caller, sub string, args []string, run childRunner, out, errOut
 			for _, name := range v.variables() {
 				env[name] = v.Value
 			}
+		}
+		// The command may run for hours, and the connection has done its work: it gives its place back.
+		if conn, ok := c.(io.Closer); ok {
+			_ = conn.Close()
 		}
 		code, err := run(argv, env)
 		if err != nil {

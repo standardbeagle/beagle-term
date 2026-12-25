@@ -329,8 +329,7 @@ func projectReference(arg string) string {
 
 func runProjectWork(c caller, args []string, asJSON bool, getwd func() (string, error), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	refresh := hasFlag(args, "--refresh")
 	args = dropFlag(args, "--refresh")

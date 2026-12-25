@@ -7,9 +7,9 @@
 //
 // Safety: `no-key-is-refused`: what is typed into a terminal that runs reaches it. `nobody-waits-for-ever`. Without the protection
 // (unprotected/terminal-let-go.kdl) statewalk check finds: serve, forget, typeAfter.
-// Checked only: HandoverGateTests forces both orders, LiveUpgradeRequestTests types after a real hand-over. Not in the model: the
-// 1 s bound on a key that cannot be written (an agent's Enter behind the user's unfinished line), and a successor that cannot be
-// reached, for which the client is told `upgrading`, or nothing.
+// Checked only: HandoverGateTests forces both orders, LiveUpgradeRequestTests types after a real hand-over, and holds a
+// request to type at the gate during one. Not in the model: the 1 s bound on a key that cannot be written (an agent's Enter behind the
+// user's unfinished line), and a successor that cannot be reached, for which the client is told `upgrading`, or nothing.
 model "terminal-let-go"
 fixture "old-daemon-with-a-window"
 
