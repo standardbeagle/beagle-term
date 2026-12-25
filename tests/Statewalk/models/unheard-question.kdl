@@ -4,7 +4,7 @@
 // and a screen holds no question. PowerShell 7.7 waited ten seconds for the reply and then showed characters nobody had typed.
 //
 // The protection: the session server's own screen has the reply at the point of the question. It is written when no window is given the
-// question, and when the window that was given it leaves or attaches anew before it replied. The question is settled then, and the
+// question, and when the window that was given it leaves, is lost or attaches anew before it replied. The question is settled then, and the
 // window's own reply, when it still comes, is dropped: it names the output frame it answers.
 //
 // Safety: a question that no window will reply to has its reply (`nobody-there-means-answered`), and no question has two
@@ -47,6 +47,11 @@ machine "Window" {
         move from="Painting" to="Away"
         move from="Showing" to="Away"
         roles "window"
+        effect instance="q" from="Open" to="Answered"
+    }
+    action "lost" environment=#true description="the window's connection is dead, and the next output cannot be sent" {
+        move from="Showing" to="Away"
+        roles "daemon"
         effect instance="q" from="Open" to="Answered"
     }
 }

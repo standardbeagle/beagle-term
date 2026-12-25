@@ -10,7 +10,7 @@ namespace BeagleTerm.Statewalk;
 /// models/unheard-question.kdl: a real <see cref="ManagedProcess"/> whose program the driver plays, and one window's connection.
 ///
 /// Bindings: attaches and attachesAnew claim the terminal as process.attach does, painted is what follows its reply; leaves is the
-/// connection's end; the asks print the question. The window replies to a question it finds in its output, and names it by that frame.
+/// connection's end; lost breaks the connection and prints something that cannot be sent; the asks print the question. The window replies to a question it finds in its output, and names it by that frame.
 /// Observed: who holds the terminal, how many replies the program has read, and whether the window was given the question.
 /// </summary>
 sealed class UnheardQuestionDriver : IScenarioDriver
@@ -21,22 +21,29 @@ sealed class UnheardQuestionDriver : IScenarioDriver
 
     private readonly FeedPty _pty = new();
     private readonly ManagedProcess _term;
-    private readonly MemoryStream _given = new();
-    private readonly ServerClient _window;
+    private readonly List<MemoryStream> _given = []; // one for each connection of the window
+    private ServerClient _window;
     private bool _painting;
     private bool _replied;
 
     public UnheardQuestionDriver()
     {
-        _window = new ServerClient(new StreamReader(Stream.Null),
-            new StreamWriter(Stream.Synchronized(_given), new UTF8Encoding(false)) { AutoFlush = true });
-        _window.TryDeclareWindow();
+        _window = Connect();
         _term = new ManagedProcess(new ProcessModel
         {
             Id = "sw-asks-" + Guid.NewGuid().ToString("N")[..8], SessionManagerId = "sm-statewalk", Kind = ProcessKind.Pty,
             Command = "bash", Name = "bash", StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24,
         }, _pty, onExited: null, hasScreen: true) { ProcessTable = () => [] };
         _term.AttachAndStartReading(null);
+    }
+
+    private ServerClient Connect()
+    {
+        _given.Add(new MemoryStream());
+        var window = new ServerClient(new StreamReader(Stream.Null),
+            new StreamWriter(Stream.Synchronized(_given[^1]), new UTF8Encoding(false)) { AutoFlush = true });
+        window.TryDeclareWindow();
+        return window;
     }
 
     public void Dispose()
@@ -60,6 +67,12 @@ sealed class UnheardQuestionDriver : IScenarioDriver
             case "leaves":
                 if (!_term.DetachIf(_window)) return Reply.Fault("the window did not hold the terminal");
                 _painting = false;
+                break;
+            case "lost":
+                lock (_given[^1]) _given[^1].Dispose();
+                _pty.Feed("\r"); // leaves the cursor where the next question expects it
+                if (!await Waits.UntilAsync(() => _term.AttachedClientId is null)) return Reply.Fault("the lost window still held the terminal");
+                _window = Connect();
                 break;
             case "askNobody":
             case "askPainting":
@@ -97,8 +110,9 @@ sealed class UnheardQuestionDriver : IScenarioDriver
     /// <summary>The number of the frame that gave the window the question, or null.</summary>
     private long? Question()
     {
-        string sent;
-        lock (_given) sent = Encoding.UTF8.GetString(_given.ToArray());
+        var sent = "";
+        foreach (var given in _given)
+            lock (given) sent += Encoding.UTF8.GetString(given.ToArray());
         foreach (var line in sent.Split('\n')[..^1])
         {
             using var frame = JsonDocument.Parse(line);

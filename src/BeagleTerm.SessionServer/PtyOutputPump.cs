@@ -1368,6 +1368,7 @@ internal sealed class PtyOutputPump
                     _client = null;
                     _forwarding = false;
                     ClearOutputAcksLocked(); // nobody left to resume it
+                    AnswerThroughLocked(_ring.NewestSeq);
                 }
             }
             ServerLog.Log($"{_label} output delivery failed (client faulted), retained for replay on reattach");

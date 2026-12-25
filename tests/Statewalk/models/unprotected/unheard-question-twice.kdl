@@ -31,6 +31,11 @@ machine "Window" {
         roles "window"
         effect instance="q" from="Open" to="Answered"
     }
+    action "lost" environment=#true description="the window's connection is dead, and the next output cannot be sent" {
+        move from="Showing" to="Away"
+        roles "daemon"
+        effect instance="q" from="Open" to="Answered"
+    }
 }
 
 machine "Question" {
