@@ -267,6 +267,10 @@ describe('a pressed button', () => {
     expect(mockTryRequest).toHaveBeenLastCalledWith('surface:action', expect.objectContaining({ actionId: 'change', change: true }));
     await update(page(2, { chosen: { actionId: 'change' } }));
     expect(told(el)).toBe('Sent to claude: “Needs changes”.');
+    expect(button(el, 'Looks good').className, 'the one passed over keeps no colour of its own').not.toMatch(/primary/);
+    button(el, 'Change answer').click();
+    await tick();
+    expect(button(el, 'Looks good').className, 'open again').toMatch(/primary/);
   });
 
   it('calls a terminal named by its command line what the lists call it', async () => {

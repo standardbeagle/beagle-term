@@ -44,6 +44,8 @@ for (const [name, viewport] of [['window', { width: 1280, height: 800 }], ['phon
     const ship = card.getByRole('button', { name: 'Looks good, add it' });
     const change = card.getByRole('button', { name: 'Needs changes' });
     const told = card.getByTestId('surface-told');
+    // The rail takes a moment to fold in a window this narrow.
+    if (name === 'phone') await expect.poll(async () => (await page.locator('.sidebar').first().boundingBox())!.width).toBeLessThan(60);
     await page.screenshot({ path: test.info().outputPath(`button-${name}-1-open.png`) });
     await ship.click();
     await expect(told).toContainText('Looks good, add it');
@@ -67,6 +69,17 @@ for (const [name, viewport] of [['window', { width: 1280, height: 800 }], ['phon
     await expect(told).toContainText('Needs changes');
     await expect(change).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(() => sent.length).toBe(2);
+    // The answer that was taken back is grey: neither its fill nor its border says "chosen".
+    const paint = (b: typeof ship) => b.evaluate((el) => { const s = getComputedStyle(el); return [s.backgroundColor, s.borderColor, s.color]; });
+    const grey = await page.evaluate(() => {
+      const probe = document.body.appendChild(document.createElement('i'));
+      probe.style.cssText = 'background:var(--bg-secondary);border:1px solid var(--border);color:var(--text-primary)';
+      const s = getComputedStyle(probe);
+      const is = [s.backgroundColor, s.borderColor, s.color];
+      probe.remove();
+      return is;
+    });
+    await expect.poll(() => paint(ship)).toEqual(grey);
     await page.screenshot({ path: test.info().outputPath(`button-${name}-3-changed.png`) });
   });
 }

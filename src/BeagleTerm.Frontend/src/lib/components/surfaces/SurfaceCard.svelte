@@ -421,7 +421,8 @@
       <ActRow>
         {#each actions.filter((a) => a.id !== OWN_WORDS_ALONE || !takesOwnWords(surface) || String(formValues[OWN_WORDS] ?? '').trim()) as a (a.id)}
           {@const answers = a.effect.type === 'event'}
-          <button type="button" class:primary={a.style === 'primary'} class:danger={a.style === 'danger'} class:chosen={mark === a.id}
+          {@const passedOver = answers && mark !== null && mark !== a.id}
+          <button type="button" class:primary={a.style === 'primary' && !passedOver} class:danger={a.style === 'danger' && !passedOver} class:chosen={mark === a.id}
             disabled={busy || (answers && settled)} aria-pressed={answers ? mark === a.id : undefined}
             onclick={() => press(a)} title={a.key ? `${a.label} (${a.key})` : a.label}>
             {#if mark === a.id}<span aria-hidden="true">&#x2713;</span>{' '}{/if}{a.label}{#if a.effect.type === 'command'}&hellip;{/if}
