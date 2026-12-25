@@ -355,6 +355,61 @@ public sealed class GitHistoryApplyServiceTests
         Assert.Equal(newer, repo.Git("rev-parse", "feature"));
     }
 
+    [SkippableFact]
+    public async Task RestorePoints_AreListedNewestFirst_WithWhatOnlyTheyKeep()
+    {
+        using var repo = Feature();
+        var points = new GitRestorePointService(new GitHistoryPreviewService());
+        Assert.Equal((null, 0), ((await points.ListAsync(repo.Path)).Refusal, (await points.ListAsync(repo.Path)).Total));
+        var start = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var first = await Apply(repo, "a c b");
+        var back = await Service().GoBackAsync(repo.Path, first.RestorePoint!, first.After!);
+
+        var list = await points.ListAsync(repo.Path);
+
+        Assert.Equal(("feature", back.After, 2), (list.Branch, list.Head, list.Total));
+        // The first one's commits are the branch's again. Of the second one's, "a" was kept as it was.
+        Assert.Equal([(back.RestorePoint, back.Before, 2), (first.RestorePoint, first.Before, 0)],
+            list.Points.Select(p => ((string?)p.Name, (string?)p.Hash, p.OnlyHere ?? -1)));
+        Assert.All(list.Points, p => Assert.Equal(("feature", true), (p.Branch, p.SameFiles)));
+        Assert.All(list.Points, p => Assert.InRange(p.Made!.Value, start, DateTimeOffset.UtcNow.AddMinutes(1)));
+
+        repo.Commit("Newer", ("n.txt", "n\n"));
+        repo.Git("update-ref", "refs/beagle/restore/by-hand/heads/team/x", "main");
+        list = await points.ListAsync(repo.Path);
+        Assert.All(list.Points, p => Assert.False(p.SameFiles));
+        Assert.Equal(("team/x", null), list.Points.Where(p => p.Name.Contains("by-hand", StringComparison.Ordinal)).Select(p => (p.Branch, p.Made)).Single());
+    }
+
+    [SkippableFact]
+    public async Task DeletingARestorePoint_TakesOnlyTheOneTheUserSaw()
+    {
+        using var repo = Feature();
+        var applied = await Apply(repo, "a+c b");
+        var points = new GitRestorePointService(new GitHistoryPreviewService());
+        var main = repo.Git("rev-parse", "main");
+        var feature = repo.Git("rev-parse", "feature");
+
+        Assert.False(await points.DeleteAsync(repo.Path, applied.RestorePoint!, feature));
+        foreach (var other in new[] { "refs/heads/main", "refs/beagle/restore/../../heads/main", "refs/beagle/restore/x/heads/../../../../heads/main", "--stdin" })
+            Assert.False(await points.DeleteAsync(repo.Path, other, main));
+        Assert.Equal((applied.Before, main), (repo.Git("rev-parse", applied.RestorePoint!), repo.Git("rev-parse", "main")));
+
+        Assert.True(await points.DeleteAsync(repo.Path, applied.RestorePoint!, applied.Before!));
+
+        Assert.Empty(Refs(repo, "refs/beagle/"));
+        Assert.Equal((main, feature), (repo.Git("rev-parse", "main"), repo.Git("rev-parse", "feature")));
+        Assert.False(await points.DeleteAsync(repo.Path, applied.RestorePoint!, applied.Before!));
+    }
+
+    [SkippableFact]
+    public async Task RestorePointsThatCannotBeRead_AreNotAnEmptyList()
+    {
+        using var folder = TestTempDir.Create("no-repository");
+        InstalledGit.SkipUnlessItPreviews();
+        Assert.Equal(HistoryPreviewRefusal.Failed, (await new GitRestorePointService(new GitHistoryPreviewService()).ListAsync(folder.Path)).Refusal);
+    }
+
     private static GitHistoryApplyService Service() => new(new GitHistoryPreviewService()) { WorksHere = true };
 
     [SkippableFact]

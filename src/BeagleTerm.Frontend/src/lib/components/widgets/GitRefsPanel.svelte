@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
-   * The git status panel's Stash, Tags and Reflog tabs. Same bound client as the status above it,
+   * The git status panel's Stash, Tags, Reflog and Restore points tabs. Same bound client as the status above it,
    * so every call addresses the panel's own repository. Destructive acts (drop a stash, delete a
-   * tag) take a second press to confirm; a stash pop or apply that conflicts hands over to the
+   * tag or restore point) take a second press to confirm; a stash pop or apply that conflicts hands over to the
    * status panel's conflict view through `onChanged`.
    */
   import When from '$lib/components/When.svelte';
@@ -12,9 +12,14 @@
     parseStashList, parseTags, parseReflog, refNameProblem, ConfirmGate,
     type GitStashEntry, type GitTagEntry, type GitReflogEntry
   } from './git-ops';
+  import { extractApplied } from './history-apply';
+  import {
+    parseRestorePoints, goBackBlocked, goBackRefusalText, keptText, deleteHint,
+    type RestorePoint, type RestorePoints
+  } from './restore-points';
 
   interface Props {
-    kind: 'stash' | 'tags' | 'reflog';
+    kind: 'stash' | 'tags' | 'reflog' | 'restore';
     client: GitClient;
     connected: boolean;
     /** The repository changed: re-read the status (and with it, any conflicts). */
@@ -33,6 +38,8 @@
   let stashes = $state<GitStashEntry[]>([]);
   let tags = $state<GitTagEntry[]>([]);
   let reflog = $state<GitReflogEntry[]>([]);
+  let restore = $state.raw<RestorePoints | null>(null);
+  let restoreFailed = $state(false);
 
   let stashMessage = $state('');
   let includeUntracked = $state(false);
@@ -56,9 +63,13 @@
     return false;
   }
 
+  const LIST = {
+    stash: 'git:stash:list', tags: 'git:tag:list', reflog: 'git:reflog', restore: 'git:historyRestorePoints'
+  } as const;
+
   export async function reload(): Promise<void> {
     loading = true;
-    const method = kind === 'stash' ? 'git:stash:list' : kind === 'tags' ? 'git:tag:list' : 'git:reflog';
+    const method = LIST[kind];
     const outcome = await client.call(method, kind === 'reflog' ? { count: 50 } : {});
     loading = false;
     if (!outcome.ok) {
@@ -67,7 +78,11 @@
     }
     if (kind === 'stash') stashes = parseStashList(outcome.value);
     else if (kind === 'tags') tags = parseTags(outcome.value);
-    else reflog = parseReflog(outcome.value);
+    else if (kind === 'reflog') reflog = parseReflog(outcome.value);
+    else {
+      restore = parseRestorePoints(outcome.value);
+      restoreFailed = restore === null;
+    }
   }
 
   $effect(() => {
@@ -121,6 +136,27 @@
   function tagDelete(t: GitTagEntry) {
     if (!confirmed(`tag:${t.name}`)) return;
     void run('git:tag:delete', { name: t.name }, `Deleted tag ${t.name}`, 'Delete failed');
+  }
+
+  async function goBack(p: RestorePoint) {
+    if (!restore || goBackBlocked(restore, p)) return;
+    busy = true;
+    const outcome = await client.call<Record<string, unknown>>('git:historyGoBack', { restorePoint: p.name, head: restore.head });
+    busy = false;
+    if (!outcome.ok) {
+      if (outcome.error.code !== 'aborted') onFeedback(outcome.error.message, 'error');
+    } else {
+      const reply = extractApplied(outcome.value);
+      if ('refusal' in reply) onFeedback(goBackRefusalText(reply.refusal), 'error');
+      else onFeedback(`${reply.branch} is back on ${reply.after.slice(0, 7)}. Where it was is a restore point too.`, 'success');
+    }
+    // Also after a refusal or a lost answer: the branch may have moved.
+    await Promise.all([reload(), onChanged()]);
+  }
+
+  function restoreDelete(p: RestorePoint) {
+    if (!confirmed(`restore:${p.name}`)) return;
+    void run('git:historyForget', { restorePoint: p.name, hash: p.hash }, 'Restore point deleted', 'Delete failed');
   }
 </script>
 
@@ -177,6 +213,37 @@
         </div>
       {/each}
     {/if}
+  {:else if kind === 'restore'}
+    {#if restore === null}
+      <div class="panel-loading">{restoreFailed ? 'git could not list the restore points.' : 'Loading restore points...'}</div>
+    {:else if restore.points.length === 0}
+      <div class="panel-empty">No restore points. Applying a rebase preview makes one.</div>
+    {:else}
+      {@const list = restore}
+      <div class="panel-note">Each one keeps the commits a branch had before a rebase was applied. They stay until you delete them.</div>
+      {#each list.points as p (p.name)}
+        {@const blocked = goBackBlocked(list, p)}
+        <div class="ref-row">
+          <span class="ref-name">{p.branch}</span>
+          <span class="ref-hash">{p.hash.slice(0, 7)}</span>
+          <span class="ref-subject" title={p.subject}>{p.subject}</span>
+          <span class="ref-action">{keptText(p)}</span>
+          {#if p.made}<span class="ref-date"><When at={p.made}>{formatRelativeTime(p.made)}</When></span>{/if}
+          <button type="button" class="row-btn" disabled={!connected || busy || blocked !== null} onclick={() => goBack(p)}
+            title={blocked ?? `Put ${p.branch} back on these commits`}>Go back</button>
+          {#if onBranchAt}
+            <button type="button" class="row-btn" disabled={!connected} onclick={() => onBranchAt?.(p.hash)} title="Create a branch at this commit">Branch here</button>
+          {/if}
+          <button type="button" class="row-btn danger" disabled={!connected || busy} onclick={() => restoreDelete(p)} title={deleteHint(p)}>
+            {armed === `restore:${p.name}` ? 'Confirm delete' : 'Delete'}
+          </button>
+        </div>
+        {#if armed === `restore:${p.name}`}<div class="field-problem" role="status">{deleteHint(p)}</div>{/if}
+      {/each}
+      {#if list.total > list.points.length}
+        <div class="panel-note">Showing the newest {list.points.length} of {list.total}.</div>
+      {/if}
+    {/if}
   {:else}
     {#if loading}
       <div class="panel-loading">Loading reflog...</div>
@@ -231,6 +298,7 @@
     color: var(--fg-secondary);
   }
   .panel-loading,
+  .panel-note,
   .panel-empty {
     color: var(--fg-muted);
     font-size: calc(11 * var(--px));

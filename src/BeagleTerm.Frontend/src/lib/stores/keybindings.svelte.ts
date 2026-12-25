@@ -130,6 +130,7 @@ export type GitAction =
   | 'git:tab-stash'
   | 'git:tab-tags'
   | 'git:tab-reflog'
+  | 'git:tab-restore'
   | 'git:refresh'
   | 'git:fetch'
   | 'git:pull'
@@ -318,6 +319,7 @@ const GIT_BINDINGS: KeyBinding<GitAction>[] = [
   { keys: '4', action: 'git:tab-stash', description: 'Stash tab', context: 'git' },
   { keys: '5', action: 'git:tab-tags', description: 'Tags tab', context: 'git' },
   { keys: '6', action: 'git:tab-reflog', description: 'Reflog tab', context: 'git' },
+  { keys: '7', action: 'git:tab-restore', description: 'Restore points tab', context: 'git' },
   { keys: 'R', action: 'git:refresh', description: 'Refresh status and the open tab', context: 'git' },
   { keys: 'F', action: 'git:fetch', description: 'Fetch (prune)', context: 'git' },
   { keys: 'L', action: 'git:pull', description: 'Pull', context: 'git' },

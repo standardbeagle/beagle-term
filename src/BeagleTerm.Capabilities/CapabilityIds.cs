@@ -118,6 +118,8 @@ public static class GitCapabilityMethods
     public const string HistoryGoTo = "git.history.goto";
     public const string HistoryApply = "git.history.apply";
     public const string HistoryGoBack = "git.history.goback";
+    public const string HistoryRestorePoints = "git.history.restorepoints";
+    public const string HistoryForget = "git.history.forget";
     public const string ConflictFile = "git.conflictFile";
     public const string Merge = "git.merge";
     public const string MergeAbort = "git.merge.abort";
