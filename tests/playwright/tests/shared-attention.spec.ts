@@ -144,7 +144,8 @@ async function showHeld(p: Page): Promise<void> {
     await desk.focus();
     await p.keyboard.press('ArrowRight');
   }
-  const held = processTabs(p).filter({ hasNotText: 'PowerShell' }).first();
+  // The desktop's shell, the held terminal and the asker are all called PowerShell; the later ones are numbered.
+  const held = processTabs(p).filter({ hasText: '#2' });
   await expect(held).toBeVisible({ timeout: 10_000 });
   await held.click();
 }
