@@ -297,7 +297,7 @@ the user's *remote window* (`window: true, remote: true`), so prompts come back 
 is consistent with the device model (AGENTS.md, security item 6; `DeviceGate`): the web host enforces
 the device's scopes, and Observe already includes watching any terminal's screen (`screen:watch`),
 where the same prompt was typed. A host that withholds it (`promptsShown: false`) gets its turns
-listed without text, with a line saying so.
+listed without text, with a line that names the host.
 
 ## Machines: `machines.outlook`
 

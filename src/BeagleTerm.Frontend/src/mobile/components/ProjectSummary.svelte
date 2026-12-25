@@ -294,7 +294,7 @@
       {#if view.turns.length === 0}
         <p class="muted">No prompts recorded. Agents report them through the BeagleTerm agent plugin; they are kept for a week.</p>
       {:else}
-        {#if !view.promptsShown}
+        {#if view.promptsHeldBy.length > 0}
           <p class="muted" data-testid="mobile-summary-prompts-withheld">
             This project’s host did not send prompt text, so its turns are listed without it.
           </p>
