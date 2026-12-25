@@ -92,7 +92,7 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
         var end = waiting ? start + usual * 1000 : current && !held && HasEnd(a, now) ? a.EstimatedEndAt : null;
         return new OutlookRun(a.Id, waiting ? OutlookRunStates.Waiting : held ? OutlookRunStates.Held : OutlookRunStates.Running,
             a.Name ?? GivenName(a) ?? a.Program ?? a.Reason ?? (a.Source == "lease" ? "reserved" : a.Kind), a.Kind,
-            a.Origin?.Project ?? a.Repo,
+            a.Origin?.Project ?? (a.RepoIsFolder == true ? null : a.Repo),   // a folder is not a project
             a.Origin is { ProcessId: not null } o ? new OutlookTerminal(o.Host, o.ProcessId, o.Name ?? o.Agent) : null,
             a.Cores, a.MemMb, a.QueuedAt, waiting ? null : a.AdmittedAt,
             start, end, usual, a.PredictedRuns, waiting ? a.Position : null, a.Priority, waiting ? a.WaitingOn ?? a.WaitReason : null,

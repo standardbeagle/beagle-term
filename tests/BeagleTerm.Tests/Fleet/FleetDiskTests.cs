@@ -1,5 +1,6 @@
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -146,10 +147,128 @@ public sealed class FleetDiskTests
     }
 
     [Fact]
-    public void AWindowsMachineOverSsh_HasNoReader_SoItsDiskIsUnknown()
+    public void AWindowsMachinesAnswer_IsItsProfilesDrive()
+    {
+        Assert.Equal(new FleetDiskReading(@"C:\", 975702, 41507), FleetDisk.Parse("home 999119172 956615808 42503364 0% C:\\\r\n"));
+        // Nothing in the line may need quoting: cmd and PowerShell read quotes differently.
+        Assert.Matches("^powershell -NoProfile -NonInteractive -EncodedCommand [A-Za-z0-9+/=]+$", FleetDisk.WindowsLine);
+    }
+
+    [Fact]
+    public async Task AReadingIsKeptAsLongAsItsMachineSays_AndAFailedReadIsTriedAgainSooner()
+    {
+        var time = new FakeTimeProvider(Now);
+        var reads = 0;
+        FleetDiskReading? next = null;
+        using var poller = new FleetMachinePoller(new FakeTransport("runner-win"), TimeSpan.FromSeconds(15), time)
+        {
+            Run = (_, args, _, _) => Task.FromResult(new TmanResult(0, args[0] == "queue" ? "{\"queues\":[]}" : args[0] == "ls" ? "{\"runs\":[]}" : "", "", false, false)),
+            ReadDisk = _ => { reads++; return Task.FromResult(next); },
+            DiskGoodFor = FleetMachinePoller.WindowsDiskEvery,
+        };
+        await poller.PollOnceAsync(CancellationToken.None);
+        next = new FleetDiskReading(@"C:\", 1000, 900);
+        time.Advance(FleetMachinePoller.DiskEvery + TimeSpan.FromSeconds(1));
+        Assert.Equal(next, (await poller.PollOnceAsync(CancellationToken.None)).Disk);
+        time.Advance(FleetMachinePoller.DiskEvery + TimeSpan.FromSeconds(1));
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(2, reads);
+        time.Advance(FleetMachinePoller.WindowsDiskEvery);
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(3, reads);
+    }
+
+    private static Task<TmanResult> Idle(IReadOnlyList<string> args) =>
+        Task.FromResult(new TmanResult(0, args[0] == "queue" ? "{\"queues\":[]}" : args[0] == "ls" ? "{\"runs\":[]}" : "", "", false, false));
+
+    [Fact]
+    public async Task AReadThatNeverWorks_RunsNoMoreOftenThanOneThatDoes()
+    {
+        var time = new FakeTimeProvider(Now);
+        var reads = new List<int>();
+        var minute = 0;
+        using var poller = new FleetMachinePoller(new FakeTransport("runner-win"), TimeSpan.FromSeconds(15), time)
+        {
+            Run = (_, args, _, _) => Idle(args),
+            ReadDisk = _ => { reads.Add(minute); return Task.FromResult<FleetDiskReading?>(null); },
+            DiskGoodFor = FleetMachinePoller.WindowsDiskEvery,
+        };
+        for (; minute < 50; minute++)
+        {
+            await poller.PollOnceAsync(CancellationToken.None);
+            time.Advance(TimeSpan.FromMinutes(1));
+        }
+        // Due once MORE than 2, 4, 8 and then always 10 minutes have passed, and polled every minute.
+        Assert.Equal([0, 3, 8, 17, 28, 39], reads);
+    }
+
+    [Fact]
+    public async Task ASlowDiskRead_DoesNotHoldThePollBack_AndTheNextPollShowsIt()
+    {
+        var time = new FakeTimeProvider(Now);
+        var slow = new TaskCompletionSource<FleetDiskReading?>();
+        var published = new TaskCompletionSource<MachinePoll>();
+        using var poller = new FleetMachinePoller(new FakeTransport("runner-win"), TimeSpan.FromSeconds(15), time)
+        {
+            Run = (_, args, _, _) => Idle(args),
+            ReadDisk = _ => slow.Task,
+            DiskAfterPoll = true,
+            Polled = p => published.TrySetResult(p),
+        };
+        var first = poller.PollOnceAsync(CancellationToken.None);
+        Assert.Null((await published.Task.WaitAsync(TestTimeouts.Hang)).Disk);
+        Assert.False(first.IsCompleted);
+        var reading = new FleetDiskReading(@"C:\", 1000, 900);
+        slow.SetResult(reading);
+        await first.WaitAsync(TestTimeouts.Hang);
+        time.Advance(TimeSpan.FromSeconds(15));
+        Assert.Equal(reading, (await poller.PollOnceAsync(CancellationToken.None)).Disk);
+    }
+
+    [Fact]
+    public async Task AWindowsMachineOverSsh_IsReadSeldom_AndApartFromItsPoll()
+    {
+        using var dir = TestTempDir.Create("disk-inv");
+        var inv = dir.File("fleet.kdl");
+        await File.WriteAllTextAsync(inv, "machine \"runner-win\" { ssh \"runner-win\"; role \"e2e\"; host \"runner-win\"; os \"windows\"; surface \"native\" }\n"
+            + "machine \"runner-a\" { ssh \"runner-a\"; role \"runner\"; host \"runner-a\"; os \"linux\"; surface \"native\" }\n");
+        using var alloc = new FleetAllocations(aggregates: true, inventoryPath: inv, new FleetAllocationRpcTests.FakeLauncher(),
+            transportOf: s => new FakeTransport(s.Name), startPolling: false, localName: "testbox", isMe: _ => false);
+        (TimeSpan, bool)? How(string machine) => alloc.Poller(machine) is { } p ? (p.DiskGoodFor, p.DiskAfterPoll) : null;
+        Assert.Equal((FleetMachinePoller.WindowsDiskEvery, true), How("runner-win"));
+        Assert.Equal((FleetMachinePoller.DiskEvery, false), How("runner-a"));
+    }
+
+    [SkippableFact]
+    public async Task TheWindowsLine_SaysTheDriveOfTheProfile()
+    {
+        var words = FleetDisk.WindowsLine.Split(' ');
+        var info = new System.Diagnostics.ProcessStartInfo(OperatingSystem.IsWindows() ? words[0] : "pwsh")
+        {
+            RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = AppContext.BaseDirectory,
+        };
+        foreach (var w in words[1..]) info.ArgumentList.Add(w);
+        System.Diagnostics.Process? shell = null;
+        try { shell = System.Diagnostics.Process.Start(info); }
+        catch (System.ComponentModel.Win32Exception) { }
+        Skip.If(shell is null, "no PowerShell here");
+        using (shell)
+        {
+            var errors = shell!.StandardError.ReadToEndAsync();
+            var said = await shell.StandardOutput.ReadToEndAsync().WaitAsync(TestTimeouts.Hang);
+            await shell.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+            var disk = FleetDisk.Parse(said);
+            Assert.True(disk is not null, said + await errors);
+            Assert.Equal(Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), disk!.Mount);
+            Assert.InRange(disk.FreeMb, 0, disk.TotalMb);
+        }
+    }
+
+    [Fact]
+    public void AMachineOverSsh_HasAReader_WhateverItsSystem()
     {
         var win = new FleetMachineSpec("runner-win", "ssh", "runner-win", null, "e2e", null, null, "runner-win", "windows", "native", null);
-        Assert.Null(FleetDisk.ReaderFor(new SshTmanTransport("runner-win", "runner-win"), win));
+        Assert.NotNull(FleetDisk.ReaderFor(new SshTmanTransport("runner-win", "runner-win", windows: true), win));
         var linux = win with { Os = "linux" };
         Assert.NotNull(FleetDisk.ReaderFor(new SshTmanTransport("runner-a", "runner-a"), linux));
     }
