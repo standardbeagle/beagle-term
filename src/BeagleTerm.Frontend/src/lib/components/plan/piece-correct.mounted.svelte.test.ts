@@ -198,6 +198,49 @@ describe('what belongs to a piece, corrected', () => {
     expect(pieceCorrections.undoable).toBeNull();
   });
 
+  it('done by one host and later by another is undone on both', async () => {
+    await show(scenes.normal());
+    const has = new Map<string, string>();
+    let away = true;
+    world.answer = async (type, p) => {
+      if (type !== 'piece:correct') return answerPlan(scenes.normal(), type, p);
+      const host = String(p.hostKey);
+      if (host === 'far' && away) throw refusal('failed', 'far said no');
+      if (p.belongs === null) { has.delete(host); return { hostKey: host, set: null, removed: [] }; }
+      if (has.has(host)) return { hostKey: host, set: null, removed: [] };
+      has.set(host, `${host} 1`);
+      return { hostKey: host, set: { part: p.part, piece: p.piece, belongs: true, at: 1, version: `${host} 1` }, removed: [] };
+    };
+    const move = ['near', 'far'].map((hostKey) => ({ hostKey, hostLabel: hostKey, project: 'k', piece: 'branch:y', part: 'pr:4', belongs: true, seen: null }));
+    expect(await pieceCorrections.correct('x', move, [], 'Moved.')).toBe(false);
+    away = false;
+    expect(await pieceCorrections.correct('x', move, [], 'Moved.')).toBe(true);
+    expect([...has.keys()]).toEqual(['near', 'far']);
+    expect(await pieceCorrections.undo()).toBe(true);
+    expect([...has.keys()]).toEqual([]);
+  });
+
+  it('on a host whose answer never came is named, and Undo does not say that all is as before', async () => {
+    await show(scenes.normal());
+    let silent = ['far'];
+    world.answer = async (type, p) => {
+      if (type !== 'piece:correct') return answerPlan(scenes.normal(), type, p);
+      if (silent.includes(String(p.hostKey))) throw { code: 'timeout', message: 'timed out' };
+      return { hostKey: p.hostKey, set: p.belongs === null ? null : { part: p.part, piece: p.piece, belongs: p.belongs, at: 1, version: 'v1' }, removed: [] };
+    };
+    const move = ['near', 'far'].map((hostKey) => ({ hostKey, hostLabel: hostKey, project: 'k', piece: 'branch:y', part: 'pr:4', belongs: true, seen: null }));
+    expect(await pieceCorrections.correct('x', move, [], 'Moved.')).toBe(false);
+    expect(pieceCorrections.undoable).toMatchObject({ can: true, text: expect.stringMatching(/^Moved\. No answer came from .*far.*, so Undo leaves that as it is\.$/) });
+    expect(await pieceCorrections.undo()).toBe(true);
+    expect(pieceCorrections.said).toMatch(/except perhaps on .*far/);
+    // Nobody answered: there is nothing to undo, and it is still said.
+    silent = ['near', 'far'];
+    expect(await pieceCorrections.correct('x', move, [], 'Moved.')).toBe(false);
+    await settle();
+    expect(words(at('correct-undo-bar'))).toContain('it is not known whether the change was made there.');
+    expect(one(id('correct-undo'))).toBeNull();
+  });
+
   it('that somebody was faster with says so there, and changes nothing', async () => {
     await show(scenes.normal());
     await openPiece('Rate limits per customer');

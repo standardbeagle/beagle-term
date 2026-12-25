@@ -6,7 +6,7 @@
   import { tick } from 'svelte';
   import { planAccess } from '$lib/stores/plan-access.svelte';
   import { pieceCorrections as store } from '$lib/stores/piece-corrections.svelte';
-  import { branchPiece, canTakeOut, correctionWords, hostsTo, isPlaceable, partName, partsOf, placesFor, stepBack, stepsOut, stepsTo, stepsWithTask, untold, type CorrectStep, type PiecePart } from '$lib/utils/piece-parts';
+  import { branchPiece, canTakeOut, correctionWords, hostsTo, isPlaceable, isTask, partName, partsOf, placesFor, stepBack, stepsOut, stepsTo, stepsWithTask, untold, type CorrectStep, type PiecePart } from '$lib/utils/piece-parts';
   import type { PlanPiece, PlanProject } from '$lib/utils/project-plan';
 
   /** `tasks`: the project's open tasks, where they are read. */
@@ -97,7 +97,7 @@
                       <select bind:value={to} data-testid="piece-move-to" {...faulty('to')}>
                         <option value="">Choose the work</option>
                         {#each placesFor(project, piece, part) as x (x.id)}<option value={x.id}>{x.title}</option>{/each}
-                        <option value={NEW_BRANCH}>A branch that is not listed</option>
+                        {#if !isTask(part.id)}<option value={NEW_BRANCH}>A branch that is not listed</option>{/if}
                       </select>
                     </label>
                     {#if to === NEW_BRANCH}<label><span>Name of the branch</span><input type="text" maxlength="250" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={branch} data-testid="piece-move-branch" {...faulty('branch')} /></label>{/if}

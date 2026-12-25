@@ -263,6 +263,32 @@ public sealed class ProjectGoalsTests : IDisposable
         Assert.Equal([taken, other], Kept());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AChangeThatReplacedNothing_IsNotSaidToBeUndone_WhenThePartWasPutElsewhereSince(bool belongs)
+    {
+        await using var window = Window();
+        string terminal = "terminal:" + _terminal;
+        Task<WorkCorrectionChange> Say(string piece, bool? says, string? seen) => window.Call<WorkCorrectionChange>("piece.correct", new { project = "web", part = terminal, piece, belongs = says, seen });
+        await Pieces();
+        var piece = belongs ? "branch:next" : "branch:topic";
+        var first = await Say(piece, belongs, null);
+        Assert.Empty(first.Removed);
+        var undo = new { project = "web", part = terminal, piece, belongs = (bool?)null, seen = first.Set!.Version, again = first.Removed };
+
+        var since = (await Say("branch:other", true, first.Set.Version)).Set!;
+        Assert.Equal("changed", await window.Reason("piece.correct", undo));
+        Assert.Equal(since, _host.Goals.Read().Corrections.Single(c => c.Belongs));
+
+        await Say("branch:other", null, since.Version);
+        await window.Call<WorkCorrectionChange>("piece.correct", undo);
+        Assert.Empty(_host.Goals.Read().Corrections);
+        // The answer was lost, and the window asks again.
+        await window.Call<WorkCorrectionChange>("piece.correct", undo);
+        Assert.Empty(_host.Goals.Read().Corrections);
+    }
+
     [Fact]
     public async Task WhatWasSaidOfAnItemsPiece_IsUndone_AfterTheItemGotATerminal()
     {
@@ -327,6 +353,7 @@ public sealed class ProjectGoalsTests : IDisposable
     [InlineData("pr:9", "branch:topic", true, "not-found")]
     [InlineData("task:t1", "pr:9", true, "not-found")]
     [InlineData("task:t1", "branch:topic", false, "not-found")]
+    [InlineData("task:t1", "branch:nothing-here", true, "not-found")]
     public async Task ACorrectionOfWhatIsNotThere_IsRefused(string part, string piece, bool belongs, string reason)
     {
         await using var window = Window();

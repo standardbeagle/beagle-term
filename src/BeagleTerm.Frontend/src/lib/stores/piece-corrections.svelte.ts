@@ -8,6 +8,7 @@ import { planAccess } from './plan-access.svelte';
 import { REQUEST_TIMEOUT_MS } from './plan-source.svelte';
 import { projectPlanStore } from './project-plan.svelte';
 import { hostInText } from '$lib/utils/host-name';
+import { joined } from '$lib/utils/plan-words';
 import { undoStep, type CorrectStep } from '$lib/utils/piece-parts';
 import { parseCorrectionChange } from '$lib/utils/project-plan-parse';
 import type { WorkCorrection, WorkCorrectionChange } from '$lib/types/project-plan';
@@ -16,6 +17,8 @@ export const MAY_NOT_CORRECT = 'What belongs together is corrected in the Beagle
 const NO_WORD = 'No answer came, so it is not known whether this was done. The work is being read again.';
 
 type Answer = { did: WorkCorrectionChange } | { reason: string; text: string };
+/** The way back. `what`: the change it undoes. `partly`: hosts that did only some of it. `unsure`: those whose answer never came, by host. */
+interface Undo { what: string; text: string; steps: CorrectStep[]; partly: Set<string>; unsure: Map<string, string> }
 interface Refused { step: CorrectStep; reason: string; text: string }
 
 /** What was refused, each with its computer where several were asked. */
@@ -27,7 +30,7 @@ const telling = (refused: Refused[], asked: CorrectStep[]): string => {
 function createPieceCorrections() {
   let busy = $state(false);
   let fault = $state.raw<{ at: string; text: string } | null>(null);
-  let undo = $state.raw<{ text: string; steps: CorrectStep[] } | null>(null);
+  let undo = $state.raw<Undo | null>(null);
   let said = $state('');
   let turn = 0;
 
@@ -55,6 +58,26 @@ function createPieceCorrections() {
     }
   }
 
+  /** The same change again is for the hosts that had not done it: what the others did before can still be undone. */
+  function remember(asked: CorrectStep[], back: CorrectStep[], refused: Refused[], text: string) {
+    if (asked.length === 0) return;
+    const what = `${asked[0].part} ${asked[0].piece} ${asked[0].belongs}`;
+    const before = undo?.what === what ? undo : null;
+    const wrote = new Set(back.map((s) => s.hostKey));
+    const steps = [...back, ...(before?.steps ?? []).filter((s) => !wrote.has(s.hostKey) || before!.partly.has(s.hostKey))];
+    const unsure = new Map([...(before?.unsure ?? []), ...refused.filter((r) => r.reason === 'no-word').map((r) => [r.step.hostKey, hostInText(r.step.hostLabel)] as const)]
+      .filter(([hostKey]) => !wrote.has(hostKey) || refused.some((r) => r.step.hostKey === hostKey)));
+    if (steps.length + unsure.size === 0) return;
+    undo = { what, text, steps, unsure, partly: new Set(refused.map((r) => r.step.hostKey)) };
+  }
+
+  /** What the bar says: the piece may be gone, and what was refused with it. */
+  function barText({ text, steps, unsure }: Undo): string {
+    if (unsure.size === 0) return text;
+    const from = `No answer came from ${joined([...unsure.values()])}, so`;
+    return steps.length > 0 ? `${text} ${from} Undo leaves that as it is.` : `${from} it is not known whether the change was made there.`;
+  }
+
   /**
    * Asks the hosts for `steps`. `at`: the piece it is about, where a refusal is said. `known`: what the user had said of its
    * parts, by host. `words`: what was done, for the way back; null offers none.
@@ -74,7 +97,7 @@ function createPieceCorrections() {
     }
     // A host that does not list it here has nothing to take out.
     const told = refused.filter((r) => !(made > 0 && r.reason === 'not-found' && r.step.belongs === false));
-    if (back.length > 0) undo = { text: words, steps: back };
+    remember(steps, back, refused, words);
     if (made > 0) said = words;
     if (told.length > 0) fault = { at, text: telling(told, steps) };
     else if (steps.length === 0) fault = { at, text: 'Nothing was changed. Its computer is not connected.' };
@@ -86,7 +109,7 @@ function createPieceCorrections() {
     /** For a screen reader: what was done. */
     get said(): string { return said; },
     faultAt: (at: string): string | null => (fault?.at === at ? fault.text : null),
-    get undoable(): { text: string } | null { return undo; },
+    get undoable(): { text: string; can: boolean } | null { return undo && { text: barText(undo), can: undo.steps.length > 0 }; },
     get undoFault(): string | null { return fault?.at === 'undo' ? fault.text : null; },
     correct,
     /** Each host by itself. What could not be undone on one stays to be tried again. */
@@ -103,7 +126,7 @@ function createPieceCorrections() {
         refused.push({ step, ...a });
         left.push(step);
       }
-      if (left.length === 0) said = 'It is as it was before.';
+      if (left.length === 0) said = from.unsure.size > 0 ? `It is as it was before, except perhaps on ${joined([...from.unsure.values()])}.` : 'It is as it was before.';
       // Unless it was put away meanwhile.
       if (undo === from) {
         undo = left.length > 0 ? { ...from, steps: left } : null;

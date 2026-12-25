@@ -18,7 +18,7 @@ export interface PiecePart {
   hosts: FromHost[];
 }
 
-/** One request, for one host. `again`: what the word that is taken back had replaced, put back with it. */
+/** One request, for one host. `again`: this undoes a word, and puts back what it had replaced, if anything. */
 export interface CorrectStep { hostKey: string; hostLabel: string; project: string; piece: string; part: string; belongs: boolean | null; seen: string | null; again?: WorkCorrection[] }
 
 const TASK = 'task:';
@@ -26,7 +26,7 @@ const ITEM = 'item:';
 const TERMINAL = 'terminal:';
 const BRANCH = 'branch:';
 const ENDED = new Set(['finished', 'failed']);
-const isTask = (part: string) => part.startsWith(TASK);
+export const isTask = (part: string) => part.startsWith(TASK);
 export const branchPiece = (branch: string): string => BRANCH + branch;
 
 /** Its parts that can be corrected. A plain shell and an item that has ended are none, and a running item is one with its terminal. */
@@ -107,14 +107,14 @@ export const stepBack = (project: Pick<PlanProject, 'key' | 'parts'>, c: KeptCor
 
 /**
  * What undoes a step: the new word is taken back and what it replaced put back, in one request, so that a host has all of it as
- * it was or nothing changed. Null where nothing was written. `known`: the user's words as they were before.
+ * it was or nothing changed: also with nothing to put back, for the part may be somewhere else since. Null where nothing was written. `known`: the user's words as they were before.
  */
 export function undoStep(step: CorrectStep, did: WorkCorrectionChange, known: WorkCorrection[]): CorrectStep | null {
   const { set, removed } = did;
   const at = set ?? removed[0];
   // Said before already: nothing was written now.
   if (!at || (set && known.some((c) => c.version === set.version))) return null;
-  return { ...step, piece: at.piece, part: at.part, belongs: null, seen: set?.version ?? null, ...(removed.length > 0 ? { again: removed } : {}) };
+  return { ...step, piece: at.piece, part: at.part, belongs: null, seen: set?.version ?? null, again: removed };
 }
 
 /** Who could not be told, to follow what was done; empty where all were. */

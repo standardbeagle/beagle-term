@@ -194,7 +194,8 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
         var items = _host.Items();
         var (partAs, pieceAs) = (GoalRules.RecordedBy(part, items), GoalRules.RecordedBy(piece, items));
         var again = Again(request, project.Key, partAs);
-        if (again.Count > 0 && belongs is not null) throw Bad("'again' goes with 'belongs' null: it is what the word that is taken back had replaced");
+        if (again is { Count: > 0 } && belongs is not null) throw Bad("'again' goes with 'belongs' null: it is what the word that is taken back had replaced");
+        var undoes = belongs is null;
         if (belongs is { } says)
         {
             var work = (await _host.NowAsync([project], ct).ConfigureAwait(false)).Projects[0];
@@ -206,8 +207,8 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
             {
                 var branch = piece.StartsWith(GoalRules.Branch, StringComparison.Ordinal) ? piece[GoalRules.Branch.Length..] : null;
                 if (branch is not null && branch == work.GitHub?.DefaultBranch) throw Bad("Several agents work on the default branch, so it is no piece of work");
-                // Its branch may have nothing else on it yet.
-                if (target is null && branch is null) throw new GoalStore.Refusal(GoalRefusals.NotFound, "There is no such piece of work now (project.work lists them)");
+                // Its branch may have nothing else on it yet. A task alone makes no piece of work: it would be shown nowhere.
+                if (target is null && (branch is null || isTask)) throw new GoalStore.Refusal(GoalRefusals.NotFound, "There is no such piece of work now (project.work lists them)");
                 if (proof is not null) return new WorkCorrectionChange(null, []);
             }
             else if (proof is null)
@@ -221,14 +222,14 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
             else if (proof == WorkLinkProofs.User && target!.Corrections.LastOrDefault(c => c.Part == partAs && c.Belongs) is { } put) (belongs, pieceAs) = (null, put.Piece);
             else if (!isTask && target!.Branch is null) throw Bad("That is what this piece of work is; put it with another piece instead");
         }
-        return Store.Correct(project.Key, partAs, pieceAs, belongs, seen, again);
+        return Store.Correct(project.Key, partAs, pieceAs, belongs, seen, undoes ? again : null);
     }
 
-    /// <summary>The corrections of a part to put back, as <c>piece.correct</c> had answered them in <c>removed</c>.</summary>
-    private List<WorkCorrection> Again(JsonRpcRequest request, string project, string part)
+    /// <summary>The corrections of a part to put back, as <c>piece.correct</c> had answered them in <c>removed</c>; null where this is no undo.</summary>
+    private List<WorkCorrection>? Again(JsonRpcRequest request, string project, string part)
     {
         const string what = "'again' is a list of corrections as 'removed' named them";
-        if (!IsGiven(request, "again")) return [];
+        if (!IsGiven(request, "again")) return null;
         if (request.GetParam("again") is not { ValueKind: JsonValueKind.Array } sent || sent.GetArrayLength() > MaxAgain) throw Bad(what);
         var now = _host.Time.GetUtcNow().ToUnixTimeMilliseconds();
         List<WorkCorrection> again = [];

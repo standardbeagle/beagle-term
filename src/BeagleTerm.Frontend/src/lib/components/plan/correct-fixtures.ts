@@ -66,10 +66,16 @@ export function answerCorrection(scene: PlanScene, payload: Record<string, unkno
     const put = proof.by === 'user' ? target.corrections.filter((c) => c.part === part && c.belongs).at(-1) : undefined;
     if (put) [belongs, at] = [null, put.piece];
     else if (!isTask(part) && target.branch === null) throw refusal('bad-request', 'That is what this piece of work is; put it with another piece instead');
-  } else if (belongs && !target && !id.startsWith('branch:')) throw refusal('not-found', 'There is no such piece of work now');
+  } else if (belongs && target && holds(target, part)) return { hostKey, set: null, removed: [] };
+  else if (belongs && !target && (isTask(part) || !id.startsWith('branch:'))) throw refusal('not-found', 'There is no such piece of work now');
   const all = kept.said.filter((c) => c.hostKey === hostKey && c.project === project && c.part === part);
   const same = all.find((c) => c.piece === at);
   const last = isTask(part) || belongs === null ? same : [...all].sort((a, b) => a.at - b.at).at(-1);
+  if (Array.isArray(payload.again) && payload.again.length === 0) {
+    const moved = !isTask(part) && all.some((c) => c !== same && c.belongs);
+    if (moved) throw refusal('changed', 'What belongs to this work was changed meanwhile');
+    if (!same) return { hostKey, set: null, removed: [] };
+  }
   if (payload.seen !== (last?.version ?? null)) throw refusal('changed', 'What belongs to this work was changed meanwhile');
   const removed = all.filter((c) => c === same || (belongs !== null && !isTask(part) && c.belongs));
   const set = belongs === null ? null : { hostKey, project, part, piece: at, belongs, at: NOW + ++made, version: `c-${made}` };

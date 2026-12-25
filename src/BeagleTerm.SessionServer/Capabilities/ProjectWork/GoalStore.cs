@@ -237,19 +237,21 @@ internal sealed class GoalStore
 
     /// <param name="belongs">Null takes the user's word back.</param>
     /// <param name="seen">The version of the correction that was shown for the part; for a task, and to take the word back, of the one about this piece.</param>
-    /// <param name="again">With <paramref name="belongs"/> null: what the word that is taken back had replaced, put back as it was in the same step.</param>
+    /// <param name="again">With <paramref name="belongs"/> null: undoes that word: what it had replaced, put back as it was in the same step. Empty where it had replaced nothing; null is no undo.</param>
     public WorkCorrectionChange Correct(string project, string part, string piece, bool? belongs, string? seen, IReadOnlyList<WorkCorrection>? again = null) => Writing(db =>
     {
         var isTask = part.StartsWith(WorkPieces.TaskPart, StringComparison.Ordinal);
         var tooMany = $"This host keeps {_limits.Corrections} corrections of what belongs together; take one back first";
         var all = Rows<WorkCorrection>(db, "SELECT json FROM corrections WHERE project = $p AND part = $t", ("$p", project), ("$t", part));
         var here = all.FirstOrDefault(c => c.Piece == piece);
-        if (again is { Count: > 0 })
+        if (again is not null)
         {
-            // Put back before, and its answer was lost.
-            if (again.All(a => all.Any(c => c.Version == a.Version))) return new WorkCorrectionChange(null, []);
             var others = all.Where(c => c != here).ToList();
-            if (seen != here?.Version || others.Any(c => again.Any(a => a.Piece == c.Piece || (!isTask && a.Belongs && c.Belongs))))
+            // Where nothing was replaced the user had put the part nowhere, so where they put it now was said since.
+            var moved = again.Count == 0 && !isTask && others.Any(c => c.Belongs);
+            // Undone before, and its answer was lost.
+            if (again.Count == 0 ? here is null && !moved : again.All(a => all.Any(c => c.Version == a.Version))) return new WorkCorrectionChange(null, []);
+            if (seen != here?.Version || moved || others.Any(c => again.Any(a => a.Piece == c.Piece || (!isTask && a.Belongs && c.Belongs))))
                 throw new Refusal(GoalRefusals.Changed, "What belongs to this work was changed meanwhile");
             if (here is not null) Remove(here);
             if (Count(db, "SELECT COUNT(*) FROM corrections") + again.Count > _limits.Corrections) throw Full(tooMany);

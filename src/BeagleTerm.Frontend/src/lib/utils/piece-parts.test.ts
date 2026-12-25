@@ -98,7 +98,7 @@ describe('the way back', () => {
   const now = said('pr:4', 'branch:x', true, 3);
 
   it('takes the new word back and puts back all it replaced, in one request', () => {
-    expect(undoStep(step, { set: now, removed: [] }, [])).toEqual({ ...about, piece: 'branch:x', seen: 'v3' });
+    expect(undoStep(step, { set: now, removed: [] }, [])).toEqual({ ...about, piece: 'branch:x', seen: 'v3', again: [] });
     expect(undoStep(step, { set: now, removed: [out, put] }, [out, put])).toEqual({ ...about, piece: 'branch:x', seen: 'v3', again: [out, put] });
   });
   it('puts back what was taken back', () => expect(undoStep(step, { set: null, removed: [put] }, [put])).toEqual({ ...about, piece: 'branch:z', seen: null, again: [put] }));

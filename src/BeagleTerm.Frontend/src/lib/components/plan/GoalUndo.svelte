@@ -13,7 +13,7 @@
   {#if pieceCorrections.undoable}
   <div class="undo" data-testid="correct-undo-bar">
     <div><p>{pieceCorrections.undoable.text}</p>{#if pieceCorrections.undoFault}<p class="fault" role="alert">{pieceCorrections.undoFault}</p>{/if}</div>
-    <button type="button" class="plan-btn" data-testid="correct-undo" aria-disabled={pieceCorrections.busy} onclick={() => pieceCorrections.undo()}>Undo</button>
+    {#if pieceCorrections.undoable.can}<button type="button" class="plan-btn" data-testid="correct-undo" aria-disabled={pieceCorrections.busy} onclick={() => pieceCorrections.undo()}>Undo</button>{/if}
     <button type="button" class="plan-x" aria-label="Put this away" data-panel-close onclick={() => pieceCorrections.forgetUndo()}>×</button>
   </div>
   {/if}

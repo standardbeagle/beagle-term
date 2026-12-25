@@ -278,11 +278,12 @@ alone, as the goals are, and is kept beside them in `goals.db`.
 - **The user's word beats every proof** until they take it back with `belongs` null. What is in a piece only by their word has
   `user` in `by`. `corrections` on the piece lists what they said, with the `version` that `seen` takes.
 - **`belongs` true** puts the part in the piece. Anything but a task leaves the piece it was in. A piece's branch is set by putting
-  its item or terminal in `branch:<name>`, which needs nothing else on that branch yet. The default branch is refused.
+  its item or terminal in `branch:<name>`, which needs nothing else on that branch yet. The default branch is refused, and so is a
+  task on a branch without work, where nothing would show it.
 - **`belongs` false** takes the part out of that one piece. It is a piece of its own then, until something proves that it belongs
   to another one. Taking away what only the user had put there takes that word back.
 - **An item and the terminal it was started in are one part**, named by the item while it runs.
-- **A change is undone in one step**: `belongs` null with `again`, what the change named in `removed`. The host has all of it back
+- **A change is undone in one step**: `belongs` null with `again`, what the change named in `removed`, also when that is empty. The host has all of it back
   as it was, versions too, or refuses as `changed` when something else was said meanwhile.
 - **What cannot hold changes nothing**: a piece that has ended, or parts put to each other in a circle. The proof holds then,
   and the correction stands on the part's own piece, where it can be taken back.
@@ -293,7 +294,8 @@ alone, as the goals are, and is kept beside them in `goals.db`.
 - **In the window** a piece's detail says what was corrected, with "Take back", and "Correct what belongs to it" takes a part out,
   puts it with other work or on a branch, and adds a task (`piece:correct`). A task is corrected on every connected
   host that has the piece, a pull request on every one that lists it, one after the other. A host that refuses keeps none of the
-  others from it, and is named, as is one that gives no answer now. Undo puts back what was replaced. A paired device shows the corrections and changes none.
+  others from it, and is named, as is one that gives no answer now. Undo puts back what was replaced, on
+  every host that did it, also when one did it only on a second try. A host whose answer never came is named, and Undo leaves it. A paired device shows the corrections and changes none.
 
 ## Every project at once: `project.overview`
 
