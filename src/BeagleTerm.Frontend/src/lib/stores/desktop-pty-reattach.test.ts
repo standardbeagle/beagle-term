@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /**
  * Inline PTY reattach across a reload.
@@ -98,6 +98,9 @@ async function answerOpen(processId: string, fields: Record<string, unknown>) {
 import { desktopStore } from './desktop.svelte';
 import { interruptions, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
 import { onConnectionChange } from '$lib/stores/messages';
+
+// Ends the requests a test leaves open, which would otherwise run out during a later test or file.
+afterEach(() => desktopStore.cleanup());
 
 /** Restores one WSL desktop that had inline-PTY attachments recorded against it. */
 function restoreWslDesktopWithPtys(
