@@ -208,7 +208,7 @@ internal sealed partial class ChatQueueService : IDisposable
                     // The turn is over — cancelled as asked, or finished first. Either way the prompt can go.
                     if (outcome is AgentTurnOutcomes.Cancelled or AgentTurnOutcomes.Done)
                         await TryDispatchAsync(st, item, explicitByUser: true);
-                    else PauseIfAny(st, ChatQueuePauses.Failed);
+                    else PauseIfAny(st, outcome == AgentTurnOutcomes.Exited ? ChatQueuePauses.Exited : ChatQueuePauses.Failed);
                     Publish(st);
                     return;
                 }
@@ -416,6 +416,7 @@ internal sealed partial class ChatQueueService : IDisposable
             if (!old.OldThreadIds.IsEmpty) await PersistThreadsAsync(old);
             ResetPauseIfEmpty(old);
             await TryDrainAsync(old);
+            await RecordStopAsync(old);
             Publish(old);
         }
         finally { old.Gate.Release(); }

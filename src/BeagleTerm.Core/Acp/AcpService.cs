@@ -687,7 +687,13 @@ public sealed class AcpService : IAsyncDisposable
         // too. The prompt queue sends an Interrupt & send only on an ending it can trust (ChatQueueService).
         var outcome = stopReason == "cancelled" || (failure is not null && Volatile.Read(ref s.CancelRequested) == 1)
             ? AgentTurnOutcomes.Cancelled
-            : failure is null ? AgentTurnOutcomes.Done : AgentTurnOutcomes.Failed;
+            : failure switch
+            {
+                null => AgentTurnOutcomes.Done,
+                // The connection is gone, and the agent with it: nothing went wrong in the turn, so the queue goes on once the agent is back.
+                IOException or ObjectDisposedException => AgentTurnOutcomes.Exited,
+                _ => AgentTurnOutcomes.Failed,
+            };
 
         // The turn is over, and that is true BEFORE anyone is told. Clearing it after the events
         // (a finally) meant whoever heard idle found the session still busy: a prompt sent on idle

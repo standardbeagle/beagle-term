@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using BeagleTerm.Acp;
+using BeagleTerm.Agents;
 using Xunit;
 using Xunit.Abstractions;
 using BeagleTerm.Tests.Helpers;
@@ -188,6 +189,23 @@ public class AcpServiceLifecycleTests
         Assert.NotEmpty(deltas);
         Assert.Equal("acp-2", deltas[0].sessionId);
         Assert.Contains("hello world", deltas[0].content);
+    }
+
+    /// <summary>An agent that ends in the middle of a turn did not fail it: the prompt queue tells the two apart after a restart.</summary>
+    [SkippableFact]
+    public async Task ATurnWhoseAgentEnds_EndsAsExited()
+    {
+        var command = ResolveMockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        await using var svc = new AcpService();
+        var ended = new TaskCompletionSource<AgentTurnSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        svc.SessionIdle += (_, state) => ended.TrySetResult(state);
+
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-die", sendInitialPrompt: false).WaitAsync(Timeout);
+        _ = svc.StartTurn("acp-die", "/die");
+
+        Assert.Equal(AgentTurnOutcomes.Exited, (await ended.Task.WaitAsync(Timeout)).LastOutcome?.Outcome);
     }
 
     /// <summary>

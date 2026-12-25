@@ -392,6 +392,52 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         Assert.Equal(stopped ? ChatQueuePauses.Stopped : null, next.Snapshot(chat).Paused);
     }
 
+    /// <summary>The agent ends while "Send now" interrupts it: nobody stopped the queue, so it goes on with the next daemon.</summary>
+    [Fact]
+    public async Task AnAgentThatEndsDuringAnInterrupt_DoesNotStopTheQueue()
+    {
+        using (var svc = NewService(persistent: true))
+        {
+            _agent.Running = true;
+            var q = await svc.ApplyAsync(Chat, "add", "next", null);
+            await svc.ApplyAsync(Chat, "sendNow", null, Id(q, 0));
+            await EndTurn(svc, AgentTurnOutcomes.Exited);
+            Assert.Equal(ChatQueuePauses.Exited, svc.Snapshot(Chat).Paused);
+            await svc.OnAgentExitedAsync(Chat);
+        }
+
+        using var next = NewService(persistent: true);
+        next.LoadRecovered();
+        await next.AdoptAsync("new-chat", Chat, contextRestored: true);
+        Assert.Equal(["next"], _agent.Sent);
+    }
+
+    /// <summary>A question that is open when the chat comes back pauses its queue; the next daemon knows of that pause too.</summary>
+    [Fact]
+    public async Task AQueuePausedAsItsChatComesBack_StaysPausedWithTheNextDaemon()
+    {
+        using (var svc = NewService(persistent: true))
+        {
+            _agent.Running = true;
+            await svc.ApplyAsync(Chat, "add", "next", null);
+        }
+        _agent.Running = false;
+        _agent.Question = true;
+        using (var second = NewService(persistent: true))
+        {
+            second.LoadRecovered();
+            await second.AdoptAsync("new-chat", Chat, contextRestored: true);
+            Assert.Equal(ChatQueuePauses.Permission, second.Snapshot("new-chat").Paused);
+        }
+        _agent.Question = false;
+
+        using var third = NewService(persistent: true);
+        third.LoadRecovered();
+        await third.AdoptAsync("newer-chat", "new-chat", contextRestored: true);
+        Assert.Empty(_agent.Sent);
+        Assert.Equal(ChatQueuePauses.Permission, third.Snapshot("newer-chat").Paused);
+    }
+
     /// <summary>
     /// What the next daemon cannot tell, it asks: a file from a server that did not record a stop, and one that is behind because its last
     /// save failed (a prompt sent with "Send anyway" can still be in it).

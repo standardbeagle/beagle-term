@@ -10,6 +10,7 @@
 //   - prompt "/slow <ms>"    -> streams "Slow: start", holds the turn for <ms> (opt-in; the prompt
 //                               queue tests need a turn that is still running), then "Slow: done"
 //   - "/stream <n> <ms>"     -> streams n chunks <ms> apart (a long, scrolling reply)
+//   - prompt "/die"          -> the agent ends in the middle of the turn, without an answer
 //   - prompt probes: /cwd, /tool, /permission, /env (identity + mcpServers, digests only), /printtoken
 //
 // Signed-out mode (D9), for the sign-in card:
@@ -608,6 +609,8 @@ function handle(msg) {
         runTerminalProbe(id, sessionId, text.trim().slice(5).trim());
         break;
       }
+
+      if (text.trim() === '/die') process.exit(3);
 
       if (text.trim() === '/permission') {
         request('session/request_permission', {
