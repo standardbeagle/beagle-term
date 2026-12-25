@@ -22,7 +22,7 @@
   import StateRing from '$lib/components/StateRing.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { answerSummary, awaitsWord, choicesWhileWriting, closedWord, initialChoices, OWN_WORDS, OWN_WORDS_ALONE, surfaceAnswerActions, takesOwnWords, unsentWord } from '$lib/utils/post-answer';
+  import { acceptedWord, answerSummary, awaitsWord, choicesWhileWriting, closedWord, initialChoices, OWN_WORDS, OWN_WORDS_ALONE, surfaceAnswerActions, takesOwnWords, unsentWord } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
   import { noStatusWord } from '$lib/utils/activity-why';
   import { type Post } from '$lib/stores/post-model';
@@ -142,6 +142,14 @@
   async function send(p: Post): Promise<void> {
     const err = await store.answer(p, { choices: picked, text });
     if (!err) store.setDraft(row.key, '');
+  }
+
+  /** The notice button pressed last: it says that it is on its way. */
+  let pressing = $state<string | null>(null);
+  async function pressNotice(p: Post, actionId: string): Promise<void> {
+    pressing = actionId;
+    await store.press(p, actionId);
+    pressing = null;
   }
 
   async function press(p: Post, actionId: string): Promise<void> {
@@ -336,7 +344,8 @@
       {#if noticeActs.length || (post.kind === 'action' && !post.question && !post.surface && !post.replyable && !post.round)}
         <div class="actions">
           {#each noticeActs as a (a.id)}
-            <button type="button" class="act" disabled={busy} onclick={() => void store.press(post, a.id)}>{a.label}</button>
+            <button type="button" class="act" disabled={busy} aria-busy={(busy && pressing === a.id) || undefined}
+              onclick={() => void pressNotice(post, a.id)}>{busy && pressing === a.id ? 'Sending…' : a.label}</button>
           {/each}
           <button type="button" class="act" data-style="primary" data-testid="mobile-got-it" disabled={busy} onclick={() => void store.markRead(post)}>Got it</button>
         </div>
@@ -355,14 +364,15 @@
       {#if noticeActs.length}
         <div class="actions">
           {#each noticeActs as a (a.id)}
-            <button type="button" class="act" disabled={busy} onclick={() => void store.press(post, a.id)}>{a.label}</button>
+            <button type="button" class="act" disabled={busy} aria-busy={(busy && pressing === a.id) || undefined}
+              onclick={() => void pressNotice(post, a.id)}>{busy && pressing === a.id ? 'Sending…' : a.label}</button>
           {/each}
         </div>
       {/if}
     {:else if post.round}
       <MobileRound {store} {post} {busy} />
     {:else}
-      <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? closedWord(post) ?? 'Done.'}</p>
+      <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? acceptedWord(post) ?? closedWord(post) ?? 'Done.'}</p>
     {/if}
     {#if unsent}
       <div class="unsent" role="alert" data-testid="mobile-unsent">

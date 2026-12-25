@@ -64,6 +64,21 @@ export function answerSummary(p: Post): string | null {
   return `You answered${where ? ` ${where}` : ''}${what ? `: ${what}` : ''} (${how}).`;
 }
 
+/** How long a press that was accepted is said before its notice goes by itself. */
+export const ACCEPTED_MS = 4000;
+
+/**
+ * That a press on a notice's button was accepted: the daemon's own words where it did what was asked (`pressed.said`), else who was
+ * told. Null while nothing was pressed, and for a button that opens something, which shows for itself.
+ */
+export function acceptedWord(p: Pick<Post, 'pressed' | 'actions' | 'from'>): string | null {
+  if (!p.pressed) return null;
+  if (p.pressed.said) return p.pressed.said;
+  const action = p.actions.find((a) => a.id === p.pressed!.actionId);
+  if (!action || /^open-(file|panel):/.test(action.effect)) return null;
+  return p.from.processId ? `Sent to ${p.from.name ?? p.from.agent ?? 'its terminal'}: ${action.label}.` : `Accepted: ${action.label}.`;
+}
+
 /** Said beside an open question whose agent has ended: an answer is worth giving, and who will hear it. */
 export function awaitsWord(p: Post): string | null {
   return p.answerable && p.awaitsResume ? 'Its agent has ended. Your answer is kept, and given to it when you resume its conversation.' : null;

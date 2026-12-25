@@ -23,6 +23,7 @@
  */
 import { flushSync } from 'svelte';
 import { asks, asRead, parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-model';
+import { ACCEPTED_MS, acceptedWord } from '$lib/utils/post-answer';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { answerToGive, createGivenList, hostDidNotAnswer, keepsAnswerTo, mintGivenId, notSentAway, withGiven } from '$lib/stores/given-list.svelte';
@@ -703,6 +704,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     }
   }
 
+  let accepted = $state<string | null>(null);
+  let acceptedTimer: ReturnType<typeof setTimeout> | undefined;
+
   function setRow(key: string, status: RowStatus | null): void {
     // Busy is this page's own act on the row: what comes next may follow it at once (question-hold).
     if (status?.busy) ownActs.mark(key);
@@ -776,7 +780,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       return settleInput(key, refused);
     };
     if (isOffline(p.hostKey)) return keep();
-    const outcome = await transport.request<{ post?: unknown; notice?: unknown }>(method, {
+    const outcome = await transport.request<{ post?: unknown; notice?: unknown; said?: unknown }>(method, {
       ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
       ...payload
     });
@@ -808,8 +812,21 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     const updated = outcome.value.post ?? outcome.value.notice;
     if (updated) put(updated, p.sessionManagerId || null);
     setRow(key, null);
+    if (method === 'post:action') sayAccepted(posts[p.id] ?? p, String(payload.actionId), outcome.value.said);
     flushSync();
     return null;
+  }
+
+  /** The row of an accepted press leaves Needs you at once, so the page says what came of it for a moment. */
+  function sayAccepted(p: Post, actionId: string, said: unknown): void {
+    const text = acceptedWord({ ...p, pressed: { actionId, at: '', ...(typeof said === 'string' ? { said } : {}) } });
+    if (!text) return;
+    clearTimeout(acceptedTimer);
+    accepted = text;
+    acceptedTimer = setTimeout(() => {
+      accepted = null;
+      flushSync();
+    }, ACCEPTED_MS);
   }
 
   /** A post has left the queue: what only informed is gone, what asked is kept closed (the host's frames confirm it). */
@@ -1211,6 +1228,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       flushSync();
       return error;
     },
+    /** What came of the last press on a notice's button, for the moment it is said; null otherwise. */
+    get accepted(): string | null {
+      return accepted;
+    },
     /** Press one of a notice's own actions. */
     press(p: Post, actionId: string): Promise<string | null> {
       return act(p, 'post:action', { id: p.id, actionId });
@@ -1469,6 +1490,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       unsubs = [];
       for (const t of timers) clearInterval(t);
       timers = [];
+      clearTimeout(acceptedTimer);
       if (retry) clearTimeout(retry);
       retry = null;
       if (placesTimer) clearTimeout(placesTimer);

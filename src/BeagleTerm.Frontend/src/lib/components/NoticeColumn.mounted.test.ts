@@ -274,6 +274,100 @@ describe('NoticeColumn', () => {
     expect(noticeColumn.refOf('dA')).toBeUndefined();
   });
 
+  describe('a press on a notice of its own answers on screen', () => {
+    const trust = { kind: 'action', title: 'Trust this config?', from: { processId: null, name: 'BeagleTerm', agent: null },
+      actions: [{ id: 'trust', label: 'Trust', effect: 'event' }, { id: 'ignore', label: 'Ignore', effect: 'event' }] };
+    const said = 'Trusted: app. This is saved, and its results now show in Checks.';
+    const acceptedLine = () => column()?.querySelector('[data-testid="post-accepted"]')?.textContent ?? null;
+    const pressed = (id: string, over: Record<string, unknown> = {}) => emit('notice:changed', { sessionManagerId: 'sm1', notice: wire(id, {
+      ...trust, readAt: '2026-12-01T09:05:00Z', pressed: { actionId: 'trust', at: '2026-12-01T09:05:00Z', said },
+      resolved: { reason: 'pressed', at: '2026-12-01T09:05:00Z' }, ...over }) });
+    async function open(...more: unknown[]) {
+      await listed([wire('n1', trust), ...more]);
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'n1')!);
+      await settle();
+    }
+
+    it('at once, then with what was saved, then goes by itself', async () => {
+      await open();
+      vi.useFakeTimers();
+      try {
+        let reply: (v: unknown) => void = () => {};
+        mockTryRequest.mockReturnValueOnce(new Promise((r) => (reply = r)));
+        button(column()!, 'Trust')!.click();
+        await settle();
+        expect(button(column()!, 'Sending…')!.disabled).toBe(true);
+        expect(button(column()!, 'Ignore')!.disabled).toBe(true);
+        expect(acceptedLine()).toBeNull();
+
+        pressed('n1');
+        reply({ ok: true, value: { said } });
+        await settle();
+        expect(acceptedLine()).toContain(said);
+        expect(button(column()!, 'Trust')).toBeUndefined();
+        expect(button(column()!, 'Ignore')).toBeUndefined();
+
+        vi.advanceTimersByTime(3900);
+        await settle();
+        expect(acceptedLine()).toContain(said);
+        vi.advanceTimersByTime(200);
+        await settle();
+        expect(column()).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('then the next notice opens', async () => {
+      await open(wire('n2', { key: 'k2', title: 'Report n2' }));
+      vi.useFakeTimers();
+      try {
+        pressed('n1');
+        await settle();
+        expect(column()!.dataset.noticeId).toBe('n1');
+        vi.advanceTimersByTime(4100);
+        await settle();
+        expect(column()!.dataset.noticeId).toBe('n2');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a refused press keeps the notice, its buttons and the reason', async () => {
+      await open();
+      vi.useFakeTimers();
+      try {
+        mockTryRequest.mockResolvedValueOnce({ ok: false, error: { message: 'Nothing was saved: the files changed.' } });
+        button(column()!, 'Trust')!.click();
+        await settle();
+        vi.advanceTimersByTime(10_000);
+        await settle();
+        expect(column()!.querySelector('[role="alert"]')?.textContent).toContain('Nothing was saved');
+        expect(button(column()!, 'Trust')!.disabled).toBe(false);
+        expect(acceptedLine()).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('one that was pressed earlier says so and stays', async () => {
+      await listed([wire('n1', trust)]);
+      pressed('n1');
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'n1')!);
+      await settle();
+      vi.useFakeTimers();
+      try {
+        vi.advanceTimersByTime(10_000);
+        await settle();
+        expect(acceptedLine()).toContain(said);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it('says why an action was refused', async () => {
     await listed([wire('n1', { actions: [{ id: 'ok', label: 'Approve', effect: 'event' }] })]);
     render(NoticeColumn, { desktopId: 'dA' });

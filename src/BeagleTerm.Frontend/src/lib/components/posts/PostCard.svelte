@@ -33,7 +33,7 @@
   import SurfaceFrame from '$lib/components/surfaces/SurfaceFrame.svelte';
   import ActRow from './ActRow.svelte';
   import { noticeHeadline, noticeStateWord, openNoticePage, pressNoticeAction, type NoticeViewerHost } from '$lib/utils/notice-acts';
-  import { answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, unsentWord } from '$lib/utils/post-answer';
+  import { acceptedWord, answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, unsentWord } from '$lib/utils/post-answer';
   import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
   import type { Draft } from '$lib/components/surfaces/interview/interview-model';
   import OptionalMark from '$lib/components/OptionalMark.svelte';
@@ -152,6 +152,27 @@
     onError(refused);
   }
 
+  /** The button pressed here whose host has not answered yet: it says so at once, and none can be pressed twice. */
+  let pressing = $state<{ on: string; actionId: string } | null>(null);
+  const pressingId = $derived(pressing?.on === draftKeyOf(post) ? pressing.actionId : null);
+  const accepted = $derived(acceptedWord(post));
+  /** What the daemon asked and did itself is settled by the press; an agent's buttons can be pressed again. */
+  const noticeActions = $derived(open && !post.pressed?.said ? post.actions : []);
+
+  async function pressAction(actionId: string, effect: string) {
+    if (pressingId) return;
+    const mine = { on: draftKeyOf(post), actionId };
+    pressing = mine;
+    onError(null);
+    try {
+      const refused = await pressNoticeAction(post, actionId, effect, overlays);
+      // Another card may be shown by now: its error line is not this one's.
+      if (mine.on === draftKeyOf(post)) onError(refused);
+    } finally {
+      if (pressing?.on === mine.on) pressing = null;
+    }
+  }
+
   async function dismiss() {
     const refused = await posts.dismiss([post]);
     onError(refused);
@@ -242,6 +263,9 @@
     {#if kept}
       <GivenNote item={kept} hostKey={post.hostKey} list={given} />
     {/if}
+    {#if accepted}
+      <p class="accepted" role="status" data-testid="post-accepted"><span aria-hidden="true">&#x2713;</span> {accepted}</p>
+    {/if}
     {#if answeredLine}
       <p class="answered" data-testid="post-answered">{answeredLine}</p>
     {:else if unsent}
@@ -249,7 +273,7 @@
         <p>{unsent}</p>
         <blockquote data-testid="post-unsent-text">{text}</blockquote>
       </div>
-    {:else if ended}
+    {:else if ended && !accepted}
       <p class="answered" data-testid="post-ended">{ended}</p>
     {:else if awaits}
       <p class="answered" data-testid="post-awaits">{awaits}</p>
@@ -290,16 +314,17 @@
       {#if post.hasHtml && !pageHtml}
         <button type="button" onclick={() => void openPage()}>Open page</button>
       {/if}
-      {#if open}
-        {#each post.actions as a (a.id)}
-          <button
-            type="button"
-            class:pressed={post.pressed?.actionId === a.id}
-            title={a.effect === 'event' ? undefined : a.effect}
-            onclick={() => void pressNoticeAction(post, a.id, a.effect, overlays).then(onError)}
-          >{a.label}</button>
-        {/each}
-      {/if}
+      {#each noticeActions as a (a.id)}
+        <button
+          type="button"
+          class:pressed={post.pressed?.actionId === a.id}
+          class:chosen={pressingId === a.id}
+          title={a.effect === 'event' ? undefined : a.effect}
+          disabled={pressingId !== null}
+          aria-busy={pressingId === a.id || undefined}
+          onclick={() => void pressAction(a.id, a.effect)}
+        >{pressingId === a.id ? 'Sending…' : a.label}</button>
+      {/each}
       <span class="grow"></span>
       {#if open && onMarkRead && !post.answerable}
         <button type="button" class="link" data-testid="post-mark-read" title="Mark read and go to the next message"
@@ -440,6 +465,14 @@
   .answered {
     margin: 0;
     color: var(--text-muted);
+  }
+  .accepted {
+    margin: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--accent-green);
+    border-radius: 4px;
+    color: var(--text-primary);
+    font-weight: 600;
   }
   .unsent p {
     margin: 0 0 6px;
