@@ -26,7 +26,7 @@ public sealed class HandoverGateTests
     public async Task ADonorNobodyCollects_HasExited()
     {
         Skip.IfNot(OperatingSystem.IsLinux(), "an exited process keeps its entry only on Unix");
-        var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true };
+        var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, WorkingDirectory = AppContext.BaseDirectory };
         start.ArgumentList.Add("-c");
         start.ArgumentList.Add("sleep 0 & echo $!; exec sleep 600");
         using var parent = System.Diagnostics.Process.Start(start)!;

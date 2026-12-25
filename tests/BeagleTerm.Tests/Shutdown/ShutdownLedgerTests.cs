@@ -363,7 +363,10 @@ public sealed class ShutdownLedgerTests : IDisposable
         public void Set(string id, string state, string? agent = "claude")
         {
             Live.RemoveAll(t => t.ProcessId == id);
-            Live.Add(new ShutdownTerminal(id, null, id, state, null, agent, agent ?? "make"));
+            Live.Add(new ShutdownTerminal(id, null, id, state, null, agent, agent ?? "make")
+            {
+                Record = new LedgerTerminal(id, state, agent, agent ?? "make") { KnownConversation = agent is not null },
+            });
         }
     }
 

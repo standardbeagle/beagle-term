@@ -724,7 +724,7 @@ describe('inline PTY reattach on restore', () => {
     expect(cut.endTime).toBeDefined();
     expect(cut.cancelled).toBe(true);
     expect(cut.outputs[0]).toEqual({ type: 'text', block: { content: 'before reload' } });
-    expect(JSON.stringify(cut.outputs.at(-1))).toContain('cut off: the server restarted');
+    expect(cut.outputs.at(-1)).toMatchObject({ type: 'info', message: expect.stringMatching(/^Cut off: .*It was not run again\.$/) });
   });
 
   it('ends a command that finished while the link was down, with the output the page missed', async () => {

@@ -455,7 +455,7 @@ public sealed class ResumeRestTests : IDisposable
     // ---- agent chats -----------------------------------------------------------------------------------------
 
     private static LedgerTerminal Chat(string kind, string sessionId, string state, string conversation) =>
-        new(LedgerKinds.ChatId(kind, sessionId), state, kind, null) { Kind = kind, ConversationKey = LedgerKinds.Conversation(kind, conversation) };
+        new(LedgerKinds.ChatId(kind, sessionId), state, kind, null) { Kind = kind, Resumable = true, ConversationKey = LedgerKinds.Conversation(kind, conversation) };
 
     /// <summary>
     /// A chat that was mid-turn or waiting on the user is continued when its resume names the conversation; a chat
