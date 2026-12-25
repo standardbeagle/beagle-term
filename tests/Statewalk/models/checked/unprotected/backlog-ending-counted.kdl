@@ -80,7 +80,6 @@ machine "Item" {
     }
     action "adopt" description="the next server finds a terminal on record: it may have run" {
         move from="Recorded" to="Running"
-        move from="RecordedLate" to="Running"
         roles "daemon"
         requires "s is Gone" bound=#true
     }

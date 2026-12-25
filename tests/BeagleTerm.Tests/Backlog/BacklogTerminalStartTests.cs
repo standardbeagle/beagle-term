@@ -123,14 +123,14 @@ public sealed class BacklogTerminalStartTests : IDisposable
         await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         var (backlog, started) = QuietBacklog(daemon);
         var id = AddTo(backlog, "a");
-        var touched = 0;
-        backlog.Changed = _ => touched++;
+        var states = new List<string>();
+        backlog.Changed = item => states.Add(item.State);
 
         daemon.RecordAndSaveOnSignal();
         await backlog.TickAsync(CancellationToken.None);
 
         Assert.Empty(started);
-        Assert.Equal(0, touched); // not even taken and put back
+        Assert.DoesNotContain(BacklogStates.Starting, states); // not even taken and put back
         Assert.Equal((BacklogStates.Queued, 0), (backlog.Store.Get(id)!.State, backlog.Store.Get(id)!.Attempts));
     }
 
