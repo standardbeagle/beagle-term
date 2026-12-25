@@ -805,6 +805,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       flushSync();
       return outcome.error.message;
     }
+    // A daemon that does not say `cleared` answers, and echoes, no more than that it was read.
+    if (payload.clear === true) markReadHere([p.id]);
     // The daemon answers with the post as it now stands; post:changed brings the same, whichever lands first.
     const updated = outcome.value.post ?? outcome.value.notice;
     if (updated) put(updated, p.sessionManagerId || null);

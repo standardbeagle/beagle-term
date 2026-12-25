@@ -897,6 +897,23 @@ describe('swipe to clear, with Undo', () => {
     store.stop();
   });
 
+  it('"Got it" on a call to act that takes a reply holds where the daemon says only that it was read', async () => {
+    const act = (over: Record<string, unknown> = {}) => askPost({ kind: 'action', surface: null, replyable: true, ...over });
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [act()] }),
+      'post:read': (p) => ok({ ids: p.ids })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const [row] = store.inbox.needs;
+    expect(await store.markRead((row as Extract<typeof row, { kind: 'post' }>).post)).toBeNull();
+    const at = new Date(NOW + 1).toISOString();
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post: act({ readAt: at, updatedAt: at }) });
+    expect(store.inbox.needs).toEqual([]);
+    store.stop();
+  });
+
   it('a page that closes inside the window clears what was swiped, as the user asked', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const t = fakeTransport({
