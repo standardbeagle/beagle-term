@@ -231,7 +231,7 @@ internal static class DispatchOrdering
         Add(Stop, "sm.stop");
         Add(Cancel, "sm.cancel");
         Add(Manager,
-            "sm.attach", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.getHistory", "sm.clearOutput", "sm.markCleared", "sm.markExecutionsCleared",
+            "sm.attach", "sm.reconnect", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.getHistory", "sm.clearOutput", "sm.markCleared", "sm.markExecutionsCleared",
             "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren", "sm.commandHelp", "sm.historySearch", SmRpcHandler.LaunchCheckMethod,
             "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.seen", "sm.jobs.remove", "sm.variable.get",
             "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",
@@ -391,7 +391,7 @@ internal static class DispatchOrdering
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
         Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",
-            "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction",
+            "notice.action", "notice.answer", "notice.withdraw", "notice.waitAction", "notice.owner",
             "post.post", "post.list", "post.get", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw", "post.wait",
             "post.roundDiff");
         Add(Unordered, "msg.directory", "msg.recv", "msg.waiting", "msg.ack", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock");

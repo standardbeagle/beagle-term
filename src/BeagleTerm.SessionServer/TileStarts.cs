@@ -117,7 +117,7 @@ internal sealed class TileStarts
         Started,
         /// <summary>It did not start. Who waited is told: trying again is the user's decision, who may have cancelled it.</summary>
         Failed,
-        /// <summary>Whoever asked went away before anything ran: who waited starts it.</summary>
+        /// <summary>Whoever asked went away before anything ran, or a respawn of the pane got nowhere: who waited looks again.</summary>
         Abandoned,
     }
 

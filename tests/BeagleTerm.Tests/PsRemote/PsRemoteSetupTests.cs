@@ -182,4 +182,30 @@ public class PsRemoteSetupTests
             Assert.Contains("srv01", p.RunOn);
         }
     }
+
+    [Theory]
+    [InlineData("srv01?transport=wsman&configuration=JEA.Ops", true)]
+    [InlineData("srv01?transport=wsman&configuration=Team.Shell", false)]
+    // The standard name over an endpoint somebody tightened.
+    [InlineData("srv01?transport=wsman", true)]
+    public void AnEndpointSomebodyMadeOrRestricted_GetsNoCommand_OnlyWhoDecides(string uri, bool restricted)
+    {
+        var config = Config(uri);
+        var raise = PsRemoteWinRm.LongerSessions(config, restricted);
+        Assert.Null(raise.Command);
+        Assert.Null(raise.Opens);
+        Assert.Equal($"The administrator of srv01 sets this limit on the endpoint {config.ConfigurationName ?? "Microsoft.PowerShell"}.", raise.Advice);
+    }
+
+    [Theory]
+    [InlineData("srv01?transport=wsman&idletimeout=259200")]
+    [InlineData("srv01?transport=wsman&idletimeout=259200&configuration=microsoft.powershell")]
+    public void TheStandardEndpoint_GetsItsOneLimitRaised_AndEveryEffectSaid(string uri)
+    {
+        var raise = PsRemoteWinRm.LongerSessions(Config(uri), restricted: false);
+        Assert.Equal(@"Set-Item WSMan:\localhost\Plugin\Microsoft.PowerShell\Quotas\MaxIdleTimeoutms -Value 259200000 -Force; Restart-Service WinRM", raise.Command);
+        Assert.Contains("everyone who uses", raise.Opens);
+        Assert.Contains("restarts WinRM, which ends every remote session", raise.Opens);
+        Assert.Contains("srv01", raise.RunOn);
+    }
 }

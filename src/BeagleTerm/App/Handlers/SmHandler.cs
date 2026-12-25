@@ -154,7 +154,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         };
         _pipeline = new BridgeRequestPipeline(routes, wire, nameof(SmHandler));
         _connect = new SmConnectHandler(sender, transportResolver, _registry, routes, store, wire);
-        _reconnect = new SmReconnectHandler(sender, transportResolver, _registry, wire);
+        _reconnect = new SmReconnectHandler(sender, transportResolver, _registry, wire, _pipeline);
         _enhancedRules = new StoredEnhancedRules(store);
         _queries = new SmQueryRelay(sender, _registry, _pipeline, NameEndingAsync, _enhancedRules);
         _remoteSessions = new PsRemoteSessionsRelay(sender, _pipeline);

@@ -1,0 +1,58 @@
+using System.Management.Automation;
+using System.Management.Automation.Runspaces;
+using BeagleTerm.PowerShell.Remoting;
+using BeagleTerm.SessionServer.PsRemote;
+
+namespace BeagleTerm.Tests.PsRemote;
+
+/// <summary>
+/// A WinRM host as <see cref="PsRemoteDialer"/> sees one: a session it opens is a runspace of this process, and a session it
+/// is asked for again is gone. What was asked, and how a dial ends, is the test's to read and set.
+/// </summary>
+internal sealed class FakeRemoteHost
+{
+    private readonly object _gate = new();
+    private readonly List<Guid> _opened = [];
+    private readonly List<Guid> _askedFor = [];
+    private int _dials;
+
+    /// <summary>What a dial fails with; null lets it through.</summary>
+    public volatile PsRemoteException? Failure;
+
+    /// <summary>Every dial waits for this first.</summary>
+    public volatile Task Answers = Task.CompletedTask;
+
+    public Guid[] Opened { get { lock (_gate) return [.. _opened]; } }
+    public Guid[] AskedFor { get { lock (_gate) return [.. _askedFor]; } }
+    public int Dials => Volatile.Read(ref _dials);
+
+    public PsRemoteDialer Dialer => new(
+        async (_, _, ct) =>
+        {
+            await DialAsync(ct);
+            var runspace = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault2());
+            runspace.Open();
+            lock (_gate) _opened.Add(runspace.InstanceId);
+            return runspace;
+        },
+        async (_, _, id, ct) =>
+        {
+            lock (_gate) _askedFor.Add(id);
+            await DialAsync(ct);
+            throw new PsRemoteException(PsRemoteFailure.SessionNotFound, "That session is no longer on the host");
+        });
+
+    private async Task DialAsync(CancellationToken ct)
+    {
+        Interlocked.Increment(ref _dials);
+        await Answers.WaitAsync(ct);
+        if (Failure is { } failure) throw failure;
+    }
+
+    /// <summary>The link goes: the runspace is unusable, and the channel hears of it as it does from the SDK.</summary>
+    public static void Drop(PsRemoteChannel channel)
+    {
+        channel.Host.GetRunspace().Close();
+        channel.ReportDropped(RunspaceState.Broken);
+    }
+}
