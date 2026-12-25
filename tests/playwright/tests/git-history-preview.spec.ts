@@ -185,6 +185,8 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
   const rows = status.locator('.refs-panel .ref-row');
   await expect(rows).toHaveCount(2);
   await expect(status).toContainText('feature is on these commits now.');
+  // The preview read itself again as its tab was left: its answer is not this panel's.
+  await expect(status.locator('.branch-name')).toHaveText('feature');
   await rows.first().getByRole('button', { name: 'Go back' }).press('Enter');
   await expect(status).toContainText('2 commits will leave feature. A new restore point keeps them.');
   const restoreShot = test.info().outputPath('restore-points.png');
