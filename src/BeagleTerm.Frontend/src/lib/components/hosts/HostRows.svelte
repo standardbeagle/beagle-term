@@ -47,7 +47,7 @@
   function attentionText(): string {
     const why: string[] = [];
     if (group.imbalanced) why.push(`${group.rows.filter((r) => (r.over?.length ?? 0) > 0).map((r) => r.name).join(', ')} over its share`);
-    const unknown = group.rows.filter((r) => r.measured.state === 'unknown').map((r) => r.name);
+    const unknown = group.rows.filter((r) => !r.silent && r.measured.state === 'unknown').map((r) => r.name);
     if (unknown.length > 0) why.push(`${unknown.join(', ')}: use unknown`);
     for (const a of group.alerts) why.push(a.reason);
     return why.join('; ');
@@ -77,7 +77,7 @@
     {/if}
     <span class="name">{group.name}</span>
     {#if single?.tag}<span class="badge">{single.tag}</span>{/if}
-    {#if single && single.state !== 'ok'}<span class="state" data-testid="host-row-state">{single.stateText ?? single.state}</span>{/if}
+    {#if single && single.state !== 'ok'}<span class="state" class:calm={single.silent} data-testid="host-row-state">{single.stateText ?? single.state}</span>{/if}
     <span class="measured" class:unknown={group.total.state === 'unknown'} class:partial={group.total.state === 'partial'}
       data-testid="host-total" data-total-state={group.total.state}
       title={group.total.reason ?? group.total.source ?? ''}>{measureText(group.total, now)}</span>
@@ -91,7 +91,7 @@
     {/if}
   </div>
   {#if single}
-    {#if single.error}<p class="error" data-testid="host-row-error">{single.error}</p>{/if}
+    {#if single.error}<p class="error" class:calm={single.silent} data-testid="host-row-error">{single.error}</p>{/if}
     {#if single.booked || single.share}<p class="muted sub">{bookedText(single)}</p>{/if}
   {/if}
   {#if open}
@@ -103,7 +103,7 @@
           <div class="line">
             <span class="name">{r.name}</span>
             {#if r.tag}<span class="badge">{r.tag}</span>{/if}
-            {#if r.state !== 'ok'}<span class="state" data-testid="host-row-state">{r.stateText ?? r.state}</span>{/if}
+            {#if r.state !== 'ok'}<span class="state" class:calm={r.silent} data-testid="host-row-state">{r.stateText ?? r.state}</span>{/if}
             <span class="measured" class:unknown={r.measured.state === 'unknown'} class:stale={r.measured.state === 'stale'}
               data-testid="host-row-measured" title={r.measured.reason ?? r.measured.source ?? ''}>{r.measured.state === 'unknown' ? measureText(r.measured, now) : useOfShareText(r) + (r.measured.secondhand ? ' (secondhand)' : '') + (r.measured.state === 'stale' ? ' (stale)' : '')}</span>
             {#if r.share}<span class="muted" data-testid="host-row-share">share {Math.round(r.share.fraction * 100)}%</span>{/if}
@@ -112,7 +112,7 @@
             {@render disk(r)}
             {@render icons(indicators(r.alerts))}
           </div>
-          {#if r.error}<p class="error" data-testid="host-row-error">{r.error}</p>{/if}
+          {#if r.error}<p class="error" class:calm={r.silent} data-testid="host-row-error">{r.error}</p>{/if}
           {#if r.measured.state === 'unknown' && r.measured.reason && !r.error}<p class="why">{r.measured.reason}</p>{/if}
           {#if r.measured.background}<p class="why" data-testid="host-row-background">background (unbooked) {coresLabel(r.measured.background.cores)} cores · {memLabel(r.measured.background.memMb)}</p>{/if}
           {#if r.peerError}<p class="error" data-testid="host-row-peer-error">cannot read its sibling's bookings: {r.peerError}</p>{/if}
@@ -215,6 +215,11 @@
   .state,
   .error {
     color: var(--tx-error);
+  }
+
+  .state.calm,
+  .error.calm {
+    color: var(--text-muted);
   }
 
   .measured {

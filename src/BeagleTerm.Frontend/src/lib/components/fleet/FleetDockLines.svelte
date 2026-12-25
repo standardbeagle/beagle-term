@@ -292,7 +292,7 @@
             <button type="button" class="line" class:attention class:gone={!branching && line.state === 'unreachable'} data-testid="dock-fleet-host" data-host={line.name} data-state={line.state}
               data-attention={line.work?.attention ?? ''} data-flagged={attention || undefined} data-total={total ?? ''}
               aria-label="{label}. Open the Fleet panel at {line.name}" title={label} onclick={() => onOpen(line.name)}>
-              <span class="mark state-{line.state}" aria-hidden="true">{MARK[line.state]}</span>
+              <span class="mark state-{line.state}" class:silent={line.silent} aria-hidden="true">{MARK[line.state]}</span>
               <span class="id"><span class="name">{line.name}</span>
               {#if branching && (total === 'partial' || total === 'unknown')}<span class="unknown-mark" data-testid="dock-fleet-unknown" aria-hidden="true">?</span>{/if}
               {#if attention && branching && !treeIsOpen}<span class="flag" data-testid="dock-fleet-flag" aria-hidden="true">!</span>{/if}
@@ -302,7 +302,7 @@
                   <StateRing state="stalled" announce={false} label="A run has waited longer than {line.work.stalledAfterMinutes} minutes" />
                 </span>
               {/if}
-              {#if line.state !== 'ok'}<span class="state-word state-{line.state}">{line.downSince !== null ? dockStateText(line, now) : STATE_WORD[line.state]}</span>{/if}</span>
+              {#if line.state !== 'ok'}<span class="state-word state-{line.state}" class:silent={line.silent}>{line.downSince !== null ? dockStateText(line, now) : STATE_WORD[line.state]}</span>{/if}</span>
               {@render cells(machineCells(line, view, branching), !branching && line.state === 'unreachable')}
             </button>
           </div>
@@ -322,11 +322,11 @@
                     {@render runsExpander(key, ch.name, runs.length)}
                     <button type="button" class="line" class:gone={ch.state === 'unreachable'} data-testid="dock-fleet-side" data-side={ch.id}
                       aria-label="{childLabelText}. Open the Fleet panel at {line.name}" title={childLabelText} onclick={() => onOpen(line.name)}>
-                      <span class="mark state-{ch.state}" aria-hidden="true">{MARK[ch.state]}</span>
+                      <span class="mark state-{ch.state}" class:silent={ch.side?.silent} aria-hidden="true">{MARK[ch.state]}</span>
                       <span class="id"><span class="name">{ch.name}</span>
                       {#if (ch.row?.measured.state ?? ch.side?.measure) === 'unknown'}<span class="unknown-mark" aria-hidden="true">?</span>{/if}
                       {@render icons(indicators(ch.row?.alerts ?? []))}
-                      {#if ch.state !== 'ok'}<span class="state-word state-{ch.state}">{ch.side && ch.side.downSince !== null ? dockStateText(ch.side, now) : STATE_WORD[ch.state]}</span>{/if}</span>
+                      {#if ch.state !== 'ok'}<span class="state-word state-{ch.state}" class:silent={ch.side?.silent}>{ch.side && ch.side.downSince !== null ? dockStateText(ch.side, now) : STATE_WORD[ch.state]}</span>{/if}</span>
                       {@render cells(c, ch.state === 'unreachable')}
                     </button>
                   </div>
@@ -594,6 +594,8 @@
   .state-ok { color: var(--tx-done); }
   .state-stale { color: var(--tx-warn); }
   .state-unreachable { color: var(--tx-error); }
+  /* Off or out of reach is normal, not a fault. */
+  .state-unreachable.silent { color: var(--text-muted); }
   .state-no-tman, .state-unknown { color: var(--text-muted); }
 
   /* Every column is a grid area; numeric ones right-align, heading and value alike. */
