@@ -127,7 +127,7 @@ if (SCENE_FILE) {
     });
   }
 
-  test('all the way through by keyboard, its menu and its sections', async ({ browser, baseURL }) => {
+  test('all the way through by keyboard, its menu too', async ({ browser, baseURL }) => {
     await open(browser, baseURL, SIZES[0], scenes.normal(), async (w) => {
       const { page } = w;
       const tabTo = async (to: Locator) => {
