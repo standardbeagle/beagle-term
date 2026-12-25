@@ -198,18 +198,40 @@ test.describe('fleet allocation (fake tman)', () => {
     await openFleetLens(page);
     await expect(page.locator('[data-testid="dock-fleet-host"][data-host="e2e-box"]'))
       .toHaveAttribute('aria-label', /agents 1 of 1/, { timeout: POLL_BUDGET });
-    const count = (event: HoldEvent['event']) => holdEvents().filter((e) => e.event === event).length;
-    const booked = count('hold');
-    const admitted = count('admitted');
+    const known = holdEvents().length;
+    /** What happened to this agent's booking (an earlier test's may still be ending). */
+    const mine = () => {
+      const events = holdEvents().slice(known);
+      const id = events.find((e) => e.event === 'hold')?.id;
+      return events.filter((e) => e.id === id).map((e) => e.event);
+    };
+    // Every wait the daemon announces from here on, however short.
+    await page.evaluate(async () => {
+      const { on } = (await import('/src/lib/stores/messages.ts' as string)) as { on: (t: string, h: () => void) => () => void };
+      const w = window as unknown as { __slotWaits: number; __slotWaitsOff: () => void };
+      w.__slotWaits = 0;
+      w.__slotWaitsOff = on('process:slotWaiting', () => { w.__slotWaits++; });
+    });
 
-    await textarea(page).fill('/x claude --version');
+    // The mock stays until it is told to go, so its hold is seen while it runs.
+    await textarea(page).fill('/x claude');
     await textarea(page).press('Enter');
-    // The mock says its version and ends: it can only have done so if it ran, and nothing frees a slot here.
-    await expect(page.locator(`${ACTIVE} .execution-block`).last()).toContainText('0.0.0 (Mock Claude)', { timeout: 30_000 });
-    await expect(page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`)).toHaveCount(0);
-    // Its slot is booked all the same, so the queue counts it.
-    await expect.poll(() => count('hold'), { timeout: 15_000 }).toBe(booked + 1);
-    expect(count('admitted')).toBe(admitted);
+    const block = page.locator(`${ACTIVE} .execution-block`).last();
+    await expect(block).toContainText('Mock Claude interactive', { timeout: 30_000 });
+    // It runs while its booking is still in line: neither admitted, nor ended (which would also let an agent start).
+    await expect.poll(mine, { timeout: 15_000 }).toEqual(['hold']);
+    const waits = await page.evaluate(() => {
+      const w = window as unknown as { __slotWaits: number; __slotWaitsOff: () => void };
+      w.__slotWaitsOff();
+      return w.__slotWaits;
+    });
+    expect(waits).toBe(0);
+
+    await block.locator('.xterm-helper-textarea').focus();
+    await page.keyboard.type('/exit');
+    await page.keyboard.press('Enter');
+    await expect(block).toContainText('Bye.', { timeout: 15_000 });
+    await expect.poll(mine, { timeout: 30_000 }).toContain('ended');
   });
 
   test('an agent waits for its slot, and Cancel ends the wait without starting it', async ({ localPage: page }) => {
