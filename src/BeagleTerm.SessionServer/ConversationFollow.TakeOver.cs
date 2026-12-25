@@ -30,7 +30,7 @@ internal sealed partial class ConversationFollow
     /// <summary>The user said yes, and the hand-over has begun: its buttons are gone.</summary>
     private static bool IsGiving(Post p) => p is { Demand: Undecided, Pressed.ActionId: ActGive, Actions.Count: 0 };
     /// <summary>It asks the user something; an update nobody has read only informs.</summary>
-    private static bool AsksSomething(Post p) => PostStore.StillWaits(p) || InboxRule.AsksToAct(p);
+    private static bool AsksSomething(Post p) => PostStore.StillWaits(p) || InboxRule.AsksToAct(p) || PostAsks.IsReplyable(p);
 
     /// <summary>The undecided cards as last seen, by key: one the user took off the list is no longer in the store.</summary>
     private readonly ConcurrentDictionary<string, Post> _cards = new(StringComparer.Ordinal);
@@ -72,7 +72,7 @@ internal sealed partial class ConversationFollow
             if (WasResumed(ended)) return No("resumed", "The agent that asked it was resumed. Write to it instead");
             var key = CardKey(from, to);
             if (_posts.List(filter: p => IsTakeOver(p) && p.Key == key).FirstOrDefault() is { } shown && shown is { Demand: Undecided, Pressed: null })
-                return new(shown);
+                return shown.ClearedAt is null ? new(shown) : No("put-aside", "The user put this request aside without an answer. Go on without it; if they say yes later, a message tells you");
             if (Describe(ended, to) is not { } said) return No("nothing-waits", "Nothing waits for the agent that asked it");
             if (_posts.List(filter: p => IsTakeOver(p) && p.Key == key).Count > 0 || _offered.Contains(key))
                 return No("asked-before", "The user was asked this before. Do not ask again");
@@ -129,10 +129,20 @@ internal sealed partial class ConversationFollow
         var first = Named(ended is null ? null : Called(ended));
         if (IsGiving(card ?? seen))
         {
-            // Decided, and some of it may have moved: it is finished, whatever happens to either side. What could not move any more is
-            // where it was, kept for the agent that ended.
+            // Decided, and some of it may have moved: it is only finished. Its row goes with the last of it (Forget), so where that is
+            // gone, a daemon before this one had got that far.
             if (waits && IsLive(to) && !Give(ended!, to, first, seen.Id)) return Later();
-            if (card is not null) _posts.Update(card.Id, p => p with { Demand = "ambient" });
+            if (ended is null || waits && IsLive(to))
+            {
+                if (card is not null)
+                    _posts.Update(card.Id, p => p with { Demand = "ambient", Title = ended is null ? $"What waited was given to {Named(NameOf(to))}" : $"{Named(NameOf(to))} has what waited for {first}" });
+                return true;
+            }
+            // Either side went before all of it had moved. The rest is where it was, and nobody is left to believe otherwise.
+            if (!Word(to, seen.Id + "-stopped", $"Not all of what the user gave you could be moved: {first} was resumed first. What had not moved by then is still its own, " +
+                "and the answers to those questions go to it, also where you were told that they come to you. Write to that agent.")) return Later();
+            NotGiven("Not everything was given", IsLive(to) ? $"{first} was resumed before all of it had moved. What had not moved by then is still its own."
+                : $"The agent that asked for it ended before all of it had moved. What had not moved by then is still kept for {first}.");
             return true;
         }
         switch ((card ?? seen).Pressed?.ActionId)
@@ -140,7 +150,7 @@ internal sealed partial class ConversationFollow
             case ActGive when waits && IsLive(to):
                 // On record before anything moves, and with no button left: from here on it is only finished, never decided again.
                 var given = Describe(ended!, to);
-                var giving = (card ?? seen) with { Kind = "update", Actions = [], Title = $"{Named(NameOf(to))} has what waited for {first}", Summary = null, Body = given?.Asked };
+                var giving = (card ?? seen) with { Kind = "update", Actions = [], Title = $"Giving what waits for {first} to {Named(NameOf(to))}", Summary = null, Body = given?.Asked };
                 if (card is not null) _posts.Update(card.Id, p => p with { Kind = giving.Kind, Actions = giving.Actions, Title = giving.Title, Summary = null, Body = giving.Body });
                 // Kept here too: cleared while mail is still being read, the yes stands.
                 _cards[seen.Key!] = giving;
@@ -148,15 +158,10 @@ internal sealed partial class ConversationFollow
 
             case ActGive:
                 var why = !IsLive(to) ? "The agent that asked for it ended first. It is still kept for the agent that had it, and you can still answer."
-                    : "The agent it waited for was resumed first, so it has its questions and answers itself.";
+                    : "The agent it waited for was resumed first, or nothing waited for it any more.";
                 if (!Word(to, seen.Id, "The user gave you what waited for the agent you asked about, but that agent had been resumed by then, or nothing " +
                     "waited any more. You have nothing of it. Write to that agent instead.")) return Later();
-                if (card is not null)
-                    _posts.Update(card.Id, p => p with
-                    {
-                        Kind = "update", Demand = "outcome", Title = "The questions were not given", Summary = null, Body = Escaped(why), Actions = [], Pressed = null,
-                        Resolved = null, ReadAt = null, ClearedAt = null,
-                    });
+                NotGiven("The questions were not given", why);
                 return true;
 
             case ActKeep:
@@ -184,6 +189,17 @@ internal sealed partial class ConversationFollow
                 if (!Word(to, seen.Id, $"Nothing waits for {first} any more, or it was resumed. The user is no longer asked whether you get it.")) return Later();
                 _posts.Dismiss([card!.Id], null, reason: "withdrawn");
                 return true;
+        }
+
+        // Said although the card was put aside: the user believes that it was done.
+        void NotGiven(string title, string why)
+        {
+            if (card is not null)
+                _posts.Update(card.Id, p => p with
+                {
+                    Kind = "update", Demand = "outcome", Title = title, Summary = null, Body = Escaped(why), Actions = [], Pressed = null,
+                    Resolved = null, ReadAt = null, ClearedAt = null,
+                });
         }
 
         bool Later()

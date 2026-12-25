@@ -202,6 +202,7 @@ public sealed partial class ConversationFollowTests
         await rig.PassAsync();
         await rig.PassAsync();
         Assert.StartsWith("The user put your request aside", Assert.Single(await ReadAllAsync(rig, "next")));
+        Assert.Equal("put-aside", Reason(await DeclareAsync(rig, "next", first)));
 
         await PressAsync(rig, ConversationFollow.ActGive);
         await rig.PassAsync();
@@ -231,6 +232,37 @@ public sealed partial class ConversationFollowTests
     [Fact]
     public async Task AHandOverThatWasHalfDone_IsFinished_AndNeverCalledOff()
     {
+        var (rig, first, reader) = await HalfGivenAsync();
+        Assert.StartsWith("Giving what waits for", Card(rig)!.Title);
+        Assert.Equal("not-found", Reason(await rig.CallAsync(rig.Posts, null, "notice.action", new { id = Card(rig)!.Id, actionId = ConversationFollow.ActKeep })));
+
+        rig.Messages.CleanupClient(reader.Id);
+        await rig.PassAsync();
+        await rig.PassAsync();
+        Assert.Equal("ambient", Card(rig)!.Demand);
+        Assert.Contains("has what waited for", Card(rig)!.Title);
+        var mail = await ReadAllAsync(rig, "next");
+        Assert.Contains("one", mail);
+        Assert.Single(mail, m => m.StartsWith("The user gave you", StringComparison.Ordinal));
+        Assert.Equal(P("next"), rig.Posts.Store.Get(first)!.From.ProcessId);
+    }
+
+    /// <summary>The first agent is resumed before all of it had moved: nobody is told that the other one has everything.</summary>
+    [Fact]
+    public async Task AHandOverThatCouldNotBeFinished_IsNotSaidToBeDone()
+    {
+        var (rig, _, _) = await HalfGivenAsync();
+
+        await StartAsync(rig, "again", "--resume", Uuid);
+        await rig.PassAsync();
+
+        Assert.Equal("Not everything was given", Card(rig)!.Title);
+        Assert.Equal("outcome", Card(rig)!.Demand);
+        Assert.Single(await ReadAllAsync(rig, "next"), m => m.StartsWith("Not all of what the user gave you", StringComparison.Ordinal));
+    }
+
+    private async Task<(Rig Rig, string Question, ServerClient Reader)> HalfGivenAsync()
+    {
         var rig = Daemon();
         await StartAsync(rig, "old", "--session-id", Uuid);
         var first = await AskAsync(rig, "old", "Which region?");
@@ -246,15 +278,7 @@ public sealed partial class ConversationFollowTests
         await rig.PassAsync();
         Assert.Equal(P("next"), rig.Posts.Store.Get(first)!.From.ProcessId);
         Assert.Equal("decide", Card(rig)!.Demand); // not finished
-        Assert.Equal("not-found", Reason(await rig.CallAsync(rig.Posts, null, "notice.action", new { id = Card(rig)!.Id, actionId = ConversationFollow.ActKeep })));
-
-        rig.Messages.CleanupClient(reader.Id);
-        await rig.PassAsync();
-        await rig.PassAsync();
-        Assert.Equal("ambient", Card(rig)!.Demand);
-        var mail = await ReadAllAsync(rig, "next");
-        Assert.Contains("one", mail);
-        Assert.Single(mail, m => m.StartsWith("The user gave you", StringComparison.Ordinal));
+        return (rig, first, reader);
     }
 
     [Fact]

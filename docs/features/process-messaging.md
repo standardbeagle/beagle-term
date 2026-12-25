@@ -493,11 +493,12 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
   resumed the conversation; the agent that asked can never press it. It is told in its mailbox how it ended.
   - Only what an **ended** agent left can be asked for (`still-runs`, `resumed`, `nothing-waits` otherwise). The user is asked once per
     pair of agents (`asked-before`), and an agent has one card open at a time (`one-at-a-time`). A card put aside with "Mark read"
-    is not decided: it can still be pressed, and the agent is told to go on without it.
+    is not decided: it can still be pressed, and the agent is told to go on without it (`put-aside` when it asks again).
   - What still arrives for the ended agent until the press goes with the rest. No bound on the number of notices takes a card that waits.
   - The card goes by itself when the first agent is resumed, when nothing waits for it any more, or when the other one ends. When
     that happens after "Give them" and before the hand-over, the card says that they were not given. Once the hand-over has begun the
-    card has no buttons, and it is only finished: also after a restart, and also when mail was just being read.
+    card has no buttons, and it is only finished: also after a restart, and also when mail was just being read. If either agent goes
+    before all of it has moved, the card and the other agent say that not everything was given.
   - The card is the record: a daemon that takes over in between finishes what was decided. That a pair was asked about and
     the card cleared is only known until the session server restarts.
 - **Who asked decides, not how.** A question with a summary is a notice, and one with only a title and options is a round of the
