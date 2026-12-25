@@ -58,6 +58,7 @@ public static class ProjectGoalCapabilityMethods
     /// <summary>
     /// The user's word that <c>part</c> belongs to <c>piece</c> of <c>project</c> (<c>belongs</c> true) or does not (false); null takes their word
     /// back, and what is proven holds again. <c>seen</c> is the version of the correction the window shows for the part, null for none.
+    /// To undo a change, <c>belongs</c> null goes with <c>again</c>, what that change <c>removed</c>: all of it is put back as it was, or nothing.
     /// </summary>
     public const string Correct = "piece.correct";
 }

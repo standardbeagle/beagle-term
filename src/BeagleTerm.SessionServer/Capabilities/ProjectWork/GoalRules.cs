@@ -106,6 +106,9 @@ internal static class GoalRules
         && (l.Now is null == l.NowAt is null) && (l.Now is null || (IsPiece(l.Now) && l.NowAt is >= 0 and <= MaxTime))
         && IsNamed(l.Version, l.Past) && IsSound(l.More);
 
+    /// <summary>Whether a correction the window sends back can have been this host's.</summary>
+    public static bool IsSound(WorkCorrection c, long now) => IsProject(c.Project) && IsPart(c.Part) && IsPiece(c.Piece) && IsVersion(c.Version) && c.At >= 0 && !IsAhead(c.At, now);
+
     /// <summary>
     /// Whether a record's time is further ahead of this host's clock than clocks that are merely off. The user's next choice for a piece
     /// is made later than all there are, so one at the end of time would let none follow.

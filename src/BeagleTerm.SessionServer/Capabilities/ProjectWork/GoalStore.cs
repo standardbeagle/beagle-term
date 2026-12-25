@@ -237,26 +237,41 @@ internal sealed class GoalStore
 
     /// <param name="belongs">Null takes the user's word back.</param>
     /// <param name="seen">The version of the correction that was shown for the part; for a task, and to take the word back, of the one about this piece.</param>
-    public WorkCorrectionChange Correct(string project, string part, string piece, bool? belongs, string? seen) => Writing(db =>
+    /// <param name="again">With <paramref name="belongs"/> null: what the word that is taken back had replaced, put back as it was in the same step.</param>
+    public WorkCorrectionChange Correct(string project, string part, string piece, bool? belongs, string? seen, IReadOnlyList<WorkCorrection>? again = null) => Writing(db =>
     {
         var isTask = part.StartsWith(WorkPieces.TaskPart, StringComparison.Ordinal);
+        var tooMany = $"This host keeps {_limits.Corrections} corrections of what belongs together; take one back first";
         var all = Rows<WorkCorrection>(db, "SELECT json FROM corrections WHERE project = $p AND part = $t", ("$p", project), ("$t", part));
         var here = all.FirstOrDefault(c => c.Piece == piece);
+        if (again is { Count: > 0 })
+        {
+            // Put back before, and its answer was lost.
+            if (again.All(a => all.Any(c => c.Version == a.Version))) return new WorkCorrectionChange(null, []);
+            var others = all.Where(c => c != here).ToList();
+            if (seen != here?.Version || others.Any(c => again.Any(a => a.Piece == c.Piece || (!isTask && a.Belongs && c.Belongs))))
+                throw new Refusal(GoalRefusals.Changed, "What belongs to this work was changed meanwhile");
+            if (here is not null) Remove(here);
+            if (Count(db, "SELECT COUNT(*) FROM corrections") + again.Count > _limits.Corrections) throw Full(tooMany);
+            foreach (var a in again) Add(a);
+            return new WorkCorrectionChange(null, here is null ? [] : [here]);
+        }
         if (here?.Belongs == belongs) return new WorkCorrectionChange(here, []);
         var last = isTask || belongs is null ? here : all.OrderByDescending(c => c.At).ThenByDescending(c => c.Version, StringComparer.Ordinal).FirstOrDefault();
         if (seen != last?.Version) throw new Refusal(GoalRefusals.Changed, "What belongs to this work was changed meanwhile");
         // A task can serve several pieces; anything else is in one, so where it was put before no longer holds, also when it is taken
         // out of a piece: it may have been put there under that piece's earlier name.
         var gone = all.Where(c => c == here || (belongs is not null && !isTask && c.Belongs)).ToList();
-        foreach (var c in gone)
-            Exec(db, "DELETE FROM corrections WHERE project = $p AND part = $t AND piece = $i", ("$p", project), ("$t", part), ("$i", c.Piece));
+        gone.ForEach(Remove);
         if (belongs is not { } says) return new WorkCorrectionChange(null, gone);
-        if (Count(db, "SELECT COUNT(*) FROM corrections") >= _limits.Corrections)
-            throw Full($"This host keeps {_limits.Corrections} corrections of what belongs together; take one back first");
+        if (Count(db, "SELECT COUNT(*) FROM corrections") >= _limits.Corrections) throw Full(tooMany);
         var made = new WorkCorrection(project, part, piece, says, all.Aggregate(Now, (at, c) => Math.Max(at, c.At + 1)), GoalRules.NewVersion());
-        Exec(db, "INSERT INTO corrections(project, part, piece, json) VALUES ($p, $t, $i, $j)",
-            ("$p", project), ("$t", part), ("$i", piece), ("$j", JsonSerializer.Serialize(made)));
+        Add(made);
         return new WorkCorrectionChange(made, gone);
+
+        void Remove(WorkCorrection c) => Exec(db, "DELETE FROM corrections WHERE project = $p AND part = $t AND piece = $i", ("$p", project), ("$t", part), ("$i", c.Piece));
+        void Add(WorkCorrection c) => Exec(db, "INSERT INTO corrections(project, part, piece, json) VALUES ($p, $t, $i, $j)",
+            ("$p", project), ("$t", part), ("$i", c.Piece), ("$j", JsonSerializer.Serialize(c)));
     });
 
     // ---- suggestions ---------------------------------------------------------------------------------------------

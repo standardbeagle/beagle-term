@@ -15,7 +15,7 @@ namespace BeagleTerm.App.Handlers;
 /// <c>dueOn</c> and <c>seen</c> always leave here, null too: the daemon refuses a request that does not say them.
 /// </para>
 /// <para>
-/// <c>piece:correct {hostKey, project, piece, part, belongs, seen}</c> is what the user says of a piece's parts. It is answered with
+/// <c>piece:correct {hostKey, project, piece, part, belongs, seen, again?}</c> is what the user says of a piece's parts. It is answered with
 /// <c>{hostKey, set, removed}</c> and stays on its host, so it never goes to the carrier.
 /// </para>
 /// </summary>
@@ -26,6 +26,7 @@ internal sealed class ProjectGoalMessageHandler : IMessageHandler
     private const int MaxProjectKeyChars = 4200;
     private const int MaxPieceChars = 600;
     private const int MaxVersionChars = 200;
+    private const int MaxAgain = 10;
 
     private readonly MessageSender _sender;
     private readonly ConnectedHosts _hosts;
@@ -55,7 +56,7 @@ internal sealed class ProjectGoalMessageHandler : IMessageHandler
         Change("goal:unlink", ProjectGoalCapabilityMethods.Unlink, p => Of(p, "project", "piece", "seen?"));
         Change("goal:take", ProjectGoalCapabilityMethods.Take, p => Of(p, "suggestion", "seen?"));
         Change("goal:refuse", ProjectGoalCapabilityMethods.Refuse, p => Of(p, "suggestion"));
-        register("piece:correct", p => ChangeAsync("piece:correct", ProjectGoalCapabilityMethods.Correct, p, Of(p, "project", "piece", "part", "belongs?", "seen?"), carried: false));
+        register("piece:correct", p => ChangeAsync("piece:correct", ProjectGoalCapabilityMethods.Correct, p, Correction(p), carried: false));
 
         void Change(string type, string method, Func<JsonElement, Dictionary<string, object?>?> argsOf) => register(type, p => ChangeAsync(type, method, p, argsOf(p), carried: true));
     }
@@ -140,6 +141,16 @@ internal sealed class ProjectGoalMessageHandler : IMessageHandler
         foreach (var name in (string[])["goal", "link"])
             if (refusal.Data is { ValueKind: JsonValueKind.Object } d && d.TryGetProperty(name, out var now) && now.ValueKind == JsonValueKind.Object) data[name] = now.Clone();
         scope.Error(reason is not null && refusal.Message is { Length: > 0 } said ? said : "Nothing was changed. The computer could not do this.", reason ?? "failed", data);
+    }
+
+    /// <summary><c>again</c> goes on as it came: the daemon judges what is in it.</summary>
+    private static Dictionary<string, object?>? Correction(JsonElement p)
+    {
+        if (Of(p, "project", "piece", "part", "belongs?", "seen?") is not { } args) return null;
+        if (!p.TryGetProperty("again", out var again)) return args;
+        if (again.ValueKind != JsonValueKind.Array || again.GetArrayLength() > MaxAgain) return null;
+        args["again"] = again.Clone();
+        return args;
     }
 
     private Task BadRequest(string type, JsonElement payload)

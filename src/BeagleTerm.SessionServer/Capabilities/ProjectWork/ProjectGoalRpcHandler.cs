@@ -14,6 +14,8 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 internal sealed class ProjectGoalRpcHandler : CapabilityHandler
 {
     internal const int MaxPiecesShown = 200;
+    /// <summary>One change replaces at most two corrections of a part.</summary>
+    private const int MaxAgain = 10;
     /// <summary>
     /// Work can look gone for a while: git or GitHub did not answer, a rebase is under way, a deleted goal is restored. So a suggestion
     /// for it goes only when it is older than this, too.
@@ -191,6 +193,8 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
         if (await ProjectWorkRpcHandler.NamedAsync(client, request, Find, ct).ConfigureAwait(false) is not { } project) return null;
         var items = _host.Items();
         var (partAs, pieceAs) = (GoalRules.RecordedBy(part, items), GoalRules.RecordedBy(piece, items));
+        var again = Again(request, project.Key, partAs);
+        if (again.Count > 0 && belongs is not null) throw Bad("'again' goes with 'belongs' null: it is what the word that is taken back had replaced");
         if (belongs is { } says)
         {
             var work = (await _host.NowAsync([project], ct).ConfigureAwait(false)).Projects[0];
@@ -217,7 +221,27 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
             else if (proof == WorkLinkProofs.User && target!.Corrections.LastOrDefault(c => c.Part == partAs && c.Belongs) is { } put) (belongs, pieceAs) = (null, put.Piece);
             else if (!isTask && target!.Branch is null) throw Bad("That is what this piece of work is; put it with another piece instead");
         }
-        return Store.Correct(project.Key, partAs, pieceAs, belongs, seen);
+        return Store.Correct(project.Key, partAs, pieceAs, belongs, seen, again);
+    }
+
+    /// <summary>The corrections of a part to put back, as <c>piece.correct</c> had answered them in <c>removed</c>.</summary>
+    private List<WorkCorrection> Again(JsonRpcRequest request, string project, string part)
+    {
+        const string what = "'again' is a list of corrections as 'removed' named them";
+        if (!IsGiven(request, "again")) return [];
+        if (request.GetParam("again") is not { ValueKind: JsonValueKind.Array } sent || sent.GetArrayLength() > MaxAgain) throw Bad(what);
+        var now = _host.Time.GetUtcNow().ToUnixTimeMilliseconds();
+        List<WorkCorrection> again = [];
+        foreach (var one in sent.EnumerateArray())
+        {
+            if (one.ValueKind != JsonValueKind.Object || !one.TryGetProperty("belongs", out var belongs) || belongs.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+                || !one.TryGetProperty("at", out var at) || at.ValueKind != JsonValueKind.Number || !at.TryGetInt64(out var ms)) throw Bad(what);
+            var c = new WorkCorrection(project, part, Text(one, "piece"), belongs.GetBoolean(), ms, Text(one, "version"));
+            if (!GoalRules.IsSound(c, now) || again.Any(a => a.Piece == c.Piece)) throw Bad(what);
+            again.Add(c);
+        }
+        // Anything but a task is in one piece.
+        return part.StartsWith(WorkPieces.TaskPart, StringComparison.Ordinal) || again.Count(a => a.Belongs) < 2 ? again : throw Bad(what);
     }
 
     /// <summary>What proves that a part is in a piece; null where it is not. A plain shell and an item that has ended are no part to be moved.</summary>

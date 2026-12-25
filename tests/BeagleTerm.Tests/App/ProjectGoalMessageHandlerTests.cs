@@ -48,6 +48,7 @@ public sealed class ProjectGoalMessageHandlerTests : IDisposable
     [InlineData("goal:refuse", """{"suggestion":"s1"}""", "goal.refuse", """{"suggestion":"s1","window":true}""")]
     [InlineData("piece:correct", """{"project":"web","piece":"branch:topic","part":"pr:4","belongs":false,"seen":"v7"}""", "piece.correct", """{"project":"web","piece":"branch:topic","part":"pr:4","belongs":false,"seen":"v7","window":true}""")]
     [InlineData("piece:correct", """{"project":"web","piece":"branch:topic","part":"pr:4","belongs":null,"seen":null}""", "piece.correct", """{"project":"web","piece":"branch:topic","part":"pr:4","belongs":null,"seen":null,"window":true}""")]
+    [InlineData("piece:correct", """{"project":"web","piece":"branch:topic","part":"pr:4","belongs":null,"seen":null,"again":[{"piece":"pr:4","later":1}]}""", "piece.correct", """{"project":"web","piece":"branch:topic","part":"pr:4","belongs":null,"seen":null,"again":[{"piece":"pr:4","later":1}],"window":true}""")]
     public async Task AChange_LeavesToTheLetter(string type, string asked, string method, string sent)
     {
         _local.Answer = new(1L, JsonDocument.Parse("""{"goals":[],"links":[]}""").RootElement.Clone(), null);
@@ -70,6 +71,7 @@ public sealed class ProjectGoalMessageHandlerTests : IDisposable
     [InlineData("piece:correct", """{"hostKey":"local","project":"web","piece":"pr:4","part":"task:t1","seen":null}""")]
     [InlineData("piece:correct", """{"hostKey":"local","project":"web","piece":"pr:4","part":"task:t1","belongs":"no","seen":null}""")]
     [InlineData("piece:correct", """{"hostKey":"local","project":"web","piece":"pr:4","part":"task:t1","belongs":true}""")]
+    [InlineData("piece:correct", """{"hostKey":"local","project":"web","piece":"pr:4","part":"task:t1","belongs":null,"seen":null,"again":"all"}""")]
     public async Task ARequestThatDoesNotSayAll_GoesNowhere(string type, string asked)
     {
         var (reply, payload) = await SendAsync(type, asked);
