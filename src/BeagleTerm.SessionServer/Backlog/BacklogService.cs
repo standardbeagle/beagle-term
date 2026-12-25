@@ -1126,10 +1126,10 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary><c>NotSaved</c>: the file did not take the change, so it was not made (<see cref="NotSavedText"/> says why).</summary>
-    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady, AsksUser, UsersHold, AtWork, NotMoving }
+    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady, AsksUser, UsersHold, AtWork, NotMoving, Edited }
 
     /// <param name="ifWaiting">Only one that has not begun: it goes on elsewhere, and must not run twice.</param>
-    /// <param name="move">Only while it is held back for this move.</param>
+    /// <param name="move">Only while it is held back for this move, and still the task the move read: <c>Edited</c> when it is not.</param>
     public Outcome Remove(string id, bool ifWaiting = false, string? move = null)
     {
         BacklogItem item;
@@ -1142,6 +1142,7 @@ internal sealed partial class BacklogService : IDisposable
             if (found.State == BacklogStates.Starting) return Outcome.Busy;
             if ((ifWaiting || move is not null) && !found.IsWaiting) return Outcome.NotQueued;
             if (move is not null && found.Move?.By != move) return Outcome.NotMoving;
+            if (move is not null && found.Move!.Edited) return Outcome.Edited;
             // Only the item says which files its agent is changing: without it, another could become ready beside it.
             if (PlansFirst && found.State == BacklogStates.Running) return Outcome.AtWork;
             item = found;
@@ -1294,7 +1295,8 @@ internal sealed partial class BacklogService : IDisposable
             var items = _store.List();
             if (!move.Holds(item, items)) return (Outcome.Changed, item, null);
             if (BacklogOrder.Move(items, item, move.BeforeId, move.Position, move.Priority, move.Rank) is not { } to) return (Outcome.NotFound, null, null);
-            moved = to;
+            // The copy a move has made has the old priority.
+            moved = to.Item.Priority == item.Priority ? to : to with { Item = to.Item with { Move = EditedIn(item) } };
             var (priority, rank) = BacklogOrder.PutBack(items, item, moved);
             undo = new MoveRequest(item.Id, null, null, priority, rank, new MovePlace(moved.Item.Priority, moved.Item.Rank));
             if (!_store.Commit(put: [.. moved.Respaced, moved.Item])) return (Outcome.NotSaved, null, null);
@@ -1354,6 +1356,7 @@ internal sealed partial class BacklogService : IDisposable
                     Plan = null, PlanRevision = item.PlanRevision + 1, PlanProblem = null, PlanLooks = null, PlanAnswers = null, StartAskedAt = null,
                     State = item.State == BacklogStates.Ready ? BacklogStates.Entered : item.State,
                 };
+            if (updated != item) updated = updated with { Move = EditedIn(item) };
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);
@@ -1361,6 +1364,8 @@ internal sealed partial class BacklogService : IDisposable
         LookSoon();
         return (Outcome.Done, updated);
     }
+
+    private static BacklogMove? EditedIn(BacklogItem item) => item.Move is { } move ? move with { Edited = true } : null;
 
     /// <summary>
     /// A failed or finished item back in the queue, as if new (attempts cleared, its place kept). Its worktree stays on record
