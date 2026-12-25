@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Xunit;
 
 namespace BeagleTerm.Tests.Helpers;
@@ -31,10 +30,10 @@ public sealed class TextCollectorTests
         var seen = 0;
         try
         {
-            var running = Stopwatch.StartNew();
+            using var deadline = TestTimeouts.HangToken();
             for (var grew = 0; grew < overlappingReads;)
             {
-                Assert.True(running.Elapsed < TestTimeouts.Hang, $"the text grew only {grew} times");
+                deadline.Token.ThrowIfCancellationRequested();
                 var before = seen;
                 Read();
                 if (seen > before) grew++;
