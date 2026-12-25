@@ -153,7 +153,7 @@ function createDesktopStore() {
     activeDesktopId ? desktops.find((d) => d.id === activeDesktopId) : undefined
   );
 
-  let unsubscribes: (() => void)[] = [];
+  const unsubscribes: (() => void)[] = [];
 
   /**
    * Tracks a one-shot subscription so cleanup() can drop it if its reply never comes, and drops
@@ -2501,8 +2501,8 @@ function createDesktopStore() {
   }
 
   function cleanup() {
-    unsubscribes.forEach((unsub) => unsub());
-    unsubscribes = [];
+    // Emptied first: a one-shot subscription takes itself off the list, which made a walk over it skip the next one.
+    for (const unsub of unsubscribes.splice(0)) unsub();
     runtime.reset();
     turnIndex.reset();
     restoreResults.reset();

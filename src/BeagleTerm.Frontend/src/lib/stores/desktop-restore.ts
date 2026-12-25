@@ -284,6 +284,23 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
   /** Counts `reset()`s: a connect answered after one belongs to a layout nobody holds any more, and starts nothing. */
   let lifetime = 0;
+  /** Ends the count of each piece of work still out: the next layout must not wait for this one's. */
+  const openWork = new Set<() => void>();
+  function beginWork(): () => void {
+    const end = restoreSettled.begin();
+    const done = () => {
+      openWork.delete(done);
+      end();
+    };
+    openWork.add(done);
+    return done;
+  }
+  /** Counts a connect as restore work until it settles or `reset()` drops it. Returns the same promise. */
+  function trackConnect<T>(promise: Promise<T>): Promise<T> {
+    const done = beginWork();
+    promise.then(done, done);
+    return promise;
+  }
 
   /** The connection key of a recorded host, the same way for a tab and for a detached desktop's process. */
   const recordedHostKey = (source: { kind?: string | null; uri?: string | null } | undefined) =>
@@ -996,7 +1013,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     let connected = false;
     const connect = sessionManagerStore.createSessionManager(smKind, smUri, undefined, connectKey,
       ...connectOptions(p.connectionProfileId, opts.byUser));
-    return restoreSettled.track(connect.then((result) => {
+    return trackConnect(connect.then((result) => {
       if (born !== lifetime) return null;
       // Killed while the connect was out — a cold remote connect is many seconds of that. The
       // kill saw no session manager on the process and so stopped nothing; opening a tab for it
@@ -1770,7 +1787,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     settle: (outcome: { ok: true; value: T } | { ok: false; message: string }) => void
   ): void {
     let done = false;
-    const endWork = restoreSettled.begin();
+    const endWork = beginWork();
     const abandoned = new AbortController();
     const abandon = () => {
       openLists.delete(abandon);
@@ -1901,10 +1918,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
     sessionManagerId: string
   ) {
     if (records.length === 0) return;
-    const endWork = restoreSettled.begin();
+    const endWork = beginWork();
+    const born = lifetime;
     void Promise.all(records.map((r) =>
       requestCopilotTranscript(sessionManagerId, r.sessionId, VERIFY_TIMEOUT_MS).then((outcome) => ({ r, outcome }))
     )).then((answers) => {
+      if (born !== lifetime) return; // reset() ended the work
       try {
         const failed = answers.filter((a) => !a.outcome.ok);
         const found = answers.filter((a) => a.outcome.ok && a.outcome.value.found).map((a) => a.r);
@@ -2734,7 +2753,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     const connecting = connectStarted(processId);
     const born = lifetime;
     let connected = false;
-    void restoreSettled.track(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(undefined, byUser)).then((result) => {
+    void trackConnect(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(undefined, byUser)).then((result) => {
       if (born !== lifetime) return;
       const sessionManagerId = result.sessionManagerId;
       connected = true;
@@ -2816,7 +2835,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     const connecting = connectStarted(processId);
     const born = lifetime;
     let connected = false;
-    return restoreSettled.track(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(undefined, byUser)).then((result) => {
+    return trackConnect(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(undefined, byUser)).then((result) => {
       if (born !== lifetime) return;
       const sessionManagerId = result.sessionManagerId;
       connected = true;
@@ -3166,6 +3185,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
     reset() {
       lifetime++;
       for (const abandon of [...openLists]) abandon();
+      for (const done of [...openWork]) done();
+      inFlightRebinds.clear();
       detachedBindings.clear();
       recordedByDesktop.clear();
       reconnectTracker.reset();

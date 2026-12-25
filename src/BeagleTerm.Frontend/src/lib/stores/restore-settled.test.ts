@@ -220,9 +220,12 @@ describe('window.__beagleRestoreSettled', () => {
     emit('sm:active-list', { sessionManagers: [] });
     const [req] = sent('desktop:restore');
     emit('desktop:restored', { correlationId: req.correlationId, desktops: [desktopWithInlinePty()] });
+    await drain();
+    expect(mockCreateSessionManager, 'the connect is out').toHaveBeenCalledTimes(1);
     const reported = vi.spyOn(restoreStatus, 'reportConnectFailure');
 
     desktopStore.cleanup();
+    expect(restoreSettled.settled, 'the next layout does not wait for it').toBe(true);
     mockSend.mockClear();
     if (how === 'answered') connect.resolve({ sessionManagerId: 'sm-1' });
     else connect.reject(new Error('no daemon'));
