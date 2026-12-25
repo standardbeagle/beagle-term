@@ -33,23 +33,50 @@ public sealed class WindowKeyFileTests : IDisposable
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("# put here by hand\n")]
-    public void AFileThatIsThere_IsNeverChanged(string? content)
+    [InlineData(null, "Other")]
+    [InlineData("", "Unusable")]
+    [InlineData("# put here by hand\n", "Unusable")]
+    [InlineData("not a key\n", "Unusable")]
+    public void AFileThatIsThere_IsNeverChanged(string? content, string expected)
     {
         content ??= NewKey() + "  # the user's window\n";
-        File.WriteAllText(KeyPath, content);
-        Assert.Equal(WindowKeyState.Other, WindowKeyFile.Offer(_dir.Path, NewKey()));
+        WriteOwn(content);
+        Assert.Equal(expected, WindowKeyFile.Offer(_dir.Path, NewKey()).ToString());
         Assert.Equal(content, File.ReadAllText(KeyPath));
+        Assert.Single(Directory.GetFiles(_dir.Path));
+    }
+
+    /// <summary>The key file as the user's own, whatever the umask is.</summary>
+    private void WriteOwn(string content)
+    {
+        File.WriteAllText(KeyPath, content);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(KeyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    }
+
+    [Fact]
+    public void AKeyBelowTheLinesTmanReads_IsNotThere()
+    {
+        var key = NewKey();
+        WriteOwn(NewKey() + "\n" + string.Concat(Enumerable.Repeat("#\n", 63)) + key + "\n");
+        Assert.Equal(WindowKeyState.Other, WindowKeyFile.Offer(_dir.Path, key));
+    }
+
+    [Fact]
+    public void ALinkToNowhere_IsNotWrittenThrough()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var target = Path.Combine(_dir.Path, "elsewhere");
+        File.CreateSymbolicLink(KeyPath, target);
+        Assert.Equal(WindowKeyState.Unusable, WindowKeyFile.Offer(_dir.Path, NewKey()));
+        Assert.False(File.Exists(target));
+        Assert.Equal(target, new FileInfo(KeyPath).LinkTarget);
     }
 
     [Fact]
     public void AKeyAmongOthers_WithAComment_IsFound()
     {
         var key = NewKey();
-        File.WriteAllText(KeyPath, $"# windows\n{NewKey()}\n{key}  # laptop\n");
-        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(KeyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        WriteOwn($"# windows\n{NewKey()}\n{key}  # laptop\n");
         Assert.Equal(WindowKeyState.Present, WindowKeyFile.Offer(_dir.Path, key));
     }
 
@@ -61,6 +88,7 @@ public sealed class WindowKeyFileTests : IDisposable
         File.WriteAllText(KeyPath, key + "\n");
         File.SetUnixFileMode(KeyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupWrite);
         Assert.Equal(WindowKeyState.NotPrivate, WindowKeyFile.Offer(_dir.Path, key));
+        Assert.Equal(WindowKeyState.NotPrivate, WindowKeyFile.Offer(_dir.Path, NewKey()));
     }
 
     [Fact]

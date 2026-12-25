@@ -126,6 +126,7 @@ public sealed class DaemonDesktopLiveTests
     [InlineData("no-tman", false)]
     [InlineData("other", true)]
     [InlineData("not-private", true)]
+    [InlineData("unusable", true)]
     public async Task AnotherHost_IsOfferedTheWindowsKey_AndTheUserIsToldWhenItIsNotUsed(string state, bool told)
     {
         var local = new FakeDaemon("gui-local");
@@ -149,6 +150,28 @@ public sealed class DaemonDesktopLiveTests
         var notes = sent.Items.Where(s => s.Type == "notification:new").ToList();
         Assert.Equal(told ? 1 : 0, notes.Count);
         if (told) Assert.Contains("buildhost2", notes[0].Payload.GetProperty("message").GetString());
+    }
+
+    /// <summary>Two hosts behind one name are two hosts, and a key that is replaced after it was in use is told again.</summary>
+    [Fact]
+    public async Task TheUserIsTold_ForEachHost_AndAgainAfterTheKeyWasInUse()
+    {
+        var sent = new Sent();
+        var keys = new WindowKeyHandOver(() => "the-public-half", sent.Add);
+        var remote = new FakeDaemon("gui-remote") { WindowKeyState = "other" };
+        await keys.OfferAsync("me@gateway:2201", remote);
+        await keys.OfferAsync("me@gateway:2202", remote);
+        await keys.OfferAsync("me@gateway:2202", remote);
+        var notes = sent.Items.Where(s => s.Type == "notification:new").ToList();
+        Assert.Equal(2, notes.Count);
+        Assert.Contains("me@gateway:2201", notes[0].Payload.GetProperty("message").GetString());
+        Assert.Contains("me@gateway:2202", notes[1].Payload.GetProperty("message").GetString());
+
+        remote.WindowKeyState = "added";
+        await keys.OfferAsync("me@gateway:2201", remote);
+        remote.WindowKeyState = "other";
+        await keys.OfferAsync("me@gateway:2201", remote);
+        Assert.Equal(3, sent.Items.Count(s => s.Type == "notification:new"));
     }
 
     [Fact]

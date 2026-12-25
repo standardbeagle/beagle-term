@@ -8,7 +8,7 @@ internal sealed partial class FleetRpcHandler
     internal Func<string> TmanStore { get; set; } = WindowKeyFile.Store;
 
     /// <summary>
-    /// <c>fleet.windowKey {publicKey}</c> → <c>{state: "added" | "present" | "other" | "not-private" | "no-tman"}</c>: the desktop window
+    /// <c>fleet.windowKey {publicKey}</c> → <c>{state: "added" | "present" | "other" | "not-private" | "unusable" | "no-tman"}</c>: the desktop window
     /// hands this host the public half of the key it signs the user's requests with (<see cref="WindowKeyFile"/>). Only the first is
     /// taken; a window whose key is not the host's is told so and tells the user.
     /// </summary>
@@ -26,7 +26,7 @@ internal sealed partial class FleetRpcHandler
             await FailAsync(client, request, "failed", ct);
             return;
         }
-        if (state is WindowKeyState.Added or WindowKeyState.Other or WindowKeyState.NotPrivate)
+        if (state is WindowKeyState.Added or WindowKeyState.Other or WindowKeyState.NotPrivate or WindowKeyState.Unusable)
             ServerLog.Log($"[fleet] window key {WindowKeyFile.Fingerprint(key)} from client {client.Id}: {WordFor(state)}");
         await client.ReplyAsync(request, new { state = WordFor(state) }, ct).ConfigureAwait(false);
     }
@@ -37,6 +37,7 @@ internal sealed partial class FleetRpcHandler
         WindowKeyState.Present => "present",
         WindowKeyState.Other => "other",
         WindowKeyState.NotPrivate => "not-private",
+        WindowKeyState.Unusable => "unusable",
         _ => "no-tman",
     };
 }

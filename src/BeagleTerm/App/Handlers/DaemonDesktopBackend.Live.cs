@@ -230,7 +230,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
             }
             foreach (var key in names) Subscribed(key, bridge, at);
             ScheduleDirectory();
-            if (host is not null && host != LocalKey && OfferKey is { } offer) _ = offer(TryHostLabel(host), bridge);   // answers for itself, and nothing here waits for it
+            if (host is not null && host != LocalKey && OfferKey is { } offer) _ = offer(host, bridge);   // answers for itself, and nothing here waits for it
             await ResendFormatsAsync(host ?? LocalKey, bridge).ConfigureAwait(false);
             await SubscribeUnplacedAsync(host, bridge).ConfigureAwait(false);
             await SubscribeFleetAsync(host, bridge).ConfigureAwait(false);

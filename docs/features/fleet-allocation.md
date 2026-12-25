@@ -751,8 +751,8 @@ in the instance's data directory (`window-key/`) under the platform's key store;
 line each machine needs in `~/.tman/window-keys`. The window offers it to every other host it is connected to
 (`fleet.windowKey {publicKey}` → `{state}`, window only), whose daemon puts it in when tman is set up there and has no
 key file yet (`added`). A file that is there is never changed: it has the key (`present`), or the window tells the user
-that the host trusts another window's (`other`) or that others may write the file, which tman then ignores
-(`not-private`). To change the key, remove the file on that host and connect again. The window's own computer is not
+that the host trusts another window's (`other`), that others may write the file, which tman then ignores
+(`not-private`), or that no key in it can be used (`unusable`). To change the key, remove the file on that host and connect again. The window's own computer is not
 offered one. Only the desktop window on Windows signs
 in this version (`MessageRouterOptions.SignsWindowGrants`). The dev server, the web host and a window without a readable
 key ask unsigned.

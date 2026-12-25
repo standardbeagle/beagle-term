@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -12,10 +13,12 @@ internal enum WindowKeyState
     Added,
     /// <summary>It is already one of the host's keys.</summary>
     Present,
-    /// <summary>The host has a key file without this key. Nothing was changed.</summary>
+    /// <summary>The host has another window's key and not this one. Nothing was changed.</summary>
     Other,
-    /// <summary>The host has this key, but others may write the file, so tman does not use it.</summary>
+    /// <summary>Others may write the host's key file, so tman uses no key in it.</summary>
     NotPrivate,
+    /// <summary>There is a key file, but no key in it that tman could use. Nothing was changed.</summary>
+    Unusable,
 }
 
 /// <summary>
@@ -26,7 +29,7 @@ internal enum WindowKeyState
 internal static class WindowKeyFile
 {
     internal const string FileName = "window-keys";
-    private const int MaxKeyChars = 256, MaxFileBytes = 64 * 1024;
+    private const int MaxKeyChars = 256, MaxFileBytes = 64 * 1024, LinesTmanReads = 64, FileExists = 17;   // EEXIST, on Linux and macOS
     private const string NistP256 = "1.2.840.10045.3.1.7";
 
     /// <summary>tman's store for this account, as tman finds it.</summary>
@@ -43,7 +46,7 @@ internal static class WindowKeyFile
             var bytes = Convert.FromBase64String(text);
             using var key = ECDsa.Create();
             key.ImportSubjectPublicKeyInfo(bytes, out var read);
-            return read == bytes.Length && key.ExportParameters(false).Curve.Oid.Value == NistP256
+            return read == bytes.Length && key.ExportParameters(false).Curve.Oid?.Value == NistP256
                 ? Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()) : null;
         }
         // Windows refuses a point that is not on the curve with PlatformNotSupportedException.
@@ -73,18 +76,42 @@ internal static class WindowKeyFile
                 stream.Write(Encoding.ASCII.GetBytes(canonical + "\n"));
                 stream.Flush(flushToDisk: true);
             }
-            try { File.Move(temp, path, overwrite: false); }
-            catch (IOException) when (File.Exists(path)) { return Compare(path, canonical); }
-            return WindowKeyState.Added;
+            return TryPublish(temp, path) ? WindowKeyState.Added : Compare(path, canonical);
         }
         finally { File.Delete(temp); }
     }
 
+    /// <summary>
+    /// Gives the finished file its name, or answers false when anything has that name already. On Unix by a hard link, which the kernel
+    /// refuses then: <see cref="File.Move(string, string, bool)"/> only looks first there, and replaces a file that comes in between.
+    /// </summary>
+    private static bool TryPublish(string temp, string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            try { File.Move(temp, path, overwrite: false); return true; }
+            catch (IOException) when (File.Exists(path)) { return false; }
+        }
+        if (Link(temp, path) == 0) return true;
+        var error = Marshal.GetLastPInvokeError();
+        return error == FileExists ? false : throw new IOException($"link failed: {error}");
+    }
+
+    [DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    private static extern int Link([MarshalAs(UnmanagedType.LPUTF8Str)] string from, [MarshalAs(UnmanagedType.LPUTF8Str)] string to);
+
+    /// <summary>What tman makes of the file that is there: it uses none that others may write, and reads the first lines only.</summary>
     private static WindowKeyState Compare(string path, string canonical)
     {
-        if (new FileInfo(path).Length > MaxFileBytes) return WindowKeyState.Other;
-        if (!File.ReadLines(path).Any(line => Canonical(line.Split('#')[0].Trim()) == canonical)) return WindowKeyState.Other;
-        return !OperatingSystem.IsWindows() && (File.GetUnixFileMode(path) & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0
-            ? WindowKeyState.NotPrivate : WindowKeyState.Present;
+        try
+        {
+            if (!OperatingSystem.IsWindows() && (File.GetUnixFileMode(path) & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
+                return WindowKeyState.NotPrivate;
+            if (new FileInfo(path).Length > MaxFileBytes) return WindowKeyState.Unusable;
+            var keys = File.ReadLines(path).Take(LinesTmanReads).Select(line => Canonical(line.Split('#')[0].Trim())).OfType<string>().ToList();
+            return keys.Count == 0 ? WindowKeyState.Unusable : keys.Contains(canonical) ? WindowKeyState.Present : WindowKeyState.Other;
+        }
+        // Not to be read, or a link to nowhere: tman has no key from it either.
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return WindowKeyState.Unusable; }
     }
 }
