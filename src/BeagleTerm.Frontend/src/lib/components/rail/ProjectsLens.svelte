@@ -2,6 +2,7 @@
   import { hostLabelOf, hostTitleOf, sameComputer } from '$lib/utils/host-name';
   import type { CheckoutGroup, FolderGroup, ProjectGroup, ProjectMember, ProjectsView, RecentProject } from '$lib/utils/rail-projects';
   import type { RunLine } from '$lib/utils/project-runs';
+  import { CUT_OFF_WORDS } from '$lib/utils/run-outcome';
 
   export type ProjectRow =
     | { kind: 'project'; key: string; level: 1; tree: 'projects'; group: ProjectGroup; open: boolean; parent: null }
@@ -479,7 +480,7 @@
   }
 
   const RUN_STATE_WORD: Record<RunLine['state'], string> = {
-    running: 'running', waiting: 'waiting', passed: 'passed', failed: 'failed', cancelled: 'cancelled'
+    running: 'running', waiting: 'waiting', passed: 'passed', failed: 'failed', cancelled: 'cancelled', 'cut-off': CUT_OFF_WORDS
   };
 
   /** A run line's text after its name: the counts when they say more than the state word. */

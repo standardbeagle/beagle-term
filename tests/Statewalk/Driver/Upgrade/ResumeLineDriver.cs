@@ -113,12 +113,12 @@ sealed class ResumeLineDriver : IScenarioDriver
             case "succeeds" or "succeedsTyped":
                 if (_next == "Nothing") _successor.Adopted(Moved());
                 _ledger.HandedOn();
-                if (_line == "Waiting") _successor.Hold(Shell, new HeldShellResume(_decision, Argv));
+                if (_line == "Waiting") _successor.Hold(Shell, new HeldShellResume(_decision, Argv), shell: true);
                 _handover = "Succeeded";
                 break;
             default: return Task.FromResult(Reply.Unsupported($"no binding for {r.Machine}.{r.Action}"));
         }
-        if (_line == "Waiting" && _handover != "Succeeded") _ledger.Hold(Shell, _held);
+        if (_line == "Waiting" && _handover != "Succeeded") _ledger.Hold(Shell, _held, shell: true);
         return Task.FromResult(Reply.Done());
     }
 

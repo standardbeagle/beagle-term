@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { splitPane, leaves } from '$lib/utils/pane-layout';
 import { CLI_TAB, processTabKey } from '$lib/utils/pane-tabs';
 const leavesOf = (l: { root: Parameters<typeof leaves>[0] } | null | undefined): string[] => leaves(l?.root);
@@ -96,6 +96,9 @@ import { notificationStore } from '$lib/stores/notifications.svelte';
 import { interruptions, QUIET_RETRY_DELAYS_MS } from '$lib/stores/interruptions.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
+
+// Ends the requests a test leaves open, which would otherwise run out during a later test or file.
+afterEach(() => desktopStore.cleanup());
 
 /** Return the foreground process of the first desktop, or null. */
 function foregroundProcess(): DesktopProcess | null {

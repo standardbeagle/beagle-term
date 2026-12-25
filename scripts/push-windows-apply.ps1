@@ -14,9 +14,14 @@ param(
     [string]$Instance = 'default',
     # How long the relaunched window is given to bring its local session server up before the web host add-on the
     # install stopped is left for the window to start itself (it does, once its daemon is up).
-    [int]$DaemonWaitSec = 90
+    [int]$DaemonWaitSec = 90,
+    # What the push saw installed (install-windows.ps1 -ExpectInstalled).
+    [string]$ExpectInstalled,
+    # The commit the push sent (install-windows.ps1 -ExpectSource).
+    [string]$ExpectSource
 )
 $ErrorActionPreference = 'Stop'
+foreach ($c in $ExpectInstalled, $ExpectSource) { if ($c -and $c -cnotmatch '^[0-9a-z]+$') { throw "not a commit: $c" } }
 if (-not $InstallScript) { $InstallScript = Join-Path $PSScriptRoot 'install-windows.ps1' }
 
 $appDir = Join-Path $env:USERPROFILE '.local\opt\beagle-term'
@@ -38,8 +43,11 @@ function Get-Gui { Get-BeagleTermGui $appDir }
 # user's desktop session, not elevated, after the relaunched window's daemon is up. Never by the install: it runs in
 # this session (0, over ssh) with this token (elevated, for an administrator), and a web host started there started
 # its own daemon there, which the window could then neither use nor replace.
-$webLaunchesFile = Join-Path $env:TEMP 'beagle-push-web-launches.json'
-Remove-Item -LiteralPath $webLaunchesFile -ErrorAction SilentlyContinue
+#
+# Every file and task shared with the install is named for this run: an install can outlive its push, and the next
+# push must neither read that one's exit code as its own nor remove its record.
+$run = [guid]::NewGuid().ToString('N')
+$webLaunchesFile = Join-Path $env:TEMP "beagle-push-web-launches-$run.json"
 
 # Closed here, at the start, so the window goes when the deploy begins rather than part-way; the
 # install closes it AGAIN right before it swaps files (-CloseGui), because one can be relaunched while
@@ -65,21 +73,26 @@ function Invoke-Install {
     }
     if (-not $pwsh) { throw 'pwsh is not installed; install-windows.ps1 needs PowerShell 7.' }
     $install = $InstallScript
+    # Named only when given: an install script from before them (-InstallScript) does not know the parameters.
+    $expect = @(
+        if ($ExpectInstalled) { '-ExpectInstalled', $ExpectInstalled }
+        if ($ExpectSource) { '-ExpectSource', $ExpectSource }
+    )
     try {
-        & $pwsh -NoProfile -ExecutionPolicy Bypass -File $install -Source $Source -LinkSource -CloseGui -Instance $Instance -WebLaunchesFile $webLaunchesFile | Out-Host
+        & $pwsh -NoProfile -ExecutionPolicy Bypass -File $install -Source $Source -LinkSource -CloseGui -Instance $Instance -WebLaunchesFile $webLaunchesFile @expect | Out-Host
         return $LASTEXITCODE
     } catch [System.Management.Automation.ApplicationFailedException] {
         Write-Host "pwsh cannot start from this session ($(($_.Exception.Message -split "`n")[0].Trim())); installing from the desktop session"
     }
 
-    $log = Join-Path $env:TEMP 'beagle-push-install.log'
+    $log = Join-Path $env:TEMP "beagle-push-install-$run.log"
     $done = "$log.exit"
     Remove-Item -LiteralPath $log, $done -ErrorAction SilentlyContinue
     $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
-    $body = "`$code = 1; try { & $(& $q $install) -Source $(& $q $Source) -LinkSource -CloseGui -Instance $(& $q $Instance) -WebLaunchesFile $(& $q $webLaunchesFile) *> $(& $q $log); `$code = `$LASTEXITCODE } " +
+    $body = "`$code = 1; try { & $(& $q $install) -Source $(& $q $Source) -LinkSource -CloseGui -Instance $(& $q $Instance) -WebLaunchesFile $(& $q $webLaunchesFile) $($expect -join ' ') *> $(& $q $log); `$code = `$LASTEXITCODE } " +
         "catch { `$_ | Out-File -Append -LiteralPath $(& $q $log) } finally { Set-Content -LiteralPath $(& $q $done) -Value `$code }"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($body))
-    $task = 'BeagleTermInstall'
+    $task = "BeagleTermInstall-$run"
     # This runs on the user's desktop, so pwsh gets no window: a console program started by a task opens a
     # terminal there for the whole install. conhost's headless console has none (-WindowStyle Hidden still
     # flashes one), and everything the install starts from it inherits that console.
@@ -99,6 +112,7 @@ function Invoke-Install {
     if (-not (Test-Path -LiteralPath $done)) { Write-Warning 'The install did not finish within 10 minutes.'; return 1 }
     $code = 1
     [void][int]::TryParse((Get-Content -LiteralPath $done -Raw).Trim(), [ref]$code)
+    Remove-Item -LiteralPath $log, $done -ErrorAction SilentlyContinue
     return $code
 }
 
@@ -145,8 +159,10 @@ elseif (Test-Path $exe) {
 # Interactive-logon task, never elevated. Without a window to wait for — no one logged on, -NoRelaunch, a window that
 # never brought its daemon up — the record goes into the install directory, and the window starts the add-on itself
 # the next time it starts (WebHostRestart), never here in session 0.
-$webLaunches = @(Read-WebRestartRecord $webLaunchesFile)
-Remove-Item -LiteralPath $webLaunchesFile -ErrorAction SilentlyContinue
+# A record that an earlier install left after its push was gone is taken along: nobody else reads it.
+$records = @(Get-ChildItem -LiteralPath $env:TEMP -Filter 'beagle-push-web-launches-*.json' -File | ForEach-Object FullName)
+$webLaunches = @($records | ForEach-Object { Read-WebRestartRecord $_ } | Select-Object -Unique)
+if ($records) { Remove-Item -LiteralPath $records -ErrorAction SilentlyContinue }
 if ($webLaunches) {
     $daemon = $null
     if ($gui -and -not $NoRelaunch) {

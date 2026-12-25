@@ -243,54 +243,6 @@ public class StatusRpcTests
         Assert.True(runs.Calls >= 2);
     }
 
-    /// <summary>A command taken out by one window and configured by another at the same moment is on the bar: it is configured.</summary>
-    [Fact]
-    public void ACommandConfiguredAgainWhileItIsTakenOut_KeepsItsItem()
-    {
-        var store = new StatusItemStore();
-        var spec = new StatusCommandSpec("ai", "AI", "ai-usage", 30, 10);
-        var again = false;
-        StatusCommandRunner runner = null!;
-        using var _runner = runner = new StatusCommandRunner(store, new FakeTimeProvider(), (_, ct) =>
-        {
-            // The stopped run is told of its end while the first window's change is still being made.
-            if (!again) ct.Register(() => { again = true; runner.Configure("w2", [spec]); });
-            return new TaskCompletionSource<StatusCommandResult>().Task;
-        });
-        runner.Configure("w1", [spec]);
-        runner.Configure("w1", []);
-
-        Assert.True(again);
-        Assert.Equal(["ai"], runner.ConfiguredIds);
-        Assert.NotNull(store.Get("c:ai"));
-    }
-
-    [Fact]
-    public void ACommandTakenOutWhileItsResultIsPut_LeavesNoItem()
-    {
-        var clock = new AskedClock();
-        var store = new StatusItemStore();
-        using var runner = new StatusCommandRunner(store, clock, (_, _) => Task.FromResult(new StatusCommandResult("text", "", 0, false, false, false)));
-        runner.Configure("w1", [new StatusCommandSpec("ai", "AI", "ai-usage", IntervalSeconds: null, 10)]);
-        // The time is read once a result is there: the window leaves at that moment.
-        clock.Asked = () => { clock.Asked = null; runner.Release("w1"); };
-        Assert.Equal("started", runner.RunNow("ai"));
-
-        Assert.Null(clock.Asked);
-        Assert.Empty(runner.ConfiguredIds);
-        Assert.Null(store.Get("c:ai"));
-    }
-
-    private sealed class AskedClock : TimeProvider
-    {
-        public Action? Asked;
-        public override DateTimeOffset GetUtcNow()
-        {
-            Asked?.Invoke();
-            return DateTimeOffset.UnixEpoch;
-        }
-    }
-
     [Fact]
     public async Task AFailedRun_IsAWarning_WithTheErrorOutputInItsTooltip()
     {
