@@ -193,7 +193,7 @@ internal sealed class ConversationFollow : IDisposable
         var asked = _posts.List(filter: p => p.From.ProcessId == processId && (p.Round is not null || p.From.Agent is not null) && p.OfAgent && PostStore.StillWaits(p)
             && (p.PostedAt ?? p.CreatedAt) > Now - MaxAge);
         if (asked.Count == 0) return;
-        _rows.Take(processId, AgentConversations.UnknownPrefix + processId, asked[0].From.Name, asked[0].Cwd, Now, starting: false);
+        if (!_rows.TakeUnknown(processId, asked[0].From.Name, asked[0].Cwd, Now)) return;
         ServerLog.Log($"conversation follow: {processId} ended in a conversation that is not known; its {asked.Count} open question(s) stay open");
         Schedule();
     }
@@ -336,8 +336,8 @@ internal sealed class ConversationFollow : IDisposable
             {
                 ServerLog.Log($"conversation follow: nobody resumed {from.Process}'s conversation in {MaxAge.TotalDays:0} days; what waited for it is let go");
                 _rows.Remove(from.Process);
+                LetGo?.Invoke(from.Process); // before its answers go: the posts say which were never heard
                 _posts.Answers.RemoveOwner(from.Process);
-                LetGo?.Invoke(from.Process);
             }
         }
         Say(conversation, holder, holder is null ? null : RowsOf(conversation).FirstOrDefault(r => r.Process != holder.Process && Runs(r)));

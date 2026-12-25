@@ -838,6 +838,9 @@ internal sealed class PostStore
                     };
                 changed.Add(moved);
             }
+            // What another process asked again under its key: the agent that comes back to it is told so.
+            changed.AddRange(_posts.Where(p => p.From.ProcessId != from && p.From.ProcessId != to && p.AskedBefore?.Contains(from) == true)
+                .Select(p => p with { AskedBefore = [.. p.AskedBefore!.Select(b => b == from ? to : b).Distinct()] }));
             string[] except = [.. threads.Where(asked.Contains)];
             foreach (var thread in except)
                 ServerLog.Log($"post store: an answer in {from}/{thread} is not given to {to}, which asks something else there now (its post keeps the answer)");

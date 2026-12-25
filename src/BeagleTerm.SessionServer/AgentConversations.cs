@@ -71,6 +71,17 @@ internal sealed class AgentConversations(Func<SqliteConnection>? open)
         }
     }
 
+    /// <summary>It ended in a conversation nobody told of. False, and nothing changes, when one is known by now.</summary>
+    internal bool TakeUnknown(string process, string? name, string? cwd, DateTime now)
+    {
+        lock (_lock)
+        {
+            if (_rows.ContainsKey(process)) return false;
+            Take(process, UnknownPrefix + process, name, cwd, now, starting: false);
+            return true;
+        }
+    }
+
     /// <summary>Changes a row that is there. <paramref name="save"/> false: only what is never on disk changed.</summary>
     internal void Change(string process, Func<Row, Row> change, bool save = true)
     {

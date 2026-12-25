@@ -945,6 +945,46 @@ public sealed class ConversationFollowTests : IDisposable
         Assert.NotNull(Notice(next));
     }
 
+    /// <summary>The answer went to nobody, and the post says so instead of looking heard.</summary>
+    [Fact]
+    public async Task AnAnswerNobodyCameFor_IsMarkedNeverHeard_WhenItIsLetGo()
+    {
+        var rig = Daemon();
+        rig.Follow.LetGo = rig.Posts.Delivery.LetGo;
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = await AskAsync(rig, "old");
+        await rig.EndAsync(P("old"));
+        Result(await AnswerAsync(rig, post));
+        Assert.Null(rig.Posts.Store.Get(post)!.Answer!.NeverHeard);
+
+        _time.Advance(ConversationFollow.MaxAge + TimeSpan.FromDays(1));
+        await rig.PassAsync();
+
+        Assert.True(rig.Posts.Store.Get(post)!.Answer!.NeverHeard);
+    }
+
+    /// <summary>Another terminal asked again under the same key while the agent was gone: its return is told that, not "not yours".</summary>
+    [Fact]
+    public async Task AQuestionReplacedWhileItsAgentWasGone_IsToldAsReplaced_ToTheOneThatResumesIt()
+    {
+        var rig = Daemon();
+        async Task<string> AskByKeyAsync(string name) => Result(await rig.CallAsync(rig.Posts, P(name), "notice.post", new
+        {
+            kind = "action", key = "ship", title = "Ship it?", scope = "host", question = new { freeText = true },
+        })).GetProperty("post").GetProperty("id").GetString()!;
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        await AskAsync(rig, "old", "Another one?"); // keeps its conversation
+        var id = await AskByKeyAsync("old");
+        await rig.EndAsync(P("old"));
+        Assert.Equal(id, await AskByKeyAsync("peer"));
+
+        await StartAsync(rig, "new", "--resume", Uuid);
+
+        Assert.Equal("replaced", Reason(await rig.CallAsync(rig.Posts, P("new"), "notice.waitAction", new { id, timeoutMs = 0 })));
+        Assert.Equal(P("peer"), rig.Posts.Store.Get(id)!.From.ProcessId);
+        Assert.True(PostStore.StillWaits(rig.Posts.Store.Get(id)!));
+    }
+
     [Fact]
     public async Task WhatNobodyCameFor_IsLetGo_AfterNinetyDays()
     {

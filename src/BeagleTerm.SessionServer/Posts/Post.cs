@@ -198,7 +198,7 @@ internal sealed record Post(
         string Said(Post p) => JsonSerializer.Serialize(p with
         {
             From = asked.From, ReadAt = null, ClearedAt = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null, DismissedAt = null,
-            Answer = null, Cwd = null, Repo = null, Routing = null,
+            Answer = null, Cwd = null, Repo = null, Routing = null, AskedBefore = null,
             Surface = p.Surface is null ? null : p.Surface with { Placement = "" },
             Round = p.Round is null ? null : p.Round with
             {
