@@ -24,6 +24,9 @@
   .dock-open {
     position: absolute;
     inset: 0;
+    box-sizing: border-box;
+    width: 100%; /* a button may shrink to its text between insets, and this one has none */
+    height: 100%;
     margin: 0;
     padding: 0;
     border: 0;
@@ -34,4 +37,9 @@
 
   /* The card draws the focus ring, around itself. */
   .dock-open:focus { outline: none; }
+
+  /* A contrast theme drops the card's ring (a shadow) and outlines this button instead: inside it, as the card clips what is outside. */
+  @media (forced-colors: active) {
+    .dock-open:focus-visible { outline-offset: -3px !important; }
+  }
 </style>
