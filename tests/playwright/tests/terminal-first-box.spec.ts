@@ -110,7 +110,7 @@ test('a font changed while it is on screen fits it again', async ({ localPage: p
   }
 });
 
-test('drawn by the GPU, which it lost while it was docked, it is painted at one size', async ({ localPage: page }) => {
+test('drawn by the GPU, which it lost while another desktop was open, it is painted at one size', async ({ localPage: page }) => {
   // Under automation a terminal draws in the DOM (gpu-renderer.ts); the app draws with WebGL, whose cells are another width.
   await page.evaluate(() => { (window as unknown as { __beagleGpuTerminals?: boolean }).__beagleGpuTerminals = true; });
   try {
@@ -121,7 +121,9 @@ test('drawn by the GPU, which it lost while it was docked, it is painted at one 
     await textarea(page).press('Enter');
     const block = page.locator('.desktop-content:not(.hidden) .inline-pty').last();
     await expect(block.locator('.xterm-screen canvas').first()).toBeAttached({ timeout: 30_000 });
-    await dock(page);
+    // Another desktop keeps the terminal and hides it; a docked one is made anew when it comes back.
+    const mine = (await tabs(page).first().locator('.tab-name').textContent())!.trim();
+    await addDesktop(page);
     // Its context is handed back after 5 s out of sight.
     await expect(page.locator('.inline-pty:not(.exited) .xterm-screen canvas')).toHaveCount(0, { timeout: 15_000 });
     await page.setViewportSize({ width: 1500, height: 800 });
@@ -132,6 +134,7 @@ test('drawn by the GPU, which it lost while it was docked, it is painted at one 
       const w = window as unknown as { __first?: { gpu: boolean; cols: number } };
       delete w.__first;
       const el = document.querySelector('.inline-pty:not(.exited) .xterm') as HTMLElement & { __beagleXterm: { cols: number } };
+      if (el.parentElement!.clientWidth) throw new Error('it still has a box');
       new ResizeObserver((entries, observer) => {
         const { width, height } = entries[entries.length - 1].contentRect;
         if (width < 100 || height < 30) return;
@@ -139,7 +142,7 @@ test('drawn by the GPU, which it lost while it was docked, it is painted at one 
         w.__first = { gpu: !!el.querySelector('.xterm-screen canvas'), cols: el.__beagleXterm.cols };
       }).observe(el.parentElement!);
     });
-    await undock(page);
+    await tabs(page).filter({ hasText: mine }).first().click();
     const shown = await sizedOnce(page);
     // One drawn in the DOM first shows other cell widths for a moment.
     expect((await frames(page)).map((s) => s.gpu)).not.toContain(false);
