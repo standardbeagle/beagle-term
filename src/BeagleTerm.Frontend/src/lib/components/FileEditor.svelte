@@ -82,6 +82,7 @@
   /** Absolute path on the session's host. Every read and save after the first goes HERE — a
    * relative `filePath` is resolved exactly once, by the daemon, against the cwd of that moment. */
   let pinnedPath = $state<string | null>(pin?.resolvedPath ?? null);
+  let savedAs = pin?.savedAs === true;
   /** Version of the disk content the buffer is based on; every save is conditional on it. */
   let baseVersion = $state<string | null>(pin?.baseVersion ?? null);
   let textEncoding = $state<string | null>(pin?.textEncoding ?? null);
@@ -323,24 +324,31 @@
 
   function publishIdentity() {
     if (!pinnedPath) return;
-    onIdentity?.({ resolvedPath: pinnedPath, baseVersion, textEncoding, newline, mixedNewlines });
+    onIdentity?.({ resolvedPath: pinnedPath, baseVersion, textEncoding, newline, mixedNewlines, ...(savedAs ? { savedAs } : {}) });
   }
+
+  /** Which read counts: one started again when the owner reconnected takes the place of the one before. */
+  let reads = 0;
 
   async function loadFile() {
     if (isSaving) return;
+    const mine = ++reads;
+    if (!isLoading) saveWanted = null;
     isLoading = true;
     error = null;
     // The draft is usable even when its owner or file cannot be read.
     if (!editorView && buffer.content !== null) createEditor(buffer.content);
     if (!sessionId) {
       isLoading = false;
+      saveWanted = null;
       error = 'The editor owner is not connected. Reconnect it, then retry.';
       return;
     }
 
-    const reply = readReply(await readDisk());
-    if (lifetime.signal.aborted) return;
+    const outcome = await readDisk();
+    if (lifetime.signal.aborted || mine !== reads) return;
     isLoading = false;
+    const reply = readReply(outcome);
     if (!reply) return;
 
     const disk = reply.content ?? '';
@@ -351,14 +359,18 @@
     const hadBuffer = buffer.content !== null;
     const wasClean = hadBuffer && !buffer.dirty;
     adoptRead(reply);
-    if (wasClean && buffer.content !== disk) {
+    const replaced = wasClean && buffer.content !== disk;
+    if (replaced) {
       buffer.saved(disk);
       editorView?.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: disk } });
       buffer.content = disk;
     } else {
       buffer.read(disk);
     }
-    const found = hadBuffer && buffer.dirty ? restoredDraftConflict(baseVersion, diskVersion) : null;
+    const moved = hadBuffer ? restoredDraftConflict(baseVersion, diskVersion) : null;
+    const found = buffer.dirty ? moved : null;
+    // The save asked for meanwhile was of a text made before that change: it must not go over it.
+    if (moved || replaced) saveWanted = null;
     if (found) {
       // The baseline stays where the draft was made: nothing is decided until the user chooses.
       conflict = found;
@@ -371,6 +383,7 @@
     if (!editorView) createEditor(buffer.content!);
     publishIdentity();
     onBufferChange?.(buffer.content!, buffer.dirty);
+    await saveIfWanted(reply.isNew === true);
   }
 
   /*
@@ -386,8 +399,8 @@
       return;
     }
     const where = which === 'buffer'
-      ? await saveToComputer({ text: editorView?.state.doc.toString() ?? buffer.content ?? '', name: bufferFileName(filePath) }, sessionId)
-      : await saveToComputer({ path: filePath }, sessionId);
+      ? await saveToComputer({ text: editorView?.state.doc.toString() ?? buffer.content ?? '', name: bufferFileName(targetPath) }, sessionId)
+      : await saveToComputer({ path: targetPath }, sessionId);
     if (where) {
       notificationStore.showToast(which === 'buffer' ? 'Saved your edits to this computer' : 'Saved the file on disk to this computer',
         where, 'success');
@@ -403,7 +416,18 @@
     { label: 'The file on disk (without your edits)', testId: 'editor-save-local-disk', action: () => { void saveLocal('disk'); } }
   ];
 
+  /** The text of a save asked for while a read or another save was still running: written when that ends well. */
+  let saveWanted: string | null = null;
+
+  async function saveIfWanted(fileIsNew = false) {
+    const text = saveWanted;
+    saveWanted = null;
+    if (text === null || !sessionId || readOnly || conflict || (text === buffer.savedContent && !fileIsNew)) return;
+    await writeBuffer(targetPath, baseVersion, 'save', text);
+  }
+
   async function saveFile() {
+    if (editorView && !readOnly && (isSaving || isLoading)) saveWanted = editorView.state.doc.toString();
     if (!editorView || isSaving || isLoading || readOnly || conflict) return;
     if (!sessionId) {
       error = 'The editor owner is not connected. Reconnect it before saving.';
@@ -412,8 +436,12 @@
     // A draft no read has checked yet (its read failed, or it has not happened) is checked now:
     // saving it blind is how a restored draft overwrote a file that had changed while away.
     if (!verified) {
-      await loadFile();
-      if (!verified || conflict || error || lifetime.signal.aborted) return;
+      const text = editorView.state.doc.toString();
+      const read = loadFile();
+      // The read ends in this save, or in the text of a later Ctrl+S.
+      saveWanted = text;
+      await read;
+      return;
     }
     await writeBuffer(targetPath, baseVersion);
   }
@@ -423,13 +451,14 @@
    * an explicit overwrite of an unversioned host, or an older backend, means). A conflict is a
    * result, not an error: nothing was written and the draft stays exactly as it is.
    */
-  async function writeBuffer(path: string, expectedVersion: string | null, mode: 'save' | 'save-as' = 'save') {
-    if (!editorView) return;
+  async function writeBuffer(path: string, expectedVersion: string | null, mode: 'save' | 'save-as' = 'save',
+    content = editorView?.state.doc.toString()) {
+    if (!editorView || content === undefined) return;
     isSaving = true;
+    saveWanted = null;
     error = null;
     saveAsError = null;
 
-    const content = editorView.state.doc.toString();
     // Same as the read: the session id addresses the file, nothing else. The encoding and newline
     // convention are the ones it was read in — CodeMirror hands back LF whatever the file had,
     // and the daemon re-applies them, so a UTF-16 CRLF script stays a UTF-16 CRLF script (B09).
@@ -470,6 +499,7 @@
       return;
     }
     if (mode === 'save-as' || !pinnedPath) pinnedPath = outcome.value.path ?? path;
+    if (mode === 'save-as') savedAs = true;
     baseVersion = outcome.value.version ?? null;
     conflict = null;
     diskContent = null;
@@ -481,6 +511,7 @@
     publishIdentity();
     onBufferChange?.(buffer.content!, buffer.dirty);
     onSave?.(targetPath);
+    await saveIfWanted();
   }
 
   // --- Conflict choices (B04). Each is explicit; none is taken on the user's behalf. -----------
@@ -542,10 +573,13 @@
     saveAsOpen = true;
   }
 
-  /** Write the draft to a NEW file. Never replaces one: a file already there is a refusal. */
+  /**
+   * Write the draft to a NEW file. Never replaces one: a file already there is a refusal. Not while the file
+   * is being read: that read is about the old file, and would end in an editor that is on the new one.
+   */
   async function confirmSaveAs() {
     const path = saveAsPath.trim();
-    if (!path || isSaving) return;
+    if (!path || isSaving || isLoading) return;
     await writeBuffer(path, ABSENT_VERSION, 'save-as');
   }
 
@@ -703,7 +737,7 @@
       onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); saveAsOpen = false; saveAsError = null; editorView?.focus(); } }}>
       <label class="save-as-label" for="file-editor-save-as">Save a new file at</label>
       <input id="file-editor-save-as" class="save-as-input" type="text" bind:value={saveAsPath} spellcheck="false" />
-      <button type="submit" class="conflict-btn save-as-confirm" disabled={isSaving || !saveAsPath.trim()}>Save</button>
+      <button type="submit" class="conflict-btn save-as-confirm" disabled={isSaving || isLoading || !saveAsPath.trim()}>Save</button>
       <button type="button" class="conflict-btn save-as-cancel" onclick={() => { saveAsOpen = false; saveAsError = null; }}>Cancel</button>
       {#if saveAsError}
         <span class="save-as-error">{saveAsError}</span>

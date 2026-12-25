@@ -136,7 +136,8 @@ public sealed partial class SessionServer
 
     private async Task WriteCrashNoteAsync(ManagedProcess p, HostPtyConnection host, PtyHostClient client)
     {
-        var manager = ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault();
+        var manager = ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault() is { } handed
+            ? handed with { WindowHeld = false } : null; // as the terminal's (NoteOf)
         // Its runspace is on another machine: nothing here can give the terminal its session back.
         if (manager?.ConnectionKind == nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote)) return;
 
@@ -193,6 +194,7 @@ public sealed partial class SessionServer
         Activity = p.Activity is { Draft: not null } activity ? activity with { Draft = null } : p.Activity,
         HeldResume = p.HeldResume is { } held ? held.LeftToUser() : null,
         TypedKeys = null,
+        WindowHeld = false, // who held it when the note was written says little about when it is read
     };
 
     /// <summary>

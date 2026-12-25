@@ -4,8 +4,11 @@ using BeagleTerm.Capabilities;
 
 namespace BeagleTerm.SessionServer.Capabilities.Http;
 
-/// <summary>An answer from the store: what it holds, and what it could not read (never fatal).</summary>
-internal sealed record HttpStoreList<T>(IReadOnlyList<T> Items, string? Problem);
+/// <summary>
+/// An answer from the store: what it holds, and what it could not read (never fatal). <c>Unavailable</c>: the file may
+/// be perfectly good and only could not be opened now (locked, no permission), so nothing may be written in its place.
+/// </summary>
+internal sealed record HttpStoreList<T>(IReadOnlyList<T> Items, string? Problem, bool Unavailable = false);
 
 /// <summary>
 /// Why a save or delete was refused, as an allowlisted message; null on success. <c>Redacted</c> names
@@ -26,7 +29,8 @@ internal sealed record HttpStoreOutcome(string? Error, string? Preserved = null,
 /// not read; counts and name lengths are capped on save. Writes are temp + flush + rename, so a
 /// crash leaves the old file or the new one, never half of one. A file that cannot be read is
 /// reported (<c>problem</c>) and nothing breaks; the next save moves it aside as
-/// <c>&lt;name&gt;.bad-&lt;stamp&gt;</c> rather than overwrite what the user had.
+/// <c>&lt;name&gt;.bad-&lt;stamp&gt;</c> rather than overwrite what the user had, and is refused when the file
+/// could not be opened at all or not be moved.
 /// </para>
 /// <para>
 /// A secret's VALUE is refused on save: an environment stores <c>{{secret:NAME}}</c>, and the value is
@@ -44,6 +48,8 @@ internal sealed class HttpClientStore
 
     internal const string CollectionsFile = "collections.json";
     internal const string EnvironmentsFile = "environments.json";
+
+    private const string NotRead = "The saved file could not be read just now; nothing was saved. Try again";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
@@ -103,6 +109,28 @@ internal sealed class HttpClientStore
         return outcome.Error is null && redacted.Count > 0 ? outcome with { Redacted = redacted } : outcome;
     }
 
+    /// <summary>
+    /// Puts one request into a collection, over the one of the same name. The rest of the collection is
+    /// read here: a window's copy of it can be old, or empty when its listing has not arrived.
+    /// </summary>
+    public HttpStoreOutcome SaveRequest(string collection, HttpCollectionItem item)
+    {
+        lock (_gate)
+        {
+            var current = Read<HttpCollection>(CollectionsFile);
+            // Not "an empty collection": the save below reads the file again, and by then it may open.
+            if (current.Unavailable) return new(NotRead);
+            var items = current.Items.FirstOrDefault(c => c.Name == collection)?.Items.ToList() ?? [];
+            var at = items.FindIndex(i => i.Name == item.Name);
+            if (at < 0) items.Add(item);
+            else items[at] = item with { Id = items[at].Id, Folder = item.Folder.Length > 0 ? item.Folder : items[at].Folder };
+            var outcome = SaveCollection(new HttpCollection { Name = collection, Items = items });
+            // The others were saved, and reported, before.
+            var redacted = outcome.Redacted?.Where(r => r.StartsWith($"{item.Name}: ", StringComparison.Ordinal)).ToList();
+            return outcome with { Redacted = redacted is { Count: > 0 } ? redacted : null };
+        }
+    }
+
     public HttpStoreOutcome SaveEnvironment(HttpEnvironment environment)
     {
         if (ValidateName(environment.Name) is { } bad) return new(bad);
@@ -135,7 +163,10 @@ internal sealed class HttpClientStore
         lock (_gate)
         {
             var current = Read<T>(file);
+            if (current.Unavailable) return new(NotRead);
             var preserved = current.Problem is null ? null : MoveAside(file);
+            if (current.Problem is not null && preserved is null)
+                return new($"{file} cannot be read and could not be moved aside; nothing was saved");
             var items = current.Problem is null ? current.Items.ToList() : [];
             var index = items.FindIndex(i => nameOf(i) == nameOf(item));
             if (index >= 0) items[index] = item;
@@ -176,7 +207,7 @@ internal sealed class HttpClientStore
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             ServerLog.Log($"[http] could not read {file}: {ex.GetType().Name}");
-            return new([], $"{file} could not be read");
+            return new([], $"{file} could not be read", Unavailable: true);
         }
     }
 

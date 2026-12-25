@@ -526,7 +526,7 @@ public sealed partial class SessionServer
                 {
                     Id = s.Id, Name = s.Name, Command = s.Command, Cwd = s.Cwd, Pid = s.Pid,
                     MasterFd = master, Pidfd = pidfd, Cols = cols, Rows = rows,
-                    Screen = s.SnapshotForHandover(), ExitCode = s.CollectedExitCode, Host = host,
+                    Screen = s.SnapshotForHandover(), ExitCode = s.CollectedExitCode, Host = host, WindowHeld = s.IsWindowHeld,
                 });
             }
             var handedPipes = new List<HandedProcess>();
@@ -588,6 +588,9 @@ public sealed partial class SessionServer
                 // Their agent slots move to the successor first, so the booking never leaves the queue; what does not
                 // move is given back as each terminal is let go.
                 if (adopterClaimsSlots && pid is { } successor) await _processHandler.HandSlotsToAsync(processes.Concat(pipes), successor).ConfigureAwait(false);
+                // Typed on a connection to this daemon: it is written first, or goes to the successor.
+                if (!await _handoverGate.LetGoAsync(LetGoTimeout).ConfigureAwait(false))
+                    ServerLog.Log($"live-upgrade: a request for a terminal did not finish within {LetGoTimeout.TotalSeconds:0}s");
                 // The successor holds every terminal now. Let go of them without a signal.
                 HandedOver = true;
                 _backlogHandler.Service.Store.LetGo();
@@ -875,6 +878,7 @@ public sealed partial class SessionServer
             var session = new ManagedSession(handed.Id, handed.Name, handed.Command, handed.Cwd,
                 package.SessionConnection(index), Math.Max(1, handed.Cols), Math.Max(1, handed.Rows));
             session.SeedScreen(handed.Screen);
+            if (handed.WindowHeld) session.KeepForWindow();
             if (!_sessionHandler.AdoptHandedOver(session))
                 ServerLog.Log($"live-upgrade: session {handed.Id} was already registered; the handed copy is not adopted");
         }
@@ -951,10 +955,14 @@ public sealed partial class SessionServer
         {
             if (_pendingManagers.TryGetValue(id, out var pending)) handed.Add(pending);
             else if (_sessionManagers.TryGetValue(id, out var sm))
-                handed.Add(new HandedManager(sm.Id, sm.IndexKey, sm.ConnectionKind.ToString(), sm.ConnectionUri, sm.Cwd));
+                handed.Add(new HandedManager(sm.Id, sm.IndexKey, sm.ConnectionKind.ToString(), sm.ConnectionUri, sm.Cwd,
+                    WindowHeld: IsHeldByAWindow(sm.GuardedBy)));
         }
         return handed;
     }
+
+    private bool IsHeldByAWindow(string? holder) => holder == OwnershipGuard.ReturningWindow
+        || holder is not null && _clients.TryGetValue(holder, out var client) && client.IsLiveHolder && (client.IsWindow || client.IsReturningWindow);
 
     /// <summary>
     /// The managers an adopter rebuilds: every one the manifest carried, plus one for each manager id an adopted

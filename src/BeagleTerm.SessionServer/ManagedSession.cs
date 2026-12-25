@@ -88,6 +88,15 @@ internal sealed class ManagedSession : IExitedPtyHolder
     public DateTime LastAttached { get; private set; } = DateTime.UtcNow;
     public string? AttachedClientId => _pump.AttachedClientId;
 
+    /// <summary>What <see cref="OwnershipGuard"/> is asked with (<see cref="PtyOutputPump.GuardedBy"/>).</summary>
+    public string? GuardedBy => _pump.GuardedBy;
+
+    /// <summary>Whether the user's window holds it (<see cref="PtyOutputPump.IsWindowHeld"/>).</summary>
+    internal bool IsWindowHeld => _pump.IsWindowHeld;
+
+    /// <summary>See <see cref="PtyOutputPump.KeepForWindow"/>.</summary>
+    internal void KeepForWindow() => _pump.KeepForWindow();
+
     /// <summary>Decoded bytes currently held in the detach buffer (diagnostics/tests).</summary>
     internal long BufferedBytes => _pump.BufferedBytes;
 
