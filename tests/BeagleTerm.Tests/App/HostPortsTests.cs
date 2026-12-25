@@ -20,7 +20,7 @@ public sealed class HostPortsTests
     {
         var local = new FakeBridgeManager();
         _ports = new HostPorts(new SessionManagerBridgeResolver(local,
-            new TransportResolver(new BridgeManagerSet(new FakeBridgeManager(), new FakeBridgeManager(), local)), _registry), _registry, WorkspaceConnectionManager.Default);
+            new TransportResolver(new BridgeManagerSet(new FakeBridgeManager(), new FakeBridgeManager(), local)), _registry), _registry, new WorkspaceConnectionManager());
     }
 
     private HostPort? FindOn(string uri)
