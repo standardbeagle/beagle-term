@@ -97,6 +97,45 @@ public class DesktopRpcTests : IAsyncLifetime
         Assert.Contains("unsaved text", a.GetProperty("payload").GetString());
     }
 
+    /// <summary>
+    /// A terminal that could be started stays on its desktop, however long its command line: one argument over 4,096
+    /// characters, or more than 256 of them, was refused here and the terminal was gone after a reload.
+    /// </summary>
+    [Fact]
+    public async Task ALongCommandLine_IsKept_ForATerminalOfItsOwnAndForOneInAChatBlock()
+    {
+        var script = new string('A', 100_000);
+        string[] args = ["-EncodedCommand", script, .. Enumerable.Range(0, 1000).Select(i => $"f{i}")];
+        await SendAsync("desktop.create", new { id = "d1" });
+
+        var added = await SendAsync("desktop.addProcess", new { desktopId = "d1", process = new { id = "p1", name = "pwsh", type = "pty", command = "pwsh", args } });
+        var recorded = await SendAsync("desktop.recordAttachment", new
+        {
+            desktopId = "d1", id = "t1", kind = "pty", ownerProcessId = "p1", command = "pwsh -EncodedCommand " + script,
+        });
+
+        Assert.False(added.TryGetProperty("error", out _));
+        Assert.False(recorded.TryGetProperty("error", out _));
+        var d = await DesktopAsync("d1");
+        Assert.Equal(args, d.GetProperty("processes")[0].GetProperty("args").EnumerateArray().Select(a => a.GetString()!));
+        Assert.EndsWith(script, d.GetProperty("attachments")[0].GetProperty("command").GetString());
+    }
+
+    /// <summary>Beyond what can be started (LaunchLimits), a refusal names its reason and what was too long.</summary>
+    [Fact]
+    public async Task ACommandLineNobodyCouldStart_IsRefusedWithItsReason()
+    {
+        var half = new string('A', LaunchLimits.MaxCommandLineChars / 2);
+        await SendAsync("desktop.create", new { id = "d1" });
+
+        var reply = await SendAsync("desktop.addProcess", new { desktopId = "d1", process = new { id = "p1", name = "x", type = "pty", command = "x", args = new[] { half, half } } });
+
+        var data = reply.GetProperty("error").GetProperty("data");
+        Assert.Equal("too-long", data.GetProperty("reason").GetString());
+        Assert.Equal("args", data.GetProperty("field").GetString());
+        Assert.Equal(0, (await DesktopAsync("d1")).GetProperty("processes").GetArrayLength());
+    }
+
     [Fact]
     public async Task DetachThenReattach_KeepsEverything_AndSaysWhatHappened()
     {
