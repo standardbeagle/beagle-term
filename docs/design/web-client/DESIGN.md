@@ -463,7 +463,7 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   service worker, and the phone says that A was closed. A port of its own for each page is the next step.
 - **Whose a cookie is** (`PageCookies`, `docs/states/page-cookies.md`): a cookie does not say which port set it, so those of every other
   program on this computer's name come along. The page's own are the ones its server set, and those whose name first came with one of
-  its requests. Only these go to its server, and only these are expired when B opens. A name that was there when the page opened is
+  its requests. Only these go to its server, and only these are expired when B opens. A name that was there when this or an earlier page opened is
   another program's: it is not passed on and not expired. `Clear-Site-Data: "cookies"` would take all of them, the app's sign-in included.
   - Taken for the page's though it is not: a cookie of another program that is for one path only, that is set while the page is open, or
     that takes a name the page used before.
@@ -474,8 +474,9 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
     a path is not seen when B opens, and B gets it there. The same goes for a script's cookie with the same name and value in a second
     path, and for more than 8 places of one name or 128 names.
   - After a restart of the web host, or when the phone is paired again, nothing is known of what A stored, so it counts as another
-    program's. A dev server that finds its cookie missing sets a new one; one that only a script sets does not reach the server under
-    that name until it is removed in the browser.
+    program's. So does a script's cookie that no request carried before its page was opened again. A dev server that finds its cookie
+    missing sets a new one. One that only a script sets does not reach a server under that name, on any page of this phone, until it is
+    removed in the browser and the web host starts again. With 512 names of others no new script's cookie is passed on.
 - **Not covered: a tab of the page before that is still open.** For the browser it is the same origin as the new page, so its
   scripts can read the new page and send it requests. On the computer two ports are two origins. Close the old tab before
   opening a page with something to protect.
