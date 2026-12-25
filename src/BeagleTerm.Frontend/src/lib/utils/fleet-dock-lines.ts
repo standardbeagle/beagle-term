@@ -276,6 +276,11 @@ export function useWords(what: string, v: number | null | undefined, bookedOnly:
   return Math.round(v ?? 0) ? `${what} ${percentText(v)} booked` : `${what} not measured`;
 }
 
+/** What a sparkline draws: a machine whose use cannot be measured has no point where nothing was booked, or it would read as idle. */
+export function drawnUse(values: ReadonlyArray<number | null>, bookedOnly: boolean | undefined): ReadonlyArray<number | null> {
+  return bookedOnly ? values.map((v) => (Math.round(v ?? 0) ? v : null)) : values;
+}
+
 /** Whether the line's figures leave out unbooked load somewhere on the host (marked `*`). */
 export function usageIncomplete(line: DockHostLine): boolean {
   return !!line.usage && (line.usage.bookedOnly === true || line.usage.partial === true || line.unmeasured.length > 0);

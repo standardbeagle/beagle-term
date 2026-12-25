@@ -5,7 +5,7 @@
    * point the accent, so the eye lands on "now"; a minute no poll answered breaks the line rather than
    * bridging it. Over capacity, a dashed line marks 100% and the scale widens to fit.
    */
-  import { sparklineGeometry, useWords } from '$lib/utils/fleet-dock-lines';
+  import { drawnUse, sparklineGeometry, useWords } from '$lib/utils/fleet-dock-lines';
 
   interface Props {
     values: ReadonlyArray<number | null>;
@@ -24,7 +24,7 @@
 
   let { values, label, now = null, span = '30 min', partial = false, bookedOnly = false, width = 36, height = 12 }: Props = $props();
 
-  const g = $derived(sparklineGeometry(values, width, height));
+  const g = $derived(sparklineGeometry(drawnUse(values, bookedOnly), width, height));
   const over = $derived(g.max > 100);
   const hundredY = $derived(Math.round((height - 1.5 - (100 / g.max) * (height - 3)) * 10) / 10);
   const name = $derived(`${useWords(label, now, bookedOnly)} now${over ? ', over capacity' : ''}${partial ? ', unbooked load not all counted' : ''}; last ${span}`);
