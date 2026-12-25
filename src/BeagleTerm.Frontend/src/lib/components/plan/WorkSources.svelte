@@ -75,7 +75,7 @@
       <ul>
         {#each sources as s (`${s.hostKey} ${s.id}`)}
           <li data-testid="work-source" data-kind={s.kind}>
-            <span>{#if unlisted}<b>{s.projectName}</b> {/if}{nameOf(s)}{unlisted ? `, on ${hostInText(hostLabelOf(s.hostKey))}` : ''}<small data-tone={s.status.lastError ? 'trouble' : 'quiet'}>{s.status.lastError ?? read(s)}</small></span>
+            <span>{#if unlisted}<b>{s.projectName}</b>{' '}{/if}{nameOf(s)}{unlisted ? `, on ${hostInText(hostLabelOf(s.hostKey))}` : ''}<small data-tone={s.status.lastError ? 'trouble' : 'quiet'}>{s.status.lastError ?? read(s)}</small></span>
             {#if planAccess.mayManage}<button type="button" class="plan-btn" aria-label={`Stop importing from ${nameOf(s)}`} onclick={() => stop(s)}>Stop importing</button>{/if}
           </li>
         {/each}
