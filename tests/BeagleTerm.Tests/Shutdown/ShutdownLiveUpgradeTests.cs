@@ -51,6 +51,27 @@ public sealed class ShutdownLiveUpgradeTests
 
     private static string Json(object o) => System.Text.Json.JsonSerializer.Serialize(o);
 
+    /// <summary>
+    /// A live upgrade that was refused after the go-ahead does not come: whoever announced it says so, naming its plan, and the chats'
+    /// queues go on at once. Nobody else ends one that proceeds, and a stop or a restart is under way for good.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AProceedingLiveUpgrade_EndsWhenItsOwnerSaysItDoesNotCome(bool live)
+    {
+        var (planner, host) = Make();
+        host.CanMove();
+        var plan = (await planner.AnnounceAsync(Replace(live))).Plan;
+        Assert.Equal(ShutdownPlanner.StateProceeding, plan.State);
+
+        Assert.Equal("proceeding", planner.Cancel(plan.Id, "window", null).Why);
+        Assert.Equal("proceeding", planner.Cancel(null, "window", null, notComing: true).Why);
+        Assert.Equal("other-plan", planner.Cancel("sd-0", "window", null, notComing: true).Why);
+        Assert.Equal(live, planner.Cancel(plan.Id, "window", null, notComing: true).Cancelled);
+        Assert.Equal(live, planner.Current() is null);
+    }
+
     [Fact]
     public void Preview_OfALiveUpgrade_ListsOnlyWhatIsCutOff_AndCountsWhatMoves()
     {

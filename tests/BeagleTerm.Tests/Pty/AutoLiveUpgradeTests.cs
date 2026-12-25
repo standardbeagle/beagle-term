@@ -473,6 +473,8 @@ public sealed class AutoLiveUpgradeTests
         await AutoLiveUpgrade.RetryAfterRefusalAsync(run.Steps(), CancellationToken.None);
 
         Assert.Equal(overASave ? 1 : 0, run.Upgrades);
+        Assert.Equal(overASave ? 0 : 1, run.Laters); // else offered, as any older server
+        Assert.Equal(1, run.Cancels);
         Assert.Empty(run.Confirmer.Asked);
     }
 

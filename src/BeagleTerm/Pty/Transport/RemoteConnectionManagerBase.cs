@@ -253,6 +253,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// <summary>Keys with an automatic upgrade in progress (one at a time per key: a reconnect storm starts one).</summary>
     private readonly ConcurrentDictionary<string, byte> _autoUpgrades = new();
 
+    /// <summary>Keys whose server is being replaced as the user asked: that replace follows a refusal up when it is over.</summary>
+    private readonly ConcurrentDictionary<string, byte> _upgrading = new();
+
     /// <inheritdoc cref="ISessionBridgeManager.LiveUpgradeStatusChanged"/>
     public event EventHandler<LiveUpgradeStatusEventArgs>? LiveUpgradeStatusChanged;
 
@@ -317,8 +320,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             WaitForChats = (askAfter, ct) => WaitForChatsAsync(key, askAfter, ct),
             CancelPlan = async ct =>
             {
-                if (Connections.TryGetValue(key, out var current))
-                    await current.SendRequestAsync("server.cancelShutdown", new { reason = "the upgrade asks instead" }, ct).ConfigureAwait(false);
+                if (_ownPlans.TryRemove(key, out var plan) && Connections.TryGetValue(key, out var current))
+                    await ShutdownNegotiation.GiveUpAsync((m, a, t) => current.SendRequestAsync(m, a, t), plan, "the upgrade does not come now", ct)
+                        .ConfigureAwait(false);
             },
             StillOlder = () => !(gone |= !Connections.TryGetValue(key, out var current) || current.OlderServer is null),
         };
@@ -356,7 +360,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             return await ShutdownNegotiation.WaitUntilIdleAsync((m, a, t) => attached.SendRequestAsync(m, a, t),
                 "upgrading to a newer build when its agent chats finish their turns", null,
                 m => Console.Error.WriteLine($"[{LogPrefix}] {key}: {m}"), cts.Token,
-                liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled, askAfter: askAfter).ConfigureAwait(false);
+                liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled, askAfter: askAfter, onPlan: id => _ownPlans[key] = id).ConfigureAwait(false);
         }
         finally
         {
@@ -400,6 +404,19 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// </summary>
     public ReplaceFlows Flows { get; set; } = ReplaceFlows.Default;
 
+    /// <summary>The plan this window started on a host, by key: the only one it may end when its upgrade does not come (a plan's id is unique).</summary>
+    private readonly ConcurrentDictionary<string, string> _ownPlans = new();
+
+    /// <summary>
+    /// The server refused a replacement that was to be a live upgrade: over a save it is tried again by itself, else the older server is
+    /// offered. A no-op for a key whose automatic upgrade is still at work, and for one that was upgraded.
+    /// </summary>
+    private void FollowRefusal(string key)
+    {
+        if (Connections.TryGetValue(key, out var kept) && kept.OlderServer is { LiveUpgradeRefused: true } refused)
+            StartAutoUpgrade(key, kept, refused, afterRefusal: true);
+    }
+
     private Action<string?, int, int, bool> DrainReporter(string key, CancellationToken waiting) => (plan, working, needsInput, legacy) =>
     {
         // An answer read as the user kept the server is not a new drain (an older daemon's has no plan id to tell it by).
@@ -415,6 +432,12 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     private void ReportOlderServer(string key, TConn connection, bool actOnAnswer = true)
     {
         if (connection.OlderServer is not { } notice) return;
+        // Refused a moment ago: not offered as a restart before it is known why. Whoever asked for the upgrade follows it up.
+        if (actOnAnswer && notice.LiveUpgradeRefused && ConnectPolicy != RemoteConnectPolicy.AttachOnly)
+        {
+            if (!_upgrading.ContainsKey(key)) FollowRefusal(key);
+            return;
+        }
         // Nobody was asked: upgrade it live if that cuts nothing off, else ask what to do. Not while a replace the user
         // already chose is waiting on this host (its own flow decides), and never twice at once.
         if (notice.Answer == Utilities.ServerReplacementAnswer.UpgradeLiveIfNoImpact)
@@ -468,7 +491,8 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 {
                     outcome = await ShutdownNegotiation.WaitUntilIdleAsync(
                         (m, a, t) => attached.SendRequestAsync(m, a, t), "replaced by a newer build", null, Log, cts.Token,
-                        onDrain: DrainReporter(connectionKey, cts.Token), liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled).ConfigureAwait(false);
+                        onDrain: DrainReporter(connectionKey, cts.Token), liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled,
+                        onPlan: id => _ownPlans[connectionKey] = id).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
                 catch (Exception ex) { Log($"waiting for idle failed: {ex.Message}"); outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
@@ -498,6 +522,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         _replaceApproved[connectionKey] = 0;
         _ = Task.Run(async () =>
         {
+            _upgrading[connectionKey] = 0;
             try
             {
                 // Every terminal on the host is warned first, and the daemon says when to go (its deadline, or every
@@ -505,7 +530,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 // that cannot warn is replaced as before. A cancelled shutdown keeps the server the user was told is older.
                 if (mode != ServerReplaceMode.Immediately
                     && !await ShutdownNegotiation.WaitForGoAheadAsync(attached, "replaced by a newer build", null, Log, CancellationToken.None,
-                        liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled).ConfigureAwait(false))
+                        liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled, onPlan: id => _ownPlans[connectionKey] = id).ConfigureAwait(false))
                 {
                     ReportOlderServer(connectionKey, attached, actOnAnswer: false);
                     return;
@@ -514,8 +539,6 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 RaiseReplacing(connectionKey, attached);
                 await ReplaceBridgeAsync(config).ConfigureAwait(false);
                 Flows.Continue(connectionKey);
-                if (liveOnly && Connections.TryGetValue(connectionKey, out var kept) && kept.OlderServer is { LiveUpgradeRefused: true } refused)
-                    StartAutoUpgrade(connectionKey, kept, refused, afterRefusal: true);
             }
             catch (Exception ex)
             {
@@ -527,7 +550,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             {
                 // Never left armed for a connect the user did not ask for.
                 _replaceApproved.TryRemove(connectionKey, out _);
+                _upgrading.TryRemove(connectionKey, out _);
             }
+            FollowRefusal(connectionKey);
         });
         return true;
     }
@@ -571,6 +596,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         {
             case ShutdownNegotiation.IdleWaitOutcome.Replace:
                 _replaceApproved[connectionKey] = 0;
+                _upgrading[connectionKey] = 0;
                 try
                 {
                     Flows.Replace(connectionKey);
@@ -583,7 +609,12 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 {
                     Console.Error.WriteLine($"[{LogPrefix}] Replacing the older session server on {connectionKey} failed: {ex.Message}");
                 }
-                finally { _replaceApproved.TryRemove(connectionKey, out _); }
+                finally
+                {
+                    _replaceApproved.TryRemove(connectionKey, out _);
+                    _upgrading.TryRemove(connectionKey, out _);
+                }
+                FollowRefusal(connectionKey);
                 break;
             case ShutdownNegotiation.IdleWaitOutcome.Keep:
                 // The user kept the older server (the plan was cancelled): the host is offered again, and what the drain

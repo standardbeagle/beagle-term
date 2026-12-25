@@ -27,13 +27,13 @@ internal static class ShutdownNegotiation
     /// Passed to the daemon as a fact: whether it CAN, and so what its plan waits for and tells each terminal, is its answer.
     /// </param>
     public static Task<bool> WaitForGoAheadAsync(ISessionBridge bridge, string reason, TimeSpan? pollEvery,
-        Action<string>? log, CancellationToken ct, TimeProvider? time = null, bool liveUpgrade = false)
-        => WaitForGoAheadAsync((method, args, token) => bridge.SendRequestAsync(method, args, token), reason, pollEvery, log, ct, time, liveUpgrade);
+        Action<string>? log, CancellationToken ct, TimeProvider? time = null, bool liveUpgrade = false, Action<string>? onPlan = null)
+        => WaitForGoAheadAsync((method, args, token) => bridge.SendRequestAsync(method, args, token), reason, pollEvery, log, ct, time, liveUpgrade, onPlan);
 
     /// <summary>The same, over any way of asking the daemon a question (the seam the tests use).</summary>
     internal static async Task<bool> WaitForGoAheadAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
         string reason, TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null,
-        bool liveUpgrade = false)
+        bool liveUpgrade = false, Action<string>? onPlan = null)
     {
         time ??= TimeProvider.System;
         JsonRpcResponse announce;
@@ -52,6 +52,7 @@ internal static class ShutdownNegotiation
             log?.Invoke("the session server does not take a shutdown announcement (an older build); replacing without a warning");
             return true;
         }
+        ReportPlan(result, onPlan);
         if (!IsPending(result, out var remaining)) return true;
 
         var giveUp = time.GetUtcNow() + remaining + Slack;
@@ -118,9 +119,10 @@ internal static class ShutdownNegotiation
     /// Told what the drain waits on, each time it is read (plan id, working, needs-input, whether this side keeps the wait
     /// for an older daemon): the Drain phase of the window's replace flow (<see cref="ReplaceFlows"/>).
     /// </param>
+    /// <param name="onPlan">Told the id of a plan this announce STARTED, for <see cref="GiveUpAsync"/>; not of one it joined.</param>
     internal static async Task<IdleWaitOutcome> WaitUntilIdleAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
         string reason, TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null,
-        Action<string?, int, int, bool>? onDrain = null, bool liveUpgrade = false, TimeSpan? askAfter = null)
+        Action<string?, int, int, bool>? onDrain = null, bool liveUpgrade = false, TimeSpan? askAfter = null, Action<string>? onPlan = null)
     {
         time ??= TimeProvider.System;
         var every = pollEvery ?? IdlePollEvery;
@@ -155,10 +157,24 @@ internal static class ShutdownNegotiation
             log?.Invoke("the session server refused the when-idle replace; nothing replaced");
             return IdleWaitOutcome.Abandoned;
         }
+        ReportPlan(result, onPlan);
         if (Flag(result, "proceeding")) return IdleWaitOutcome.Replace;
         if (!Flag(result, "pending")) return IdleWaitOutcome.Keep;
         ReportDrain(result, onDrain);
         return await PollPlanAsync(send, every, log, ct, time, onDrain, stopWhenOverdue: askAfter is not null).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The replacement this side announced does not come after all: its plan ends, also one that proceeds, or the daemon would hold
+    /// the chats' queues for it. Only that plan, by its id: another one is somebody else's.
+    /// </summary>
+    internal static Task GiveUpAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send, string planId, string reason, CancellationToken ct)
+        => send("server.cancelShutdown", new { id = planId, reason, notComing = true }, ct);
+
+    private static void ReportPlan(JsonElement announced, Action<string>? onPlan)
+    {
+        if (onPlan is null || Flag(announced, "alreadyPending")) return;
+        if (announced.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String) onPlan(id.GetString()!);
     }
 
     /// <summary>The plan's id and what it waits on, off an announce or a status reply (the plan, or its top level).</summary>

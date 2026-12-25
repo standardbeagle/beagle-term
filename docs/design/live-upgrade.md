@@ -300,8 +300,9 @@ The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transpo
   A live preview says so as `notSaved`, in words for the user: what the daemon knows to be unsaved now, or, for a file it can only judge by
   trying, the last refusal, for a minute and then twice as long each time, up to half an hour. The window then asks nothing, because a
   restart would lose what is not saved. The tag reads "upgrade waiting" with the reason (`phase: waitingForSave`, said again every minute),
-  the preview is read every minute, and once `notSaved` is gone the sequence starts over by itself, after hours or days. A plan that waited
-  for chats is taken back first, so their queues go on. An upgrade the user agreed to and the daemon refused for this goes on the same way.
+  the preview is read every minute, and once `notSaved` is gone the sequence starts over by itself, after hours or days. The plan this
+  window announced is ended first, by its id and also when it already proceeds (`server.cancelShutdown {id, notComing: true}`), so the
+  chats' queues go on; a plan somebody else announced is left alone. A remote host is not offered as a restart meanwhile. An upgrade the user agreed to and the daemon refused for this goes on the same way.
   An older daemon says no `notSaved`, and its refusal is a question as before.
 - **Escape hatch.** `BEAGLE_UPGRADE_ASK=always` restores the question for every upgrade (remote: the
   connect-time question as before; local: the impact question even when nothing is cut). A headless

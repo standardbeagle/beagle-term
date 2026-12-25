@@ -90,6 +90,20 @@ public sealed class ShutdownNegotiationTests
         Assert.True(await Run(d));
     }
 
+    /// <summary>The window ends the plan it started when its upgrade does not come, by its id; a plan it only joined is another's.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnlyAPlanStartedHere_IsKnownForTakingBack(bool joined)
+    {
+        var plans = new List<string>();
+        var d = new Daemon(Ok($$"""{"id":"sd-1","pending":false,"proceeding":true,"alreadyPending":{{(joined ? "true" : "false")}}}"""));
+        Assert.True(await ShutdownNegotiation.WaitForGoAheadAsync(d.Send, "r", null, null, CancellationToken.None, onPlan: plans.Add));
+        Assert.Equal(ShutdownNegotiation.IdleWaitOutcome.Replace,
+            await ShutdownNegotiation.WaitUntilIdleAsync(d.Send, "r", null, null, CancellationToken.None, onPlan: plans.Add));
+        Assert.Equal(joined ? "" : "sd-1,sd-1", string.Join(",", plans));
+    }
+
     // ---- replace when idle -------------------------------------------------------------------------------
 
     /// <summary>A daemon that answers by method, each method's answers in turn (the last repeats).</summary>

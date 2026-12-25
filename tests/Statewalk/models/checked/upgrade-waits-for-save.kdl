@@ -7,11 +7,14 @@
 // a restart for this reason, which would lose what is not saved. A lost connection ends the wait; the next connection's own check
 // begins again.
 //
+// An upgrade may first wait for chats in the middle of a turn. The server then holds every chat's queue for it, so the window that
+// announced it says that it does not come (`notComing` in server.cancelShutdown) before it waits for the save.
+//
 // Left out: whatever else can stand in the way of an upgrade (AutoLiveUpgradeTests), the chats' queues, which go on meanwhile
 // (chat-queue-save.kdl), and time: a file the server only knows to be bad by trying is tried after a minute, then after twice as long
 // each time, up to half an hour.
 // The unprotected variants: unprotected/upgrade-waits-for-save.kdl refuses without a word on the tag, and -once does not try again: an
-// old server then stays although everything is saved.
+// old server then stays although everything is saved. -held.kdl leaves the queues held meanwhile.
 model "upgrade-waits-for-save"
 fixture "an-older-server-with-queued-prompts"
 
@@ -43,11 +46,31 @@ machine "Upgrade" {
         move from="Wanted" to="Done"
         roles "window"
         requires "not (save is Failing)" bound=#true
+        requires "queues is Go" bound=#true
+    }
+    action "wait-for-chats" description="a chat is in the middle of a turn: the window announces the upgrade and waits for the turn to end" {
+        move from="Wanted" to="Wanted"
+        roles "window"
+        effect instance="queues" from="Go" to="Held"
+    }
+    action "upgrade-after-the-wait" description="the turns have ended, and the server hands everything to the new one" {
+        move from="Wanted" to="Done"
+        roles "window"
+        requires "not (save is Failing)" bound=#true
+        effect instance="queues" from="Held" to="Go"
+    }
+    action "refused-after-the-wait" description="the same, refused: the window says that the upgrade does not come now" {
+        move from="Wanted" to="Waits"
+        roles "window"
+        requires "save is Failing" bound=#true
+        effect instance="queues" from="Held" to="Go"
+        effect instance="tag" from="Plain" to="SaysWhy"
     }
     action "refused" description="the server refuses, or says beforehand that it would" {
         move from="Wanted" to="Waits"
         roles "window"
         requires "save is Failing" bound=#true
+        requires "queues is Go" bound=#true
         effect instance="tag" from="Plain" to="SaysWhy"
     }
     action "try-again" description="the server says that everything is saved" {
@@ -72,4 +95,11 @@ machine "Tag" {
     instance "tag"
 }
 
+machine "Queues" {
+    state "Go" initial=#true terminal=#true observe="a prompt queued in a chat goes when its turn comes"
+    state "Held" observe="no queued prompt is sent, because an upgrade was announced"
+    instance "queues"
+}
+
 invariant "a-wait-is-said" "upgrade is Waits => tag is SaysWhy"
+invariant "a-wait-holds-no-queue" "upgrade is Waits => queues is Go"

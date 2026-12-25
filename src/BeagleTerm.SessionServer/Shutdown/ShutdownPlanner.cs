@@ -767,14 +767,19 @@ internal sealed class ShutdownPlanner : IDisposable
     // ---- cancel -------------------------------------------------------------------------------------------
 
     /// <summary>Ends a pending plan. A plan already proceeding is not cancellable: the stop is under way.</summary>
-    public (bool Cancelled, string? Why, string? Id) Cancel(string? id, string by, string? reason)
+    /// <param name="notComing">
+    /// The replacer itself says that it does not come after all, naming its plan: a live upgrade that proceeds ends then, rather
+    /// than hold every chat's queue for <see cref="ProceedingHold"/>. Nobody was told to park for one.
+    /// </param>
+    public (bool Cancelled, string? Why, string? Id) Cancel(string? id, string by, string? reason, bool notComing = false)
     {
         Plan plan;
         lock (_gate)
         {
             if (_plan is null) return (false, "none-pending", null);
             if (!string.IsNullOrEmpty(id) && id != _plan.Id) return (false, "other-plan", _plan.Id);
-            if (_plan.State != StatePending) return (false, "proceeding", _plan.Id);
+            if (_plan.State != StatePending && !(notComing && id == _plan.Id && _plan is { Live: true, Action: ActionReplace }))
+                return (false, "proceeding", _plan.Id);
             plan = _plan;
             _plan = null;
         }

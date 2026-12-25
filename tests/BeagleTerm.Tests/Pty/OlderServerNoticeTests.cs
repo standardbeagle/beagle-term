@@ -170,6 +170,34 @@ public class OlderServerNoticeTests
         Assert.Null(connection.OlderServer);
     }
 
+    /// <summary>
+    /// A live upgrade the server refused. Over a save, a restart is not offered: it would lose what is not saved, and the upgrade runs by
+    /// itself later. For any other reason the older server is offered, once.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARefusedLiveUpgrade_IsOfferedAsARestart_OnlyWhenNoSaveWasWhy(bool overASave)
+    {
+        using var manager = new FakeHostManager();
+        var offered = 0;
+        var settled = new TaskCompletionSource<LiveUpgradePhase?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.OlderServerAttached += (_, _) => { Interlocked.Increment(ref offered); settled.TrySetResult(null); };
+        manager.LiveUpgradeStatusChanged += (_, e) => { if (e.Phase == LiveUpgradePhase.WaitingForSave) settled.TrySetResult(e.Phase); };
+        manager.Host = c =>
+        {
+            c.RefusesTheUpgrade(_ => overASave
+                ? new { total = 0, liveUpgrade = true, noImpact = true, notSaved = "the disk is full" }
+                : new { total = 0, liveUpgrade = true, noImpact = true });
+            return Task.CompletedTask;
+        };
+
+        await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+
+        Assert.Equal(overASave ? LiveUpgradePhase.WaitingForSave : (LiveUpgradePhase?)null, await settled.Task.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal(overASave ? 0 : 1, offered);
+    }
+
     [Fact]
     public void ReplaceOlderServer_ForAKeyNobodyOwns_DoesNothing()
     {

@@ -66,6 +66,7 @@ public sealed partial class SessionServer
         {
             var outcome = await UpgradeCoreAsync(startAdopter, ct).ConfigureAwait(false);
             if (!outcome.Upgraded && outcome.Stage == SaveStage) RefusedOverSave(outcome.Reason);
+            else _saveRefusal = null; // not over a save: the next such refusal is a first one again
             if (outcome.Upgraded || outcome.Stage != RequestsStage || attempt == MaxRequestTries) return outcome;
             var waiting = System.Diagnostics.Stopwatch.StartNew();
             if ((await Task.WhenAll(_handoverGate.OverdueDoneAsync(left), BacklogSettledAsync(left)).WaitAsync(ct).ConfigureAwait(false)).Contains(false))

@@ -1,4 +1,7 @@
+using System.Text.Json;
+using System.Threading.Channels;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.Tests.Helpers;
 
@@ -28,6 +31,20 @@ internal sealed class FakeHostConnection(string host) : RemoteConnectionBase
     protected override Exception BridgeVerifyFailure(string message) => new IOException(message);
     protected override bool OnDisconnecting(TransportDisconnectedEventArgs e) { _connected = false; return true; }
     protected override Task<bool?> ProbeSocketAliveAsync(CancellationToken ct) => Task.FromResult<bool?>(null);
+    /// <summary>Its server refuses the live upgrade this connect came for, and answers each request with <paramref name="answer"/>.</summary>
+    public void RefusesTheUpgrade(Func<string, object> answer)
+    {
+        var replies = Channel.CreateUnbounded<string>();
+        _bridge = new SessionBridge(async ct => await replies.Reader.ReadAsync(ct), (line, _) =>
+        {
+            if (JsonRpcProtocol.TryParseRequest(line) is { Id: not null } request)
+                replies.Writer.TryWrite(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = request.Id, result = answer(request.Method) }));
+            return Task.CompletedTask;
+        }, host);
+        _bridge.StartReading();
+        RecordFailedUpgrade("new-build", "the session server could not be upgraded live", liveRefused: true);
+    }
+
     public void Drop() => OnBridgeDisconnected(this, new TransportDisconnectedEventArgs("asleep"));
 }
 

@@ -46,7 +46,10 @@ internal sealed record AutoLiveUpgradeSteps(
     /// </summary>
     public Func<TimeSpan, CancellationToken, Task<ShutdownNegotiation.IdleWaitOutcome>>? WaitForChats { get; init; }
 
-    /// <summary>Takes back the pending plan a <see cref="WaitForChats"/> started (<c>server.cancelShutdown</c>). Best effort.</summary>
+    /// <summary>
+    /// Ends the plan this upgrade started, if it did, pending or proceeding (<see cref="ShutdownNegotiation.GiveUpAsync"/>); never another's.
+    /// Best effort.
+    /// </summary>
     public Func<CancellationToken, Task>? CancelPlan { get; init; }
 
     /// <summary>
@@ -87,10 +90,19 @@ internal static class AutoLiveUpgrade
         while (await RunOnceAsync(s, ct).ConfigureAwait(false) && await WaitForSaveAsync(s, ct).ConfigureAwait(false)) { }
     }
 
-    /// <summary>An upgrade the user agreed to was refused: when that was over a save, it is tried again by itself as any other.</summary>
+    /// <summary>
+    /// An upgrade the user agreed to was refused: when that was over a save, it is tried again by itself as any other; else the older
+    /// server is offered as it was.
+    /// </summary>
     public static async Task RetryAfterRefusalAsync(AutoLiveUpgradeSteps s, CancellationToken ct)
     {
-        if ((await PreviewLiveAsync(s, ct).ConfigureAwait(false))?.NotSaved is not null) await RunAsync(s, ct).ConfigureAwait(false);
+        if ((await PreviewLiveAsync(s, ct).ConfigureAwait(false))?.NotSaved is not null)
+        {
+            await RunAsync(s, ct).ConfigureAwait(false);
+            return;
+        }
+        await TakeBackAsync(s, ct).ConfigureAwait(false);
+        s.Later();
     }
 
     private static async Task<UpgradeImpact?> PreviewLiveAsync(AutoLiveUpgradeSteps s, CancellationToken ct)
@@ -104,7 +116,7 @@ internal static class AutoLiveUpgrade
     /// <summary>Says what is not saved until it is. False when there is no older server to upgrade here any more.</summary>
     private static async Task<bool> WaitForSaveAsync(AutoLiveUpgradeSteps s, CancellationToken ct)
     {
-        // A plan still pending would hold the chats' queues all this time.
+        // A plan still in force would hold the chats' queues meanwhile.
         await TakeBackAsync(s, ct).ConfigureAwait(false);
         var why = "something could not be saved";
         var said = false;
@@ -178,6 +190,7 @@ internal static class AutoLiveUpgrade
             case LiveUpgradeAttemptOutcome.Refused:
                 if ((await PreviewLiveAsync(s, ct).ConfigureAwait(false))?.NotSaved is not null) return true;
                 // Kept serving, on the old build. A restart would cut off everything it holds: that is a question.
+                await TakeBackAsync(s, ct).ConfigureAwait(false);
                 s.Status(LiveUpgradePhase.Failed, attempt.Why);
                 var impact = await ReadImpactAsync(s, live: false, ct).ConfigureAwait(false);
                 await AskAsync(s, impact, attempt.Why ?? "it could not be upgraded live", liveOnly: false, ct).ConfigureAwait(false);
