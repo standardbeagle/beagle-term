@@ -253,6 +253,37 @@ public class ClientDispatchSchedulerTests
         Assert.Equal(1, capacity.Slots.CurrentCount);
     }
 
+    /// <summary>A program that waits keeps its slot for as long as it waits: enough of them must not leave a window without one.</summary>
+    [Fact]
+    public async Task WithEveryOtherSlotTaken_AWindowsRequestRuns()
+    {
+        var capacity = new DispatchCapacity(maxExecuting: 1);
+        var programs = new ClientDispatchScheduler(_ => { }, capacity);
+        var window = new ClientDispatchScheduler(_ => { }, capacity);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            foreach (var kind in new[] { PlaceKind.Wait, PlaceKind.Call })
+            {
+                var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                await programs.RunAsync(null, () => { started.TrySetResult(); return release.Task; }, CancellationToken.None,
+                    serverSlots: capacity.SlotsFor(kind));
+                await started.Task.WaitAsync(TestTimeouts.Hang);
+            }
+
+            var ran = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await window.RunAsync(null, () => { ran.TrySetResult(); return Task.CompletedTask; }, CancellationToken.None,
+                serverSlots: capacity.SlotsFor(PlaceKind.Window));
+            await ran.Task.WaitAsync(TestTimeouts.Hang);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await programs.DrainAsync(TestTimeouts.Hang);
+            await window.DrainAsync(TestTimeouts.Hang);
+        }
+    }
+
     [Fact]
     public async Task ServerCapacityIsPerInstance_NotShared()
     {

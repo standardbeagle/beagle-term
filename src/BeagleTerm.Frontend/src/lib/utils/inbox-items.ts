@@ -27,7 +27,7 @@ import { waitsForAnswerTo } from './ask-text';
 
 // --- The model (§2.4) ---------------------------------------------------------------------------
 
-export type InboxRequestKind = 'credential' | 'replace' | 'held';
+export type InboxRequestKind = 'credential' | 'replace' | 'held' | 'secret';
 export type InboxNoticeKind = 'daemon-stopped' | 'older-server' | 'daemon-restarted' | 'replace-when-idle';
 
 export type InboxItem =
@@ -57,6 +57,8 @@ export type InboxAct =
   | { act: 'answer-interview'; ownerProcessId: string; surfaceId: string }
   | { act: 'answer-in-chat'; ref: ActivateRef }
   | { act: 'show-dialog'; requestId: string }
+  /** Put "Use this secret on this host?" back on screen. */
+  | { act: 'ask-secret'; hostKey: string }
   | { act: 'reconnect'; hostKey: string }
   | { act: 'replace-now'; hostKey: string }
   | { act: 'replace-all'; hostKeys: string[] }
@@ -265,6 +267,15 @@ export interface InboxProjectNotice {
 /** The longest reply line a review row carries; the rest is in the terminal. */
 const OUTCOME_SAID_MAX = 140;
 
+export interface InboxSecret {
+  connectionKey: string;
+  name: string;
+  denied: boolean;
+  since: number;
+  /** The question it was last part of. */
+  ask: string;
+}
+
 export interface InboxSources {
   /** Open desktops, in the user's order. */
   desktops: readonly InboxDesktop[];
@@ -285,6 +296,10 @@ export interface InboxSources {
   replaces: readonly InboxReplace[];
   /** The replace-server dialog is up (§3.6: not put off with Decide later). */
   replaceDialogOpen: boolean;
+  /** Secrets a connected host waits for because the user has not answered whether it may have them. */
+  secrets?: readonly InboxSecret[];
+  /** Hosts whose secret question is on screen. */
+  secretDialogs?: readonly string[];
   hosts: readonly InboxHost[];
   unowned: readonly InboxUnowned[];
   daemonStops: readonly InboxDaemonStop[];
@@ -717,6 +732,34 @@ export function buildInbox(src: InboxSources): InboxLists {
       open: src.replaceDialogOpen || behindCredential ? null : { act: 'show-dialog', requestId: r.requestId },
       hostLine: hostLineOf(r.connectionKey),
       foldedNeeds: takeFolded(r.connectionKey)
+    });
+  }
+
+  // A secret question that left the screen unanswered: one card per question. A "no" is an answer, so it asks for nothing.
+  const secretAsks = new Map<string, InboxSecret[]>();
+  for (const s of src.secrets ?? []) if (!s.denied) secretAsks.set(s.ask, [...(secretAsks.get(s.ask) ?? []), s]);
+  for (const [askId, secrets] of secretAsks) {
+    const names = secrets.map((s) => s.name).sort();
+    const hostKey = secrets[0].connectionKey;
+    const key = `secret:${askId}`;
+    if (src.isCleared?.(key)) continue;
+    const host = labelOf(hostKey) ?? hostKey;
+    const onScreen = src.secretDialogs?.includes(hostKey) ?? false;
+    const ask: InboxAct | null = onScreen ? null : { act: 'ask-secret', hostKey };
+    needs.push({
+      clear: { act: 'clear-local', askKey: key },
+      key,
+      item: { kind: 'request', key, request: 'secret', requestId: key, hostKey },
+      section: 'needs',
+      // The host is the second line's: after a long name it was cut off here. That line is short too, so a long host fits beside a wide font.
+      title: names.length === 1 ? `Use ${names[0]}?` : `Use ${names.length} secrets?`,
+      orb: 'needs',
+      phrases: [`${host} is waiting`, ...(names.length > 1 ? [names.join(', ')] : [])],
+      where: [], // the line above names the host
+      status: onScreen ? 'Dialog open' : undefined,
+      since: Math.min(...secrets.map((s) => s.since)),
+      act: ask,
+      open: ask
     });
   }
 

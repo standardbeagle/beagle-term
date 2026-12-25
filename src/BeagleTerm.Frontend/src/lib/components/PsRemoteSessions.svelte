@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { planView } from '$lib/stores/plan-view.svelte';
   import { sameRemoteEndpoint } from '$lib/utils/psremote-options';
 
   /**
@@ -74,6 +75,8 @@
     const { desktopStore } = await import('$lib/stores/desktop.svelte');
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
+    // The settings were opened over a planning page, say: it would hide the session.
+    planView.close();
     desktopStore.createAndConnectProcess(desktopId, 'psremote', s.uri, `${s.name} (${hostLabel})`, { byUser: true });
   }
 
