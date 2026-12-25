@@ -258,8 +258,8 @@
   });
   // A planning page lies over the desktop: going to another one takes it away.
   $effect(() => {
-    void desktopStore.activeDesktopId;
-    untrack(() => planView.close());
+    const id = desktopStore.activeDesktopId;
+    untrack(() => planView.noteDesktop(id));
   });
 
   let isEmptyDesktop = $derived(
@@ -1526,7 +1526,13 @@
     />
   {/if}
   {#if addWork.isOpen}
-    {#await loadAddWork() then { default: AddWork }}<AddWork />{/await}
+    {#await loadAddWork() then { default: AddWork }}<AddWork />
+    {:catch}
+      <div class="add-failed" role="alert">
+        <p>The form for adding work could not be shown.</p>
+        <button type="button" onclick={() => addWork.close()}>Close</button>
+      </div>
+    {/await}
   {/if}
   {#if newDesktop.asking}
     <NewDesktopPrompt defaultName={newDesktop.asking.defaultName} startsOn="Starts on this computer · ps-bash. Change it from its console."
@@ -1695,6 +1701,7 @@
 
   .desktops-row.covered { visibility: hidden; }
 
+  .add-failed { position: fixed; inset: 0; z-index: 60; display: grid; place-content: center; justify-items: center; gap: 8px; background: var(--surface-base); }
   .plan-failed { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px; background: var(--surface-base); }
 
   .desktops-row {
