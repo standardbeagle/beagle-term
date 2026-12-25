@@ -1,7 +1,8 @@
 // e2e: linux
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
-import { addDesktop, closeDockedProcesses, leaveOneShell, tabs, textarea, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/index';
+import { addDesktop, closeDockedProcesses, leaveOneShell, tabs, textarea } from '../fixtures/index';
+import { waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 
 /**
  * A terminal without a box on screen (docked, or on another desktop) waits for the browser to report one instead of
