@@ -88,10 +88,9 @@ describe('several hosts, one window', () => {
     expect(mergeMachines(s.machines).find((m) => m.name.toLowerCase() === 'cellar')).toMatchObject({ hostKey: LOCAL, scheduled: true });
   });
 
-  it('shows an account once, as it was read last', () => {
+  it('shows each host\'s accounts, with the host: an equal name does not prove an equal account', () => {
     const list = mergeAccounts(scenes.normal().accounts);
-    expect(list.map((a) => a.id)).toEqual(['claude-main', 'codex', 'gemini']);
-    expect(list[0]).toMatchObject({ leftPct: 23, state: 'ok' });
+    expect(list.map((a) => [a.id, a.hostLabel])).toEqual([['claude-main', 'This PC'], ['codex', 'This PC'], ['gemini', 'This PC'], ['claude-on-cellar', 'cellar']]);
     const both = mergeAccounts([host({ at: NOW, daemonInstanceId: 'a', available: true, text: null, accounts: [account('x', 'one', 'X'), account('x', 'two', 'X')] })]);
     expect(both).toHaveLength(2);
   });
@@ -100,6 +99,38 @@ describe('several hosts, one window', () => {
     expect(backlogLines(scenes.normal().backlog).map((l) => l.hostLabel)).toEqual(['This PC', 'cellar']);
     expect(silentHosts(scenes.hostAway().overview)).toMatchObject([{ hostLabel: 'cellar', text: 'The host did not answer in time', older: false }]);
     expect(silentHosts(scenes.olderHost().overview)[0]).toMatchObject({ older: true });
+  });
+
+  it('does not count twice what one host did not list, and says the number is the least', () => {
+    const s = scenes.normal();
+    const [here, there] = s.overview.map((h) => h.result!.projects[0]);
+    // The second host has the same pieces and more, but lists one of them.
+    there.piecesTotal = 6;
+    there.counts = { ...there.counts, running: 1, queued: 1, unattended: 4 };
+    const p = mergeOverviews(s.overview)!.projects[0];
+    expect(p.piecesTotal).toBe(6);
+    expect(p.counts).toMatchObject({ running: 1, queued: 1 });
+    // Listed in full where it runs, so that number is exact; the others are not.
+    expect(p.counts.atLeast).toEqual(['queued', 'unattended', 'piecesTotal']);
+    // Up to 2 of the 4 nobody is on there may be the pieces this host has somebody on.
+    expect(p.counts.unattended).toBe(Math.max(here.counts.unattended, 4 - (here.piecesTotal - here.counts.unattended)));
+
+    // A host with nothing of its own open can have none of them twice.
+    here.pieces = []; here.piecesTotal = 0; here.counts = { ...here.counts, running: 0, queued: 0, unattended: 0 };
+    const alone = mergeOverviews(s.overview)!.projects[0];
+    expect(alone.piecesTotal).toBe(6);
+    expect(alone.counts.atLeast).toEqual([]);
+  });
+
+  it('believes a host that answers before one that is silent now', () => {
+    const s = scenes.normal();
+    const id = 'branch:fix/slow-login';
+    s.overview[1].result!.projects[0].pieces = [piece(id, 'Faster first sign-in', { stage: stage('branch', 'working') })];
+    const stageOf = () => mergeOverviews(s.overview)!.projects[0].pieces.find((p) => p.id === id)!;
+    expect(stageOf()).toMatchObject({ hostKey: SECOND, stage: { state: 'working' } });
+    s.overview[1].error = 'The host is not connected';
+    expect(stageOf()).toMatchObject({ hostKey: LOCAL });
+    expect(stageOf().onHosts).toMatchObject([{ hostKey: LOCAL }, { hostKey: SECOND, old: true }]);
   });
 });
 
@@ -114,6 +145,24 @@ describe('times', () => {
     expect(rangeText(NOW + 6 * HOUR, NOW + 18 * HOUR, NOW)).toBe('21:20 to tomorrow 09:20');
     expect(rangeText(NOW + HOUR, NOW + HOUR + MIN, NOW)).toBe('16:20');
     expect(whenText(NOW + 2 * DAY, NOW)).toBe('Fri 15:20');
+  });
+
+  it('knows tomorrow where the clock changes', () => {
+    useFormats({ locale: 'en-GB', timeZone: 'Europe/Berlin', hourCycle: 'h23', firstDay: 1 });
+    // Sunday 29 March 2026 has 23 hours there, Sunday 25 October 25.
+    const saturday = Date.UTC(2026, 2, 28, 22, 30); // 23:30
+    expect(whenText(Date.UTC(2026, 2, 29, 21, 45), saturday)).toBe('tomorrow 23:45');
+    expect(whenText(Date.UTC(2026, 2, 29, 22, 15), saturday)).toBe('Mon 00:15');
+    const sunday = Date.UTC(2026, 9, 24, 22, 10); // 00:10
+    expect(whenText(Date.UTC(2026, 9, 25, 23, 30), sunday)).toBe('tomorrow 00:30');
+    expect(whenText(Date.UTC(2026, 9, 25, 22, 30), sunday)).toBe('23:30');
+  });
+
+  it('does not round what is ahead into the past', () => {
+    const now = NOW + 2 * MIN; // 15:22
+    expect(likelyText(range(now - HOUR, now + MIN), now)).toBe('by 15:30');
+    expect(likelyText(range(now + MIN, null), now)).toBe('not before 15:30');
+    expect(rangeText(now + MIN, now + HOUR, now)).toBe('15:30 to 16:20');
   });
 
   it('does not promise what is already past', () => {

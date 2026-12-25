@@ -76,6 +76,26 @@ describe('the frame', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('keeps the keyboard on "Read again" while it reads, and reads once', async () => {
+    let done!: () => void;
+    const onRefresh = vi.fn(() => new Promise<void>((r) => { done = r; }));
+    show(PlanFrame, { title: 'Projects', onRefresh, children: text('<p>page</p>'), sources: [{ id: 'a', label: 'GitHub', state: 'ok', text: 'read 2 min ago' }] });
+    const again = one<HTMLButtonElement>('.sources button')!;
+    again.focus();
+    again.click();
+    flushSync();
+    expect(again.textContent).toBe('Reading');
+    expect(again.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(again);
+    again.click();
+    expect(onRefresh).toHaveBeenCalledOnce();
+    done();
+    await tick();
+    await tick();
+    flushSync();
+    expect(again.textContent).toBe('Read again');
+  });
+
   it('says where its data is from, with a state that is not only a colour', () => {
     show(PlanFrame, { title: 'Projects', children: text('<p>page</p>'), sources: [
       { id: 'a', label: 'GitHub', state: 'ok', text: 'read 2 min ago' }, { id: 'b', label: 'bench', state: 'error', text: 'did not answer' },

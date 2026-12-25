@@ -310,6 +310,6 @@ export function parseUndo(v: unknown): BacklogUndo | null {
 export function parseHosts<T>(v: unknown, parse: (result: unknown) => T): PlanHost<T>[] {
   return list(obj(v).hosts, (h) => (typeof h.hostKey !== 'string' ? null : {
     hostKey: h.hostKey, label: str(h.label) || h.hostKey, kind: str(h.kind), result: isObj(h.result) ? parse(h.result) : null,
-    error: strOrNull(h.error), unsupported: h.unsupported === true
+    error: strOrNull(h.error), unsupported: h.unsupported === true, ...(h.away === true ? { away: true } : {})
   }));
 }

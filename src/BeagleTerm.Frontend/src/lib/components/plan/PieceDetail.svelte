@@ -17,9 +17,9 @@
   const said = $derived(stageWords(piece.stage, now));
   const done = $derived(finishWords(piece, now));
   const started = $derived(piece.finish?.startedAt ?? null);
-  /** Which account an agent uses is not known; where there is only one of its kind, it is that one's limit that can stop it. */
+  /** Which account an agent uses is not known; where its host has only one of its kind, it is that one's limit that can stop it. */
   const risks = $derived([...new Set(piece.terminals.map((t) => t.agent).filter((a) => a !== null))].flatMap((agent) => {
-    const own = accounts.filter((a) => a.provider === agent);
+    const own = accounts.filter((a) => a.provider === agent && piece.onHosts.some((h) => h.hostKey === a.hostKey));
     const words = own.length === 1 ? emptyWords(own[0], now) : null;
     return words ? [`${own[0].name}: ${words.charAt(0).toLowerCase()}${words.slice(1)}`] : [];
   }).sort(compareNames));

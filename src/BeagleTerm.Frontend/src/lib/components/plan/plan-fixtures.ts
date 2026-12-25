@@ -245,7 +245,8 @@ function normal(): PlanScene {
     ],
     accounts: [
       host(accounts([CLAUDE, CODEX, GEMINI])),
-      second(accounts([{ ...CLAUDE, state: 'old', asOf: NOW - 3 * HOUR, leftPct: 48 }], { daemonInstanceId: 'daemon-b' }))
+      // The same sign-in there: every daemon makes its own id for it.
+      second(accounts([{ ...CLAUDE, id: 'claude-on-cellar', asOf: NOW - 3 * MIN }], { daemonInstanceId: 'daemon-b' }))
     ],
     backlog: [host(backlog(LINE())), second(backlog([], { host: 'cellar', order: 'order-b', usual: [], runs: 0 }))],
     work: {
