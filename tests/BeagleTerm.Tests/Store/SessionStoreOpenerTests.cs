@@ -339,19 +339,27 @@ public sealed class SessionStoreOpenerTests : IDisposable
     }
 
     [Fact]
-    public void AnOlderDatabase_IsCopiedBeforeItsSchemaChanges_WhateverTheDailyCopySays_AndOnlyThen()
+    public void AnOlderDatabase_IsCopiedBeforeItsSchemaChanges_ApartFromTheDailyCopies_AndOnlyThen()
     {
         using var old = SessionStoreFixture.AtSchemaVersion(23);
-        Assert.Equal(StoreCopies.Outcome.Copied, StoreCopies.TakeIfDue(old.DbPath, DateTimeOffset.UtcNow.AddHours(-1), _log.Add));
-
+        var before = old.DbPath + ".schema-23";
+        foreach (var version in new[] { 19, 20, 21 }) File.WriteAllText($"{old.DbPath}.schema-{version}", "");
         SessionStoreOpener.Open(old.DbPath, "saved desktops", null, _log.Add).Store.Dispose();
-        var copies = StoreCopies.NewestFirst(old.DbPath);
-        Assert.Equal(2, copies.Count);
-        Assert.Equal(23, Version(copies[0]));
+        Assert.Equal(23, Version(before));
         Assert.Equal(SessionStore.LatestSchemaVersion, Version(old.DbPath));
+        Assert.False(File.Exists(old.DbPath + ".schema-19"));
+        Assert.True(File.Exists(old.DbPath + ".schema-20"));
 
+        // Days of copies in the new schema do not push it out, and no later start touches it.
+        var made = File.GetLastWriteTimeUtc(before);
+        for (var day = 0; day < 5; day++)
+            Assert.Equal(StoreCopies.Outcome.Copied, StoreCopies.TakeIfDue(old.DbPath, Now.AddDays(day), _log.Add));
         SessionStoreOpener.Open(old.DbPath, "saved desktops", null, _log.Add).Store.Dispose();
-        Assert.Equal(2, StoreCopies.NewestFirst(old.DbPath).Count);
+        Assert.Equal(made, File.GetLastWriteTimeUtc(before));
+
+        // Another process was first: what is in the file now is not what this one meant to keep.
+        Assert.Equal(StoreCopies.Outcome.Failed, StoreCopies.TakeBeforeSchemaChange(old.DbPath, 23, Now, _log.Add));
+        Assert.Equal(23, Version(before));
 
         static long Version(string file)
         {

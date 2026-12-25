@@ -93,9 +93,12 @@ public static class SessionStoreOpener
             // Copies prove there was a store. Once they have been tried and none was good, there is only a new one.
             var mayBeNew = replaced || StoreCopies.NewestFirst(path).Count == 0;
             if (!mayBeNew && StoreCheck.IsGone(path)) return new StoreDamagedException("the file is gone or empty, and there are copies of it");
-            store = SessionStore.OpenVerified(path, everyPage: File.Exists(SuspectNoteOf(path)), mayBeNew, log);
+            var suspect = File.Exists(SuspectNoteOf(path));
+            store = SessionStore.OpenVerified(path, everyPage: suspect, mayBeNew, log);
             // It is sound, and nobody stages a copy while this store holds the file: what is left of an earlier repair goes.
-            foreach (var left in new[] { SuspectNoteOf(path), StagedOf(path), StagedOf(path) + ".part", NoteOf(path) + ".tmp" }) Drop(left);
+            // A note written during this open (the copy before a schema change found damage) is for the next start.
+            if (suspect) Drop(SuspectNoteOf(path));
+            foreach (var left in new[] { StagedOf(path), StagedOf(path) + ".part", NoteOf(path) + ".tmp" }) Drop(left);
             return null;
         }
         catch (Exception ex) { return ex; }

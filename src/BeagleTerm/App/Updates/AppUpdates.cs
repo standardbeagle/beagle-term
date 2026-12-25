@@ -18,10 +18,13 @@ internal static class AppUpdates
 
     public static UpdateService Service => _service.Value;
 
+    /// <param name="setting"><c>BEAGLE_UPDATE</c>.</param>
+    internal static bool Allowed(BeagleTerm.Utilities.BuildInfo build, string? setting) =>
+        !build.IsDevelopment && !string.Equals(setting, "off", StringComparison.OrdinalIgnoreCase);
+
     private static UpdateService Create()
     {
-        var enabled = !BeagleTerm.Utilities.BuildInfo.Of(typeof(AppUpdates).Assembly).IsDevelopment
-            && !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_UPDATE"), "off", StringComparison.OrdinalIgnoreCase);
+        var enabled = Allowed(BeagleTerm.Utilities.BuildInfo.Of(typeof(AppUpdates).Assembly), Environment.GetEnvironmentVariable("BEAGLE_UPDATE"));
         var feed = Environment.GetEnvironmentVariable("BEAGLE_UPDATE_URL");
         if (string.IsNullOrWhiteSpace(feed)) feed = null;   // the releases repository (VelopackUpdateEngine.CreateSource)
         else if (!feed.EndsWith('/')) feed += "/";

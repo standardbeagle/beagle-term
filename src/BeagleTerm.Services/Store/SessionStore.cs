@@ -78,7 +78,7 @@ public sealed partial class SessionStore : IDisposable
             Configure();
             // Whether another program holds the write lock.
             if (verify) Execute("BEGIN IMMEDIATE; ROLLBACK");
-            RunMigrations(log is null ? null : () => StoreCopies.Take(dbPath, DateTimeOffset.UtcNow, log));
+            RunMigrations(log is null ? null : version => StoreCopies.TakeBeforeSchemaChange(dbPath, version, DateTimeOffset.UtcNow, log));
             if (verify) StoreCheck.KeepWalOnClose(_connection, false);
         }
         catch
@@ -1010,7 +1010,7 @@ public sealed partial class SessionStore : IDisposable
     }
 
     /// <param name="copy">Taken before the first change to a database that has content. One that fails (no room) stops nothing: it says so in the log.</param>
-    private void RunMigrations(Action? copy)
+    private void RunMigrations(Action<int>? copy)
     {
         Execute("""
             CREATE TABLE IF NOT EXISTS schema_version (
@@ -1029,7 +1029,7 @@ public sealed partial class SessionStore : IDisposable
         if (currentVersion > LatestSchemaVersion)
             throw new SessionStoreSchemaTooNewException(currentVersion, LatestSchemaVersion);
         // No older build can read it afterwards, so the copy is the only way back.
-        if (currentVersion > 0 && currentVersion < LatestSchemaVersion) copy?.Invoke();
+        if (currentVersion > 0 && currentVersion < LatestSchemaVersion) copy?.Invoke(currentVersion);
 
         foreach (var (version, sql) in Migrations)
         {

@@ -56,7 +56,11 @@ public sealed class BuildInfoTests
     {
         var release = BuildInfo.Parse("1.4.1", null);
         Assert.False(release.IsDevelopment);
-        Assert.True((release with { Channel = "development" }).IsDevelopment);
+        var development = release with { Channel = "development" };
+        Assert.True(development.IsDevelopment);
+        Assert.True(BeagleTerm.App.Updates.AppUpdates.Allowed(release, null));
+        Assert.False(BeagleTerm.App.Updates.AppUpdates.Allowed(release, "OFF"));
+        Assert.False(BeagleTerm.App.Updates.AppUpdates.Allowed(development, null));
         // Neither the tests' build nor a release sets BEAGLE_BUILD_CHANNEL; scripts/push-windows.sh does.
         Assert.Null(BuildInfo.Of(typeof(BuildStatusHandler).Assembly).Channel);
     }
