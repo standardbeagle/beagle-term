@@ -183,7 +183,7 @@
   <div class="scroll" class:stale={!live}>
     <article class="doc">
       <p class="meta">
-        {#if post.category}{post.category} · {/if}<When at={post.updatedAt}>{ago(post.updatedAt, railClock.now)}</When>{#if post.updatedAt !== post.createdAt} (updated){/if}{#if noticeStateWord(post)} · {noticeStateWord(post)}{/if}
+        {#if post.category}{post.category} ·{' '}{/if}<When at={post.updatedAt}>{ago(post.updatedAt, railClock.now)}</When>{#if post.updatedAt !== post.createdAt}{' '}(updated){/if}{#if noticeStateWord(post)}{' '}· {noticeStateWord(post)}{/if}
       </p>
       {#if post.summary && post.title && post.summary !== noticeHeadline(post)}<p class="summary" data-testid="notice-column-summary">{post.summary}</p>{/if}
       {#if post.body && !(liveSurface && live)}
