@@ -36,5 +36,10 @@ internal sealed class NotificationHandler : IMessageHandler
     {
         var notifications = _notificationService.GetRecentNotifications();
         _sender.Send("notification:list", new { notifications });
+        while (_notificationService.TryTakeForFirstPage(out var news))
+        {
+            _notificationService.Announce(news.What);
+            news.Told();
+        }
     }
 }

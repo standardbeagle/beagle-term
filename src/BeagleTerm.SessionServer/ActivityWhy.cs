@@ -55,7 +55,7 @@ internal static class ActivityWhy
     /// All display text, bounded on the way in; never a command line.
     /// </summary>
     /// <para><paramref name="EndsAt"/> / <paramref name="StartsAt"/>: when the reporter's own history says a running one
-    /// ends or a queued one starts, and <paramref name="Basis"/> what that rests on ("p90 of 32 runs"). Absent where there
+    /// ends or a queued one starts, and <paramref name="Basis"/> what that rests on ("estimated from 32 earlier runs"). Absent where there
     /// is no history: an estimate is never made up here.</para>
     internal sealed record Wait(string Noun, string State, string? Where = null, int? Position = null, string? Reason = null, string? Flag = null,
         DateTime? EndsAt = null, DateTime? StartsAt = null, string? Basis = null);

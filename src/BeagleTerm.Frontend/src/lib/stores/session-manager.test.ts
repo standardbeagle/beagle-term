@@ -40,6 +40,7 @@ function emit(type: string, payload: unknown) {
 }
 
 import { heardDisconnect, resetHeardDisconnects } from './user-open';
+import { notificationStore } from './notifications.svelte';
 import { sessionManagerStore, EPHEMERAL_SESSION } from './session-manager.svelte';
 import { connectionKeyFromUri, resetLearnedConnectionKeys } from '$lib/utils/connection';
 import { parseCommandFailure } from '$lib/types/session-models';
@@ -200,6 +201,47 @@ describe('sessionManagerStore', () => {
    * at all, so a lost `sm:connected` left the caller awaiting a session forever and the UI stuck
    * on "connecting". These cover the three ways it can now end.
    */
+  describe('a PowerShell remoting session', () => {
+    const LOSS = 'the PowerShell session on srv01 was lost and a NEW one was opened';
+    const limit = { grantedSeconds: 3600, askedSeconds: 86400, capped: true, sentence: 'srv01 keeps this session for 1 hour after a lost connection.' };
+
+    function connect(smId: string, psRemote: unknown) {
+      const promise = sessionManagerStore.createSessionManager('psremote', 'psremote://srv01', undefined, EPHEMERAL_SESSION);
+      const [, payload] = mockSend.mock.calls.at(-1)!;
+      emit('sm:connected', { correlationId: payload.correlationId, sessionManagerId: smId, cwd: '~', env: {}, shell: '5.1',
+        connectionKey: 'psremote:wsman:me@srv01:5985', psRemote });
+      return promise;
+    }
+
+    it('says a session that could not be picked up again, every time', async () => {
+      const toast = vi.spyOn(notificationStore, 'showToast');
+      await connect('ps-1', { lost: LOSS, idleLimit: null });
+      emit('connection:stateChanged', { connectionKey: 'psremote:wsman:me@srv01:5985', sessionId: 'ps-1', state: 'connected', loss: LOSS });
+      const said = toast.mock.calls.filter((c) => c[0] === 'Remote session was replaced');
+      expect(said).toHaveLength(2);
+      expect(said[0][1]).toContain('a NEW one was opened');
+      expect(said[1][3]).toMatchObject({ origin: { sessionManagerId: 'ps-1' } });
+      toast.mockRestore();
+    });
+
+    it('says a host that keeps sessions for less than asked once, and keeps the limit on the manager', async () => {
+      const toast = vi.spyOn(notificationStore, 'showToast');
+      await connect('ps-2', { lost: null, idleLimit: limit });
+      await connect('ps-3', { lost: null, idleLimit: limit });
+      expect(toast.mock.calls.filter((c) => c[0] === 'Remote session limit')).toHaveLength(1);
+      expect(sessionManagerStore.getSessionManager('ps-3')?.remoteIdleLimit).toEqual(limit);
+      toast.mockRestore();
+    });
+
+    it('says nothing about a session that came back whole', async () => {
+      const toast = vi.spyOn(notificationStore, 'showToast');
+      await connect('ps-4', { lost: null, idleLimit: { ...limit, capped: false } });
+      emit('connection:stateChanged', { connectionKey: 'psremote:wsman:me@srv01:5985', sessionId: 'ps-4', state: 'connected', loss: null });
+      expect(toast).not.toHaveBeenCalled();
+      toast.mockRestore();
+    });
+  });
+
   describe('createSessionManager failure paths', () => {
     it('rejects on sm:error rather than hanging', async () => {
       const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22', undefined, EPHEMERAL_SESSION);
@@ -394,6 +436,20 @@ describe('sessionManagerStore', () => {
       emit('sm:state-changed', { sessionManagerId: 'sm-1', state: 'disconnected' });
       emit('sm:state-changed', { sessionManagerId: 'sm-1', state: 'connected' });
 
+      expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('connected');
+    });
+
+    it("follows one session's own link, which the server reports by session", async () => {
+      await setupConnectedSm('sm-1');
+
+      emit('connection:stateChanged', { connectionKey: 'psremote:ops@srv01', sessionId: 'sm-1', state: 'failed', error: 'x' });
+      expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('failed');
+
+      emit('connection:stateChanged', { connectionKey: 'psremote:ops@srv01', sessionId: 'sm-1', state: 'connected' });
+      expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('connected');
+
+      // A host's state names no session: sm:state-changed carries it to each one.
+      emit('connection:stateChanged', { connectionKey: 'user@host:22', state: 'failed' });
       expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('connected');
     });
 
@@ -700,6 +756,13 @@ describe('sessionManagerStore', () => {
     it('sends sm:reconnect message', () => {
       void sessionManagerStore.reconnect('sm-1');
       expect(mockSend).toHaveBeenCalledWith('sm:reconnect', expect.objectContaining({ sessionManagerId: 'sm-1' }));
+    });
+
+    it('says why when the host refused the sign-in before and nothing is tried', async () => {
+      const asked = sessionManagerStore.reconnect('sm-1');
+      const { correlationId } = mockSend.mock.calls.at(-1)![1];
+      emit('sm:reconnect:result', { correlationId, sessionManagerId: 'sm-1', state: 'failed', error: 'Access is denied.' });
+      expect(await asked).toEqual({ ok: false, message: 'Access is denied.' });
     });
   });
 

@@ -1,0 +1,55 @@
+// UNPROTECTED VARIANT of ../thread-says-why.kdl, for evidence only: the words are read as the chat counts at that moment.
+model "thread-says-why"
+fixture "a-resting-thread-without-room"
+
+actor "daemon" role="daemon"
+
+machine "Thread" {
+    state "Waiting" initial=#true terminal=#true observe="it has something to send, and there was no room"
+    state "Asking" observe="it asks for room again, and counts as starting"
+    state "Started" terminal=#true observe="there was room: its agent starts"
+    instance "t"
+
+    action "ask" description="a slot was given back, or the timer looks again" {
+        move from="Waiting" to="Asking"
+        roles "daemon"
+    }
+    action "noRoom" description="there is still none, and nothing is said about it" {
+        move from="Asking" to="Waiting"
+        roles "daemon"
+    }
+    action "room" description="there is room" {
+        move from="Asking" to="Started"
+        roles "daemon"
+    }
+}
+
+machine "Line" {
+    state "Unsaid" initial=#true observe="why it waits is decided, and still to be said"
+    state "Why" terminal=#true observe="process.queue: paused says that there is no room"
+    state "Resting" terminal=#true observe="process.queue: paused says only that the chat rests"
+    instance "l"
+
+    action "say" description="the words are read and announced" {
+        move from="Unsaid" to="Why"
+        roles "daemon"
+        requires "t is Waiting" bound=#true
+    }
+    action "sayAsking" description="read while it asks for room: it counts as starting" {
+        move from="Unsaid" to="Resting"
+        roles "daemon"
+        requires "t is Asking" bound=#true
+    }
+    action "sayStarted" description="it starts: it does not wait for room any more" {
+        move from="Unsaid" to="Resting"
+        roles "daemon"
+        requires "t is Started" bound=#true
+    }
+    action "startAfterWhy" description="its start is announced over what it said" {
+        move from="Why" to="Resting"
+        roles "daemon"
+        requires "t is Started" bound=#true
+    }
+}
+
+invariant "it-says-why" "t is Waiting => l in (Unsaid, Why)"
