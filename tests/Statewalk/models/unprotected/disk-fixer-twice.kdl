@@ -26,6 +26,9 @@ machine "Disk" {
     state "FixerDone" observe="the fixer has ended and the disk is still short: no notice is up before its time is over"
     state "Told" observe="one notice is up"
     state "Read" observe="the user has read the notice: none is up"
+    state "QuietLate" observe="as Quiet, while an earlier call of the fixer still works"
+    state "ToldLate" observe="as Told, while a call of the fixer that is not waited for any more still works"
+    state "ReadLate" observe="as Read, while a call of the fixer that is not waited for any more still works"
 
     field "room" type="string" initial="room" observe="the disk as last read: room, or none (short)"
     field "program" type="string" initial="idle" observe="the fixer: idle, working (one call has not ended), or two (two have not)"
@@ -34,7 +37,6 @@ machine "Disk" {
     instance "d1"
 
     action "fills" environment=#true description="the disk is almost full, and stays so for four minutes: the fixer is told" {
-        requires "program == 'idle'"
         move from="Quiet" to="WithFixer"
         roles "user"
         set "room" "'none'"
@@ -43,15 +45,13 @@ machine "Disk" {
         clock by="PT4M"
     }
     action "fillsAgainWhileItWorks" environment=#true description="the disk runs short again while an earlier call still works: the user is told" {
-        requires "program == 'working'"
-        move from="Quiet" to="WithFixer"
+        move from="QuietLate" to="WithFixer"
         roles "user"
         set "room" "'none'"
         set "program" "'two'"
         clock by="PT4M"
     }
     action "fillsAndItCannotStart" environment=#true description="the disk is almost full, and the fixer cannot be started: the user is told" {
-        requires "program == 'idle'"
         move from="Quiet" to="Told"
         roles "user"
         set "room" "'none'"
@@ -77,24 +77,23 @@ machine "Disk" {
         clock by="PT1M"
     }
     action "timeIsUp" environment=#true description="the fixer's time goes by, and the disk is still short" {
-        move from="WithFixer" to="Told"
+        move from="WithFixer" to="ToldLate"
         move from="FixerDone" to="Told"
         roles "user"
         set "time" "'over'"
         clock by="PT31M"
     }
     action "silentPastItsTime" environment=#true description="the machine falls silent, and the fixer's time goes by: the user is told all the same" {
-        move from="WithFixer" to="Told"
+        move from="WithFixer" to="ToldLate"
         move from="FixerDone" to="Told"
         roles "user"
         set "time" "'over'"
         clock by="PT31M"
     }
     action "endsLate" environment=#true description="a call that was not waited for any more ends, with a failure: that changes nothing" {
-        requires "program == 'working'"
-        move from="Quiet" to="Quiet"
-        move from="Told" to="Told"
-        move from="Read" to="Read"
+        move from="QuietLate" to="Quiet"
+        move from="ToldLate" to="Told"
+        move from="ReadLate" to="Read"
         roles "user"
         set "program" "'idle'"
         clock by="PT1M"
@@ -102,26 +101,32 @@ machine "Disk" {
     action "staysShort" environment=#true description="the disk stays short for another 40 minutes: the fixer is not told again" {
         move from="Told" to="Told"
         move from="Read" to="Read"
+        move from="ToldLate" to="ToldLate"
+        move from="ReadLate" to="ReadLate"
         roles "user"
         clock by="PT40M"
     }
     action "roomAgain" environment=#true description="there is room to spare again, whoever made it: the notice goes" {
-        move from="WithFixer" to="Quiet"
+        move from="WithFixer" to="QuietLate"
         move from="FixerDone" to="Quiet"
         move from="Told" to="Quiet"
         move from="Read" to="Quiet"
+        move from="ToldLate" to="QuietLate"
+        move from="ReadLate" to="QuietLate"
         roles "user"
         set "room" "'room'"
         clock by="PT4M"
     }
     action "userReads" description="the user presses OK, or dismisses the notice" {
         move from="Told" to="Read"
+        move from="ToldLate" to="ReadLate"
         roles "user"
     }
 
-    invariant "told-means-short" "self is Told => room == 'none'"
-    invariant "quiet-means-room" "self is Quiet => room == 'room'"
+    invariant "told-means-short" "(self is Told or self is ToldLate) => room == 'none'"
+    invariant "quiet-means-room" "(self is Quiet or self is QuietLate) => room == 'room'"
     invariant "with-the-fixer-means-it-works" "self is WithFixer => program == 'working'"
+    invariant "late-means-it-works" "(self is QuietLate or self is ToldLate or self is ReadLate) => program == 'working'"
     invariant "no-more-than-its-time" "(self is WithFixer or self is FixerDone) => time == 'left'"
     invariant "never-two" "program != 'two'"
 }

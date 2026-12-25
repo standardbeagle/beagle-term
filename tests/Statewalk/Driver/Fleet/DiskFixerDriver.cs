@@ -92,10 +92,10 @@ sealed class DiskFixerDriver : IScenarioDriver, IFleetDiskNoticesHost
         var working = Working.Count();
         var state = _open.Count switch
         {
-            1 => "Told",
+            1 => working > 0 ? "ToldLate" : "Told",
             > 1 => $"Told({_open.Count} notices)",
-            _ when _read => "Read",
-            _ when _freeGb == 50 => "Quiet",
+            _ when _read => working > 0 ? "ReadLate" : "Read",
+            _ when _freeGb == 50 => working > 0 ? "QuietLate" : "Quiet",
             _ => working > 0 ? "WithFixer" : "FixerDone",
         };
         return Task.FromResult(Reply.Ok(state, new()
