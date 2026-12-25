@@ -83,6 +83,19 @@ public sealed class ShellResumeQuestionTests
         await Until(() => rig.Shell.ShellPrompt() == ShellPromptState.AtPrompt);
     }
 
+    /// <summary>
+    /// A start-up file that prints more than the screen holds puts the prompt on the last row, with no row below it.
+    /// </summary>
+    [Fact]
+    public async Task APromptOnTheBottomRow_IsRead()
+    {
+        await using var rig = new Rig { Tty = AtPrompt };
+        rig.Pty.Draw(string.Concat(Enumerable.Range(1, 40).Select(i => $"news {i}\r\n")) + "user@host:~$ ");
+        await Until(() => rig.Shell.ShellPrompt() == ShellPromptState.AtPrompt);
+        await rig.Resume().WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(Line + "\r", rig.Pty.Typed);
+    }
+
     /// <summary>Codex 3: a question that takes one key leaves it as unsent text. The line waits for that, however long, and is not given up.</summary>
     [Fact]
     public async Task AKeyTheUserAnsweredWith_HoldsTheLine_UntilTheyPressEnter()
@@ -147,6 +160,8 @@ public sealed class ShellResumeQuestionTests
     {
         await using var rig = new Rig { Tty = lineEditor ? AtPrompt : ReadsASecret };
         rig.Pty.Draw(question);
+        // Until the question is read the terminal is blank, and at a blank line the press is taken at its word.
+        await Until(() => rig.Shell.ShellPrompt() == ShellPromptState.Question);
         _ = rig.Resume();
         await Until(() => rig.Note is not null);
         Assert.True(rig.Press());

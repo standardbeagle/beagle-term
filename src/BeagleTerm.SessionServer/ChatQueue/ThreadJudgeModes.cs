@@ -1,0 +1,73 @@
+using System.Text.Json;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// What each project does with waiting messages that look like separate work (docs/design/chat-threads.md §3.4): mark them,
+/// move them, or nothing. The host's fact, so every window of it agrees; keyed by the project registry's key. A project
+/// nobody chose for follows the window's setting. One small file; one that cannot be read or saved costs the choice only.
+/// </summary>
+internal sealed class ThreadJudgeModes(string? path, Action<string>? log = null)
+{
+    internal const string FileName = "thread-judge-modes.json";
+    /// <summary>A mark on the message; the user starts the thread.</summary>
+    public const string Ask = "ask";
+    /// <summary>The message moves by itself, with Undo.</summary>
+    public const string Auto = "auto";
+    /// <summary>Nothing is judged, and nothing sent to a model.</summary>
+    public const string Off = "off";
+
+    internal const int MaxProjects = 2000;
+    internal const int MaxKeyChars = 4096;
+
+    private readonly object _lock = new();
+    private Dictionary<string, string>? _modes;
+
+    public static bool IsMode(string? mode) => mode is Ask or Auto or Off;
+
+    /// <summary>The project's own choice, else <paramref name="fallback"/>, else <see cref="Ask"/>.</summary>
+    public string Get(string? projectKey, string? fallback)
+    {
+        if (projectKey is not null)
+            lock (_lock)
+                if (Load().TryGetValue(projectKey, out var mode) && IsMode(mode)) return mode;
+        return IsMode(fallback) ? fallback! : Ask;
+    }
+
+    /// <summary>Remembers the choice. False when there is no project to remember it for, or no room for another.</summary>
+    public bool Set(string? projectKey, string mode)
+    {
+        if (string.IsNullOrEmpty(projectKey) || projectKey.Length > MaxKeyChars || !IsMode(mode)) return false;
+        lock (_lock)
+        {
+            var modes = Load();
+            if (modes.Count >= MaxProjects && !modes.ContainsKey(projectKey)) return false;
+            modes[projectKey] = mode;
+            if (path is null) return true;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                var next = path + ".tmp";
+                File.WriteAllText(next, JsonSerializer.Serialize(modes));
+                File.Move(next, path, overwrite: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log?.Invoke($"thread judge: choice not saved ({ex.GetType().Name})"); }
+            return true;
+        }
+    }
+
+    private Dictionary<string, string> Load()
+    {
+        if (_modes is not null) return _modes;
+        try
+        {
+            if (path is not null && File.Exists(path))
+                _modes = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            log?.Invoke($"thread judge: choices not read ({ex.GetType().Name})");
+        }
+        return _modes ??= [];
+    }
+}

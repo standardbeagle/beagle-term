@@ -50,6 +50,12 @@ public abstract class RemoteConnectionBase : ISessionBridge
     public abstract string Host { get; }
 
     /// <summary>
+    /// The id this connection's daemon gave it. Stated here because the interface's own answer is null, which a caller
+    /// reads as "not known yet": nothing would then name this connection to the host as ours once its link is gone.
+    /// </summary>
+    public string? ClientId => _bridge?.ClientId;
+
+    /// <summary>
     /// What this connect may do to the host (<see cref="RemoteConnectPolicy"/>). Set by the manager that
     /// builds the connection, before it connects; <see cref="RemoteConnectPolicy.AttachOnly"/> attaches to a
     /// running daemon and changes nothing on the host. Applied here, in the one bootstrap

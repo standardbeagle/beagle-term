@@ -424,9 +424,13 @@ internal sealed partial class ProcessRpcHandler
         }
         var cwd = ValidCwd(request) ?? pane.Cwd;
         ManagedProcess managed;
+        // Under way until the new one is its tile's: a desktop that is shut down meanwhile waits for it.
+        var start = TileStarts.Replacing(old.Id, TileStarts.DigestOf(old.Model.Command, StringArray(request, "argv") ?? old.Model.Args));
         try
         {
             managed = await StartPaneAsync(old, pane.Number, StringArray(request, "argv"), cwd, ct);
+            TileStarts.Replaced(old.Id, managed.Id, TileStarts.DigestOf(managed.Model.Command, managed.Model.Args));
+            start?.StartedAs(managed.Id);
         }
         catch (ExecutableNotFoundException notFound)
         {
@@ -439,6 +443,7 @@ internal sealed partial class ProcessRpcHandler
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "pane.respawn", ex, ct);
             return;
         }
+        finally { start?.Finish(abandoned: false); }
         // Tell whoever holds the window BEFORE the pane moves: the old process may be the only one
         // in it with a holder yet.
         var holder = WindowHolder(pane.Window);

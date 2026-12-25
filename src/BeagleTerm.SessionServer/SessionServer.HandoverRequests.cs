@@ -28,6 +28,9 @@ public sealed partial class SessionServer
 
     internal const string UpgradingReason = "upgrading";
     private const string RequestsStage = "requests";
+    /// <summary>Not tried again: what a file refuses now it refuses in half a minute too.</summary>
+    private const string SaveStage = "save";
+    private const string BacklogNotSaved = "the backlog could not be saved";
     private const string UpgradingMessage = "This host's session server is handing over to a newer one and did not do this; ask again in a few seconds";
 
     /// <summary>Test seam: the gate requests wait at during a hand-over.</summary>
@@ -52,15 +55,63 @@ public sealed partial class SessionServer
             var outcome = await UpgradeCoreAsync(startAdopter, ct).ConfigureAwait(false);
             if (outcome.Upgraded || outcome.Stage != RequestsStage || attempt == MaxRequestTries) return outcome;
             var waiting = System.Diagnostics.Stopwatch.StartNew();
-            if (!await _handoverGate.OverdueDoneAsync(left).WaitAsync(ct).ConfigureAwait(false))
+            if ((await Task.WhenAll(_handoverGate.OverdueDoneAsync(left), BacklogSettledAsync(left)).WaitAsync(ct).ConfigureAwait(false)).Contains(false))
             {
-                ServerLog.Log($"live-upgrade: called off, the request did not end within {RequestRetryWait.TotalSeconds:0}s more");
+                ServerLog.Log($"live-upgrade: called off, what was under way did not end within {RequestRetryWait.TotalSeconds:0}s more");
                 return outcome;
             }
             left = waiting.Elapsed < left ? left - waiting.Elapsed : TimeSpan.Zero;
-            ServerLog.Log($"live-upgrade: the request has ended; trying again ({attempt + 1} of {MaxRequestTries})");
+            ServerLog.Log($"live-upgrade: what was under way has ended; trying again ({attempt + 1} of {MaxRequestTries})");
         }
     }
+
+    // ---- the backlog, which acts without being asked ----
+
+    /// <summary>
+    /// Before a client is accepted, in a daemon that is taking another's terminals: its backlog waits until it has them. Until then
+    /// the other one may still have to go on, and an item running there looks ended here.
+    /// </summary>
+    private void HoldBacklogUntilAdopted()
+    {
+        if (!AdoptsFromDonor || _hasHandedTerminals) return;
+        _backlogHandler.Service.Hold();
+        _backlogHandler.Sources?.Hold();
+    }
+
+    private void StartBacklogLoops()
+    {
+        _backlogHandler.Service.StartLoop();
+        _backlogHandler.Sources?.StartLoop();
+    }
+
+    /// <summary>
+    /// Stops the backlog's own work for a hand-over and saves all of it, or says at which stage it did not: what was under way
+    /// did not end in time, or the file does not take it. The backlog goes on then.
+    /// </summary>
+    private async Task<string?> FreezeBacklogAsync(TimeSpan bound)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        // Nothing to wait for: it could not read what it would hand over, and tries again by itself.
+        if (_backlogHandler.Service.IsUnread) return SaveStage;
+        // The service first: a start under way may still claim in, or give back to, its source.
+        if (!await _backlogHandler.Service.FreezeAsync(bound).ConfigureAwait(false)) return RequestsStage;
+        var left = bound > waited.Elapsed ? bound - waited.Elapsed : TimeSpan.Zero;
+        var stopped = _backlogHandler.Sources is not { } sources || await sources.FreezeAsync(left).ConfigureAwait(false);
+        // Last: a lease given back just now is news to the file too.
+        if (stopped && _backlogHandler.Service.Store.SaveAll()) return null;
+        ResumeBacklog();
+        return stopped ? SaveStage : RequestsStage;
+    }
+
+    /// <summary>This daemon has the terminals: its backlog goes on from what the file says. Does nothing when it was not stopped.</summary>
+    private void ResumeBacklog()
+    {
+        _backlogHandler.Service.ResumeAfterHandover(() => _backlogHandler.Sources?.Thaw());
+    }
+
+    private async Task<bool> BacklogSettledAsync(TimeSpan bound) =>
+        !(await Task.WhenAll(_backlogHandler.Service.SettledAsync(bound),
+            _backlogHandler.Sources?.SettledAsync(bound) ?? Task.FromResult(true)).ConfigureAwait(false)).Contains(false);
 
     private HandoverRule HandoverRuleOf(JsonRpcRequest request) =>
         HandoverPolicy.RuleFor(request, WorkOf(request.Method), HandlerFor(request.Method)?.HandoverRuleOf(request));

@@ -1,5 +1,5 @@
+using BeagleTerm.Tests.Helpers;
 using System.Text.Json;
-using System.Runtime.CompilerServices;
 using BeagleTerm.App;
 using BeagleTerm.App.Capabilities;
 using BeagleTerm.App.Handlers;
@@ -16,7 +16,7 @@ public sealed class GitProxyTests
     [Fact]
     public void ReplaceDontKeep_GuiGitPathHasNoParserOrDirectProcessFallback()
     {
-        var repoRoot = FindRepoRoot();
+        var repoRoot = SourceTree.Root;
         var proxySource = File.ReadAllText(Path.Combine(repoRoot,
             "src", "BeagleTerm", "Capabilities", "GitProxy.cs"));
         var handlerSource = File.ReadAllText(Path.Combine(repoRoot,
@@ -29,27 +29,6 @@ public sealed class GitProxyTests
         Assert.DoesNotContain("RunGit", guiPath, StringComparison.Ordinal);
         Assert.DoesNotContain("Porcelain", guiPath, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("ParseStatus", guiPath, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string FindRepoRoot([CallerFilePath] string sourceFile = "")
-    {
-        foreach (var start in new[]
-                 {
-                     Path.GetDirectoryName(sourceFile),
-                     Environment.CurrentDirectory,
-                     AppContext.BaseDirectory
-                 })
-        {
-            if (string.IsNullOrWhiteSpace(start))
-                continue;
-            var directory = new DirectoryInfo(start);
-            while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "BeagleTerm.sln")))
-                directory = directory.Parent;
-            if (directory is not null)
-                return directory.FullName;
-        }
-
-        throw new InvalidOperationException("Could not locate repository root");
     }
 
     [Fact]

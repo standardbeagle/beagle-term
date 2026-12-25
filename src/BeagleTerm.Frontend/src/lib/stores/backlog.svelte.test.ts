@@ -159,6 +159,81 @@ describe('backlogStore', () => {
     expect(backlogStore.host('buildhost2')).toBeDefined();
   });
 
+  /** Holds every answer to `backlog:list` until the test gives it. */
+  function heldLists(): Array<(items: unknown[]) => void> {
+    const give: Array<(items: unknown[]) => void> = [];
+    answers['backlog:list'] = () => new Promise((resolve) => give.push((items) => void listing(items)().then(resolve)));
+    return give;
+  }
+
+  it('keeps what the host announced while its list was on the way, whatever that list says', async () => {
+    manager('sm1', 'buildhost2');
+    const give = heldLists();
+    link('buildhost2');
+    emit('backlog:changed', { sessionManagerId: 'sm1', item: wire('bl_new') });
+    emit('backlog:changed', { sessionManagerId: 'sm1', item: wire('bl_a', { state: 'running' }) });
+    emit('backlog:removed', { sessionManagerId: 'sm1', id: 'bl_gone' });
+    emit('backlog:state', { sessionManagerId: 'sm1', paused: { global: true, projects: [] } });
+    give[0]([wire('bl_a'), wire('bl_gone')]);
+    await settle();
+    expect(give).toHaveLength(1);
+    const items = backlogStore.itemsOn('buildhost2');
+    expect(items.map((i) => `${i.id} ${i.state}`).sort()).toEqual(['bl_a running', 'bl_new queued']);
+    expect(backlogStore.host('buildhost2')!.paused.global).toBe(true);
+  });
+
+  it('keeps the sources announced while they were being listed', async () => {
+    manager('sm1', 'buildhost2');
+    const src = (id: string) => ({
+      id, kind: 'worktrack', project: 'origin:github.com/acme/app', projectName: 'app', settings: { workspace: 'alpha' },
+      agent: 'claude', createdAt: '2026-12-09T09:00:00Z', dismissed: 0, status: { ready: 1 }
+    });
+    answers['backlog:list'] = listing([wire('bl_a')]);
+    let give!: (v: unknown) => void;
+    answers['backlog:listSources'] = () => new Promise((resolve) => { give = resolve; });
+    link('buildhost2');
+    await settle();
+    emit('backlog:sources', { sessionManagerId: 'sm1', sources: [src('src_new')] });
+    give({ ok: true, value: { sources: [src('src_old')], kinds: [] } });
+    await settle();
+    expect(backlogStore.host('buildhost2')!.sources.map((s) => s.id)).toEqual(['src_new']);
+  });
+
+  it('leaves out an act\'s answer when the host has said more about the item since', async () => {
+    manager('sm1');
+    answers['backlog:list'] = listing([wire('bl_a'), wire('bl_b')]);
+    await backlogStore.refresh('sm1');
+    let give!: (v: unknown) => void;
+    answers['backlog:update'] = () => new Promise((resolve) => { give = resolve; });
+
+    let acting = backlogStore.setPriority('local', 'bl_a', 'high');
+    emit('backlog:changed', { sessionManagerId: 'sm1', item: wire('bl_a', { priority: 'high', state: 'running' }) });
+    give({ ok: true, value: { item: wire('bl_a', { priority: 'high' }) } });
+    expect(await acting).toBeNull();
+    expect(backlogStore.host('local')!.items.bl_a.state).toBe('running');
+
+    acting = backlogStore.setPriority('local', 'bl_b', 'high');
+    emit('backlog:removed', { sessionManagerId: 'sm1', id: 'bl_b' });
+    give({ ok: true, value: { item: wire('bl_b', { priority: 'high' }) } });
+    expect(await acting).toBeNull();
+    expect(backlogStore.host('local')!.items.bl_b).toBeUndefined();
+  });
+
+  it('leaves out an answer from before the connection dropped', async () => {
+    manager('sm1', 'buildhost2');
+    const give = heldLists();
+    link('buildhost2');
+    emit('connection:stateChanged', { connectionKey: 'buildhost2', state: 'disconnected' });
+    give[0]([wire('bl_old')]);
+    await settle();
+    expect(backlogStore.host('buildhost2')).toBeUndefined();
+
+    link('buildhost2');
+    give[1]([wire('bl_a')]);
+    await settle();
+    expect(backlogStore.itemsOn('buildhost2').map((i) => i.id)).toEqual(['bl_a']);
+  });
+
   it('sends each act with the host\'s session manager and applies the answer', async () => {
     manager('sm1');
     answers['backlog:list'] = listing([wire('bl_a'), wire('bl_b', { rank: 2048 }), wire('bl_f', { state: 'failed', reason: 'no-folder' })]);
@@ -235,7 +310,7 @@ describe('backlogStore', () => {
   it('lists a host\'s sources after its items, applies the sources push, and adds and removes them', async () => {
     manager('sm1', 'buildhost2');
     answers['backlog:list'] = listing([wire('bl_a', {
-      source: { kind: 'worktrack', ref: '019b2c3d4e5f', url: 'https://track.example/ui/tasks/019b2c3d4e5f', sourceId: 'src_1' },
+      source: { kind: 'worktrack', ref: '019b2c3d4e5f', url: 'https://track.example/ui/t/019b2c3d4e5f', sourceId: 'src_1' },
       lease: { state: 'held', expiresAt: '2026-12-09T15:00:00Z', note: null }
     })]);
     const src = (id: string, ready = 0) => ({
@@ -249,7 +324,7 @@ describe('backlogStore', () => {
     await settle();
 
     const h = backlogStore.host('buildhost2')!;
-    expect(h.items.bl_a.source).toEqual({ kind: 'worktrack', ref: '019b2c3d4e5f', url: 'https://track.example/ui/tasks/019b2c3d4e5f', sourceId: 'src_1' });
+    expect(h.items.bl_a.source).toEqual({ kind: 'worktrack', ref: '019b2c3d4e5f', url: 'https://track.example/ui/t/019b2c3d4e5f', sourceId: 'src_1' });
     expect(h.items.bl_a.lease).toMatchObject({ state: 'held' });
     expect(h.sources.map((x) => x.id)).toEqual(['src_1']);
     expect(h.sources[0].status.ready).toBe(2);

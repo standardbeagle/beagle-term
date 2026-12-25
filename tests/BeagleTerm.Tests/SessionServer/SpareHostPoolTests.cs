@@ -333,4 +333,20 @@ public sealed class SpareHostPoolTests : IDisposable
     [InlineData("no", false)]
     public void TheSwitch_TurnsItOff(string? value, bool enabled) =>
         Assert.Equal(enabled, SpareHostPool.IsEnabled(value));
+
+    [Fact]
+    public void AnExpiry_WhoseNoticeThrows_DoesNotEscapeTheTimer()
+    {
+        var time = new FakeTimeProvider();
+        using var pool = new SpareHostPool<FakeSpare>(
+            spec => { var s = new FakeSpare(spec); lock (_built) _built.Add(s); return s; },
+            startBuild: action => _queued.Add(action), idleLifetime: TimeSpan.FromMinutes(10), time: time,
+            onExpired: () => throw new InvalidOperationException("trim failed"));
+        Connect(pool, Spec());
+        RunQueued();
+
+        time.Advance(TimeSpan.FromMinutes(10));
+
+        Assert.Equal((false, false), pool.Snapshot());
+    }
 }

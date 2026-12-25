@@ -112,7 +112,7 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
     }
 
     [Theory]
-    [InlineData("""{"type":"assistant","message":{"content":[{"type":"text","text":"\"control_request\" \"init\""}]}}""")]
+    [InlineData("""{"type":"assistant","message":{"content":[{"type":"tool_use","input":{"text":"\"control_request\" \"init\""}}]}}""")]
     [InlineData("""{"type":"user","message":{"content":[{"type":"tool_result","content":{"type":"control_request","request_id":"x","request":{"subtype":"can_use_tool"}}}]}}""")]
     [InlineData("""{"type":"system","subtype":"init"}""")]
     [InlineData("""{"type":"control_request","request_id":"r1",""")]
@@ -120,6 +120,11 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
     [InlineData("")]
     public void Lines_ThatOnlyMentionTheWords_StateNoFact(string line)
         => Assert.Null(ClaudeStreamFacts.Read(Encoding.UTF8.GetBytes(line)));
+
+    [Fact]
+    public void AnAssistantLine_StatesOnlyWhatWasSaid_WhateverWordsItUses()
+        => Assert.Equal(new ClaudeFact(ClaudeFactKind.Said, "\"control_request\" \"init\""), ClaudeStreamFacts.Read(
+            Encoding.UTF8.GetBytes("""{"type":"assistant","message":{"content":[{"type":"text","text":"\"control_request\" \"init\""}]}}""")));
 
     [Theory]
     [InlineData("""{"type":"result","subtype":"success","is_error":false,"result":"All done."}""", "All done.")]
@@ -161,7 +166,27 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
         var input = Line("""{"type":"control_response","response":{"subtype":"success","request_id":"r1"}}""")
             .Concat(Line("""{"type":"control_request","request_id":"i","request":{"subtype":"interrupt"}}"""))
             .Concat(Encoding.UTF8.GetBytes("""{"type":"user","message":{"role":"user","content":"hi"}}""")).ToArray();
-        Assert.Equal([ClaudeFactKind.Answered, ClaudeFactKind.Interrupt], ClaudeStreamFacts.ReadInput(input).Select(f => f.Kind));
+        Assert.Equal([ClaudeFactKind.Answered, ClaudeFactKind.Interrupt, ClaudeFactKind.Prompt], ClaudeStreamFacts.ReadInput(input).Select(f => f.Kind));
+        // Cut off inside the last line: that line says nothing.
+        Assert.Equal([ClaudeFactKind.Answered, ClaudeFactKind.Interrupt], ClaudeStreamFacts.ReadInput(input.AsSpan(..^3)).Select(f => f.Kind));
+    }
+
+    [Fact]
+    public void WhatWasSaidLast_IsKeptForTheJudge_UntilTheCliIsGone()
+    {
+        _agent.OnClientInput(Chat, Line("""{"type":"user","message":{"role":"user","content":"fix the login"}}"""));
+        _agent.OnClientInput(Chat, Line("""{"type":"user","message":{"content":[{"type":"image","source":{"data":"x"}},{"type":"text","text":"and the logout"}]}}"""));
+        _agent.OnClientInput(Chat, Line("""{"type":"user","message":{"role":"user","content":"/compact"}}"""));
+        var watcher = new ClaudeStreamWatcher(f => _agent.OnOutputFact(Chat, f));
+        watcher.Feed(Line("""{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Fixed both."},{"type":"tool_use","id":"t","input":{"text":"no"}}]}}"""));
+        watcher.Feed(Line("""{"type":"assistant","parent_tool_use_id":"t1","message":{"content":[{"type":"text","text":"a subagent"}]}}"""));
+        watcher.Feed(Line("""{"type":"user","message":{"content":[{"type":"text","text":"a tool result"}]}}"""));
+
+        var recent = _agent.RecentOf(Chat);
+        Assert.Equal(["fix the login", "and the logout"], recent.Messages);
+        Assert.Equal("Fixed both.", recent.Answer);
+        _agent.OnExited(Chat);
+        Assert.Empty(_agent.RecentOf(Chat).Messages);
     }
 
     [Fact]

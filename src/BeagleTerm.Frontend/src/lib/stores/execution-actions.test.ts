@@ -60,6 +60,7 @@ import { CLI_TAB, widgetTabKey } from '$lib/utils/pane-tabs';
 import { send } from '$lib/stores/messages';
 import { setPerfEnabled, perfReset, perfEvents } from '$lib/perf/perf';
 import { launchConfirms } from './launch-confirm.svelte';
+import { unsentLines } from './unsent-lines';
 import { createExecutionActions, STOP_ESCALATION_MS } from './execution-actions.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { widgetPanelStore } from './widget-panels.svelte';
@@ -762,6 +763,53 @@ describe('execute() routes to sm:exec or execute based on sessionManagerId', () 
   });
 
   /**
+   * The refused command has not run, and the rebind can take as long as a connect does. What the user does with the
+   * command in that time decides whether it is sent again. The rebind is held open here to put each act in between.
+   */
+  describe('while the rebind of a refused command is out', () => {
+    function refused() {
+      const { ctx, actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-old' });
+      let settle!: (id: string | null) => void;
+      ctx.rebindProcess = vi.fn(() => new Promise<string | null>((resolve) => { settle = resolve; }));
+      actions.execute('Remove-Item ./build -Recurse', false);
+      const executionId = mockSend.mock.calls.find((c: unknown[]) => c[0] === 'sm:exec')![1].executionId as string;
+      mockSend.mockClear();
+      emit('sm:exec:error', { sessionId: 'sm-old', executionId, error: 'Session manager not found', code: 'session-manager-gone' });
+      const rebound = async (id: string | null) => { settle(id); await Promise.resolve(); await Promise.resolve(); };
+      const block = () => ctx.processStates.get(processId)!.executions.find((e) => e.id === executionId);
+      return { ctx, actions, executionId, rebound, block };
+    }
+
+    it.each([['comes back', 'sm-new'], ['fails', null]])('a command the user stopped is not sent, and ends as cancelled, when the session %s', async (_, id) => {
+      const { ctx, actions, executionId, rebound, block } = refused();
+      actions.stopExecution(executionId);
+
+      await rebound(id);
+
+      expect(mockSend).not.toHaveBeenCalledWith('sm:exec', expect.anything());
+      expect(block()).toMatchObject({ cancelled: true, endTime: expect.any(Date) });
+      expect(ctx.processStates.get(processId)!.pendingCommandQueue).toEqual([]);
+      expect(actions.pendingExecRequestCountForTest()).toBe(0);
+    });
+
+    it('a command whose block was removed is not sent', async () => {
+      const { actions, rebound, block } = refused();
+      actions.removeExecutions(processId, () => false);
+
+      await rebound('sm-new');
+
+      expect(mockSend).not.toHaveBeenCalledWith('sm:exec', expect.anything());
+      expect(block()).toBeUndefined();
+    });
+
+    it('a command the user left alone is sent', async () => {
+      const { executionId, rebound } = refused();
+      await rebound('sm-new');
+      expect(mockSend).toHaveBeenCalledWith('sm:exec', expect.objectContaining({ sessionManagerId: 'sm-new', executionId }));
+    });
+  });
+
+  /**
    * pendingExecRequests existed to answer "what did this in-flight sm:exec ask for". Its entries
    * were removed only by an exec:started echoing clientExecutionId or by an error — a dropped
    * reply, or an older backend that never echoes the id, leaked the entry for the page's life.
@@ -848,6 +896,40 @@ describe('cancel() routes to sm:cancel or cancel based on sessionManagerId', () 
     subscribed(actions.subscribeTerminalEvents());
     return { ctx, actions };
   }
+
+  it('takes back a line that was not sent, and shows it cancelled with ArrowUp to bring it back', () => {
+    const { ctx, actions } = setup({ sessionId: 's1', sessionManagerId: 'sm-1' });
+    const state = ctx.processStates.get(processId)!;
+    state.activeExecutionIds = [];
+    unsentLines.open(processId, () => actions.addWithdrawn({ desktopId, processId }, ' Start-Sleep 60 '));
+    expect(actions.cancel()).toBe(true);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(state.executions.at(-1)).toMatchObject({ command: 'Start-Sleep 60', cancelled: true, endTime: expect.any(Date) });
+    expect(state.pendingCommandQueue).toEqual([]);
+    expect(state.history.at(-1)?.command).toBe('Start-Sleep 60');
+    // Nothing left to stop: the key is the entry's again (it copies).
+    expect(actions.cancel()).toBe(false);
+  });
+
+  it('a line taken back for another machine is not recalled at home without its @machine', () => {
+    const { ctx, actions } = setup({ sessionId: 's1', sessionManagerId: 'sm-1' });
+    const state = ctx.processStates.get(processId)!;
+    state.history = [];
+    actions.addWithdrawn({ desktopId, processId }, 'rm x', 'box');
+    expect(state.executions.at(-1)).toMatchObject({ command: 'rm x', hostKey: 'box' });
+    expect(state.history).toEqual([]);
+    actions.addWithdrawn({ desktopId, processId }, 'rm x', 'box', '@box rm x');
+    expect(state.history.map((h) => h.command)).toEqual(['@box rm x']);
+  });
+
+  it('a running command goes before a line not sent yet', () => {
+    const { actions } = setup({ sessionId: 's1', sessionManagerId: 'sm-1' });
+    const told = vi.fn();
+    const later = unsentLines.open(processId, told);
+    expect(actions.cancel()).toBe(true);
+    expect(told).not.toHaveBeenCalled();
+    later.close();
+  });
 
   it('sends sm:cancel with sessionManagerId and executionId', () => {
     const { actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-1' });
@@ -2289,7 +2371,7 @@ describe('Stop / Dismiss on a running block', () => {
     unsubs.forEach((u) => u());
   });
 
-  it('dismissing a terminal block kills its inline PTY and retires its restore record', () => {
+  it('dismissing a terminal block kills its inline PTY and retires its restore record', async () => {
     const { ctx, actions, unsubs } = setup();
     ctx.executionProcessMap.set('pty-1', processId);
     ctx.processStates.get(processId)!.executions.push({
@@ -2306,6 +2388,8 @@ describe('Stop / Dismiss on a running block', () => {
     vi.advanceTimersByTime(STOP_ESCALATION_MS);
     actions.stopExecution('pty-1');
     expect(exec(ctx, 'pty-1')!.dismissed).toBe('user');
+    emit('process:killed', { processId: 'proc-daemon-7' });
+    await vi.advanceTimersByTimeAsync(0);
     expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'proc-daemon-7' });
     expect(ctx.liveInlinePtys.has('pty-1')).toBe(false);
     unsubs.forEach((u) => u());
@@ -2332,6 +2416,8 @@ describe('Stop / Dismiss on a running block', () => {
     expect(exec(ctx, 'pty-9')!.dismissed).toBe('user');
     expect(mockSend).toHaveBeenCalledWith('process:kill',
       expect.objectContaining({ processId: 'proc-unseen', sessionManagerId: 'sm-own' }));
+    emit('process:killed', { processId: 'proc-unseen' });
+    await vi.advanceTimersByTimeAsync(0);
     expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'proc-unseen' });
     unsubs.forEach((u) => u());
   });
@@ -2596,6 +2682,52 @@ describe('sm:exec with PTY routing', () => {
       expect(actions.ptyRouteHandlerCountForTest()).toBe(0);
       expect(sentExec()).toHaveLength(1);
       expect(spawned).toEqual([]);
+    });
+  });
+
+  describe('answered only after the link had dropped and come back', () => {
+    function dropped() {
+      const env = setup();
+      env.actions.executeOn(target, 'htop', false, undefined, env.routeFor('htop'));
+      const pendingId = sentExec()[0].executionId;
+      env.actions.settleUnanswered();
+      expect(state(env.ctx).executions[0].endTime).toBeDefined();
+      return { ...env, pendingId };
+    }
+
+    it('a command that needs a terminal gets it, in its block\'s place', () => {
+      const { ctx, actions, spawned, pendingId } = dropped();
+      emit('sm:exec:routed', { sessionId: 'sm-1', route: 'pty', resolvedCommand: null, clientExecutionId: pendingId });
+      expect(spawned).toEqual([null]);
+      expect(state(ctx).executions).toHaveLength(1);
+      expect(state(ctx).executions[0].outputs).toEqual([expect.objectContaining({ type: 'pty', command: 'htop' })]);
+      expect(actions.pendingExecRequestCountForTest()).toBe(0);
+      expect(actions.ptyRouteHandlerCountForTest()).toBe(0);
+    });
+
+    it.each(['start', 'cancel'] as const)('a launch asked about first is still asked about (%s)', (how) => {
+      const { ctx, actions, spawned, pendingId } = dropped();
+      emit('sm:exec:confirm', { sessionId: 'sm-1', route: 'confirm', reason: 'after-failed-cd', verb: 'cd', cwd: '/home/dev', clientExecutionId: pendingId });
+      expect(launchConfirms.of('sm-1')).toMatchObject({ executionId: pendingId });
+      if (how === 'cancel') {
+        actions.cancelLaunch(pendingId);
+        expect(state(ctx).executions).toEqual([]);
+      } else {
+        expect(actions.confirmLaunch(pendingId)).toBe(true);
+        emit('sm:exec:routed', { sessionId: 'sm-1', route: 'pty', resolvedCommand: null, clientExecutionId: pendingId });
+        expect(spawned).toEqual([null]);
+        expect(state(ctx).executions).toHaveLength(1);
+      }
+      expect(actions.pendingExecRequestCountForTest()).toBe(0);
+    });
+
+    it('a second drop says it once, and clearing the block forgets the request', () => {
+      const { ctx, actions } = dropped();
+      const said = state(ctx).executions[0].outputs.length;
+      actions.settleUnanswered();
+      expect(state(ctx).executions[0].outputs).toHaveLength(said);
+      actions.clear();
+      expect(actions.pendingExecRequestCountForTest()).toBe(0);
     });
   });
 

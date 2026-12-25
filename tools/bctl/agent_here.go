@@ -521,7 +521,7 @@ func (h *agentHere) formProblem(repo, root string, f agentForm) string {
 func (h *agentHere) newWithoutRepo(path string) int {
 	choice, err := h.ask(path, noticePost{Scope: "host", Title: "No git repository here: start the agent in this folder?",
 		Body: fmt.Sprintf("%s is not in a git repository, so there is no worktree to make: the agent works directly on the files in this folder.", path),
-		Question: &noticeQuestion{Options: []noticeOption{
+		Question: &noticeQuestion{FreeText: new(bool), Options: []noticeOption{ // a command asks: nobody reads words
 			{ID: "here", Label: "Start here without a worktree"},
 			{ID: "cancel", Label: "Cancel"},
 		}}}) // nothing recommended: starting with no isolation is the user's call
@@ -673,7 +673,7 @@ func (h *agentHere) removeWorktree(pathArg string) int {
 		choice, err := h.ask(top, noticePost{
 			Title: fmt.Sprintf("Remove worktree %s? It has %s", filepath.Base(top), loss),
 			Body:  fmt.Sprintf("`%s`%s has %s. Removing it deletes them; keeping it changes nothing.", top, on, loss),
-			Question: &noticeQuestion{Options: []noticeOption{
+			Question: &noticeQuestion{FreeText: new(bool), Options: []noticeOption{ // a command asks: nobody reads words
 				{ID: "keep", Label: "Keep it", Detail: "Nothing is removed."},
 				{ID: "remove", Label: "Remove anyway", Detail: "Deletes the folder, its branch and the work named above."},
 			}, Recommended: []string{"keep"}}})

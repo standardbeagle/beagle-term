@@ -37,13 +37,14 @@ internal sealed class PtyHostServer
     private readonly ConcurrentDictionary<HostClient, byte> _clients = new();
     private readonly CancellationTokenSource _stop = new();
     private int _nextSession;
-    private DateTime _idleSince = DateTime.UtcNow;
+    private readonly IdleTime _idleTime;
 
     public PtyHostServer(string pipe, BoundedLineLog log, TimeSpan idle, int protocol, string[] features, TimeSpan? longestWait = null)
     {
         _pipe = pipe;
         _log = log;
         _idle = idle;
+        _idleTime = new IdleTime(TimeProvider.System, idle);
         _protocol = protocol;
         _features = features;
         _longestWait = longestWait ?? RingRoom.Longest;
@@ -86,6 +87,7 @@ internal sealed class PtyHostServer
             server = Listen(first: false);
             var client = new HostClient(accepted, _log);
             _clients[client] = 0;
+            _idleTime.Used();
             _ = ServeAsync(client);
         }
         await idleWatch.ConfigureAwait(false);
@@ -107,8 +109,7 @@ internal sealed class PtyHostServer
         {
             try { await Task.Delay(TimeSpan.FromSeconds(1), _stop.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
-            if (!_sessions.IsEmpty || !_clients.IsEmpty) { _idleSince = DateTime.UtcNow; continue; }
-            if (DateTime.UtcNow - _idleSince < _idle) continue;
+            if (!_idleTime.IsOver(inUse: !_sessions.IsEmpty || !_clients.IsEmpty)) continue;
             _log.Write($"no terminals and no session server for {_idle.TotalSeconds:0}s; exiting");
             _stop.Cancel();
         }
@@ -145,6 +146,7 @@ internal sealed class PtyHostServer
         finally
         {
             // Detach, never end: the client's terminals belong to whichever session server comes next.
+            _idleTime.Used();
             _clients.TryRemove(client, out _);
             foreach (var session in _sessions.Values) session.DetachIf(client);
             client.Dispose();
@@ -180,7 +182,7 @@ internal sealed class PtyHostServer
                     var env = msg["env"]?.AsObject().ToDictionary(kv => kv.Key, kv => kv.Value?.GetValue<string>() ?? "") ?? [];
                     _log.Write($"spawning {CommandLog.Name(app, argv)} (stdio) for {client.Name}");
                     StdioChild child;
-                    try { child = StdioChild.Start(app, argv, msg["cwd"]?.GetValue<string>(), env, msg["inheritEnv"]?.GetValue<bool>() ?? true); }
+                    try { child = StdioChild.Start(app, argv, msg["cwd"]?.GetValue<string>(), env, msg["inheritEnv"]?.GetValue<bool>() ?? true, _log.Write); }
                     catch (Exception ex) when (CommandLog.StartFault(app, argv, ex) is { } fault) { throw fault; }
                     var id = (uint)Interlocked.Increment(ref _nextSession);
                     var session = new HostSession(id, child, 0, 0, _log, s => _sessions.TryRemove(s.Id, out _), _longestWait, stdio: true);
@@ -948,7 +950,7 @@ internal sealed class HostSession
                         _roomMade?.TrySetResult();
                     }
                 }
-                using (_clock.CreateTimer(_ => ReadFurther(), null, InputWriteWait, Timeout.InfiniteTimeSpan))
+                using (_clock.CreateTimer(CallbackGuard.ForTimer("pty input write wait", _log.Write, ReadFurther, _clock), null, InputWriteWait, Timeout.InfiniteTimeSpan))
                 {
                     await _pty.WriterStream.WriteAsync(data).ConfigureAwait(false);
                     await _pty.WriterStream.FlushAsync().ConfigureAwait(false);

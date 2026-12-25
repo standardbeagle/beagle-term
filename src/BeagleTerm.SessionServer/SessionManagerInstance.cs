@@ -1573,11 +1573,16 @@ internal sealed class SessionManagerInstance : IDisposable
     /// one step under the admission lock, so the stop rule's "nothing unnamed is live" verdict
     /// cannot be overtaken by a spawn admitted between the verdict and the stop.
     /// </summary>
-    internal bool TryCloseAdmissionUnlessSpawning()
+    /// <param name="keeps">
+    /// A live process this one answers true for keeps the session too. Asked in the same step: a process the caller
+    /// looked for before can have finished starting since, and is in flight no longer.
+    /// </param>
+    internal bool TryCloseAdmissionUnlessSpawning(Func<ManagedProcess, bool> keeps)
     {
         lock (_processAdmission)
         {
             if (_spawnsInFlight > 0) return false;
+            if (_processes.Values.Any(p => p.Model.State != ProcessModelState.Exited && keeps(p))) return false;
             _stopping = true;
             return true;
         }
@@ -2278,6 +2283,14 @@ internal sealed class SessionManagerInstance : IDisposable
         set => Volatile.Write(ref _claudeTuiSetting, value);
     }
     private string? _claudeTuiSetting;
+
+    /// <summary>The window's default for messages that look like separate work (<c>sm.connect {claudeThreads}</c>): <see cref="ThreadJudgeModes"/>, or null when it sent none.</summary>
+    internal string? ClaudeThreadsSetting
+    {
+        get => Volatile.Read(ref _claudeThreadsSetting);
+        set => Volatile.Write(ref _claudeThreadsSetting, value);
+    }
+    private string? _claudeThreadsSetting;
 
     /// <summary>
     /// A copy of this session's own variables, deletion tombstones (null) included — what

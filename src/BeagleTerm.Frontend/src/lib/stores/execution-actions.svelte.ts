@@ -3,7 +3,8 @@
  * render state, xterm snapshots, and terminal message subscriptions.
  */
 import { flushSync } from 'svelte';
-import { getConnectionStatus, on, send } from '$lib/stores/messages';
+import { on, send } from '$lib/stores/messages';
+import { closeInlineTerminal } from './agent-close';
 import { tryRequest } from '$lib/stores/rpc';
 import {
   perfCommandSubmitted,
@@ -24,7 +25,7 @@ import type { DesktopProcess, OutputBlock as DesktopOutputBlock } from '$lib/typ
 import type { Execution, ExecutionRenderState, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData, RepoIdentity } from '$lib/types';
 import type { ConnectFailed, EnhancedRun, TileStart } from '$lib/types/terminal';
 import { jumpOf, requestSmartCdJump } from './smart-cd-jumps';
-import type { DesktopContext } from './desktop-shared';
+import type { DesktopContext, TabState } from './desktop-shared';
 import { createEarlyExecutionEvents } from './early-execution-events';
 import { expandObjectsBatch, type SmObjectsPayload } from './object-batch';
 import { appendExecution, backgroundExecution, endExecution, endedExecution, endingOf, inlinePtyProcessOf, type EndReason } from './desktop-shared';
@@ -42,6 +43,7 @@ import { keepsThroughClear, withClearedCommands } from '$lib/utils/console-clear
 import { launchConfirms, parseLaunchConfirm } from './launch-confirm.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import { widgetTabKey } from '$lib/utils/pane-tabs';
+import { unsentLines } from './unsent-lines';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -182,6 +184,15 @@ export type DroppedCommandReason = 'tab-gone' | 'connect-failed' | 'no-session-m
 /** Cap on the in-memory command history a tab accumulates between binds (the daemon sends 500). */
 const MAX_IN_MEMORY_HISTORY = 1000;
 
+/** ArrowUp's newest entry. */
+function recallable(s: TabState, command: string): void {
+  s.history = [
+    ...s.history,
+    { index: s.history.length + 1, command, timestamp: new Date().toISOString() }
+  ].slice(-MAX_IN_MEMORY_HISTORY);
+  s.historyIndex = s.history.length;
+}
+
 const DROPPED_COMMAND_REASONS: Record<DroppedCommandReason, string> = {
   'tab-gone': 'the tab it was meant for is no longer available.',
   'connect-failed': 'the connection for its tab failed. Retry the connection, then run it again.',
@@ -267,6 +278,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
    * with its command line. Dropped when it starts, completes or fails.
    */
   const clearedPending = new Map<string, { processId: string; command: string; submittedAt: Date }>();
+  /** See `settleUnanswered`. */
+  let unansweredLost: () => void = () => {};
 
   // What this module holds per execution, retired with it (process-runtime.ts).
   ctx.onRetireExecution((executionId) => {
@@ -303,10 +316,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     const recorded = recordedInlinePty(executionId);
     const sessionId = ctx.takeLiveInlinePtySession(executionId) ?? recorded;
     if (!sessionId) return;
-    void processStore.killProcess(sessionId, { sessionManagerId });
-    // With the page's link down the kill was refused, not sent (late-delivery.ts): the terminal runs
-    // on, so its record stays for the next restore to bring it back.
-    if (getConnectionStatus() === 'connected') send('desktop:forgetAttachment', { id: sessionId });
+    // Its record goes when its host says it ended, not before.
+    void closeInlineTerminal(sessionId, sessionManagerId);
   }
 
   /**
@@ -584,11 +595,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       // (process-session.ts); between binds the page's own submissions are the new entries. Like
       // PSReadLine's in-memory history, this includes what the file's sensitive-word filter keeps
       // off disk.
-      s.history = [
-        ...s.history,
-        { index: s.history.length + 1, command: trimmed, timestamp: new Date().toISOString() }
-      ].slice(-MAX_IN_MEMORY_HISTORY);
-      s.historyIndex = s.history.length;
+      recallable(s, trimmed);
     });
 
     perfCommandSubmitted(submittedAtMs);
@@ -674,11 +681,12 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
    */
   function cancelLaunch(executionId: string): void {
     launchConfirms.close(executionId);
+    const processId = ctx.getExecutionProcess(executionId)
+      ?? (pendingExecRequests.has(executionId) ? clearedPending.get(executionId)?.processId : undefined);
     ptyRouteHandlers.delete(executionId);
     pendingExecRequests.delete(executionId);
     clearedPending.delete(executionId);
     stops.onSettled(executionId);
-    const processId = ctx.getExecutionProcess(executionId);
     turnIndex.dropped(executionId);
     if (!processId) return;
     ctx.updateProcessState(processId, (state) => {
@@ -704,6 +712,12 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       // Dismissed while the rebind was out: the user has given up on this command, so it is not
       // sent again behind their back.
       if (stops.isDismissed(executionId)) return;
+      // Its block was removed meanwhile, and its request with it. Nothing was sent, so no start is still to come.
+      if (pendingExecRequests.get(executionId) !== request) {
+        clearedPending.delete(executionId);
+        return;
+      }
+      if (stops.settleStoppedUnsent(executionId)) return;
       if (!sessionManagerId) {
         pendingExecRequests.delete(executionId);
         giveUp();
@@ -739,6 +753,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
    *
    * Returns whether the key was taken, so the input lets Ctrl+C copy otherwise. A pending id with
    * no open block behind it (the queue is not kept tidy on every path) does not take it.
+   *
+   * Last, the newest line not sent yet (`unsentLines`): no host was asked to run it, and now none is.
    */
   function cancel(): boolean {
     const foregroundProcessId = ctx.getForegroundProcessId();
@@ -769,7 +785,37 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
         return true;
       }
     }
-    return false;
+    return unsentLines.withdrawNewest(foregroundProcessId);
+  }
+
+  /**
+   * The block and the recall of a line Ctrl+C took back before it was sent: it ran nowhere, and says so. `hostKey`: the
+   * CLI's machine it was for, when that is not the CLI's own; ArrowUp brings a line back on its machine only, or as it
+   * was `typed`, with the `@machine` in front.
+   */
+  function addWithdrawn(target: ExecutionTarget, command: string, hostKey?: string, typed = command): void {
+    const proc = resolveTarget(target);
+    const trimmed = command.trim();
+    if (!proc?.sessionId || !trimmed) return;
+    const now = new Date();
+    ctx.updateProcessState(proc.id, (s) => {
+      appendExecution(s, {
+        ...endedExecution({
+          id: `withdrawn-${crypto.randomUUID()}`,
+          command: trimmed,
+          sessionId: proc.sessionId!,
+          startTime: now,
+          submittedAt: new Date(target.submittedAt ?? now.getTime()),
+          ...(hostKey ? { hostKey } : {}),
+          outputs: []
+        }, { endTime: now, reason: 'stopped' }),
+        cancelled: true
+      }, holdsLiveInlinePty);
+      if (!hostKey) recallable(s, trimmed);
+      else if (typed.trim() !== trimmed) recallable(s, typed.trim());
+    });
+    // From a key press: paint now, so the key is seen to have worked.
+    flushSync();
   }
 
 
@@ -1537,7 +1583,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
           ?? (payload as { executionId?: string })?.executionId;
         if (!pendingId) return;
         if (stops.isDismissed(pendingId)) return;
-        const processId = ctx.getExecutionProcess(pendingId);
+        const processId = ctx.getExecutionProcess(pendingId)
+          ?? (pendingExecRequests.has(pendingId) ? clearedPending.get(pendingId)?.processId : undefined);
         const execution = processId ? ctx.getProcessState(processId)?.executions.find((e) => e.id === pendingId) : undefined;
         const parsed = parseLaunchConfirm(payload, execution?.command ?? pendingExecRequests.get(pendingId)?.command);
         const sessionManagerId = parsed?.sessionManagerId ?? execution?.sessionManagerId;
@@ -1758,6 +1805,25 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       flushSync();
     }
 
+    unansweredLost = () => {
+      for (const executionId of [...pendingExecRequests.keys()]) {
+        // One the bar still asks about was not sent: its Start is still to come. One ended here already is not ended twice.
+        if (launchConfirms.has(executionId) || clearedPending.has(executionId)) continue;
+        const processId = ctx.getExecutionProcess(executionId);
+        const execution = processId ? ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId) : undefined;
+        if (!processId || !execution) {
+          pendingExecRequests.delete(executionId);
+          ptyRouteHandlers.delete(executionId);
+          continue;
+        }
+        // Its answer can still arrive on the new link: a start then shows below as a block of its own, with this command
+        // line; a terminal it needs opens in this block's place; a question before the launch is asked. The request and
+        // the way to open the terminal are kept for that, until then or until the block goes.
+        clearedPending.set(executionId, { processId, command: execution.command, submittedAt: execution.submittedAt ?? execution.startTime });
+        reportExecError(processId, executionId, 'The link to the backend dropped before this command was confirmed. It may have run.');
+      }
+    };
+
     unsubs.push(
       on<SmCompletePayload>('sm:complete', function onSmComplete(payload) {
         // The turn ends first, whatever becomes of the block. Idempotent: a completion that
@@ -1835,6 +1901,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   return {
     execute,
     executeOn,
+    addWithdrawn,
     rerunOn,
     captureTarget,
     resolveTarget,
@@ -1870,6 +1937,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
      * binding a command still running across the reload. Replays the frames held for it.
      */
     releaseEarlyEvents: (executionId: string) => earlyEvents.release(executionId),
+    /** The page's link to the backend dropped: no answer comes for a command sent on it and not named yet, so its block ends. */
+    settleUnanswered: () => unansweredLost(),
     restorePrompts,
     /** Ends the live inline PTY a block holds (kill + forget its record) — see removeExecutions. */
     endInlinePty,

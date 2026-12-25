@@ -464,6 +464,15 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: still under way after {RequestDrainTimeout.TotalSeconds:0}s: {string.Join(", ", busy)}");
                 return new UpgradeOutcome(false, RequestsStage, "a request to this session server did not finish in time");
             }
+            // Nobody asks for what the backlog does, so no gate holds it: a start after the file is read here would be lost, or
+            // made twice.
+            var drainLeft = (RequestDrainTimeoutForTests ?? RequestDrainTimeout) - closing.Elapsed;
+            if (await FreezeBacklogAsync(drainLeft > TimeSpan.Zero ? drainLeft : TimeSpan.Zero).ConfigureAwait(false) is { } stage)
+            {
+                var problem = stage == SaveStage ? _backlogHandler.Service.Store.SaveError ?? BacklogNotSaved : "the backlog was still starting or ending an item";
+                ServerLog.Log($"live-upgrade: {problem}");
+                return new UpgradeOutcome(false, stage, problem);
+            }
             closedFor = closing;
             if (WhileRequestsWaitForTests is { } meanwhile) await meanwhile().ConfigureAwait(false);
             // A terminal started while the successor did moves too.
@@ -550,6 +559,8 @@ public sealed partial class SessionServer
             temporaryFds.Clear();
             await channel.ExpectAsync("ready", step.Token).ConfigureAwait(false);
             if (LiveUpgradeFaults.Is("donor-after-ready")) throw new IOException("injected: donor failure after ready");
+            // The last moment at which calling it off costs nothing.
+            if (!_backlogHandler.Service.Store.Flush()) return new UpgradeOutcome(false, SaveStage, BacklogNotSaved);
 
             // Before the successor reads the mailboxes: mail taken after that would be saved where nobody looks.
             _follow.Freeze();
@@ -564,7 +575,10 @@ public sealed partial class SessionServer
                 moved = moved.Count + manifest.Sessions.Count,
             }), ShutdownNotifyBound).ConfigureAwait(false);
             await ReleaseEndpointAsync().ConfigureAwait(false);
-            SaveState();
+            SaveState(handingOver: true);
+            // The successor reads the smart cd's record next, and writes it from then on.
+            if (SmartCd.SmartCdEngine.Current is { } smartCd && !smartCd.Store.Freeze(TimeSpan.FromSeconds(1)))
+                ServerLog.Log("live-upgrade: a save of the smart cd record is stuck (slow disk?); it is given up");
             // What does not move (runspaces, pipes processes, agent chats) is cut off: the ledger brings it back.
             _shutdown.RecordAtFinalStop();
             _processHandler.Ledger?.DropHandedOver(moved);
@@ -576,6 +590,7 @@ public sealed partial class SessionServer
                 if (adopterClaimsSlots && pid is { } successor) await _processHandler.HandSlotsToAsync(processes.Concat(pipes), successor).ConfigureAwait(false);
                 // The successor holds every terminal now. Let go of them without a signal.
                 HandedOver = true;
+                _backlogHandler.Service.Store.LetGo();
                 foreach (var p in processes) _processHandler.ForgetHandedOver(p);
                 foreach (var p in pipes) _processHandler.ForgetHandedOver(p);
                 foreach (var s in sessions) _sessionHandler.ForgetHandedOver(s);
@@ -584,8 +599,12 @@ public sealed partial class SessionServer
                 return new UpgradeOutcome(true, Pid: pid, InstanceId: instance, Moved: processes.Count + sessions.Count + pipes.Count);
             }
 
+            var backlogSaved = false;
             try
             {
+                // The successor reads the file next and writes it from here on, unless this fails.
+                backlogSaved = !LiveUpgradeFaults.Is("donor-backlog-not-saved") && _backlogHandler.Service.Store.HoldWrites();
+                if (!backlogSaved) throw new IOException(BacklogNotSaved);
                 await channel.SendAsync("released", null, step.Token).ConfigureAwait(false);
                 using var serve = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 serve.CancelAfter(AdopterServingTimeout);
@@ -608,6 +627,7 @@ public sealed partial class SessionServer
                     ServerLog.Log("live-upgrade: the successor holds the endpoint; treating the handover as complete");
                     return await LetGoAsync(adopterPid > 0 ? adopterPid : null, null).ConfigureAwait(false);
                 }
+                if (!backlogSaved) return new UpgradeOutcome(false, SaveStage, BacklogNotSaved);
                 return new UpgradeOutcome(false, "serving", "the new session server did not start serving; this one carries on");
             }
         }
@@ -624,6 +644,7 @@ public sealed partial class SessionServer
             // Not handed over: the mail is still ours, with whatever the successor did to it before it gave up.
             if (!HandedOver)
             {
+                SmartCd.SmartCdEngine.Current?.Store.Thaw();
                 _messageHandler.Mailboxes.Thaw();
                 _follow.Thaw();
             }
@@ -632,6 +653,12 @@ public sealed partial class SessionServer
             {
                 try { await thaw().ConfigureAwait(false); }
                 catch (Exception ex) { ServerLog.Log($"live-upgrade: a thaw failed: {ex.GetType().Name}"); }
+            }
+            // After the terminals: it reads a file, and they should not wait for that.
+            if (!HandedOver)
+            {
+                try { ResumeBacklog(); }
+                catch (Exception ex) { ServerLog.Log($"live-upgrade: the backlog did not resume: {ex.GetType().Name}: {ex.Message}"); }
             }
             // Until the successor said it serves, which is a little after it started reading them; or until the thaw.
             if (frozenFor is not null) ServerLog.Log($"live-upgrade: terminals paused for {frozenFor.ElapsedMilliseconds} ms");
@@ -867,6 +894,8 @@ public sealed partial class SessionServer
         // window gave up on servers that were only doing this, killed them and started others.
         _handoverRebuild = managers.Count == 0 ? Task.CompletedTask
             : Task.Run(() => RebuildManagersAsync(manifest.DonorPid, managers, byManager));
+        // Last: until here this daemon can still give up, and the donor's backlog would go on.
+        ResumeBacklog();
     }
 
     private static string Short(string id) => id[..Math.Min(8, id.Length)];

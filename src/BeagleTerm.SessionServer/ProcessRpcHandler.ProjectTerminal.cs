@@ -80,6 +80,13 @@ internal sealed partial class ProcessRpcHandler
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, no.Message, new { reason = no.Reason }, ct);
             return;
         }
+        catch (PtyHost.PtyHostSpawnUnsureException ex)
+        {
+            RpcErrorScrub.LogFault("process.spawnInProject", ex);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, ex.Message,
+                new { reason = PtyHost.PtyHostSpawnUnsureException.Reason }, ct);
+            return;
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ServerLog.Log($"process.spawnInProject failed: {ex.GetType().Name}");

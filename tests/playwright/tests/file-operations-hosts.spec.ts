@@ -196,7 +196,7 @@ async function openEditor(page: Page, path: string, expectContent: string): Prom
   await expect(cmContent(page)).toContainText(expectContent, { timeout: 15_000 });
 }
 
-/** Escape does not close the editor (as in Microsoft Edit); the close button or Ctrl+Q does. */
+/** Closes with the button; Esc and Ctrl+Q / Ctrl+W close it too. */
 async function closeEditor(page: Page): Promise<void> {
   await editorCloseBtn(page).click();
   await expect(fileEditor(page)).toHaveCount(0, { timeout: 10_000 });
@@ -326,49 +326,54 @@ for (const host of [localHost, wslHost, sshHost]) {
       await closeEditor(page);
     });
 
-    test('edit: Esc asks before discarding unsaved work; Ctrl+S saves; Esc and Ctrl+Q close', async () => {
+    test('edit: Esc closes over unsaved work without asking and keeps the draft; Ctrl+S saves; Ctrl+Q closes', async () => {
       const file = host.join(dir, 'keys.txt');
       host.write(file, Buffer.from('keys-original'));
 
-      await openEditor(page, file, 'keys-original');
-      await cmContent(page).click();
-
-      // Ctrl+H opens find; the first Esc closes only the panel and leaves the editor open.
-      await page.keyboard.press('Control+H');
-      await expect(page.locator(`${active}.file-editor .cm-search`)).toBeVisible({ timeout: 5_000 });
-      await page.keyboard.press('Escape');
-      await expect(page.locator(`${active}.file-editor .cm-search`)).toHaveCount(0);
-      await expect(fileEditor(page)).toBeVisible();
-      await cmContent(page).click();
-
-      // Unsaved changes: Esc asks first, and declining keeps the editor and the draft.
-      await page.keyboard.press('Control+A');
-      await page.keyboard.type('keys-saved-by-ctrl-s');
-      // confirm() blocks the page, so keyboard.press does not return until the dialog is answered:
-      // answer it from a handler registered first, never after awaiting the press.
-      let asked: string | null = null;
-      page.once('dialog', (d) => { asked = d.message(); void d.dismiss(); });
-      await page.keyboard.press('Escape');
-      expect(asked).toBe('You have unsaved changes. Close anyway?');
-      await expect(fileEditor(page)).toBeVisible();
-      await expect(modifiedIndicator(page)).toHaveCount(1);
-      await page.keyboard.press('Control+S');
-      await expect(modifiedIndicator(page)).toHaveCount(0, { timeout: 15_000 });
-      await expect
-        .poll(() => host.read(file)?.toString('utf8').trim(), { timeout: 15_000 })
-        .toBe('keys-saved-by-ctrl-s');
-
-      // Clean buffer: Esc closes without asking. Any dialog is recorded and dismissed (an
-      // unanswered one would block the page), then fails the test below.
+      // Closing never asks (panel-close.ts): unsaved work is kept, so nothing is lost. Any dialog is
+      // recorded and dismissed (an unanswered one would block the page), then fails the test below.
       const unexpected: string[] = [];
       const record = (d: { message(): string; dismiss(): Promise<void> }) => { unexpected.push(d.message()); void d.dismiss(); };
       page.on('dialog', record);
       try {
+        await openEditor(page, file, 'keys-original');
+        await cmContent(page).click();
+
+        // Ctrl+H opens find; the first Esc closes only the panel and leaves the editor open.
+        await page.keyboard.press('Control+H');
+        await expect(page.locator(`${active}.file-editor .cm-search`)).toBeVisible({ timeout: 5_000 });
+        await page.keyboard.press('Escape');
+        await expect(page.locator(`${active}.file-editor .cm-search`)).toHaveCount(0);
+        await expect(fileEditor(page)).toBeVisible();
+        await cmContent(page).click();
+
+        // Unsaved changes: one Esc closes, and the file on the host is untouched.
+        await page.keyboard.press('Control+A');
+        await page.keyboard.type('keys-saved-by-ctrl-s');
+        await expect(modifiedIndicator(page)).toHaveCount(1, { timeout: 5_000 });
         await page.keyboard.press('Escape');
         await expect(fileEditor(page)).toHaveCount(0, { timeout: 10_000 });
+        expect(host.read(file)?.toString('utf8')).toBe('keys-original');
 
-        // Ctrl+Q (Microsoft Edit's close) still closes too.
+        // Opening the file again hands the draft back, still unsaved; Ctrl+S writes it to the host.
         await openEditor(page, file, 'keys-saved-by-ctrl-s');
+        await expect(modifiedIndicator(page)).toHaveCount(1);
+        // The draft shows before the file has been read again, and Ctrl+S does nothing until it has.
+        await expect(editorSaveBtn(page)).toBeEnabled({ timeout: 15_000 });
+        await cmContent(page).click();
+        await page.keyboard.press('Control+S');
+        await expect(modifiedIndicator(page)).toHaveCount(0, { timeout: 15_000 });
+        await expect
+          .poll(() => host.read(file)?.toString('utf8').trim(), { timeout: 15_000 })
+          .toBe('keys-saved-by-ctrl-s');
+
+        // Clean buffer: Esc closes, and so does Ctrl+Q (Microsoft Edit's close). No draft is left behind:
+        // the next open shows what the host has by then, not what was saved here.
+        await page.keyboard.press('Escape');
+        await expect(fileEditor(page)).toHaveCount(0, { timeout: 10_000 });
+        host.write(file, Buffer.from('changed-on-the-host'));
+        await openEditor(page, file, 'changed-on-the-host');
+        await expect(modifiedIndicator(page)).toHaveCount(0);
         await cmContent(page).click();
         await page.keyboard.press('Control+Q');
         await expect(fileEditor(page)).toHaveCount(0, { timeout: 10_000 });

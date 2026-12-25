@@ -39,21 +39,23 @@ payload hash and redeploys through the existing replace-the-server flow (`IServe
 3. `.github/workflows/release.yml` builds, packs (`scripts/release-windows.ps1`), signs and uploads. The same release
    carries the Linux and macOS archives (`scripts/release-unix.sh`: `BeagleTerm-linux-x64.tar.gz`,
    `BeagleTerm-osx-arm64.tar.gz`, `BeagleTerm-osx-x64.tar.gz`; macOS is an unsigned preview), the standalone bctl binaries and
-   `install-bctl.sh` (`scripts/release-bctl.sh`), and `SHA256SUMS` over every asset. The Windows job publishes
-   only after every other build has passed, so a release is complete or absent. After publishing,
-   `installer-smoke.yml` installs the release on clean hosted Linux and macOS machines and checks it. The release
+   `install-bctl.sh` (`scripts/release-bctl.sh`), and `SHA256SUMS` over every asset. The builds hold no secrets.
+   `installer-smoke.yml` installs the run's own packages on clean hosted Linux, macOS and Windows machines
+   (on Windows over the newest published release, a real upgrade); a red smoke test ends the run with nothing
+   published. Then the run waits once for the `release` environment's reviewer: the `publish` job signs the update
+   feed (`scripts/sign-release-set.ps1`), checks the signature against the key in the app, and uploads the tested
+   files. With code signing on (`docs/release/signing.md`) the macOS and Windows builds wait for the reviewer too. After publishing it runs again on the published release. The release
    notes come from `.github/release-notes.md`, which labels macOS a preview; keep it in step with the install guide.
 
-Dry run (nothing signed or published): `gh workflow run release.yml --ref <branch> -f version=0.0.0-dryrun`. It builds
-and verifies the Linux, macOS and bctl assets, then runs `installer-smoke.yml` against that run's artifacts. To
+Dry run (no secrets, nothing published): `gh workflow run release.yml --ref <branch> -f version=0.0.0-dryrun`. It builds
+and verifies every asset, the Windows installer included, then runs `installer-smoke.yml` against that run's artifacts and rehearses the feed signing with a throwaway key. To
 smoke-test a published release again: `gh workflow run installer-smoke.yml -f tag=v1.2.0`.
 
-**macOS has not been run yet.** Hosted runners are refused while the repository is private, so neither the macOS
-build nor its installer smoke test has ever run. Right after the repository goes public, before the first release tag,
-run the dry run above and confirm its `macos` and `smoke` jobs are green. Until then the macOS archives are untested.
-A tag pushed while the repository is still private skips the macOS job (and the hosted installer smoke tests) and
-publishes a prerelease without macOS archives, saying so at the top of its notes; once public, a skipped macOS job fails
-the release again.
+**macOS** builds and its smoke test need GitHub's hosted runners, which are refused while the repository is private.
+A tag pushed while it is private skips the macOS job (and the hosted installer smoke tests) and publishes a prerelease
+without macOS archives, saying so at the top of its notes; while it is public, a skipped macOS job fails the release.
+The other Linux jobs run on hosted runners too while the repository is public, so a busy build machine does not hold
+up a release.
 
 ### winget
 

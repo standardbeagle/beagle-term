@@ -309,6 +309,8 @@ internal static class DispatchOrdering
             // A rule over a command line and the config on disk: no stream.
             "process.describeWork",
             "process.threadDiff",
+            // Asks a model about text not sent yet: on the process's chain it would hold the chat's own input for seconds.
+            "process.threadHint",
             // A display name set under the process's own volatile field and the desktop's lock: no stream of its.
             "process.rename",
             "process.resolvePath",
@@ -370,6 +372,11 @@ internal static class DispatchOrdering
         Add(Unordered, "project.summary", "turn.report");
         // project.work waits for GitHub: one shared read per repository, under its own lock. No stream.
         Add(Unordered, "project.work");
+        Add(Unordered, "project.attention");
+        // machines.outlook reads a snapshot, or measures this computer. No stream.
+        Add(Unordered, "machines.outlook");
+        // accounts.outlook waits for one shared read of the providers, under its own lock. No stream.
+        Add(Unordered, "accounts.outlook");
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
         Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",
@@ -532,6 +539,7 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsList);
         Add((_, _) => Scoped("http-store", null),
             BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsSave,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsSaveRequest,
             BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsDelete,
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsSave,
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsDelete);
@@ -602,6 +610,8 @@ internal static class DispatchOrdering
     /// </summary>
     public static bool IsCancellable(string method) =>
         method is "sm.getCompletions" or "ps.getCompletions" or "sm.commandHelp" or SmRpcHandler.EnhancePreviewMethod
+            // The user typed on: the answer is about text that is gone, and the model call can stop.
+            or "process.threadHint"
             // A search the user has typed past: stopping it frees the index server for the next.
             or BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Search
             // The panel's Cancel. Its only effects are the exchange itself and a history entry; a

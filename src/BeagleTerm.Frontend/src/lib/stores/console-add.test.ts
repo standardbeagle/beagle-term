@@ -17,18 +17,19 @@ vi.mock('./connection.svelte', () => ({
 }));
 vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast: vi.fn() } }));
 vi.mock('../utils/host-name', () => ({ hostLabelOf: (key: string) => (key === 'local' ? 'This PC' : key) }));
-const desk = vi.hoisted(() => ({ cli: null as unknown, input: '', failed: [] as unknown[][] }));
+const desk = vi.hoisted(() => ({ cli: null as unknown, input: '', failed: [] as unknown[][], folded: [] as unknown[][] }));
 vi.mock('./desktop.svelte', () => ({
   desktopStore: {
     get activeDesktop() { return { processes: [desk.cli] }; },
     get desktops() { return [{ id: 'd', processes: [desk.cli] }]; },
     inputOf: () => desk.input,
     setInputOf: (_id: string, value: string) => { desk.input = value; },
-    addConnectFailed: (...args: unknown[]) => { desk.failed.push(args); }
+    addConnectFailed: (...args: unknown[]) => { desk.failed.push(args); },
+    foldShellIntoCli: (...args: unknown[]) => { desk.folded.push(args); }
   }
 }));
 
-import { addMachineTo, backToMachine, connectFailedActs, connectLineOf, editConnect } from './console-add';
+import { addMachineTo, backToMachine, connectFailedActs, connectLineOf, editConnect, foldShell } from './console-add';
 import { consoleStore, type OtherMachine } from './console.svelte';
 import type { DesktopProcess } from '../types/desktop';
 import type { ConnectFailed } from '../types/terminal';
@@ -49,6 +50,7 @@ beforeEach(() => {
   desk.cli = cli;
   desk.input = '';
   desk.failed = [];
+  desk.folded = [];
   daemon = { hosts: [{ hostKey: 'local', number: 1 }], target: 'local' };
   onTarget = undefined;
   createSessionManager.mockReset();
@@ -149,5 +151,26 @@ describe('connectLineOf', () => {
     expect(connectLineOf({ ...DEAD, kind: 'wsl', uri: 'wsl://' })).toBe('/wsl');
     expect(connectLineOf({ ...DEAD, profileId: 'p' })).toBeNull();
     expect(connectLineOf({ ...DEAD, kind: 'local', uri: '' })).toBeNull();
+  });
+});
+
+describe('folding an extra shell into the console', () => {
+  const shell = { ...cli, id: 'extra', cliRole: 'extra-shell', source: { kind: 'ssh', uri: 'workspace://me@box' } } as DesktopProcess;
+
+  it('leaves the shell where it is until its host has answered, and folds the one it was asked for', async () => {
+    let answer!: (v: unknown) => void;
+    tryRequest.mockImplementation(() => new Promise((r) => { answer = r; }));
+    const done = foldShell('d', cli, shell);
+    await Promise.resolve();
+    expect(desk.folded).toEqual([]);
+    answer({ ok: true, value: { console: { hosts: [{ hostKey: 'local', number: 1 }], target: 'local', shell: 'pwsh' } } });
+    expect(await done).toBeNull();
+    expect(desk.folded).toEqual([['d', 'extra', 'cli', 'me@box']]);
+  });
+
+  it('says why when the host refuses, and folds nothing', async () => {
+    vi.spyOn(consoleStore, 'foldIntoCli').mockResolvedValueOnce({ message: 'The console already has a box shell.' });
+    expect(await foldShell('d', cli, shell)).toBe('The console already has a box shell.');
+    expect(desk.folded).toEqual([]);
   });
 });

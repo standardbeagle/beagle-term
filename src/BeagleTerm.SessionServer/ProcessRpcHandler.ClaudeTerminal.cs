@@ -207,7 +207,12 @@ internal sealed partial class ProcessRpcHandler
         {
             // The chat is already ended: say so, and let Back to chat bring it straight back. Never strand the conversation.
             RpcErrorScrub.LogFault("process.handover terminal", ex);
-            var why = ex is ExecutableNotFoundException notFound ? notFound.Message : "The terminal could not be started.";
+            var why = ex switch
+            {
+                ExecutableNotFoundException notFound => notFound.Message,
+                PtyHost.PtyHostSpawnUnsureException unsure => unsure.Message,
+                _ => "The terminal could not be started.",
+            };
             _terminalHandovers.TryMove(chatId, ClaudeHandoverPhase.Stopping, ClaudeHandoverPhase.TerminalExited,
                 rec => rec.TerminalError = why);
         }
@@ -314,11 +319,12 @@ internal sealed partial class ProcessRpcHandler
             {
                 HandoverRefusedException refused => refused.Message,
                 ExecutableNotFoundException notFound => notFound.Message,
+                PtyHost.PtyHostSpawnUnsureException unsure => unsure.Message,
                 _ => "Claude could not be started again.",
             };
             if (ex is not HandoverRefusedException) RpcErrorScrub.LogFault("process.handover back", ex);
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, message,
-                new { reason = "back-failed", processId = chatId }, ct);
+                new { reason = ex is PtyHost.PtyHostSpawnUnsureException ? PtyHost.PtyHostSpawnUnsureException.Reason : "back-failed", processId = chatId }, ct);
             PublishHandover(chatId, HandoverWireOf(chatId), client);
             return;
         }

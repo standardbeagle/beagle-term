@@ -45,11 +45,6 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     internal const string ReadonlyTag = "beagle:readonly";
 
-    /// <summary>Who created a read-only terminal, and what its end does.</summary>
-    private sealed record Feeder(string ClientId, string? ProcessId, bool CloseOnEnd);
-
-    private readonly ConcurrentDictionary<string, Feeder> _feeders = new(StringComparer.Ordinal);
-
     /// <summary>
     /// Asks every window to place a terminal on a desktop (<c>desktop.placeRequested</c>); returns how many
     /// windows were told. Wired by <see cref="SessionServer"/> to the desktop feed's window subscriptions.
@@ -66,9 +61,6 @@ internal sealed partial class ProcessRpcHandler
         // Its terminals are fed with process.feed, refuse input, and carry the daemon's beagle:readonly tag.
         Feature("process.createReadonly.feed");
     }
-
-    /// <summary>Whether <paramref name="processId"/> is a read-only terminal this daemon still holds a feeder for.</summary>
-    internal bool IsFeedTerminal(string processId) => _feeders.ContainsKey(processId);
 
     /// <summary>
     /// <c>process.createReadonly {sessionManagerId, title?, cols?, rows?, onEnd?: "keep"|"close", desktop?, tags?}</c>
@@ -119,10 +111,8 @@ internal sealed partial class ProcessRpcHandler
             return;
         }
 
-        // Bounded: each holds a screen and up to a feed buffer. Entries for terminals that are gone are dropped first.
-        foreach (var id in _feeders.Keys)
-            if (!_processIndex.ContainsKey(id)) _feeders.TryRemove(id, out _);
-        if (_feeders.Count >= MaxReadonlyTerminals)
+        // Bounded: each holds a screen and up to a feed buffer.
+        if (_processIndex.Count(p => p.Value.IsReadOnly) >= MaxReadonlyTerminals)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 $"At most {MaxReadonlyTerminals} read-only terminals at once; close some first", new { reason = "too-many" }, ct);
@@ -147,7 +137,8 @@ internal sealed partial class ProcessRpcHandler
         // A tmux pane of its own window, like every terminal: list-panes shows it, and its title is the tab's.
         var pane = _panes.Allocate();
         _panes.Bind(managed.Id, pane, window: pane, title: title);
-        _feeders[managed.Id] = new Feeder(client.Id, CallerIdentity.Of(client, request).ProcessId, onEnd == "close");
+        // Before the index: whoever finds the terminal finds its feeder.
+        managed.Feed!.Feeder = new(client.Id, CallerIdentity.Of(client, request).ProcessId, onEnd == "close");
         _processIndex.TryAdd(managed.Id, managed);
         SetInitialTags(managed.Id, [ReadonlyTag, .. tags.Take(MaxTags - 1)]);
         WireIndexed(managed);
@@ -215,7 +206,7 @@ internal sealed partial class ProcessRpcHandler
                 new { processId, daemonInstanceId = SessionServer.InstanceId, reason = "not-found" }, ct);
             return;
         }
-        if (managed.Feed is not { } feed || !_feeders.TryGetValue(processId, out var feeder))
+        if (managed.Feed is not { Feeder: { } feeder } feed)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 "That terminal is not a read-only terminal; type into it with process.input", new { reason = "not-readonly" }, ct);
@@ -268,8 +259,7 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>Ends a read-only terminal's feed: kept with its final screen, or closed, as it was created.</summary>
     private void EndFeed(string processId)
     {
-        if (!_feeders.TryGetValue(processId, out var feeder)) return;
-        if (!_processIndex.TryGetValue(processId, out var managed) || managed.Feed is not { } feed) return;
+        if (!_processIndex.TryGetValue(processId, out var managed) || managed.Feed is not { Feeder: { } feeder } feed) return;
         if (feed.IsEnded && !feeder.CloseOnEnd) return;
         feed.End(close: feeder.CloseOnEnd);
         ServerLog.Log($"process.feed: {processId} ended ({(feeder.CloseOnEnd ? "closing" : "kept")})");
@@ -280,8 +270,8 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>A client went away: every feed it created ends (its terminals stay, unless created to close).</summary>
     private void EndFeedsOf(string clientId)
     {
-        foreach (var (processId, feeder) in _feeders)
-            if (feeder.ClientId == clientId) EndFeed(processId);
+        foreach (var (processId, managed) in _processIndex)
+            if (managed.Feed?.Feeder?.ClientId == clientId) EndFeed(processId);
     }
 
     /// <summary>Whether a listing should say "read-only" / "ended" for this process (null when it is neither).</summary>

@@ -66,11 +66,13 @@ internal sealed class TelemetryService : IDisposable
     public event Action? StatusChanged;
 
     public TelemetryDecision Decision { get { lock (_lock) return _decision; } }
+    /// <summary>This build does not offer usage statistics (<see cref="TelemetryEnvironment.Withheld"/>).</summary>
+    public bool Withheld => _env.Withheld;
     public AppFacts App => _app;
     public TelemetrySchema Schema => _schema;
 
     /// <summary>The collector to send to, or null: dry-run, or no collector deployed yet.</summary>
-    public Uri? Collector => Decision.DryRun ? null : TelemetryPolicy.CollectorBase(_env);
+    public Uri? Collector => _env.Withheld || Decision.DryRun ? null : TelemetryPolicy.CollectorBase(_env);
 
     /// <summary>Reads the stored answer and any day a previous run left unfinished.</summary>
     public void Initialize()
@@ -80,7 +82,7 @@ internal sealed class TelemetryService : IDisposable
             // Decided from the environment first: a disabled build (a test host, CI, a dev instance,
             // DO_NOT_TRACK) never reads or writes the telemetry directory at all.
             Recompute();
-            if (_decision.Mode == TelemetryMode.Disabled && !_env.E2eHook) return;
+            if (_env.Withheld || _decision.Mode == TelemetryMode.Disabled && !_env.E2eHook) return;
             _state = _store.LoadState();
             Recompute();
             if (_decision.Mode == TelemetryMode.On)
@@ -108,7 +110,7 @@ internal sealed class TelemetryService : IDisposable
     {
         lock (_lock)
         {
-            if (_loop is not null || _decision.Mode == TelemetryMode.Disabled && !_env.E2eHook) return;
+            if (_loop is not null || _env.Withheld || _decision.Mode == TelemetryMode.Disabled && !_env.E2eHook) return;
             _loop = Task.Run(() => LoopAsync(_stop.Token));
         }
     }
@@ -255,7 +257,7 @@ internal sealed class TelemetryService : IDisposable
     {
         lock (_lock)
         {
-            var collector = _decision.DryRun ? null : TelemetryPolicy.CollectorBase(_env);
+            var collector = _env.Withheld || _decision.DryRun ? null : TelemetryPolicy.CollectorBase(_env);
             return new Dictionary<string, object?>
             {
                 ["mode"] = _decision.Mode switch
@@ -287,6 +289,7 @@ internal sealed class TelemetryService : IDisposable
     /// </summary>
     public async Task<FeedbackOutcome> SendFeedbackAsync(JsonObject payload, CancellationToken ct)
     {
+        if (_env.Withheld) return FeedbackOutcome.NoCollector;   // nothing sent, so nothing logged either
         var collector = Collector;
         if (collector is null)
         {
@@ -310,6 +313,7 @@ internal sealed class TelemetryService : IDisposable
     /// </summary>
     public async Task<TelemetryDeleteResult> DeleteMyDataAsync(CancellationToken ct)
     {
+        if (_env.Withheld) return new TelemetryDeleteResult(0, 0, 0, false);   // the stored answer stays untouched
         List<string> ids;
         lock (_lock)
         {
@@ -350,6 +354,7 @@ internal sealed class TelemetryService : IDisposable
     /// <summary>A new random install id from now on; the old one is kept only so "Delete my data" can still name it.</summary>
     public void ResetInstallId()
     {
+        if (_env.Withheld) return;   // the state was never read: saving it would erase the stored answer
         lock (_lock)
         {
             var now = _time.GetUtcNow();
@@ -373,7 +378,7 @@ internal sealed class TelemetryService : IDisposable
     /// </summary>
     public bool ResetForE2e()
     {
-        if (!_env.E2eHook || _env.IsDefaultInstance) return false;
+        if (_env.Withheld || !_env.E2eHook || _env.IsDefaultInstance) return false;
         lock (_lock)
         {
             _store.DeleteEverything();

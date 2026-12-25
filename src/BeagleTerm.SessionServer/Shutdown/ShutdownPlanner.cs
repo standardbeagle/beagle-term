@@ -348,6 +348,13 @@ internal sealed class ShutdownPlanner : IDisposable
         public readonly HashSet<string> Mailed = new(StringComparer.Ordinal);
         public string LastSignature = "";
         public int Refused;
+        /// <summary>
+        /// The announcement is still telling the terminals (guarded by _gate). The tick leaves the plan alone until it is
+        /// done: the announcer decides whether nothing is left to wait for, and runs the final stop after its reply. A
+        /// tick that found the terminals idle meanwhile stopped the daemon before it had answered, and the caller
+        /// killed it as one that does not answer.
+        /// </summary>
+        public bool Announcing;
     }
 
     private readonly IShutdownHost _host;
@@ -581,6 +588,7 @@ internal sealed class ShutdownPlanner : IDisposable
                     Live = request.LiveUpgrade && request.Action == ActionReplace && SafeReadiness().Available,
                     AskAfter = request.UntilIdle && request.AskAfter is { } after && after > TimeSpan.Zero ? Clamp(after) : null,
                     ReplaceWith = request.ReplaceWith is { } w ? Clean(w) : null,
+                    Announcing = true,
                 };
                 created = true;
             }
@@ -602,15 +610,20 @@ internal sealed class ShutdownPlanner : IDisposable
         Func<Task>? finalStop = null;
         if (created)
         {
-            await BeginAsync(plan, ct).ConfigureAwait(false);
-            var terminals = _host.Terminals();
-            // An until-idle plan has no deadline, so a zero grace means nothing to it.
-            var trigger = request.Immediately ? "immediately"
-                : !plan.UntilIdle && grace <= TimeSpan.Zero ? "deadline"
-                : Waited(plan, terminals).Count == 0 ? "nothing-running"
-                : IsIdle(plan, terminals) ? "idle"
-                : null;
-            if (trigger is not null) finalStop = Proceed(plan, trigger);
+            try
+            {
+                await BeginAsync(plan, ct).ConfigureAwait(false);
+                var terminals = _host.Terminals();
+                // An until-idle plan has no deadline, so a zero grace means nothing to it.
+                var trigger = request.Immediately ? "immediately"
+                    : !plan.UntilIdle && grace <= TimeSpan.Zero ? "deadline"
+                    : Waited(plan, terminals).Count == 0 ? "nothing-running"
+                    : IsIdle(plan, terminals) ? "idle"
+                    : null;
+                if (trigger is not null) finalStop = Proceed(plan, trigger);
+            }
+            // Also when the caller went away in between: the tick then carries the plan on.
+            finally { lock (_gate) plan.Announcing = false; }
         }
         else if (request.Immediately) finalStop = Proceed(plan, "immediately");
         else if (switchedToIdle)
@@ -786,7 +799,7 @@ internal sealed class ShutdownPlanner : IDisposable
         try
         {
             Plan? plan;
-            lock (_gate) plan = _plan;
+            lock (_gate) plan = _plan is { Announcing: true } ? null : _plan;
             if (plan is null) return;
             var now = _time.GetUtcNow();
 

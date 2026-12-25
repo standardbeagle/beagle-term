@@ -241,7 +241,7 @@ func TestNoticePost_PlainQuestionIsAProtocolRound(t *testing.T) {
 	if p["bind"] != "process" || p["questions"].([]any)[0].(map[string]any)["kind"] != "multi" {
 		t.Fatalf("params %v", p)
 	}
-	code, out, _ = runNoticeTest(t, c, env, "wait", "q_abcdefghijklmnop", "--timeout", "1m")
+	code, out, _ = runNoticeTest(t, c, env, "wait", "q_abcdefghijklmnop", "--timeout", "1m", "--free-text")
 	if code != 0 || out != "a,b\nand more\n" {
 		t.Fatalf("wait: code=%d out=%q", code, out)
 	}

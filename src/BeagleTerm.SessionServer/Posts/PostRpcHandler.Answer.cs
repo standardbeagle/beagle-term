@@ -171,6 +171,8 @@ internal sealed partial class PostRpcHandler
             AnswerDelivery.Result.Answered => AlreadyAnswered(standing),
             AnswerDelivery.Result.OwnerGone => PosterGone(),
             AnswerDelivery.Result.NotSaved => No(NotSaved, Surfaces.SurfaceRpcHandler.NotSavedMessage),
+            AnswerDelivery.Result.Changed => Store.Get(post.Id) is { } now && Closed(now, post.UpdatedAt) is { } why
+                ? new(null, null, why.Message, why.Data, why.Reason) : No(Superseded, SupersededMessage),
             _ => No("queue-full", "The terminal that asked is not taking answers right now"),
         };
 
@@ -188,7 +190,7 @@ internal sealed partial class PostRpcHandler
             // A program decides what its own page shows and which actions it takes, so only the one on screen now is answered.
             if (a.Origin != Live && surface.Kind == "frame") return (No(OnlyLive, "A page that a program draws takes an answer only while its computer is connected"), false);
             if (a.ActionId is null || !AnswerDelivery.IsSurfaceEvent(surface, a.ActionId)) return (No("no-action", "No such action"), false);
-            var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, a.ActionId, a.Values, partial: a.Partial, postId: post.Id, taken: a.Partial ? null : taken);
+            var (result, recorded) = Delivery.Deliver(poster, post.AnswerThread, a.ActionId, a.Values, partial: a.Partial, postId: post.Id, taken: a.Partial ? null : taken, asked: post);
             return result == AnswerDelivery.Result.Delivered ? (new("event", recorded), !a.Partial && Store.Answers.IsDurable) : (Failed(result, recorded), false);
         }
 
@@ -196,7 +198,7 @@ internal sealed partial class PostRpcHandler
         if (invalid is not null) return (Unfit(invalid), false);
         PostAnswer Answer(string via) => new("answer", post.Ask is null ? [] : picked, clean, null, via, DateTime.UtcNow);
         (AnswerDelivery.Result, Post?) Deliver(PostAnswer answer) => Delivery.Deliver(poster, post.AnswerThread, "answer",
-            JsonSerializer.SerializeToElement(PostAsks.AnswerWire(post, answer), JsonRpcProtocol.SerializerOptions), answer, postId: post.Id, taken: taken);
+            JsonSerializer.SerializeToElement(PostAsks.AnswerWire(post, answer), JsonRpcProtocol.SerializerOptions), answer, postId: post.Id, taken: taken, asked: post);
         if (post.Ask is not null)
         {
             var (result, recorded) = Deliver(Answer("event"));
@@ -222,14 +224,30 @@ internal sealed partial class PostRpcHandler
         var reply = Answer("mailbox");
         var (queued, answered) = Deliver(reply);
         if (queued == AnswerDelivery.Result.Delivered) return (new("mailbox", answered), Store.Answers.IsDurable);
-        // The mailbox has it already: a full event queue must not lose the record of what the user said.
-        answered = Store.RecordAnswer(post.Id, reply);
+        // The mailbox has it already: a full event queue must not lose the record of what the user said. On a notice that
+        // changed meanwhile it is not recorded, and the user is told: the new one still waits for them.
+        answered = Store.RecordAnswer(post.Id, reply, post);
         if (answered is not null)
         {
             Delivery.Settle(poster, post.AnswerThread);
             Wake(answered);
         }
+        else if (Store.Get(post.Id) is { State: Post.Open, Answer: null })
+        {
+            // Both may have one title: the agent is told which of them was answered.
+            if (MailReply is not null)
+                await MailReply(poster, ReplySenderName, $"Your notice {post.Id} changed while the reply above was on its way. It answers the earlier one:\n{Asked(post)}",
+                    a.Id is null ? null : "c" + a.Id, ct);
+            return (No(Superseded, MailedSupersededMessage), false);
+        }
         return (new("mailbox", answered), false);
+    }
+
+    /// <summary>What a notice said, short enough to quote.</summary>
+    private static string Asked(Post post)
+    {
+        var said = string.Join("\n", new[] { post.Title, post.Summary, post.Body }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        return said.Length <= 1000 ? said : said[..1000] + "...";
     }
 
     /// <summary>
@@ -255,6 +273,10 @@ internal sealed partial class PostRpcHandler
         request.GetStringParam("seen") is { Length: > 0 and <= 40 } s
         && DateTime.TryParse(s, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var at)
             ? at.ToUniversalTime() : null;
+
+    internal const string Superseded = "superseded";
+    internal const string SupersededMessage = "This question changed since you saw it. Read it again before answering";
+    internal const string MailedSupersededMessage = "Your reply was delivered, but the notice changed meanwhile. Read it again: it still waits for an answer";
 
     /// <summary>
     /// Why a post no longer takes this answer, in words a client shows as the post's state rather than as an error —
@@ -282,7 +304,7 @@ internal sealed partial class PostRpcHandler
         if (!PostAsks.TakesAnswer(post))
             return Because("not-a-question", "This does not take an answer");
         if (seen is { } s && post.UpdatedAt.ToUniversalTime() > s.AddMilliseconds(1))
-            return Because("superseded", "This question changed since you saw it. Read it again before answering");
+            return Because(Superseded, SupersededMessage);
         return null;
     }
 }

@@ -22,6 +22,7 @@ import { on } from './messages';
 import { onSessionManagerGone } from './session-manager-gone';
 import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { tryRequest } from './rpc';
+import { askedAs, ownActs } from '$lib/utils/question-hold.svelte';
 import { desktopStore } from './desktop.svelte';
 import { attentionStore } from './attention.svelte';
 import { editRounds } from './edit-rounds.svelte';
@@ -37,7 +38,8 @@ export type {
   PostAnswerInput
 } from './post-model';
 export { parsePost, inQueue, asks, isCurrent, needsUser } from './post-model';
-import { noticeHeadline, parsePost, asks, inQueue, isCurrent, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
+import { resetPostDrafts } from './post-drafts';
+import { noticeHeadline, parsePost, asRead, asks, inQueue, isCurrent, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
 
 /** Bounds what one window holds from one host (the daemon keeps 2000). */
 export const MAX_NOTICES_PER_HOST = 2000;
@@ -300,6 +302,13 @@ export function createPostsStore() {
    * its reply was lost is not given twice. `settled`: the question ended before it.
    */
   async function give(n: Post, input: PostAnswerInput): Promise<{ refused: string | null; settled?: boolean }> {
+    ownActs.mark(askedAs(n));
+    const done = await deliver(n, input);
+    if (done.refused) ownActs.undo(askedAs(n));
+    return done;
+  }
+
+  async function deliver(n: Post, input: PostAnswerInput): Promise<{ refused: string | null; settled?: boolean }> {
     const waits = given.find('answer', n.hostKey, n.id);
     if (waits && isUnderway(waits)) return { refused: 'You answered this already. Take that answer back to give another' };
     const answerId = mintGivenId();
@@ -314,7 +323,8 @@ export function createPostsStore() {
         ...(input.answers ? { answers: input.answers } : {}),
         ...(input.edit ? { edit: input.edit } : {}),
         // The version the user read: a question re-posted since is refused as `superseded`, never answered blind.
-        ...(!n.round && n.updatedAt ? { seen: n.updatedAt, answerId } : {})
+        ...(n.updatedAt && (!n.round || input.answers) ? { seen: n.updatedAt } : {}),
+        ...(n.updatedAt && !n.round ? { answerId } : {})
       });
       if (outcome.ok) {
         const answered = parsePost(outcome.value.post ?? outcome.value.notice, n.hostKey, n.sessionManagerId);
@@ -417,7 +427,7 @@ export function createPostsStore() {
       if (todo.length === 0) return null;
       // Read at once here; the host's notice.changed confirms it.
       const now = new Date().toISOString();
-      for (const n of todo) put({ ...n, readAt: now });
+      for (const n of todo) put(asRead(n, now));
       syncAttention();
       let refused: string | null = null;
       for (const [sessionManagerId, group] of byManager(todo)) {
@@ -429,17 +439,21 @@ export function createPostsStore() {
     /** Dismisses notices: gone from the host. */
     async dismiss(list: readonly Notice[]): Promise<string | null> {
       let refused: string | null = null;
+      for (const n of list) ownActs.mark(askedAs(n));
       for (const [sessionManagerId, group] of byManager(list)) {
         const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:dismiss' : 'notice:dismiss', { sessionManagerId, ids: group.map((n) => n.id) });
         if (!outcome.ok) {
+          for (const n of group) ownActs.undo(askedAs(n));
           refused ??= outcome.error.message;
           continue;
         }
         // What only informed is gone; what asked is closed and kept as the record (the host's post:changed confirms it).
         const now = new Date().toISOString();
         // A dismissed post is read, as the daemon records it (`ReadAt ?? now`), so no count waits on the echo.
-        for (const n of group.filter(asks)) put({ ...n, dismissedAt: now, readAt: n.readAt ?? now, state: n.state === 'open' ? 'dismissed' : n.state });
-        drop(group[0].hostKey, group.filter((n) => !asks(n)).map((n) => n.id), 'dismissed');
+        // Not over one posted again meanwhile: that is a new question, and it waits.
+        const same = (n: Notice) => (byHost[n.hostKey]?.[n.id] ?? n).postedAt === n.postedAt;
+        for (const n of group.filter((n) => asks(n) && same(n))) put({ ...n, dismissedAt: now, waits: 'none', readAt: n.readAt ?? now, state: n.state === 'open' ? 'dismissed' : n.state });
+        drop(group[0].hostKey, group.filter((n) => !asks(n) && same(n)).map((n) => n.id), 'dismissed');
       }
       syncAttention();
       flushSync();
@@ -526,6 +540,7 @@ export function createPostsStore() {
       for (const [id, desktopId] of lit) attentionStore.clear(desktopId, `notice:${id}`);
       lit.clear();
       panel = null;
+      resetPostDrafts();
     }
   };
 }
@@ -549,7 +564,12 @@ surfaces.useAnswerer((s, actionId, values) => {
   const host = hostKeyOfRoute(s.sessionManagerId);
   const post = posts.all.find((p) => p.state === 'open' && p.surface?.id === s.id && p.from.processId === s.ownerProcessId
     && (host ? p.hostKey === host : p.sessionManagerId === s.sessionManagerId));
-  if (!post || !posts.keepsPosts(post.hostKey) || s.kind === 'frame' || !post.surface?.actions.some((a) => a.id === actionId && a.effect.type === 'event')) return null;
+  if (!post) return null;
+  if (!posts.keepsPosts(post.hostKey) || s.kind === 'frame' || !post.surface?.actions.some((a) => a.id === actionId && a.effect.type === 'event')) {
+    // Answered as its surface, and shown as its post.
+    ownActs.mark(askedAs(post));
+    return null;
+  }
   return posts.give(post, { actionId, ...(values ? { values } : {}) });
 });
 

@@ -13,7 +13,7 @@
   import type { FleetAllocation, FleetSnapshot } from '$lib/types/fleet';
   import { allocationTitle } from '$lib/utils/fleet-view';
   import {
-    bottleneckBadge, canReprioritize, canStartNow, predictedText, priorityText, projectQueues, quietMachines, RUNS_SHOWN, shownRuns, startNowQuestion, startNowStatus,
+    bottleneckBadge, canReprioritize, canStartNow, predictedText, priorityText, projectQueues, quietMachines, RUNS_SHOWN, shownRuns, startNowOutcome, startNowQuestion, startNowStatus,
     stepPriority, trustModes, trustModeTitle, waitedText, NO_PROJECT
   } from './fleet-queue-view';
 
@@ -56,7 +56,8 @@
     void withBusy(a.id, async () => {
       const outcome = await fleetAllocationStore.startNow(a);
       if (outcome.error) return outcome.error;
-      return outcome.waitingOn ? `Start-now asked for "${allocationTitle(a)}": it still waits on ${outcome.waitingOn}.` : null;
+      const said = startNowOutcome('it', outcome.waitingOn, outcome.unproven);
+      return said && `Start-now asked for "${allocationTitle(a)}": ${said}`;
     });
   }
 

@@ -335,6 +335,11 @@
         "resolved": "1.5.7",
         "contentHash": "D0PhSypMx1JJVTQUqB8ebwcJxH4NAvdn1d8eKi9lLoNz8c1+8qHw+/Sq5/6HaJFgOaqy1VJBpvYFCIC4I2uvqQ=="
       },
+      "Patina.Annotations": {
+        "type": "Transitive",
+        "resolved": "3.0.1",
+        "contentHash": "r6NCn1hwqAJuvLbOg3UWF6pE1eEDEA/RwMEBcm4ajCk2ckItOmZXu3WoUCCvB8JTPoxr4AZGP3iImmsbxRinsQ=="
+      },
       "Photino.Native": {
         "type": "Transitive",
         "resolved": "4.0.22",
@@ -350,10 +355,11 @@
       },
       "Porta.Pty": {
         "type": "Transitive",
-        "resolved": "2.2.4",
-        "contentHash": "9oXgJBgdSZU2gEmxyyR4rLvWG16jR+WWeg9bQvwm32TxGYbaD/80UIH4Uc3fY8xCjR9ApKKZ0CKghg88XvulOA==",
+        "resolved": "2.2.6",
+        "contentHash": "mtEIBCrpWK/8gi3r5YKHTA12gPZU5Kr8KKDr0uBPtL4lLRk8DvSH1GZKJmQ/jjHUT5pYyakPxYaZSx7JIbxdJA==",
         "dependencies": {
-          "Microsoft.Windows.Console.ConPTY": "1.24.260710001"
+          "Microsoft.Windows.Console.ConPTY": "1.24.260710001",
+          "Patina.Annotations": "3.0.1"
         }
       },
       "PsBash.Core": {
@@ -806,7 +812,7 @@
           "BeagleTerm.Services": "[1.0.0, )",
           "Docker.DotNet": "[3.*, )",
           "Photino.NET": "[4.*, )",
-          "Porta.Pty": "[2.2.4, )",
+          "Porta.Pty": "[2.2.6, )",
           "Tmds.Ssh": "[0.90.2, )",
           "Velopack": "[1.2.161, )"
         }
@@ -1015,10 +1021,11 @@
       },
       "Porta.Pty": {
         "type": "Transitive",
-        "resolved": "2.2.4",
-        "contentHash": "9oXgJBgdSZU2gEmxyyR4rLvWG16jR+WWeg9bQvwm32TxGYbaD/80UIH4Uc3fY8xCjR9ApKKZ0CKghg88XvulOA==",
+        "resolved": "2.2.6",
+        "contentHash": "mtEIBCrpWK/8gi3r5YKHTA12gPZU5Kr8KKDr0uBPtL4lLRk8DvSH1GZKJmQ/jjHUT5pYyakPxYaZSx7JIbxdJA==",
         "dependencies": {
-          "Microsoft.Windows.Console.ConPTY": "1.24.260710001"
+          "Microsoft.Windows.Console.ConPTY": "1.24.260710001",
+          "Patina.Annotations": "3.0.1"
         }
       },
       "runtime.android-arm.runtime.native.System.IO.Ports": {
@@ -1426,10 +1433,11 @@
       },
       "Porta.Pty": {
         "type": "Transitive",
-        "resolved": "2.2.4",
-        "contentHash": "9oXgJBgdSZU2gEmxyyR4rLvWG16jR+WWeg9bQvwm32TxGYbaD/80UIH4Uc3fY8xCjR9ApKKZ0CKghg88XvulOA==",
+        "resolved": "2.2.6",
+        "contentHash": "mtEIBCrpWK/8gi3r5YKHTA12gPZU5Kr8KKDr0uBPtL4lLRk8DvSH1GZKJmQ/jjHUT5pYyakPxYaZSx7JIbxdJA==",
         "dependencies": {
-          "Microsoft.Windows.Console.ConPTY": "1.24.260710001"
+          "Microsoft.Windows.Console.ConPTY": "1.24.260710001",
+          "Patina.Annotations": "3.0.1"
         }
       },
       "runtime.android-arm.runtime.native.System.IO.Ports": {
@@ -1837,10 +1845,11 @@
       },
       "Porta.Pty": {
         "type": "Transitive",
-        "resolved": "2.2.4",
-        "contentHash": "9oXgJBgdSZU2gEmxyyR4rLvWG16jR+WWeg9bQvwm32TxGYbaD/80UIH4Uc3fY8xCjR9ApKKZ0CKghg88XvulOA==",
+        "resolved": "2.2.6",
+        "contentHash": "mtEIBCrpWK/8gi3r5YKHTA12gPZU5Kr8KKDr0uBPtL4lLRk8DvSH1GZKJmQ/jjHUT5pYyakPxYaZSx7JIbxdJA==",
         "dependencies": {
-          "Microsoft.Windows.Console.ConPTY": "1.24.260710001"
+          "Microsoft.Windows.Console.ConPTY": "1.24.260710001",
+          "Patina.Annotations": "3.0.1"
         }
       },
       "runtime.android-arm.runtime.native.System.IO.Ports": {
@@ -2248,10 +2257,11 @@
       },
       "Porta.Pty": {
         "type": "Transitive",
-        "resolved": "2.2.4",
-        "contentHash": "9oXgJBgdSZU2gEmxyyR4rLvWG16jR+WWeg9bQvwm32TxGYbaD/80UIH4Uc3fY8xCjR9ApKKZ0CKghg88XvulOA==",
+        "resolved": "2.2.6",
+        "contentHash": "mtEIBCrpWK/8gi3r5YKHTA12gPZU5Kr8KKDr0uBPtL4lLRk8DvSH1GZKJmQ/jjHUT5pYyakPxYaZSx7JIbxdJA==",
         "dependencies": {
-          "Microsoft.Windows.Console.ConPTY": "1.24.260710001"
+          "Microsoft.Windows.Console.ConPTY": "1.24.260710001",
+          "Patina.Annotations": "3.0.1"
         }
       },
       "runtime.android-arm.runtime.native.System.IO.Ports": {

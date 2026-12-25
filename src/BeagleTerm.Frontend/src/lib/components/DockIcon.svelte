@@ -108,7 +108,7 @@
     else if (waiting.surfaces[0]) interviewPopup.open(waiting.surfaces[0], from);
   }
 
-  const ringAlert = $derived(dockRingAlert({ asks, status: status?.key }));
+  const ringAlert = $derived(dockRingAlert({ asks, fresh: waiting.fresh, status: status?.key }));
   /** Its state in the shapes every other surface draws (Decision 8), as a badge at the face's lower right. */
   /** Working only for its agent's background work (the daemon's `phase`): the slow, dimmed ring and orb, never a live turn's. */
   const inBackground = $derived(ringState === 'working' && processInBackground(process));

@@ -13,6 +13,8 @@ namespace BeagleTerm.Statewalk;
 /// <see cref="ProgramStatusDriver"/>: one terminal's program status records behind ProcessRpcHandler;
 /// <see cref="ClaudeHandoverDriver"/>: a /claude chat handed to a terminal and back;
 /// <see cref="ChatThreadDriver"/>: a message on its way from a chat into its own thread;
+/// <see cref="ChatJudgeDriver"/>: a waiting message, and the judge's late answer about it;
+/// <see cref="ChatAutoMoveDriver"/>: the same where the message moves by itself;
 /// <see cref="DesktopsDriver"/>: DesktopRpcHandler over a temp desktops.db; <see cref="DaemonOverFiles"/>: messages,
 /// surfaces and posts over a temp posts.db; <see cref="HostConnectionDriver"/>: the window's connection manager over a
 /// fake host; <see cref="BacklogSlotDriver"/>: a backlog's running cap over a claude terminal's hooks) and sends
@@ -72,6 +74,7 @@ static class Program
                                 PromptAnswerDriver.Fixture => new PromptAnswerDriver(),
                                 PromptAskedAgainDriver.Fixture => new PromptAskedAgainDriver(),
                                 BacklogSlotDriver.Fixture => new BacklogSlotDriver(),
+                                BacklogFolderDriver.Fixture => new BacklogFolderDriver(),
                                 HookOrderDriver.Fixture => new HookOrderDriver(),
                                 QuestionAskedDriver.Fixture => new QuestionAskedDriver(),
                                 OutcomeSettleDriver.Fixture => new OutcomeSettleDriver(),
@@ -79,7 +82,10 @@ static class Program
                                 HandoverTurnTimesDriver.Fixture => new HandoverTurnTimesDriver(),
                                 ClaudeHandoverDriver.Fixture => new ClaudeHandoverDriver(Path.Combine(scratch, "ch" + Guid.NewGuid().ToString("N")[..8])),
                                 ChatThreadDriver.Fixture => new ChatThreadDriver(Path.Combine(scratch, "ct" + Guid.NewGuid().ToString("N")[..8])),
+                                ChatAutoMoveDriver.Fixture => new ChatAutoMoveDriver(Path.Combine(scratch, "ca" + Guid.NewGuid().ToString("N")[..8])),
+                                ChatJudgeDriver.Fixture => new ChatJudgeDriver(Path.Combine(scratch, "cj" + Guid.NewGuid().ToString("N")[..8])),
                                 DesktopsDriver.Fixture => new DesktopsDriver(Path.Combine(scratch, "d" + Guid.NewGuid().ToString("N")[..8])),
+                                DesktopShutdownRaceDriver.Fixture => new DesktopShutdownRaceDriver(Path.Combine(scratch, "ds" + Guid.NewGuid().ToString("N")[..8])),
                                 TakeoverDriver.Fixture => new TakeoverDriver(Path.Combine(scratch, "t" + Guid.NewGuid().ToString("N")[..8])),
                                 LeaseExitDriver.Fixture => new LeaseExitDriver(),
                                 WaiterDriver.Fixture => new WaiterDriver(),
@@ -93,13 +99,16 @@ static class Program
                                 HostConnectionDriver.Fixture => new HostConnectionDriver(ModelHost.Shared()),
                                 HostConnectionDriver.SshFixture => new HostConnectionDriver(ModelHost.Ssh()),
                                 HostDropDriver.Fixture => new HostDropDriver(),
+                                HostLeftAndBackDriver.Fixture => new HostLeftAndBackDriver(),
                                 WindowSubscriptionDriver.Fixture => new WindowSubscriptionDriver(),
                                 HostStopDriver.Fixture => new HostStopDriver(),
+                                HostOvertakenDriver.Fixture => new HostOvertakenDriver(),
                                 HostJoinDriver.Fixture => new HostJoinDriver(),
                                 AnswersDriver.Fixture => new AnswersDriver(Path.Combine(scratch, "a" + Guid.NewGuid().ToString("N")[..8])),
                                 MailboxDurableDriver.Fixture => new MailboxDurableDriver(Path.Combine(scratch, "m" + Guid.NewGuid().ToString("N")[..8])),
                                 AnswerAckRaceDriver.Fixture => new AnswerAckRaceDriver(Path.Combine(scratch, "ar" + Guid.NewGuid().ToString("N")[..8])),
                                 AnswerHeardDriver.Fixture => new AnswerHeardDriver(Path.Combine(scratch, "ah" + Guid.NewGuid().ToString("N")[..8])),
+                                AnswerChangedDriver.Fixture => new AnswerChangedDriver(Path.Combine(scratch, "ac" + Guid.NewGuid().ToString("N")[..8])),
                                 AnswerTwiceRaceDriver.Fixture => new AnswerTwiceRaceDriver(Path.Combine(scratch, "at" + Guid.NewGuid().ToString("N")[..8])),
                                 HandoverRequestsDriver.Fixture => new HandoverRequestsDriver(Path.Combine(scratch, "hr" + Guid.NewGuid().ToString("N")[..8])),
                                 MailReaderRaceDriver.Fixture => new MailReaderRaceDriver(Path.Combine(scratch, "mr" + Guid.NewGuid().ToString("N")[..8])),
@@ -113,7 +122,10 @@ static class Program
                                 OutboxSameIdDriver.Fixture => new OutboxSameIdDriver(Path.Combine(scratch, "os" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxAnswerDriver.Fixture => new OutboxAnswerDriver(Path.Combine(scratch, "oa" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxSettingDriver.Fixture => new OutboxSettingDriver(Path.Combine(scratch, "oe" + Guid.NewGuid().ToString("N")[..8])),
+                                UserConsentDriver.Fixture => new UserConsentDriver(),
+                                SecretStoreDriver.Fixture => new SecretStoreDriver(),
                                 LoadDriver.Fixture => new LoadDriver(),
+                                SaveDownloadDriver.Fixture => new SaveDownloadDriver(Path.Combine(scratch, "sd" + Guid.NewGuid().ToString("N")[..8])),
                                 DbLimitDriver.Fixture => new DbLimitDriver(Path.Combine(scratch, "db" + Guid.NewGuid().ToString("N")[..8])),
                                 DbLimitThreadDriver.Fixture => new DbLimitThreadDriver(),
                                 _ => null,

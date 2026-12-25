@@ -15,7 +15,7 @@ internal sealed record BacklogSourceConfig
     public string? Agent { get; init; }
     public DateTime CreatedAt { get; init; }
     /// <summary>
-    /// Refs the user removed from the queue: a later pull does not bring them back. Bounded
+    /// Refs of imports that left the backlog unfinished: a later pull does not bring them back. Bounded
     /// (<see cref="BacklogSources.MaxDismissed"/>, oldest first out).
     /// </summary>
     public IReadOnlyList<string> Dismissed { get; init; } = [];
@@ -49,7 +49,9 @@ internal abstract record SourceClaim
     public sealed record Taken(string Why) : SourceClaim;
 
     /// <summary>The source could not be asked: the item waits and is tried again; no attempt is counted.</summary>
-    public sealed record Unreachable(string Why) : SourceClaim;
+    /// <param name="MayHoldUntil">The claim was sent and not answered, so the source may have granted it: until when that lease
+    /// could last. The item keeps it as held, so that it is claimed again or given back, after a restart too.</param>
+    public sealed record Unreachable(string Why, DateTime? MayHoldUntil = null) : SourceClaim;
 }
 
 /// <summary>What renewing a lease came to.</summary>
@@ -96,16 +98,21 @@ internal interface IBacklogSource
     Task<SourcePull> PullAsync(BacklogSourceConfig source, CancellationToken ct);
 
     /// <summary>Takes the lease on <paramref name="reference"/> under <paramref name="holder"/>; called just before the item starts.</summary>
-    Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
+    /// <param name="last">The lease the item already has, held or not: one still held may be this host's own, left by a session
+    /// that ended without giving it back, so finding it in the source is no sign that someone else took the work.</param>
+    Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, BacklogLease? last, CancellationToken ct);
 
     /// <summary>Renews the lease while the item runs; may take it back when it lapsed and nobody else has it.</summary>
-    Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
+    Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct);
 
-    /// <summary>The run succeeded: mark the work done (as far as the source allows) and let the lease go. Returns what became of it.</summary>
-    Task<string> CompleteAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
+    /// <summary>
+    /// The run succeeded: mark the work done (as far as the source allows) and let the lease go. Returns what became of it. One
+    /// that throws is called again later, so it starts from what the source says now.
+    /// </summary>
+    Task<string> CompleteAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct);
 
-    /// <summary>The run failed or was cancelled: give the work back, ready for someone else. Returns what became of it.</summary>
-    Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, string holder, string why, CancellationToken ct);
+    /// <summary>The run failed or was cancelled: give the work back, ready for someone else. Returns what became of it; one that throws is called again later.</summary>
+    Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, BacklogLease lease, string why, CancellationToken ct);
 
     /// <summary>Appended to the agent's first prompt when its item starts: which item it is and how its lease is kept.</summary>
     string? StartNote(BacklogSourceConfig source, string reference, BacklogLease lease);

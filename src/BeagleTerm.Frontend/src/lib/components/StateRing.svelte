@@ -76,9 +76,9 @@
     still?: boolean;
     /**
      * Something here wants the user's eyes whatever the state: `hold` throbs until it is dealt with
-     * (an unanswered question), `brief` three times and then rests (it failed, or was lost).
+     * (an unanswered question), `seen` is that question once the user has opened it (lit, and still), `brief` three times and then rests (it failed, or was lost).
      */
-    alert?: 'hold' | 'brief';
+    alert?: 'hold' | 'seen' | 'brief';
     /**
      * The working light turns while true and holds still, lit where it stopped, while false. Callers pass true for a
      * working terminal (processRingFlow); undefined turns it too.
@@ -275,6 +275,10 @@
     --ring-color: color-mix(in srgb, var(--accent-orange) 45%, transparent);
     box-shadow: inset 0 0 0 2px var(--ring-color);
     animation-iteration-count: 3;
+  }
+
+  .state-ring[data-alert='seen'] {
+    animation: none;
   }
 
   /* One message at a time: an alert is not also spinning. */

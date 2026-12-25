@@ -3,14 +3,15 @@
    * bctl's interview (`app: "beagle-interview/1"`), drawn natively in the window: the app's
    * theme, touch targets, and the shared SortableList for every ranking. It reads the same surface
    * data `interview.html` reads and answers with the same frame actions (`answer`, `end`, `revisit`,
-   * `confirm`, `revise`, each with `round` and a fresh `sid`) through `surfaces.act`, so bctl,
+   * `confirm`, `revise`, each with `round` and a fresh `sid`) through `act`, so bctl,
    * the daemon and the waiting agent cannot tell which one the user answered in. The page stays
    * the renderer for everything that is not this window (`surface-apps.ts` decides).
    *
    * Drafts live in `interviewState`, not here: a desktop switch destroys this component.
    */
-  import { onMount, untrack } from 'svelte';
-  import { surfaces, surfaceKey, type Surface } from '$lib/stores/surfaces.svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import { surfaceKey } from '$lib/utils/surface-key';
+  import type { AppAct, AppSurface } from '../surface-apps';
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import {
     collectAnswers, hasRecommendation, logMarkdown, pressId, progress, readInterview, summaryEdits, useRecommendation
@@ -21,7 +22,9 @@
   import InterviewMarkdown from './InterviewMarkdown.svelte';
 
   interface Props {
-    surface: Surface;
+    surface: AppSurface;
+    /** How its answers are sent: through the window's surface store, or the phone's inbox. */
+    act: AppAct;
     /**
      * Inside a container whose header already says the interview's title (the popup, a post card in
      * the notice column): the title is not said twice, only the round.
@@ -29,7 +32,7 @@
     bare?: boolean;
   }
 
-  let { surface, bare = false }: Props = $props();
+  let { surface, act, bare = false }: Props = $props();
 
   let busy = $state(false);
   let uploading = $state(false);
@@ -61,6 +64,8 @@
   async function send(actionId: string, values: Record<string, unknown>): Promise<void> {
     if (busy || !session) return;
     const round = data.round;
+    // As the user saw it: the agent may replace it while a drawing is still going up.
+    const asked = surface;
     busy = true;
     error = null;
     // A sketch's drawing and recording go up first, as `upload` actions; the answer then names them.
@@ -69,7 +74,7 @@
       uploading = true;
       const failed = await attachMedia(data.questions, session.drafts, answers, round,
         // A part of the answer: delivered, but it is not the answer (the daemon files nothing yet).
-        (id, v) => surfaces.act(surface, id, v, { partial: true }));
+        (id, v) => act(asked, id, v, { partial: true }));
       uploading = false;
       if (failed) {
         if (!destroyed) {
@@ -79,7 +84,7 @@
         return;
       }
     }
-    const refusal = await surfaces.act(surface, actionId, { round, sid: pressId(), ...values });
+    const refusal = await act(asked, actionId, { round, sid: pressId(), ...values });
     if (destroyed) {
       // Still the user's answer: mark it sent so the remounted card shows it waiting.
       if (!refusal) interviewState.get(key)!.sentRound = round;
@@ -90,16 +95,20 @@
     else session.sentRound = round;
   }
 
+  /** The round's last field, sent with the answers or alone: bctl hands it to the agent as `note`. */
+  const roundNote = $derived(session?.roundNote.trim() ?? '');
+  const ownWords = () => (roundNote ? { note: roundNote } : {});
+
   function submit(partial = false) {
     if (!session || locked || data.status !== 'asking') return;
     if (!partial && !counts.complete) return;
-    void send('answer', { answers: collectAnswers(data.questions, session.drafts, session.timing, partial) });
+    void send('answer', { answers: collectAnswers(data.questions, session.drafts, session.timing, partial), ...ownWords() });
   }
 
   function end() {
     // Whatever was typed so far goes too: ending is "enough questions", not "forget what I said".
     if (!session || locked) return;
-    void send('end', { answers: collectAnswers(data.questions, session.drafts, session.timing) });
+    void send('end', { answers: collectAnswers(data.questions, session.drafts, session.timing), ...ownWords() });
   }
 
   function acceptAll() {
@@ -134,6 +143,39 @@
     }
   }
 
+  /**
+   * The footer stays at the bottom of whatever scrolls the interview. Its height (it wraps in a narrow place) is told
+   * to the controls above it, so one that is scrolled to by Tab, or by the page, stops above the footer, not behind it.
+   */
+  let ivEl = $state<HTMLElement>();
+  let footerEl = $state<HTMLElement>();
+  let footerHeight = $state(0);
+  $effect(() => {
+    const el = footerEl;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const grew = el.offsetHeight > footerHeight;
+      footerHeight = el.offsetHeight;
+      // The first word typed can bring a button and with it a second row: over the field it is typed in.
+      const typedIn = document.activeElement;
+      if (grew && typedIn?.matches('input, textarea') && ivEl?.contains(typedIn) && !el.contains(typedIn))
+        void tick().then(() => typedIn.scrollIntoView?.({ block: 'nearest' }));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  /**
+   * Focus alone brings a text area's first line into view, not the area, and leaves what is already half in view where it
+   * is. Not for a press with a pointer: what is pressed must not move away between down and up. (`:focus-visible` cannot
+   * tell: a text field has it either way.) Any key in the window ends the press: Tab can come in from outside.
+   */
+  let pressed = false;
+  function showWhole(e: FocusEvent) {
+    const el = e.target as HTMLElement;
+    if (!pressed && !footerEl?.contains(el)) el.scrollIntoView?.({ block: 'nearest' });
+  }
+
   onMount(() => {
     void markdownRenderer.ensure();
     return () => {
@@ -143,8 +185,12 @@
   });
 </script>
 
+<svelte:window onkeydowncapture={() => (pressed = false)} />
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="iv" data-testid="interview" data-status={data.status} data-round={data.round} onkeydown={keydown}>
+<div class="iv" data-testid="interview" data-status={data.status} data-round={data.round} style:--iv-footer={`${footerHeight}px`}
+  onkeydown={keydown} onfocusin={showWhole} bind:this={ivEl}
+  onpointerdowncapture={() => (pressed = true)}>
   <header>
     {#if !bare}<h3>{data.title || 'Questions'}</h3>{/if}
     {#if data.round}
@@ -169,6 +215,11 @@
           <InterviewQuestion question={q} bind:draft={session.drafts[q.id]} timing={session.timing} n={i + 1} {locked} />
         {/if}
       {/each}
+      <label class="own-words">
+        <span>Anything else, in your own words (optional)</span>
+        <textarea rows="2" maxlength="4000" data-testid="interview-own-words" disabled={locked} value={session.roundNote}
+          oninput={(e) => (session.roundNote = e.currentTarget.value)}></textarea>
+      </label>
     </div>
   {:else if session && data.status === 'summary' && data.summary}
     {#if data.summary.markdown}<InterviewMarkdown text={data.summary.markdown} class="summary-md" />{/if}
@@ -204,11 +255,11 @@
   {/if}
 
   {#if data.status === 'asking'}
-    <footer>
+    <footer bind:this={footerEl}>
       <button type="button" class="btn primary" disabled={locked || !counts.complete} onclick={() => submit()}>Send answers</button>
-      {#if canPartial}
+      {#if canPartial || (roundNote && counts.touched === 0)}
         <button type="button" class="btn" disabled={locked} title="The rest go back as skipped, to be asked later"
-          onclick={() => submit(true)}>Send what I've answered</button>
+          onclick={() => submit(true)}>{canPartial ? "Send what I've answered" : 'Send only my words'}</button>
       {/if}
       {#if anyRecommendation}
         <button type="button" class="btn" disabled={locked} onclick={acceptAll}>Accept all recommendations</button>
@@ -220,7 +271,7 @@
       <button type="button" class="btn" disabled={locked} onclick={end}>End interview</button>
     </footer>
   {:else if data.status === 'summary'}
-    <footer>
+    <footer bind:this={footerEl}>
       <button type="button" class="btn primary" disabled={locked} onclick={() => summaryAct('confirm')}>Looks right</button>
       <button type="button" class="btn" disabled={locked} onclick={() => summaryAct('revise')}>Needs changes</button>
       <span class="spacer"></span>
@@ -237,6 +288,9 @@
     flex-direction: column;
     gap: 8px;
     color: var(--fg-primary);
+  }
+  .iv :global(:is(button, input, textarea, select, a, summary, [tabindex])) {
+    scroll-margin-bottom: calc(var(--iv-footer) + 14px); /* the 10 px strip under the footer (::after), and 4 of air */
   }
   header {
     display: flex;
@@ -286,6 +340,13 @@
     display: flex;
     gap: 6px;
     align-items: flex-start;
+  }
+  .own-words {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: calc(12 * var(--px));
+    color: var(--fg-muted);
   }
   .item.changed textarea {
     border-color: var(--accent-yellow);
@@ -338,6 +399,14 @@
     background: var(--bg-primary);
     padding: 6px 0 2px;
     border-top: 1px solid var(--border-color);
+  }
+  /* The scroller's own padding lies below the footer: without this a strip of the next question shows there. */
+  footer::after {
+    content: '';
+    position: absolute;
+    inset: 100% 0 auto;
+    height: 10px;
+    background: inherit;
   }
   .spacer {
     flex: 1;

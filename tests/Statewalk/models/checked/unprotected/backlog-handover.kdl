@@ -1,0 +1,143 @@
+// UNPROTECTED VARIANT of ../backlog-handover.kdl, for evidence only: the first daemon's loop goes on during the hand-over
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// The backlog during a live upgrade: one daemon at a time starts items (BacklogService.FreezeAsync / ResumeAfterHandover,
+// BacklogSources.FreezeAsync, SessionServer.HandoverRequests.cs).
+//
+// The backlog starts terminals by itself, on a tick, so the gate that holds clients' requests during a hand-over
+// (handover-requests-race) does not hold it. The successor works from the queue's file as it was when it read it. So the
+// first daemon stops the loop before anything is described: a start under way is finished first, or calls the hand-over
+// off when it takes too long, and nothing starts until it is known who serves. The successor's own loop waits until it
+// has the terminals, and then reads the file again. If the hand-over fails, the first daemon goes on.
+//
+// The file has one writer too. A client can still change the queue while the successor starts, so the first daemon writes
+// once more just before it lets go (a write that fails calls the hand-over off) and never after that
+// (BacklogStore.HoldWrites): the file is the successor's from then on.
+//
+// Assumed, not modelled: the successor can read the file it was just left. If it cannot, it says so in its log and goes on
+// with what it read at its start.
+//
+// Safety: an item gets one terminal, never two (`started-once`), and the daemon that serves knows of a terminal that was
+// started (`start-is-known`). The file the successor serves from has every change (`change-is-written`) and is not written
+// over by the daemon that let go (`file-is-the-servers`).
+// The unprotected variant (unprotected/backlog-handover.kdl) leaves the first daemon's loop running, as before: an item
+// started after the file was read runs unseen, and the successor starts it a second time; and it lets the first daemon
+// write after it let go.
+//
+// Check and TLC only: which daemon ticks when is not something the daemon's driver can order. BacklogServiceTests,
+// BacklogSourcesTests (the hand-over cases) and LiveUpgradeRequestTests
+// (ABacklogItemQueuedDuringTheHandOver_IsStartedOnce_ByTheDaemonThatServesNext) drive the cases.
+model "unprotected-backlog-handover"
+fixture "a-queued-backlog-item"
+
+actor "donor" role="donor"
+actor "successor" role="successor"
+
+machine "Handover" {
+    state "Serving" initial=#true terminal=#true observe="the first daemon serves"
+    state "Stopping" observe="the first daemon finishes what is under way"
+    state "Read" observe="the successor has the queue's file"
+    state "Adopted" terminal=#true observe="the successor has the terminals and serves"
+    instance "h"
+
+    action "stop" environment=#true description="an upgrade is asked for: the first daemon stops its loop" {
+        move from="Serving" to="Stopping"
+        roles "donor"
+    }
+    action "read-queued" description="the file is read while the item still waits" {
+        move from="Stopping" to="Read"
+        roles "successor"
+        requires "i is Queued or i is Starting" bound=#true
+        effect instance="v" from="Unread" to="Queued"
+    }
+    action "read-running" description="the file is read with the item running in its terminal" {
+        move from="Stopping" to="Read"
+        roles "successor"
+        requires "i is Running" bound=#true
+        effect instance="v" from="Unread" to="Running"
+    }
+    action "adopt" description="the successor takes the terminals over and serves" {
+        move from="Read" to="Adopted"
+        roles "successor"
+        requires "f is Written" bound=#true
+    }
+    action "give-up" environment=#true description="the hand-over fails, or a start under way takes too long: the first daemon goes on" {
+        move from="Stopping" to="Serving"
+        move from="Read" to="Serving"
+        roles "donor"
+        effect instance="v" from="Queued" to="Unread"
+        effect instance="v" from="Running" to="Unread"
+    }
+}
+
+machine "Item" {
+    state "Queued" initial=#true terminal=#true observe="the first daemon has it queued"
+    state "Starting" observe="the first daemon starts its terminal"
+    state "Running" terminal=#true observe="the first daemon has it running"
+    instance "i"
+
+    action "begin" description="the first daemon's tick picks the item" {
+        move from="Queued" to="Starting"
+        roles "donor"
+        requires "h in (Serving, Stopping, Read)" bound=#true
+    }
+    action "started" description="its terminal is there, and the file says so" {
+        move from="Starting" to="Running"
+        roles "donor"
+        effect instance="t" from="None" to="One"
+    }
+}
+
+machine "View" {
+    state "Unread" initial=#true terminal=#true observe="the successor goes by nothing yet"
+    state "Queued" terminal=#true observe="the successor has it queued"
+    state "Running" terminal=#true observe="the successor has it running"
+    instance "v"
+
+    action "start-there" description="the successor's tick starts the item" {
+        move from="Queued" to="Running"
+        roles "successor"
+        requires "h is Adopted and t is None" bound=#true
+        effect instance="t" from="None" to="One"
+    }
+    action "start-again" description="the same, of an item that has a terminal the successor does not know" {
+        move from="Queued" to="Running"
+        roles "successor"
+        requires "h is Adopted and t is One" bound=#true
+        effect instance="t" from="One" to="Two"
+    }
+}
+
+machine "Terminal" {
+    state "None" initial=#true terminal=#true observe="no agent works on the item"
+    state "One" terminal=#true observe="one agent works on it"
+    state "Two" terminal=#true observe="two agents work on it"
+    instance "t"
+}
+
+machine "File" {
+    state "Written" initial=#true terminal=#true observe="the file has every change"
+    state "Behind" observe="a change is not in the file yet"
+    state "Overwritten" terminal=#true observe="the daemon that let go wrote over the file"
+    instance "f"
+
+    action "change" environment=#true description="a client changes the queue in the first daemon" {
+        move from="Written" to="Behind"
+        roles "donor"
+        requires "not (h is Adopted)" bound=#true
+    }
+    action "write" description="the first daemon writes the change" {
+        move from="Behind" to="Written"
+        roles "donor"
+        requires "not (h is Adopted)" bound=#true
+    }
+    action "write-late" description="the first daemon writes its copy after it let go" {
+        move from="Written" to="Overwritten"
+        roles "donor"
+        requires "h is Adopted" bound=#true
+    }
+}
+
+invariant "started-once" "not (t is Two)"
+invariant "start-is-known" "(h is Adopted and t is One) => v is Running"
+invariant "change-is-written" "not (h is Adopted and f is Behind)"
+invariant "file-is-the-servers" "not (f is Overwritten)"
