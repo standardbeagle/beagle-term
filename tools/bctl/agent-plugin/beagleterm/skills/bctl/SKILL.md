@@ -26,6 +26,7 @@ the Inbox or the user's phone.
 | see what waits for the user and what an agent should pick up, on the host or in one project | `project_attention` / `bctl project attention` | bctl project --help |
 | see every project of a host at once: what is under way, how far each piece is, what is likely to merge next | `project_overview` / `bctl project overview` | bctl project --help |
 | see what each machine has free, what runs and waits there and when that ends | `machine_outlook` / `bctl machines` | bctl machines --help |
+| see what each AI account has left and when it runs out or fills up | `account_outlook` / `bctl accounts` | bctl accounts --help |
 | show the user a file, a diff or git state | `ui {domain:"editor"}`, `bctl edit --git HEAD f` | beagleterm-window |
 | run a build, test or server that takes a while | `run_command`, then `events_watch` / `operation_wait` | beagleterm-operations |
 | ask or tell another agent something | `message_send`, `message_read` (never type into its prompt) | beagleterm-messaging |
@@ -37,9 +38,12 @@ the Inbox or the user's phone.
 Keep normal terminal output for your own working notes. Anything the user must read, answer or act
 on goes to the window too.
 
-bctl talks to the BeagleTerm session server, so it works with the window closed and on any host
-you can reach. Every command takes `--host wsl://[Distro]` or `--host ssh://[user@]host[:port]` (or BEAGLE_HOST).
-Output is JSON unless a command says otherwise; the exit status carries the outcome.
+Most bctl commands talk to the BeagleTerm session server, so they work with the window closed and
+on any host you can reach; they take `--host wsl://[Distro]` or `--host ssh://[user@]host[:port]`
+(or BEAGLE_HOST). `exec`, `var`, `list`, `status` alone, `widget <id>`, `send`, `report` and
+`term split` go to the window: it must be running, and they take no `--host`. A few more commands
+take no `--host` (a command's `--help` lists its flags). Output is JSON unless a command says
+otherwise; the exit status carries the outcome.
 
 ## What works here
 

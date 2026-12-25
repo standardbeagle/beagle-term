@@ -1,0 +1,115 @@
+// The backlog of a session server that is told to end (BacklogService.ServerEnds, SessionServer.IsEnding). Such a server takes its
+// terminals down with it. A stop also calls a live upgrade off, and then the loop that was stopped for the upgrade goes on
+// (BacklogService.ResumeAfterHandover): it has to, because what ended meanwhile is recorded there.
+//
+// The protection: a start asks whether the server ends when it takes an item, and once more just before the terminal goes on record.
+// An item that was getting ready goes back to the queue, and it is no counted try: neither when the server puts it back itself, nor
+// when it is gone before that and the next one finds the item half started (BacklogService.RequeueInterrupted). Three counted tries
+// end an item for good.
+//
+// Safety: `no-start-is-recorded-on-an-ending-server` and `only-a-begun-agent-counts`. Without the first look
+// (unprotected/backlog-ending.kdl) statewalk check finds: take, stop, recordAnyway: the agent is killed at its start and its item is
+// over without having been worked on. Without the second rule (unprotected/backlog-ending-counted.kdl): take, stop, exit, requeue.
+//
+// Left open on purpose: a stop between the record and the spawn (`spawn` while Ending). That agent is the shutdown ledger's matter,
+// like any that ran before the stop (shutdown-plan, terminal-let-go); when the ending server refuses the terminal, the item goes
+// back (`refuse`).
+//
+// Checked only: the order of a signal and a tick is not something the daemon's driver can force. BacklogTerminalStartTests forces it
+// on a real SessionServer: a stop before the tick, one while the tracker is asked, one during the spawn, and one that calls a
+// hand-over off; BacklogServiceTests has the restart.
+model "backlog-ending"
+fixture "a-queued-item"
+
+actor "os" role="os"
+actor "daemon" role="daemon"
+
+machine "Server" {
+    state "Serving" initial=#true terminal=#true observe="health answers"
+    state "Frozen" observe="a hand-over to a successor is under way"
+    state "Ending" observe="it was told to end, and takes its terminals down"
+    state "Gone" observe="its process has ended; the next one has not read the queue yet"
+    instance "s"
+
+    action "handOver" environment=#true description="a live upgrade stops the loop once no start is under way" {
+        move from="Serving" to="Frozen"
+        roles "daemon"
+        requires "not (i is Starting or i is Recorded)" bound=#true
+    }
+    action "callOff" environment=#true description="the hand-over fails: the loop goes on" {
+        move from="Frozen" to="Serving"
+        roles "daemon"
+    }
+    action "stop" environment=#true description="a signal, server.shutdown or dispose; a hand-over under way is called off by it" {
+        move from="Serving" to="Ending"
+        move from="Frozen" to="Ending"
+        roles "os"
+    }
+    action "exit" environment=#true description="the process ends, whatever was under way" {
+        move from="Ending" to="Gone"
+        roles "os"
+    }
+    action "next" description="the next server reads the queue, with no item half started" {
+        move from="Gone" to="Serving"
+        roles "daemon"
+        requires "not (i is Starting or i is Recorded or i is RecordedLate)" bound=#true
+    }
+}
+
+machine "Item" {
+    state "Queued" initial=#true terminal=#true observe="backlog.list: queued"
+    state "Starting" observe="its room, its tracker and its worktree are being got"
+    state "Recorded" observe="starting, with the id its terminal will have"
+    state "RecordedLate" observe="the same, on a server that was ending already"
+    state "Running" terminal=#true observe="backlog.list: running"
+    instance "i"
+
+    action "take" {
+        move from="Queued" to="Starting"
+        roles "daemon"
+        requires "s is Serving" bound=#true
+        effect instance="n" from="None" to="Counted"
+    }
+    action "record" {
+        move from="Starting" to="Recorded"
+        roles "daemon"
+        requires "s is Serving" bound=#true
+    }
+    action "spawn" {
+        move from="Recorded" to="Running"
+        roles "daemon"
+        requires "s is Serving or s is Ending" bound=#true
+    }
+    action "refuse" description="the ending server opens no terminal any more" {
+        move from="Recorded" to="Queued"
+        roles "daemon"
+        requires "s is Ending" bound=#true
+        effect instance="n" from="Counted" to="None"
+    }
+    action "putBack" description="the server ends before the item is on record" {
+        move from="Starting" to="Queued"
+        roles "daemon"
+        requires "s is Ending" bound=#true
+        effect instance="n" from="Counted" to="None"
+    }
+    action "requeue" description="the next server finds it half started, with no terminal on record" {
+        move from="Starting" to="Queued"
+        roles "daemon"
+        requires "s is Gone" bound=#true
+        effect instance="n" from="Counted" to="None"
+    }
+    action "adopt" description="the next server finds a terminal on record: it may have run" {
+        move from="Recorded" to="Running"
+        roles "daemon"
+        requires "s is Gone" bound=#true
+    }
+}
+
+machine "Tries" {
+    state "None" initial=#true terminal=#true observe="attempts as before the item was taken"
+    state "Counted" terminal=#true observe="attempts one higher"
+    instance "n"
+}
+
+invariant "no-start-is-recorded-on-an-ending-server" "not (i is RecordedLate)"
+invariant "only-a-begun-agent-counts" "i is Queued => n is None"

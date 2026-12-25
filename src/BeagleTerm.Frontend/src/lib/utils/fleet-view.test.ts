@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  agentTree, ageText, allocationActions, barBooked, allocationChips, allocationOrigin, barDescription, bytesText, cancelQuestion, filterAllocations, fleetSummary,
+  agentTree, ageText, allocationActions, barBooked, allocationChips, allocationOrigin, barDescription, bytesText, cancelQuestion, filterAllocations, fleetSummary, machineRunCounts,
   causesText, faultsText, groupHosts, hostBar, memText, ratioText, overuseText, overuseTitle, shareText, sortAllocations, surfaceBooked, statsChart, toMs, waitText
 } from './fleet-view';
 import { fixtureSnapshot, NOW } from '$lib/components/fleet/fleet-fixtures';
@@ -204,10 +204,14 @@ describe('agentTree', () => {
 
 describe('summary and units', () => {
   it('says slots for a machine with an agent budget, live runs, unreadable machines and the queue', () => {
-    expect(fleetSummary(fixtureSnapshot())).toBe(
-      'hub 3/4 agents · basebox 1 running · basebox-win 1 running · buildhost3 unreachable · mac stale · 1 waiting');
+    const grouped = fixtureSnapshot({ allocations: fixtureSnapshot().allocations.map((a) => (/^r[123]$/.test(a.id) ? { ...a, group: 'test' as const } : a)) });
+    expect(fleetSummary(grouped)).toBe('hub 3/4 agents · basebox 1 running · basebox-win leased · buildhost3 unreachable · mac stale · 1 waiting');
     expect(fleetSummary(fixtureSnapshot({ machines: [{ name: 'x', role: 'runner', state: 'ok' }], allocations: [] }))).toBe('all idle');
     expect(fleetSummary(null)).toBeNull();
+    // What the daemon put in no group is no run: a container's standing hold, a run inside another.
+    const unleased = fixtureSnapshot().allocations.filter((a) => a.source !== 'lease');
+    const s = fixtureSnapshot({ machines: [{ name: 'x', role: 'runner', state: 'ok' }], allocations: unleased.map((a) => ({ ...a, machine: 'x' })) });
+    expect([fleetSummary(s), machineRunCounts(s, 'x')]).toEqual(['all idle', { running: 0, waiting: 0 }]);
   });
 
   it('formats times and sizes', () => {

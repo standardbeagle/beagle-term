@@ -3,9 +3,9 @@
 
 How the session server's lifecycles work, state by state. Each page is generated from a statewalk model that is also
 a test: statewalk searches every state the model can reach, and most models are then driven against the daemon's own
-handlers, with each state compared after every step ([how](../../tests/Statewalk/README.md)). A page therefore says what the daemon does.
+handlers, or the window's own code, with each state compared after every step ([how](../../tests/Statewalk/README.md)). A page therefore says what the product does.
 
-Do not edit a page. Change the model in `tests/Statewalk/models` (or `models/checked`, the models checked alone), run
+Do not edit a page. Change the model in `tests/Statewalk/models` (or `models/window`; `models/checked` has the models checked alone), run
 `tman state-docs`, and commit both. The fast gate
 fails when a page and its model are out of step.
 

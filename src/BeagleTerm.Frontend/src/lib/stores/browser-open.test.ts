@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  handleUrlRequested, PAGE_NOT_OPENED, NOT_A_WEB_ADDRESS, reachUrl, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage, openInSystemApp, resolveOpenTarget, installWindowOpenGuard, isSignInUrl,
+  handleUrlRequested, PAGE_NOT_OPENED, ONLY_ON_ITS_HOST, NOT_A_WEB_ADDRESS, reachUrl, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage, openInSystemApp, resolveOpenTarget, installWindowOpenGuard, isSignInUrl,
   type BrowserOpenDeps, type OpenTarget, type EnsuredPort, type UrlRequestedPayload
 } from './browser-open';
 
@@ -434,6 +434,14 @@ describe('reachUrl (shared with a terminal\'s open --panel)', () => {
   it('a port that cannot be forwarded keeps the address and is trouble', async () => {
     const { d } = deps({ 5173: new Error('no tunnel') });
     const r = await reachUrl('http://localhost:5173/', 'sm-1', d.ensurePort);
-    expect(r).toMatchObject({ url: 'http://localhost:5173/', forwarded: false, trouble: true });
+    expect(r).toMatchObject({ url: 'http://localhost:5173/', forwarded: false, trouble: true, unreachable: true });
+  });
+
+  it('does not open this computer\'s page in place of the host\'s', async () => {
+    const { d, calls } = deps({ 5173: new Error('no tunnel') });
+    await expect(handleUrlRequested({ url: 'http://localhost:5173/', sessionManagerId: 'sm-1' }, d, true)).resolves.toBe(ONLY_ON_ITS_HOST);
+    expect(calls.external).toEqual([]);
+    expect(calls.panels).toEqual([]);
+    expect(calls.notes).toEqual([expect.objectContaining({ severity: 'error', body: expect.stringContaining('http://localhost:5173/') })]);
   });
 });

@@ -19,6 +19,9 @@
   import { OVERLAY_MANAGER_KEY } from '$lib/stores/overlay-manager-key';
   import { openSurfaceTarget, pickViewerOwner } from './surface-open';
   import { processStore } from '$lib/stores/process.svelte';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { terminalLabel } from '$lib/utils/terminal-label';
+  import ActRow from '$lib/components/posts/ActRow.svelte';
   import SurfaceChart from './SurfaceChart.svelte';
   import { commandForm } from '$lib/stores/command-form.svelte';
   import SurfaceFrame from './SurfaceFrame.svelte';
@@ -54,7 +57,7 @@
   let root = $state<HTMLElement | null>(null);
   let flash = $state(false);
 
-  // "Review" in the To review list: open this card, bring it into view and mark it for a moment.
+  // "Review" in the Inbox: open this card, bring it into view and mark it for a moment.
   // The request lives in the store, so a card mounted after it (its desktop was behind) answers it.
   $effect(() => {
     const request = surfaces.focusRequest;
@@ -107,7 +110,44 @@
   const closed = $derived(surface.state === 'closed');
   /** The user answered it, and its emitter has not posted it again: it takes no second answer. */
   const answered = $derived(surface.review?.state === 'submitted');
-  const actions = $derived(closed || readOnly ? [] : surface.actions.filter((a) => !answered || a.effect.type !== 'event'));
+  /** Pressed and sent from here: shown at once, and for good on a host whose server does not keep it. Until the surface is posted again. */
+  let sent = $state<{ actionId: string; of: string } | null>(null);
+  /** The press on its way. */
+  let sending = $state<string | null>(null);
+  let changing = $state(false);
+  const version = $derived(surface.updatedAt ?? '');
+  /** What it asks: the same page posted again is the same question. */
+  const asked = $derived(JSON.stringify([surface.kind, surface.title, surface.data, surface.actions]));
+  const chosen = $derived(surface.chosen?.actionId ?? (sent?.of === version && !surface.review ? sent.actionId : null));
+  const chosenLabel = $derived(surface.actions.find((a) => a.id === chosen)?.label ?? chosen);
+  /** Whom an answer goes to, called what the terminal lists call it and never by its whole command line. */
+  const sentTo = $derived.by(() => {
+    const name = surface.emitter?.name;
+    const id = surface.emitter?.processId ?? surface.ownerProcessId;
+    const named = processActivity.nameOf(id);
+    if (!named || (name && name !== named.name && name !== named.commandLine)) return name || 'the terminal';
+    return terminalLabel({ ...named, agent: processActivity.get(id)?.agent }).title;
+  });
+  /** The answer stands: its button is marked and the others are quiet, until the user says they change it. */
+  const settled = $derived(chosen !== null && !changing);
+  const actions = $derived(closed || readOnly ? []
+    : surface.actions.filter((a) => !answered || chosen !== null || a.effect.type !== 'event'));
+  const mark = $derived(sending ?? (settled ? chosen : null));
+  // The daemon keeps it: what this card remembers would outlast it when the terminal asks again.
+  $effect(() => {
+    if (surface.chosen && sent) sent = null;
+  });
+  // There is nothing to change once the answer is gone (its terminal asks again).
+  $effect(() => {
+    if (chosen === null) changing = false;
+  });
+  $effect(() => {
+    void asked;
+    untrack(() => {
+      changing = false;
+      error = null;
+    });
+  });
   const md = $derived(typeof surface.data.markdown === 'string' ? surface.data.markdown : '');
   const html = $derived(markdownRenderer.renderSurface && md ? markdownRenderer.renderSurface(md) : null);
   const firstLine = $derived(md.split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '') ?? '');
@@ -171,8 +211,7 @@
         const { desktopStore } = await import('$lib/stores/desktop.svelte');
         const host = hostKeyOfRoute(surface.sessionManagerId);
         error = await openSurfaceTarget(surface, action.effect.target, {
-          // A port is forwarded by a session on the host.
-          openPage: (r) => openPage({ ...r, sessionManagerId: sessionOnHost() ?? r.sessionManagerId }),
+          openPage,
           viewerOwner: () => pickViewerOwner(
             desktopStore.desktops,
             [desktopStore.locateDaemonProcessPane(surface.ownerProcessId)?.desktopId, desktopStore.activeDesktopId],
@@ -195,9 +234,33 @@
       proposed = action;
       return;
     }
+    if (settled) return;
+    const values = surface.kind === 'form' ? formAnswer(surface, action.id, formValues) : undefined;
+    const of = version;
+    const question = asked;
     busy = true;
-    error = await surfaces.act(surface, action.id, surface.kind === 'form' ? formAnswer(surface, action.id, formValues) : undefined);
+    sending = action.id;
+    const refused = await surfaces.act(surface, action.id, values, changing ? { change: true } : undefined);
     busy = false;
+    sending = null;
+    if (!root?.isConnected) return;
+    if (refused) {
+      error = `${question === asked ? 'Not sent' : 'Your answer to the page before this one was not sent'} to ${sentTo}. ${refused}`;
+      return;
+    }
+    if (question !== asked) return;
+    error = null;
+    changing = false;
+    sent = { actionId: action.id, of };
+  }
+
+  /** An action the page raised itself; one of its buttons' is the answer, as if that was pressed. */
+  async function raised(actionId: string, values: Record<string, unknown> | undefined): Promise<string | null> {
+    if (surface.state === 'closed') return null;
+    const change = changing && surface.actions.some((a) => a.id === actionId);
+    const refused = await surfaces.act(surface, actionId, values, change ? { change: true } : undefined);
+    if (change && !refused) changing = false;
+    return refused;
   }
 
   function typeProposed() {
@@ -220,7 +283,7 @@
 
 <section class="surface" class:flash class:bare class:fit class:pane-fill={fill} data-kind={surface.kind} data-state={surface.state}
   data-testid={readOnly ? `archived-surface-${surface.id}` : `surface-${surface.id}`}
-  aria-label={surface.title ?? surface.id} bind:this={root}>
+  data-session-manager-id={surface.sessionManagerId} aria-label={surface.title ?? surface.id} bind:this={root}>
   {#if !bare && !fill}
   <header>
     {#if collapsible}
@@ -293,17 +356,17 @@
             <label>
               <span>{f.label ?? f.name}</span>
               {#if f.type === 'textarea'}
-                <textarea rows="3" bind:value={formValues[f.name]} disabled={closed || answered}></textarea>
+                <textarea rows="3" bind:value={formValues[f.name]} disabled={closed || answered || settled}></textarea>
               {:else if f.type === 'select'}
-                <select bind:value={formValues[f.name]} disabled={closed || answered}>
+                <select bind:value={formValues[f.name]} disabled={closed || answered || settled}>
                   {#each f.options ?? [] as o (o)}<option value={o}>{o}</option>{/each}
                 </select>
               {:else if f.type === 'checkbox'}
-                <input type="checkbox" bind:checked={formValues[f.name] as boolean} disabled={closed || answered} />
+                <input type="checkbox" bind:checked={formValues[f.name] as boolean} disabled={closed || answered || settled} />
               {:else if f.type === 'number'}
-                <input type="number" bind:value={formValues[f.name]} disabled={closed || answered} />
+                <input type="number" bind:value={formValues[f.name]} disabled={closed || answered || settled} />
               {:else}
-                <input type="text" bind:value={formValues[f.name]} disabled={closed || answered} />
+                <input type="text" bind:value={formValues[f.name]} disabled={closed || answered || settled} />
               {/if}
             </label>
           {/each}
@@ -338,7 +401,8 @@
             <div class="loading">Loading…</div>
           {/if}
         {:else}
-          <SurfaceFrame {surface} />
+          <SurfaceFrame html={typeof surface.data.html === 'string' ? surface.data.html : ''} title={surface.title ?? surface.id} data={surface.data}
+            onaction={raised} />
         {/if}
       {/if}
     </div>
@@ -353,13 +417,25 @@
     {/if}
 
     {#if actions.length}
-      <div class="actions">
+      <ActRow>
         {#each actions.filter((a) => a.id !== OWN_WORDS_ALONE || !takesOwnWords(surface) || String(formValues[OWN_WORDS] ?? '').trim()) as a (a.id)}
-          <button class:primary={a.style === 'primary'} class:danger={a.style === 'danger'} disabled={busy}
+          {@const answers = a.effect.type === 'event'}
+          {@const passedOver = answers && mark !== null && mark !== a.id}
+          <button type="button" class:primary={a.style === 'primary' && !passedOver} class:danger={a.style === 'danger' && !passedOver} class:chosen={mark === a.id}
+            disabled={busy || (answers && settled)} aria-pressed={answers ? mark === a.id : undefined}
             onclick={() => press(a)} title={a.key ? `${a.label} (${a.key})` : a.label}>
-            {a.label}{#if a.effect.type === 'command'}&hellip;{/if}
+            {#if mark === a.id}<span aria-hidden="true">&#x2713;</span>{' '}{/if}{a.label}{#if a.effect.type === 'command'}&hellip;{/if}
           </button>
         {/each}
+        {#if chosen !== null && !answered && !busy}
+          <button type="button" class="link" data-testid="surface-change-answer" onclick={() => (changing = !changing)}
+            >{changing ? 'Keep my answer' : 'Change answer'}</button>
+        {/if}
+      </ActRow>
+      <div class="told" role="status" data-testid="surface-told">
+        {#if sending}Sending to {sentTo}&hellip;
+        {:else if chosen !== null && changing}Pick the answer you want sent. {sentTo} was sent &ldquo;{chosenLabel}&rdquo;.
+        {:else if chosen !== null}Sent to {sentTo}: &ldquo;{chosenLabel}&rdquo;.{/if}
       </div>
     {/if}
     {#if error}<div class="error" role="alert">{error}</div>{/if}
@@ -800,7 +876,13 @@
     font: inherit;
     padding: 2px 4px;
   }
-  .actions,
+  .told {
+    padding: 0 14px 8px;
+    color: var(--text-muted);
+  }
+  .told:empty {
+    display: none;
+  }
   .proposed {
     display: flex;
     flex-wrap: wrap;

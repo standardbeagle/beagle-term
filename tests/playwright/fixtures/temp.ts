@@ -59,6 +59,24 @@ export function ensureOwnedPrivateDir(dir: string): string {
   return dir;
 }
 
+/**
+ * Removes a directory and everything in it, trying again for about 3 seconds while Windows says something is in use: a
+ * process that was just ended may hold its working folder a moment longer. `rmSync`'s own `maxRetries` does not do this
+ * for a folder below the one named: it threw EBUSY after 11 ms with 5 retries of 200 ms asked for.
+ */
+function removeTree(path: string): void {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      rmSync(path, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (attempt > 5 || !['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, attempt * 200);
+    }
+  }
+}
+
 /** A spec's own directory: see {@link testTempDir}. */
 export interface TestTempDir {
   /** The directory's full path. */
@@ -89,7 +107,7 @@ export function testTempDir(prefix = 't'): TestTempDir {
     dispose() {
       if (disposed) return;
       disposed = true;
-      rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      removeTree(path);
     },
   };
 }
