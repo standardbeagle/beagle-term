@@ -228,6 +228,34 @@ public class BashTranspileStaticTests
     }
 
     /// <summary>
+    /// The same with a <c>$( )</c> further on: the transpiler uses a ps-bash helper for that, which made the whole line
+    /// count as bash. The variable was never set, and a Read-Host in it never asked.
+    /// </summary>
+    [Theory]
+    [InlineData("$t = Read-Host -AsSecureString \"token\"; \"len=$($t.Length)\"")]
+    [InlineData("$x = 5; \"v=$($x)\"")]
+    [InlineData("$x += 1; \"v=$($x)\"")]
+    [InlineData("[string]$x = 'a'; \"v=$($x.Length)\"")]
+    [InlineData("\"now $(Get-Date)\"; $x = 5")]
+    public void ALineThatAssignsToAVariable_IsPowerShell_WhateverElseItHolds(string command)
+    {
+        Assert.Null(PowerShellHost.TranspileBashStatic(command));
+    }
+
+    /// <summary>A <c>$name =</c> that is not an assignment to PowerShell either leaves the line bash.</summary>
+    [Theory]
+    [InlineData("test $a = b; echo done")]
+    [InlineData("[ \"$a\" = b ] && echo yes")]
+    [InlineData("echo '$x = 1' | grep x")]
+    [InlineData("X=1; echo \"v = $X\"")]
+    [InlineData("cat <<EOF\n$x = 1\nEOF")]
+    [InlineData("MODE=dev; test \\\n  $MODE = prod")]
+    public void ABashLineWithADollarAndAnEqualsSign_StaysBash(string command)
+    {
+        Assert.NotNull(PowerShellHost.TranspileBashStatic(command));
+    }
+
+    /// <summary>
     /// Builtins ps-bash implements inline name no <c>Invoke-Bash*</c> command, and only that used to
     /// count as bash: each of these was refused and ran as PowerShell text ("'export' is not
     /// recognized", "The '&lt;' operator is reserved"), and nothing was set.
@@ -248,6 +276,48 @@ public class BashTranspileStaticTests
         Assert.NotNull(transpiled);
         Assert.Contains(expected, transpiled);
     }
+
+    /// <summary>
+    /// ps-bash reads `function NAME { … }` as bash and puts its stdin handling around every program in it, which
+    /// counted as proof of bash: the wrapper's program got no terminal, and `@args` reached it as that word.
+    /// </summary>
+    [Theory]
+    [InlineData("function cdsp { node a.js --skip-permissions }")]
+    [InlineData("function cdsp { node a.js --skip-permissions @args }")]
+    [InlineData("function cdsp { node a.js --skip-permissions @args; }")]
+    [InlineData("function cdsp {\n  node a.js @args\n}")]
+    [InlineData("function cdsp { node a.js @ARGS > out.txt }")]
+    [InlineData("function cdsp { node a.js $args; }")]
+    [InlineData("function edit { code ${HOME} }")]
+    [InlineData("function edit { code \"$dir/x\" }")]
+    [InlineData("function build { npm run @args; Write-Host done }")]
+    [InlineData("function top { git log @args | head -3 }")]
+    [InlineData("function a { node x }; function b { node y }")]
+    public void APowerShellFunction_StaysPowerShell(string command)
+    {
+        Assert.NotNull(PsBash.Core.Transpiler.BashTranspiler.Transpile(command));
+        Assert.Null(PowerShellHost.TranspileBashStatic(command));
+    }
+
+    [Theory]
+    [InlineData("f() { node a.js; }")]
+    [InlineData("f() { claude --verbose \"$@\"; ls; }")]
+    [InlineData("function ll { ls -la }")]
+    [InlineData("function ll { ls -la; }")]
+    [InlineData("function f { export X=1; }")]
+    [InlineData("function f { A=1 node a.js; }")]
+    [InlineData("function f { node a.js < /dev/null; }")]
+    [InlineData("function f { npm i @args/parser react; }")]
+    [InlineData("function push { docker build -t $IMG .; docker push; }")]
+    [InlineData("function f { code \"$HOME/x\"; }")]
+    [InlineData("function f { git log | head -3; }")]
+    [InlineData("function publish { node publish.js; }")]
+    [InlineData("function publish {\n  node publish.js\n}")]
+    [InlineData("function deploy { return 1; node deploy.js; }")]
+    [InlineData("function build { export MODE=release; node build.js @args; }")]
+    [InlineData("MODE=release; function run { node app.js @args; }")]
+    public void ABashFunction_IsStillTranspiled(string command) =>
+        Assert.Contains("EnterFunction", PowerShellHost.TranspileBashStatic(command));
 
     [Theory]
     [InlineData("$env:X = \"1\"; [PsBash.Cmdlets.BashVariableStore]::Export('X')", true)]
