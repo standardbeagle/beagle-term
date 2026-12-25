@@ -136,8 +136,29 @@ A policy that appears later in the page can only narrow this one. The page reach
 - `action(id, values)` raises an event.
 - `onData(fn)` and `data` deliver every `data` field except `html`, pushed again on each update.
 
-The window accepts a message only if `event.source` is that frame's own window, and only in two
-shapes (`readFrameMessage`). Actions are rate-limited to a burst of 5, then 2 a second, and
+The keyboard is the user's (`frame-focus.ts`; [its model](../states/frame-focus.md)). A page has the focus only after the user went
+there: by a press in it, by Tab or F6, or by the button **Go into the page** before the frame, which shows while it has the focus
+and is the sure way in for a screen reader. A page that focuses itself loses the focus to where it was and is shut (`inert`): it is
+drawn, but nothing in it, a frame of its own included, can keep the focus: when it asks again, it is sent back at once. Tab goes past a shut page; its button leads in. A shut
+page takes no press either, so it opens as soon as the pointer moves over it, and the keyboard stays where it is. A press that still
+finds it shut (a finger, or a pointer that rested there) leads in and is handed to the page at the place it was made: a button, a link,
+a box and a field do what they would have done, and one let go over something else presses neither. A swipe is no press. That press does not come from the browser, so what needs one of those (opening a list of
+choices, dragging a slider) takes a second one. Turning the wheel over it opens it for scrolling. A page that then takes the focus
+again is shut again.
+
+A page that only calls `focus()` or `select()` is as a rule not shut at all, and costs the user no key: once they have pressed in it,
+such a call does nothing while they are elsewhere in the window, except in the half second after a press in the page. Unless they had just pressed in it, it does nothing either in the half second after they left the page or the
+whole app, so a page that closes a menu at that moment does not get its focus back to the button. What follows is
+for a page that gets the focus all the same, by such a late call or in another way (a modal dialog takes it when it opens).
+
+Until the window has acted, the page's document lets no key through, so a key pressed in that time is dropped. It is an instant as a
+rule, up to 100 ms while the pointer is over an open page, and up to 250 ms when the browser tells the window nothing (`LOOK_EVERY_MS`).
+Two things it does not cover: a frame inside the page can hear such a key, and text composed with an input method (IME) cannot be
+held back. The window cannot tell a press in a frame inside the page from that frame's own doing, so a press there can shut the page,
+and moving the pointer opens it again: **Go into the page** is the sure way to a field in such a frame. Once the user is in a page, Tab is the page's, as in any browser: one that keeps it is left with a press elsewhere.
+
+The window accepts a message only from the document it put in the frame (`frame-life.ts`), and only
+in the shapes `readFrameMessage` knows. Actions are rate-limited to a burst of 5, then 2 a second, and
 `values` are bounded as the daemon bounds them. A new `html` reloads the page. Any other change is
 pushed to it.
 

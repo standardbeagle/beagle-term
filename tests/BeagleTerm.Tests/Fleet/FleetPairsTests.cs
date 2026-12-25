@@ -231,6 +231,8 @@ public sealed class FleetPairsTests
     [Theory]
     [InlineData(0, 8.6, 2.4, "box has 11 of the machine's 12 cores")]
     [InlineData(0.04, 9, 1, "box has 10 of the machine's 12 cores")]
+    [InlineData(0, 10, 2, "box has all 12 of the machine's cores")]
+    [InlineData(0, 12, 2.4, "box has all 12 of the machine's cores")]   // booked past the hardware: never "14 of 12"
     [InlineData(6, 4, 0, null)]                    // it has cores to give
     [InlineData(0, 0, 0, null)]                    // nobody else has them: its own config says none
     public void AQueueWithNoCoresToGive_SaysWhoHasThem(double budget, double booked, double outside, string? why)

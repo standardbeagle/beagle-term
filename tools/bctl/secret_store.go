@@ -60,8 +60,8 @@ func takeStoreOptions(args []string) (storeOptions, []string, error) {
 	hosts, args = takeStringFlag(args, "--hosts")
 	o.replace = hasFlag(args, "--replace")
 	args = dropFlag(args, "--replace")
-	if o.delivery != "" && o.delivery != "auto" && o.delivery != "on-request" {
-		return o, args, fmt.Errorf("--delivery is auto or on-request")
+	if o.delivery != "" && !validDelivery(o.delivery) {
+		return o, args, fmt.Errorf("--delivery is auto, auto-agents or on-request")
 	}
 	for _, h := range strings.Split(hosts, ",") {
 		if h = strings.TrimSpace(h); h != "" {

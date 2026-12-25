@@ -130,7 +130,8 @@ func fleetMCPTools() []mcpTool {
 				"result and a success for the fleet; fleetFaults = infraFailures by cause + cancelledBySystem, the fleet's own failures, with infraFailureRate; " +
 				"unclassifiedFailures from before outcomes were recorded); cancelled runs (ended while queued), cpu-hours, booked " +
 				"core-hours, median and p90 queue wait, utilisation of the cores, and the trend (are we doing more work at the " +
-				"same or a lower wait), and how far bookings overstate use (bookedOverUsedCores, bookedOverPeakMem). The daemon reads every machine's tman records into an hourly history.",
+				"same or a lower wait), and how far bookings overstate use (bookedOverUsedCores, bookedOverPeakMem). otherMayBeHolds: up to that many " +
+				"of the other runs may be containers' holds, from hours counted before those were left out. The daemon reads every machine's tman records into an hourly history.",
 			InputSchema: noHost(map[string]map[string]any{
 				"days": num("Days to cover, ending today (1-400, default 14)."),
 			}),
@@ -267,6 +268,7 @@ func fleetMCPTools() []mcpTool {
 		{
 			Name: "fleet_overuse_reply",
 			Description: "Answer BeagleTerm's message that a run you started uses more cores or memory than it booked, or that a lease you hold looks stuck. " +
+				"Only the terminal that started the run (itself or through an operation it started) or holds the lease may answer. " +
 				"incident is the id in the message. action: killed (you ended it), finishing (let it end), fixed-future " +
 				"(future runs book what they need), restarting (killed and re-run fixed), needs-user (the user should decide). " +
 				"needs-user asks the user now; the others stand the question down unless the machine is running out of memory.",
