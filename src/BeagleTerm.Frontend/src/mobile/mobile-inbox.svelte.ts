@@ -893,7 +893,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         if (stoppedStore) return;
         if (!outcome.ok) return settleRows(group, outcome.error.message);
         if (method === 'post:read') markReadHere(ids);
-        else dropDismissed(closed && Array.isArray(outcome.value.ids) ? ids.filter((id) => (outcome.value.ids as unknown[]).includes(id)) : ids);
+        else {
+          const gone = outcome.value?.ids;
+          dropDismissed(closed && Array.isArray(gone) ? ids.filter((id) => gone.includes(id)) : ids);
+        }
         // Refused, the terminal's wait stays, and gets its own row to clear.
         await Promise.all(waits.map(({ a, ask }) => setAttention(a, { clear: ask })));
         settleRows(group, null);

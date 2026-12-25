@@ -376,7 +376,8 @@ export function dismissible(row: InboxRow): boolean {
  * it was taken back). They have not seen it close, and would look for it: it goes with its own ✕.
  */
 export function clearsWithAll(row: InboxRow): boolean {
-  if (row.kind === 'post' && row.section === 'done' && asks(row.post)) {
+  // `replyable` goes when a notice closes: one that only wrote its question into the text is known by its kind.
+  if (row.kind === 'post' && row.section === 'done' && (asks(row.post) || (row.post.kind === 'action' && row.post.actions.length === 0))) {
     const p = row.post;
     if (!p.answer && p.state !== 'answered' && !p.pressed && p.resolved?.reason !== 'answered') return false;
   }

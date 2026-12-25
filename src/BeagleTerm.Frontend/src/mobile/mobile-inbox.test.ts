@@ -778,6 +778,7 @@ describe('clearing the inbox from the phone', () => {
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [
         answeredPost('n-done'), answeredPost('n-again'),
+        askPost({ id: 'n-text', kind: 'action', question: null, replyable: false, answerable: false, readAt: at, updatedAt: at, resolved: { reason: 'poster-gone', at } }),
         askPost({ id: 'n-gone', kind: 'action', question: { options: [], freeText: true }, answerable: false, readAt: at, updatedAt: at, resolved: { reason: 'poster-gone', at } })
       ] }),
       'post:dismiss': (p) => ok({ dismissed: 1, ids: (p.ids as string[]).filter((id) => id !== 'n-again') })
@@ -785,15 +786,15 @@ describe('clearing the inbox from the phone', () => {
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
     store.start();
     await settle();
-    expect(store.inbox.done.map((r) => r.key).sort()).toEqual(['post:n-again', 'post:n-done', 'post:n-gone']);
+    expect(store.inbox.done.map((r) => r.key).sort()).toEqual(['post:n-again', 'post:n-done', 'post:n-gone', 'post:n-text']);
     expect(await store.clearAll(store.inbox.done)).toBeNull();
     const sent = t.sent.filter((s) => s.method === 'post:dismiss').map((s) => s.payload);
     expect(sent).toHaveLength(1);
     expect([...(sent[0].ids as string[])].sort()).toEqual(['n-again', 'n-done']);
-    expect(store.inbox.done.map((r) => r.key).sort()).toEqual(['post:n-again', 'post:n-gone']);
+    expect(store.inbox.done.map((r) => r.key).sort()).toEqual(['post:n-again', 'post:n-gone', 'post:n-text']);
     // Its own ✕ still takes it.
     expect(await store.dismiss(store.inbox.done.find((r) => r.key === 'post:n-gone')!)).toBeNull();
-    expect(store.inbox.done.map((r) => r.key)).toEqual(['post:n-again']);
+    expect(store.inbox.done.map((r) => r.key).sort()).toEqual(['post:n-again', 'post:n-text']);
     store.stop();
   });
 
