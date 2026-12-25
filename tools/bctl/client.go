@@ -140,13 +140,28 @@ const upgradeWindow = 30 * time.Second
 
 // Call sends a JSON-RPC 2.0 request and waits for the response. A daemon that is handing over to a newer one
 // refuses what only the newer one can do, having done nothing: Call asks that one, so nobody sees the upgrade.
+// One with no place for another program has done nothing either: Call asks again for a moment (server_full.go).
 func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 	res, err := c.callOnce(method, params)
-	if c.redial == nil || !notDoneForUpgrade(err) {
+	if c.redial == nil || !notDone(err) {
 		return res, err
 	}
-	deadline := time.Now().Add(upgradeWindow)
-	for pause := 100 * time.Millisecond; notDoneForUpgrade(err) && time.Now().Before(deadline); pause = min(2*pause, 2*time.Second) {
+	start, asked := time.Now(), params
+	// Which of the two it is can change on the way: the newer server can be full.
+	window := func() time.Duration {
+		if serverFull(err) {
+			return serverFullWindow
+		}
+		return upgradeWindow
+	}
+	for pause := 100 * time.Millisecond; notDone(err) && time.Since(start) < window(); pause = min(2*pause, 2*time.Second) {
+		if serverFull(err) {
+			less, inTime := withLessWait(params, time.Since(start)+pause)
+			if !inTime {
+				break
+			}
+			asked = less
+		}
 		time.Sleep(pause)
 		next, dialErr := c.redial()
 		if dialErr != nil {
@@ -154,10 +169,13 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 		}
 		_ = c.closer.Close()
 		c.closer, c.reader, c.writer, c.hint, c.token = next.closer, next.reader, next.writer, next.hint, next.token
-		res, err = c.callOnce(method, params)
+		res, err = c.callOnce(method, asked)
 	}
 	return res, err
 }
+
+// notDone is a refusal by a daemon that did nothing, where asking again can work.
+func notDone(err error) bool { return notDoneForUpgrade(err) || serverFull(err) }
 
 // notDoneForUpgrade is a refusal by a daemon that is handing over: nothing was done, and the newer daemon can do it.
 func notDoneForUpgrade(err error) bool {
@@ -198,14 +216,14 @@ func (c *Client) callOnce(method string, params any) (json.RawMessage, error) {
 
 	_, err = c.writer.Write(data)
 	if err != nil {
-		return nil, fmt.Errorf("write request: %w", err)
+		return nil, c.refusalBeforeWrite(fmt.Errorf("write request: %w", err))
 	}
 	_, err = c.writer.WriteString("\n")
 	if err != nil {
-		return nil, fmt.Errorf("write newline: %w", err)
+		return nil, c.refusalBeforeWrite(fmt.Errorf("write newline: %w", err))
 	}
 	if err := c.writer.Flush(); err != nil {
-		return nil, fmt.Errorf("flush: %w", err)
+		return nil, c.refusalBeforeWrite(fmt.Errorf("flush: %w", err))
 	}
 
 	// Read until the response to THIS request. The daemon heartbeats "$/progress" notifications for
@@ -240,6 +258,9 @@ func (c *Client) callOnce(method string, params any) (json.RawMessage, error) {
 				return nil, fmt.Errorf("malformed reply to %s from the session server (%d bytes): %v", method, len(line), err)
 			}
 			continue
+		}
+		if resp.Method == clientLimitNotice {
+			return nil, clientLimitError(line)
 		}
 		if resp.Method != "" || resp.ID == nil {
 			c.hold(line, resp.Method)
