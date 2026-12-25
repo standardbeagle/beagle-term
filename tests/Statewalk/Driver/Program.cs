@@ -74,6 +74,7 @@ static class Program
                                 ActivityWaitDriver.Fixture => new ActivityWaitDriver(),
                                 PromptAnswerDriver.Fixture => new PromptAnswerDriver(),
                                 PromptAskedAgainDriver.Fixture => new PromptAskedAgainDriver(),
+                                PromptLateArrowDriver.Fixture => new PromptLateArrowDriver(),
                                 BacklogSlotDriver.Fixture => new BacklogSlotDriver(),
                                 ProjectOfferDriver.Fixture => new ProjectOfferDriver(),
                                 BacklogFolderDriver.Fixture => new BacklogFolderDriver(),

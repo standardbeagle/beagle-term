@@ -282,6 +282,10 @@ draws it anew. The daemon watches it from the answer on, whether or not a window
 the same words are a new question with buttons of its own; asked again sooner, it is answered in its terminal
 (`docs/states/prompt-asked-again.md`).
 
+A program that is too busy to move its pointer within two seconds gets no Enter, and the arrow it has not read yet is
+remembered, across a live upgrade too. Until the pointer moves, or the program has gone on without the question for a second,
+every press is refused: an Enter typed behind that arrow would take another choice (`docs/states/prompt-late-arrow.md`).
+
 While something waits, the tests, prompts and figures are behind one "Details" line, which still says when a check failed;
 with nothing waiting they are shown. Once they were on screen, a question that arrives does not fold them away.
 
