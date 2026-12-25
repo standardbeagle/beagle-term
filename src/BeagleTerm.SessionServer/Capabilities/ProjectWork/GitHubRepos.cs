@@ -62,8 +62,9 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
     /// <param name="Behind">A read that nobody waited for left it at this; one who waits gets another.</param>
     /// <param name="FurtherAt">When the pull requests past the first page were read, all of them; null where there are none or some failed.</param>
     /// <param name="Cut">One of those pages could not be read, so the list is shorter than it could be.</param>
+    /// <param name="Changed">GitHub said that something changed since <paramref name="ReadAt"/>, and it was not read since.</param>
     private sealed record Held(GitHubWork Work, DateTimeOffset TriedAt, DateTimeOffset? ReadAt, string? ETag, bool Behind = false,
-        DateTimeOffset? FurtherAt = null, bool Cut = false);
+        DateTimeOffset? FurtherAt = null, bool Cut = false, bool Changed = false);
 
     private sealed class Repo
     {
@@ -176,6 +177,9 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
         if (PausedUntil(name.Host) is not null) return Failed(name, last, GitHubWorkStates.RateLimited);
         // The question alone costs nothing only where nothing changed since the last read.
         if (last?.ReadAt is null && NobodyWaits(repo) && HeldBackUntil(name.Host) is { } later) return HeldBack(name, last, later);
+        // That something changed is known already: asking again would cost a request each time and say the same.
+        if (last is { ReadAt: not null, Changed: true } && NobodyWaits(repo)
+            && HeldBackUntil(name.Host, ShareOf(last, changed: true, _time.GetUtcNow())) is { } still) return HeldBack(name, last, still, changed: true);
 
         // An origin on another host is asked about only where gh has a login for it: a repository's address is not sent
         // to a server that is not GitHub.
@@ -202,11 +206,11 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
         if (!changed && last?.ReadAt is not null && Trusted(last, forced, nobody, now))
             return last with
             {
-                TriedAt = now, Behind = nobody && !Trusted(last, forced: false, nobody: false, now),
+                TriedAt = now, Changed = false, Behind = nobody && !Trusted(last, forced: false, nobody: false, now),
                 Work = last.Work with { State = GitHubWorkStates.Ok, Text = null, ResumesAt = null, CheckedAt = now.ToUnixTimeMilliseconds() },
             };
 
-        if (nobody && HeldBackUntil(name.Host, ShareOf(last, changed, now)) is { } until) return HeldBack(name, last, until);
+        if (nobody && HeldBackUntil(name.Host, ShareOf(last, changed, now)) is { } until) return HeldBack(name, last, until, changed);
 
         var (answer, read) = await AskAsync(name, GitHubAnswer.Query, null, nobody).ConfigureAwait(false);
         if (answer is null) return Failed(name, last, GitHubWorkStates.NotInstalled);
@@ -466,11 +470,11 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
     }
 
     /// <summary>Not a pause: who waits is still served. The work, if any, stays with its age.</summary>
-    private Held HeldBack(Name name, Held? last, DateTimeOffset until) => new((last?.Work ?? new GitHubWork("", Host: name.Host, Repo: name.Full)) with
+    private Held HeldBack(Name name, Held? last, DateTimeOffset until, bool changed = false) => new((last?.Work ?? new GitHubWork("", Host: name.Host, Repo: name.Full)) with
     {
         State = GitHubWorkStates.RateLimited, ResumesAt = until.ToUnixTimeMilliseconds(),
         Text = "Read less often for now, so your GitHub login keeps requests for your own use",
-    }, _time.GetUtcNow(), last?.ReadAt, last?.ETag, Behind: true, last?.FurtherAt, last?.Cut ?? false);
+    }, _time.GetUtcNow(), last?.ReadAt, last?.ETag, Behind: true, last?.FurtherAt, last?.Cut ?? false, changed);
 
     private DateTimeOffset? PausedUntil(string host)
     {
@@ -507,7 +511,7 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
                 GitHubWorkStates.RateLimited => "Paused so your GitHub login keeps requests for your own use",
                 _ => $"{name.Host} could not be read just now",
             },
-        }, now, last?.ReadAt, last?.ETag, FurtherAt: last?.FurtherAt, Cut: last?.Cut ?? false);
+        }, now, last?.ReadAt, last?.ETag, FurtherAt: last?.FurtherAt, Cut: last?.Cut ?? false, Changed: last?.Changed ?? false);
     }
 
     private static readonly GitHubWork NoRepository = NotGitHub(null);

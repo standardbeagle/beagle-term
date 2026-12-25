@@ -500,6 +500,49 @@ public sealed class GitHubReposTests
     }
 
     [Fact]
+    public async Task HeldBack_ARepositoryKnownToHaveChanged_IsNotAskedAgainUntilItCanBeRead()
+    {
+        await Background();
+        _gh.Body = Work(Pr(), cost: GitHubRepos.BackgroundPoints / 2);
+        await Background("github.com/acme/a");
+        await Background("github.com/acme/b");
+        _gh.ETag = "W/\"two\"";
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await Background();
+        var (reads, calls) = (_gh.Reads, _gh.Calls);
+        for (var i = 0; i < 5; i++)
+        {
+            _time.Advance(GitHubRepos.Fresh);
+            await Background();
+        }
+        Assert.Equal((reads, calls, GitHubWorkStates.RateLimited), (_gh.Reads, _gh.Calls, _repos.Peek(Origin)!.State));
+
+        // Whoever waits is served, and after that it is asked about as before.
+        Assert.Equal(GitHubWorkStates.Ok, (await Get()).State);
+        Assert.Equal(reads + 1, _gh.Reads);
+        calls = _gh.Calls;
+        _time.Advance(GitHubRepos.Fresh);
+        await Background();
+        Assert.Equal((reads + 1, calls + 1, GitHubWorkStates.Ok), (_gh.Reads, _gh.Calls, _repos.Peek(Origin)!.State));
+    }
+
+    [Fact]
+    public async Task HeldBack_ARepositoryKnownToHaveChanged_IsReadOnceThereIsRoomAgain()
+    {
+        await Background();
+        _gh.Body = Work(Pr(), cost: GitHubRepos.BackgroundPoints / 2);
+        await Background("github.com/acme/a");
+        await Background("github.com/acme/b");
+        _gh.ETag = "W/\"two\"";
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await Background();
+        var reads = _gh.Reads;
+        _time.Advance(TimeSpan.FromMinutes(50));
+        await Background();
+        Assert.Equal((reads + 1, GitHubWorkStates.Ok), (_gh.Reads, _repos.Peek(Origin)!.State));
+    }
+
+    [Fact]
     public async Task LookingAgainAtWhatDidNotChange_LeavesHalfTheBudgetToTheOthers()
     {
         await Background();
