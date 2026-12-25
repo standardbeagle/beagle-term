@@ -317,6 +317,19 @@ internal sealed class AddonSupervisor : IDisposable
             _host.Notice(rt.Entry.Name, null, "");
             _host.Mark(rt.Entry.Name, null, null, null);
         }
+        // One removed while no server ran: only its record is left to say that a notice stands.
+        foreach (var (name, record) in _records)
+            if (!seen.Contains(name) && !config.Declares(name)) TakeBackNotice(name, record);
+    }
+
+    /// <summary>The user was told that this add-on does not work, and it need not work any more: it is off, removed or another machine's.</summary>
+    private void TakeBackNotice(string name, AddonRecord record)
+    {
+        if (record.NotifiedState is null) return;
+        // Wanted again, it is tried again, and the same trouble is said again.
+        record.NotifiedState = null;
+        record.StoppedFingerprint = null;
+        _host.Notice(name, null, "");
     }
 
     /// <summary>
@@ -363,11 +376,13 @@ internal sealed class AddonSupervisor : IDisposable
         var entry = rt.Entry;
         if (!entry.RunsOn(_host.MachineName))
         {
+            TakeBackNotice(entry.Name, rt.Record);
             rt.State = await EndAllAsync(rt).ConfigureAwait(false) ? AddonStates.OtherHost : AddonStates.Stopping;
             return;
         }
         if (!entry.Enabled)
         {
+            TakeBackNotice(entry.Name, rt.Record);
             rt.State = await EndAllAsync(rt).ConfigureAwait(false) ? AddonStates.Disabled : AddonStates.Stopping;
             return;
         }

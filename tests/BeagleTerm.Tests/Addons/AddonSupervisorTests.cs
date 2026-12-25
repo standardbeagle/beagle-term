@@ -246,6 +246,33 @@ public sealed class AddonSupervisorTests : IDisposable
         Assert.Null(view.LastError);
     }
 
+    [Theory]
+    [InlineData("switch")]          // turned off here
+    [InlineData("off-while-down")]  // turned off in the file while no server ran
+    [InlineData("gone-while-down")] // its entry taken out meanwhile
+    public async Task What_need_not_work_any_more_is_not_reported_as_broken(string how)
+    {
+        _host.Installed.Remove("ai-usage");
+        await WriteAsync(Usage());
+        using (var s = NewSupervisor())
+        {
+            await s.ReconcileAsync();
+            Assert.NotNull(_host.Notices.Last(n => n.Name == "ai-usage").Title);
+            if (how == "switch") await s.SetEnabledAsync("ai-usage", false);
+        }
+        if (how == "off-while-down") await WriteAsync(Usage() with { Enabled = false });
+        if (how == "gone-while-down") await WriteAsync();
+        using var next = NewSupervisor();
+        await next.ReconcileAsync();
+        Assert.Null(_host.Notices.Last(n => n.Name == "ai-usage").Title);
+
+        // Wanted again and still not there: said again.
+        await WriteAsync(Usage());
+        await next.ReconcileAsync();
+        await next.ReconcileAsync();
+        Assert.Equal(2, _host.Notices.Count(n => n.Name == "ai-usage" && n.Title is not null));
+    }
+
     [Fact]
     public async Task Disable_ends_it_and_enable_starts_it_again()
     {
