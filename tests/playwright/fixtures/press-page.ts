@@ -36,13 +36,14 @@ const HTML = `<h3>A page with a button</h3>
   setInterval(() => { at('asked').textContent = ++asked; takeFocus(at('field')); }, ${EVERY_MS});
 </script>`;
 
-/** An ordinary page: it asks for the focus on a timer, and has a button that leads to its other field and ends the timer. */
+/** An ordinary page: it asks for the focus on a timer and when it loses it, and has a button that leads to its other field and ends the timer. */
 const ORDINARY = `<h3>An ordinary page</h3><p><button id="lead" style="padding:8px 20px">To the field</button> <input id="field" aria-label="Field" style="padding:8px"> <input id="other" aria-label="Other" style="padding:8px"></p>
 <p hidden id="asked">0</p><p hidden id="took">0</p>
 <script>
   const at = (id) => document.getElementById(id);
   let asked = 0, took = 0;
   addEventListener('focus', (e) => { if (e.target === window) at('took').textContent = ++took; }, true);
+  addEventListener('blur', () => at('field').focus());
   // As a toolbar does it: the button itself never has the focus.
   at('lead').addEventListener('mousedown', (e) => e.preventDefault());
   at('lead').addEventListener('click', () => { clearInterval(asking); at('other').focus(); });
@@ -89,11 +90,12 @@ export async function ordinaryPageCostsNoKey(page: Page, poster: ReturnType<type
   await page.keyboard.type('i');
   await expect(inPage.locator('#field')).toHaveValue('i');
 
+  const took = await number('#took');
   await pty.locator('.xterm-screen').click();
   await expect(pty.locator('.xterm-helper-textarea')).toBeFocused();
   // Past the time after a press in which it may still ask.
   await page.waitForTimeout(EVERY_MS * 3);
-  const [asked, took, already] = [await number('#asked'), await number('#took'), poster.inTerminal().length];
+  const [asked, already] = [await number('#asked'), poster.inTerminal().length];
   await page.keyboard.type('z'.repeat(60), { delay: 50 });
   await expect.poll(() => poster.inTerminal().length - already, 'the terminal lost what was typed').toBe(60);
   expect((await number('#asked')) - asked, 'the page did not ask: this proves nothing').toBeGreaterThan(5);

@@ -35,7 +35,7 @@
     // The focus is the user's: until they went in here themselves (frame-focus.ts), no key reaches the page.
     let keys = false;
     // The window's word alone: they are still in here when the whole app is in the background, and the page may move its focus then.
-    let within = false;
+    let within = false, blurredAt = -Infinity;
     // As they are now: a page can put its own in their place.
     const own = (of, name) => Object.getOwnPropertyDescriptor(of.prototype, name);
     const call = (fn) => Function.prototype.call.bind(fn);
@@ -71,7 +71,8 @@
     // Before the user's first press in here the browser does not give it away, and the page may choose its field. This is no protection:
     // a page can take the focus in other ways (a modal dialog does), and is then shut (frame-focus.ts).
     const hasFocus = Document.prototype.hasFocus.bind(document);
-    const mayAsk = () => within || hasFocus() || navigator.userActivation?.hasBeenActive === false || now() - pressedAt < ${ON_THE_WAY_MS};
+    // A page that wants the focus back the moment it loses it has to wait too: the window's word that the user left is still on its way.
+    const mayAsk = () => (within && now() - blurredAt > ${ON_THE_WAY_MS}) || hasFocus() || navigator.userActivation?.hasBeenActive === false || now() - pressedAt < ${ON_THE_WAY_MS};
     for (const [on, name] of [[window, 'focus'], [HTMLElement.prototype, 'focus'], [SVGElement.prototype, 'focus'],
       [HTMLInputElement.prototype, 'select'], [HTMLTextAreaElement.prototype, 'select']]) {
       const asks = on[name];
@@ -180,7 +181,7 @@
         measure();
       }, true],
       ['pointerdown', down, true], ['pointerup', up, true], ['click', pressed, true],
-      ['blur', (e) => { if (e.isTrusted && target(e) === window) keys = false; }, true],
+      ['blur', (e) => { if (e.isTrusted && target(e) === window) { keys = false; blurredAt = now(); } }, true],
       ['focus', (e) => { if (e.isTrusted && target(e) === window) say({ beagle: 1, type: 'focused' }); }, true],
       ...['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'paste', 'compositionstart', 'compositionupdate', 'compositionend'].map((type) => [type, block, true]),
       ['scroll', () => {
