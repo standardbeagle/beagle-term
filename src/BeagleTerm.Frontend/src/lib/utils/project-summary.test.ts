@@ -49,8 +49,19 @@ describe('project summary: merging hosts', () => {
     expect(onlyHosts(web, ['local', 'wsl:Ubuntu', 'ssh:other'])).toBe(web);
     const here = onlyHosts(web, ['local'])!;
     expect(here.terminals.map((t) => `${t.hostKey}/${t.processId}`)).toEqual(['local/claude-1', 'local/sh-1']);
-    expect([here.key, here.promptsShown, here.counts.terminals]).toEqual([web.key, web.promptsShown, 2]);
+    expect([here.key, here.counts.terminals]).toEqual([web.key, 2]);
     expect(onlyHosts(web, ['ssh:other'])).toBeNull();
+  });
+
+  it('a view made again still names only the host that held its prompt text back', () => {
+    const reply = fixtureReply();
+    reply.hosts[0].summary!.promptsShown = true;
+    reply.hosts[1].summary!.promptsShown = false;
+    const web = mergeProjects(parseSummaryHosts(reply))[0];
+    const heldBy = (hostKey: string) => onlyHosts(web, [hostKey])!.promptsHeldBy.map((h) => h.hostKey);
+    expect(web.promptsHeldBy.map((h) => h.hostKey)).toEqual(['wsl:Ubuntu']);
+    expect(heldBy('local')).toEqual([]);
+    expect(heldBy('wsl:Ubuntu')).toEqual(['wsl:Ubuntu']);
   });
 });
 

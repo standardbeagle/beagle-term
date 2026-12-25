@@ -304,8 +304,9 @@ export function countsWithSharedRead(view: Pick<ProjectView, 'key' | 'counts' | 
 export function onlyHosts(view: ProjectView, hostKeys: string[]): ProjectView | null {
   const kept = view.parts.filter((p) => hostKeys.includes(p.hostKey));
   if (kept.length === view.parts.length) return view;
+  const held = new Set(view.promptsHeldBy.map((h) => h.hostKey));
   return mergeProjects(kept.map((p) => ({
-    hostKey: p.hostKey, label: p.hostLabel, kind: '', error: null, summary: { at: 0, daemonInstanceId: '', detail: true, promptsShown: view.promptsShown, projects: [p.summary] }
+    hostKey: p.hostKey, label: p.hostLabel, kind: '', error: null, summary: { at: 0, daemonInstanceId: '', detail: true, promptsShown: !held.has(p.hostKey), projects: [p.summary] }
   })))[0] ?? null;
 }
 
