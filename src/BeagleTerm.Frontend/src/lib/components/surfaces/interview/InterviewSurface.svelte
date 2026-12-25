@@ -14,12 +14,13 @@
   import type { AppAct, AppSurface } from '../surface-apps';
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import {
-    collectAnswers, hasRecommendation, logMarkdown, pressId, progress, readInterview, summaryEdits, useRecommendation
+    answeredByHand, closingField, collectAnswers, hasRecommendation, logMarkdown, pressId, progress, readInterview, recordActivity, summaryEdits, useRecommendation
   } from './interview-model';
   import { interviewState } from './interview-state.svelte';
   import { attachMedia, needsMedia } from './interview-media';
   import InterviewQuestion from './InterviewQuestion.svelte';
   import InterviewMarkdown from './InterviewMarkdown.svelte';
+  import OptionalMark from '$lib/components/OptionalMark.svelte';
 
   interface Props {
     surface: AppSurface;
@@ -51,8 +52,10 @@
   const closed = $derived(surface.state === 'closed');
   const waiting = $derived(!!session && session.sentRound === data.round && (data.status === 'asking' || data.status === 'summary'));
   const locked = $derived(closed || waiting || busy);
-  const counts = $derived(session ? progress(data.questions, session.drafts) : { answered: 0, touched: 0, total: 0, complete: false });
-  const canPartial = $derived(counts.touched > 0 && counts.touched < counts.total);
+  const counts = $derived(session ? progress(data.questions, session.drafts) : { answered: 0, total: 0, complete: false, partial: false });
+  /** The asker's own "Anything else?", drawn as the round's last field; without one the page has its own. */
+  const closing = $derived(closingField(data.questions));
+  const cards = $derived(closing ? data.questions.slice(0, -1) : data.questions);
   const anyRecommendation = $derived(data.questions.some(hasRecommendation));
 
   let error = $state<string | null>(null);
@@ -97,7 +100,17 @@
 
   /** The round's last field, sent with the answers or alone: bctl hands it to the agent as `note`. */
   const roundNote = $derived(session?.roundNote.trim() ?? '');
+  /** Written in the last field and nowhere else: there is something to send, but no question it answers. */
+  const onlyWords = $derived(
+    !counts.complete && !!(closing ? session?.drafts[closing.id]?.text?.trim() : roundNote)
+      && !cards.some((q) => answeredByHand(q, session?.drafts[q.id] ?? {})));
   const ownWords = () => (roundNote ? { note: roundNote } : {});
+
+  function writeClosing(text: string) {
+    if (!session || !closing) return;
+    recordActivity(session.timing, closing.id, Date.now());
+    session.drafts[closing.id] = { ...session.drafts[closing.id], text, touched: true };
+  }
 
   function submit(partial = false) {
     if (!session || locked || data.status !== 'asking') return;
@@ -210,15 +223,21 @@
 
   {#if session && data.status === 'asking'}
     <div class="questions">
-      {#each data.questions as q, i (q.id)}
+      {#each cards as q, i (q.id)}
         {#if session.drafts[q.id]}
           <InterviewQuestion question={q} bind:draft={session.drafts[q.id]} timing={session.timing} n={i + 1} {locked} />
         {/if}
       {/each}
       <label class="own-words">
-        <span>Anything else, in your own words (optional)</span>
-        <textarea rows="2" maxlength="4000" data-testid="interview-own-words" disabled={locked} value={session.roundNote}
-          oninput={(e) => (session.roundNote = e.currentTarget.value)}></textarea>
+        <span class="last">{closing?.title ?? 'Anything else, in your own words'} <OptionalMark /></span>
+        {#if closing}
+          <textarea rows="2" maxlength="4000" data-testid="interview-own-words" data-question={closing.id} disabled={locked}
+            placeholder={closing.placeholder ?? ''} value={session.drafts[closing.id]?.text ?? ''}
+            oninput={(e) => writeClosing(e.currentTarget.value)}></textarea>
+        {:else}
+          <textarea rows="2" maxlength="4000" data-testid="interview-own-words" disabled={locked} value={session.roundNote}
+            oninput={(e) => (session.roundNote = e.currentTarget.value)}></textarea>
+        {/if}
       </label>
     </div>
   {:else if session && data.status === 'summary' && data.summary}
@@ -257,14 +276,14 @@
   {#if data.status === 'asking'}
     <footer bind:this={footerEl}>
       <button type="button" class="btn primary" disabled={locked || !counts.complete} onclick={() => submit()}>Send answers</button>
-      {#if canPartial || (roundNote && counts.touched === 0)}
-        <button type="button" class="btn" disabled={locked} title="The rest go back as skipped, to be asked later"
-          onclick={() => submit(true)}>{canPartial ? "Send what I've answered" : 'Send only my words'}</button>
+      {#if counts.partial || onlyWords}
+        <button type="button" class="btn" disabled={locked} title="The questions still open go back as skipped, to be asked later"
+          onclick={() => submit(true)}>{onlyWords ? 'Send only my words' : "Send what I've answered"}</button>
       {/if}
       {#if anyRecommendation}
         <button type="button" class="btn" disabled={locked} onclick={acceptAll}>Accept all recommendations</button>
       {/if}
-      <span class="hint" data-testid="interview-count">{counts.answered} of {counts.total} answered</span>
+      <span class="hint" data-testid="interview-count">{counts.total ? `${counts.answered} of ${counts.total} answered` : 'Nothing here is required'}</span>
       <span class="spacer"></span>
       {#if copied}<span class="hint">{copied}</span>{/if}
       <span class="hint keys">Ctrl+Enter sends · 1–9 picks</span>
@@ -347,6 +366,12 @@
     gap: 4px;
     font-size: calc(12 * var(--px));
     color: var(--fg-muted);
+  }
+  .own-words .last {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
   }
   .item.changed textarea {
     border-color: var(--accent-yellow);
