@@ -1,0 +1,85 @@
+// A queued prompt is handed to Claude by the session server, not by the window (ChatQueueService.cs, ProcessRpcHandler.ChatQueue.cs). The
+// window learns of it from a notice and shows the prompt as the user's message; Claude's answer comes as output of the chat's process.
+//
+// The two are written by two parts of the server that do not wait for each other. A fast answer could be written first, and then
+// stood above the prompt it answers. So the notice is made before the prompt is written, and holds the output from then on until it was
+// written to the window (PtyOutputPump.HoldForNotice). The output waits in the server meanwhile, and the server goes on reading.
+//
+// Safety: the window has the prompt before the answer (`the-prompt-comes-before-its-answer`), and hears of Claude's end after both
+// (`the-end-comes-last`).
+// Unprotected variants: unprotected/sent-notice-first.kdl gives the output to the window as it comes; unprotected/sent-notice-first-end.kdl
+// tells of the end without waiting for the notice, and so for the output behind it.
+//
+// Not modelled: a window whose connection breaks, which is given the chat from the top when it is back; a window that does not read, which
+// is dropped after ten seconds; and the other windows, which are told on a chain of their own and hold nothing up.
+// Checked only: NoticeAheadOfOutputTests drives each case, ClaudeChatQueueIntegrationTests the order with a real process.
+model "sent-notice-first"
+fixture "a-chat-with-one-queued-prompt"
+
+actor "server" role="server"
+actor "claude" role="claude"
+
+machine "Notice" {
+    state "None" initial=#true terminal=#true observe="the prompt is in the queue"
+    state "OnItsWay" observe="the prompt left the queue, and the window has not been told"
+    state "Shown" terminal=#true observe="the window shows the prompt as the user's message"
+    instance "notice"
+    action "publish" description="the prompt is taken from the queue: the notice is made, and the output waits for it" {
+        move from="None" to="OnItsWay"
+        roles "server"
+        requires "end is Runs" bound=#true
+    }
+    action "arrive" description="the notice is written to the window" {
+        move from="OnItsWay" to="Shown"
+        roles "server"
+    }
+}
+
+machine "Claude" {
+    state "Idle" initial=#true terminal=#true observe="Claude waits for a prompt"
+    state "Prompted" terminal=#true observe="Claude has the prompt"
+    state "Answered" terminal=#true observe="Claude has written its answer"
+    instance "claude"
+    action "write" description="the prompt is written to Claude" {
+        move from="Idle" to="Prompted"
+        roles "server"
+        requires "notice in (OnItsWay, Shown) and end is Runs" bound=#true
+    }
+    action "answer" environment=#true description="Claude answers, and the server has read it" {
+        move from="Prompted" to="Answered"
+        roles "claude"
+        requires "end is Runs" bound=#true
+        effect instance="output" from="None" to="Held"
+    }
+}
+
+machine "Output" {
+    state "None" initial=#true terminal=#true observe="there is no answer yet"
+    state "Held" observe="the server has the answer, and the window does not"
+    state "Shown" terminal=#true observe="the window shows the answer"
+    instance "output"
+    action "deliver" description="the answer is written to the window" {
+        move from="Held" to="Shown"
+        roles "server"
+        requires "notice is Shown" bound=#true
+    }
+}
+
+machine "End" {
+    state "Runs" initial=#true terminal=#true observe="Claude runs"
+    state "Ended" observe="Claude has ended, and the window has not been told"
+    state "Told" terminal=#true observe="the window says that Claude has ended"
+    instance "end"
+    action "exit" environment=#true description="Claude ends" {
+        move from="Runs" to="Ended"
+        roles "claude"
+    }
+    action "tell" description="the window is told of the end" {
+        move from="Ended" to="Told"
+        roles "server"
+        requires "not (notice is OnItsWay) and not (output is Held)" bound=#true
+    }
+}
+
+invariant "the-prompt-comes-before-its-answer" "output is Shown => notice is Shown"
+invariant "the-end-comes-last" "end is Told => not (notice is OnItsWay) and not (output is Held)"
