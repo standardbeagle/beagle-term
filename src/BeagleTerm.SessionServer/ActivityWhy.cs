@@ -88,6 +88,8 @@ internal static class ActivityWhy
     /// threshold) from "silent". Default: never active.</param>
     /// <param name="Agent">An agent CLI runs in it. One the daemon can say nothing about is "No status", never silence:
     /// each view used to fill that gap with its own word (running, idle, not reported yet).</param>
+    /// <param name="Asks">What a model read off its screen as a question to the user (<see cref="StateSummary.InferredStatus"/>),
+    /// while nothing the program said is newer. A guess: said as one unless the program works, never a level.</param>
     internal sealed record Facts(
         ActivityClassifier.Verdict? Verdict,
         ActivityQuiet.Quiet? Quiet,
@@ -100,7 +102,8 @@ internal static class ActivityWhy
         IReadOnlyList<Wait>? Waits = null,
         DateTime Now = default,
         (int Done, int Total)? Steps = null,
-        bool Agent = false);
+        bool Agent = false,
+        string? Asks = null);
 
     /// <summary>The answer. <see cref="Text"/> renders it the way every surface does.</summary>
     internal sealed record Why(string Level, string Headline, string? Detail, string? AgeStyle, DateTime? AgeFrom, long? QuietAfterMs,
@@ -228,9 +231,10 @@ internal static class ActivityWhy
         {
             // A terminal the classifier says nothing about can still be waiting on something it started.
             var level = anyQueued ? Waiting : anyOpen ? Working : Unknown;
-            if (f.Agent) return new Why(level, NoStatus, Join(waitPhrase, flags), trail, since, null);
+            var asks = AsksPhrase(f.Asks);
+            if (f.Agent || (asks is not null && !anyOpen)) return new Why(level, NoStatus, Join(asks, waitPhrase, flags), trail, since, null);
             if (!anyOpen) return null;
-            return new Why(level, "Running", Join(waitPhrase, flags), trail, since, null);
+            return new Why(level, "Running", Join(asks, waitPhrase, flags), trail, since, null);
         }
 
         if (v.State == ActivityClassifier.NeedsInput)
@@ -245,7 +249,7 @@ internal static class ActivityWhy
             return new Why(Idle, "Suspended", Join("stopped with Ctrl+Z, waiting to be resumed", flags), trail, since, null);
 
         if (v.State == ActivityClassifier.Idle)
-            return new Why(Idle, "Idle", Join(waitPhrase, flags), trail, since, null);
+            return new Why(Idle, "Idle", Join(AsksPhrase(f.Asks), waitPhrase, flags), trail, since, null);
 
         // Working.
         var steps = StepsPhrase(f.Steps);
@@ -261,6 +265,8 @@ internal static class ActivityWhy
 
         if (f.Quiet is { } quiet)
         {
+            // Why it is quiet, when its screen says why: the Needs you list shows that question rather than "stuck".
+            if (AsksPhrase(f.Asks) is { } asks) return new Why(Stuck, "Quiet", Join(asks, steps, flags), AgeAfterHeadline, quiet.Since, 0);
             var checks = new List<string>(3);
             if (f.ToolCount == 0 && f.SubagentCount == 0) checks.Add("no tools running");
             if (!f.ChildBusy) checks.Add("no busy processes");
@@ -281,6 +287,9 @@ internal static class ActivityWhy
             ? (long)ActivityQuiet.After.TotalMilliseconds : null;
         return new Why(Working, "Working", Join(doing, steps, flags), trail, since, quietAfter);
     }
+
+    /// <summary>The Needs you list shows the same guess, marked; a bare "Idle" beside it contradicted it.</summary>
+    private static string? AsksPhrase(string? asks) => Bound(asks) is { } a ? $"may be waiting on you, by its screen: {a}" : null;
 
     private static string? BackgroundPhrase(ActivityClassifier.Verdict v, Facts f)
     {

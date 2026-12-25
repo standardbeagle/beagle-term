@@ -56,11 +56,43 @@ internal sealed partial class FleetRpcHandler
         }
     }
 
-    /// <summary>Writes the owner's leases down. Nothing until the previous set has been read back.</summary>
-    private void Persist()
+    /// <summary>The next daemon reads the lease file, and writes it from then on (guarded by <see cref="_persistGate"/>).</summary>
+    private bool _writesHeld;
+
+    /// <summary>
+    /// Before the next daemon of a live upgrade reads the lease file: everything is in it, and nothing here writes it any more. What
+    /// still changes here (a connection that ends shortens the lease it waited for) would put this older table over that daemon's.
+    /// </summary>
+    /// <returns>False: the file did not take the last write, so nothing may be handed over by it. It is still written.</returns>
+    internal bool HoldWrites()
     {
-        if (!_restored || _leaseFile is null || _table is null || !_home.Owns) return;
-        lock (_persistGate) _leaseFile.Save(_table.Export());
+        lock (_persistGate)
+        {
+            if (!Persist()) return false;
+            _writesHeld = true;
+            return true;
+        }
+    }
+
+    string? IHandoverParticipant.HoldWrites() => HoldWrites() ? null : "the machine leases could not be saved";
+
+    /// <summary>The live upgrade failed and this daemon carries on: the file gets what changed meanwhile, whatever is in it now.</summary>
+    public void ResumeWrites()
+    {
+        lock (_persistGate)
+        {
+            if (!_writesHeld) return;
+            _writesHeld = false;
+        }
+        Persist();
+    }
+
+    /// <summary>Writes the owner's leases down. Nothing until the previous set has been read back, or while the file is another daemon's.</summary>
+    /// <returns>False only when the file refused what it was given.</returns>
+    private bool Persist()
+    {
+        if (!_restored || _leaseFile is null || _table is null || !_home.Owns) return true;
+        lock (_persistGate) return _writesHeld || _leaseFile.Save(_table.Export());
     }
 
     private static bool WhileConnected(JsonRpcRequest request) => request.GetParam("whileConnected") is { ValueKind: JsonValueKind.True };

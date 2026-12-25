@@ -1,0 +1,76 @@
+// UNPROTECTED VARIANT of ../phone-turns-on-chats.kdl, for evidence only: the answer is judged by what the phone was allowed when it asked.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A phone turning on agent chats for itself (WebApprovals.ScopeGrant). The computer gave it "Approve"; Face ID on the phone answers a
+// challenge the web host made, and that answer turns the chats on. The computer can take Approve away while the phone is being looked
+// at, and can turn the chats off again afterwards.
+//
+// Safety: chats go on only while the phone has Approve (`needs-approve`), and one Face ID turns them on once: after the computer turned
+// them off, they are on again only by another Face ID (`one-face-id-once`).
+//
+// Unprotected, the answer is judged by what the phone was allowed when it asked, and statewalk check finds: ask, Approve taken away,
+// grant. Unprotected (unprotected/phone-turns-on-chats-answer-kept.kdl) a used answer is taken again, and it finds: ask, grant, turned
+// off, the same answer again.
+//
+// Not here: an answer that is too old, for something else, or made without the user being verified (WebApprovalsApiTests); Approve
+// taken away after the chats went on, which leaves them on until they are turned off themselves; and more than two Face IDs.
+//
+// Check and TLC only: WebApprovalsApiTests runs the same orders against the real web host.
+model "unprotected-phone-turns-on-chats"
+
+actor "user" role="user"
+actor "computer" role="computer"
+
+machine "Approve" {
+    state "Given" initial=#true terminal=#true observe="the phone may approve things with Face ID"
+    state "Taken" terminal=#true observe="the computer took that away"
+    instance "approve"
+
+    action "takeAway" environment=#true description="Settings: Approve off" {
+        move from="Given" to="Taken"
+        roles "computer"
+        requires "chats in (Off, OffAgain)" bound=#true
+    }
+}
+
+machine "Answer" {
+    state "None" initial=#true terminal=#true observe="no challenge was asked for"
+    state "Asked" terminal=#true observe="a challenge is open on the phone"
+    state "Used" terminal=#true observe="its answer reached the web host"
+    instance "first"
+    instance "second"
+
+    action "ask" description="Turn on agent chats: the web host makes a challenge, Face ID answers it" {
+        move from="None" to="Asked"
+        roles "user"
+        requires "approve is Given" bound=#true
+    }
+}
+
+machine "Chats" {
+    state "Off" initial=#true terminal=#true observe="the phone may not open agent chats"
+    state "On" terminal=#true observe="the phone turned them on"
+    state "OffAgain" terminal=#true observe="the computer turned them off"
+    state "OnAgain" terminal=#true observe="they are on once more"
+    instance "chats"
+
+    action "grant" description="the first answer reaches the web host" {
+        move from="Off" to="On"
+        roles "user"
+        requires "first is Asked" bound=#true
+        effect instance="first" from="Asked" to="Used"
+    }
+    action "turnOff" environment=#true description="Settings: Agent chats off" {
+        move from="On" to="OffAgain"
+        roles "computer"
+    }
+    action "grantAgain" description="another answer reaches the web host" {
+        move from="OffAgain" to="OnAgain"
+        roles "user"
+        requires "second is Asked" bound=#true
+        requires "approve is Given" bound=#true
+        effect instance="second" from="Asked" to="Used"
+    }
+}
+
+invariant "needs-approve" "not (chats in (On, OnAgain) and approve is Taken)"
+invariant "one-face-id-once" "not (chats is OnAgain and second in (None, Asked))"

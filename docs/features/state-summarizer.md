@@ -69,6 +69,11 @@ The redaction is deliberately over-eager. A model needs the shape of a screen, n
 - **A guess never changes `state`.** The activity verdict, attention, the Inbox and auto-continue
   follow the daemon's own rules only. The guess is display text, re-checked by the page
   (`readInferred`), and never acted on.
+- **An answer ends a guessed question.** A `needs-input` guess is gone once a key that can answer it was
+  typed, also when that happened while the model was still reading the screen.
+- **The why-line repeats a guessed question.** While the daemon reads the terminal as idle or quiet, or knows no
+  status, a `needs-input` guess is said there too: "Idle · may be waiting on you, by its screen: …". Not for
+  a terminal the user ignores.
 - The title is control-free, has invisible formatting removed, is redacted again and is at most 80
   characters.
 
