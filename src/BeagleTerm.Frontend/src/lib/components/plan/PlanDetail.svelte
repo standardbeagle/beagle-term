@@ -56,7 +56,8 @@
   h3:focus { outline: none; }
   .inside { flex: 1; min-height: 0; overflow: auto; padding: 14px 18px; }
 
-  @container plan (min-width: 1200px) {
+  /* Beside the page wherever the page keeps more than half of the width; its rows then stand in the room that is left. */
+  @container plan (min-width: 62em) {
     .detail { position: static; flex: none; box-shadow: none; }
   }
   @container plan (max-width: 700px) {

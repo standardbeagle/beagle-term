@@ -232,6 +232,15 @@ describe('a project', () => {
     expect(projectPanel.key).toBe(ORCHARD);
   });
 
+  it('goes with "Read again" once no computer has it any more', async () => {
+    await show('normal', ORCHARD, summaryOf(scenes.normal()));
+    expect(one('[data-testid="project-not-here"]')).toBeNull();
+    world.answer = (type, payload) => (type === 'project:summary' ? summaryFor(summaryOf(scenes.empty()), payload) : answerPlan(scenes.empty(), type, payload));
+    press([...host.querySelectorAll<HTMLElement>('button')].find((b) => words(b) === 'Read again')!);
+    await settle();
+    expect(part('not-here')).toContain('No connected computer has this project now');
+  });
+
   it('says that no connected computer has it, and that a read failed', async () => {
     await show('normal', 'origin:github.com/acme/gone');
     expect(part('not-here')).toContain('No connected computer has this project now');
