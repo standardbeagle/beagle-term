@@ -51,6 +51,7 @@ internal sealed partial class ChatQueueService
         if (!await PersistAsync(st))
         {
             item.State = ChatQueueStates.Queued;
+            st.SendWhenSaved = false; // asked for in a thread: never sent here by itself
             PauseIfAny(st, ChatQueuePauses.NotSaved);
             return;
         }
@@ -319,7 +320,11 @@ internal sealed partial class ChatQueueService
         item.State = ChatQueueStates.Queued;
         SettleJudging(item);
         item.MovedOnMark = false;
-        if (reason is not null) PauseIfAny(st, reason);
+        if (reason is not null)
+        {
+            st.SendWhenSaved = false;
+            PauseIfAny(st, reason);
+        }
         await PersistAsync(st);
     }
 
@@ -372,24 +377,5 @@ internal sealed partial class ChatQueueService
         if (ThreadStore is null) return;
         foreach (var (chatId, threads) in ThreadStore.LoadAll())
             _chats.GetOrAdd(chatId, id => new ChatState(id)).Threads.AddRange(threads);
-    }
-
-    /// <summary>The list is what the user sees, never what decides a send: one that cannot be saved is logged.</summary>
-    private async Task PersistThreadsAsync(ChatState st)
-    {
-        if (ThreadStore is null) return;
-        List<ChatThread> threads;
-        lock (st.Items) threads = [.. st.Threads];
-        try
-        {
-            await ThreadStore.SaveAsync(st.ChatId, threads).ConfigureAwait(false);
-            st.ThreadsUnsaved = false;
-        }
-        catch (Exception ex)
-        {
-            _log?.Invoke($"[queue] threads not saved for {st.ChatId}: {ex.GetType().Name}");
-            st.ThreadsUnsaved = true;
-            ArmSaveRetry(st);
-        }
     }
 }

@@ -91,6 +91,14 @@ internal sealed partial class ProcessRpcHandler
         StartRestTimer();
     }
 
+    string? IHandoverParticipant.HoldWrites() => _chatQueue.HoldWrites(ChatQueueService.HandoverSaveTimeout) ? null : ChatQueueService.HandoverNotSaved;
+    void IHandoverParticipant.ResumeWrites() => _chatQueue.ResumeWrites();
+    void IHandoverParticipant.OnProcessesAdopted(IEnumerable<string> processIds) { }
+    void IHandoverParticipant.OnProcessesHandedOver(IEnumerable<string> processIds) { }
+
+    /// <summary>The daemon stops: queued prompts a held file kept off the disk are tried once more.</summary>
+    internal void SaveQueuesBeforeStop(TimeSpan within) => _chatQueue.SaveBeforeStop(within);
+
     /// <summary>Ends the queue's timers. The daemon's dispose.</summary>
     internal void DisposeChatQueue()
     {

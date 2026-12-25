@@ -92,7 +92,7 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
 
     /// <summary>
     /// Asks for the message's thread. A machine can hold the queue's file so long that the move is not saved: then every
-    /// message must still be here, said to be unsaved, and saved once the file is free. It is asked for again after that.
+    /// message must still be here, and saved once the file is free. It is asked for again after that.
     /// </summary>
     private async Task AskForThreadAsync(string id)
     {
@@ -103,14 +103,14 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
             if ((string)q.Items.Single(i => (string)i["id"]! == id)["state"]! == ChatQueueStates.Moving) return;
 
             Assert.Equal(ChatQueuePauses.NotSaved, q.Paused);
-            Assert.True(q.NotSaved);
+            Assert.True(_svc.IsBehindForTests(Chat));
             Assert.Equal(before, q.Items.Select(i => (string)i["text"]!));
             Assert.Empty(SentTo(Thread));
             _notSaved?.Invoke();
             await Until(() =>
             {
                 _time.Advance(TimeSpan.FromMinutes(1));
-                return !_svc.Snapshot(Chat).NotSaved;
+                return !_svc.IsBehindForTests(Chat);
             });
             Assert.Equal(before, new ChatQueueStore(_store).LoadAll().Single(c => c.ChatId == Chat).Items.Select(i => i.Text));
             // With a turn running, Resume sends nothing yet: the queue is as it was before the first request.
@@ -390,7 +390,7 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
     public async Task TypedStraightIntoAThread_NeverGoesToAnIdleChat()
     {
         var q = await _svc.ApplyAsync(Chat, "thread", "elsewhere", null);
-        if (q.NotSaved) await AskForThreadAsync(Id(q, 0));
+        if (_svc.IsBehindForTests(Chat)) await AskForThreadAsync(Id(q, 0));
         Assert.Empty(_agent.Sent);
         Assert.Equal(["elsewhere:moving"], Lines(_svc.Snapshot(Chat)));
     }

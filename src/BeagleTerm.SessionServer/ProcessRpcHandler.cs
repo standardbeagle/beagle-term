@@ -13,7 +13,7 @@ namespace BeagleTerm.SessionServer;
 /// Handles process.* RPC methods: run (standalone), spawn, list, kill, input, resize.
 /// process.spawn creates PTY processes owned by a SessionManagerInstance.
 /// </summary>
-internal sealed partial class ProcessRpcHandler : RpcHandlerBase
+internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParticipant
 {
     private static readonly TimeSpan ProcessRunTimeout = TimeSpan.FromSeconds(30);
     private readonly ConcurrentDictionary<string, SessionManagerInstance> _sessionManagers;

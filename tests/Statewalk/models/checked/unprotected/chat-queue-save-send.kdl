@@ -1,0 +1,103 @@
+// UNPROTECTED VARIANT of ../chat-queue-save.kdl, for evidence only: a prompt is sent while the old file still lists it.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-chat-queue-save-send"
+fixture "a-chat-with-queued-prompts"
+
+actor "server" role="server"
+actor "user" role="user"
+
+machine "Queue" {
+    state "Saved" initial=#true terminal=#true observe="the prompts are on disk under the chat's id, and nowhere else"
+    state "Behind" observe="a prompt was added or changed, and that is not on disk"
+    state "Moved" observe="the chat was restarted: its prompts are on disk under the id it had before only"
+    state "Twice" observe="the prompts are on disk under both ids: the old file could not be deleted yet"
+    instance "queue"
+
+    action "change-not-written" environment=#true description="the user changes the queue and the write fails" {
+        move from="Saved" to="Behind"
+        roles "user"
+        requires "server is Serving" bound=#true
+        requires "prompt is Waiting" bound=#true
+        effect instance="notice" from="Quiet" to="Said"
+    }
+    action "write-again" description="the server tries again, and it is written" {
+        move from="Behind" to="Saved"
+        roles "server"
+        effect instance="notice" from="Said" to="Quiet"
+    }
+    action "restart-chat-not-written" environment=#true description="the chat is restarted and the write under the new id fails" {
+        move from="Saved" to="Moved"
+        roles "user"
+        requires "server is Serving" bound=#true
+        requires "prompt is Waiting" bound=#true
+        effect instance="old" from="None" to="Kept"
+    }
+    action "write-under-new-id" description="the server tries again: the new file is written, then the old one is deleted" {
+        move from="Moved" to="Saved"
+        roles "server"
+        effect instance="old" from="Kept" to="Gone"
+    }
+    action "old-file-held" environment=#true description="the new file is written, and the old one cannot be deleted" {
+        move from="Moved" to="Twice"
+        roles "server"
+    }
+    action "delete-old-again" description="the server tries again, and the old file is deleted" {
+        move from="Twice" to="Saved"
+        roles "server"
+        effect instance="old" from="Kept" to="Gone"
+    }
+}
+
+machine "Notice" {
+    state "Quiet" initial=#true terminal=#true observe="the chat says nothing about saving"
+    state "Said" observe="the chat says that a prompt is not on disk yet and that a restart would lose it"
+    instance "notice"
+}
+
+machine "OldFile" {
+    state "None" initial=#true terminal=#true observe="the chat has had one id"
+    state "Kept" observe="the file under the chat's former id is on disk"
+    state "Gone" terminal=#true observe="that file is deleted"
+    instance "old"
+}
+
+machine "OldChat" {
+    state "Listed" initial=#true terminal=#true observe="the window has not closed the chat that was replaced"
+    state "Closed" terminal=#true observe="the window closed it"
+    instance "replaced"
+
+    action "close-replaced-chat" description="the window closes the replaced chat while its file is still needed" {
+        move from="Listed" to="Closed"
+        roles "user"
+        requires "old is Kept" bound=#true
+    }
+}
+
+machine "Prompt" {
+    state "Waiting" initial=#true terminal=#true observe="the prompt waits in the queue"
+    state "Sent" terminal=#true observe="the agent has the prompt"
+    instance "prompt"
+
+    action "send" description="the server records the sending and hands the prompt to the agent" {
+        move from="Waiting" to="Sent"
+        roles "server"
+        requires "server is Serving" bound=#true
+    }
+}
+
+machine "Server" {
+    state "Serving" initial=#true terminal=#true observe="this daemon serves the chat"
+    state "HandedOn" terminal=#true observe="the next daemon of a live upgrade has read the files and serves"
+    instance "server"
+
+    action "hand-on" description="a live upgrade: the next daemon reads the files" {
+        move from="Serving" to="HandedOn"
+        roles "server"
+        requires "queue is Saved" bound=#true
+    }
+}
+
+invariant "unsaved-is-said" "queue is Behind => notice is Said"
+invariant "a-copy-stays-on-disk" "queue is Moved => old is Kept"
+invariant "a-sent-prompt-has-no-old-copy" "prompt is Sent => (old is None or old is Gone)"
+invariant "handed-on-is-saved" "server is HandedOn => queue is Saved"
