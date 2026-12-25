@@ -43,6 +43,8 @@ internal static class ErrorSanitizer
         // Message is "Connection to <connectionKey> timed out after Ns" — the key is the one the
         // client asked to connect to.
         typeof(ConnectionTimeoutException),
+        // The config's own sentence: which host the tab reaches for commands only, and what to do instead.
+        typeof(HostWorkUnavailableException),
         // Transports raise this only when they have mapped a bootstrap failure to a
         // ConnectionFailureReason and written a user-facing message for it.
         typeof(ConnectionFailedException),

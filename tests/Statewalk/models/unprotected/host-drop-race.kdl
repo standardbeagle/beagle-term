@@ -19,6 +19,17 @@ machine "Drop" {
     }
 }
 
+machine "Earlier" {
+    state "Ending" initial=#true terminal=#true observe="(the loop that brought the link back is inside its end)" description="The reconnect that brought the host back is finishing."
+    state "Gone" terminal=#true observe="(that loop has ended)" description="The reconnect that brought the host back has finished."
+    instance "o"
+
+    action "earlierEnds" environment=#true description="the loop that brought the link back runs out" {
+        move from="Ending" to="Gone"
+        roles "window"
+    }
+}
+
 machine "Press" {
     state "Idle" initial=#true terminal=#true observe="(the user has pressed nothing)" description="The user has pressed nothing yet."
     state "Held" observe="(Disconnect: the host is marked as left; the tab has not been told)" description="Disconnect has begun."
@@ -58,5 +69,6 @@ machine "Waiter" {
     instance "q"
 }
 
+invariant "dropped-is-tried" "(u is Idle and not (d is Evicted)) => d is Looping"
 invariant "left-stays-left" "u is Left => (w is Disconnected and not (d is Looping))"
 invariant "nobody-waits-for-a-host-left" "(u is Left and d is Ended) => q is Released"
