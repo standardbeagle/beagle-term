@@ -208,6 +208,19 @@ describe('the backlog on Next days', () => {
     expect(sent('backlog:answerPlan').at(-1)).toMatchObject({ id: 'e1', revision: 2, answers: [{ question: 'Keep the old form?', answer: 'Yes, for a release' }] });
   });
 
+  it('says why no new plan came after an answer, and plans again without another one', async () => {
+    const plan = { ...PLAN, questions: ['Keep it?'] };
+    await seed([entered('asks', 'question', 'x', { plan }), entered('failed', 'question', 'x', { plan, problem: 'The plan could not be written', answers: [{ question: 'Keep it?', answer: 'Yes' }] })]);
+    await render();
+    const again = () => [...one('work-detail')!.querySelectorAll<HTMLButtonElement>('.acts button')].find((b) => words(b) === 'Plan again');
+    await click(one('work-answer', row('asks')));
+    expect(again()).toBeUndefined();
+    await click(one('work-answer', row('failed')));
+    expect(words(one('work-answer-form'))).toContain('The last try at a new plan gave none: The plan could not be written.');
+    await click(again()!);
+    expect(sent('backlog:planNow').at(-1)).toMatchObject({ id: 'failed' });
+  });
+
   it('opens the item from "Needs you", on its project or on the page that lists it already', async () => {
     await seed([entered('e1', 'question', 'The plan has a question for you', { plan: { ...PLAN, questions: ['Keep it?'] } })]);
     const ask = { ...waiting('question', 'Keep it?', { itemId: 'e1', project: 'app', key: APP }), projectKey: APP, hostKey: 'local', hostLabel: 'this PC' };
