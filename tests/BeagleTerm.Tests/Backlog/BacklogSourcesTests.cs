@@ -477,8 +477,10 @@ public sealed class BacklogSourcesTests : IDisposable
     }
 
     /// <summary>The release waits for a renewal under way, and by then the source it needs is out of the store.</summary>
-    [Fact]
-    public async Task RemovingTheSourceBeforeItWasTold_StillGivesTheTaskBack()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // its item was taken out before it, while its agent worked
+    public async Task RemovingTheSourceBeforeItWasTold_StillGivesTheTaskBack(bool itemFirst)
     {
         var (service, sources) = NewBacklog();
         var src = AddSource(sources);
@@ -490,7 +492,8 @@ public sealed class BacklogSourcesTests : IDisposable
         _time.Advance(TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(1));
         var renewal = sources.RenewAsync(CancellationToken.None);
         Assert.Equal(1, _fake.Count("renew"));
-        service.OnExited(Only(service, "T-1").ProcessId!, 1);
+        if (itemFirst) Assert.Equal(BacklogService.Outcome.Done, service.Remove(Only(service, "T-1").Id));
+        else service.OnExited(Only(service, "T-1").ProcessId!, 1);
 
         Assert.True(sources.Remove(src.Id).Removed);
         renewed.SetResult();
