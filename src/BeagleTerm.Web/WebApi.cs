@@ -121,9 +121,12 @@ internal sealed class WebApi
                 // After the end: a download begun meanwhile is either cut here or finds its session gone (DownloadAsync).
                 if (leaving is not null) _auth.Downloads?.Cut(leaving.DeviceId);
                 else if (!string.IsNullOrEmpty(ending) && ending.Length <= 128) _auth.Downloads?.CutSession(DeviceSessions.SessionIdOf(ending));
-                // Signing out ends what the session allowed: its "Type anyway" grants go with it.
+                // Signing out ends what the session allowed: its "Type anyway" grants and its open page go with it.
                 if (!string.IsNullOrEmpty(ending) && ending.Length <= 128)
+                {
                     _auth.Hub.Grants.ForgetSession(DeviceSessions.SessionIdOf(ending));
+                    _auth.Pages?.CutSession(DeviceSessions.SessionIdOf(ending));
+                }
                 context.Response.Headers.Append("Set-Cookie", ClearedCookie);
                 context.Response.StatusCode = 204;
                 break;

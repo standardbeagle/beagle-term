@@ -1,0 +1,502 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.WebSockets;
+using System.Text;
+using BeagleTerm.Store;
+using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Web;
+using BeagleTerm.Web.Auth;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.App.Web;
+
+/// <summary>
+/// A dev server's page on a paired phone, over real loopback sockets with a dev server that writes down what reaches it: for the phone
+/// that opened it, while it may, and without either of our cookies.
+/// </summary>
+public sealed class WebPagesTests : IAsyncLifetime
+{
+    private const string AppName = "mybox.tail1234.ts.net:8443", AppOrigin = "https://" + AppName;
+    private const string Name = "mybox.tail1234.ts.net:8444", Origin = "https://" + Name;
+
+    private sealed record Seen(string Method, string Target, Dictionary<string, string> Headers, string Body);
+
+    private readonly SessionStore _store = TempStore.Create();
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
+    private readonly HttpClient _http = new(new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false, UseProxy = false });
+    private readonly TestDevice _device = new();
+    private readonly string _id = "d_" + new string('a', 26);
+    private readonly ConcurrentQueue<Seen> _seen = new();
+    private WebApplication _dev = null!;
+    private int _devPort;
+    private WebAuth _auth = null!;
+    private WebPages _pages = null!;
+    private WebPageRelay _relay = null!;
+
+    private Func<HttpContext, Task> _answer = c => c.Response.WriteAsync("hello");
+    private Action? _whileReaching;
+    private bool _alive = true, _reachable = true;
+    private int _released;
+
+    public async Task InitializeAsync()
+    {
+        var builder = WebApplication.CreateSlimBuilder(WebHost.BuilderOptions());
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0));
+        _dev = builder.Build();
+        _dev.UseWebSockets();
+        _dev.Run(async c =>
+        {
+            var body = c.WebSockets.IsWebSocketRequest ? "" : await new StreamReader(c.Request.Body).ReadToEndAsync();
+            _seen.Enqueue(new Seen(c.Request.Method, c.Features.Get<IHttpRequestFeature>()!.RawTarget,
+                c.Request.Headers.ToDictionary(h => h.Key, h => h.Value.ToString(), StringComparer.OrdinalIgnoreCase), body));
+            await _answer(c);
+        });
+        await _dev.StartAsync(TestTimeouts.HangToken().Token);
+        _devPort = new Uri(_dev.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First()).Port;
+
+        var now = _time.GetUtcNow().UtcDateTime;
+        _store.AddWebDevice(new WebDevice(_id, "Phone", _device.Key.Canonical, _device.Key.Fingerprint, ["observe", "terminal"], now, now, null, null));
+        _auth = new WebAuth(_store, new FakeApprover { Fixed = "denied" }, _time);
+        _pages = new WebPages(_auth, _ =>
+        {
+            _whileReaching?.Invoke();
+            return _reachable ? new PageRoute(_devPort, true, () => _alive, () => Interlocked.Increment(ref _released)) : null;
+        }, t => t.Port == 9222);
+        _relay = new WebPageRelay(_pages, 0, Name, _time);
+        await _relay.StartAsync(TestTimeouts.HangToken().Token);
+    }
+
+    public async Task DisposeAsync()
+    {
+        await _relay.DisposeAsync();
+        await _dev.DisposeAsync();
+        _http.Dispose();
+        _device.Dispose();
+        _auth.Dispose();
+        _store.Dispose();
+    }
+
+    private (DeviceSession Session, string Token) SignIn()
+    {
+        var nonce = _auth.Sessions.Challenge(_id).Value!;
+        var signed = _auth.Sessions.SignIn(_id, nonce, _device.Sign(nonce, AppOrigin), AppOrigin);
+        return (signed.Session!, signed.Value!);
+    }
+
+    private PageTarget Target(string path = "/", int? port = null) => new("ssh:other", "other-box", port ?? _devPort, path);
+
+    private HttpRequestMessage Request(HttpMethod method, string path, string? cookie, params (string Name, string Value)[] headers)
+    {
+        var request = new HttpRequestMessage(method, $"http://127.0.0.1:{_relay.Port}{path}");
+        request.Headers.Host = Name;
+        if (cookie is not null) request.Headers.TryAddWithoutValidation("Cookie", cookie);
+        foreach (var (name, value) in headers) request.Headers.TryAddWithoutValidation(name, value);
+        return request;
+    }
+
+    private Task<HttpResponseMessage> Get(string path, string? cookie, params (string Name, string Value)[] headers) =>
+        _http.SendAsync(Request(HttpMethod.Get, path, cookie, headers), HttpCompletionOption.ResponseHeadersRead, TestTimeouts.HangToken().Token);
+
+    private async Task<string> Swap(OpenedPage opened)
+    {
+        Assert.Null(opened.Error);
+        using var response = await Get(WebPageRelay.TicketPath + opened.Ticket, null);
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        var set = Assert.Single(response.Headers.GetValues("Set-Cookie"));
+        Assert.StartsWith(WebPages.CookieName + "=", set);
+        Assert.EndsWith("Path=/; Max-Age=28800; HttpOnly; Secure; SameSite=Lax", set);
+        return set.Split(';')[0];
+    }
+
+    private async Task<string> OpenPage(string path = "/") => await Swap(_pages.Open(SignIn().Session, Target(path)));
+
+    private async Task AssertClosed(string? cookie)
+    {
+        var before = _seen.Count;
+        using var response = await Get("/", cookie);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Contains("This page is closed", await response.Content.ReadAsStringAsync());
+        Assert.Equal(before, _seen.Count);
+    }
+
+    [Fact]
+    public async Task Ticket_WorksOnce_AndLeadsToThePressedPath()
+    {
+        var opened = _pages.Open(SignIn().Session, Target("/docs/a?b=%2F&c"));
+        using var first = await Get(WebPageRelay.TicketPath + opened.Ticket, null);
+        Assert.Equal(Origin + "/docs/a?b=%2F&c", first.Headers.NonValidated["Location"].ToString());
+        using var second = await Get(WebPageRelay.TicketPath + opened.Ticket, null);
+        Assert.Equal(HttpStatusCode.Forbidden, second.StatusCode);
+        Assert.False(second.Headers.Contains("Set-Cookie"));
+        Assert.Empty(_seen);
+    }
+
+    [Fact]
+    public async Task Ticket_IsDeadAfterAMinute_AndLetsTheForwardGo()
+    {
+        var opened = _pages.Open(SignIn().Session, Target());
+        _time.Advance(WebPages.TicketFor);
+        using var response = await Get(WebPageRelay.TicketPath + opened.Ticket, null);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(1, _released);
+    }
+
+    [Fact]
+    public async Task WithoutThePagesCookie_NothingReachesTheServer()
+    {
+        var cookie = await OpenPage();
+        await AssertClosed(null);
+        await AssertClosed(WebPages.CookieName + "=" + new string('x', 43));
+        await AssertClosed(DeviceSessions.CookieName + "=" + cookie.Split('=')[1]);
+        // One of the two is somebody else's: neither counts.
+        await AssertClosed(cookie + "; " + WebPages.CookieName + "=other");
+    }
+
+    [Fact]
+    public async Task NeitherOfOurCookies_ReachesTheServer()
+    {
+        var (session, token) = SignIn();
+        var cookie = await Swap(_pages.Open(session, Target()));
+        var value = cookie.Split('=')[1];
+        using var response = await Get("/", $"theme=dark; {DeviceSessions.CookieName}={token}; {cookie}; __host-BT_session={token};__HOST-bt_page={value}; id=7",
+            ("Tailscale-User-Login", "someone"), ("X-Forwarded-For", "100.1.1.1"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var seen = Assert.Single(_seen);
+        Assert.Equal("theme=dark; id=7", seen.Headers["Cookie"]);
+        Assert.DoesNotContain(seen.Headers, h => h.Value.Contains(token) || h.Value.Contains(value));
+        Assert.DoesNotContain(seen.Headers.Keys, k => k.StartsWith("Tailscale-") || k.StartsWith("X-Forwarded-"));
+    }
+
+    [Fact]
+    public async Task TheServer_CannotSetOurCookies_NorClearTheBrowser()
+    {
+        _answer = c =>
+        {
+            c.Response.Headers.Append("Set-Cookie", DeviceSessions.CookieName + "=planted; Path=/; Secure");
+            c.Response.Headers.Append("Set-Cookie", " __HOST-BT_PAGE =planted; Path=/; Secure");
+            c.Response.Headers.Append("Set-Cookie", "id=7; Domain=localhost; Path=/");
+            c.Response.Headers["Clear-Site-Data"] = "\"cookies\"";
+            c.Response.Headers["Alt-Svc"] = "h3=\":8443\"";
+            c.Response.Headers["Strict-Transport-Security"] = "max-age=1";
+            return c.Response.WriteAsync("x");
+        };
+        using var response = await Get("/", await OpenPage());
+        Assert.Equal("id=7; Path=/", Assert.Single(response.Headers.GetValues("Set-Cookie")));
+        Assert.DoesNotContain(response.Headers, h => h.Key is "Clear-Site-Data" or "Alt-Svc" or "Strict-Transport-Security");
+    }
+
+    [Fact]
+    public async Task TheServer_IsToldLocalhost()
+    {
+        var cookie = await OpenPage();
+        using var request = Request(HttpMethod.Post, "/a%2Fb/../c?q=1&r=%20", cookie, ("Origin", Origin), ("Referer", Origin + "/form"));
+        request.Content = new StringContent("body of the form", Encoding.UTF8, "text/plain");
+        using var raw = await _http.SendAsync(request, TestTimeouts.HangToken().Token);
+        Assert.Equal(HttpStatusCode.OK, raw.StatusCode);
+        var seen = Assert.Single(_seen);
+        Assert.Equal(("POST", "body of the form"), (seen.Method, seen.Body));
+        Assert.Equal($"localhost:{_devPort}", seen.Headers["Host"]);
+        Assert.Equal($"http://localhost:{_devPort}", seen.Headers["Origin"]);
+        Assert.Equal($"http://localhost:{_devPort}/form", seen.Headers["Referer"]);
+        Assert.Equal("text/plain; charset=utf-8", seen.Headers["Content-Type"]);
+        Assert.EndsWith("?q=1&r=%20", seen.Target);
+    }
+
+    [Theory]
+    [InlineData("http://localhost:{0}/login?a=b#c", Origin + "/login?a=b#c")]
+    [InlineData("http://127.0.0.1:{0}", Origin + "/")]
+    [InlineData("http://[::1]:{0}?x", Origin + "/?x")]
+    [InlineData("/login", "/login")]
+    [InlineData("http://localhost:1/other", "http://localhost:1/other")]
+    [InlineData("https://accounts.example.com/?back=http://localhost:{0}/", "https://accounts.example.com/?back=http://localhost:{0}/")]
+    public async Task Redirect_ToTheServerItself_StaysOnThePhonesAddress(string from, string to)
+    {
+        _answer = c =>
+        {
+            c.Response.StatusCode = 302;
+            c.Response.Headers.Location = string.Format(from, _devPort);
+            return Task.CompletedTask;
+        };
+        using var response = await Get("/", await OpenPage());
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal(string.Format(to, _devPort), response.Headers.NonValidated["Location"].ToString());
+    }
+
+    [Theory]
+    [InlineData("Host", "127.0.0.1:8444", 400)]
+    [InlineData("Host", AppName, 400)]
+    [InlineData("Origin", AppOrigin, 403)]
+    [InlineData("Origin", "null", 403)]
+    [InlineData("Sec-Fetch-Site", "same-site", 403)]
+    [InlineData("Sec-Fetch-Site", "cross-site", 403)]
+    public async Task AnotherPageOrName_IsRefused_ThoughTheCookieCameAlong(string header, string value, int status)
+    {
+        var cookie = await OpenPage();
+        using var request = Request(HttpMethod.Get, "/", cookie);
+        if (header == "Host") request.Headers.Host = value;
+        else request.Headers.TryAddWithoutValidation(header, value);
+        using var response = await _http.SendAsync(request, TestTimeouts.HangToken().Token);
+        Assert.Equal(status, (int)response.StatusCode);
+        Assert.Empty(_seen);
+    }
+
+    [Fact]
+    public async Task ReturnFromASignInElsewhere_OpensThePage()
+    {
+        using var response = await Get("/api/auth/callback?code=1", await OpenPage(),
+            ("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document"));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    public enum End { SignOut, Removed, NoFullTerminal, Closed, Another }
+
+    private void EndIt(End end, DeviceSession session, string token, string? pageId)
+    {
+        switch (end)
+        {
+            case End.SignOut:
+                _auth.Sessions.End(token);
+                _pages.CutSession(session.SessionId);
+                break;
+            case End.Removed: _auth.Revoke(_id); break;
+            case End.NoFullTerminal: Assert.True(_auth.SetScope(_id, DeviceGate.Terminal, false)); break;
+            case End.Closed: _pages.Close(_id, pageId); break;
+            case End.Another: _pages.Open(session, Target()); break;
+        }
+    }
+
+    [Theory]
+    [InlineData(End.SignOut)]
+    [InlineData(End.Removed)]
+    [InlineData(End.NoFullTerminal)]
+    [InlineData(End.Closed)]
+    [InlineData(End.Another)]
+    public async Task EndingThePage_BreaksWhatIsOnItsWay_AndLetsTheForwardGoOnce(End end)
+    {
+        _answer = async c =>
+        {
+            await c.Response.WriteAsync("first");
+            await c.Response.Body.FlushAsync();
+            await Task.Delay(Timeout.Infinite, c.RequestAborted);
+        };
+        var (session, token) = SignIn();
+        var opened = _pages.Open(session, Target());
+        var cookie = await Swap(opened);
+        using var response = await Get("/", cookie);
+        var body = await response.Content.ReadAsStreamAsync();
+        Assert.Equal(5, await body.ReadAtLeastAsync(new byte[5], 5));
+
+        EndIt(end, session, token, opened.Id);
+
+        var ex = await Assert.ThrowsAnyAsync<Exception>(async () => await body.ReadAsync(new byte[1], TestTimeouts.HangToken().Token));
+        Assert.True(ex is IOException or HttpRequestException, ex.GetType().Name);
+        Assert.Equal(1, _released);
+        await AssertClosed(cookie);
+        Assert.Equal(1, _released);
+    }
+
+    [Theory]
+    [InlineData(End.SignOut)]
+    [InlineData(End.Removed)]
+    [InlineData(End.NoFullTerminal)]
+    public async Task EndingTheAccess_WhileTheTicketWaits_KillsTheTicket(End end)
+    {
+        var (session, token) = SignIn();
+        var opened = _pages.Open(session, Target());
+        EndIt(end, session, token, opened.Id);
+        Assert.Equal(1, _released);
+        using var response = await Get(WebPageRelay.TicketPath + opened.Ticket, null);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(End.SignOut)]
+    [InlineData(End.Removed)]
+    [InlineData(End.NoFullTerminal)]
+    public void EndingTheAccess_WhileThePortIsReached_GivesNoTicket_AndLetsTheLateForwardGo(End end)
+    {
+        var (session, token) = SignIn();
+        _whileReaching = () => EndIt(end, session, token, null);
+        var opened = _pages.Open(session, Target());
+        Assert.Equal((null, "closed"), (opened.Ticket, opened.Error));
+        Assert.Equal(1, _released);
+    }
+
+    [Fact]
+    public async Task AccessTakenAwayInTheTableAlone_IsSeenByTheNextRequest()
+    {
+        var cookie = await OpenPage();
+        Assert.True(_store.SetWebDeviceScopes(_id, ["observe"]));
+        await AssertClosed(cookie);
+        Assert.Equal(1, _released);
+    }
+
+    [Fact]
+    public void WithoutFullTerminal_OrForAPortOfOurs_NothingIsReached()
+    {
+        var (session, _) = SignIn();
+        _whileReaching = () => Assert.Fail("reached");
+        Assert.Equal("port", _pages.Open(session, Target(port: 9222)).Error);
+        Assert.Equal("bad-request", _pages.Open(session, Target(port: 0)).Error);
+        Assert.Equal("bad-request", _pages.Open(session, Target("//elsewhere\r\nX: y")).Error);
+        Assert.True(_store.SetWebDeviceScopes(_id, ["observe"]));
+        Assert.Equal("scope", _pages.Open(session, Target()).Error);
+    }
+
+    [Fact]
+    public async Task Unused_ItClosesAfterAQuarterOfAnHour_AndInUseAfterEightHours()
+    {
+        var cookie = await OpenPage();
+        for (var t = TimeSpan.Zero; t < WebPages.LongestLife - TimeSpan.FromMinutes(14); t += TimeSpan.FromMinutes(14))
+        {
+            _time.Advance(TimeSpan.FromMinutes(14));
+            using var response = await Get("/", cookie);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+        _time.Advance(TimeSpan.FromMinutes(14));
+        await AssertClosed(cookie);
+
+        cookie = await OpenPage();
+        _time.Advance(WebPages.IdleFor);
+        _auth.Sweep();
+        Assert.Equal(2, _released);
+        await AssertClosed(cookie);
+    }
+
+    [Fact]
+    public async Task ForwardGone_ClosesThePage_AndItsPortIsNotAsked()
+    {
+        var cookie = await OpenPage();
+        _alive = false;
+        await AssertClosed(cookie);
+    }
+
+    [Fact]
+    public async Task UnreachablePort_AndSilentServer_AreSaidInWords()
+    {
+        _reachable = false;
+        Assert.Equal("unreachable", _pages.Open(SignIn().Session, Target()).Error);
+        _reachable = true;
+        var cookie = await OpenPage();
+        await _dev.StopAsync();
+        using var response = await Get("/", cookie);
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.Contains($"localhost:{_devPort}", text);
+        Assert.Contains("other-box", text);
+    }
+
+    [Fact]
+    public async Task AnotherServerAtTheAddress_ClearsWhatThePageBeforeStored_ButNeverCookies()
+    {
+        async Task<string?> Cleared(string? host)
+        {
+            var opened = _pages.Open(SignIn().Session, Target() with { Host = host });
+            using var response = await Get(WebPageRelay.TicketPath + opened.Ticket, null);
+            return response.Headers.TryGetValues("Clear-Site-Data", out var v) ? string.Join(",", v) : null;
+        }
+        const string All = "\"cache\", \"storage\"";
+        Assert.Equal(All, await Cleared("ssh:one"));
+        Assert.Null(await Cleared("ssh:one"));
+        Assert.Equal(All, await Cleared("ssh:two"));
+    }
+
+    [Fact]
+    public async Task OneConnectionTooMany_IsToldSo()
+    {
+        var release = new TaskCompletionSource();
+        _answer = async c =>
+        {
+            await c.Response.Body.FlushAsync();
+            await release.Task;
+        };
+        var cookie = await OpenPage();
+        var held = await Task.WhenAll(Enumerable.Range(0, WebPageRelay.MaxConnections).Select(_ => Get("/", cookie)));
+        Assert.All(held, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+        using var refused = await Get("/", cookie);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+        release.SetResult();
+        foreach (var r in held)
+        {
+            await r.Content.ReadAsByteArrayAsync();
+            r.Dispose();
+        }
+    }
+
+    // --- WebSockets ---------------------------------------------------------------------------------------------------------------
+
+    private async Task<ClientWebSocket> Connect(string cookie, string? origin = Origin)
+    {
+        var socket = new ClientWebSocket();
+        socket.Options.CollectHttpResponseDetails = true;
+        socket.Options.SetRequestHeader("Host", Name);
+        socket.Options.SetRequestHeader("Cookie", cookie);
+        if (origin is not null) socket.Options.SetRequestHeader("Origin", origin);
+        socket.Options.AddSubProtocol("vite-hmr");
+        await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{_relay.Port}/hmr?token=1"), TestTimeouts.HangToken().Token);
+        return socket;
+    }
+
+    private void Echo() => _answer = async c =>
+    {
+        using var socket = await c.WebSockets.AcceptWebSocketAsync("vite-hmr");
+        var buffer = new byte[1024];
+        while (true)
+        {
+            var got = await socket.ReceiveAsync(buffer.AsMemory(), c.RequestAborted);
+            if (got.MessageType == WebSocketMessageType.Close) break;
+            await socket.SendAsync(buffer.AsMemory(0, got.Count), got.MessageType, got.EndOfMessage, c.RequestAborted);
+        }
+        await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "bye", c.RequestAborted);
+    };
+
+    [Fact]
+    public async Task WebSocket_CarriesMessagesBothWays_WithoutOurCookies_AndItsClose()
+    {
+        Echo();
+        using var socket = await Connect("id=7; " + await OpenPage());
+        Assert.Equal("vite-hmr", socket.SubProtocol);
+        var ct = TestTimeouts.HangToken().Token;
+        await socket.SendAsync("update"u8.ToArray(), WebSocketMessageType.Text, true, ct);
+        var buffer = new byte[64];
+        var got = await socket.ReceiveAsync(buffer, ct);
+        Assert.Equal((WebSocketMessageType.Text, true, "update"), (got.MessageType, got.EndOfMessage, Encoding.UTF8.GetString(buffer, 0, got.Count)));
+        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, ct);
+        Assert.Equal("bye", socket.CloseStatusDescription);
+        var seen = Assert.Single(_seen);
+        Assert.Equal(("/hmr?token=1", "id=7"), (seen.Target, seen.Headers["Cookie"]));
+        Assert.Equal(($"localhost:{_devPort}", $"http://localhost:{_devPort}"), (seen.Headers["Host"], seen.Headers["Origin"]));
+    }
+
+    [Theory]
+    [InlineData(AppOrigin)]
+    [InlineData(null)]
+    public async Task WebSocket_OfAnotherPage_IsRefused(string? origin)
+    {
+        Echo();
+        var cookie = await OpenPage();
+        await Assert.ThrowsAsync<WebSocketException>(() => Connect(cookie, origin));
+        Assert.Empty(_seen);
+    }
+
+    [Fact]
+    public async Task WebSocket_IsCutWithThePage_AndDoesNotKeepItOpen()
+    {
+        Echo();
+        using var socket = await Connect(await OpenPage());
+        _time.Advance(WebPages.IdleFor);
+        _auth.Sweep();
+        Assert.Equal(1, _released);
+        await Assert.ThrowsAsync<WebSocketException>(() => socket.ReceiveAsync(new byte[8], TestTimeouts.HangToken().Token));
+    }
+}
