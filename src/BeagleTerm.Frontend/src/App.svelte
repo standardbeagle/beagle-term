@@ -376,6 +376,12 @@
   let terminalRef = $derived(overlayManager.activeOverlay?.terminalRef);
 
   // --- Connection handling ---
+  /** The Connection picker: a popup, or on an empty desktop the one the desktop itself shows, which a planning page would hide. */
+  function pickConnection() {
+    if (isEmptyDesktop) planView.close();
+    showConnectionPopup = true;
+  }
+
   function handleSelectConnection(connection: ConnectionEntry) {
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
@@ -419,6 +425,7 @@
     }
 
     showConnectionPopup = false;
+    planView.close();
 
     // The tab this command is for, fixed now: the one in front, or — on an empty desktop — a
     // new local one whose id is minted here so the command can be addressed to it before it
@@ -500,7 +507,7 @@
   });
 
   // The target dialog's `Connect to another machine…` is the Connection picker's Host box.
-  consoleUi.setConnectOther(() => { showConnectionPopup = true; });
+  consoleUi.setConnectOther(pickConnection);
 
   /**
    * New process (Shift+Alt+N, the leader's New terminal) with one CLI per desktop (docs/features/cli.md,
@@ -558,7 +565,7 @@
       case 'dock:focus': focusDock(); break;
       case 'process:kill': desktopStore.killForegroundProcess(); break;
       case 'process:picker': showProcessPicker = true; break;
-      case 'process:new': if (!openTerminalPane()) showConnectionPopup = true; break;
+      case 'process:new': if (!openTerminalPane()) pickConnection(); break;
       case 'desktop:overview': showDesktopOverview = true; break;
       case 'goto:open': openGoto([]); break;
       case 'goto:blocked': void jumpToBlocked(); break;
@@ -645,7 +652,7 @@
         if (desktop && confirm(`Kill every process on "${desktop.name}"? This ends what they are running.`)) desktopStore.killAllProcesses();
         break;
       case 'desktop:shutdown': if (desktop) void desktopShutdowns.one(desktop); break;
-      case 'agent:claude': if (!openTerminalPane('claude')) showConnectionPopup = true; break;
+      case 'agent:claude': if (!openTerminalPane('claude')) pickConnection(); break;
       case 'files:tree': showFileTree = !showFileTree; break;
       case 'files:ports': showPorts = !showPorts; break;
       case 'files:env': showEnvVars = !showEnvVars; break;
@@ -1228,7 +1235,7 @@
     <DesktopSidebar
       bind:this={sidebarRef}
       onAttachSession={() => { showAttachSessionDialog = true; }}
-      onNewProcess={() => { showConnectionPopup = true; }}
+      onNewProcess={pickConnection}
       onFocusWork={focusWork}
       onLeaveRail={leaveRail}
       onGoto={(q) => openGoto([], q)}
@@ -1430,7 +1437,7 @@
           <div class="power-menu more-menu" role="menu" tabindex="-1" aria-label="More" data-testid="status-more-menu"
             use:menuKeys={{ close: () => { showMoreMenu = false; moreButton?.focus(); } }}>
             <button type="button" role="menuitem" class="new-session-btn" data-testid="status-menu-new"
-              onclick={() => { showMoreMenu = false; showConnectionPopup = true; }}>
+              onclick={() => { showMoreMenu = false; pickConnection(); }}>
               New session… <small>a terminal on this computer, WSL or SSH</small>
             </button>
             <button type="button" role="menuitem" data-testid="status-menu-switch-process"
