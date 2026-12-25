@@ -1,3 +1,4 @@
+using BeagleTerm.PtyHost;
 using BeagleTerm.SessionServer.LiveUpgrade;
 
 namespace BeagleTerm.SessionServer;
