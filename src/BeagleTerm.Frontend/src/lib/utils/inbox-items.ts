@@ -23,6 +23,7 @@ import { hostLabelOf, hostPhrases } from './connection-summary';
 import { hostTitleOf } from './host-name';
 import { inboxCardModel, terminalDescriptor, type InboxCardModel, type TerminalRecord } from './terminal-descriptor';
 import { hostWorthShowing } from './card-identity';
+import type { PlanAttentionItem } from './project-plan';
 import { waitsForAnswerTo } from './ask-text';
 
 // --- The model (§2.4) ---------------------------------------------------------------------------
@@ -41,7 +42,9 @@ export type InboxItem =
   | { kind: 'outcome'; key: string; daemonProcessId: string; outcome: 'finished' | 'asked'; node: RailNode }
   | { kind: 'surface'; key: string; ownerProcessId: string; surfaceId: string }
   /** A notice an agent posted, unread or still asking, to a project's queue (`posts.svelte.ts`). */
-  | { kind: 'project-notice'; key: string; noticeId: string; windowKey: string; action: boolean };
+  | { kind: 'project-notice'; key: string; noticeId: string; windowKey: string; action: boolean }
+  /** What only its daemon lists: a question in a plan, an outage, a terminal on a desktop that is not open here (inbox-needs.ts). */
+  | { kind: 'listed'; key: string; wait: PlanAttentionItem };
 
 export type InboxSection = 'needs' | 'review' | 'working' | 'no-status';
 
@@ -74,6 +77,8 @@ export type InboxAct =
   | { act: 'clear-ask'; daemonProcessId: string; ask: number | null }
   /** Stop (or start again) raising anything this terminal asks. */
   | { act: 'ignore'; daemonProcessId: string; ignored: boolean }
+  /** Where a wait that only its daemon lists is dealt with: its plan, its notice, its terminal. */
+  | { act: 'open-listed'; wait: PlanAttentionItem }
   /** Put away the record that another window holds this terminal or chat. */
   | { act: 'dismiss-held'; sessionId: string | null; ownerProcessId: string | null }
   /** Hide an ask only this window holds. */
@@ -1054,8 +1059,8 @@ export function isBlocked(item: InboxItem): boolean {
 }
 
 /**
- * Counts toward the pulse, the Inbox count, Ctrl+Alt+J and attention. Snooze arrives in 2b-ii;
- * until then every blocked item is eligible.
+ * What the window by itself would count. Where it keeps the one list of what waits for the user, that list decides instead
+ * (`inbox-needs.ts`). Snooze arrives in 2b-ii; until then every blocked item is eligible.
  */
 export function isEligible(entry: InboxEntry): boolean {
   return entry.section === 'needs' && isBlocked(entry.item);
@@ -1067,12 +1072,11 @@ export function eligibleOf(lists: InboxLists): InboxEntry[] {
 }
 
 /**
- * The next eligible item after the cursor, in Inbox order, wrapping (§2.4: replaces the old
+ * The next of the items that count after the cursor, in Inbox order, wrapping (§2.4: replaces the old
  * terminal-only walk Ctrl+Alt+J used to take). A cursor no longer listed starts from the top; with one item
  * that is the cursor, it is returned again, since there is nowhere else to go and the user asked.
  */
-export function nextEligible(lists: InboxLists, cursorKey: string | null): InboxEntry | undefined {
-  const all = eligibleOf(lists);
+export function nextEligible(all: readonly InboxEntry[], cursorKey: string | null): InboxEntry | undefined {
   if (all.length === 0) return undefined;
   const at = cursorKey ? all.findIndex((e) => e.key === cursorKey) : -1;
   return all[(at + 1) % all.length];

@@ -1,0 +1,185 @@
+import { describe, expect, it } from 'vitest';
+import type { Post } from '$lib/stores/post-model';
+import type { Surface } from '$lib/stores/surfaces.svelte';
+import type { AttentionItem, PlanHost } from '$lib/types/project-plan';
+import { nextEligible, type InboxEntry, type InboxItem, type InboxLists, type InboxSection } from './inbox-items';
+import { inboxNeeds } from './inbox-needs';
+import { needsYouFrom, NOTHING_SEEN, type AskedAttention, type NeedsYouList, type NeedsYouSources } from './needs-you-list';
+import { questionsFrom } from './questions';
+
+/** The Inbox over the one list, made as the window makes it: from its own rows, its posts and the daemons' lists. */
+
+const AT = 1_000_000;
+const iso = (ms: number) => new Date(ms).toISOString();
+
+const wait = (over: Partial<AttentionItem>): AttentionItem => ({
+  kind: 'question', title: 'Which one?', since: AT, key: null, project: null, guess: false, noticeId: null, surfaceId: null, itemId: null,
+  number: null, url: null, readAt: null, owner: null, ...over
+});
+const by = (processId: string) => ({ processId, name: `agent ${processId}`, agent: 'claude' });
+const at = (hostKey: string, needsYou: AttentionItem[], o: { total?: number; error?: string } = {}): PlanHost<AskedAttention> => ({
+  hostKey, label: hostKey, kind: hostKey === 'local' ? 'local' : 'ssh', error: o.error ?? null, unsupported: false,
+  result: { ask: 2, at: AT, daemonInstanceId: `daemon-${hostKey}`, needsYou, needsYouTotal: o.total ?? needsYou.length, forAgents: [], forAgentsTotal: 0, forAgentsAtLeast: false, terminalsNotPlaced: 0, projectsNotRead: 0 }
+});
+
+const post = (id: string, over: Partial<Post> = {}): Post => ({
+  id, hostKey: 'local', projectKey: 'repo:/w/web', windowKey: 'local:local|/w/web', projectName: 'web', title: `post ${id}`, body: null, updatedAt: iso(AT),
+  from: { processId: null, name: 'claude', agent: 'claude' }, surface: null, state: 'open', dismissedAt: null, resolved: null, pressed: null,
+  readAt: null, cleared: false, answerable: true, ...over
+}) as unknown as Post;
+
+const row = (key: string, section: InboxSection, item: Partial<InboxItem> & { kind: InboxItem['kind'] }, over: Partial<InboxEntry> = {}): InboxEntry =>
+  ({ key, section, title: `row ${key}`, orb: section === 'needs' ? 'needs' : 'working', phrases: ['as it was'], where: ['Alpha'], since: AT, act: null, open: null,
+    item: { key, ...item } as InboxItem, ...over });
+const terminal = (id: string, section: InboxSection, over: Partial<InboxEntry> = {}) =>
+  row(`thread:${id}`, section, { kind: 'thread', node: { kind: 'process', activityId: id, hostKey: 'local', facts: {} } as never }, { open: { act: 'open', ref: id } as never, ...over });
+const ended = (id: string, outcome: 'asked' | 'finished') =>
+  row(`outcome:${id}`, 'review', { kind: 'outcome', daemonProcessId: id, outcome }, { orb: outcome === 'asked' ? 'needs' : 'done' });
+const notice = (id: string, section: InboxSection = 'needs') =>
+  row(`project-notice:${id}`, section, { kind: 'project-notice', noticeId: id, windowKey: 'local:local|/w/web', action: section === 'needs' }, { phrases: ['needs you', 'claude'] });
+
+const lists = (over: Partial<InboxLists>): InboxLists => ({ needs: [], review: [], working: [], noStatus: [], ...over });
+/** The list the window makes of this. */
+const listOf = (seen: InboxLists, hosts: PlanHost<AskedAttention>[], over: Partial<NeedsYouSources> = {}): NeedsYouList => needsYouFrom({
+  hosts, stopped: new Set(), seen: NOTHING_SEEN, posts: [], hostOf: () => 'local', holds: () => null,
+  held: questionsFrom({ posts: (over.posts ?? []).filter((p) => p.answerable), surfaces: [], needs: seen.needs, now: AT }), ...over
+});
+const shown = (seen: Partial<InboxLists>, hosts: PlanHost<AskedAttention>[], over: Partial<NeedsYouSources> = {}) => {
+  const all = lists(seen);
+  return inboxNeeds(all, listOf(all, hosts, over));
+};
+const keys = (entries: readonly InboxEntry[]) => entries.map((e) => e.key);
+
+describe('what the Inbox lists under Needs you', () => {
+  it('is the list, longest waiting first, and the badge, the rows and Ctrl+Alt+J agree', () => {
+    const seen = lists({ needs: [terminal('t1', 'needs', { since: AT - 5 }), notice('a')] });
+    const list = listOf(seen, [at('local', [
+      wait({ itemId: 'b1', project: 'web', since: AT - 100, title: 'Which database?' }),
+      wait({ kind: 'permission', owner: by('t1'), since: AT - 50 }),
+      wait({ noticeId: 'a', since: AT - 10 })
+    ])], { posts: [post('a')] });
+    const { lists: now, counted, total } = inboxNeeds(seen, list);
+    expect(keys(now.needs)).toEqual(['listed:local:b1', 'thread:t1', 'project-notice:a']);
+    expect(counted).toBe(now.needs);
+    expect(total).toBe(3);
+    expect(total).toBe(list.total);
+    const walk: string[] = [];
+    for (let i = 0, on: string | null = null; i < total; i++) walk.push(on = nextEligible(counted, on)!.key);
+    expect(walk).toEqual(keys(now.needs));
+  });
+
+  it('keeps the row the window has, with what can be done there', () => {
+    const own = terminal('t1', 'needs', { ignore: { act: 'ignore', daemonProcessId: 't1', ignored: true } });
+    const [r] = shown({ needs: [own] }, [at('local', [wait({ kind: 'permission', owner: by('t1') })])]).lists.needs;
+    expect(r).toBe(own);
+  });
+
+  it('has a row for what only its daemon knows: what it is, where, and how to get there', () => {
+    const [r] = shown({}, [at('local', [wait({ itemId: 'b1', project: 'web', title: 'Which database?' })])]).lists.needs;
+    expect(r).toMatchObject({ title: 'Which database?', phrases: ['question in a plan'], where: ['web'], orb: 'needs', section: 'needs' });
+    expect(r.act).toMatchObject({ act: 'open-listed' });
+  });
+
+  it('says which are a guess, and which are the last word of a host that is silent now', () => {
+    const phrases = (hosts: PlanHost<AskedAttention>[]) => shown({}, hosts).lists.needs[0].phrases.join(', ');
+    expect(phrases([at('local', [wait({ kind: 'waiting', owner: by('t1'), guess: true })])])).toContain('a guess');
+    expect(phrases([at('cellar', [wait({ itemId: 'b1' })], { error: 'no answer' })])).toContain('does not answer');
+  });
+
+  it('counts those a host does not list, and knows that they have no row', () => {
+    const { lists: now, counted, total } = shown({}, [at('local', [wait({ itemId: 'b1' })], { total: 7 })]);
+    expect([now.needs.length, counted.length, total]).toEqual([1, 1, 7]);
+  });
+
+  it('is what the window sees where nobody keeps a list', () => {
+    const seen = lists({ needs: [terminal('t1', 'needs'), notice('a')], review: [ended('t2', 'finished')] });
+    const now = inboxNeeds(seen, null);
+    expect(now.lists).toBe(seen);
+    expect(keys(now.counted)).toEqual(['thread:t1', 'project-notice:a']);
+    expect(now.total).toBe(2);
+  });
+});
+
+describe('a terminal stands in one section', () => {
+  it('leaves Working when its daemon says it waits, and keeps its name and where it is', () => {
+    const now = shown({ working: [terminal('t1', 'working', { title: 'Ship the migration' }), terminal('t2', 'working')] },
+      [at('local', [wait({ kind: 'waiting', owner: by('t1'), title: 'Run it on staging?' })])]).lists;
+    expect(keys(now.working)).toEqual(['thread:t2']);
+    expect(now.needs).toHaveLength(1);
+    expect(now.needs[0]).toMatchObject({ title: 'Ship the migration', where: ['Alpha'], open: { act: 'open' } });
+    expect(now.needs[0].phrases[0]).toBe('Run it on staging?');
+  });
+
+  it('leaves No status too', () => {
+    const now = shown({ noStatus: [terminal('t1', 'no-status')] }, [at('local', [wait({ kind: 'waiting', owner: by('t1') })])]).lists;
+    expect([now.needs.length, now.noStatus.length]).toEqual([1, 0]);
+  });
+
+  it('a turn that ended on a question moves from To review with its own row; one that just finished stays', () => {
+    const now = shown({ review: [ended('t1', 'asked'), ended('t2', 'finished')] }, [at('local', [wait({ owner: by('t1') })])]).lists;
+    expect(keys(now.needs)).toEqual(['outcome:t1']);
+    expect(now.needs[0].section).toBe('needs');
+    expect(keys(now.review)).toEqual(['outcome:t2']);
+  });
+
+  it('stays in Working while a card of its agent waits: that is about the card', () => {
+    const now = shown({ working: [terminal('t1', 'working')], needs: [notice('a')] },
+      [at('local', [wait({ noticeId: 'a', owner: by('t1') })])], { posts: [post('a', { from: { ...by('t1') } as never })] }).lists;
+    expect(keys(now.needs)).toEqual(['project-notice:a']);
+    expect(keys(now.working)).toEqual(['thread:t1']);
+  });
+});
+
+describe('a message', () => {
+  it('that wants something done and asks nothing stays in the Inbox, under To review, and is not counted', () => {
+    const crashed = notice('n1');
+    const { lists: now, total } = shown({ needs: [crashed], review: [{ ...ended('t2', 'finished'), since: AT - 10 }] }, [at('local', [])],
+      { posts: [post('n1', { answerable: false, title: 'The nightly crashed' })] });
+    expect(total).toBe(0);
+    expect(now.needs).toEqual([]);
+    expect(keys(now.review)).toEqual(['project-notice:n1', 'outcome:t2']);
+    expect(now.review[0]).toMatchObject({ section: 'review', orb: 'unv', title: crashed.title });
+    expect(now.review[0].phrases).toEqual(['something to do', 'claude']);
+  });
+
+  it('that asks though it was listed under To review comes to Needs you, once', () => {
+    const now = shown({ review: [notice('a', 'review')] }, [at('local', [wait({ noticeId: 'a' })])], { posts: [post('a')] }).lists;
+    expect(keys(now.needs)).toEqual(['project-notice:a']);
+    expect(now.review).toEqual([]);
+  });
+
+  it('that asks and has no row of the window\'s own gets one, to open and to put away', () => {
+    const [r] = shown({}, [at('local', [wait({ noticeId: 'a' })])], { posts: [post('a')] }).lists.needs;
+    expect(r).toMatchObject({ key: 'project-notice:a', open: { act: 'open-notices', noticeId: 'a' }, clear: { act: 'read-notice', noticeId: 'a' } });
+  });
+
+  it('that was put away is gone at once, also while its daemon\'s last list has it', () => {
+    const { lists: now, total } = shown({}, [at('local', [wait({ noticeId: 'a' })])], { posts: [post('a', { cleared: true })] });
+    expect([now.needs.length, now.review.length, total]).toEqual([0, 0, 0]);
+  });
+});
+
+describe('a card of a host without posts', () => {
+  it('keeps its row, and gets a plain one when the window has none', () => {
+    const surface = { id: 's1', ownerProcessId: 't1', title: 'Review the plan' } as Surface;
+    const own = row('surface:t1:s1', 'needs', { kind: 'surface', ownerProcessId: 't1', surfaceId: 's1' });
+    const hosts = [at('local', [wait({ kind: 'decision', surfaceId: 's1', owner: by('t1') })])];
+    const held = questionsFrom({ posts: [], surfaces: [{ surface, since: iso(AT) }], needs: [], now: AT });
+    expect(shown({ needs: [own] }, hosts, { held }).lists.needs.map((e) => [e.key, e.item.kind])).toEqual([['surface:t1:s1', 'surface']]);
+    expect(shown({}, hosts, { held }).lists.needs.map((e) => [e.key, e.item.kind])).toEqual([['surface:t1:s1', 'listed']]);
+  });
+});
+
+describe('a host that is silent', () => {
+  const card = row('host:cellar', 'review', { kind: 'host', hostKey: 'cellar' }, { foldedNeeds: 2 });
+
+  it('is not said to have some waiting there when they are listed', () => {
+    const now = shown({ review: [card] }, [at('cellar', [wait({ kind: 'waiting', owner: by('t9') })], { error: 'no answer' })]).lists;
+    expect(now.needs).toHaveLength(1);
+    expect(now.review[0].foldedNeeds).toBeUndefined();
+  });
+
+  it('says so while its last word is not known', () => {
+    expect(shown({ review: [card] }, [at('local', [])]).lists.review[0].foldedNeeds).toBe(2);
+  });
+});

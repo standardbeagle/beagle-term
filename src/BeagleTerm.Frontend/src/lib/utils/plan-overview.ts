@@ -125,17 +125,25 @@ export const lastKnown = (hostLabel: string): string => `as last known, ${hostIn
 /** None of the project's hosts answers now, so nothing of it is known to be so still. */
 export const isAway = (p: PlanProject): boolean => p.parts.length > 0 && p.parts.every((x) => x.old);
 
+/** What it is and from whom: "Permission from auth", "Question in a plan". */
+export function attentionKind(i: PlanAttentionItem): string {
+  const kind = KIND_WORDS[i.kind] ?? capitalized(i.kind.replace(/-/g, ' '));
+  return i.owner ? `${kind} from ${i.owner.name}` : i.itemId !== null ? `${kind} in a plan` : kind;
+}
+
+/** What is said of a wait that a model read off a screen. */
+export const GUESSED = 'a guess from what its screen shows';
+
 /** `title`: its own words, after the project's name; `why`: what it is, from whom, for how long. */
 export function attentionWords(i: PlanAttentionItem, now: number, manyHosts = false): { who: string; title: string; why: string } {
-  const kind = KIND_WORDS[i.kind] ?? capitalized(i.kind.replace(/-/g, ' '));
   const long = now - i.since >= 60_000 ? spanText(now - i.since) : null;
   const why = [
-    i.owner ? `${kind} from ${i.owner.name}` : i.itemId !== null ? `${kind} in a plan` : kind,
+    attentionKind(i),
     ...(i.number !== null ? [`pull request #${i.number}`] : []),
     // Whether it still waits is not known of a silent host, so no time is counted on.
     i.old ? `since ${whenText(i.since, now)}` : long ? (ASKS.has(i.kind) ? `waiting ${long}` : `for ${long}`) : 'just now',
     ...(i.old ? [lastKnown(i.hostLabel)] : manyHosts && i.number === null ? [onHost([i.hostLabel])] : []),
-    ...(i.guess ? ['a guess from what its screen shows'] : []),
+    ...(i.guess ? [GUESSED] : []),
     ...(i.readAt !== null && now - i.readAt > OLD_AFTER_MS ? [`as read ${ageText(i.readAt, now)}`] : [])
   ].join(', ');
   return { who: i.project ?? i.owner?.name ?? 'No project', title: i.title, why };

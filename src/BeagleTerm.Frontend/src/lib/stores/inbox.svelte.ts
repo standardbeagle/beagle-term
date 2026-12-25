@@ -4,6 +4,10 @@
  * cursor `Ctrl+Alt+J` and the pulse walk from. Kept here, not in a component, so it survives the
  * rail being collapsed or on another lens (§2.4).
  *
+ * What needs the user is the window's ONE list (`needs-you.svelte.ts`, `utils/inbox-needs.ts`): the badge, the rows under Needs
+ * you and Ctrl+Alt+J all go by it, as the bar and the planning pages do. That list is made from what is `seen` here, never from
+ * what is shown.
+ *
  * Nothing is snoozed yet (2b). To review holds interruptions, notices and ended agent turns
  * (`turn-outcomes.svelte.ts`), which opening settles.
  */
@@ -32,6 +36,8 @@ import { unplacedStore } from './unplaced.svelte';
 import { unplacedLabel } from '$lib/utils/unplaced';
 import { readWhy } from '$lib/utils/activity-why';
 import { notices } from './posts.svelte';
+import { needsYou } from './needs-you.svelte';
+import { inboxNeeds } from '$lib/utils/inbox-needs';
 import { processRef } from '$lib/utils/needs-you';
 import { postSection } from './post-model';
 import { reviewPlaceName } from '$lib/utils/review-list';
@@ -39,7 +45,6 @@ import { titleWorthShowing } from '$lib/utils/terminal-context';
 import {
   buildInbox,
   type DescribedTerminal,
-  eligibleOf,
   nextEligible,
   type InboxDaemonStop,
   type InboxEntry,
@@ -281,7 +286,7 @@ function createInboxStore() {
   /** The thread key `Ctrl+Alt+J` last went to. */
   let cursor = $state<string | null>(null);
 
-  const lists = $derived.by<InboxLists>(() => {
+  const seen = $derived.by<InboxLists>(() => {
     const built = buildInbox(appInboxSources(returnedAt));
     // A row that left lets its key go, so it comes back new rather than at its old place.
     untrack(() => {
@@ -291,22 +296,34 @@ function createInboxStore() {
     return built;
   });
 
-  const eligible = $derived(eligibleOf(lists));
+  const shown = $derived(inboxNeeds(seen, needsYou.list));
 
   return {
-    get lists(): InboxLists {
-      return lists;
+    /** What the window itself sees, which the one list is made from. */
+    get seen(): InboxLists {
+      return seen;
     },
-    /** Needs-you items that count: the pulse, the lens badge, Ctrl+Alt+J. */
+    get lists(): InboxLists {
+      return shown.lists;
+    },
+    /** Needs-you items that count: what Ctrl+Alt+J and the pulse walk. */
     get eligible(): InboxEntry[] {
-      return eligible;
+      return shown.counted;
+    },
+    /** How many need the user: the lens badge and the heading. */
+    get count(): number {
+      return shown.total;
+    },
+    /** How many of them have no row, because their host lists only its longest waiting. */
+    get notListed(): number {
+      return shown.total - shown.counted.length;
     },
     get cursor(): string | null {
       return cursor;
     },
     /** The next eligible item after the cursor; moves the cursor to it. */
     advance(): InboxEntry | undefined {
-      const next = nextEligible(lists, cursor);
+      const next = nextEligible(shown.counted, cursor);
       if (next) cursor = next.key;
       return next;
     },

@@ -1,0 +1,134 @@
+/**
+ * What the Inbox lists under "Needs you", from the ONE list of what waits for the user (`needs-you-list.ts`): a row for each wait,
+ * longest waiting first, so the badge, the rows, Ctrl+Alt+J, the bar and the planning pages say the same number and go the same way.
+ *
+ * `seen` is what the window sees by itself (`buildInbox`). The list is made from that and from the daemons' own lists, so nothing
+ * here may go back into it. A wait the window has a row for keeps that row, wherever `buildInbox` had put it; one that only a
+ * daemon knows gets a plain row. What the window had under Needs you and the list does not count goes:
+ *   - a notice that wants something done and asks nothing: to To review. An agent can do it; the user may read it;
+ *   - a prompt or question its daemon does not list, or a terminal whose own card asks: off. It is over, or it is that card's.
+ *
+ * Without a list (nobody keeps one) everything is as the window sees it.
+ */
+import { hostLabelOf } from './host-name';
+import { eligibleOf, type InboxAct, type InboxEntry, type InboxLists } from './inbox-items';
+import type { NeedsYouList } from './needs-you-list';
+import { attentionAct, attentionKind, GUESSED, lastKnown } from './plan-overview';
+import type { PlanAttentionItem } from './project-plan';
+import type { QuestionItem } from './questions';
+
+export interface InboxNeeds {
+  lists: InboxLists;
+  /** The rows that count, in the order Ctrl+Alt+J takes. */
+  counted: InboxEntry[];
+  /** How many need the user: `counted`, and those a host counts without listing them. */
+  total: number;
+}
+
+/** The daemon's terminal a row is about. */
+function terminalOf(e: InboxEntry): string | null {
+  if (e.item.kind === 'outcome') return e.item.daemonProcessId;
+  if (e.item.kind !== 'thread') return null;
+  const n = e.item.node;
+  return n.kind === 'process' || n.kind === 'terminal' ? n.activityId : null;
+}
+
+/** The terminal itself waits, not a card, notice or plan of it. */
+const waitingTerminal = (i: PlanAttentionItem): string | null =>
+  (i.noticeId === null && i.surfaceId === null && i.itemId === null ? i.owner?.processId ?? null : null);
+
+const uncapitalized = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
+
+/** A wait that only its daemon lists. `known`: the row the window has for its terminal, which says better what and where it is. */
+function listedRow(key: string, wait: PlanAttentionItem, known?: InboxEntry): InboxEntry {
+  const act: InboxAct | null = known?.open ?? (attentionAct(wait).act === null ? null : { act: 'open-listed', wait });
+  return {
+    key,
+    item: { kind: 'listed', key, wait },
+    section: 'needs',
+    // What it asks; a known row's title is the terminal's name, and its question stands below.
+    title: known?.title ?? wait.title,
+    orb: 'needs',
+    phrases: [
+      known ? wait.title : uncapitalized(attentionKind(wait)),
+      ...(wait.old ? [lastKnown(wait.hostLabel)] : []),
+      ...(wait.guess ? [GUESSED] : [])
+    ],
+    where: known?.where ?? [...(wait.project ? [wait.project] : []), ...(wait.hostKey !== 'local' ? [hostLabelOf(wait.hostKey, wait.hostLabel)] : [])],
+    ...(known?.card ? { card: known.card, whereTitle: known.whereTitle } : {}),
+    since: wait.since || undefined,
+    act,
+    open: act
+  };
+}
+
+/** A post the window's own list leaves out (one that asks for no attention, though it asks). */
+function postRow(q: QuestionItem & { kind: 'post' }): InboxEntry {
+  const { post } = q;
+  const key = `project-notice:${post.id}`;
+  const act: InboxAct = { act: 'open-notices', windowKey: post.windowKey, noticeId: post.id };
+  return {
+    key,
+    item: { kind: 'project-notice', key, noticeId: post.id, windowKey: post.windowKey, action: true },
+    section: 'needs', title: q.title, orb: 'needs', phrases: ['needs you', ...(q.asker ? [q.asker] : [])], where: q.where ? [q.where] : [],
+    since: q.since, act, open: act, clear: { act: 'read-notice', windowKey: post.windowKey, noticeId: post.id }
+  };
+}
+
+/** A row the window had elsewhere, or had here: under Needs you, as waiting since when its daemon says. */
+function asNeeds(row: InboxEntry, since: number): InboxEntry {
+  const it = row.item;
+  if (it.kind !== 'project-notice' || row.section === 'needs') return { ...row, section: 'needs', orb: 'needs', since };
+  return { ...row, section: 'needs', orb: 'needs', since, item: { ...it, action: true }, phrases: ['needs you', ...row.phrases.slice(1)] };
+}
+
+/** A notice that wants something done and asks the user nothing. */
+const forAnAgent = (row: InboxEntry): InboxEntry => ({ ...row, section: 'review', orb: 'unv', phrases: ['something to do', ...row.phrases.slice(1)] });
+
+export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNeeds {
+  if (!list) {
+    const counted = eligibleOf(seen);
+    return { lists: seen, counted, total: counted.length };
+  }
+  const own = new Map([...seen.needs, ...seen.review].map((e) => [e.key, e]));
+  const others = [...seen.review, ...seen.working, ...seen.noStatus];
+  /** Rows that stand under Needs you now, by their key and by the terminal they are about: never in a second section. */
+  const used = new Set<string>();
+  const waiting = new Set<string>();
+  /** Hosts whose last word is listed here: their card need not say how many wait there. */
+  const silent = new Set<string>();
+
+  const needs = list.waits.map(({ item, question: q }): InboxEntry => {
+    if (item.old) silent.add(item.hostKey);
+    if (q.kind === 'request' || q.kind === 'thread') return own.get(q.entry.key) ?? q.entry;
+    if (q.kind === 'post') {
+      const { surface, from, id } = q.post;
+      const row = (surface && own.get(`surface:${from.processId}:${surface.id}`)) || own.get(`project-notice:${id}`);
+      return row ? asNeeds(row, q.since) : postRow(q);
+    }
+    if (q.kind === 'surface') {
+      const row = own.get(q.key);
+      return row ? asNeeds(row, q.since) : listedRow(q.key, item);
+    }
+    const id = waitingTerminal(q.item);
+    if (id === null) return listedRow(q.key, q.item);
+    waiting.add(id);
+    const known = others.find((e) => terminalOf(e) === id);
+    // An agent's turn that ended on a question: its row says the question already.
+    return known?.item.kind === 'outcome' && known.item.outcome === 'asked' ? asNeeds(known, q.since) : listedRow(q.key, q.item, known);
+  });
+  for (const e of needs) used.add(e.key);
+
+  const elsewhere = (e: InboxEntry) => !used.has(e.key) && !waiting.has(terminalOf(e) ?? '');
+  const told = (e: InboxEntry): InboxEntry =>
+    (e.item.kind === 'host' && e.foldedNeeds && silent.has(e.item.hostKey) ? { ...e, foldedNeeds: undefined } : e);
+  const left = seen.needs.filter((e) => e.item.kind === 'project-notice' && !used.has(e.key)).map(forAnAgent);
+  const review = [...seen.review.filter(elsewhere).map(told), ...left];
+  if (left.length > 0) review.sort((a, b) => (b.since ?? 0) - (a.since ?? 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+
+  return {
+    lists: { needs, review, working: seen.working.filter(elsewhere).map(told), noStatus: seen.noStatus.filter(elsewhere) },
+    counted: needs,
+    total: list.total
+  };
+}

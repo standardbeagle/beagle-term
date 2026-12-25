@@ -56,6 +56,8 @@ import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
 import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
 import { inboxStore } from '$lib/stores/inbox.svelte';
 import { clearedAsks } from '$lib/stores/cleared-asks.svelte';
+import { needsYou } from '$lib/stores/needs-you.svelte';
+import type { NeedsYouList, Wait } from '$lib/utils/needs-you-list';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -108,6 +110,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  needsYou.provide(null);
   vi.restoreAllMocks();
   if (mounted) unmount(mounted);
   mounted = null;
@@ -227,6 +230,33 @@ describe('the Inbox lens (spec v11 §3)', () => {
     expect(inbox.advance()?.key).toBe('auth:a1');
     expect(inbox.advance()?.key).toBe('auth:a2');
     expect(inbox.advance()?.key).toBe('auth:a1');
+  });
+});
+
+describe('what only a daemon lists', () => {
+  const planned: Wait = (() => {
+    const item: Wait['item'] = { kind: 'question', title: 'Keep the old columns?', since: Date.now() - 60_000, key: 'repo:/w/web', project: 'web', projectKey: 'local:local|/w/web',
+      guess: false, noticeId: null, surfaceId: null, itemId: 'b1', number: null, url: null, readAt: null, owner: null, hostKey: 'local', hostLabel: 'local' };
+    return { item, question: { kind: 'listed', key: 'listed:local:b1', since: item.since, title: item.title, asker: null, where: 'web', group: null, item } };
+  })();
+  const given = (list: NeedsYouList) => needsYou.provide({ list: () => list, refresh: async () => {} });
+
+  it('has a card that says what it is and where, with one button that goes there', async () => {
+    given({ waits: [planned], total: 1 });
+    await render();
+    const c = card('listed:local:b1')!;
+    expect(c.closest('section')?.getAttribute('aria-labelledby')).toBe('inbox-sec-needs');
+    for (const said of ['Keep the old columns?', 'question in a plan', 'web']) expect(c.textContent).toContain(said);
+    expect([...c.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Answer']);
+    expect(host!.querySelector('[data-testid="inbox-needs-count"]')?.textContent).toBe('1');
+    expect(host!.querySelector('[data-testid="inbox-not-listed"]')).toBeNull();
+  });
+
+  it('is counted also where its host counts more than it lists, and that is said', async () => {
+    given({ waits: [planned], total: 4 });
+    await render();
+    expect(host!.querySelector('[data-testid="inbox-needs-count"]')?.textContent).toBe('4');
+    expect(host!.querySelector('[data-testid="inbox-not-listed"]')?.textContent).toBe('3 more have waited less long and are not listed here.');
   });
 });
 

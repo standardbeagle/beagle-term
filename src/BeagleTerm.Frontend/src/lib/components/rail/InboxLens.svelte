@@ -1,5 +1,6 @@
 <script lang="ts" module>
   import type { InboxAct, InboxEntry } from '$lib/utils/inbox-items';
+  import { attentionAct } from '$lib/utils/plan-overview';
 
   /** A button's words for an act (§3.6). Never "Approve": answering happens in the dialog or chat. */
   export function actLabel(act: InboxAct): string {
@@ -7,6 +8,7 @@
       case 'open': return 'Open';
       case 'go-terminal': return 'Go to terminal';
       case 'show-terminal': return 'Open its terminal';
+      case 'open-listed': return attentionAct(act.wait).label;
       case 'open-review': return 'Review';
       case 'answer-interview': return 'Answer';
       case 'answer-in-chat': return 'Answer in chat';
@@ -363,6 +365,8 @@
         return 'check';
       case 'project-notice':
         return 'inbox';
+      case 'listed':
+        return it.wait.itemId !== null ? 'task' : it.wait.owner ? 'agent' : it.wait.kind === 'outage' ? 'server' : 'inbox';
     }
   }
 
@@ -448,6 +452,7 @@
   function terminalOf(entry: InboxEntry): string | null {
     const it = entry.item;
     if (it.kind === 'unplaced') return it.daemonProcessId;
+    if (it.kind === 'listed') return it.wait.owner?.processId ?? null;
     return (it.kind === 'thread' || it.kind === 'outcome') && 'activityId' in it.node ? it.node.activityId : null;
   }
   /** Messages that terminal's agent has not read (the daemon's count). */
@@ -492,7 +497,7 @@
       <span class="zero-title">Inbox zero</span>
       <span class="zero-sub">
         {closedCount > 0
-          ? 'Nothing needs you on the desktops open here.'
+          ? 'Nothing needs you. What ended on a closed desktop is not listed here.'
           : 'Nothing needs you, and nothing ended unseen.'}
       </span>
     </div>
@@ -501,7 +506,7 @@
   {#if lists.needs.length > 0}
     <section aria-labelledby="inbox-sec-needs" data-testid="inbox-needs">
       <div class="sec-row">
-        <h3 class="sec" id="inbox-sec-needs"><span>Needs you</span><span class="n">{lists.needs.length}</span><span class="line"></span></h3>
+        <h3 class="sec" id="inbox-sec-needs"><span>Needs you</span><span class="n" data-testid="inbox-needs-count">{inbox.count}</span><span class="line"></span></h3>
         {#if lists.needs.some((e) => e.clear || e.dismiss)}
           <button type="button" class="clear-all" onclick={clearAll} data-testid="inbox-clear-all"
             title="Hide everything listed here. Nothing is answered; a new ask shows again.">Clear all</button>
@@ -589,6 +594,9 @@
           </li>
         {/each}
       </ul>
+      {#if inbox.notListed > 0}
+        <p class="not-listed" data-testid="inbox-not-listed">{inbox.notListed} more {inbox.notListed === 1 ? 'has' : 'have'} waited less long and {inbox.notListed === 1 ? 'is' : 'are'} not listed here.</p>
+      {/if}
     </section>
   {/if}
 
@@ -744,6 +752,11 @@
     content: '◯';
     font-size: 0.8em;
     opacity: 0.7;
+  }
+  .not-listed {
+    margin: 4px 10px;
+    font-size: var(--fs-meta);
+    color: var(--text-muted);
   }
   .sub-kind { flex: none; font-weight: 600; }
   .sub-wait { flex: none; color: var(--warning, #d29922); }

@@ -380,7 +380,7 @@ describe('an open question in Needs you', () => {
     const lists = buildInbox(sources({ reviews: [asked('newer', NOW - 1_000), asked('older', NOW - 9_000)] }));
     expect(lists.review).toEqual([]);
     expect(eligibleOf(lists).map((e) => e.title)).toEqual(['older', 'newer']);
-    expect(nextEligible(lists, null)?.title).toBe('older');
+    expect(nextEligible(eligibleOf(lists), null)?.title).toBe('older');
   });
 });
 
@@ -410,7 +410,7 @@ describe('project notices', () => {
     const [row] = lists.needs;
     expect(row).toMatchObject({ section: 'needs', orb: 'needs', phrases: ['needs you', 'claude · app'] });
     expect(isEligible(row)).toBe(true);
-    expect(nextEligible(lists, null)?.key).toBe('project-notice:n1');
+    expect(nextEligible(eligibleOf(lists), null)?.key).toBe('project-notice:n1');
   });
 
   it("follows the poster's demand over its kind: ambient stays out, blocked asks, outcome is reviewed", () => {
@@ -588,14 +588,14 @@ describe('eligibility and the cursor', () => {
   });
 
   it('walks Needs you in order and wraps', () => {
-    expect(nextEligible(lists, null)?.key).toBe('thread:agent:a');
-    expect(nextEligible(lists, 'thread:agent:a')?.key).toBe('thread:agent:b');
-    expect(nextEligible(lists, 'thread:agent:b')?.key).toBe('thread:agent:a');
-    expect(nextEligible(lists, 'gone')?.key).toBe('thread:agent:a');
+    expect(nextEligible(eligibleOf(lists), null)?.key).toBe('thread:agent:a');
+    expect(nextEligible(eligibleOf(lists), 'thread:agent:a')?.key).toBe('thread:agent:b');
+    expect(nextEligible(eligibleOf(lists), 'thread:agent:b')?.key).toBe('thread:agent:a');
+    expect(nextEligible(eligibleOf(lists), 'gone')?.key).toBe('thread:agent:a');
   });
 
   it('has nowhere to go with nothing blocked', () => {
-    expect(nextEligible(buildInbox(sources()), null)).toBeUndefined();
+    expect(nextEligible(eligibleOf(buildInbox(sources())), null)).toBeUndefined();
   });
 });
 

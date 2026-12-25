@@ -1,6 +1,6 @@
 /**
  * What waits on the user: each daemon's own list, with what only this window sees (`utils/needs-you-list.ts`), the one list
- * behind the bar's count and the planning pages (`needs-you.svelte.ts`), and
+ * behind the bar's count, the Inbox and the planning pages (`needs-you.svelte.ts`), and
  * this window's ROUND through them: which one is on screen, which ones were skipped. The top bar's pill
  * shows the count and opens the queue; the queue pages through them and draws each with the renderer
  * its source already has. The notice column and the interview popup ask the same round what comes
@@ -49,7 +49,7 @@ function createQuestions() {
   const held = $derived<QuestionItem[]>(questionsFrom({
     posts: notices.questions,
     surfaces: reviews.pending,
-    needs: inbox.lists.needs,
+    needs: inbox.seen.needs,
     now: railClock.now
   }));
   /** How many asks went out. */
