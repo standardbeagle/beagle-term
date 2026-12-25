@@ -1796,8 +1796,10 @@
 
     <!-- The hints stay in the entry's own box, so they never lie over the bar's other controls. -->
     {#if !busy && !inputFocused && hintCombo && desktopStore.isSessionReady && !linkNoteShown}
+      <!-- For the mouse, and to name the keys: Tab goes to the input itself, and this goes once the input has the focus. -->
       <button
         type="button"
+        tabindex="-1"
         class="focus-hint"
         class:beside-line={desktopStore.inputBuffer !== ''}
         data-testid="focus-hint"
