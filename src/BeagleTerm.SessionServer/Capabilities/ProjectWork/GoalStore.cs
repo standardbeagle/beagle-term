@@ -340,6 +340,8 @@ internal sealed class GoalStore
     /// They are set back, in the order they had, as a new version: a host whose clock was as fast has them, and takes the new version over its copy.
     /// When they were made is not known, so they get the first times there are: with a later one they would win over what the user chose
     /// elsewhere since. One that also says something of other work, which this choice is not about, is only just later than what it held over there.
+    /// Where the work was seen is not repaired on that other host: a sighting (<see cref="GoalLink.NowAt"/>) that is too far ahead there holds until
+    /// its time has passed, or until the user chooses for that piece there.
     /// </para>
     /// </summary>
     /// <returns>The choice and what was set back for it; nothing where the piece was under no goal and is to be under none.</returns>
