@@ -426,6 +426,49 @@ public sealed class ShutdownLedgerTests : IDisposable
         Assert.NotNull(Daemon("third").Peek("runs"));
     }
 
+    /// <summary>
+    /// The upgrade must not go on without it: what it ends would be gone without a trace
+    /// (tests/Statewalk/models/checked/upgrade-needs-its-record.kdl). A folder in the file's place cannot be written over.
+    /// </summary>
+    [Fact]
+    public void AHandOverWhoseRecordCannotBeSaved_SaysSo_AndTheNextTryWorks()
+    {
+        LedgerTerminal[] work = [Command("moves", "tman gate"), Command("stays", "tman gate")];
+        var moved = new HashSet<string>(["moves"]);
+        var old = Daemon("old");
+        Directory.CreateDirectory(PathOf);
+
+        Assert.StartsWith(ShutdownLedger.NotSavedWords, old.HandOver(ShutdownPlanner.ActionReplace, work, moved));
+        old.HandoverFailed();
+        Assert.Null(old.HandOver(ShutdownPlanner.ActionReplace, [work[0]], moved)); // it ends nothing: there is nothing to write
+        old.HandoverFailed();
+
+        Directory.Delete(PathOf);
+        Assert.Null(old.NotSaved());
+        Assert.Null(old.HandOver(ShutdownPlanner.ActionReplace, work, moved));
+        Assert.NotNull(Daemon("next").Peek("stays"));
+        Assert.Null(Daemon("next").Peek("moves"));
+    }
+
+    /// <summary>
+    /// What was announced before is on no disk either. The hand-over reads the file from then on, so it would forget it; and whoever
+    /// asks what is not saved has it written again.
+    /// </summary>
+    [Fact]
+    public void AnEarlierRecordThatWasNotSaved_HoldsTheHandOverUp_UntilItIs()
+    {
+        var old = Daemon("old");
+        Directory.CreateDirectory(PathOf);
+        old.Record(ShutdownPlanner.ActionReplace, [Command("stays", "tman gate")]);
+        Assert.StartsWith(ShutdownLedger.NotSavedWords, old.NotSaved());
+        Assert.StartsWith(ShutdownLedger.NotSavedWords, old.HandOver(ShutdownPlanner.ActionReplace, [], new HashSet<string>()));
+        old.HandoverFailed();
+
+        Directory.Delete(PathOf);
+        Assert.Null(old.NotSaved());
+        Assert.NotNull(Daemon("next").Peek("stays"));
+    }
+
     /// <summary>A daemon killed while it saved left its unfinished file; a save under way right now is not touched.</summary>
     [Fact]
     public void AnUnfinishedSaveOfAnEarlierDaemon_IsRemoved()

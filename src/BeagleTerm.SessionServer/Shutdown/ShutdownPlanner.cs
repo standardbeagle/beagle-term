@@ -882,32 +882,41 @@ internal sealed class ShutdownPlanner : IDisposable
     /// <summary>
     /// A live upgrade hands on the terminals in <paramref name="moved"/>; what else runs is cut off
     /// (<see cref="ShutdownLedger.HandOver"/>, taken back by <see cref="ShutdownLedger.HandoverFailed"/>).
+    /// Null when that is on disk; else why not, for the user, and the upgrade must not go on.
     /// </summary>
-    public void RecordForHandover(IReadOnlySet<string> moved)
+    public string? RecordForHandover(IReadOnlySet<string> moved)
     {
         string action;
         lock (_gate) action = _plan?.Action ?? ActionStop;
-        RecordLedger(action, _host.Terminals(), moved);
+        return RecordLedger(action, _host.Terminals(), moved);
     }
 
-    private void RecordLedger(string action, IReadOnlyList<ShutdownTerminal> terminals, IReadOnlySet<string>? moved = null)
+    /// <summary>Null, or for a hand-over (<paramref name="moved"/>) why the record is not on disk. A stop goes on without one.</summary>
+    private string? RecordLedger(string action, IReadOnlyList<ShutdownTerminal> terminals, IReadOnlySet<string>? moved = null)
     {
         if (_ledger is null)
         {
             ServerLog.Log($"shutdownLedger: not recorded ({action}): this daemon keeps no ledger");
-            return;
+            return null;
         }
         try
         {
             var records = terminals.Select(t => t.ForLedger()).ToList();
+            var other = TryOtherWork();
+            if (other is null && moved is not null) return ShutdownLedger.NotSavedWords;
             // A command typed into a PowerShell tab is counted for the user, never recorded: nothing runs it again but its user.
-            records.AddRange(OtherWork().Where(w => w.Kind != LedgerKinds.Exec));
+            records.AddRange((other ?? []).Where(w => w.Kind != LedgerKinds.Exec));
             // Always one line, so a stop that recorded nothing is evidence of that, not a silence.
             ServerLog.Log($"shutdownLedger: {action}: {terminals.Count} terminal(s), {records.Count - terminals.Count} other work item(s) to record");
-            if (moved is not null) _ledger.HandOver(action, records, moved);
-            else if (records.Count > 0) _ledger.Record(action, records);
+            if (moved is not null) return _ledger.HandOver(action, records, moved);
+            if (records.Count > 0) _ledger.Record(action, records);
+            return null;
         }
-        catch (Exception ex) { ServerLog.Log($"shutdown: ledger not recorded: {ex.GetType().Name}"); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"shutdown: ledger not recorded: {ex.GetType().Name}");
+            return moved is null ? null : ShutdownLedger.NotSavedWords;
+        }
     }
 
     /// <summary>The host's other work, never throwing into the plan: a failed read records nothing more.</summary>

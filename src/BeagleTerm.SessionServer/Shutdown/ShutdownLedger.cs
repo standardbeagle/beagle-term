@@ -260,6 +260,10 @@ internal sealed class ShutdownLedger
     private HandoverRecords? _handover;
     /// <summary>The file is the next daemon's: this one writes it no more.</summary>
     private bool _handedOn;
+    /// <summary>Why the last save failed, in fixed words: the file is not what <see cref="_entries"/> says. Null when it is.</summary>
+    private string? _saveProblem;
+
+    internal const string NotSavedWords = "the list of what to bring back after the upgrade could not be saved";
     /// <summary>
     /// Lines given up once the stop was final, by the terminal whose record carries them (<see cref="PutBack"/>), with the record
     /// they came from: that one is needed after all when the terminal's own goes.
@@ -453,12 +457,17 @@ internal sealed class ShutdownLedger
     /// operation, what is still running under it. The rest of <paramref name="work"/> is cut off and recorded.
     /// <see cref="HandoverFailed"/> takes both back. A stop meanwhile records the moving ones again: whether they move is
     /// decided later than this process may be killed. Once they have, <see cref="HandedOn"/> and <see cref="Adopted"/> drop them.
+    /// Null when the file says all that; else why it does not, for the user: the upgrade must not go on, or what it ends would be
+    /// gone without a trace (tests/Statewalk/models/checked/upgrade-needs-its-record.kdl).
     /// </summary>
-    public void HandOver(string action, IReadOnlyList<LedgerTerminal> work, IReadOnlySet<string> moved)
+    public string? HandOver(string action, IReadOnlyList<LedgerTerminal> work, IReadOnlySet<string> moved)
     {
         lock (_gate)
         {
             var entries = Load();
+            // A change from before that never reached the file. From here on the file is read again each time, which would forget it.
+            if (_saveProblem is not null) Save(entries);
+            if (_saveProblem is not null) return NotSavedNow();
             var own = entries.Where(e => e.Value.Cut == _instanceId).ToDictionary(StringComparer.Ordinal);
             _handover = new HandoverRecords(own, moved);
             var gone = own.Where(e => IsOwnCut(e.Value) && moved.Contains(e.Key)).Select(e => e.Key).ToList();
@@ -468,9 +477,26 @@ internal sealed class ShutdownLedger
                 PutBackGivenUp(entries, id, own[id]);
             }
             if (gone.Count > 0) Save(entries);
-            Record(action, work.Where(t => !moved.Contains(t.ProcessId)).ToList(), handingOver: true);
+            if (_saveProblem is null) Record(action, work.Where(t => !moved.Contains(t.ProcessId)).ToList(), handingOver: true);
+            return NotSavedNow();
         }
     }
+
+    /// <summary>
+    /// What an upgrade would be refused over now, for the user, or null. A save that failed is tried again first, so that this goes
+    /// away by itself for whoever asks until it does (<c>SessionServer.NotSavedForUpgrade</c>).
+    /// </summary>
+    public string? NotSaved()
+    {
+        lock (_gate)
+        {
+            // During a hand-over the file is the next daemon's too, and HandoverFailed writes it.
+            if (_saveProblem is not null && _handover is null && !_handedOn) Save(Load());
+            return NotSavedNow();
+        }
+    }
+
+    private string? NotSavedNow() => _saveProblem is { } why ? $"{NotSavedWords}: {why}" : null;
 
     /// <summary>
     /// The hand-over failed and this daemon carries on: what only the hand-over cut off is not, and the records it took away are
@@ -1061,6 +1087,7 @@ internal sealed class ShutdownLedger
             if (entries.Count == 0)
             {
                 if (File.Exists(_path)) File.Delete(_path);
+                _saveProblem = null;
                 return;
             }
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
@@ -1070,11 +1097,13 @@ internal sealed class ShutdownLedger
                 stream.Flush(flushToDisk: true);
             }
             SharedFile.Replace(tmp, _path);
+            _saveProblem = null;
         }
         catch (Exception ex)
         {
-            // Losing it costs the automatic restart: the tombstones still offer Restart.
-            ServerLog.Log($"shutdownLedger: not saved ({ex.GetType().Name})");
+            // A stop goes on without it, which costs the automatic restart: the tombstones still offer Restart. An upgrade does not (HandOver).
+            _saveProblem = ChatQueue.ChatQueueService.ProblemOf(ex);
+            ServerLog.Log($"shutdownLedger: not saved ({ex.GetType().Name}): {_saveProblem}");
             try { File.Delete(tmp); } catch { }
         }
     }

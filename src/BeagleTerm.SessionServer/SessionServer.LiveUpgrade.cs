@@ -584,6 +584,11 @@ public sealed partial class SessionServer
                     ServerLog.Log($"live-upgrade: {behind}");
                     return new UpgradeOutcome(false, SaveStage, behind);
                 }
+            if (_processHandler.Ledger?.NotSaved() is { } unrecorded)
+            {
+                ServerLog.Log($"live-upgrade: {unrecorded}");
+                return new UpgradeOutcome(false, SaveStage, unrecorded);
+            }
             closedFor = closing;
             if (WhileRequestsWaitForTests is { } meanwhile) await meanwhile().ConfigureAwait(false);
             // A terminal started while the successor did moves too.
@@ -739,8 +744,11 @@ public sealed partial class SessionServer
                 lock (_endMarks)
                 {
                     if (IsEnding) throw new OperationCanceledException(Stopping);
-                    _shutdown.RecordForHandover(moved);
+                    notSaved = _shutdown.RecordForHandover(moved);
                 }
+                // What this upgrade ends would be gone without a trace: it does not go on, and is tried again later (RefusedOverSave).
+                if (LiveUpgradeFaults.Is("donor-record-not-saved")) notSaved = Shutdown.ShutdownLedger.NotSavedWords;
+                if (notSaved is not null) throw new IOException(notSaved);
 
                 // The successor reads the file next and writes it from here on, unless this fails.
                 notSaved = BacklogNotSaved;

@@ -307,6 +307,8 @@ The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transpo
   resumes it by itself with no continuation prompt (`shouldAutoResume`).
 - **What cannot be saved delays an upgrade, and never ends it** ([upgrade-waits-for-save](../states/upgrade-waits-for-save.md)). The next
   daemon reads the chats' queues, the backlog and the leases from their files, so a daemon that cannot write one refuses (`stage: "save"`).
+  So does one that cannot write down what the upgrade ends (`ShutdownLedger.HandOver`, [upgrade-needs-its-record](../states/upgrade-needs-its-record.md)):
+  the next daemon brings that work back from this record. An upgrade that ends nothing needs none, and a stop goes on without it.
   A live preview says so as `notSaved`, in words for the user: what the daemon knows to be unsaved now, or, for a file it can only judge by
   trying, the last refusal, for a minute and then twice as long each time, up to half an hour. The window then asks nothing, because a
   restart would lose what is not saved. The tag reads "upgrade waiting" with the reason (`phase: waitingForSave`, said again every minute),
