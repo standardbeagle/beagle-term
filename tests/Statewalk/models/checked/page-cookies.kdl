@@ -4,10 +4,15 @@
 // This is one cookie, and what the relay holds it for. Safety:
 //  - `others-stay-others`: another program's is never held for the page's. What is held for the page's goes to its dev server, and is
 //    expired when the next page opens.
-//  - `next-gets-nothing`: what page A left is expired, or held for another's, once page B is there.
+//  - `next-gets-nothing`: once page B is there, what page A left is gone or held for another's.
 //
-// So the relay looks at what is there before a page's first request (`look`, `lookAgain`). Unprotected
-// (unprotected/page-cookies.kdl) it does not, and statewalk check finds another program's cookie held for the page's.
+// So the relay looks at what came along with a ticket before it answers: `openA` and `swapB` wait for `look` and `lookAgain`, as the
+// code does them in one step. Unprotected (unprotected/page-cookies.kdl) the first look is missing, and statewalk check finds another
+// program's cookie held for the page's; without the second (unprotected/page-cookies-next-page.kdl) B gets what a script of A left.
+//
+// `arriveB` waits for `expire` because a browser does what an answer says before it follows it. That is no protection of ours.
+//
+// One cookie: which paths and values it has is PageCookies' own matter, and in its tests.
 //
 // An answer that never arrives (`lost`) changes nothing: what A stored is still known to be A's.
 //
@@ -35,6 +40,7 @@ machine "Page" {
     action "swapB" description="B's ticket is swapped" {
         move from="A" to="Opening"
         roles "relay"
+        requires "not (held is Unknown and (cookie is Others or cookie is OfA))" bound=#true
     }
     action "lost" environment=#true description="the answer never arrives, and A is opened again" {
         move from="Opening" to="A"
@@ -43,7 +49,7 @@ machine "Page" {
     action "arriveB" description="the browser did what the answer said, and asks for B" {
         move from="Opening" to="B"
         roles "relay"
-        requires "not (cookie is OfA and (held is Pages or held is Unknown))" bound=#true
+        requires "not (cookie is OfA and held is Pages)" bound=#true
     }
 }
 
@@ -84,10 +90,10 @@ machine "Held" {
         requires "page is NoneYet" bound=#true
         requires "cookie is Others" bound=#true
     }
-    action "lookAgain" description="it came along when B was opened, and is not known to be A's" {
+    action "lookAgain" description="it came along with B's ticket, or when A was opened again, and is not known to be A's" {
         move from="Unknown" to="ForOthers"
         roles "relay"
-        requires "page is Opening" bound=#true
+        requires "page is A" bound=#true
         requires "not (cookie is Absent)" bound=#true
     }
     action "seen" description="A's server sets it, or one of A's requests carries a cookie that is not known" {

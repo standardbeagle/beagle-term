@@ -21,6 +21,7 @@ machine "Page" {
     action "swapB" description="B's ticket is swapped" {
         move from="A" to="Opening"
         roles "relay"
+        requires "not (held is Unknown and (cookie is Others or cookie is OfA))" bound=#true
     }
     action "lost" environment=#true description="the answer never arrives, and A is opened again" {
         move from="Opening" to="A"
@@ -29,7 +30,7 @@ machine "Page" {
     action "arriveB" description="the browser did what the answer said, and asks for B" {
         move from="Opening" to="B"
         roles "relay"
-        requires "not (cookie is OfA and (held is Pages or held is Unknown))" bound=#true
+        requires "not (cookie is OfA and held is Pages)" bound=#true
     }
 }
 
@@ -64,10 +65,10 @@ machine "Held" {
     state "Pages" terminal=#true observe="passed on to the page's server, and expired at the end"
     instance "held"
 
-    action "lookAgain" description="it came along when B was opened, and is not known to be A's" {
+    action "lookAgain" description="it came along with B's ticket, or when A was opened again, and is not known to be A's" {
         move from="Unknown" to="ForOthers"
         roles "relay"
-        requires "page is Opening" bound=#true
+        requires "page is A" bound=#true
         requires "not (cookie is Absent)" bound=#true
     }
     action "seen" description="A's server sets it, or one of A's requests carries a cookie that is not known" {
