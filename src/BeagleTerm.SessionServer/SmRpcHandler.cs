@@ -82,6 +82,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     // Where console timelines and pipes streams outlive this daemon. Null: memory-only.
     private readonly TranscriptStore? _transcripts;
 
+    /// <summary>What ran when a daemon went without a word, or with the computer (<see cref="Shutdown.RestartRecord"/>).</summary>
+    internal Shutdown.RestartRecord? RestartRecord { get; set; }
+
     /// <summary>What the daemon before this one cut off (<see cref="Shutdown.ShutdownLedger"/>); null answers no <c>continuable</c>.</summary>
     internal Shutdown.ShutdownLedger? Ledger { get; set; }
 
@@ -614,7 +617,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // resume command on this host. Absent when not asked (resumeFor).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
                 // Of those, the ones a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).
-                continuable = Ledger?.Wire(request.GetParam("resumeFor")),
+                continuable = Shutdown.LostWorkAnswer.For(request.GetParam("resumeFor"), Ledger, RestartRecord),
             }, cancellationToken);
             return;
         }
@@ -1992,7 +1995,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).
                 resumable = await ProgramResumeStore.ResumableAsync(_transcripts, request.GetParam("resumeFor"), cancellationToken),
                 // Recorded terminals a stop or replace cut off, and what comes back by itself (Shutdown.ShutdownLedger).
-                continuable = Ledger?.Wire(request.GetParam("resumeFor")),
+                continuable = Shutdown.LostWorkAnswer.For(request.GetParam("resumeFor"), Ledger, RestartRecord),
             },
             cancellationToken);
     }

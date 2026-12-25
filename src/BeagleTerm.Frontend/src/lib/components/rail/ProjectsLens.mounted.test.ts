@@ -60,6 +60,8 @@ import { checksStore } from '$lib/stores/checks.svelte';
 import { PREF_KEY_OTHER_TERMINALS_OPEN } from '$lib/stores/projects.svelte';
 import { projectPanel } from '$lib/stores/project-summary.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
+import { addWork } from '$lib/stores/add-work.svelte';
+import { backlogStore } from '$lib/stores/backlog.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
 import { answerPlan, scenes, ORCHARD } from '$lib/components/plan/plan-fixtures';
 
@@ -228,7 +230,7 @@ describe('the Projects lens (spec v11 §6)', () => {
     stop();
   });
 
-  it("a project's name opens its page, keyed as the window keys it, and its menu has the earlier panel too", async () => {
+  it("a project's name opens its page, keyed as the window keys it, and so does 'Project summary' in its menu", async () => {
     restore([{ id: 'p1', name: 'build', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'local' }]);
     sessionManagerStore.adoptSessionManager({
       id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w/app/src', env: {}, shellPath: 'pwsh', state: 'connected',
@@ -251,8 +253,9 @@ describe('the Projects lens (spec v11 §6)', () => {
     const items = onMenu.mock.calls.at(-1)?.[2] as Array<{ label: string; action: () => void }> | undefined;
     expect(items?.map((i) => i.label)).toEqual(expect.arrayContaining(['Open the project', 'Project summary']));
     items!.find((i) => i.label === 'Project summary')!.action();
-    expect(projectPanel.key).toBe('origin:github.com/acme/app');
-    projectPanel.close();
+    expect([planView.page, planView.projectKey]).toEqual(['project', 'origin:github.com/acme/app']);
+    expect(projectPanel.isOpen).toBe(false);
+    planView.close();
     sessionManagerStore.cleanup();
   });
 
@@ -671,8 +674,65 @@ describe('the planning pages', () => {
     await settle();
     const line = host!.querySelector<HTMLElement>('[data-testid="project-plan-line"]')!;
     expect(line.dataset.tone).toBe('need');
-    expect(line.textContent).toMatch(/Needs you.*1 running, 1 in line, 1 open/);
+    expect(line.textContent).toMatch(/Needs you.*1 running, 1 in the backlog, 1 open/);
     expect(line.closest('[data-kind="project"]')!.getAttribute('aria-label')).toMatch(/needs you/);
     terminalPlaces.clear();
+  });
+});
+
+describe('the backlog in the Projects list', () => {
+  const DOCS = 'origin:github.com/acme/docs';
+  afterEach(() => { planView.close(); projectPlanStore.reset(); backlogStore.reset(); addWork.close(); });
+
+  async function withWork(states: string[], pinned = true) {
+    sessionManagerStore.adoptSessionManager({ id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected' } as never);
+    restore([]);
+    projectRegistry.changed({ sessionManagerId: 'sm1', project: {
+      key: DOCS, kind: 'git', name: 'docs', originUrl: 'github.com/acme/docs',
+      checkouts: [{ root: '/w/docs', lastActive: '2026-11-01T00:00:00Z' }], firstSeen: '', lastActive: '2026-11-01T00:00:00Z', pinned } });
+    const listed = backlogStore.refresh('sm1');
+    await settle();
+    const ask = mockSend.mock.calls.filter((c) => c[0] === 'backlog:list').at(-1)![1] as { correlationId: string };
+    emit('backlog:list:result', { correlationId: ask.correlationId, paused: { global: false, projects: [] }, maxRunning: 2, running: 0,
+      items: states.map((state, n) => ({ id: `i${n}`, project: DOCS, projectName: 'docs', agent: 'claude', prompt: 'p', title: `Task ${n}`, priority: 'normal', rank: n, state, createdAt: '2026-12-08T10:00:00Z' })) });
+    await listed;
+    await render();
+    await settle();
+  }
+  const work = () => [...host!.querySelectorAll<HTMLElement>('[data-testid="project-work"]')];
+
+  it('lists what waits under its project, what may start first, and opens the item on the project\'s page', async () => {
+    await withWork(['entered', 'running', 'ready', 'finished']);
+    expect(work().map((r) => r.getAttribute('aria-label'))).toEqual(['Task 2, ready to run. Enter opens it.', 'Task 0, entered. Enter opens it.']);
+    expect(host!.querySelector('[data-page="days"]')!.textContent).toContain('1 ready to run, 1 entered');
+    work()[0].click();
+    await settle();
+    expect([planView.page, planView.projectKey, planView.pieceId]).toEqual(['project', DOCS, 'i2']);
+  });
+
+  it('says on the row of a project with nothing open what waits in it', async () => {
+    await withWork(['ready', 'entered', 'entered'], false);
+    const recent = host!.querySelector('[data-testid="project-recent"]')!;
+    expect(recent.querySelector('[data-testid="recent-work"]')!.textContent).toBe('1 ready to run, 2 entered');
+    expect(recent.getAttribute('aria-label')).toContain('1 ready to run, 2 entered');
+  });
+
+  it('stops at a few, and the last row opens the project with all of them', async () => {
+    await withWork(Array.from({ length: 8 }, () => 'ready'));
+    expect(work()).toHaveLength(5);
+    expect(work()[4].textContent).toContain('4 more in the backlog');
+    work()[4].click();
+    await settle();
+    expect([planView.page, planView.pieceId]).toEqual(['project', null]);
+  });
+
+  it('has Add work at the top once a host has a backlog', async () => {
+    await render();
+    expect(host!.querySelector('[data-testid="rail-add-work"]')).toBeNull();
+    unmount(mounted!);
+    host!.remove();
+    await withWork([]);
+    host!.querySelector<HTMLElement>('[data-testid="rail-add-work"]')!.click();
+    expect(addWork.isOpen).toBe(true);
   });
 });

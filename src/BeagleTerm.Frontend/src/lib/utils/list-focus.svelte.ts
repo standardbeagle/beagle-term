@@ -13,6 +13,8 @@ export interface ListFocusOptions {
   /** The row focus was last on. */
   current: () => string | null;
   focus: (key: string) => void;
+  /** Whether something outside the list shows one of its rows in full: focus there still counts as in the list. */
+  isBeside?: (el: Element) => boolean;
 }
 
 /** Call while a component initialises. Put the two handlers on the list's root. */
@@ -22,6 +24,16 @@ export function createListFocus(opts: ListFocusOptions) {
   /** Focus went from the list to a dialog over it: Go to is where the selected row's commands can be picked. */
   let behindDialog = false;
   let before: string[] = [];
+
+  // Focus can also leave from what is shown beside the list, which the list's own handlers do not hear.
+  $effect(() => {
+    const moved = (e: FocusEvent) => {
+      const to = e.target as Element;
+      if (held && !opts.root()?.contains(to) && !opts.isBeside?.(to)) held = false;
+    };
+    document.addEventListener('focusin', moved);
+    return () => document.removeEventListener('focusin', moved);
+  });
 
   $effect(() => {
     const keys = opts.keys();
@@ -51,7 +63,7 @@ export function createListFocus(opts: ListFocusOptions) {
     },
     onfocusout: (e: FocusEvent) => {
       const to = e.relatedTarget as Element | null;
-      if (!to || opts.root()?.contains(to)) return;
+      if (!to || opts.root()?.contains(to) || opts.isBeside?.(to)) return;
       held = false;
       behindDialog = !!to.closest('[role="dialog"]');
     }

@@ -62,10 +62,12 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
 
 const mockAdoptProcess = vi.fn();
 const mockSpawnProcess = vi.fn((..._args: unknown[]) => 'corr-spawn');
+const mockRunCommand = vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve({ ok: true }));
 vi.mock('$lib/stores/process.svelte', () => ({
   processStore: {
     adoptProcess: (...args: unknown[]) => mockAdoptProcess(...args),
     spawnProcess: (...args: unknown[]) => mockSpawnProcess(...args),
+    runCommand: (...args: unknown[]) => mockRunCommand(...args),
     foregroundProcess: vi.fn(),
     reviveProcess: vi.fn(),
     onOutput: vi.fn(() => () => {}),
@@ -282,6 +284,34 @@ describe('desktop-level PTY restore', () => {
     // Where it ran, from the tile's record: the tombstone's header shows it as the live block's did.
     expect(executions[0].renderState?.cwd).toBe('/work/proj');
     expect(executions[0].sessionManagerId).toBe('sm-tile');
+  });
+
+  /** The computer took the tile (`continuable[id].gone`, the daemon's restart record). */
+  async function loseWithTheComputer(gone: Record<string, unknown>, restart = false, row: Record<string, unknown> = {}) {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile', ...row });
+    await settle();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-htop': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } },
+      continuable: { 'p-htop': { restart, back: restart ? 'shell' : 'none', continue: false, ready: false, why: 'computer-restarted', cwd: '/work/now', gone: { cause: 'machine', ...gone } } }
+    });
+    await settle();
+  }
+
+  it('a command the computer took says so, and waits for a press', async () => {
+    await loseWithTheComputer({ shell: false });
+    expect(interruptions.entryFor('p-htop')?.gone?.('p-htop')).toMatchObject({ cause: 'machine', shell: false });
+    const said = JSON.stringify(desktopStore.executionsForDesktop('d1').flatMap((e) => e.outputs));
+    expect(said).toContain('This terminal ended when');
+    expect(ptyBlocks()).toHaveLength(0);
+  });
+
+  it('a shell the computer took is started again in the folder it was in, not where it was first started', async () => {
+    await loseWithTheComputer({ shell: true, folder: 'there' }, false, { command: 'bash' });
+    interruptions.entryFor('p-htop')?.restart?.('p-htop');
+    await settle();
+    expect(ptyBlocks()[0]?.outputs[0]).toMatchObject({ command: 'bash', cwd: '/work/now' });
   });
 
   it('a tile drawn as lost that the new daemon then takes over is live again in its tile', async () => {

@@ -11,12 +11,12 @@ describe('the phone’s project summary', () => {
     expect(s.view?.parts.map((p) => p.hostKey)).toEqual(['local']);
     expect(s.view?.terminals.map((t) => t.processId)).toEqual(['claude-1', 'sh-1']);
     expect(s.view?.turns.map((t) => t.id)).toEqual(['turn-2', 'turn-1']);
-    expect(s.view?.promptsShown).toBe(true);
+    expect(s.view?.promptsHeldBy).toEqual([]);
   });
 
   it('keeps the turns and says when the host withheld prompt text', () => {
     const s = summaryOf(fixtureReply({ prompts: false }), 'local', 'origin:github.com/acme/web');
-    expect(s.view?.promptsShown).toBe(false);
+    expect(s.view?.promptsHeldBy.map((h) => h.hostKey)).toEqual(['local']);
     expect(s.view?.turns.every((t) => t.prompt === null)).toBe(true);
   });
 
