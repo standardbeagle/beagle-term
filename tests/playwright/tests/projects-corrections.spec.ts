@@ -29,7 +29,7 @@ for (const size of SIZES) {
       };
       await w.openPage();
       await openPiece();
-      await w.press(part('Pull request #41').getByRole('button', { name: /with other work/ }));
+      await w.press(part('Pull request #41').getByRole('button', { name: /^Put elsewhere/ }));
       await detail.getByTestId('piece-move-to').selectOption({ label: 'A branch that is not listed' });
       for (const scheme of ['dark', 'light'] as const) {
         await w.page.emulateMedia({ colorScheme: scheme });

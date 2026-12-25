@@ -89,7 +89,7 @@
                 <span>{part.kind} {part.name}</span>
                 <div class="acts">
                   {#if canTakeOut(piece, part)}<button type="button" class="plan-btn" aria-disabled={store.busy} aria-label={`${name} does not belong here`} onclick={() => say(stepsOut(project, piece, part), `${name} was taken out of “${piece.title}”.${untold(part.hosts)}`)}>Does not belong</button>{/if}
-                  <button type="button" class="plan-btn" aria-expanded={moving === part.id} aria-label={`Put ${name} with other work`} onclick={() => startMove(part)}>Put elsewhere</button>
+                  <button type="button" class="plan-btn" aria-expanded={moving === part.id} aria-label={`Put elsewhere: ${name}`} onclick={() => startMove(part)}>Put elsewhere</button>
                 </div>
                 {#if moving === part.id}
                   <form novalidate data-testid="piece-move" onsubmit={(e) => move(e, part)}>
