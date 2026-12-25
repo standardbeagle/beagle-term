@@ -53,6 +53,7 @@ func noticeMCPTools() []mcpTool {
 				"project":   str("A project key, name or path. Default: the project of your working directory."),
 				"scope":     {"type": "string", "enum": []string{"project", "host"}, "description": "project (default) | host: about this machine as a whole (its server, its disk), filed in the host's own queue. A host notice names no project."},
 				"demand":    {"type": "string", "enum": []string{"ambient", "outcome", "decide", "blocked"}, "description": "What it asks of the user, which decides where the window shows it: ambient (only in its queue and history), outcome (To review), decide or blocked (Needs you). Default: from kind."},
+				"terminal":  str(aboutTerminal),
 				"question": map[string]any{
 					"type": "object",
 					"description": "Makes it a question (kind action). {options: [{id, label, detail?, preview?, previewMarkdown?}] (up to 8; id like an " +
@@ -66,14 +67,15 @@ func noticeMCPTools() []mcpTool {
 					"type": "array",
 					"description": "Up to 8 buttons: [{id, label, effect}]. id: A-Z a-z 0-9 _ . - (64); label up to 80. " +
 						"effect: event (default; the press is reported to you only), open-panel:<id>, " +
-						"open-file:<path>[:<line>], command:<command line> (reported to you; the window never runs it). open-file is also opened in the viewer.",
+						"open-file:<path>[:<line>] (also opened in the viewer), open-terminal:<%N|process id|name> (the window also goes there), " +
+						"command:<command line> (reported to you; the window never runs it).",
 					"items": map[string]any{"type": "object"},
 				},
 			}),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				p := noticePost{Project: strArg(a, "project"), Kind: strArg(a, "kind"), Severity: strArg(a, "severity"),
 					Category: strArg(a, "category"), Key: strArg(a, "key"), Title: strArg(a, "title"),
-					Summary: strArg(a, "summary"), Scope: strArg(a, "scope"), Demand: strArg(a, "demand"),
+					Summary: strArg(a, "summary"), Scope: strArg(a, "scope"), Demand: strArg(a, "demand"), Terminal: strArg(a, "terminal"),
 					Body: strArg(a, "body"), HTML: strArg(a, "html")}
 				if f := strArg(a, "html_file"); f != "" {
 					if p.HTML != "" {
@@ -242,6 +244,10 @@ func noticeCall(s *mcpServer, a map[string]any, method string, params map[string
 		return string(r), nil
 	})
 }
+
+// aboutTerminal describes the terminal argument of every tool that posts something for the user.
+const aboutTerminal = "The terminal this is about, when it is not yours: %N, a process id or a name. \"Go to terminal\" then goes there " +
+	"and says its name. Name it whenever you ask the user to do something in another terminal. One that does not run is an error."
 
 // answerComesHint is where an answer goes when the asker does not wait (AnswerMail.ComesHint in the daemon).
 const answerComesHint = `If you do not wait for it (notice_wait), the answer comes to your mailbox, from "user (answer)".`

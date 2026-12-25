@@ -16,7 +16,8 @@ const surfaceUsage = `bctl surface — show things beside this terminal and coll
 
   bctl surface pin <markdown|->  [--id note] [--title t]      Pin a note above this terminal's output
   bctl surface post <id> --kind <kind> --data <json|-> [--title t] [--placement panel|pinned|overlay|inline]
-                                    [--actions <json>]              Show or replace a surface
+                                    [--actions <json>] [--terminal <%N|id|name>]   Show or replace a surface;
+                                    --terminal: the terminal it is about, when that is not this one
   bctl surface ask <id> <markdown|-> [--title t] [--choice id=Label]... [--no-comment] [--wait 600]
                                     Ask and wait: prints the answer; exit 0 answered, 2 dismissed, 124 timeout
   bctl surface wait [<id>] [--wait 600]                        Wait for presses on your surfaces (JSON)
@@ -162,6 +163,7 @@ func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (
 		title, rest := takeStringFlag(rest, "--title")
 		placement, rest := takeStringFlag(rest, "--placement")
 		actionsArg, rest := takeStringFlag(rest, "--actions")
+		terminal, rest := takeStringFlag(rest, "--terminal")
 		if len(rest) != 1 || kind == "" || dataArg == "" {
 			return fail("usage: bctl surface post <id> --kind <kind> --data <json|->")
 		}
@@ -179,6 +181,9 @@ func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (
 		}
 		if placement != "" {
 			params["placement"] = placement
+		}
+		if terminal != "" {
+			params["terminal"] = terminal
 		}
 		if actionsArg != "" {
 			var actions any

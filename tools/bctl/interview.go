@@ -65,8 +65,10 @@ type interviewRequest struct {
 	Summary   map[string]any
 	Done      *string
 	Placement string
-	Wait      float64
-	Now       func() time.Time
+	// Terminal: the terminal the questions are about, when that is not the asker's. Kept for the later rounds.
+	Terminal string
+	Wait     float64
+	Now      func() time.Time
 }
 
 // ---- validation -----------------------------------------------------------------------------------
@@ -542,6 +544,9 @@ func publish(c caller, req interviewRequest, data map[string]any, exists bool) e
 	}
 	if req.Placement != "" {
 		params["placement"] = req.Placement
+	}
+	if req.Terminal != "" {
+		params["terminal"] = req.Terminal
 	}
 	_, err := c.Call(method, params)
 	if err != nil {
@@ -1170,6 +1175,7 @@ func contains(l []string, s string) bool {
 const interviewUsage = `bctl interview — ask the user questions in a page beside this terminal, round by round
 
   bctl interview ask [<id>] --questions <json|-> [--title t] [--intro md] [--wait 600] [--placement p]
+                        [--terminal <%N|id|name>]   (the terminal they are about, when not this one)
         Show a round of questions and wait. Prints the answers as JSON (labels resolved, the decision
         line for each in "text"). Exit 0 answered, 2 dismissed, 124 timed out (the round stays up).
   bctl interview wait [<id>] [--wait 600]       Keep waiting for the round already up
@@ -1227,6 +1233,7 @@ func runInterviewCLI(c caller, sub string, args []string, stdin func() (string, 
 	title, args := takeStringFlag(args, "--title")
 	intro, args := takeStringFlag(args, "--intro")
 	placement, args := takeStringFlag(args, "--placement")
+	terminal, args := takeStringFlag(args, "--terminal")
 	waitS, args := takeStringFlag(args, "--wait")
 	questions, args := takeStringFlag(args, "--questions")
 	summary, args := takeStringFlag(args, "--summary")
@@ -1253,7 +1260,7 @@ func runInterviewCLI(c caller, sub string, args []string, stdin func() (string, 
 		return x, nil
 	}
 	id, args := takeStringFlag(args, "--id")
-	req := interviewRequest{Self: self, ID: id, Title: title, Intro: intro, Placement: placement, Wait: wait}
+	req := interviewRequest{Self: self, ID: id, Title: title, Intro: intro, Placement: placement, Terminal: terminal, Wait: wait}
 	if sub != "done" {
 		if len(args) > 0 && req.ID == "" && !strings.HasPrefix(args[0], "-") {
 			req.ID, args = args[0], args[1:]
@@ -1397,12 +1404,14 @@ func interviewMCPTools() []mcpTool {
 				"intro":        str("Markdown shown above this round's questions."),
 				"questions":    {"type": "array", "items": question, "description": "This round's questions."},
 				"placement":    {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"terminal":     str(aboutTerminal),
 				"wait_seconds": waitProp,
 				"as":           asProp,
 			}),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				req := interviewRequest{Self: strArg(a, "as"), ID: strArg(a, "id"), Title: strArg(a, "title"),
-					Intro: strArg(a, "intro"), Placement: strArg(a, "placement"), Wait: numArg(a, "wait_seconds", 600)}
+					Intro: strArg(a, "intro"), Placement: strArg(a, "placement"),
+					Terminal: strArg(a, "terminal"), Wait: numArg(a, "wait_seconds", 600)}
 				q, ok, err := objArg(a, "questions")
 				if err != nil {
 					return "", err

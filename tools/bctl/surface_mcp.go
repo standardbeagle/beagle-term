@@ -32,7 +32,7 @@ func objArg(a map[string]any, k string) (any, bool, error) {
 
 // surfaceParams copies the optional surface fields an agent passed into the RPC's params.
 func surfaceParams(a map[string]any, params map[string]any) error {
-	for _, k := range []string{"title", "placement", "state", "kind"} {
+	for _, k := range []string{"title", "placement", "state", "kind", "terminal"} {
 		if v := strArg(a, k); v != "" {
 			params[k] = v
 		}
@@ -157,6 +157,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"kind":      str(surfaceKinds),
 				"title":     str("Shown in the surface's header."),
 				"placement": {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"terminal":  str(aboutTerminal),
 				"data":      dataProp,
 				"actions":   actionsProp,
 				"as":        asProp,
@@ -183,6 +184,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"id":        str("The surface's id."),
 				"title":     str("New title."),
 				"placement": {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"terminal":  str(aboutTerminal),
 				"state":     {"type": "string", "enum": []string{"fresh", "stale"}},
 				"data":      dataProp,
 				"actions":   actionsProp,
@@ -301,6 +303,7 @@ func postedSurfaceMCPTools() []mcpTool {
 				"data":         dataProp,
 				"actions":      actionsProp,
 				"placement":    {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"terminal":     str(aboutTerminal),
 				"comment":      {"type": "boolean", "description": "false: no field for the user's own words (default true). Only when you cannot use them."},
 				"wait_seconds": num("How long to wait for the answer (default 600)."),
 				"as":           asProp,
