@@ -100,7 +100,7 @@ func runProjectGoals(c caller, args []string, asJSON bool, out, errOut io.Writer
 		case g.Goal.State != "open":
 			about = append(about, stripControl(g.Goal.State))
 		case g.Goal.DueOn != "":
-			about = append(about, "by "+calendarDay(g.Goal.DueOn))
+			about = append(about, "by "+calendarDay(g.Goal.DueOn, true))
 			if g.Overdue {
 				about = append(about, "that day is over")
 			}

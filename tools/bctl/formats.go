@@ -89,15 +89,6 @@ func formatsWithoutDaemon(env func(string) string) viewerFormats {
 // day is a calendar day, in the one order no reader takes for another.
 func (f viewerFormats) day(at time.Time) string { return f.in(at).Format("2006-01-02") }
 
-// calendarDay is a day that was written as one, such as a goal's, in clock's words and with its year. It is the same day in every zone.
-func calendarDay(written string) string {
-	at, err := time.Parse("2006-01-02", written)
-	if err != nil {
-		return stripControl(written)
-	}
-	return at.Format("Mon 2 Jan 2006")
-}
-
 func (f viewerFormats) time(at time.Time) string {
 	if f.HourCycle == "h12" {
 		return f.in(at).Format("3:04 PM")
@@ -122,11 +113,11 @@ func (f viewerFormats) clock(at, now time.Time) string {
 func clockText(at, now time.Time) string { return userFormats().clock(at, now) }
 
 // calendarDay is a day that comes as a date ("2026-12-03") for a person: "Thu 3 Dec", or "Thu 3 Dec 2026" where the days
-// around it span two years. It has no instant, so no zone moves it. What is no date stays as it came.
+// around it span two years. It has no instant, so no zone moves it. What is no date stays as it came, without control characters.
 func calendarDay(date string, withYear bool) string {
 	d, err := time.Parse(time.DateOnly, date)
 	if err != nil {
-		return date
+		return stripControl(date)
 	}
 	if withYear {
 		return d.Format("Mon 2 Jan 2006")
