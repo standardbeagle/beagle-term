@@ -78,6 +78,7 @@ export function isQuestionEntry(e: InboxEntry): boolean {
 
 function askersOf(e: InboxEntry): string[] {
   if (e.item.kind === 'unplaced') return [e.item.daemonProcessId];
+  if (e.item.kind === 'return') return e.item.daemonProcessId ? [e.item.daemonProcessId] : [];
   if (e.item.kind !== 'thread') return [];
   const node: RailNode = e.item.node;
   return ['activityId' in node ? node.activityId : null, 'ownerProcessId' in node ? node.ownerProcessId : null].filter((id): id is string => !!id);

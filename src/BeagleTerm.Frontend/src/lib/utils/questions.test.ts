@@ -61,6 +61,16 @@ describe('questionsFrom', () => {
     expect(questionsFrom({ posts: [asked], surfaces: [], needs: [waiting], now: 0 }).map((q) => q.kind)).toEqual(['post']);
   });
 
+  it('counts a terminal another window holds, on no desktop here, once with the question it asked', () => {
+    const held = entry({ key: 'return:i', item: { kind: 'return', key: 'return:i', interruptionId: 'i', reason: 'held-elsewhere', daemonProcessId: 'dp-7' } });
+    const from = { processId: 'dp-7', name: 'claude', agent: 'claude' };
+    const kinds = (posts: Post[], evidence?: string) => questionsFrom({ posts, surfaces: [], needs: [held], whyWaits: () => evidence, now: 0 }).map((q) => q.kind).sort();
+    expect(kinds([])).toEqual(['thread']);
+    expect(kinds([post({ id: 'a', from })])).toEqual(['post']);
+    expect(kinds([post({ id: 'a', from })], 'Do you want to run rm?')).toEqual(['post', 'thread']);
+    expect(kinds([post({ id: 'a', from: { ...from, processId: 'dp-8' } })])).toEqual(['post', 'thread']);
+  });
+
   it('leaves out a question the user put away, and does not count its waiting terminal in its place', () => {
     const away = post({ id: 'a', cleared: true, from: { processId: 'dp-1', name: 'claude', agent: 'claude' } });
     expect(questionsFrom({ posts: [away], surfaces: [], needs: [thread('t1', 'dp-1'), thread('t2', 'dp-2')], now: 0 }).map((q) => q.key)).toEqual(['t2']);
