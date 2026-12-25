@@ -248,7 +248,7 @@ public sealed class LiveUpgradeHostTests : IAsyncLifetime
             LiveUpgradeTests.Result(await client.RequestAsync("surface.waitEvent", new { @as = askerId, callerToken = token, surfaceId = "name", waitMs = 1 }), "surface.waitEvent (name)");
             successor = Daemon.CreateSuccessorForTests(donor);
             await using var window = await DaemonWireClient.ConnectAsync(donor);
-            LiveUpgradeTests.Result(await window.RequestAsync("surface.list", new { window = true }), "surface.list (window)");
+            LiveUpgradeTests.Result(await window.RequestAsync("surface.list", new { window = true, subscribe = true }), "surface.list (window)");
             LiveUpgradeTests.Result(await window.RequestAsync("surface.action", new { ownerProcessId = askerId, id = "name", actionId = "short" }), "surface.action");
             var none = Array.Empty<string>();
             var given = LiveUpgradeTests.Result(await client.RequestAsync("surface.waitEvent", new { @as = askerId, callerToken = token, surfaceId = "name", ack = none }), "surface.waitEvent (answer)")
@@ -267,6 +267,12 @@ public sealed class LiveUpgradeHostTests : IAsyncLifetime
             Assert.True((await HostSessionOfAsync(chatPid))?.Attached, "the successor holds the chat's host session");
 
             await using var next = await DaemonWireClient.ConnectAsync(successor);
+            // The donor's window has not subscribed here yet, and no program is told that the user has none.
+            Assert.True(LiveUpgradeTests.Result(await next.RequestAsync("surface.publish", new
+            {
+                @as = askerId, callerToken = token, name = "rows",
+                document = new { kind = "table", title = "Rows", columns = new[] { "a" }, rows = new[] { new { cells = new { a = 1 } } } },
+            }), "surface.publish").GetProperty("window").GetBoolean());
             // The verdicts the donor held: before anything polls again here, and before any new output could say so.
             Assert.Equal("working", await StateOfAsync(next, workerId));
             Assert.Equal("needs-input", await StateOfAsync(next, askerId));

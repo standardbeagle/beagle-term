@@ -996,8 +996,10 @@ internal sealed partial class SurfaceStore
     {
         lock (_lock)
         {
-            if (!_owners.TryGetValue(ownerProcessId, out var owner) || owner.Gone) return null;
             var endedPicks = EndedPicksLocked(ownerProcessId);
+            if (!_owners.TryGetValue(ownerProcessId, out var owner))
+                return endedPicks is null ? null : new LiveUpgrade.HandedSurfaceOwner(ownerProcessId, [], []) { EndedPicks = endedPicks };
+            if (owner.Gone) return null;
             if (owner.Surfaces.Count == 0 && owner.Events.Count == 0 && owner.Values.Count == 0 && endedPicks is null) return null;
             return new LiveUpgrade.HandedSurfaceOwner(ownerProcessId,
                 owner.Surfaces.Values.OrderBy(r => r.Seq).ToList(), owner.Events.ToList())

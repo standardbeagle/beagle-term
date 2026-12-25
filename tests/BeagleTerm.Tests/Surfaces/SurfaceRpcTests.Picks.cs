@@ -208,8 +208,11 @@ public partial class SurfaceRpcTests
         var pick = await PublishPickAsync(rig);
         Result(await CallAsync(rig, rig.Gui, "surface.close", new { ownerProcessId = "p-agent", id = "tbl", by = "user" }));
         var handed = JsonSerializer.Deserialize<HandedSurfaceOwner>(JsonSerializer.Serialize(rig.Handler.Store.ExportOwner("p-agent")!))!;
+        var between = new SurfaceStore();
+        between.ImportOwner(handed);
+        // A second upgrade before the program is back.
         var next = new SurfaceStore();
-        next.ImportOwner(handed);
+        next.ImportOwner(between.ExportOwner("p-agent")!);
         var (end, _) = await next.WaitPickAsync("p-agent", "tbl", pick, true, TimeSpan.Zero, CancellationToken.None);
         Assert.Equal((SurfaceStore.PickClosed, "dismissed"), (end.State, end.Reason));
     }
