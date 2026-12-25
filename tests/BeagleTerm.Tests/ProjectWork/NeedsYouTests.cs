@@ -165,6 +165,12 @@ public sealed class NeedsYouTests
         foreach (var n in new[] { Note(ask: Choice), Note(kind: "action", title: "Deploy it now?", actions: [Button]), Note(kind: "action", title: "The nightly crashed") })
             Assert.Equal(("", ""), Decide([n with { ReadAt = Now, ClearedAt = Now }]));
         Assert.Equal(("", ""), Decide([Note(ask: Choice) with { ReadAt = Now, ClearedAt = Now }], [At(state: "needs-input")]));
+        // What the terminal comes to ask later is another wait; what it waited for already is not.
+        var earlier = Note(ask: Choice) with { ReadAt = Now, ClearedAt = Now.AddMinutes(-5) };
+        Assert.Equal(("question", ""), Decide([earlier], [At(state: "idle", said: "Shall I merge it?")]));
+        Assert.Equal(("", ""), Decide([earlier with { ClearedAt = Now }], [At(state: "idle", said: "Shall I merge it?")]));
+        var since = new ActivityWhy.Why(ActivityWhy.NeedsYou, "Waiting on you", "Which branch?", null, Now, null);
+        Assert.Equal(("waiting", ""), Decide([earlier], [At(state: "needs-input", why: since)]));
         // A prompt on its screen is another wait.
         var prompt = new PromptView("p", "Do you want to proceed?", [], []);
         Assert.Equal(("permission", ""), Decide([Note(ask: Choice) with { ReadAt = Now, ClearedAt = Now }], [At(state: "needs-input", prompt: prompt)]));
