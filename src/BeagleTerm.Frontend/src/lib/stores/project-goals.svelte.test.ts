@@ -67,7 +67,7 @@ const refused = (message: string, payload: Record<string, unknown>): Outcome => 
 const last = () => asked.filter((a) => a.type !== 'goal:list').at(-1)!;
 const onScreen = (piece: Partial<WorkPiece> = {}): { p: PlanProject; x: PlanPiece } => {
   const o = { at: NOW, daemonInstanceId: 'd', reading: 0, projectsTotal: 1, goalsText: null, projects: [project(ORCHARD, 'orchard-api', [{ ...PASSKEYS, ...piece }])],
-    attention: { at: NOW, needsYouTotal: 0, forAgentsTotal: 0, forAgentsAtLeast: false, terminalsNotPlaced: 0, projectsNotRead: 0, needsYou: [], forAgents: [] } };
+    attention: { at: NOW, daemonInstanceId: 'd', needsYouTotal: 0, forAgentsTotal: 0, forAgentsAtLeast: false, terminalsNotPlaced: 0, projectsNotRead: 0, needsYou: [], forAgents: [] } };
   const read = mergeOverviews([host(o)])!.projects[0];
   const p = { ...read, pieces: read.pieces.map((x) => store.withGoal(read, x)) };
   return { p, x: p.pieces[0] };

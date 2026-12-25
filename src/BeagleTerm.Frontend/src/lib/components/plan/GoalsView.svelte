@@ -11,6 +11,7 @@
   import { MAY_NOT_GOALS, planAccess } from '$lib/stores/plan-access.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
   import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
+  import { hostInText } from '$lib/utils/host-name';
   import GoalHead from './GoalHead.svelte';
   import PieceRow from './PieceRow.svelte';
   import TimeAxis from './TimeAxis.svelte';
@@ -42,7 +43,7 @@
   </section>
 {/snippet}
 
-{#each projectGoalsStore.unread as h (h.hostKey)}<p class="quiet" data-testid="goals-unread">The goals on {h.hostLabel} are not known. {h.text}</p>{/each}
+{#each projectGoalsStore.unread as h (h.hostKey)}<p class="quiet" data-testid="goals-unread">The goals on {hostInText(h.hostLabel)} are not known. {h.text}</p>{/each}
 {#if projectGoalsStore.error}<p class="quiet" role="status">Your goals could not be read{projectGoalsStore.loaded ? ' again' : ''}: {projectGoalsStore.error}</p>{/if}
 {#if any}
   {#if !planAccess.mayManage}<p class="quiet">{MAY_NOT_GOALS}</p>{/if}
