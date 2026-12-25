@@ -249,6 +249,19 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     }
 
     /// <summary>
+    /// The user dismissed a question written into a notice's text: it closes, and then the terminal that asked hears it. False when it
+    /// no longer waits, or nobody is known to have asked it. By its id: <see cref="PostStore.OpenIn"/> knows only what <see cref="Post.Asks"/>.
+    /// </summary>
+    internal bool DismissText(Post question)
+    {
+        if (question.From.ProcessId is not { } owner || Posts.Dismiss([question.Id], null, allow: PostStore.StillWaits).Count == 0) return false;
+        Settle(owner, question.AnswerThread);
+        Tell(owner, question.AnswerThread, "dismissed", null, question.Id);
+        if (Posts.Get(question.Id) is { } closed) Closed(closed);
+        return true;
+    }
+
+    /// <summary>
     /// Queues an act that carries no answer (a button on a notice, a dismissal), on disk first. One that cannot be
     /// saved is still told, from memory: the user's act already stands, and there is nothing to ask them again.
     /// </summary>

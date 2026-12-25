@@ -632,6 +632,12 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
                 left.Add(p.Id);
                 continue;
             }
+            // One written into the text asks as much, and its asker hears it too.
+            if (!p.Asks && Delivery.DismissText(p))
+            {
+                left.Add(p.Id);
+                continue;
+            }
             if (Store.Dismiss([p.Id], null).Count > 0) left.Add(p.Id);
         }
         foreach (var id in left) CancelWaiters(id, Post.Dismissed);
