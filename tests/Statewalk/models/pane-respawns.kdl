@@ -3,10 +3,10 @@
 // wants to start the tile waits: the new program is on no row yet, and nothing else would point at it.
 //
 // The protection: each respawn holds the tile for itself, and the tile is let go with the last of them. Before, only the first
-// held it. When that one came to nothing, the tile was free while the second one's program was still starting.
+// held it. When that one was over, the tile was free while the second one's program was still starting.
 //
 // Safety: `a-start-is-known`. Without the protection statewalk check finds it (unprotected/pane-respawns.kdl): respawn a,
-// respawn b, comesToNothingFirst a.
+// respawn b, takesPaneFirst a.
 //
 // Not in here: a desktop's shutdown (desktop-shutdown-race), and a window that asks for the tile (tile-start-race;
 // TileStartsTests has one that waits for both).
