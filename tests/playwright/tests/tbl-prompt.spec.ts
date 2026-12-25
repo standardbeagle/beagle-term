@@ -41,6 +41,12 @@ const screen = (page: Page) => page.evaluate((selector) => [...document.querySel
   return Array.from({ length: b.length }, (_, i) => b.getLine(i)).map((l) => (l?.isWrapped ? '' : '\n') + (l?.translateToString(true) ?? '')).join('');
 }).join('\n'), `${active} .xterm`);
 
+/** Terminals in front that are drawn wider than their pane: one that has just appeared follows its box only after a pause (docs/states/terminal-first-box.md). */
+const widerThanPane = (page: Page) => page.evaluate((selector) => [...document.querySelectorAll(selector)].filter((el) => {
+  const box = el.closest('.pty-container')?.getBoundingClientRect().width ?? 0;
+  return box > 0 && (el.querySelector('.xterm-screen')?.getBoundingClientRect().width ?? 0) > box + 1;
+}).length, `${active} .xterm`);
+
 async function type(page: Page, line: string): Promise<void> {
   await page.locator(`${active} .xterm-helper-textarea`).last().focus();
   await page.keyboard.type(line);
@@ -162,6 +168,7 @@ test.describe('tbl at the user\'s own PowerShell prompt', () => {
         const page = await context.newPage();
         const shoot = async (name: string) => {
           const path = join(SHOTS, `${name}-${width}-${colorScheme}.png`);
+          await expect.poll(() => widerThanPane(page), { timeout: 10_000, message: 'the terminal stays wider than its pane' }).toBe(0);
           await page.screenshot({ path });
           await testInfo.attach(name, { path, contentType: 'image/png' });
         };
