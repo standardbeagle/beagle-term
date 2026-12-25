@@ -77,6 +77,9 @@ internal sealed class EventRpcHandler : RpcHandlerBase
                 new { reason = "limit" }, ct);
             return;
         }
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("events.subscribed");
+#endif
         if (LateRegistration.UndoIfClientGone(client, () => _bus.CleanupClient(client.Id))) return;
         await client.ReplyAsync(request, new
         {
