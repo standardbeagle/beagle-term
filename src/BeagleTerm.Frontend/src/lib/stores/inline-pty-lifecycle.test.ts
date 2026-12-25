@@ -80,6 +80,13 @@ function startInlinePty(sessionId: string, sessionManagerId?: string): string {
   return executionId;
 }
 
+/** The host's answer to the kills sent for `processId`: the record goes with it, never with the request. */
+async function hostEnds(processId: string): Promise<void> {
+  expect(sent('desktop:forgetAttachment')).not.toContainEqual({ id: processId });
+  emit('process:killed', { processId });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 beforeEach(() => {
   handlers.clear();
   mockSend.mockClear();
@@ -315,7 +322,7 @@ describe('inline PTY lifecycle', () => {
    * blocks' route, but the PTY ran on unseen — its attachment row still naming the removed
    * process, so no restore could ever claim it either.
    */
-  it('closing the owning PowerShell process ends its inline PTYs and forgets their records', () => {
+  it('closing the owning PowerShell process ends its inline PTYs and forgets their records', async () => {
     restoreTwoDesktops();
     startInlinePty('process:htop');
     mockSend.mockClear();
@@ -323,6 +330,7 @@ describe('inline PTY lifecycle', () => {
     desktopStore.killProcess('d1', 'd1-p0');
 
     expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:htop' })]);
+    await hostEnds('process:htop');
     expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'process:htop' });
   });
 
@@ -406,7 +414,37 @@ describe('ending an inline terminal the page has not mounted since a reload', ()
     }
   });
 
-  it('Dismiss kills its process and forgets its restore record', () => {
+  it('closing its shell keeps the record of a terminal its host refused to end, and says so', async () => {
+    const { notificationStore } = await import('./notifications.svelte');
+    const toast = vi.spyOn(notificationStore, 'showToast').mockImplementation(() => undefined);
+    restoreTwoDesktops();
+    restoredAgentBlock();
+    mockSend.mockClear();
+
+    desktopStore.killProcess('d1', 'd1-p0');
+    const [{ correlationId }] = sent('process:kill') as { correlationId: string }[];
+    emit('process:error', { correlationId, processId: 'process:claude', error: 'The host is not connected.' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+    expect(toast).toHaveBeenCalledWith('Could not close the terminal', expect.stringContaining('may still be running'), 'error');
+    toast.mockRestore();
+  });
+
+  it('Dismiss keeps the restore record of a terminal its host refused to end', async () => {
+    restoreTwoDesktops();
+    const executionId = restoredAgentBlock();
+    mockSend.mockClear();
+
+    desktopStore.dismissExecution(executionId);
+    const [{ correlationId }] = sent('process:kill') as { correlationId: string }[];
+    emit('process:error', { correlationId, processId: 'process:claude', error: 'The host is not connected.' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+  });
+
+  it('Dismiss kills its process and forgets its restore record', async () => {
     restoreTwoDesktops();
     const executionId = restoredAgentBlock();
     mockSend.mockClear();
@@ -414,10 +452,11 @@ describe('ending an inline terminal the page has not mounted since a reload', ()
     desktopStore.dismissExecution(executionId);
 
     expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:claude' })]);
+    await hostEnds('process:claude');
     expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:claude' }]);
   });
 
-  it('its × (Close: ends the terminal) kills its process', () => {
+  it('its × (Close: ends the terminal) kills its process', async () => {
     restoreTwoDesktops();
     const executionId = restoredAgentBlock();
     mockSend.mockClear();
@@ -425,10 +464,11 @@ describe('ending an inline terminal the page has not mounted since a reload', ()
     desktopStore.closeTerminalBlock(executionId);
 
     expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:claude' })]);
+    await hostEnds('process:claude');
     expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:claude' }]);
   });
 
-  it('closing the shell it runs in kills it', () => {
+  it('closing the shell it runs in kills it', async () => {
     restoreTwoDesktops();
     restoredAgentBlock();
     mockSend.mockClear();
@@ -436,6 +476,7 @@ describe('ending an inline terminal the page has not mounted since a reload', ()
     desktopStore.killProcess('d1', 'd1-p0');
 
     expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:claude' })]);
+    await hostEnds('process:claude');
     expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'process:claude' });
   });
 
@@ -594,6 +635,32 @@ describe('an inline PTY spawn in flight', () => {
   function block(executionId: string) {
     return desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
   }
+
+  it('a command sent and not confirmed when the link drops ends, and a late start shows it below', async () => {
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    restoreTwoDesktops();
+    // The tab's own connect answers, then the session it opens there: only then can it send a command.
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    const open = [...sent('createSession'), ...sent('workspace:openTab')].find((p) => p.processId === 'd1-p0')!;
+    emit('session:created', { sessionId: 'sess-1', processId: 'd1-p0', correlationId: open.correlationId });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    mockSend.mockClear();
+    desktopStore.execute('make all');
+    const [{ executionId }] = sent('sm:exec') as { executionId: string }[];
+    const blocks = () => desktopStore.executionsForDesktop('d1');
+    expect(blocks()[0].endTime).toBeUndefined();
+
+    dropLink();
+    expect(blocks()).toHaveLength(1);
+    expect(blocks()[0].endTime).toBeDefined();
+    expect(JSON.stringify(blocks()[0].outputs)).toContain('It may have run');
+
+    emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'x-1', clientExecutionId: executionId });
+    expect(blocks()).toHaveLength(2);
+    expect(blocks()[1]).toMatchObject({ id: 'x-1', command: 'make all' });
+    expect(blocks()[1].endTime).toBeUndefined();
+  });
 
   it('ends with an error when the link drops, so a remount neither reuses nor repeats it', () => {
     restoreTwoDesktops();
