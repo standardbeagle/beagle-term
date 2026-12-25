@@ -128,10 +128,12 @@ internal sealed class PhonePagesSwitch
                 var (started, error) = await _restart(ct).ConfigureAwait(false);
                 if (!Serves(started, dnsName, port))
                 {
+                    var why = error ?? $"The web host could not use port {port} on this computer. Another program may have it.";
                     // A share from before would now reach whatever has the port.
-                    if (share == TailscaleShare.Ours) await _tailscale.StopServingAsync(TailscaleCli.PagesPort, ct).ConfigureAwait(false);
-                    return (error ?? $"The web host could not use port {port} on this computer. Another program may have it.")
-                        + await UndoAsync(started is null, ct).ConfigureAwait(false);
+                    var gone = share != TailscaleShare.Ours
+                        || await EndOursAsync(_tailscale, _choicePath, port, ct).ConfigureAwait(false) is TailscaleShare.Free or TailscaleShare.Taken;
+                    if (!gone) why += " The port is still shared: press Turn off.";
+                    return why + await UndoAsync(started is null, ct, forget: gone).ConfigureAwait(false);
                 }
                 // The web host that ended may have taken the share back just before (TakeBackAsync).
                 share = await _tailscale.ShareAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
@@ -139,8 +141,8 @@ internal sealed class PhonePagesSwitch
                 if (share == TailscaleShare.Unknown) return Unsaid;
             }
 
-            if (share == TailscaleShare.Ours) return null;
-            // On record before it is there: a share nobody knows to be ours would stay for good.
+            if (share == TailscaleShare.Ours && PhonePagesChoice.Read(_choicePath) is { Shared: true }) return null;
+            // On record before it is there: a share nobody knows to be ours would stay for good. One made by hand is made again by this click.
             new PhonePagesChoice(AddressOf(dnsName), port, Shared: true).Write(_choicePath);
             await _tailscale.ServeAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
             // What tailscale says now, not the exit code: a command that was cut off may have shared the port.
@@ -164,13 +166,8 @@ internal sealed class PhonePagesSwitch
         {
             var host = _running();
             var port = Port(host);
-            var share = await _tailscale.ShareAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
-            if (share == TailscaleShare.Ours)
-            {
-                await _tailscale.StopServingAsync(TailscaleCli.PagesPort, ct).ConfigureAwait(false);
-                share = await _tailscale.ShareAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
-                if (share == TailscaleShare.Ours) return "Tailscale still shares the pages, so nothing was changed. Try again.";
-            }
+            var share = await EndOursAsync(_tailscale, _choicePath, port, ct).ConfigureAwait(false);
+            if (share == TailscaleShare.Ours) return "Tailscale still shares the pages, so nothing was changed. Try again.";
             if (share == TailscaleShare.Unknown) return Unknown;
 
             File.Delete(_choicePath);
@@ -185,6 +182,29 @@ internal sealed class PhonePagesSwitch
         }
     }
 
+    /// <summary>
+    /// Ends the share of the pages' port when it leads to <paramref name="port"/>, and says what is there afterwards.
+    /// <para>
+    /// A tailscale that is not connected, or is signed in as somebody else, says that it shares nothing, and shares it again later. So
+    /// while a share is on record, <c>Free</c> counts only from a tailscale that has the name the share was made for.
+    /// </para>
+    /// </summary>
+    private static async Task<TailscaleShare> EndOursAsync(TailscaleCli tailscale, string choicePath, int port, CancellationToken ct)
+    {
+        var made = PhonePagesChoice.Read(choicePath);
+        // Before the share is read: it may connect in between.
+        var there = made is not { Shared: true }
+            || await tailscale.StatusAsync(ct).ConfigureAwait(false) is { State: "running", DnsName: { } name }
+                && made.Host.Equals(AddressOf(name), StringComparison.OrdinalIgnoreCase);
+        var share = await tailscale.ShareAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
+        if (share == TailscaleShare.Ours)
+        {
+            await tailscale.StopServingAsync(TailscaleCli.PagesPort, ct).ConfigureAwait(false);
+            share = await tailscale.ShareAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
+        }
+        return share == TailscaleShare.Free && !there ? TailscaleShare.Unknown : share;
+    }
+
     internal static readonly TimeSpan LookAgain = TimeSpan.FromMinutes(1);
 
     /// <summary>
@@ -197,21 +217,29 @@ internal sealed class PhonePagesSwitch
     /// </summary>
     internal static async Task TakeBackAsync(TailscaleCli tailscale, string choicePath, TimeProvider time, CancellationToken ct)
     {
-        while (PhonePagesChoice.Read(choicePath) is { Shared: true } made)
+        while (true)
         {
-            var share = await tailscale.ShareAsync(TailscaleCli.PagesPort, made.Port, ct).ConfigureAwait(false);
-            if (share == TailscaleShare.Ours)
+            try
             {
-                await tailscale.StopServingAsync(TailscaleCli.PagesPort, ct).ConfigureAwait(false);
-                share = await tailscale.ShareAsync(TailscaleCli.PagesPort, made.Port, ct).ConfigureAwait(false);
+                var made = PhonePagesChoice.Read(choicePath);
+                // Turned off meanwhile, or not ours. A file that is there and cannot be read now is read again.
+                if (made is { Shared: false } || (made is null && !File.Exists(choicePath))) return;
+                if (made is not null)
+                {
+                    var share = await EndOursAsync(tailscale, choicePath, made.Port, ct).ConfigureAwait(false);
+                    if (share == TailscaleShare.Taken) return;
+                    if (share == TailscaleShare.Free)
+                    {
+                        DiagnosticLog.Log($"[RemoteAccess] the web host does not have 127.0.0.1:{made.Port}: the pages are not shared any more");
+                        // Unless the user turned it off, or on again, meanwhile.
+                        if (PhonePagesChoice.Read(choicePath) == made) (made with { Shared = false, Closed = true }).Write(choicePath);
+                        return;
+                    }
+                }
             }
-            if (share == TailscaleShare.Taken) return;
-            if (share == TailscaleShare.Free)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                DiagnosticLog.Log($"[RemoteAccess] the web host does not have 127.0.0.1:{made.Port}: the pages are not shared any more");
-                // Unless the user turned it off, or on again, meanwhile.
-                if (PhonePagesChoice.Read(choicePath) == made) (made with { Shared = false, Closed = true }).Write(choicePath);
-                return;
+                DiagnosticLog.Log($"[RemoteAccess] taking the share of the pages back: {ex.GetType().Name}");
             }
             await Task.Delay(LookAgain, time, ct).ConfigureAwait(false);
         }
@@ -222,9 +250,10 @@ internal sealed class PhonePagesSwitch
     private static readonly string Taken = $"Port {TailscaleCli.PagesPort} of your tailnet address is already used for something else, so nothing was changed.";
 
     /// <summary>The web host as it was before, and what to add to the answer when it did not come back.</summary>
-    private async Task<string> UndoAsync(bool restart, CancellationToken ct)
+    /// <param name="forget">Nothing of ours is shared. Else the record stays, and with it the web host's own tries to end the share.</param>
+    private async Task<string> UndoAsync(bool restart, CancellationToken ct, bool forget = true)
     {
-        File.Delete(_choicePath);
+        if (forget) File.Delete(_choicePath);
         if (!restart) return "";
         var (host, _) = await _restart(ct).ConfigureAwait(false);
         return host is null ? " The web host is not running now: press Start the web host." : "";

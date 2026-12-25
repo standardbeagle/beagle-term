@@ -24,8 +24,9 @@ public sealed class PhonePagesSwitchTests : IDisposable
     // What the machine is like.
     private JsonObject? _serve;
     private WebHostInfo? _host = new(1, 5290, "http://127.0.0.1:5290/");
-    private bool _serveFails, _offFails, _statusFails, _portIsTaken, _ruleAtRest = true;
+    private bool _serveFails, _offFails, _statusFails, _notConnected, _portIsTaken, _ruleAtRest = true;
     private int _failedStarts;
+    private string _name = Dns;
 
     public PhonePagesSwitchTests()
     {
@@ -54,7 +55,10 @@ public sealed class PhonePagesSwitchTests : IDisposable
         switch (string.Join(' ', args))
         {
             case "serve status --json":
-                answer = _statusFails ? (1, "") : (0, _serve?.ToJsonString() ?? "null");
+                answer = _statusFails ? (1, "") : (0, _notConnected ? "null" : _serve?.ToJsonString() ?? "null");
+                break;
+            case "status --json":
+                answer = (0, _notConnected ? """{"BackendState":"Starting"}""" : $$"""{"BackendState":"Running","Self":{"DNSName":"{{_name}}."}}""");
                 break;
             case "serve --bg --https=8444 http://127.0.0.1:5291":
                 Assert.True(PhonePagesChoice.Read(Choice)?.Shared, "shared before it is on record");
@@ -255,6 +259,51 @@ public sealed class PhonePagesSwitchTests : IDisposable
         time.Advance(PhonePagesSwitch.LookAgain);
         await done.WaitAsync(TestTimeouts.HangToken().Token);
         Assert.Equal("closed", await StateAsync());
+    }
+
+    /// <summary>Such a tailscale says that it shares nothing, and has the share again later.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATailscaleThatIsNotConnected_OrIsSomebodyElses_DoesNotCountAsNotShared(bool notConnected)
+    {
+        await SharedAndThePortTakenAsync();
+        var serve = _serve;
+        if (notConnected) _notConnected = true;
+        else (_serve, _name) = (null, "box.other.ts.net");
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var done = TakeBackAsync(time);
+        Assert.NotNull(await _switch.TurnOffAsync(default));
+        Assert.True(PhonePagesChoice.Read(Choice)!.Shared);
+        Assert.False(done.IsCompleted);
+
+        (_notConnected, _serve, _name) = (false, serve, Dns);
+        time.Advance(PhonePagesSwitch.LookAgain);
+        await done.WaitAsync(TestTimeouts.HangToken().Token);
+        Assert.False(SharedByUs);
+        Assert.Equal("closed", await StateAsync());
+    }
+
+    [Fact]
+    public async Task TurningOn_WithoutThePort_KeepsTheRecordOfAShareThatStays()
+    {
+        await SharedAndThePortTakenAsync();
+        _offFails = true;
+        Assert.Contains("still shared", await _switch.TurnOnAsync(Dns, default));
+        Assert.True(SharedByUs);
+        Assert.True(PhonePagesChoice.Read(Choice)!.Shared);
+        _offFails = false;
+        await TakeBackAsync();
+        Assert.False(SharedByUs);
+    }
+
+    [Fact]
+    public async Task AShareMadeByHand_IsOursAfterTheClick()
+    {
+        _ruleAtRest = false;
+        _serve = Share($"http://127.0.0.1:{Port}");
+        Assert.Null(await _switch.TurnOnAsync(Dns, default));
+        Assert.True(PhonePagesChoice.Read(Choice)!.Shared);
     }
 
     [Fact]
