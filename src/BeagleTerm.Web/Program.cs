@@ -21,6 +21,8 @@ internal static class Program
             return 0;
         }
 
+        BeagleTerm.Utilities.WallClock.Note();
+
         // Out of the install directory: a working directory inside it pins it against the next install.
         BeagleTerm.Utilities.LaunchDirectory.LeaveInstallDirectory();
 

@@ -58,6 +58,89 @@ describe('bridge client', () => {
     await expect(p).rejects.toThrow('The panel was closed');
   });
 
+  describe('when the page is replaced', () => {
+    const says = (m: Record<string, unknown>) => ({ __bt: 1, ...m });
+    const setup = () => {
+      const posted: Record<string, unknown>[] = [];
+      const onEvent = vi.fn();
+      const client = createBridgeClient((m) => posted.push(m), onEvent);
+      const start = (doc: string) => {
+        client.handleMessage(says({ event: 'start', doc }));
+        return posted.at(-1)!.id as number; // the hello
+      };
+      return { posted, onEvent, client, start };
+    };
+    const replaced = /replaced before it answered/;
+
+    it('a command the old page had fails at once, not after its whole time', async () => {
+      const { client, start } = setup();
+      const p = client.call('eval', {}, 62_000);
+      client.handleMessage(says({ got: 1, doc: 'old' }));
+      client.handleMessage(says({ got: start('new'), doc: 'new' }));
+      await expect(p).rejects.toThrow(replaced);
+    });
+
+    it('a command that arrived between the pages fails too', async () => {
+      const { client, start } = setup();
+      const p = client.call('eval', {}, 62_000);
+      client.handleMessage(says({ got: start('new'), doc: 'new' }));
+      await expect(p).rejects.toThrow(replaced);
+    });
+
+    it('a command the new page has is left to its answer, however early it was sent', async () => {
+      const { client, start } = setup();
+      const p = client.call('wait_for', {});
+      const hello = start('new');
+      client.handleMessage(says({ got: 1, doc: 'new' }));
+      client.handleMessage(says({ got: hello, doc: 'new' }));
+      client.handleMessage(says({ id: 1, ok: true, result: 'there' }));
+      await expect(p).resolves.toBe('there');
+    });
+
+    it('a command sent after the hello is not judged by it', async () => {
+      const { client, start } = setup();
+      const hello = start('new');
+      const p = client.call('text', {});
+      client.handleMessage(says({ got: hello, doc: 'new' }));
+      client.handleMessage(says({ id: hello + 1, ok: true, result: 'hi' }));
+      await expect(p).resolves.toBe('hi');
+    });
+
+    it('a page replaced before it had its hello judges nothing; the next one does', async () => {
+      const { client, start } = setup();
+      const p = client.call('text', {});
+      const settled = vi.fn();
+      p.catch(settled);
+      const first = start('second');
+      const next = start('third');
+      client.handleMessage(says({ got: first, doc: 'second' }));
+      await Promise.resolve();
+      expect(settled).not.toHaveBeenCalled();
+      client.handleMessage(says({ got: next, doc: 'third' }));
+      await expect(p).rejects.toThrow(replaced);
+    });
+
+    it('a hello meant for one page and heard by the next judges nothing', async () => {
+      const { client, start } = setup();
+      const p = client.call('text', {});
+      const first = start('second');
+      const next = start('third');
+      client.handleMessage(says({ got: 1, doc: 'third' }));
+      client.handleMessage(says({ got: first, doc: 'third' }));
+      client.handleMessage(says({ got: next, doc: 'third' }));
+      client.handleMessage(says({ id: 1, ok: true, result: 'hi' }));
+      await expect(p).resolves.toBe('hi');
+    });
+
+    it('keeps its own messages to itself', () => {
+      const { client, start, onEvent } = setup();
+      const hello = start('new');
+      expect(client.handleMessage(says({ got: hello, doc: 'new' }))).toBe(true);
+      expect(client.handleMessage(says({ id: hello, ok: true, result: { ok: true } }))).toBe(true);
+      expect(onEvent).not.toHaveBeenCalled();
+    });
+  });
+
   it('rejects when the frame cannot be posted to', async () => {
     const client = createBridgeClient(() => { throw new Error('not showing'); }, () => {});
     await expect(client.call('text', {})).rejects.toThrow('not showing');

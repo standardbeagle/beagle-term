@@ -21,6 +21,8 @@
 </script>
 
 <script lang="ts">
+  import { turnInView } from '$lib/utils/turn-in-view';
+
   interface Props {
     state: OrbState;
     /**
@@ -35,6 +37,7 @@
   }
 
   let { state, flow = false, halo = false, size = 12 }: Props = $props();
+  const turning = $derived((flow && state === 'working') || state === 'background');
 </script>
 
 <!--
@@ -53,6 +56,7 @@
   viewBox="0 0 12 12"
   aria-hidden="true"
   focusable="false"
+  {@attach turning && turnInView}
 >
   {#if state === 'needs'}
     <circle cx="6" cy="6" r="5.75" fill="currentColor" />

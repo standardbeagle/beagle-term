@@ -404,7 +404,7 @@ export interface PlannedItem {
   priority: Word<'urgent' | 'high' | 'normal' | 'low'>;
   state: string;
   startedAt: number | null;
-  /** Its place in the line, 1 first; null once it has started. */
+  /** Its place in the line, 1 first; null once it has started, and while it is paused. */
   place: number | null;
   starts: LikelyRange | null;
   ends: LikelyRange | null;
