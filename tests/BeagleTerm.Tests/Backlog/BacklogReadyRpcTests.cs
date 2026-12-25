@@ -106,7 +106,14 @@ public sealed class BacklogReadyRpcTests : IDisposable
         // Answered, and this host has no planner: an agent may send the plan that follows from it, but not over the next question.
         Assert.Equal("question", Item(await CallAsync("backlog.setPlan", new { id, revision = 2, plan = asks })).GetProperty("planning").GetProperty("why").GetProperty("code").GetString());
         Assert.Equal("question", Reason(await CallAsync("backlog.setPlan", new { id, revision = 3, plan = Plan("src") })));
-        await CallAsync("backlog.answerPlan", new { id, revision = 3, answers = answer.answers }, window: true);
+        var planning = Item(await CallAsync("backlog.answerPlan", new { id, revision = 3, answers = answer.answers }, window: true)).GetProperty("planning");
+        Assert.True(planning.GetProperty("answered").GetBoolean());
+        Assert.Contains("You answered", planning.GetProperty("why").GetProperty("text").GetString());
+
+        // With a planner the answer went to that one.
+        _service.PlanWriter = new SlowWriter(new TaskCompletionSource<PlanAnswer>());
+        Assert.Equal("question", Reason(await CallAsync("backlog.setPlan", new { id, revision = 4, plan = Plan("src") })));
+        _service.PlanWriter = null;
         Assert.Equal("ready", Item(await CallAsync("backlog.setPlan", new { id, revision = 4, plan = Plan("src") })).GetProperty("state").GetString());
     }
 

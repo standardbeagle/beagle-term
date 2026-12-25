@@ -106,6 +106,14 @@ describe('what a row offers', () => {
   it.each([['question', ['answer']], ['held', ['go-on']], ['no-plan', ['plan']], ['keeps-changing', ['plan']], ['code-changed', []], ['overlaps', ['see-plan']], ['a-later-code', ['see-plan']]])('an entered item kept by %s', (code, want) => {
     expect(acts(entered(code, 'x', { plan: PLAN }))).toEqual(want);
   });
+  it('an answered question is not asked again while its new plan is still to come', () => {
+    const [said, plan] = ['You answered; it waits for a new plan', { ...PLAN, questions: ['Keep it?'] }];
+    const waits = entered('question', said, { plan, asked: true, answered: true });
+    expect(acts(waits)).toEqual(['see-plan']);
+    expect(rowNote(row(waits), NOW, false)).toEqual({ text: said, tone: 'quiet' });
+    // Half answered, or the plan made from it failed: the user can still say something.
+    for (const p of [{ asked: true }, { answered: true }]) expect(acts(entered('question', 'x', { plan, ...p }))).toEqual(['answer']);
+  });
   it('one that ended can be tried again from the window only', () => {
     const f = item('f', { state: 'failed' });
     expect(partOf(f)).toBe('failed');

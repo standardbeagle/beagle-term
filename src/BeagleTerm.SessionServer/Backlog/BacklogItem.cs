@@ -88,10 +88,13 @@ internal sealed record BacklogItem
     /// <summary>The user asked for its plan: it goes first, and past every limit.</summary>
     public DateTime? PlanAskedAt { get; init; }
 
-    /// <summary>The user answered every question of the plan, and no plan was written since. One that asks the same again is not answered.</summary>
+    /// <summary>The user answered every question of this plan. What they told an earlier one does not count, also where the words are the same.</summary>
     [JsonIgnore]
-    public bool QuestionsAnswered => PlanAskedAt is not null && Plan is { } plan
-        && plan.Questions.All(q => PlanAnswers?.Any(a => a.Question == q) == true);
+    public bool PlanAnswered => Plan is { Questions.Count: > 0 } plan
+        && plan.Questions.All(q => PlanAnswers?.Any(a => a.Question == q && a.ToPlan == plan.Revision) == true);
+    /// <summary>They did, and the plan that follows from it is still to be written.</summary>
+    [JsonIgnore]
+    public bool QuestionsAnswered => PlanAskedAt is not null && PlanAnswered;
     /// <summary>Counts every change of the task, its plan or the answers to it: whoever writes a plan names the one it began from.</summary>
     public int PlanRevision { get; init; }
     public IReadOnlyList<PlanReply>? PlanAnswers { get; init; }

@@ -86,6 +86,8 @@ A client or an agent may also send a plan, and it goes through the same rule. Wh
   (`accounts.outlook`). A host that can't tell goes on.
 - A second and third plan at the same time are written only where a capacity provider measures free room.
 - Only a plan with an open question comes to the user, under "Needs you" (`project.attention`). The answer goes to the planner, which plans the item again at once.
+  Where a host has no planner, an agent may send the next plan (`backlog.setPlan`) once every question of the last one is answered. An answer counts for the plan that asked,
+  not for a later one with the same words. A plan asks 20 questions at most.
 - An urgent item is planned at once, ahead of everything and without waiting for room. It never starts without a plan.
 - "Plan now" is outside every limit.
 - "Plan again" does the same for a ready item. It is Entered until the new plan is stored; when none comes, the old one counts again.
