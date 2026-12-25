@@ -6,7 +6,7 @@ using Microsoft.Data.Sqlite;
 namespace BeagleTerm.Store;
 
 /// <summary>
-/// Copies of a database for the day it is damaged: one a day, the newest three kept, each checked before it counts. Made
+/// Copies of a database for the day it is damaged: one a day and one before its schema changes, the newest three kept, each checked before it counts. Made
 /// with SQLite's own backup, so what is still in the WAL is in them. A copy that fails never pushes a good one out, and nor does
 /// a copy of another store: one that was started new in the place of a lost one, by whichever build, must not age out the
 /// copies of what was lost.
@@ -25,6 +25,13 @@ public static class StoreCopies
         path = Path.GetFullPath(path);
         // A copy from the future (the clock was wrong) counts for nothing.
         if (NewestFirst(path, now).Select(TakenAt).Any(t => t <= now && now - t < Every)) return Outcome.NotDue;
+        return Take(path, now, log, free);
+    }
+
+    /// <summary>A copy now, whatever the day's says: before something changes the database for good (its schema).</summary>
+    internal static Outcome Take(string path, DateTimeOffset now, Action<string> log, Func<long>? free = null)
+    {
+        path = Path.GetFullPath(path);
         var temp = $"{path}.copying-{Environment.ProcessId}";
         try
         {
@@ -32,7 +39,7 @@ public static class StoreCopies
             var need = Length(path) + Length(path + "-wal");
             if (!new DiskRoom(path, free).HasRoomFor(need, out var room))
             {
-                log($"no copy of {path} today: it needs {DiskRoom.Describe(need, room)}");
+                log($"no copy of {path} now: it needs {DiskRoom.Describe(need, room)}");
                 return Outcome.NoRoom;
             }
             using (var from = StoreCheck.Connect(path, SqliteOpenMode.ReadWrite))

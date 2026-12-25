@@ -31,12 +31,14 @@ public sealed partial class SessionStore : IDisposable
     /// </summary>
     /// <param name="everyPage">Read all of it, however large.</param>
     /// <param name="mayBeNew">See <see cref="StoreCheck.Run"/>.</param>
-    internal static SessionStore OpenVerified(string dbPath, bool everyPage, bool mayBeNew) => new(dbPath, verify: true, everyPage, mayBeNew);
+    /// <param name="log">Given, a database whose schema is about to change is copied first (<see cref="StoreCopies"/>), and what came of it said here.</param>
+    internal static SessionStore OpenVerified(string dbPath, bool everyPage, bool mayBeNew, Action<string>? log = null) =>
+        new(dbPath, verify: true, everyPage, mayBeNew, log);
 
     /// <summary>This process uses the file: nobody moves it aside meanwhile.</summary>
     private readonly IDisposable? _hold;
 
-    private SessionStore(string dbPath, bool verify, bool everyPage, bool mayBeNew)
+    private SessionStore(string dbPath, bool verify, bool everyPage, bool mayBeNew, Action<string>? log = null)
     {
         var dir = Path.GetDirectoryName(dbPath);
         if (dir is not null && !Directory.Exists(dir))
@@ -76,7 +78,7 @@ public sealed partial class SessionStore : IDisposable
             Configure();
             // Whether another program holds the write lock.
             if (verify) Execute("BEGIN IMMEDIATE; ROLLBACK");
-            RunMigrations();
+            RunMigrations(log is null ? null : () => StoreCopies.Take(dbPath, DateTimeOffset.UtcNow, log));
             if (verify) StoreCheck.KeepWalOnClose(_connection, false);
         }
         catch
@@ -1007,7 +1009,8 @@ public sealed partial class SessionStore : IDisposable
         }
     }
 
-    private void RunMigrations()
+    /// <param name="copy">Taken before the first change to a database that has content. One that fails (no room) stops nothing: it says so in the log.</param>
+    private void RunMigrations(Action? copy)
     {
         Execute("""
             CREATE TABLE IF NOT EXISTS schema_version (
@@ -1025,6 +1028,8 @@ public sealed partial class SessionStore : IDisposable
         // query happens to run first. Say what is actually wrong, with both numbers.
         if (currentVersion > LatestSchemaVersion)
             throw new SessionStoreSchemaTooNewException(currentVersion, LatestSchemaVersion);
+        // No older build can read it afterwards, so the copy is the only way back.
+        if (currentVersion > 0 && currentVersion < LatestSchemaVersion) copy?.Invoke();
 
         foreach (var (version, sql) in Migrations)
         {

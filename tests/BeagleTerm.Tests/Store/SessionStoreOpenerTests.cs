@@ -339,6 +339,31 @@ public sealed class SessionStoreOpenerTests : IDisposable
     }
 
     [Fact]
+    public void AnOlderDatabase_IsCopiedBeforeItsSchemaChanges_WhateverTheDailyCopySays_AndOnlyThen()
+    {
+        using var old = SessionStoreFixture.AtSchemaVersion(23);
+        Assert.Equal(StoreCopies.Outcome.Copied, StoreCopies.TakeIfDue(old.DbPath, DateTimeOffset.UtcNow.AddHours(-1), _log.Add));
+
+        SessionStoreOpener.Open(old.DbPath, "saved desktops", null, _log.Add).Store.Dispose();
+        var copies = StoreCopies.NewestFirst(old.DbPath);
+        Assert.Equal(2, copies.Count);
+        Assert.Equal(23, Version(copies[0]));
+        Assert.Equal(SessionStore.LatestSchemaVersion, Version(old.DbPath));
+
+        SessionStoreOpener.Open(old.DbPath, "saved desktops", null, _log.Add).Store.Dispose();
+        Assert.Equal(2, StoreCopies.NewestFirst(old.DbPath).Count);
+
+        static long Version(string file)
+        {
+            using var c = new SqliteConnection($"Data Source={file};Pooling=False;Mode=ReadOnly");
+            c.Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "SELECT MAX(version) FROM schema_version";
+            return (long)cmd.ExecuteScalar()!;
+        }
+    }
+
+    [Fact]
     public void ACopy_IsSkippedWhenTheDiskIsShort_AndNoGoodOneIsLostToADamagedFile()
     {
         Make("a");

@@ -52,7 +52,7 @@ public static class SessionStoreOpener
         // Twice: the first look may find a damaged file or a half-finished move, the second opens what replaced it.
         for (var last = false; ; last = true)
         {
-            var failure = TryOpen(path, replaced: last, out var store);
+            var failure = TryOpen(path, replaced: last, log, out var store);
             if (failure is null) return (store!, Untold(path));
             var cause = failure is UnfinishedMoveException ? StoreFaultCause.Damaged : StoreFault.CauseOf(failure, path);
             if (cause != StoreFaultCause.Damaged) throw new StoreUnavailableException(cause, path, what, failure);
@@ -81,7 +81,7 @@ public static class SessionStoreOpener
         }
     }
 
-    private static Exception? TryOpen(string path, bool replaced, out SessionStore? store)
+    private static Exception? TryOpen(string path, bool replaced, Action<string> log, out SessionStore? store)
     {
         store = null;
         try
@@ -93,7 +93,7 @@ public static class SessionStoreOpener
             // Copies prove there was a store. Once they have been tried and none was good, there is only a new one.
             var mayBeNew = replaced || StoreCopies.NewestFirst(path).Count == 0;
             if (!mayBeNew && StoreCheck.IsGone(path)) return new StoreDamagedException("the file is gone or empty, and there are copies of it");
-            store = SessionStore.OpenVerified(path, everyPage: File.Exists(SuspectNoteOf(path)), mayBeNew);
+            store = SessionStore.OpenVerified(path, everyPage: File.Exists(SuspectNoteOf(path)), mayBeNew, log);
             // It is sound, and nobody stages a copy while this store holds the file: what is left of an earlier repair goes.
             foreach (var left in new[] { SuspectNoteOf(path), StagedOf(path), StagedOf(path) + ".part", NoteOf(path) + ".tmp" }) Drop(left);
             return null;
