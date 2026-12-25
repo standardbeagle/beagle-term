@@ -398,8 +398,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// </summary>
     internal void FileAnswers(string ownerId, string? id = null)
     {
-        foreach (var r in Surfaces.Unfiled(ownerId))
-            if ((id is null || r.Id == id) && (id is not null || r.Placement != "pinned")) File(r); // a pinned one stays, and files it when it closes
+        foreach (var r in Surfaces.TakeUnfiled(ownerId, id)) File(r);
     }
 
     private void File(SurfaceRecord r)

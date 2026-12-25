@@ -465,11 +465,19 @@ internal sealed class SurfaceStore
         lock (_lock) return _closedAnswered.Contains(KeyOf(ownerProcessId, id));
     }
 
-    /// <summary>An owner's surfaces that have a press no post has yet.</summary>
-    internal IReadOnlyList<SurfaceRecord> Unfiled(string ownerProcessId)
+    /// <summary>
+    /// An owner's surfaces (or only <paramref name="id"/>) with a press no post has yet, for the caller to file. They count as filed from
+    /// here on, so a page that closes itself at this moment does not file the same answer again.
+    /// </summary>
+    internal IReadOnlyList<SurfaceRecord> TakeUnfiled(string ownerProcessId, string? id = null)
     {
         lock (_lock)
-            return _owners.TryGetValue(ownerProcessId, out var o) ? [.. o.Surfaces.Values.Where(r => !r.Published && r.Chosen is { Filed: false })] : [];
+        {
+            if (!_owners.TryGetValue(ownerProcessId, out var o)) return [];
+            List<SurfaceRecord> taken = [.. o.Surfaces.Values.Where(r => !r.Published && r.Chosen is { Filed: false } && (id is null || r.Id == id))];
+            foreach (var r in taken) o.Surfaces[r.Id] = r with { Chosen = r.Chosen! with { Filed = true } };
+            return taken;
+        }
     }
 
     /// <summary>Some answered surface's time is over (<see cref="Posts.AnswerDelivery.CloseAnswered"/>). Outside the locks.</summary>

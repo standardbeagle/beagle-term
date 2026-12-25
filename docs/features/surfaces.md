@@ -106,6 +106,7 @@ The daemon closes a surface two minutes after its answer (`surface.removed {reas
 last redraw between rounds or as finished. Whether its terminal still runs an agent makes no difference. Answered means: submitted
 while its emitter waited on it, or one of its declared `event` buttons pressed. What was asked and answered stays as its post; a
 press nobody waited for, or a changed answer, gets its post when the page closes, is dismissed, or ends with its terminal.
+When its emitter posts the next page under the same id first, that press was a control or one step of several: the emitter heard it, and it gets no post.
 An action a frame raises without declaring it is a control, and closes nothing unless its emitter waited on the page.
 
 - It stays when it asks anew: posted with something else, waited on again, or the answer changed (its time starts again).

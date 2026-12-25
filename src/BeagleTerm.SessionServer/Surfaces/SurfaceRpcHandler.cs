@@ -1029,11 +1029,12 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         if (asks is not null && Store.Get(owner.Id, surfaceId!) is { } asked && !UserConsent.IsConsent(asked))
         {
             Store.Asks(owner.Id, surfaceId!, () => NewReview(owner));
-            if (Store.ClosedAnswered(owner.Id, surfaceId!)) { await ClosedItselfAsync(client, request, ct); return; }
             // Waiting on it is the daemon's proof it asks: it is a post now, in its project's queue.
             if (Store.Get(owner.Id, surfaceId!) is { Review: { State: SurfaceReview.Pending } review } waited)
                 Delivery.Opened(waited, review.Cwd, review.Repo, owner.Process.LaunchCwd);
         }
+        // It closed since it was looked at above, before this wait could ask anew.
+        if (surfaceId is not null && Store.ClosedAnswered(owner.Id, surfaceId)) { await ClosedItselfAsync(client, request, ct); return; }
         // Keyed by the surface: the answer settles it (Delivery → SettleUserWait) the moment it is recorded, so a
         // long-poll that outlives it (a second wait on this surface, a caller gone mid-poll) no longer counts.
         var userWait = asks is not null ? owner.Process.BeginUserWait(surfaceId!, asks) : null;

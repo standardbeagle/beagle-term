@@ -160,12 +160,15 @@ public class AnsweredPageTests
     public void APress_IsFiledOnce_WhenItsTerminalEndsFirst()
     {
         var rig = new Rig();
-        rig.Post();
+        rig.Post(placement: "pinned"); // it stays up, and closes later
         rig.Press();
+        rig.Now += Soon;
+        var due = Assert.Single(rig.Store.AnsweredDue());
         rig.Delivery.FileAnswers(Owner);
+        Assert.False(rig.Store.CloseAnswered(due, () => Assert.Fail("filed twice")));
         rig.Store.OwnerGone(Owner);
+        Assert.Equal(1, rig.Delivery.CloseAnswered());
         Assert.Equal("yes", Assert.Single(rig.Delivery.Posts.List()).Answer!.ActionId);
-        Assert.Equal(0, rig.CloseAfter(Soon));
     }
 
     [Fact]
