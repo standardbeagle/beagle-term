@@ -110,7 +110,10 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         Store.Changed = p =>
         {
             if (p.Round is not null) RoundChanged?.Invoke(p);
-            Feed.Publish("post.changed", new Dictionary<string, object?> { ["post"] = Store.Wire(p, withHtml: false, withData: p.InQueue) });
+            // As it stands, not as this change made it: of two at once the one made first may be said last, and every window
+            // would go on showing it (an answered question as open). One that is gone since is said by Removed.
+            Feed.Publish("post.changed", () => Store.Get(p.Id) is { } now
+                ? new Dictionary<string, object?> { ["post"] = Store.Wire(now, withHtml: false, withData: now.InQueue) } : null);
             if (p.Surface is not null) return;
             if (p.InQueue) Broadcast(_noticeSubscribers, "notice.changed", new { notice = Store.Wire(p, withHtml: false) });
             else Broadcast(_noticeSubscribers, "notice.removed", new { ids = new[] { p.Id }, reason = p.State == Post.Withdrawn ? "withdrawn" : "dismissed" });
@@ -682,15 +685,14 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         }
         var timeout = request.GetParam("timeoutMs") is { ValueKind: JsonValueKind.Number } t && t.TryGetDouble(out var ms) && ms > 0
             ? TimeSpan.FromMilliseconds(Math.Min(ms, MaxWait.TotalMilliseconds)) : MaxWait;
-        if (Settled(post) is { } already)
+        if (Outcome(post) is { } already)
         {
-            await client.ReplyAsync(request, already, ct);
+            await GiveAsync(client, request, post, already, null, ct);
             return;
         }
         if (!post.InQueue || post.State is Post.Dismissed or Post.Withdrawn)
         {
-            Drain(post);
-            await RefuseAsync(client, request, "The notice was dismissed", new { reason = "dismissed" }, ct);
+            await GiveAsync(client, request, post, null, null, ct);
             return;
         }
         var tcs = new TaskCompletionSource<Post>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -703,22 +705,23 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         try
         {
             // An answer that landed between the read above and the waiter's registration.
-            if (Store.Get(id) is { } now && (Settled(now) is not null || !now.InQueue)) tcs.TrySetResult(now);
+            if (Store.Get(id) is { } now && (Outcome(now) is not null || !now.InQueue)) tcs.TrySetResult(now);
             var settled = await tcs.Task.WaitAsync(timeout, ct);
-            if (Settled(settled) is { } reply)
-            {
-                answered = true;
-                await client.ReplyAsync(request, reply, ct);
-            }
-            else
-            {
-                Drain(settled);
-                await RefuseAsync(client, request, "The notice was dismissed", new { reason = "dismissed" }, ct);
-            }
+            var reply = Outcome(settled);
+            answered = reply is not null;
+            await GiveAsync(client, request, settled, reply, Leave, ct);
         }
         catch (TimeoutException)
         {
-            await client.ReplyAsync(request, new { timedOut = true }, ct);
+            // No answer is left to this wait from here on; one that was, until now, is on the post already.
+            Leave();
+            if (Store.Get(id) is { } late && (Outcome(late) is not null || !late.InQueue))
+            {
+                var reply = Outcome(late);
+                answered = reply is not null;
+                await GiveAsync(client, request, late, reply, null, ct);
+            }
+            else await client.ReplyAsync(request, new { timedOut = true }, ct);
         }
         catch (TaskCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -726,29 +729,56 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         }
         finally
         {
-            lock (list) list.Remove(tcs);
+            Leave();
             endUserWait?.Invoke(answered);
+        }
+
+        void Leave() { lock (list) list.Remove(tcs); }
+    }
+
+    /// <summary>
+    /// Writes a wait's outcome, or that the notice was dismissed (<paramref name="outcome"/> null). What is queued under the post is
+    /// taken only when somebody read the reply: a wait outlives the connection that asked (a command line that was stopped, an agent
+    /// that gave up), and the answer was then counted as heard and its message withdrawn, though it reached nobody. It is mailed instead, as with no wait, once this
+    /// one no longer counts as open (<paramref name="leave"/>). Model: tests/Statewalk/models/checked/answer-after-the-wait.kdl.
+    /// </summary>
+    private async Task GiveAsync(ServerClient client, JsonRpcRequest request, Post post, object? outcome,
+        Action? leave, CancellationToken ct)
+    {
+        // Asked before the write: a client that has read its reply may close at once.
+        var heard = client.IsLiveHolder;
+        // Before the write too: whoever reads the reply and then its mail is not told the same thing twice.
+        var given = heard && post.Surface is null && post.From.ProcessId is { } asker ? Delivery.Surfaces.Giving(asker, post.AnswerThread) : null;
+        try
+        {
+            if (heard && outcome is null) await RefuseAsync(client, request, "The notice was dismissed", new { reason = "dismissed" }, ct);
+            else if (heard) await client.ReplyAsync(request, outcome!, ct);
+        }
+        catch { heard = false; throw; }
+        finally
+        {
+            if (heard && !client.IsFaulted)
+            {
+                given?.Heard();
+                Drain(post);
+            }
+            else
+            {
+                leave?.Invoke();
+                given?.Lost();
+                if (post.From.ProcessId is { } owner) Delivery.Surfaces.NotHeard(owner, post.AnswerThread);
+            }
         }
     }
 
     /// <summary>
-    /// What a wait returns for a post the user has acted on — its answer (whose queued event is then taken, so a post
-    /// that is not a surface's is heard once), else the action pressed — or null while there is neither.
+    /// What a wait returns for a post the user has acted on — its answer, else the action pressed — or null while there is
+    /// neither. <see cref="GiveAsync"/> then takes what is queued for it, so a post that is not a surface's is heard once.
     /// </summary>
-    private object? Settled(Post n)
-    {
-        if (n.Answer is { } a)
-        {
-            Drain(n);
-            return new { actionId = a.ActionId ?? "answer", answer = PostAsks.AnswerWire(n, a), at = a.At };
-        }
-        if (n.Pressed is { } p)
-        {
-            Drain(n);
-            return new { actionId = p.ActionId, at = p.At };
-        }
-        return null;
-    }
+    private static object? Outcome(Post n) =>
+        n.Answer is { } a ? new { actionId = a.ActionId ?? "answer", answer = PostAsks.AnswerWire(n, a), at = a.At }
+        : n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At }
+        : null;
 
     /// <summary>Takes back what is queued under a post's thread, unread, once its poster was told the outcome: never a surface's, which its emitter reads itself.</summary>
     /// <summary>Whether a round's own wait is open on a post (<c>ProgramQuestionService</c>).</summary>

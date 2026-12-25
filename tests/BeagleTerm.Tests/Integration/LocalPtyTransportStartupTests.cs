@@ -134,7 +134,7 @@ public class LocalPtyTransportStartupTests
         });
 
         // Start draining ReaderStream in the background so the pipe never backs up.
-        var accumulated = new StringBuilder();
+        var accumulated = new TextCollector();
         var markerFound = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var readCts = TestTimeouts.HangToken();
 
@@ -147,8 +147,7 @@ public class LocalPtyTransportStartupTests
                 {
                     var n = await transport.ReaderStream.ReadAsync(buf, readCts.Token);
                     if (n == 0) break;
-                    lock (accumulated)
-                        accumulated.Append(Encoding.UTF8.GetString(buf, 0, n));
+                    accumulated.Append(Encoding.UTF8.GetString(buf, 0, n));
                     if (accumulated.ToString().Contains(marker))
                     {
                         markerFound.TrySetResult();

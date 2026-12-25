@@ -49,7 +49,7 @@
 
   button {
     padding: 0 8px;
-    min-height: 22px;
+    min-height: max(22px, var(--tap));
     font-size: calc(11 * var(--px, 1px));
     color: var(--fg-primary);
     background: transparent;

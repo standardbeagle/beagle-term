@@ -22,6 +22,9 @@
 // Not modelled: two conditions at once other than memory on top of another (unit tests: the worst one is named), which
 // waiting runs the excess keeps out (unit tests: OveruseRule.KeptOut), a raise (only where tman cannot measure the host's
 // load), a busy agent (mailbox now, one typed nudge later), an agent on another host, nested runs, unattributed load.
+//
+// Unprotected (unprotected/overuse.kdl), being over a booking is reason enough to ask, as it was before: statewalk check finds
+// detectNoAgent.
 model "fleet-overuse"
 fixture "runner-a-one-run"
 

@@ -342,6 +342,15 @@ internal sealed class DaemonWireClient : IAsyncDisposable
 
     // ---------------------------------------------------------------- teardown
 
+    /// <summary>
+    /// Closes the connection as a client that ended does: the server reads the end of it, and what it runs for this client goes on.
+    /// <see cref="DisposeAsync"/> also cancels the token the server runs an in-process client's requests under, which no client can.
+    /// </summary>
+    public void HangUp()
+    {
+        lock (_writer) _writer.Dispose();
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;

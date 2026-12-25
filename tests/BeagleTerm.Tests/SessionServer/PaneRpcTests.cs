@@ -848,6 +848,24 @@ public class PaneRpcTests
 
     // ---- the user's window --------------------------------------------------------------------
 
+    /// <summary>After a live upgrade the window attaches its terminals one by one: the leader is its again, the teammate still kept for it.</summary>
+    [Fact]
+    public async Task ATeammateStillKeptForTheWindowThatHoldsTheLeader_IsEndedByItsOwnSession_AndByNobodyElse()
+    {
+        var rig = UserWindowRig();
+        await HoldAsync(rig, "p1", rig.Window);
+        var mate = await SplitAsync(rig);
+        Assert.True(rig.Handler.TryGetLiveProcess("t1", out var teammate));
+        teammate.Pump.Release();
+        teammate.Pump.KeepForWindow();
+        var (stranger, _) = OtherTerminal(rig, rig.Cli, "p10");
+        Assert.NotNull(Reason(await CallAsync(rig, "pane.kill", new { target = mate, caller = stranger })));
+        Assert.False(rig.Ptys["t1"].Killed);
+
+        Assert.Null(Reason(await CallAsync(rig, "pane.kill", new { target = mate, caller = LeaderId(rig) })));
+        Assert.True(rig.Ptys["t1"].Killed);
+    }
+
     /// <summary>The rig with <c>Window</c> declared the user's window, as the GUI declares itself.</summary>
     private static Rig UserWindowRig()
     {

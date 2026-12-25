@@ -663,7 +663,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             : payload.TryGetProperty("answers", out var answers) && answers.ValueKind == JsonValueKind.Object ? new { processId, data, typist, answers }
             : typist is not null ? new { processId, data, typist }
             : new { processId, data };
-        var reply = await _pipeline.CallAsync(bridge, "process.input", rpcParams, scope);
+        // No answer to a write that went out: the program may have it. Without a code the chat took it for not sent, and
+        // asked the user a question the program had the answer to.
+        var reply = await _pipeline.CallAsync(bridge, "process.input", rpcParams, scope, unansweredCode: BridgeRefusals.DeliveryUncertainCode);
         // The daemon's own refusal names the process: the daemon reached it and said no. Its code
         // and holder ride along as the attach path's do, so the chat can say WHY it was not sent.
         if (reply.IsRefused)
