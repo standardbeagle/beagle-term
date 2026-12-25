@@ -35,6 +35,8 @@ internal static class UnixHandles
 
     private const long SysPidfdOpen = 434;      // the same number on x86_64 and aarch64
     private const long SysPidfdSendSignal = 424;
+    private const nuint PidfdGetInfo = (3u << 30) | (64u << 16) | (0xFFu << 8) | 11; // _IOWR(PIDFS_IOCTL_MAGIC, 11, struct pidfd_info)
+    private const ulong PidfdInfoExit = 1 << 3;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct IoVec
@@ -55,6 +57,14 @@ internal static class UnixHandles
         public int Flags;
     }
 
+    /// <summary>The kernel's <c>struct pidfd_info</c> as it first was (64 bytes); later ones only grew.</summary>
+    [StructLayout(LayoutKind.Explicit, Size = 64)]
+    private struct PidfdInfo
+    {
+        [FieldOffset(0)] public ulong Mask;
+        [FieldOffset(60)] public int ExitStatus;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     internal struct UCred
     {
@@ -66,6 +76,7 @@ internal static class UnixHandles
     [DllImport("libc", SetLastError = true)] private static extern nint sendmsg(int fd, ref MsgHdr msg, int flags);
     [DllImport("libc", SetLastError = true)] private static extern nint recvmsg(int fd, ref MsgHdr msg, int flags);
     [DllImport("libc", SetLastError = true)] private static extern long syscall(long number, long a1, long a2, long a3, long a4);
+    [DllImport("libc", SetLastError = true)] private static extern int ioctl(int fd, nuint request, ref PidfdInfo info);
     [DllImport("libc", SetLastError = true)] internal static extern int fcntl(int fd, int cmd, int arg);
     [DllImport("libc", SetLastError = true)] internal static extern int close(int fd);
     [DllImport("libc", SetLastError = true)] internal static extern int dup(int fd);
@@ -83,6 +94,37 @@ internal static class UnixHandles
 
     /// <summary>Signals the process a pidfd names: never a reused pid.</summary>
     internal static int PidfdSendSignal(int pidfd, int signal) => (int)syscall(SysPidfdSendSignal, pidfd, signal, 0, 0);
+
+    /// <summary>What a pidfd can say of how its process ended.</summary>
+    internal enum ExitWord
+    {
+        /// <summary>Not yet: it runs, or it has ended and its parent has not collected it.</summary>
+        NotYet,
+        /// <summary>Its wait status is known.</summary>
+        Told,
+        /// <summary>Never: this kernel tells only the parent (before Linux 6.15).</summary>
+        Never,
+    }
+
+    /// <summary>
+    /// The wait status of the process a pidfd names, asked by whoever holds the pidfd, its parent or not (Linux 6.15+,
+    /// <c>PIDFD_INFO_EXIT</c>). The kernel has it once the process has been collected, and keeps it while the pidfd is open.
+    /// </summary>
+    internal static ExitWord PidfdExitStatus(int pidfd, out int status)
+    {
+        var info = new PidfdInfo { Mask = PidfdInfoExit };
+        int answer;
+        do answer = ioctl(pidfd, PidfdGetInfo, ref info);
+        while (answer != 0 && LastError == EIntr);
+        status = info.ExitStatus;
+        // An older kernel has no such call, or answers that the collected process is gone.
+        if (answer != 0) return ExitWord.Never;
+        return (info.Mask & PidfdInfoExit) != 0 ? ExitWord.Told : ExitWord.NotYet;
+    }
+
+    /// <summary>A wait status as an exit code and the signal, if one ended it: then the code is a shell's, 128 and the signal.</summary>
+    internal static (int Code, int Signal) FromWaitStatus(int status) =>
+        (status & 0x7f) is var signal and not 0 ? (128 + signal, signal) : ((status >> 8) & 0xff, 0);
 
     /// <summary>Whether this kernel has pidfds (5.3+), which an adopted terminal's exit watch needs.</summary>
     internal static bool HasPidfd()

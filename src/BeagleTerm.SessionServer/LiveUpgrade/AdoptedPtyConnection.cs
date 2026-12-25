@@ -17,9 +17,11 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// </para>
 /// <para>
 /// <b>The exit</b> is watched on the pidfd, which the donor opened while it was still the child's
-/// parent (so it names the right process, never a reused pid). This daemon is not that parent, so it
-/// usually cannot collect a status: <c>waitpid</c> answers <c>ECHILD</c> and the code is
-/// <see cref="UnknownExitCode"/>, unless the donor had already collected it (<c>knownExitCode</c>).
+/// parent (so it names the right process, never a reused pid). This daemon is not that parent, so
+/// <c>waitpid</c> answers <c>ECHILD</c>; the pidfd itself says how the program ended, once whoever is the parent (the donor,
+/// or init after it) has collected it (<see cref="UnixHandles.PidfdExitStatus"/>, Linux 6.15). On an older kernel the
+/// code is <see cref="UnknownExitCode"/>, unless the donor had already collected it (<c>knownExitCode</c>). The states are
+/// modelled in tests/Statewalk/models/checked/exit-after-upgrade.kdl.
 /// </para>
 /// <para>
 /// <b>Killing</b> follows Porta.Pty: SIGHUP to the child for <see cref="Kill"/>, the process group with
@@ -31,6 +33,9 @@ internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledg
 {
     /// <summary>The exit code reported when this daemon could not learn it (it is not the child's parent).</summary>
     internal const int UnknownExitCode = -1;
+
+    /// <summary>How long an ended program may stay uncollected before its end is reported without a code: longer than a donor takes to leave.</summary>
+    private static readonly TimeSpan CollectLimit = TimeSpan.FromSeconds(30);
 
     private readonly int _master;
     private readonly int _pidfd;
@@ -98,10 +103,47 @@ internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledg
         {
             ServerLog.Log($"live-upgrade: exit watch of adopted pid {_pid} failed ({ex.GetType().Name}); reporting it exited");
         }
-        MarkExited();
+        int? status;
+        try { status = await AskHowItEndedAsync(_watchStop.Token).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException) { return; } // handed on: the next one asks
+        MarkExited(status);
     }
 
-    private void MarkExited()
+    /// <summary>The wait status the pidfd tells, or null when nobody but the parent is told.</summary>
+    private async Task<int?> AskHowItEndedAsync(CancellationToken ct)
+    {
+        if (_knownExitCode is not null) return null;
+        var since = System.Diagnostics.Stopwatch.GetTimestamp();
+        for (var pause = 1; ; pause = Math.Min(pause * 2, 100))
+        {
+            var status = 0;
+            var word = UnixHandles.ExitWord.Never;
+            // Counted like a master transfer, as SignalChild: the number must not be reissued under the call.
+            WithMaster(_ => (word = UnixHandles.PidfdExitStatus(_pidfd, out status)) == UnixHandles.ExitWord.Told);
+            if (word == UnixHandles.ExitWord.Told) return status;
+            // A child of this process after all is collected by MarkExited; nobody else will.
+            if (word == UnixHandles.ExitWord.Never || IsOwnChild()) return null;
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(since) > CollectLimit)
+            {
+                ServerLog.Log($"live-upgrade: adopted pid {_pid} ended and nobody collected it; reporting it without its code");
+                return null;
+            }
+            await Task.Delay(pause, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Whether this process is its parent (an in-process test, or children adopted back).</summary>
+    private bool IsOwnChild()
+    {
+        try
+        {
+            var stat = File.ReadAllText($"/proc/{_pid}/stat");
+            return int.Parse(stat[(stat.LastIndexOf(')') + 2)..].Split(' ')[1], System.Globalization.CultureInfo.InvariantCulture) == Environment.ProcessId;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; } // collected meanwhile
+    }
+
+    private void MarkExited(int? told = null)
     {
         if (_exited.IsSet) return;
         var code = UnknownExitCode;
@@ -111,8 +153,12 @@ internal sealed class AdoptedPtyConnection : IPtyConnection, IExitStatusKnowledg
         // children back): collect it, so it is not left a zombie and its code is the real one.
         if (UnixHandles.waitpid(_pid, out var status, UnixHandles.WNoHang) == _pid)
         {
-            signal = status & 0x7f;
-            code = signal == 0 ? (status >> 8) & 0xff : 0;
+            (code, signal) = UnixHandles.FromWaitStatus(status);
+            known = true;
+        }
+        else if (told is { } word)
+        {
+            (code, signal) = UnixHandles.FromWaitStatus(word);
             known = true;
         }
         else if (_knownExitCode is { } donorCollected)
