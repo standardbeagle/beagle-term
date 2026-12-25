@@ -96,6 +96,20 @@ public sealed class LostWorkAnswerTests : IDisposable
     [Fact]
     public void AFolderOfAnotherSystem_IsNotCalledGone() => Assert.Equal("unknown", LostWorkAnswer.Look("home/x"));
 
+    /// <summary>On the pool, a look waited behind whatever a busy server had queued, and a folder that is there was called unreachable.</summary>
+    [Fact]
+    public void ALookAtAFolder_DoesNotWaitForThePool()
+    {
+        bool? onPool = null;
+        var folders = LostWorkAnswer.LookAt([_temp.Path], folder =>
+        {
+            onPool = Thread.CurrentThread.IsThreadPoolThread;
+            return LostWorkAnswer.Look(folder);
+        });
+        Assert.False(onPool);
+        Assert.Equal("there", folders[_temp.Path]);
+    }
+
     [Fact]
     public void AnAnnouncedReplace_IsTheLedgersAsBefore()
     {

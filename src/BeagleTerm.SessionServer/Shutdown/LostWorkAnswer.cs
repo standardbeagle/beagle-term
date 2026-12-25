@@ -66,14 +66,18 @@ internal static class LostWorkAnswer
     }
 
     /// <summary>Each folder: <c>there</c>, <c>gone</c>, or <c>unreachable</c> (its drive or share is not there, or does not answer).</summary>
-    private static Dictionary<string, string> LookAt(IEnumerable<string?> folders)
+    /// <remarks>
+    /// Each look has a thread of its own: queued to the pool, it waited out <see cref="FolderWait"/> behind the work of a server
+    /// that has just started, and a shell whose folder was there did not open again.
+    /// </remarks>
+    internal static Dictionary<string, string> LookAt(IEnumerable<string?> folders, Func<string, string>? look = null)
     {
         var looks = folders.OfType<string>().Distinct(StringComparer.Ordinal).ToDictionary(f => f,
-            f => Looks.GetOrAdd(f, f => new(() => Task.Run(() =>
+            f => Looks.GetOrAdd(f, f => new(() => Task.Factory.StartNew(() =>
             {
-                try { return Look(f); }
+                try { return (look ?? Look)(f); }
                 finally { Looks.TryRemove(f, out _); }
-            }))).Value, StringComparer.Ordinal);
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default))).Value, StringComparer.Ordinal);
         Task.WaitAll([.. looks.Values], FolderWait);
         return looks.ToDictionary(l => l.Key, l => l.Value.IsCompletedSuccessfully ? l.Value.Result : "unreachable", StringComparer.Ordinal);
     }
