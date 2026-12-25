@@ -72,6 +72,18 @@ describe('what is drawn', () => {
     expect(accountLane(WEEK_RUNS_OUT, week).bars[2].label).toMatch(/^Empty until it refills /);
   });
 
+  it('an account that is used up is empty, and one of unknown pace has room now', () => {
+    const refillsAt = NOW + 2 * HOUR;
+    expect(kinds(accountLane(account('a', 'claude', 'A', { leftPct: 0, refillsAt }), axis))).toEqual(['away']);
+    expect(accountLane(account('a', 'claude', 'A', { leftPct: 0, refillsAt: null }), axis)).toEqual({ bars: [], note: { text: 'empty, refill time not known', at: NOW } });
+    expect(accountLane(account('a', 'claude', 'A', { leftPct: 0, refillsAt: NOW - MIN }), axis).note?.text).toBe('was to refill, not read since');
+    expect(accountLane(account('a', 'claude', 'A', { refillsAt }), axis).bars).toMatchObject([{ kind: 'running', to: refillsAt, label: expect.stringMatching(/^Has room now, refills /) }]);
+  });
+
+  it('a paused item is not drawn as running', () => {
+    expect(plannedLane(planned('a', 'A', { place: null, starts: null, ends: null, unknown: 'paused' }), axis)).toEqual({ bars: [], note: { text: 'paused', at: NOW } });
+  });
+
   it('a run, and a start that is held for it', () => {
     expect(kinds(runLane(run('r', 'Tests'), axis))).toEqual(['running']);
     expect(runLane(run('r', 'Tests', { expectedEndAt: NOW - MIN }), axis).note?.text).toBe('running, end not known');
