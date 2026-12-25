@@ -49,6 +49,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
     getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
     getCwd: () => '/work/proj',
     createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
+    managersOn: () => [],
     adoptSessionManager: vi.fn(),
     reconnect: vi.fn(),
   }
@@ -96,6 +97,7 @@ async function answerOpen(processId: string, fields: Record<string, unknown>) {
 }
 
 import { desktopStore } from './desktop.svelte';
+import { RESTART_OWNER_GONE } from './inline-pty-restart';
 import { interruptions, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
 import { onConnectionChange } from '$lib/stores/messages';
 
