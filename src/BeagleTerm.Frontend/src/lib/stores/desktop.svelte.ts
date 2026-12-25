@@ -1011,7 +1011,8 @@ function createDesktopStore() {
   // reconnected under a new one (the backend retires the old) — so the restart was asked of a
   // manager that no longer exists.
   const restartInline = (ownerProcessId: string, rec: RestartRecord, sessionManagerId?: string, choice?: RestartChoice) =>
-    restartInlinePty({
+    // Said first: with no tab there is no session to ask what the line runs, and none to connect again.
+    !membership.ownerOf(ownerProcessId) ? { ok: false as const, message: RESTART_OWNER_GONE } : restartInlinePty({
       rules: () => settingsStore.effectiveResumeRules,
       spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info),
       reconnect: (owner) => restore.rebindProcess(owner),

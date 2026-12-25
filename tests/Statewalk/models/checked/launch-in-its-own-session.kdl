@@ -1,4 +1,4 @@
-// A line that opens a terminal (/x, /tile, /task, a status item, Restart) and the session it was typed in (PsRpcHandler
+// A line that opens a terminal (/x, /tile, /task, Restart) and the session it was typed in (PsRpcHandler
 // `ResolveSessionManagerAsync`, PtyMessageHandler `pty:resolveLaunch`, stores/launch.ts).
 //
 // What a line runs depends on the session's own aliases, functions and variables, so its host is asked first. The session can be
@@ -11,6 +11,7 @@
 //
 // Not here: a host that holds the session and cannot expand the line (an older daemon, a line only a shell can read, no reply):
 // the typed words are started then, by design. A plain command sent again after the reconnect is resend-after-reconnect.
+// Nor a status item, which names a host and no session: any session there that is still held reads its line.
 // Unprotected variants: unprotected/launch-in-its-own-session.kdl answers from another session;
 // unprotected/launch-in-its-own-session-typed-words.kdl starts the typed words.
 // Checked only: PsSessionNotFoundTests, PsOwnershipTests, PtyResolveLaunchSessionEndedTests and launch.test.ts hold each step.

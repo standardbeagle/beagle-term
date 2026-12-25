@@ -595,7 +595,7 @@ describe('inline PTY reattach on restore', () => {
 
       const result = await interruptions.entryFor('p-claude')?.restart?.('p-claude');
 
-      expect(mockResolveLaunch).toHaveBeenCalledWith('cdsp', { sessionManagerId: 'sm-wsl', cwd: '/home/u/app' });
+      expect(mockResolveLaunch).toHaveBeenCalledWith('cdsp', expect.objectContaining({ sessionManagerId: 'sm-wsl', cwd: '/home/u/app' }));
       expect(result).toMatchObject({ ok: true });
       // Expanded first, so the resume rule sees `claude` and continues its conversation.
       const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
