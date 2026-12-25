@@ -11,8 +11,8 @@ namespace BeagleTerm.Tests.Shutdown;
 
 /// <summary>
 /// <see cref="ShutdownLedger"/>: what a stop or replace cut off, recorded by the daemon that goes (state at the
-/// announcement) and decided on by the daemon that comes next — restart unless not re-runnable, continue an agent
-/// unless it was idle — taken once by the restart that names it.
+/// announcement) and decided on by the daemon that comes next — what comes back by itself is <see cref="ComesBack"/>'s
+/// rule, and an agent is told to continue unless it was idle — taken once by the restart that names it.
 /// </summary>
 public sealed class ShutdownLedgerTests : IDisposable
 {
@@ -28,8 +28,9 @@ public sealed class ShutdownLedgerTests : IDisposable
     private ShutdownLedger Daemon(string instance, TimeProvider? time = null) =>
         new(PathOf, instance, time) { AutoRestart = true, ExtraNoRerun = "" };
 
-    private static LedgerTerminal Agent(string id, string state) => new(id, state, "claude", "claude --model opus");
-    private static LedgerTerminal Command(string id, string line, bool once = false) => new(id, ActivityClassifier.Working, null, line, once);
+    private static LedgerTerminal Agent(string id, string state) => new(id, state, "claude", "claude --model opus") { KnownConversation = true };
+    private static LedgerTerminal Command(string id, string line, bool once = false, bool rerun = false) =>
+        new(id, ActivityClassifier.Working, null, line, once) { Rerun = rerun };
 
     [Fact]
     public void TheRecord_SurvivesTheReplace_AndIsTakenExactlyOnce()
@@ -89,30 +90,37 @@ public sealed class ShutdownLedgerTests : IDisposable
         Assert.True(Daemon("new").Peek("p-1")!.Continue);
     }
 
-    [Fact]
-    public void ACommand_IsReRun_ButNeverContinued()
+    /// <summary>The one rule: what comes back by itself after a stop, and as what.</summary>
+    [Theory]
+    [InlineData("pwsh", null, false, false, true, "shell")]
+    [InlineData("./release.sh", null, false, false, false, "none")]
+    [InlineData("npm run dev", null, true, false, false, "asked")]
+    [InlineData("claude -p publish-it", "claude", false, true, false, "conversation")]
+    [InlineData("claude -p publish-it", "claude", false, false, false, "none")]
+    [InlineData("claude -p publish-it", "claude", true, true, false, "conversation")] // resumed: its first prompt is not sent again
+    public void OnlyShellsConversationsAndWhatWasAskedFor_ComeBack(string line, string? agent, bool rerun, bool conversation, bool shell, string back)
     {
-        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Command("p-1", "tman gate")]);
-        var d = Daemon("new").Peek("p-1")!;
-        Assert.True(d.Restart);
-        Assert.False(d.Continue);
-        Assert.Equal("cut-off", d.Why);
+        Daemon("old").Record(ShutdownPlanner.ActionReplace,
+            [new LedgerTerminal("p-1", ActivityClassifier.Unknown, agent, line) { Rerun = rerun, KnownConversation = conversation, PlainShell = shell }]);
+        var next = Daemon("new");
+        var d = next.Peek("p-1")!;
+        Assert.Equal((back, back != "none"), (d.Back, d.Restart));
+        var wire = System.Text.Json.JsonSerializer.SerializeToElement(d.Wire());
+        Assert.Equal((back, back != "none"), (wire.GetProperty("back").GetString(), wire.GetProperty("restart").GetBoolean()));
+        if (agent is null) Assert.False(d.Continue);
+        // "Run again" at a press still finds the record.
+        Assert.NotNull(next.Take("p-1"));
     }
 
-    /// <summary>
-    /// The 2026-12-07 replace recorded a shell as <c>state=unknown agent=-</c> (agy at its first screen): a terminal that
-    /// is not an agent and whose state nobody could read is restarted all the same — re-running is the rule unless it
-    /// is not re-runnable — and only never continued.
-    /// </summary>
-    [Fact]
-    public void AnUnknownStateShell_IsRestarted_NotContinued()
+    /// <summary>A record the server before this rule wrote says nothing of shells or wishes: only an agent is brought back from one.</summary>
+    [Theory]
+    [InlineData("\"Agent\":\"claude\"", true)]
+    [InlineData("\"Agent\":null", false)]
+    public void ARecordFromAnOlderServer_StartsNoCommand(string agent, bool back)
     {
-        Daemon("old").Record(ShutdownPlanner.ActionReplace, [new LedgerTerminal("p-1", ActivityClassifier.Unknown, null, "agy")]);
-        var d = Daemon("new").Peek("p-1")!;
-        Assert.True(d.Restart);
-        Assert.False(d.Continue);
-        Assert.Equal("cut-off", d.Why);
-        Assert.True(System.Text.Json.JsonSerializer.SerializeToElement(d.Wire()).GetProperty("restart").GetBoolean());
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(PathOf, $$$"""{"p-1":{"Cut":"old","Action":"replace","State":"working",{{{agent}}},"RecordedAt":"{{{DateTimeOffset.UtcNow:O}}}"}}""");
+        Assert.Equal(back, Daemon("new").Peek("p-1")!.Restart);
     }
 
     [Fact]
@@ -133,9 +141,9 @@ public sealed class ShutdownLedgerTests : IDisposable
     [InlineData("fleet-run --cores 8 -- tman push-win")]
     [InlineData("gh pr merge 85 --squash")]
     [InlineData("tman run --name x -- npm publish")]
-    public void ADeployOrPush_IsNotReRun(string line)
+    public void ADeployOrPush_IsNotReRun_EvenWhenAsked(string line)
     {
-        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Command("p-1", line)]);
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Command("p-1", line, rerun: true)]);
         var d = Daemon("new").Peek("p-1")!;
         Assert.False(d.Restart);
         Assert.Equal("not-rerunnable", d.Why);
@@ -146,14 +154,14 @@ public sealed class ShutdownLedgerTests : IDisposable
     [InlineData("git status")]
     [InlineData("git pushd-helper")]
     [InlineData("pnpm vitest")]
-    public void TestsBuildsAndLookalikes_AreReRun(string line) =>
+    public void TestsBuildsAndLookalikes_MayBeAskedFor(string line) =>
         Assert.Null(RerunPolicy.NotRerunnable(line, extra: ""));
 
     [Fact]
     public void ExtraPatterns_AndRunOnce_AreNotReRun()
     {
         Assert.Equal("make deploy", RerunPolicy.NotRerunnable("make deploy PROD=1", extra: "make deploy; kubectl apply"));
-        Daemon("old").Record(ShutdownPlanner.ActionStop, [Command("p-1", "./migrate.sh", once: true)]);
+        Daemon("old").Record(ShutdownPlanner.ActionStop, [Command("p-1", "./migrate.sh", once: true, rerun: true)]);
         var d = Daemon("new").Peek("p-1")!;
         Assert.False(d.Restart);
         Assert.Equal("run-once", d.Why);
@@ -162,7 +170,7 @@ public sealed class ShutdownLedgerTests : IDisposable
     [Fact]
     public void SwitchedOff_NothingRestartsByItself()
     {
-        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Command("p-1", "tman gate")]);
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Command("p-1", "npm run dev", rerun: true)]);
         var next = Daemon("new");
         next.AutoRestart = false;
         var d = next.Peek("p-1")!;
@@ -258,7 +266,9 @@ public sealed class ShutdownLedgerTests : IDisposable
         var announced = await planner.AnnounceAsync(new ShutdownRequest(ShutdownPlanner.ActionReplace, "update", TimeSpan.FromSeconds(30),
             WhenIdle: false, Immediately: false, ReplaceWith: null, RequestedBy: "window"));
         // The note says what happens after, so a parked agent does not wait on the event stream for ever.
-        Assert.Contains("restarts this terminal by itself", ShutdownPlanner.NoteText(announced.Plan, comesBack: true));
+        var note = ShutdownPlanner.NoteText(announced.Plan, comesBack: true);
+        Assert.Contains("resumes its conversation by itself", note);
+        Assert.Contains("Commands are not run again", note);
 
         // The note makes the agent park; the build is stopped by the user during the wait.
         host.Set("agent", ActivityClassifier.Idle);

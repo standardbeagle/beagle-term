@@ -45,7 +45,7 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         Register("operation.cancel", RpcWork.Plumbing, HandleCancel);
     }
 
-    private static object Project(OperationStore.Operation op) => new
+    internal static object Project(OperationStore.Operation op) => new
     {
         operationId = op.Id,
         kind = op.Kind,
@@ -65,7 +65,9 @@ internal sealed class OperationRpcHandler : RpcHandlerBase
         // A re-run after a server replace (Shutdown.OperationRelaunch): which run, and the first run's id.
         attempt = op.Attempt > 1 ? op.Attempt : (int?)null,
         restartedFrom = op.RestartedFrom,
-        note = op.Attempt > 1 ? Shutdown.OperationRelaunch.Note(op.Attempt) : null,
+        note = op.Cut?.Note ?? (op.Attempt > 1 ? Shutdown.OperationRelaunch.Note(op.Attempt) : null),
+        // The server before this one stopped while it ran, and it was not run again (state "cut-off").
+        cutOff = op.Cut is { } cut ? new { action = cut.Action, why = cut.Why, at = cut.At } : null,
     };
 
     private async Task<OperationStore.Operation?> ResolveAsync(ServerClient client, JsonRpcRequest request,

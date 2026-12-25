@@ -6,20 +6,20 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.SessionServer.Shutdown;
 
 /// <summary>
-/// The daemon's own re-run of the operations a replace cut off (<c>bctl op start</c>, <c>run_command</c>).
+/// What becomes of the operations a stop or replace cut off (<c>bctl op start</c>, <c>run_command</c>), decided by the
+/// rule every terminal has (<see cref="ShutdownLedger"/>, <see cref="ComesBack"/>).
 ///
 /// <para>
-/// An operation is daemon-owned work that no desktop may show: nobody's window would restart it, so the daemon that
-/// comes next does, under the same ledger and the same rule as every terminal (<see cref="ShutdownLedger"/>) — a test
-/// run or a build starts over, <c>--once</c> and the not-re-runnable patterns do not, and <c>BEAGLE_AUTO_RESTART=off</c>
-/// stops it all. One a desktop records is left to that desktop's window, which restarts it as it restarts any
-/// terminal: never both.
+/// A command is not run again by itself: its operation ends as <see cref="OperationStore.States.CutOff"/>, with why and
+/// how to start it again, so whoever waits for it can decide. One whose starter asked for it (<c>--rerun</c>, and not
+/// <c>--once</c> or a push, publish or deploy) runs again, and an agent resumes its conversation. A window does that for
+/// what its desktop shows; nobody's window would for the others, so the daemon that comes next does: never both.
 /// </para>
 /// <para>
 /// The re-run is the spawn as it was asked (<see cref="SpecOf"/>), sent through the daemon's own <c>process.spawn</c> so
 /// every check a spawn gets (templates, secrets resolved from this host's leases, the fleet's admission) applies again.
-/// Its operation record says which run it is (<c>attempt</c>, <c>restartedFrom</c>), and the ids of the runs before it
-/// redirect to it (<see cref="OperationStore.Redirect"/>), so a waiter on the old id gets the new run's result.
+/// That spawn takes the ledger record, and with it the operation counts on: its record says which run it is
+/// (<c>attempt</c>, <c>restartedFrom</c>), and the earlier ids answer with it (<see cref="OperationStore.Redirect"/>).
 /// </para>
 /// </summary>
 internal static class OperationRelaunch
@@ -27,7 +27,7 @@ internal static class OperationRelaunch
     /// <summary>The spawn params a re-run keeps: what was asked, never who asked or which request it was.</summary>
     private static readonly HashSet<string> KeptParams = new(StringComparer.Ordinal)
     {
-        "command", "args", "template", "task", "title", "cwd", "env", "secrets", "tags", "once", "jobControl",
+        "command", "args", "template", "task", "title", "cwd", "env", "secrets", "tags", "once", "rerun", "longLived", "jobControl",
         "launch", "kind", "usePty", "cols", "rows", "endWithParent",
     };
 
@@ -55,85 +55,167 @@ internal static class OperationRelaunch
         return JsonSerializer.SerializeToElement(spec);
     }
 
-    /// <summary>What happens to one recorded operation.</summary>
-    internal sealed record Step(LedgerDecision Decision, bool Relaunch, string Why);
+    /// <summary>Why it was not run again, when the start itself failed or nobody can say whether it happened.</summary>
+    internal const string StartFailed = "start-failed", StartUnsure = "start-unsure";
+    private const string DesktopsUnreadable = "desktops-unreadable", NotRunAgain = "not-run-again", ConversationUnknown = "conversation-unknown";
 
     /// <summary>
-    /// The rule for each recorded operation, in one place: re-run it when the ledger says restart and no desktop records
-    /// it (that desktop's window restarts it). <paramref name="recordedOnDesktops"/> null (the desktops could not be read)
-    /// re-runs nothing: a re-run beside the window's restart is the one outcome worse than none.
+    /// What happens to one recorded operation: it comes back (<paramref name="Back"/>), from this server or from the window
+    /// that shows it, or it is said to be cut off.
+    /// </summary>
+    /// <param name="Shown">A desktop records it, or nobody can say (its window may still start it again): its record stays.</param>
+    internal sealed record Step(LedgerDecision Decision, bool Back, bool Shown, string Why)
+    {
+        public bool ByServer => Back && !Shown;
+    }
+
+    /// <summary>
+    /// The rule for each recorded operation, in one place. <paramref name="recordedOnDesktops"/> null (the desktops could
+    /// not be read) starts nothing: a second run beside the window's is the one outcome worse than none.
     /// </summary>
     internal static IReadOnlyList<Step> Plan(IReadOnlyList<LedgerDecision> recorded, IReadOnlySet<string>? recordedOnDesktops) =>
         recorded.Select(d =>
-            recordedOnDesktops is null ? new Step(d, false, "desktops-unreadable")
-            : recordedOnDesktops.Contains(d.ProcessId) ? new Step(d, false, "shown-on-a-desktop")
-            : !d.Restart ? new Step(d, false, d.Why)
-            : new Step(d, true, d.Why)).ToList();
+        {
+            var shown = recordedOnDesktops is null || recordedOnDesktops.Contains(d.ProcessId);
+            if (!d.Restart) return new Step(d, false, shown, d.Why);
+            if (recordedOnDesktops is null) return new Step(d, false, true, DesktopsUnreadable);
+            // A shell nobody is shown has no use: only its window opens it again.
+            return shown || d.Back is ComesBack.Asked or ComesBack.Conversation
+                ? new Step(d, true, shown, d.Why) : new Step(d, false, false, NotRunAgain);
+        }).ToList();
 
     /// <summary>The words an operation record carries for a re-run.</summary>
     internal static string Note(int attempt) => $"restarted after server replace (attempt {attempt})";
 
-    /// <summary>
-    /// Re-runs what <see cref="Plan"/> says. <paramref name="call"/> sends one request as the daemon itself and returns its
-    /// result (or throws); <paramref name="adopt"/> stamps the new run with what it continues. Each item is logged with
-    /// its reason. A failed re-run takes its record anyway: an operation that cannot start must not be retried by every
-    /// daemon that comes after.
-    /// </summary>
-    internal static async Task RunAsync(ShutdownLedger ledger, IReadOnlySet<string>? recordedOnDesktops,
-        Func<string, object, Task<JsonElement>> call, Action<string, LedgerDecision> adopt, CancellationToken ct)
+    /// <summary>What an operation that was cut off says: that it was, why it did not run again, and what to do.</summary>
+    internal static string CutOffNote(string action, string why)
     {
-        var steps = Plan(ledger.PendingRelaunches(), recordedOnDesktops);
-        if (steps.Count == 0) return;
-        string? sessionManagerId = null;
+        var server = action == ShutdownPlanner.ActionReplace ? "BeagleTerm's session server was replaced by a newer build" : "BeagleTerm's session server stopped";
+        if (why == StartUnsure)
+            return $"{server} while this ran. Running it again was asked for, but BeagleTerm could not tell whether it started: check before you start it again.";
+        var reason = why switch
+        {
+            "run-once" => " (it was started with --once)",
+            "not-rerunnable" => " (a command that pushes, publishes or deploys never does so by itself)",
+            "ends-with-parent" => " (the terminal it belonged to is gone)",
+            "auto-restart-off" => " (restarting by itself is switched off)",
+            ConversationUnknown => " (its agent's conversation is not known)",
+            StartFailed => " (it could not be started)",
+            _ => "",
+        };
+        return $"{server} while this ran. It was not run again{reason}. Start it again yourself if it is safe to run twice; " +
+               "bctl op start --rerun asks for that to happen by itself.";
+    }
+
+    /// <summary>
+    /// Says of every operation of <paramref name="steps"/> that does not come back that it was cut off. One no window can
+    /// start again is done with: its record goes. Each is announced once, however many servers come after.
+    /// </summary>
+    internal static void SayCutOff(ShutdownLedger ledger, IReadOnlyList<Step> steps, OperationStore operations)
+    {
+        var told = new List<string>();
         foreach (var step in steps)
         {
+            if (step.Back) continue;
             var d = step.Decision;
-            if (!step.Relaunch)
-            {
-                ServerLog.Log($"operationRelaunch: {d.ProcessId} not re-run: {step.Why}");
-                // Left for the window (shown on a desktop) or for the tombstone; a not-re-runnable one is done with.
-                if (step.Why != "shown-on-a-desktop" && step.Why != "desktops-unreadable") ledger.Take(d.ProcessId);
-                continue;
-            }
+            ServerLog.Log($"operationRelaunch: {d.ProcessId} cut off, not run again: {step.Why}");
+            CutOff(operations, d, step.Why, quietly: d.Told);
+            if (step.Shown) told.Add(d.ProcessId);
+            else ledger.Take(d.ProcessId);
+        }
+        if (told.Count > 0) ledger.Told(told);
+    }
+
+    private static void CutOff(OperationStore operations, LedgerDecision d, string why, bool quietly = false)
+    {
+        operations.CutOff(d.ProcessId, Text(d, "command"), d.Cwd ?? Text(d, "cwd"),
+            new OperationStore.Cut(d.Action, why, d.At, CutOffNote(d.Action, why)), quietly);
+        operations.Redirect(d.PriorOperationIds, OperationStore.IdForProcess(d.ProcessId), d.Attempt);
+    }
+
+    private static string? Text(LedgerDecision d, string name) =>
+        d.Relaunch is { ValueKind: JsonValueKind.Object } spec && spec.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    /// <summary>
+    /// Starts what this server brings back (<see cref="Step.ByServer"/>). <paramref name="call"/> sends one request as the
+    /// daemon itself and returns its result (or throws); <paramref name="conversationOf"/> reads how an agent's conversation
+    /// is resumed: its own command line is not run, it may hold the first prompt. One that cannot be started is said to be cut
+    /// off and its record goes: it must not be tried by every daemon that comes after.
+    /// </summary>
+    internal static async Task RunAsync(ShutdownLedger ledger, IReadOnlyList<Step> steps, Func<string, object, Task<JsonElement>> call,
+        Func<string, Task<ResumeCommand?>> conversationOf, OperationStore operations, CancellationToken ct)
+    {
+        string? sessionManagerId = null;
+        foreach (var d in steps.Where(s => s.ByServer).Select(s => s.Decision))
+        {
+            string failed;
             try
             {
+                ResumeCommand? conversation = null;
+                if (d.Back == ComesBack.Conversation)
+                {
+                    conversation = await conversationOf(d.ProcessId).ConfigureAwait(false);
+                    if (conversation is not { Kind: ResumeKinds.Argv })
+                    {
+                        ServerLog.Log($"operationRelaunch: {d.ProcessId} cut off, not run again: no record of its conversation");
+                        GiveUp(d, ConversationUnknown);
+                        continue;
+                    }
+                }
                 if (sessionManagerId is null)
                 {
                     var connected = await call("sm.connect", new { connectionKind = "local", sessionKey = CliSessionKey }).ConfigureAwait(false);
                     sessionManagerId = connected.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
                     if (string.IsNullOrEmpty(sessionManagerId)) throw new InvalidOperationException("no session manager");
                 }
-                var spawn = SpawnParams(d, sessionManagerId);
-                var result = await call("process.spawn", spawn).ConfigureAwait(false);
+                var result = await call("process.spawn", SpawnParams(d, sessionManagerId, conversation)).ConfigureAwait(false);
                 var newId = result.TryGetProperty("processId", out var pid) ? pid.GetString() : null;
                 if (string.IsNullOrEmpty(newId)) throw new InvalidOperationException("no process id");
-                adopt(newId, d);
-                ServerLog.Log($"operationRelaunch: {d.ProcessId} re-run as {newId} ({Note(d.NextAttempt)}; {d.Why})");
+                ServerLog.Log($"operationRelaunch: {d.ProcessId} runs again as {newId} ({d.Back}, attempt {d.NextAttempt}; {d.Why})");
+                continue;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (StartUnsureException)
             {
-                ServerLog.Log($"operationRelaunch: {d.ProcessId} may have been re-run: the PTY host did not say; not tried again");
-                ledger.Take(d.ProcessId);
+                ServerLog.Log($"operationRelaunch: {d.ProcessId} may have been run again: the PTY host did not say; not tried again");
+                failed = StartUnsure;
             }
             catch (Exception ex)
             {
-                ServerLog.Log($"operationRelaunch: {d.ProcessId} could not be re-run: {ex.GetType().Name}: {ex.Message}");
-                ledger.Take(d.ProcessId);
+                ServerLog.Log($"operationRelaunch: {d.ProcessId} could not be run again: {ex.GetType().Name}: {ex.Message}");
+                failed = StartFailed;
             }
+            GiveUp(d, failed);
+        }
+
+        void GiveUp(LedgerDecision d, string why)
+        {
+            ledger.Take(d.ProcessId);
+            CutOff(operations, d, why);
         }
     }
 
     /// <summary>The one session manager every <c>bctl op start</c> shares (bctl's <c>cliSessionKey</c>).</summary>
     internal const string CliSessionKey = "bctl-cli";
 
-    /// <summary>The re-run's <c>process.spawn</c>: the kept spawn, on this daemon's manager, naming the run it continues.</summary>
-    internal static Dictionary<string, object?> SpawnParams(LedgerDecision d, string sessionManagerId)
+    /// <summary>
+    /// The re-run's <c>process.spawn</c>: the kept spawn, on this daemon's manager, naming the run it continues. For an agent,
+    /// the command that resumes <paramref name="conversation"/> stands in for the one it was started with.
+    /// </summary>
+    internal static Dictionary<string, object?> SpawnParams(LedgerDecision d, string sessionManagerId, ResumeCommand? conversation = null)
     {
         var spawn = new Dictionary<string, object?>(StringComparer.Ordinal);
         if (d.Relaunch is { ValueKind: JsonValueKind.Object } spec)
             foreach (var prop in spec.EnumerateObject())
                 if (KeptParams.Contains(prop.Name) && prop.Name != "endWithParent") spawn[prop.Name] = prop.Value.Clone();
+        if (conversation is not null)
+        {
+            spawn.Remove("template");
+            spawn.Remove("task");
+            spawn["command"] = conversation.Argv[0];
+            spawn["args"] = conversation.Argv.Skip(1).ToArray();
+            if ((conversation.Cwd ?? d.Cwd) is { } cwd) spawn["cwd"] = cwd;
+        }
         spawn["sessionManagerId"] = sessionManagerId;
         // The record is taken by the spawn (and an agent operation is continued once it is back at its prompt).
         spawn["continueOf"] = d.ProcessId;

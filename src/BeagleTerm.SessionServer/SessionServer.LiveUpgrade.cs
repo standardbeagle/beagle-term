@@ -804,6 +804,7 @@ public sealed partial class SessionServer
                 UnderJobParent = handed.UnderJobParent,
                 LaunchCwd = handed.LaunchCwd,
                 RunOnce = handed.RunOnce,
+                Rerun = handed.Rerun,
                 EndsWithParent = handed.EndsWithParent,
                 RelaunchSpec = handed.RelaunchSpec,
                 RelaunchAttempt = handed.RelaunchAttempt,
@@ -840,6 +841,7 @@ public sealed partial class SessionServer
             {
                 LaunchCwd = handed.LaunchCwd,
                 RunOnce = handed.RunOnce,
+                Rerun = handed.Rerun,
                 EndsWithParent = handed.EndsWithParent,
                 RelaunchSpec = handed.RelaunchSpec,
                 RelaunchAttempt = handed.RelaunchAttempt,

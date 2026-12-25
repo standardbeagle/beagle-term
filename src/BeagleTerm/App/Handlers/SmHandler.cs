@@ -328,9 +328,6 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         rpcParams["prompts"] = true;
         // The page asks for the pipeline X-ray (sm.xray → sm:xray) unless the user switched it off.
         if (payload.TryGetProperty("xray", out var xrayEl) && xrayEl.ValueKind == JsonValueKind.True) rpcParams["xray"] = true;
-        // A re-run of a command a stop or replace cut off: the daemon takes its ledger record once (ShutdownLedger) and
-        // marks the timeline. This hop only carries it.
-        if (JsonPayload.String(payload, "rerunOf") is { Length: > 0 and <= 64 } rerunOf) rpcParams["rerunOf"] = rerunOf;
         // A CLI command's place in the CLI's order (desktop:consoleAccept): the machine's daemon keeps it on the
         // command's history entry. This hop only carries it.
         if (payload.TryGetProperty("consoleSeq", out var seqEl) && seqEl.ValueKind == JsonValueKind.Number

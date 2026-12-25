@@ -68,6 +68,19 @@ internal sealed partial class ProcessRpcHandler
         continueOf is null ? null : WithholdWhenOff(Ledger?.Take(continueOf, heldBy, autoContinueOff), autoContinueOff);
 
     /// <summary>
+    /// A cut-off operation that runs again, whoever started it again (this daemon, a window): it counts on from the run
+    /// before, and the ids of the earlier runs answer with it, so a waiter on the old id gets this run's result.
+    /// </summary>
+    private void ContinueOperation(ManagedProcess managed, Shutdown.LedgerDecision cut)
+    {
+        var prior = cut.PriorOperationIds.Append(OperationStore.IdForProcess(cut.ProcessId))
+            .TakeLast(Shutdown.ShutdownLedger.MaxPriorOperationIds).ToList();
+        managed.RelaunchAttempt = cut.NextAttempt;
+        managed.PriorOperationIds = prior;
+        _operations?.Redirect(prior, OperationStore.IdForProcess(managed.Id), cut.NextAttempt);
+    }
+
+    /// <summary>
     /// The user's setting (<c>process.spawn {autoContinue: false}</c>) applied to a taken record: it is still this
     /// restart's — a claude in a shell is still resumed — but nothing is typed or sent to continue it.
     /// </summary>

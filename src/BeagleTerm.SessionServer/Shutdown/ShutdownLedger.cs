@@ -104,6 +104,10 @@ internal sealed record LedgerDecision(string ProcessId, bool Restart, bool Conti
 {
     public string Kind { get; init; } = LedgerKinds.Terminal;
     public string? Agent { get; init; }
+    /// <summary>When the server that went recorded it: when it was cut off, to a minute or so.</summary>
+    public DateTimeOffset At { get; init; }
+    /// <summary>A server has already announced that it was cut off (<see cref="ShutdownLedger.Told"/>).</summary>
+    public bool Told { get; init; }
     /// <summary>What a restart would be (<see cref="ComesBack"/>): how <see cref="Restart"/> is carried out, or that nothing comes back.</summary>
     public string Back { get; init; } = ComesBack.No;
     public System.Text.Json.JsonElement? Relaunch { get; init; }
@@ -286,7 +290,7 @@ internal sealed class ShutdownLedger
                 added++;
                 ServerLog.Log($"shutdownLedger: recorded {t.ProcessId} kind={t.Kind} state={t.State} agent={t.Agent ?? "-"} back={back}" +
                     (noRerun is null ? "" : $" not re-runnable ({NoRerunWords(noRerun)})") +
-                    (relaunch is null ? "" : $" re-run by the daemon (attempt {t.Attempt + 1} next)") +
+                    (relaunch is null ? "" : $" an operation (attempt {t.Attempt})") +
                     (line is not null ? $" resumes its {t.Agent} in the shell" : noLine is { } why ? $" ({why})" : ""));
             }
             if (added == 0) return;
@@ -581,6 +585,8 @@ internal sealed class ShutdownLedger
             Kind = e.Kind ?? LedgerKinds.Terminal,
             Agent = e.Agent,
             Back = back,
+            At = e.RecordedAt,
+            Told = e.Told == true,
             Relaunch = e.Relaunch,
             Attempt = e.Attempt ?? 1,
             PriorOperationIds = e.PriorOperationIds ?? [],
@@ -631,12 +637,25 @@ internal sealed class ShutdownLedger
         return id is null ? null : Take(id);
     }
 
-    /// <summary>The operations a previous daemon recorded with their spawn, for the daemon's own re-run (<see cref="OperationRelaunch"/>).</summary>
+    /// <summary>The operations a previous daemon recorded with their spawn: run again, or said to be cut off (<see cref="OperationRelaunch"/>).</summary>
     public IReadOnlyList<LedgerDecision> PendingRelaunches()
     {
         lock (_gate)
             return Load().Where(e => e.Value.Cut != _instanceId && e.Value.Relaunch is not null)
                 .OrderBy(e => e.Value.RecordedAt).Select(e => Decide(e.Key, e.Value)).ToList();
+    }
+
+    /// <summary>These operations were announced as cut off; a later server says so when asked, without announcing it again.</summary>
+    public void Told(IEnumerable<string> processIds)
+    {
+        lock (_gate)
+        {
+            var entries = Load();
+            var changed = false;
+            foreach (var id in processIds)
+                if (entries.TryGetValue(id, out var e) && e.Told != true) { e.Told = true; changed = true; }
+            if (changed) Save(entries);
+        }
     }
 
     /// <summary>How long after a daemon starts the records it has not seen taken are reported (<see cref="ReportUntaken"/>).</summary>
@@ -743,6 +762,7 @@ internal sealed class ShutdownLedger
         /// <summary>What a restart would be (<see cref="ComesBack"/>); null in a record of a server from before that rule.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Back { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? NoRerun { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Told { get; set; }
         public DateTimeOffset RecordedAt { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Kind { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Conversation { get; set; }

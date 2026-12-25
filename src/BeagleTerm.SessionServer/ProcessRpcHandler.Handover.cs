@@ -74,6 +74,7 @@ internal sealed partial class ProcessRpcHandler
             StartersRecorded = true,
             EndWithParentLabel = _endWithParent.TryGetValue(id, out var label) ? label : null,
             RunOnce = managed.RunOnce,
+            Rerun = managed.Rerun,
             EndsWithParent = managed.EndsWithParent,
             RelaunchSpec = managed.RelaunchSpec,
             RelaunchAttempt = managed.RelaunchAttempt,

@@ -1,0 +1,94 @@
+// UNPROTECTED VARIANT of ../cut-off-command.kdl, for evidence only: clients are let in before anybody said what became of the operation.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-cut-off-command-silent"
+fixture "one-operation"
+
+actor "starter" role="starter"
+actor "user" role="user"
+actor "program" role="program"
+actor "daemon" role="daemon"
+
+machine "Server" {
+    state "Open" initial=#true terminal=#true observe="answers its clients"
+    state "Stopped" observe="gone; what ran is in the ledger"
+    state "Reading" observe="the next server, before it lets anybody in"
+    instance "server"
+
+    action "stop" description="the server stops, or is replaced" {
+        move from="Open" to="Stopped"
+        roles "daemon"
+        effect machine="Run" from="Runs" to="Cut"
+        effect machine="Run" from="RunsAgain" to="Cut"
+        effect machine="Run" from="RunsByHand" to="Cut"
+        effect machine="Operation" from="Running" to="Unsaid"
+    }
+    action "start" description="the next server starts, and reads the ledger" {
+        move from="Stopped" to="Reading"
+        roles "daemon"
+    }
+    action "open" description="it lets its clients in" {
+        move from="Reading" to="Open"
+        roles "daemon"
+    }
+}
+
+machine "Wish" {
+    state "NotAsked" initial=#true terminal=#true observe="a command; nothing says it may run twice"
+    state "Asked" terminal=#true observe="its starter asked for it to be run again"
+    instance "wish"
+
+    action "ask" description="started with --rerun" {
+        move from="NotAsked" to="Asked"
+        roles "starter"
+        requires "run is Runs and server is Open"
+    }
+}
+
+machine "Run" {
+    state "Runs" initial=#true terminal=#true observe="the program runs, for the first time"
+    state "Cut" terminal=#true observe="ended with its server; shown with Run again"
+    state "RunsAgain" terminal=#true observe="started again by BeagleTerm itself"
+    state "RunsByHand" terminal=#true observe="started again at the user's press"
+    state "Ended" terminal=#true observe="it ended by itself"
+    instance "run"
+
+    action "comeBack" description="the next server, or the window that shows it, starts it again" {
+        move from="Cut" to="RunsAgain"
+        roles "daemon"
+        requires "server is Open and wish is Asked"
+        effect machine="Operation" from="Unsaid" to="Running"
+        effect machine="Operation" from="CutOff" to="Running"
+    }
+    action "press" description="Run again" {
+        move from="Cut" to="RunsByHand"
+        roles "user"
+        requires "server is Open"
+        effect machine="Operation" from="Unsaid" to="Running"
+        effect machine="Operation" from="CutOff" to="Running"
+    }
+    action "end" description="the program ends" {
+        move from="Runs" to="Ended"
+        move from="RunsAgain" to="Ended"
+        move from="RunsByHand" to="Ended"
+        roles "program"
+        requires "server is Open"
+        effect machine="Operation" from="Running" to="Finished"
+    }
+}
+
+machine "Operation" {
+    state "Running" initial=#true terminal=#true observe="running"
+    state "Unsaid" terminal=#true observe="its server is gone, and nobody has said what became of it"
+    state "CutOff" terminal=#true observe="cut-off, with why and what to do"
+    state "Finished" terminal=#true observe="ended, with its exit code"
+    instance "op"
+
+    action "say" description="the next server says that it was cut off and is not run again" {
+        move from="Unsaid" to="CutOff"
+        roles "daemon"
+        requires "server is Reading and wish is NotAsked"
+    }
+}
+
+invariant "no-command-runs-twice-by-itself" "run is RunsAgain => wish is Asked"
+invariant "who-waits-is-told" "(server is Open and run is Cut and wish is NotAsked) => op is CutOff"

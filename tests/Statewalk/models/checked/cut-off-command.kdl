@@ -1,0 +1,108 @@
+// What becomes of a program the session server ran when that server stops, is replaced or the computer restarts, and of an
+// operation somebody waits for (`bctl op start`). Shutdown/ComesBack.cs decides, the ledger carries the facts over.
+//
+// Safety: a command never runs a second time by itself (`no-command-runs-twice-by-itself`). Only whoever started it knows
+// whether that is safe: a script may publish, delete or send something. It runs again by itself only when its starter asked
+// for that (`--rerun`, a server from Serve), or at the user's press of "Run again". One that was asked for but pushes,
+// publishes or deploys, or was started with --once, counts as not asked for.
+// Nor is a waiter left with nothing (`who-waits-is-told`): before the next server lets anybody in, the operation says that it
+// was cut off and not run again. That is no failure of the program; whoever waits decides.
+// Not covered: a shell, which is opened again and runs nothing, and an agent, whose conversation is resumed and whose command
+// line is not run (both ShutdownLedgerTests); whether the server or a window starts it, which the record allows once
+// (ResumeRestTests); a server that dies without a word, which leaves no record, so nothing runs again.
+// The unprotected variants: unprotected/cut-off-command.kdl starts again whatever was cut off, as before (statewalk check finds
+// stop, start, open, comeBack); cut-off-command-silent.kdl lets clients in without a word about it.
+// Checked only: ShutdownLedgerTests and ResumeRestTests drive it.
+model "cut-off-command"
+fixture "one-operation"
+
+actor "starter" role="starter"
+actor "user" role="user"
+actor "program" role="program"
+actor "daemon" role="daemon"
+
+machine "Server" {
+    state "Open" initial=#true terminal=#true observe="answers its clients"
+    state "Stopped" observe="gone; what ran is in the ledger"
+    state "Reading" observe="the next server, before it lets anybody in"
+    instance "server"
+
+    action "stop" description="the server stops, or is replaced" {
+        move from="Open" to="Stopped"
+        roles "daemon"
+        effect machine="Run" from="Runs" to="Cut"
+        effect machine="Run" from="RunsAgain" to="Cut"
+        effect machine="Run" from="RunsByHand" to="Cut"
+        effect machine="Operation" from="Running" to="Unsaid"
+    }
+    action "start" description="the next server starts, and reads the ledger" {
+        move from="Stopped" to="Reading"
+        roles "daemon"
+    }
+    action "open" description="it lets its clients in" {
+        move from="Reading" to="Open"
+        roles "daemon"
+        requires "wish is Asked or not (op is Unsaid)"
+    }
+}
+
+machine "Wish" {
+    state "NotAsked" initial=#true terminal=#true observe="a command; nothing says it may run twice"
+    state "Asked" terminal=#true observe="its starter asked for it to be run again"
+    instance "wish"
+
+    action "ask" description="started with --rerun" {
+        move from="NotAsked" to="Asked"
+        roles "starter"
+        requires "run is Runs and server is Open"
+    }
+}
+
+machine "Run" {
+    state "Runs" initial=#true terminal=#true observe="the program runs, for the first time"
+    state "Cut" terminal=#true observe="ended with its server; shown with Run again"
+    state "RunsAgain" terminal=#true observe="started again by BeagleTerm itself"
+    state "RunsByHand" terminal=#true observe="started again at the user's press"
+    state "Ended" terminal=#true observe="it ended by itself"
+    instance "run"
+
+    action "comeBack" description="the next server, or the window that shows it, starts it again" {
+        move from="Cut" to="RunsAgain"
+        roles "daemon"
+        requires "server is Open and wish is Asked"
+        effect machine="Operation" from="Unsaid" to="Running"
+        effect machine="Operation" from="CutOff" to="Running"
+    }
+    action "press" description="Run again" {
+        move from="Cut" to="RunsByHand"
+        roles "user"
+        requires "server is Open"
+        effect machine="Operation" from="Unsaid" to="Running"
+        effect machine="Operation" from="CutOff" to="Running"
+    }
+    action "end" description="the program ends" {
+        move from="Runs" to="Ended"
+        move from="RunsAgain" to="Ended"
+        move from="RunsByHand" to="Ended"
+        roles "program"
+        requires "server is Open"
+        effect machine="Operation" from="Running" to="Finished"
+    }
+}
+
+machine "Operation" {
+    state "Running" initial=#true terminal=#true observe="running"
+    state "Unsaid" terminal=#true observe="its server is gone, and nobody has said what became of it"
+    state "CutOff" terminal=#true observe="cut-off, with why and what to do"
+    state "Finished" terminal=#true observe="ended, with its exit code"
+    instance "op"
+
+    action "say" description="the next server says that it was cut off and is not run again" {
+        move from="Unsaid" to="CutOff"
+        roles "daemon"
+        requires "server is Reading and wish is NotAsked"
+    }
+}
+
+invariant "no-command-runs-twice-by-itself" "run is RunsAgain => wish is Asked"
+invariant "who-waits-is-told" "(server is Open and run is Cut and wish is NotAsked) => op is CutOff"

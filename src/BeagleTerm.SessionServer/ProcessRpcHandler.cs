@@ -693,6 +693,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             managed.LaunchCwd = cwd;
             if (!usePty) managed.LaunchEnv = extraEnv;
             managed.RunOnce = request.GetParam("once") is { ValueKind: JsonValueKind.True };
+            managed.Rerun = request.GetParam("rerun") is { ValueKind: JsonValueKind.True };
             managed.EndsWithParent = endWithParent;
             // An operation (op start, run_command) is kept as it was asked, for the daemon's own re-run after a replace.
             if (request.GetStringParam("launch") == "operation") managed.RelaunchSpec = Shutdown.OperationRelaunch.SpecOf(request.Params);
@@ -709,9 +710,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             RecordStarter(managed.Id, CallerIdentity.Of(client, request).ProcessId);
             SetInitialTags(managed.Id, tags);
             WireIndexed(managed);
-            _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
             // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
             var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id);
+            // What its first start asked for still holds, whoever starts it again.
+            if (continued is { Back: Shutdown.ComesBack.Asked }) managed.Rerun = true;
+            if (continued is { Relaunch: not null }) managed.RelaunchSpec ??= Shutdown.OperationRelaunch.SpecOf(request.Params);
+            _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
+            if (continued is { Relaunch: not null } cutOperation) ContinueOperation(managed, cutOperation);
             // Before the read loop starts (it starts after the reply), so the check reads every byte.
             if (Checks?.Start(managed.Id, sessionManagerId, command, args, cwd) is { } check)
                 managed.ObserveOutput(check.Feed);

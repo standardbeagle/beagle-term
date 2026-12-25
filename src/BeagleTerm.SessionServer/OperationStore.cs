@@ -14,9 +14,10 @@ namespace BeagleTerm.SessionServer;
 /// about who may type into a shell, not who may learn that it ended.
 /// </para>
 /// <para>
-/// In memory, bounded, and reaped on the exited-process TTL. It does not survive a daemon restart:
-/// a restart ends the process too, and "this operation was lost" is an honest answer a client can
-/// act on, where a record that claimed an outcome the daemon never saw would not be.
+/// In memory, bounded, and reaped on the exited-process TTL. It does not survive a daemon restart, which ends the process
+/// too. What the daemon that went recorded of an operation it cut off (<see cref="Shutdown.ShutdownLedger"/>) is said by
+/// the next one: run again under the old id when its starter asked for that, otherwise <see cref="States.CutOff"/>. After a
+/// crash nothing was recorded and the id is not found: a record that claimed an outcome no daemon saw would be a lie.
 /// </para>
 /// </summary>
 internal sealed class OperationStore
@@ -33,17 +34,25 @@ internal sealed class OperationStore
         /// it ends. Terminal, so a waiter or subscriber is told that instead of hanging on it.
         /// </summary>
         public const string Lost = "lost";
+        /// <summary>
+        /// The session server before this one stopped while it ran, and it was not run again: nothing runs a second time
+        /// unless its starter asked for it (<see cref="Shutdown.ComesBack"/>). No result of the program and no fault: who
+        /// waits for it decides whether to start it again (<see cref="Cut"/>).
+        /// </summary>
+        public const string CutOff = "cut-off";
     }
 
     /// <summary>
     /// The outcome (<see cref="RunOutcome"/>) of an operation in <paramref name="state"/>: null while it runs; a cancel
-    /// is its owner's; a record evicted while the process may still run is not known; otherwise its exit decides.
+    /// is its owner's; a record evicted while the process may still run is not known, nor is how one a stopped server cut
+    /// off would have ended; otherwise its exit decides.
     /// </summary>
-    internal static RunOutcome? OutcomeOf(string state, int? exitCode, string? command) => state switch
+    internal static RunOutcome? OutcomeOf(string state, int? exitCode, string? command, Cut? cut = null) => state switch
     {
         States.Running => null,
         States.Cancelled => new(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner),
         States.Lost => new(RunOutcome.Unknown, "record-evicted"),
+        States.CutOff => new(RunOutcome.Unknown, cut?.Why == Shutdown.OperationRelaunch.StartUnsure ? "cut-off-restart-unsure" : "cut-off-not-run-again"),
         _ => RunOutcome.FromExit(exitCode, command),
     };
 
@@ -55,6 +64,9 @@ internal sealed class OperationStore
 
     /// <summary>Hard cap on records, so a spawn loop cannot grow the daemon without bound.</summary>
     internal const int MaxRecords = 2000;
+
+    /// <summary>How an operation was cut off (<see cref="States.CutOff"/>): what the server did, why it was not run again, when, and what to do now.</summary>
+    internal sealed record Cut(string Action, string Why, DateTimeOffset At, string Note);
 
     internal sealed class Operation
     {
@@ -89,7 +101,10 @@ internal sealed class OperationStore
         /// exited non-zero delivered its result (failing tests are a finding, not a failed operation); a cancel is its
         /// owner's; a record evicted while the process may still run is not known.
         /// </summary>
-        public RunOutcome? Outcome => OutcomeOf(State, ExitCode, Command);
+        public RunOutcome? Outcome => OutcomeOf(State, ExitCode, Command, Cut);
+
+        /// <summary>Set for <see cref="States.CutOff"/> only.</summary>
+        public Cut? Cut { get; internal set; }
 
         /// <summary>Which run this is: 1, or one more than the run a server replace cut off (<see cref="Shutdown.OperationRelaunch"/>).</summary>
         public int Attempt { get; internal set; } = 1;
@@ -167,6 +182,34 @@ internal sealed class OperationStore
         Settle(op);
     }
 
+    /// <summary>
+    /// Records that the server before this one cut the operation off and it was not run again (<see cref="States.CutOff"/>).
+    /// <paramref name="quietly"/>: an earlier server has announced it already. Nothing changes when the id is known.
+    /// </summary>
+    public void CutOff(string resourceId, string? command, string? cwd, Cut cut, bool quietly = false)
+    {
+        var id = IdForProcess(resourceId);
+        Operation op;
+        Operation? lost = null;
+        lock (_gate)
+        {
+            if (_operations.ContainsKey(id)) return;
+            if (_operations.Count >= MaxRecords) lost = EvictOldestFinished();
+            op = new Operation
+            {
+                Id = id, Kind = "process", ResourceId = resourceId, SessionManagerId = "", Command = command, Cwd = cwd,
+                Launched = true, StartedAt = cut.At.UtcDateTime,
+            };
+            op.Cut = cut;
+            op.FinishedAt = _time.GetUtcNow().UtcDateTime;
+            op.State = States.CutOff;
+            _operations[id] = op;
+        }
+        if (lost is not null) Settle(lost);
+        if (quietly) op.Done.TrySetResult();
+        else Settle(op);
+    }
+
     /// <summary>Releases waiters and tells subscribers. Outside the gate: the callback writes to clients.</summary>
     private void Settle(Operation op)
     {
@@ -216,6 +259,8 @@ internal sealed class OperationStore
                 if (_redirects.Count >= MaxRecords && !_redirects.ContainsKey(old))
                     foreach (var k in _redirects.Keys.Take(_redirects.Count - MaxRecords + 1)) _redirects.TryRemove(k, out _);
                 _redirects[old] = newOperationId;
+                // It was said to be cut off, and somebody has started it again since.
+                if (_operations.TryGetValue(old, out var was) && was.State == States.CutOff) _operations.TryRemove(old, out _);
             }
         }
     }
