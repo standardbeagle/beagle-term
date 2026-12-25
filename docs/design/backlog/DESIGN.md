@@ -330,6 +330,8 @@ says that its turn is over`.
 | Resume | Clears the switch and runs a tick at once. |
 
 - Pause never stops, signals or detaches a running agent. Running agents finish.
+- An item that is still getting ready (waiting for room, its tracker or its worktree) goes back to the queue, gives back
+  what it took, and this is no counted try (`tests/Statewalk/models/checked/backlog-pause.kdl`).
 - Both switches persist in `backlog.db`.
 - Any client may pause and resume, including an agent: pausing starts nothing, and "hold the queue
   while I fix the build" is a reasonable thing for an agent to say. See open decision 5.
