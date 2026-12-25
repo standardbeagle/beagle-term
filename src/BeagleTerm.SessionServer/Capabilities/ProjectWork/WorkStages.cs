@@ -8,7 +8,7 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// The ONE rule for how far a piece of work is and what it is doing there (<see cref="WorkStage"/>). Pure. Several
 /// things can be true of a piece at once; the first of these that is, is its state:
 /// <list type="number">
-/// <item>the user is asked: exactly when an entry of <see cref="NeedsYou"/> is about one of its terminals;</item>
+/// <item>the user is asked: exactly when an entry of <see cref="NeedsYou"/> is about one of its terminals or its backlog item;</item>
 /// <item>its pull request is in the merge queue: whatever its agent does now, the queue decides;</item>
 /// <item>an agent works on it, or the backlog is starting one;</item>
 /// <item>what keeps its pull request from landing, by the rule that puts it on the agents' list (<see cref="NeedsYou.Of(GitHubPullRequest)"/>);</item>
