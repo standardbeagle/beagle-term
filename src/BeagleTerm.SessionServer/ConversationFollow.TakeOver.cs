@@ -127,24 +127,7 @@ internal sealed partial class ConversationFollow
         var ended = _rows.Get(from);
         var waits = ended is not null && !IsLive(from) && !WasResumed(ended);
         var first = Named(ended is null ? null : Called(ended));
-        if (IsGiving(card ?? seen))
-        {
-            // Decided, and some of it may have moved: it is only finished. Its row goes with the last of it (Forget), so where that is
-            // gone, a daemon before this one had got that far.
-            if (waits && IsLive(to) && !Give(ended!, to, first, seen.Id)) return Later();
-            if (ended is null || waits && IsLive(to))
-            {
-                if (card is not null)
-                    _posts.Update(card.Id, p => p with { Demand = "ambient", Title = ended is null ? $"What waited was given to {Named(NameOf(to))}" : $"{Named(NameOf(to))} has what waited for {first}" });
-                return true;
-            }
-            // Either side went before all of it had moved. The rest is where it was, and nobody is left to believe otherwise.
-            if (!Word(to, seen.Id + "-stopped", $"Not all of what the user gave you could be moved: {first} was resumed first. What had not moved by then is still its own, " +
-                "and the answers to those questions go to it, also where you were told that they come to you. Write to that agent.")) return Later();
-            NotGiven("Not everything was given", IsLive(to) ? $"{first} was resumed before all of it had moved. What had not moved by then is still its own."
-                : $"The agent that asked for it ended before all of it had moved. What had not moved by then is still kept for {first}.");
-            return true;
-        }
+        if (IsGiving(card ?? seen)) return Finish();
         switch ((card ?? seen).Pressed?.ActionId)
         {
             case ActGive when waits && IsLive(to):
@@ -154,7 +137,7 @@ internal sealed partial class ConversationFollow
                 if (card is not null) _posts.Update(card.Id, p => p with { Kind = giving.Kind, Actions = giving.Actions, Title = giving.Title, Summary = null, Body = giving.Body });
                 // Kept here too: cleared while mail is still being read, the yes stands.
                 _cards[seen.Key!] = giving;
-                return Settle(giving);
+                return Finish();
 
             case ActGive:
                 var why = !IsLive(to) ? "The agent that asked for it ended first. It is still kept for the agent that had it, and you can still answer."
@@ -189,6 +172,26 @@ internal sealed partial class ConversationFollow
                 if (!Word(to, seen.Id, $"Nothing waits for {first} any more, or it was resumed. The user is no longer asked whether you get it.")) return Later();
                 _posts.Dismiss([card!.Id], null, reason: "withdrawn");
                 return true;
+        }
+
+        // Moves what is left. Never decides, and never looks at the card anew: it cannot come back here.
+        bool Finish()
+        {
+            // Decided, and some of it may have moved: it is only finished. Its row goes with the last of it (Forget), so where that is
+            // gone, a daemon before this one had got that far.
+            if (waits && IsLive(to) && !Give(ended!, to, first, seen.Id)) return Later();
+            if (ended is null || waits && IsLive(to))
+            {
+                if (card is not null)
+                    _posts.Update(card.Id, p => p with { Demand = "ambient", Title = ended is null ? $"What waited was given to {Named(NameOf(to))}" : $"{Named(NameOf(to))} has what waited for {first}" });
+                return true;
+            }
+            // Either side went before all of it had moved. The rest is where it was, and nobody is left to believe otherwise.
+            if (!Word(to, seen.Id + "-stopped", $"Not all of what the user gave you could be moved: {first} was resumed first. What had not moved by then is still its own, " +
+                "and the answers to those questions go to it, also where you were told that they come to you. Write to that agent.")) return Later();
+            NotGiven("Not everything was given", IsLive(to) ? $"{first} was resumed before all of it had moved. What had not moved by then is still its own."
+                : $"The agent that asked for it ended before all of it had moved. What had not moved by then is still kept for {first}.");
+            return true;
         }
 
         // Said although the card was put aside: the user believes that it was done.
