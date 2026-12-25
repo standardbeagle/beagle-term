@@ -235,7 +235,7 @@ describe('a project', () => {
       if (type !== 'project:answerPrompt') return read(type, payload);
       terminal.prompt = asks('p-2', 'Delete the index?');
       waits[0] = { ...waits[0], title: 'Delete the index?', since: NOW };
-      throw new Error('Nothing was sent. The question changed.');
+      throw Object.assign(new Error('Nothing was sent. The question changed.'), { code: 'backend' });
     };
     const choice = () => all('[data-testid="plan-waits"]')[0].querySelector<HTMLButtonElement>('[data-testid="prompt-choice"]')!;
     await vi.waitFor(() => { flushSync(); expect(choice().disabled).toBe(false); }, { timeout: 5_000 });
