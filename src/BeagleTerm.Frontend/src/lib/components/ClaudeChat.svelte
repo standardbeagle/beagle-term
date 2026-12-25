@@ -3,8 +3,6 @@
   import { flushSync, untrack } from 'svelte';
   import { on, send, onConnectionChange } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
-  import { interruptions } from '$lib/stores/interruptions.svelte';
-  import { hostKeyOfSessionManager } from '$lib/stores/host-recovery.svelte';
   import { createAgentChatLifecycle, watchCreateOn } from '$lib/stores/agent-chat-lifecycle';
   import { processStore } from '$lib/stores/process.svelte';
   import { agentTurns, readTurnState } from '$lib/stores/agent-turns.svelte';
@@ -52,6 +50,7 @@
   import { closeClaudeProcess } from '$lib/stores/agent-close';
   import { claudeRests, type RestPayload } from '$lib/stores/claude-rests.svelte';
   import { base64ToBytes } from '$lib/utils/base64';
+  import { reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
   import { parseResumeRecord, parseResumeRecords, type ResumeRecord } from '$lib/utils/process-resume';
   import { chatRestart, recordFits } from '$lib/stores/resume-records';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
@@ -1645,8 +1644,8 @@
       sendPrompt(text, id);
     }
 
-    const unsubExited = on<{ processId: string; exitCode: number }>('process:exited', (payload) => {
-      if (payload.processId === processId) onExit(payload.processId, payload.exitCode);
+    const unsubExited = on<{ processId: string } & ExitReport>('process:exited', (payload) => {
+      if (payload.processId === processId) onExit(payload.processId, reportedExitCode(payload));
     });
 
     /**
@@ -1660,7 +1659,7 @@
       else cliExited = true;   // reported before this mount
     }
 
-    function onExit(pid: string, exitCode: number) {
+    function onExit(pid: string, exitCode: number | null) {
       // The exit of a CLI its host stopped is not this chat's end (process:rest says what is).
       if (claudeRests.of(pid)) return;
       // An exit ends the wait for its init; the exit itself is what gets reported.
@@ -1717,7 +1716,7 @@
         sess.pendingPermission = null;
         sess.pendingQuestion = null;
         // Ended for a handover (D8): the conversation goes on in a terminal, which is not an exit to report.
-        sess.updateStatus(handover || handoverBusy ? 'In a terminal' : `Exited (${exitCode})`, sess.lastResponse);
+        sess.updateStatus(handover || handoverBusy ? 'In a terminal' : exitCode === null ? 'Ended' : `Exited (${exitCode})`, sess.lastResponse);
       });
     }
 
@@ -1761,19 +1760,11 @@
             }
           })
           : Promise.resolve();
-        // The user replaced this host's server: they know the CLI ended, so it resumes on its own
-        // from its record, as Resume would. Only with a record: a fresh CLI would be a different
-        // conversation, and that is the user's choice to make.
-        const host = payload.sessionManagerId ?? sessionManagerId;
-        // Or the daemon after a replace says so (its shutdown ledger): the chat was working or waiting when it went.
+        // It resumes by itself only when the daemon says its conversation comes back (its shutdown ledger), also after
+        // a replace this window asked for. A record alone starts nothing: the chat offers Resume.
         const verdict = ((payload as { continuable?: Record<string, unknown> }).continuable ?? {})[interruptedId ?? ''];
         if (shouldAutoResume(verdict, true) && !autoResumed) {
           void detailsKnown.then(() => autoResumeIfCutOff(verdict));
-        } else if (host && interruptions.isReplacing(hostKeyOfSessionManager(host) ?? '')) {
-          void detailsKnown.then(() => {
-            if (!recordFits('claude', resumeRecord) || !recoveredNotice?.onRestart) return;
-            recoveredNotice.onRestart();
-          });
         }
       });
 

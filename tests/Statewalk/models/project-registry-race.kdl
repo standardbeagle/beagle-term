@@ -1,0 +1,211 @@
+// A project's row in the registry (ProjectRegistry, projects.db), changed by three hands at once: the user pins it in one window, it leaves
+// (the user forgets it in another window, or the daemon's review retires it), and a terminal is opened in its folder, which notes the visit
+// or brings back a project that has left.
+//
+// A change holds at once; its row is written a moment later, and then the windows are told. Of two changes the first may come to its row
+// last. Writing what it knew when it was made undoes the other on disk: a project the user forgot is back after the next start, or one
+// opened again is gone. Telling what it knew leaves the windows with the older state until they are reloaded.
+//
+// The protection: a save writes the row as the project stands then, and a word is said only while it is true, with the project as it
+// stands. A review that finds the project back tells the windows of it.
+//
+// Safety: when nobody is saving any more, the file holds what the daemon holds (`gone-stays-gone`, `there-stays-there`,
+// `pinned-stays-pinned`), and the windows show the same (`there-is-shown`, `pinned-is-shown`, `gone-is-not-shown`).
+//
+// Left out: a change that lands between another's save and its word, which are one step here; a second visit or a second removal; taking a
+// pin off (it is saved the same way); the cap on how many projects are kept; a file that cannot be written; and which projects the review
+// retires (project-offer.kdl).
+//
+// Driven with one pause point: `registry.saving`, after a change holds and before its row is written.
+model "project-registry-race"
+fixture "one-project-in-three-hands"
+
+actor "daemon" role="daemon"
+
+machine "Entry" {
+    state "Held" initial=#true terminal=#true observe="the daemon has the project, without a pin"
+    state "Pinned" terminal=#true observe="the daemon has the project, pinned"
+    state "Gone" terminal=#true observe="the daemon does not have the project"
+    instance "entry"
+}
+
+machine "File" {
+    state "Held" initial=#true terminal=#true observe="a daemon that starts now finds the project, without a pin"
+    state "Pinned" terminal=#true observe="a daemon that starts now finds the project pinned"
+    state "Gone" terminal=#true observe="a daemon that starts now does not find the project"
+    instance "file"
+}
+
+machine "Window" {
+    state "Shows" initial=#true terminal=#true observe="the last a window heard: there is the project, without a pin"
+    state "ShowsPinned" terminal=#true observe="the last a window heard: the project is pinned"
+    state "ShowsNot" terminal=#true observe="the last a window heard: it is gone"
+    instance "window"
+}
+
+machine "Pin" {
+    state "Idle" initial=#true terminal=#true observe="nobody has pinned it"
+    state "Made" observe="the pin holds, and its row is not written yet"
+    state "Saved" terminal=#true observe="the pin is answered"
+    instance "pin"
+
+    action "pins" environment=#true description="the user pins the project" {
+        move from="Idle" to="Made"
+        roles "daemon"
+        requires "entry is Held" bound=#true
+        effect instance="entry" from="Held" to="Pinned"
+    }
+
+    action "pinSaved" environment=#true description="the pin comes to its save, and still stands" {
+        move from="Made" to="Saved"
+        roles "daemon"
+        requires "entry is Pinned" bound=#true
+        effect instance="file" from="Held" to="Pinned"
+        effect instance="file" from="Gone" to="Pinned"
+        effect instance="window" from="Shows" to="ShowsPinned"
+        effect instance="window" from="ShowsNot" to="ShowsPinned"
+    }
+
+    action "pinSavedGone" environment=#true description="the pin comes to its save after the project left: that it is gone is what is saved, and nobody is told of a pin" {
+        move from="Made" to="Saved"
+        roles "daemon"
+        requires "entry is Gone" bound=#true
+        effect instance="file" from="Held" to="Gone"
+        effect instance="file" from="Pinned" to="Gone"
+    }
+
+    action "pinSavedAnew" environment=#true description="the pin comes to its save after the project left and was opened again: the new one, without a pin, is what is saved and told" {
+        move from="Made" to="Saved"
+        roles "daemon"
+        requires "entry is Held" bound=#true
+        effect instance="file" from="Pinned" to="Held"
+        effect instance="file" from="Gone" to="Held"
+        effect instance="window" from="ShowsPinned" to="Shows"
+        effect instance="window" from="ShowsNot" to="Shows"
+    }
+}
+
+machine "Leaving" {
+    state "Idle" initial=#true terminal=#true observe="it has not left"
+    state "Forgotten" observe="the user removed it, and its row is still there"
+    state "Retired" observe="the review removed it, and its row is still there"
+    state "Saved" terminal=#true observe="that is through"
+    instance "leaving"
+
+    action "forgets" environment=#true description="the user removes the project from the list" {
+        move from="Idle" to="Forgotten"
+        roles "daemon"
+        requires "entry is Held or entry is Pinned" bound=#true
+        effect instance="entry" from="Held" to="Gone"
+        effect instance="entry" from="Pinned" to="Gone"
+    }
+
+    action "retires" environment=#true description="the review finds the time of a project in a temporary folder is up; one that was just opened has time again" {
+        move from="Idle" to="Retired"
+        roles "daemon"
+        requires "entry is Held and opening is Idle" bound=#true
+        effect instance="entry" from="Held" to="Gone"
+    }
+
+    action "leavingSaved" environment=#true description="the row is removed, and the windows drop the project" {
+        move from="Forgotten" to="Saved"
+        move from="Retired" to="Saved"
+        roles "daemon"
+        requires "entry is Gone" bound=#true
+        effect instance="file" from="Held" to="Gone"
+        effect instance="file" from="Pinned" to="Gone"
+        effect instance="window" from="Shows" to="ShowsNot"
+        effect instance="window" from="ShowsPinned" to="ShowsNot"
+    }
+
+    action "forgottenSavedBack" environment=#true description="it was opened again before its row was removed: the row stays, and no window drops it" {
+        move from="Forgotten" to="Saved"
+        roles "daemon"
+        requires "entry is Held" bound=#true
+        effect instance="file" from="Pinned" to="Held"
+        effect instance="file" from="Gone" to="Held"
+    }
+
+    action "forgottenSavedBackPinned" environment=#true description="it was opened again and pinned before its row was removed: the row stays with its pin, and no window drops it" {
+        move from="Forgotten" to="Saved"
+        roles "daemon"
+        requires "entry is Pinned" bound=#true
+        effect instance="file" from="Held" to="Pinned"
+        effect instance="file" from="Gone" to="Pinned"
+    }
+
+    action "retiredSavedBack" environment=#true description="it was opened again before the review removed its row: the row stays, and the windows are told it is there" {
+        move from="Retired" to="Saved"
+        roles "daemon"
+        requires "entry is Held" bound=#true
+        effect instance="file" from="Pinned" to="Held"
+        effect instance="file" from="Gone" to="Held"
+        effect instance="window" from="ShowsPinned" to="Shows"
+        effect instance="window" from="ShowsNot" to="Shows"
+    }
+
+    action "retiredSavedBackPinned" environment=#true description="it was opened again and pinned before the review removed its row: the row stays with its pin, and the windows are told of the pin" {
+        move from="Retired" to="Saved"
+        roles "daemon"
+        requires "entry is Pinned" bound=#true
+        effect instance="file" from="Held" to="Pinned"
+        effect instance="file" from="Gone" to="Pinned"
+        effect instance="window" from="Shows" to="ShowsPinned"
+        effect instance="window" from="ShowsNot" to="ShowsPinned"
+    }
+}
+
+machine "Opening" {
+    state "Idle" initial=#true terminal=#true observe="nobody has opened a terminal in it"
+    state "Made" observe="the project is noted as opened, and its row is not written yet"
+    state "Saved" terminal=#true observe="the terminal is open"
+    instance "opening"
+
+    action "opens" environment=#true description="a terminal is opened in the folder of a project that is there" {
+        move from="Idle" to="Made"
+        roles "daemon"
+        requires "entry is Held or entry is Pinned" bound=#true
+    }
+
+    action "opensAgain" environment=#true description="a terminal is opened in the folder of a project that has left" {
+        move from="Idle" to="Made"
+        roles "daemon"
+        requires "entry is Gone" bound=#true
+        effect instance="entry" from="Gone" to="Held"
+    }
+
+    action "openingSaved" environment=#true description="the project is saved as it was opened" {
+        move from="Made" to="Saved"
+        roles "daemon"
+        requires "entry is Held" bound=#true
+        effect instance="file" from="Pinned" to="Held"
+        effect instance="file" from="Gone" to="Held"
+        effect instance="window" from="ShowsPinned" to="Shows"
+        effect instance="window" from="ShowsNot" to="Shows"
+    }
+
+    action "openingSavedPinned" environment=#true description="the project is pinned when it comes to its save: the pin is saved with it" {
+        move from="Made" to="Saved"
+        roles "daemon"
+        requires "entry is Pinned" bound=#true
+        effect instance="file" from="Held" to="Pinned"
+        effect instance="file" from="Gone" to="Pinned"
+        effect instance="window" from="Shows" to="ShowsPinned"
+        effect instance="window" from="ShowsNot" to="ShowsPinned"
+    }
+
+    action "openingSavedGone" environment=#true description="the project was forgotten before its opening was saved: that it is gone is what is saved, and nobody is told of it" {
+        move from="Made" to="Saved"
+        roles "daemon"
+        requires "entry is Gone" bound=#true
+        effect instance="file" from="Held" to="Gone"
+        effect instance="file" from="Pinned" to="Gone"
+    }
+}
+
+invariant "gone-stays-gone" "(entry is Gone and not (pin is Made) and not (leaving is Forgotten) and not (leaving is Retired) and not (opening is Made)) => file is Gone"
+invariant "there-stays-there" "(entry is Held and not (pin is Made) and not (leaving is Forgotten) and not (leaving is Retired) and not (opening is Made)) => file is Held"
+invariant "pinned-stays-pinned" "(entry is Pinned and not (pin is Made) and not (leaving is Forgotten) and not (leaving is Retired) and not (opening is Made)) => file is Pinned"
+invariant "there-is-shown" "(entry is Held and not (pin is Made) and not (leaving is Forgotten) and not (leaving is Retired) and not (opening is Made)) => window is Shows"
+invariant "pinned-is-shown" "(entry is Pinned and not (pin is Made) and not (leaving is Forgotten) and not (leaving is Retired) and not (opening is Made)) => window is ShowsPinned"
+invariant "gone-is-not-shown" "(entry is Gone and not (pin is Made) and not (leaving is Forgotten) and not (leaving is Retired) and not (opening is Made)) => window is ShowsNot"

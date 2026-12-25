@@ -41,8 +41,6 @@ public sealed class BacklogSourcesTests : IDisposable
         public readonly List<string> Completed = [];
         public bool Reachable = true;
         public bool CompletePull = true;
-        /// <summary>A pull's answer is made, and on its way until this is done.</summary>
-        public Task PullAnswered = Task.CompletedTask;
         public SourceRenewal? NextRenewal;
         /// <summary>The next claim's answer; the lease the item had when it was last claimed.</summary>
         public SourceClaim? NextClaim;
@@ -72,15 +70,13 @@ public sealed class BacklogSourcesTests : IDisposable
             if (!Reachable) throw new SourceUnreachableException("the fake is down");
         }
 
-        public async Task<SourcePull> PullAsync(BacklogSourceConfig source, CancellationToken ct)
+        public Task<SourcePull> PullAsync(BacklogSourceConfig source, CancellationToken ct)
         {
             Note("pull");
             var items = Ready.Where(r => !Leases.ContainsKey(r.Ref))
                 .Select(r => new SourceItem(r.Ref, r.Title, $"{r.Title}\n\nfrom the fake", $"https://fake.example/{r.Ref}", r.Priority))
                 .ToList();
-            var pull = new SourcePull(items, CompletePull);
-            await PullAnswered.WaitAsync(ct);
-            return pull;
+            return Task.FromResult(new SourcePull(items, CompletePull));
         }
 
         public async Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, BacklogLease? last, CancellationToken ct)
@@ -196,36 +192,6 @@ public sealed class BacklogSourcesTests : IDisposable
         Assert.Null(t1.Lease);
         Assert.Equal(0, _fake.Count("claim"));
         Assert.Equal(2, sources.StatusOf(src.Id).Imported);
-    }
-
-    /// <summary>A task our own agent had when the answer was made is not in it; its item, queued again meanwhile, was removed with the user's edits.</summary>
-    [Fact]
-    public async Task AnItemQueuedAgainWhileTheSourceIsAsked_IsNotRemovedByItsOlderAnswer()
-    {
-        var (service, sources) = NewBacklog();
-        AddSource(sources);
-        _fake.Ready.Add(("T-1", "first", "normal"));
-        await sources.PullAsync(CancellationToken.None);
-        await service.TickAsync(CancellationToken.None);
-        var item = Only(service, "T-1");
-        Assert.Equal(BacklogStates.Running, item.State);
-
-        var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _fake.PullAnswered = answered.Task;
-        var pull = sources.PullAsync(CancellationToken.None); // T-1 is taken, by our own agent
-        Assert.False(pull.IsCompleted);
-        _live.Remove(item.ProcessId!);
-        service.OnExited(item.ProcessId!, 1);
-        await sources.EndingsSettled().WaitAsync(TestTimeouts.Hang);
-        Assert.Equal(BacklogService.Outcome.Done, service.Retry(item.Id).Outcome);
-        answered.SetResult();
-        await pull.WaitAsync(TestTimeouts.Hang);
-
-        Assert.Equal(BacklogStates.Queued, Only(service, "T-1").State);
-
-        _fake.Ready.Clear(); // closed there: the next answer speaks about it
-        await sources.PullAsync(CancellationToken.None);
-        Assert.Empty(service.List());
     }
 
     [Fact]

@@ -64,6 +64,7 @@ public sealed record ProjectOverview(
 /// <param name="NeedsYou">Entries of <c>attention.needsYou</c> about this project: those that stand in it, and those of a terminal that is on one of its pieces.</param>
 /// <param name="Running">Pieces an agent, a check run or the merge queue is at now.</param>
 /// <param name="Unattended">Pieces nobody has touched for a day or more, and nobody is on (<see cref="WorkStage.Unattended"/>).</param>
+/// <param name="Late">Pieces that are late (<see cref="WorkPiece.Late"/>). Null: none of its pieces could be judged.</param>
 public sealed record OverviewCounts(
     [property: JsonPropertyName("needsYou")] int NeedsYou,
     [property: JsonPropertyName("forAgents")] int ForAgents,
@@ -73,9 +74,10 @@ public sealed record OverviewCounts(
     [property: JsonPropertyName("pullRequests")] int? PullRequests,
     [property: JsonPropertyName("drafts")] int? Drafts,
     [property: JsonPropertyName("issues")] int? Issues,
-    [property: JsonPropertyName("tasks")] int? Tasks)
+    [property: JsonPropertyName("tasks")] int? Tasks,
+    [property: JsonPropertyName("late")] int? Late = null)
 {
-    /// <summary>The counts above, by their names here, and <c>piecesTotal</c>, that are the least there is: the project has more than one read goes through.</summary>
+    /// <summary>The counts above, by their names here, and <c>piecesTotal</c>, that are the least there is: the project has more than one read goes through, or some of its pieces could not be judged late or not.</summary>
     [JsonPropertyName("atLeast"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? AtLeast { get; init; }
 }
 

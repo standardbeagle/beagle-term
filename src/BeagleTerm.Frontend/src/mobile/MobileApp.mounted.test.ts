@@ -362,7 +362,7 @@ describe('MobileApp', () => {
       await tick();
       expect(done.querySelector('[data-surface-id="rv-1"]')).toBeNull();
     });
-    expect(sent.filter(([m]) => m === 'post:dismiss').map(([, p]) => p)).toEqual([{ sessionManagerId: 'sm-1', ids: ['n-ask'] }]);
+    expect(sent.filter(([m]) => m === 'post:dismiss').map(([, p]) => p)).toEqual([{ sessionManagerId: 'sm-1', ids: ['n-ask'], closed: true }]);
     expect(done.querySelector('[data-testid="mobile-clear-all"]')).toBeNull();
   });
 

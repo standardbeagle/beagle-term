@@ -564,7 +564,7 @@ public sealed class ShellResumeQuestionTests
         await using var rig = new Rig();
         var ledger = rig.UseLedger();
         var mine = rig.Processes.Ledger!;
-        mine.Hold(rig.Shell.Id, new HeldShellResume(Decision, Decision.ShellResume!));
+        mine.Hold(rig.Shell.Id, new HeldShellResume(Decision, Decision.ShellResume!), shell: true);
         mine.Record(ShutdownPlanner.ActionStop, [new LedgerTerminal(rig.Shell.Id, ActivityClassifier.Idle, "claude", "bash") { ShellResume = Decision.ShellResume }]);
         if (stop != "announced") mine.Settle([rig.Shell.Id]);
         if (stop == "cancelled") mine.ForgetOwn();

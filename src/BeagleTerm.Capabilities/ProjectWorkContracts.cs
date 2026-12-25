@@ -114,7 +114,7 @@ public sealed record GitHubWork(
 /// <param name="Review"><c>approved</c>, <c>changes-requested</c>, <c>required</c>, or null where no review is asked for.</param>
 /// <param name="Closes">The issues GitHub closes when it merges, some of them in other repositories; at most 20.</param>
 /// <param name="ClosesTotal">How many it closes in all.</param>
-/// <param name="FirstCommitAt">When its first commit was made; null where GitHub did not say.</param>
+/// <param name="FirstCommitAt">When its first commit was made, by its author date, or by its commit date where that is earlier; null where GitHub did not say.</param>
 /// <param name="Brief">Its labels and the names of its checks were not read.</param>
 public sealed record GitHubPullRequest(
     [property: JsonPropertyName("number")] int Number,
@@ -171,10 +171,13 @@ public sealed record GitHubMergeQueuePlace(
     [property: JsonPropertyName("since")] long Since,
     [property: JsonPropertyName("estimatedMs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? EstimatedMs);
 
+/// <summary>An issue a pull request closes. <see cref="Milestone"/> and <see cref="DueAt"/> are its milestone's, null once the issue is closed.</summary>
 public sealed record GitHubIssueRef(
     [property: JsonPropertyName("number")] int Number,
     [property: JsonPropertyName("title")] string Title,
-    [property: JsonPropertyName("url")] string Url);
+    [property: JsonPropertyName("url")] string Url,
+    [property: JsonPropertyName("milestone"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Milestone = null,
+    [property: JsonPropertyName("dueAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? DueAt = null);
 
 /// <summary>An open issue. <see cref="Milestone"/> and <see cref="DueAt"/> are its milestone's.</summary>
 public sealed record GitHubIssue(

@@ -78,6 +78,15 @@ func TestProjectWork_SaysWhenNothingMeasuresFinishTimes(t *testing.T) {
 	}
 }
 
+func TestProjectWork_DoesNotCallItTooFewWhereTheMergedOnesWereNotRead(t *testing.T) {
+	reply := `{"at":90000000,"name":"web","github":{"state":"not-signed-in","text":"Sign in with gh"},"tasks":{"state":"no-workspace"},"piecesTotal":1,
+	 "pieces":[{"title":"Fix login","branch":"fix/login","late":{"state":"no-basis","missing":"merged-not-read"}}]}`
+	_, out, _ := runProjectTest(t, &fakeCaller{answers: map[string][]string{"project.work": {reply}}}, false, "work", "web")
+	if !strings.Contains(out, "what was merged here is not known\n") || strings.Contains(out, "too few") || strings.Contains(out, "began") {
+		t.Error(out)
+	}
+}
+
 func TestProjectWork_SaysWhyThereAreNoTasks(t *testing.T) {
 	reply := func(tasks string) string {
 		return `{"at":1766500000000,"name":"web","github":{"state":"not-github","text":"This project has no GitHub repository"}` + tasks + `}`

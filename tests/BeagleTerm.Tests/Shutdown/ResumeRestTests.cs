@@ -6,16 +6,17 @@ using BeagleTerm.SessionServer.Shutdown;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Utilities;
 using Xunit;
 
 namespace BeagleTerm.Tests.Shutdown;
 
 /// <summary>
 /// What a server replace cut off beyond the terminals a window shows, under the one ledger and the one rule
-/// (<see cref="ShutdownLedger"/>): operations no desktop shows are re-run by the daemon (once, attempt counted,
-/// <c>--once</c> honoured, a waiter on the old id redirected); PowerShell commands are re-run in the new session with
-/// a marker; agent chats resume and continue only when they were unfinished; a Claude inside a shell is resumed in the
-/// restarted shell.
+/// (<see cref="ShutdownLedger"/>, <see cref="ComesBack"/>): an operation runs again only when its starter asked for it
+/// (once, attempt counted, a waiter on the old id redirected), every other one is said to be cut off; an agent's
+/// conversation is resumed, its command line never run; agent chats resume and continue only when they were unfinished; a
+/// Claude inside a shell is resumed in the restarted shell.
 /// </summary>
 public sealed class ResumeRestTests : IDisposable
 {
@@ -45,10 +46,12 @@ public sealed class ResumeRestTests : IDisposable
     private static JsonElement Spawn(object o) => JsonSerializer.SerializeToElement(o);
 
     private static LedgerTerminal Operation(string id, string line, bool once = false, int attempt = 1,
-        IReadOnlyList<string>? prior = null, bool endsWithParent = false) =>
-        new(id, ActivityClassifier.Working, null, line, once)
+        IReadOnlyList<string>? prior = null, bool endsWithParent = false, bool rerun = true, string? agent = null) =>
+        new(id, ActivityClassifier.Working, agent, line, once)
         {
-            Relaunch = OperationRelaunch.SpecOf(Spawn(new { command = line.Split(' ')[0], args = line.Split(' ').Skip(1).ToArray(), launch = "operation", once })),
+            Rerun = rerun,
+            KnownConversation = agent is not null,
+            Relaunch = OperationRelaunch.SpecOf(Spawn(new { command = line.Split(' ')[0], args = line.Split(' ').Skip(1).ToArray(), launch = "operation", once, rerun })),
             Attempt = attempt,
             PriorOperationIds = prior,
             EndsWithParent = endsWithParent,
@@ -82,45 +85,148 @@ public sealed class ResumeRestTests : IDisposable
         Assert.DoesNotContain("BEAGLE_REPORT_TO", text);
     }
 
+    private static readonly HashSet<string> NoDesktops = [];
+
+    /// <summary>What a daemon does at its start: says what was cut off, then starts what comes back. Returns the spawns it made.</summary>
+    private static async Task<List<JsonElement>> StartUp(ShutdownLedger ledger, OperationStore operations, IReadOnlySet<string>? shown,
+        ResumeCommand? conversation = null, Func<JsonElement>? spawned = null, Func<LedgerDecision, bool>? mayRun = null)
+    {
+        var spawns = new List<JsonElement>();
+        var steps = OperationRelaunch.Plan(ledger.PendingRelaunches(), shown, mayRun);
+        OperationRelaunch.SayCutOff(ledger, steps, operations);
+        await OperationRelaunch.RunAsync(ledger, steps, (method, p) =>
+        {
+            if (method == "sm.connect") return Task.FromResult(Spawn(new { sessionManagerId = "sm-cli" }));
+            var spawn = Spawn(p);
+            spawns.Add(spawn);
+            if (spawned is not null) return Task.FromResult(spawned());
+            // The real spawn takes the record it continues (process.spawn {continueOf}).
+            var cut = ledger.Take(spawn.GetProperty("continueOf").GetString()!)!;
+            operations.Redirect([.. cut.PriorOperationIds, OperationStore.IdForProcess(cut.ProcessId)],
+                operations.Begin("process", "p-new", "sm-cli", "npm").Id, cut.NextAttempt);
+            return Task.FromResult(Spawn(new { processId = "p-new" }));
+        }, _ => Task.FromResult(conversation), operations, CancellationToken.None);
+        return spawns;
+    }
+
     /// <summary>
-    /// An operation no desktop shows is re-run once by the next daemon, through its own spawn naming the cut-off run,
-    /// and the new run is attempt 2. A daemon after that finds nothing to re-run.
+    /// An operation whose starter asked for it, and that no desktop shows, is run again once by the next daemon, through its
+    /// own spawn naming the cut-off run. A daemon after that finds nothing to start.
     /// </summary>
     [Fact]
-    public async Task AnOperation_IsReRunOnce_AsTheNextAttempt()
+    public async Task AnOperationThatAskedForIt_RunsAgainOnce()
     {
-        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Operation("p-op", "tman gate")]);
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Operation("p-op", "npm run dev")]);
         var next = Daemon("new");
-        var calls = new List<(string Method, string Params)>();
-        var adopted = new List<(string NewId, LedgerDecision Decision)>();
+        var operations = new OperationStore();
 
-        Task<JsonElement> Call(string method, object p)
-        {
-            var json = JsonSerializer.Serialize(p);
-            calls.Add((method, json));
-            if (method == "sm.connect") return Task.FromResult(Spawn(new { sessionManagerId = "sm-cli" }));
-            // The real spawn takes the record it continues (process.spawn {continueOf}).
-            next.Take(JsonDocument.Parse(json).RootElement.GetProperty("continueOf").GetString()!);
-            return Task.FromResult(Spawn(new { processId = "p-new" }));
-        }
+        var spawn = Assert.Single(await StartUp(next, operations, NoDesktops));
+        Assert.Equal("npm", spawn.GetProperty("command").GetString());
+        Assert.Equal("run", spawn.GetProperty("args")[0].GetString());
+        Assert.Equal("sm-cli", spawn.GetProperty("sessionManagerId").GetString());
+        Assert.Equal("p-op", spawn.GetProperty("continueOf").GetString());
+        Assert.True(spawn.GetProperty("rerun").GetBoolean()); // and after the next stop too
+        Assert.Equal(("op-p-new", OperationStore.States.Running), (operations.Get("op-p-op")!.Id, operations.Get("op-p-op")!.State));
 
-        await OperationRelaunch.RunAsync(next, new HashSet<string>(), Call, (id, d) => adopted.Add((id, d)), CancellationToken.None);
-
-        var spawn = Assert.Single(calls, c => c.Method == "process.spawn");
-        var sp = JsonDocument.Parse(spawn.Params).RootElement;
-        Assert.Equal("tman", sp.GetProperty("command").GetString());
-        Assert.Equal("gate", sp.GetProperty("args")[0].GetString());
-        Assert.Equal("sm-cli", sp.GetProperty("sessionManagerId").GetString());
-        Assert.Equal("p-op", sp.GetProperty("continueOf").GetString());
-        var (newId, decision) = Assert.Single(adopted);
-        Assert.Equal("p-new", newId);
-        Assert.Equal(2, decision.NextAttempt);
-
-        // Once: taken, so nothing is left for this daemon or the next.
-        calls.Clear();
-        await OperationRelaunch.RunAsync(next, new HashSet<string>(), Call, (_, _) => { }, CancellationToken.None);
-        Assert.Empty(calls);
+        Assert.Empty(await StartUp(next, operations, NoDesktops));
         Assert.Empty(Daemon("third").PendingRelaunches());
+    }
+
+    /// <summary>
+    /// A command nobody asked to run again never does. Its operation says so: cut off, with no exit code, no result of the
+    /// program and no alert, and what to do. Whoever waited for it hears it once, at the first start after the stop.
+    /// </summary>
+    [Fact]
+    public async Task ACommand_IsCutOff_AndNeverRunsAgain()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Operation("p-op", "./release.sh", rerun: false, attempt: 2, prior: ["op-p-1"])]);
+        var next = Daemon("new");
+        var operations = new OperationStore();
+        var finished = new List<OperationStore.Operation>();
+        operations.Finished += finished.Add;
+
+        Assert.Empty(await StartUp(next, operations, NoDesktops));
+
+        var op = operations.Get("op-p-op")!;
+        Assert.Same(op, Assert.Single(finished));
+        Assert.Same(op, operations.Get("op-p-1")); // an id from the run before finds it too
+        Assert.True(await operations.WaitAsync(op, TestTimeouts.Hang, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
+        Assert.Equal(OperationStore.States.CutOff, op.State);
+        Assert.Null(op.ExitCode);
+        Assert.Equal(("./release.sh", "not-run-again", ShutdownPlanner.ActionReplace), (op.Command, op.Cut!.Why, op.Cut.Action));
+        Assert.Contains("was not run again", op.Cut.Note);
+        Assert.Equal((RunOutcome.Unknown, "cut-off-not-run-again"), (op.Outcome!.Outcome, op.Outcome.Cause));
+        Assert.False(op.Outcome.Alerts);
+        var wire = JsonSerializer.SerializeToElement(OperationRpcHandler.Project(op));
+        Assert.Equal("cut-off", wire.GetProperty("state").GetString());
+        Assert.Equal("not-run-again", wire.GetProperty("cutOff").GetProperty("why").GetString());
+        Assert.Equal(op.Cut.Note, wire.GetProperty("note").GetString());
+        Assert.Empty(next.PendingRelaunches());
+    }
+
+    /// <summary>One a desktop shows keeps its record, so its window can offer "Run again"; pressed, the old id answers with that run.</summary>
+    [Fact]
+    public async Task ACommandADesktopShows_KeepsItsRecord_AndIsAnnouncedOnce()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionStop, [Operation("p-op", "tman gate", rerun: false)]);
+        var shown = new HashSet<string> { "p-op" };
+        var next = Daemon("new");
+        var operations = new OperationStore();
+        Assert.Empty(await StartUp(next, operations, shown));
+        Assert.Equal(OperationStore.States.CutOff, operations.Get("op-p-op")!.State);
+        Assert.False(next.Peek("p-op")!.Restart);
+
+        // A server after that one still answers for it, and announces nothing.
+        var later = new OperationStore();
+        var finished = 0;
+        later.Finished += _ => finished++;
+        Assert.Empty(await StartUp(Daemon("third"), later, shown));
+        Assert.Equal(OperationStore.States.CutOff, later.Get("op-p-op")!.State);
+        Assert.Equal(0, finished);
+
+        var again = later.Begin("process", "p-new", "sm-1", "tman");
+        later.Redirect(["op-p-op"], again.Id, attempt: 2);
+        Assert.Same(again, later.Get("op-p-op"));
+    }
+
+    /// <summary>An agent's operation resumes its conversation. Its own command line, which holds the first prompt, is not run.</summary>
+    [Fact]
+    public async Task AnAgentsOperation_ResumesItsConversation_AndNotItsCommand()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Operation("p-op", "claude -p publish-it", rerun: false, agent: "claude")]);
+        var resume = new ResumeCommand(["claude", "--resume", "conv-1"], "/work");
+        var spawn = Assert.Single(await StartUp(Daemon("new"), new OperationStore(), NoDesktops, resume));
+        Assert.Equal("claude", spawn.GetProperty("command").GetString());
+        Assert.Equal(["--resume", "conv-1"], spawn.GetProperty("args").EnumerateArray().Select(a => a.GetString()!));
+        Assert.Equal("/work", spawn.GetProperty("cwd").GetString());
+        Assert.DoesNotContain("publish-it", spawn.GetRawText());
+    }
+
+    [Fact]
+    public async Task AnAgentWhoseConversationIsGone_IsCutOff_NotStartedOver()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Operation("p-op", "claude -p publish-it", rerun: false, agent: "claude")]);
+        var next = Daemon("new");
+        var operations = new OperationStore();
+        Assert.Empty(await StartUp(next, operations, NoDesktops));
+        Assert.Equal("conversation-unknown", operations.Get("op-p-op")!.Cut!.Why);
+        Assert.Empty(next.PendingRelaunches());
+    }
+
+    /// <summary>A start that failed, or that nobody can say happened, is not tried again by the daemons after this one, and says which it was.</summary>
+    [Theory]
+    [InlineData(true, OperationRelaunch.StartUnsure, "cut-off-restart-unsure", "could not tell whether it started")]
+    [InlineData(false, OperationRelaunch.StartFailed, "cut-off-not-run-again", "could not be started")]
+    public async Task AStartThatWentWrong_IsSaid_AndNotTriedAgain(bool unsure, string why, string cause, string words)
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Operation("p-op", "npm run dev")]);
+        var next = Daemon("new");
+        var operations = new OperationStore();
+        await StartUp(next, operations, NoDesktops, spawned: () => throw (unsure ? new StartUnsureException("x") : new InvalidOperationException("x")));
+        var op = operations.Get("op-p-op")!;
+        Assert.Equal((why, cause), (op.Cut!.Why, op.Outcome!.Cause));
+        Assert.Contains(words, op.Cut.Note);
+        Assert.Empty(next.PendingRelaunches());
     }
 
     /// <summary>A run that was itself a re-run counts on: attempt 3, and it carries every earlier run's id.</summary>
@@ -135,36 +241,173 @@ public sealed class ResumeRestTests : IDisposable
         Assert.Equal("restarted after server replace (attempt 3)", OperationRelaunch.Note(d.NextAttempt));
     }
 
-    /// <summary><c>op start --once</c>, a deploy, and an operation ending with its (gone) parent are never re-run.</summary>
+    /// <summary>Asked for or not: <c>op start --once</c>, a deploy, and an operation ending with its (gone) parent never run again.</summary>
     [Theory]
     [InlineData("tman gate", true, false, "run-once")]
     [InlineData("tman push-win", false, false, "not-rerunnable")]
     [InlineData("tman gate", false, true, "ends-with-parent")]
-    public async Task OnceDeploysAndChildren_AreNotReRun(string line, bool once, bool endsWithParent, string why)
+    public async Task OnceDeploysAndChildren_DoNotRunAgain_EvenWhenAsked(string line, bool once, bool endsWithParent, string why)
     {
         Daemon("old").Record(ShutdownPlanner.ActionReplace, [Operation("p-op", line, once, endsWithParent: endsWithParent)]);
         var next = Daemon("new");
-        var step = Assert.Single(OperationRelaunch.Plan(next.PendingRelaunches(), new HashSet<string>()));
-        Assert.False(step.Relaunch);
-        Assert.Equal(why, step.Why);
-
-        var spawned = false;
-        await OperationRelaunch.RunAsync(next, new HashSet<string>(),
-            (m, _) => { spawned |= m == "process.spawn"; return Task.FromResult(Spawn(new { })); }, (_, _) => { }, CancellationToken.None);
-        Assert.False(spawned);
+        var operations = new OperationStore();
+        Assert.Empty(await StartUp(next, operations, NoDesktops));
+        Assert.Equal(why, operations.Get("op-p-op")!.Cut!.Why);
         Assert.Empty(next.PendingRelaunches());
     }
 
-    /// <summary>One a desktop shows is the window's to restart, and the record stays for its verdict: never both.</summary>
+    /// <summary>One a desktop shows is the window's to start again, and the record stays for its verdict: never both.</summary>
     [Fact]
-    public void AnOperationShownOnADesktop_IsLeftToTheWindow()
+    public async Task AnOperationShownOnADesktop_IsLeftToTheWindow()
     {
-        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Operation("p-op", "tman gate")]);
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Operation("p-op", "npm run dev")]);
         var next = Daemon("new");
-        var step = Assert.Single(OperationRelaunch.Plan(next.PendingRelaunches(), new HashSet<string> { "p-op" }));
-        Assert.False(step.Relaunch);
-        Assert.Equal("shown-on-a-desktop", step.Why);
-        Assert.Empty(OperationRelaunch.Plan(next.PendingRelaunches(), null).Where(s => s.Relaunch));
+        var operations = new OperationStore();
+        Assert.Empty(await StartUp(next, operations, new HashSet<string> { "p-op" }));
+        // It is on its way back: whoever asks waits for it, instead of hearing that nobody knows it.
+        var pending = operations.Get("op-p-op")!;
+        Assert.Equal((OperationStore.States.Pending, false), (pending.State, pending.IsDone));
+        Assert.True(next.Peek("p-op")!.Restart);
+
+        var waiting = operations.WaitForEndAsync(pending, TestTimeouts.Hang, CancellationToken.None);
+        var again = operations.Begin("process", "p-new", "sm-1", "npm");
+        operations.Redirect(["op-p-op"], again.Id, attempt: 2);
+        Assert.False(waiting.IsCompleted);
+        operations.Complete("p-new", 0, "ok");
+        Assert.Same(again, await waiting.WaitAsync(TestTimeouts.Hang));
+    }
+
+    /// <summary>No window came for it: whoever waits is told, once, and the window that opens later still finds the record.</summary>
+    [Fact]
+    public async Task AnOperationNoWindowCameFor_IsSaidToBeCutOff()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Operation("p-op", "npm run dev")]);
+        var next = Daemon("new");
+        var operations = new OperationStore();
+        var shown = new HashSet<string> { "p-op" };
+        await StartUp(next, operations, shown);
+        var waiting = operations.WaitForEndAsync(operations.Get("op-p-op")!, TestTimeouts.Hang, CancellationToken.None);
+
+        OperationRelaunch.GiveUp(next, OperationRelaunch.Plan(next.PendingRelaunches(), shown), operations, _ => false);
+        var op = await waiting.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal((OperationStore.States.CutOff, OperationRelaunch.NoWindow), (op.State, op.Cut!.Why));
+        Assert.True(next.Peek("p-op")!.Restart);
+
+        // The server after this one doesn't promise it again either.
+        var later = new OperationStore();
+        await StartUp(Daemon("third"), later, shown);
+        Assert.Equal(OperationStore.States.CutOff, later.Get("op-p-op")!.State);
+    }
+
+    /// <summary>
+    /// A terminal that may still run in its host is neither started a second time nor said to be cut off. It is settled once
+    /// that is known: gone, or taken over as itself.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnOperationThatMayStillRun_IsNotStartedBesideItself(bool ranOn)
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionStop, [Operation("p-op", "npm run dev"), Operation("p-build", "make", rerun: false)]);
+        var next = Daemon("new");
+        var operations = new OperationStore();
+        Assert.Empty(await StartUp(next, operations, NoDesktops, mayRun: _ => true));
+        Assert.All(["op-p-op", "op-p-build"], id => Assert.Equal(OperationStore.States.Pending, operations.Get(id)!.State));
+
+        if (ranOn)
+        {
+            var waiting = operations.WaitForEndAsync(operations.Get("op-p-build")!, TestTimeouts.Hang, CancellationToken.None);
+            var same = operations.Begin("process", "p-build", "sm-1", "make");
+            operations.Begin("process", "p-op", "sm-1", "npm");
+            foreach (var id in new[] { "p-build", "p-op" }) next.DropTakenOver(id);
+            Assert.Equal(OperationStore.States.Running, operations.Get("op-p-build")!.State);
+            // Both end before anybody looks again: they ended by themselves, so neither starts a second time.
+            operations.Complete("p-build", 0, "ok");
+            operations.Complete("p-op", 1, "no");
+            Assert.Empty(await StartUp(next, operations, NoDesktops));
+            Assert.Equal(OperationStore.States.Exited, operations.Get("op-p-op")!.State);
+            Assert.Same(same, await waiting.WaitAsync(TestTimeouts.Hang));
+            return;
+        }
+        Assert.Single(await StartUp(next, operations, NoDesktops));
+        Assert.Equal("op-p-new", operations.Get("op-p-op")!.Id);
+        Assert.Equal("not-run-again", operations.Get("op-p-build")!.Cut!.Why);
+    }
+
+    /// <summary>
+    /// Nobody waits for good. When the time is up, an operation that nothing is about to bring back is said to be cut off,
+    /// whatever held it up, and no later server starts it unseen. One known to run is waited for.
+    /// </summary>
+    [Theory]
+    [InlineData("tile-closed", "not-run-again")]
+    [InlineData("nobody-could-look", "not-reached")]
+    [InlineData("runs", null)]
+    [InlineData("record-gone", "not-run-again")]
+    public async Task AWait_IsOver_WhenNothingIsAboutToBringItBack(string held, string? why)
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Operation("p-op", "npm run dev")]);
+        var next = Daemon("new");
+        var operations = new OperationStore();
+        var mayRun = held is "nobody-could-look" or "runs";
+        await StartUp(next, operations, new HashSet<string> { "p-op" }, mayRun: _ => mayRun);
+        Assert.Equal(OperationStore.States.Pending, operations.Get("op-p-op")!.State);
+        if (held == "record-gone") next.Take("p-op");
+
+        var gone = OperationRelaunch.GiveUp(next, OperationRelaunch.Plan(next.PendingRelaunches(), NoDesktops, _ => mayRun), operations, _ => held == "runs");
+        Assert.Equal(held == "record-gone" ? ["p-op"] : Array.Empty<string>(), gone);
+        foreach (var id in gone) OperationRelaunch.SayForgotten(operations, id, DateTimeOffset.UtcNow);
+
+        var op = operations.Get("op-p-op")!;
+        Assert.Equal((why is null ? OperationStore.States.Pending : OperationStore.States.CutOff, why), (op.State, op.Cut?.Why));
+        if (why is not null) Assert.Empty(await StartUp(Daemon("third"), new OperationStore(), NoDesktops));
+    }
+
+    /// <summary>A server that read the records before the new run took its own doesn't bring the old id back after it.</summary>
+    [Fact]
+    public void AnIdThatAnswersWithTheNewRun_KeepsDoingSo()
+    {
+        var operations = new OperationStore();
+        operations.Await("p-op", "npm", null, DateTimeOffset.UtcNow, "x");
+        var again = operations.Begin("process", "p-new", "sm-1", "npm");
+        operations.Redirect(["op-p-op"], again.Id, attempt: 2);
+
+        operations.Await("p-op", "npm", null, DateTimeOffset.UtcNow, "x");
+        operations.CutOff("p-op", "npm", null, new OperationStore.Cut("stop", "not-run-again", DateTimeOffset.UtcNow, "x"));
+        Assert.Same(again, operations.Get("op-p-op"));
+    }
+
+    /// <summary>A start too large to keep cannot be repeated, and whoever waits is still told.</summary>
+    [Fact]
+    public async Task AnOperationWithAHugeStart_IsSaidToBeCutOff()
+    {
+        var huge = Operation("p-op", "npm run dev") with
+        { Relaunch = Spawn(new { command = "npm", args = new[] { new string('x', 70_000) }, launch = "operation" }) };
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [huge]);
+        var operations = new OperationStore();
+        Assert.Empty(await StartUp(Daemon("new"), operations, NoDesktops));
+        var op = operations.Get("op-p-op")!;
+        Assert.Equal(("npm", ShutdownLedger.TooLargeReason), (op.Command, op.Cut!.Why));
+    }
+
+    /// <summary>What the first start asked for is on the record for a run the user starts, too: never by itself, and who hears of its end.</summary>
+    [Fact]
+    public void TheRecord_KeepsWhatTheStartAskedFor()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace,
+            [Operation("p-op", "npm run dev", once: true, endsWithParent: true) with { ReportTo = "p-parent" }]);
+        var d = Daemon("new").Take("p-op")!;
+        Assert.Equal((true, true, "p-parent"), (d.RunOnce, d.EndsWithParent, d.ReportTo));
+    }
+
+    /// <summary>The desktops cannot be read: a window may be about to start it, so the daemon does not.</summary>
+    [Fact]
+    public async Task WithTheDesktopsUnread_TheDaemonStartsNothing()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Operation("p-op", "npm run dev")]);
+        var next = Daemon("new");
+        var operations = new OperationStore();
+        Assert.Empty(await StartUp(next, operations, null));
+        Assert.Equal(OperationStore.States.CutOff, operations.Get("op-p-op")!.State);
         Assert.NotNull(next.Peek("p-op"));
     }
 
@@ -191,51 +434,7 @@ public sealed class ResumeRestTests : IDisposable
 
     // ---- PowerShell commands ---------------------------------------------------------------------------------
 
-    private static LedgerTerminal Exec(string executionId, string command, bool interactive = false) =>
-        new(LedgerKinds.ExecId(executionId), ActivityClassifier.Working, null, command) { Kind = LedgerKinds.Exec, Interactive = interactive };
-
-    /// <summary>A command still running is re-run once; an interactive one and a push never are.</summary>
-    [Fact]
-    public void ACommand_IsReRunOnce_UnlessInteractiveOrNotReRunnable()
-    {
-        Daemon("old").Record(ShutdownPlanner.ActionReplace,
-            [Exec("x-1", "tman gate"), Exec("x-2", "vim notes.md", interactive: true), Exec("x-3", "git push origin main")]);
-        var next = Daemon("new");
-
-        Assert.Equal((true, "cut-off"), (next.PeekExec("x-1")!.Restart, next.PeekExec("x-1")!.Why));
-        Assert.Equal((false, "interactive"), (next.PeekExec("x-2")!.Restart, next.PeekExec("x-2")!.Why));
-        Assert.Equal((false, "not-rerunnable"), (next.PeekExec("x-3")!.Restart, next.PeekExec("x-3")!.Why));
-
-        Assert.NotNull(next.TakeExec("x-1"));
-        Assert.Null(next.TakeExec("x-1"));
-        Assert.Null(next.TakeExec("x-2"));
-        Assert.Null(next.TakeExec("x-3"));
-    }
-
-    /// <summary>
-    /// The re-run's start takes the record once and marks the timeline with what it replaces; a second window asking
-    /// is refused and marks nothing.
-    /// </summary>
-    [Fact]
-    public void TheReRun_IsMarkedInTheTranscript_Once()
-    {
-        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Exec("x-1", "tman gate")]);
-        var next = Daemon("new");
-        var console = new ConsoleProcess("sm-new");
-
-        var taken = SmRpcHandler.BeginRerun(next, console, "x-1");
-        Assert.NotNull(taken);
-        var marker = Assert.Single(console.GetHistory(), e => e.Kind == HistoryEntryKind.System);
-        var data = JsonSerializer.SerializeToElement(marker.Data);
-        Assert.Equal(SmRpcHandler.RerunEvent, data.GetProperty("event").GetString());
-        Assert.Equal("x-1", data.GetProperty("rerunOf").GetString());
-        Assert.Equal("old", data.GetProperty("previousDaemonInstanceId").GetString());
-
-        Assert.Null(SmRpcHandler.BeginRerun(next, console, "x-1"));
-        Assert.Single(console.GetHistory(), e => e.Kind == HistoryEntryKind.System);
-    }
-
-    /// <summary>The next daemon's seed names the commands still open at the cut, which the ledger then answers for.</summary>
+    /// <summary>The next daemon's seed names the commands still open at the cut: they are shown as cut off, never run again.</summary>
     [Fact]
     public async Task TheSeed_NamesTheCommandsStillOpen()
     {
@@ -256,7 +455,7 @@ public sealed class ResumeRestTests : IDisposable
     // ---- agent chats -----------------------------------------------------------------------------------------
 
     private static LedgerTerminal Chat(string kind, string sessionId, string state, string conversation) =>
-        new(LedgerKinds.ChatId(kind, sessionId), state, kind, null) { Kind = kind, ConversationKey = LedgerKinds.Conversation(kind, conversation) };
+        new(LedgerKinds.ChatId(kind, sessionId), state, kind, null) { Kind = kind, Resumable = true, ConversationKey = LedgerKinds.Conversation(kind, conversation) };
 
     /// <summary>
     /// A chat that was mid-turn or waiting on the user is continued when its resume names the conversation; a chat
@@ -461,16 +660,14 @@ public sealed class ResumeRestTests : IDisposable
 
     // ---- the switch --------------------------------------------------------------------------------------------
 
-    /// <summary><c>BEAGLE_AUTO_RESTART=off</c>: no operation, command or chat comes back by itself.</summary>
+    /// <summary><c>BEAGLE_AUTO_RESTART=off</c>: no operation or chat comes back by itself, asked for or not.</summary>
     [Fact]
     public void SwitchedOff_NothingComesBackByItself()
     {
         Daemon("old").Record(ShutdownPlanner.ActionReplace,
-            [Operation("p-op", "tman gate"), Exec("x-1", "tman gate"), Chat(LedgerKinds.Acp, "c-1", ActivityClassifier.Working, "conv")]);
+            [Operation("p-op", "tman gate"), Chat(LedgerKinds.Acp, "c-1", ActivityClassifier.Working, "conv")]);
         var off = new ShutdownLedger(LedgerPath, "new") { AutoRestart = false, ExtraNoRerun = "" };
-        Assert.All(OperationRelaunch.Plan(off.PendingRelaunches(), new HashSet<string>()), s => Assert.False(s.Relaunch));
-        Assert.False(off.PeekExec("x-1")!.Restart);
-        Assert.Null(off.TakeExec("x-1"));
+        Assert.All(OperationRelaunch.Plan(off.PendingRelaunches(), NoDesktops), s => Assert.Equal((false, "auto-restart-off"), (s.Back, s.Why)));
         Assert.False(off.Peek(LedgerKinds.ChatId(LedgerKinds.Acp, "c-1"))!.Restart);
     }
 }

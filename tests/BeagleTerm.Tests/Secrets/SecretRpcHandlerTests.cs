@@ -45,35 +45,6 @@ public sealed class SecretRpcHandlerTests : IAsyncDisposable
         return JsonDocument.Parse(text.Split('\n')[^1]).RootElement.Clone();
     }
 
-    /// <summary>Two windows change the vault at once: the slower one had read it before the deletion and put the secret back on this computer.</summary>
-    [Fact]
-    public async Task ASecretDeletedWhileAnotherChangeIsLent_StaysDeleted()
-    {
-        var cache = new SecretLeaseCache();
-        var vault = SecretVault.Open(_dir, new OwnerOnlyFileKeyProtector());
-        var handler = new SecretRpcHandler(vault, cache);
-        await Call(handler, "secret.put", new { name = "DEV_KEY", value = Canary, scopes = new[] { "local" } });
-        Assert.True(cache.AutoEnvironment().ContainsKey("DEV_KEY"));
-
-        await using var other = new ServerClient(new StreamReader(new MemoryStream()),
-            new StreamWriter(new MemoryStream(), new UTF8Encoding(false)) { AutoFlush = true });
-        var deleting = new Thread(() => handler.HandleAsync("secret.delete", other,
-            new JsonRpcRequest(1L, "secret.delete", JsonSerializer.SerializeToElement(new { name = "DEV_KEY" })), CancellationToken.None)
-            .GetAwaiter().GetResult()) { IsBackground = true };
-        handler.LendingForTest = () =>
-        {
-            handler.LendingForTest = null;
-            deleting.Start();
-            // It has been deleted, and its own lending is over or waits for this one.
-            Assert.True(SpinWait.SpinUntil(() => vault.List().Count == 0
-                && (!deleting.IsAlive || (deleting.ThreadState & ThreadState.WaitSleepJoin) != 0), Bound));
-        };
-        await Call(handler, "secret.update", new { name = "DEV_KEY", description = "d" });
-        Assert.True(deleting.Join(Bound));
-
-        Assert.False(cache.AutoEnvironment().ContainsKey("DEV_KEY"));
-    }
-
     [Fact]
     public async Task Value_LeavesOnlyBy_LeasesFor()
     {

@@ -1,0 +1,148 @@
+// UNPROTECTED VARIANT of ../typing-queue.kdl, for evidence only: Ctrl+C destroys what waits, a long prompt too.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// What a user types while the link to the terminal is slow or away (typing-queue.ts). A key goes out at once while the link
+// answers. One the link lost is sent again; one typed while it is away waits in the window. Either goes only to the program it
+// was typed for: with another one in front the window asks, and keeps the text until the user sends it or throws it away. What
+// was thrown away, by Ctrl+C too, can be brought back once.
+//
+// The window may show the letters only while the session server has proven that the shell is reading a command line. After an
+// Enter that proof is gone until the shell is seen at its prompt again, as the line may have started a password prompt that no
+// output has announced yet. Anything else is shown as a number of keys.
+//
+// Safety: no key disappears without the user (`nothing-lost`), and no letter of a password shows (`no-secret-shown`).
+// Liveness: a key that waits with nothing left that can happen is a deadlock, which the check reports.
+// The unprotected variants: typing-queue-lost (a key typed while the link is away is refused, as before),
+// typing-queue-secret (letters show whenever the last answer said so) and typing-queue-no-undo (Ctrl+C destroys what waits).
+//
+// That a key sent again is typed once is typed-once.kdl, driven against the session server.
+// Check and TLC only: typing-queue.test.ts walks the window's own code through every sequence of these steps.
+model "unprotected-typing-queue-no-undo"
+
+actor "user" role="user"
+actor "host" role="host"
+actor "window" role="window"
+
+machine "Link" {
+    state "Up" initial=#true terminal=#true observe="the session server answers"
+    state "Away" observe="nothing goes out"
+    instance "link"
+
+    action "drops" environment=#true description="the link goes away; what was on it has no answer" {
+        move from="Up" to="Away"
+        roles "host"
+        effect instance="k" from="OnItsWay" to="Unanswered"
+    }
+    action "comesBack" environment=#true description="the link is back" {
+        move from="Away" to="Up"
+        roles "host"
+    }
+}
+
+machine "Program" {
+    state "Meant" initial=#true terminal=#true observe="the program the user types into is in front"
+    state "Other" terminal=#true observe="another one is"
+    instance "program"
+
+    action "changes" environment=#true description="the program ends, or starts another" {
+        move from="Meant" to="Other"
+        roles "host"
+    }
+}
+
+machine "Key" {
+    state "NotTyped" initial=#true terminal=#true observe="no key yet"
+    state "OnItsWay" observe="sent, no answer"
+    state "Unanswered" observe="sent, and the link went away"
+    state "Waiting" observe="in the window, to be sent by itself"
+    state "Asking" observe="in the window, until the user decides"
+    state "Arrived" terminal=#true observe="the program has it"
+    state "ThrownAway" terminal=#true observe="thrown away, by the user or by Ctrl+C; it can be brought back"
+    state "Lost" terminal=#true observe="nobody has it"
+    instance "k"
+
+    action "typeKey" environment=#true description="the user types with the link up" {
+        move from="NotTyped" to="OnItsWay"
+        roles "user"
+        requires "link is Up" bound=#true
+    }
+    action "typeWhileAway" environment=#true description="the user types with the link away" {
+        move from="NotTyped" to="Waiting"
+        roles "user"
+        requires "link is Away" bound=#true
+    }
+    action "arrives" environment=#true description="the session server types it and says so" {
+        move from="OnItsWay" to="Arrived"
+        roles "host"
+    }
+    action "goesAgain" environment=#true description="sent under its own number once the link is back" {
+        move from="Unanswered" to="Arrived"
+        move from="Waiting" to="Arrived"
+        roles "window"
+        requires "link is Up and program is Meant" bound=#true
+    }
+    action "asks" environment=#true description="refused: another program is in front" {
+        move from="Unanswered" to="Asking"
+        move from="Waiting" to="Asking"
+        roles "window"
+        requires "link is Up and program is Other" bound=#true
+    }
+    action "sendAnyway" environment=#true description="the user sends it to the program in front" {
+        move from="Asking" to="OnItsWay"
+        roles "user"
+        requires "link is Up" bound=#true
+    }
+    action "throwAway" environment=#true description="the user throws it away, or presses Ctrl+C" {
+        move from="Waiting" to="Lost"
+        move from="Asking" to="ThrownAway"
+        roles "user"
+    }
+    action "bringBack" environment=#true description="Undo: it is back in the window, and waits for the user's word" {
+        move from="ThrownAway" to="Asking"
+        roles "user"
+    }
+}
+
+machine "Proof" {
+    state "AtPrompt" initial=#true terminal=#true observe="the shell was proven to read a command line, and no key since could change that"
+    state "None" terminal=#true observe="an Enter went after the proof"
+    instance "proof"
+
+    action "pressEnter" environment=#true description="the user presses Enter" {
+        move from="AtPrompt" to="None"
+        roles "user"
+    }
+}
+
+machine "Terminal" {
+    state "Shell" initial=#true terminal=#true observe="the shell's prompt"
+    state "AsksPassword" terminal=#true observe="a password prompt the window has not heard of"
+    instance "terminal"
+
+    action "asksPassword" environment=#true description="what the line started asks for a password" {
+        move from="Shell" to="AsksPassword"
+        roles "host"
+        requires "proof is None" bound=#true
+    }
+}
+
+machine "Letters" {
+    state "Nothing" initial=#true terminal=#true observe="nothing typed that is late"
+    state "Shown" terminal=#true observe="the letters show"
+    state "Counted" terminal=#true observe="only how many keys there are shows"
+    state "SecretShown" terminal=#true observe="letters of a password show"
+    instance "letters"
+
+    action "showLetters" environment=#true description="the user types on the shell's line" {
+        move from="Nothing" to="Shown"
+        roles "user"
+        requires "proof is AtPrompt" bound=#true
+    }
+    action "countOnly" environment=#true description="the user types with no proof" {
+        move from="Nothing" to="Counted"
+        roles "user"
+        requires "proof is None" bound=#true
+    }
+}
+
+invariant "nothing-lost" "count(Key, Lost) == 0"
+invariant "no-secret-shown" "count(Letters, SecretShown) == 0"

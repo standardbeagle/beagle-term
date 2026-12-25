@@ -153,7 +153,7 @@ describe('a live-upgrade plan (the daemon hands its terminals over)', () => {
     const plan = parseShutdownPlan(live, 0)!;
     expect(alertSummary(plan, 'hub', 0)).toBe('The session server on hub will be upgraded when what cannot move is idle - waiting on 1 working - 5 terminals keep running');
     expect(alertSummary({ ...plan, working: 0 }, 'hub', 0)).toBe('Upgrading the session server on hub now - 5 terminals keep running');
-    expect(labelsFor('replace', 1, true)).toMatchObject({ now: 'Upgrade now — restarts 1 terminal that cannot move', whenIdle: 'Upgrade when idle' });
+    expect(labelsFor('replace', 1, true)).toMatchObject({ now: 'Upgrade now — stops 1 terminal that cannot move', whenIdle: 'Upgrade when idle' });
     expect(labelsFor('replace', 0, true).now).toBe('Upgrade now — terminals keep running');
     // Never for a stop, and never without the daemon's word.
     expect(labelsFor('stop', 1, true).now).toBe('Stop now — stops 1 terminal');
