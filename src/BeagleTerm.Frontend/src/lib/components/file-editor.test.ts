@@ -4,6 +4,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { EditorView, runScopeHandlers } from '@codemirror/view';
 import { openSearchPanel, searchPanelOpen } from '@codemirror/search';
 import FileEditor from './FileEditor.svelte';
+import { transferStore } from '$lib/stores/transfer.svelte';
 
 // This file needs the real client lifecycle; the repo's Node tests resolve Svelte's server entry.
 vi.mock('svelte', async () => {
@@ -403,11 +404,16 @@ describe('FileEditor external-change protection (B04)', () => {
     await click('.save-as-confirm');
 
     expect(onIdentity).toHaveBeenLastCalledWith(expect.objectContaining({
-      resolvedPath: '/home/u/b/rescued.txt', baseVersion: 'sha256:new'
+      resolvedPath: '/home/u/b/rescued.txt', baseVersion: 'sha256:new', savedAs: true
     }));
     expect(target.querySelector('.file-path-full')?.textContent).toBe('/home/u/b/rescued.txt');
     expect(target.querySelector('.editor-conflict')).toBeNull();
     expect(target.querySelector('.save-as-form')).toBeNull();
+
+    const download = vi.spyOn(transferStore, 'run').mockResolvedValue({ ok: false, error: 'cancelled' } as never);
+    await click('[data-testid="editor-save-local"]');
+    expect(download).toHaveBeenCalledWith('transfer:download', expect.objectContaining({ path: '/home/u/b/rescued.txt' }));
+    download.mockRestore();
   });
 
   it('a restored draft whose file changed while away is held for a choice the moment it loads', async () => {

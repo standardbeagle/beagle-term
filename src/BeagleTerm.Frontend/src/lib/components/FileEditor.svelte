@@ -82,6 +82,7 @@
   /** Absolute path on the session's host. Every read and save after the first goes HERE — a
    * relative `filePath` is resolved exactly once, by the daemon, against the cwd of that moment. */
   let pinnedPath = $state<string | null>(pin?.resolvedPath ?? null);
+  let savedAs = pin?.savedAs === true;
   /** Version of the disk content the buffer is based on; every save is conditional on it. */
   let baseVersion = $state<string | null>(pin?.baseVersion ?? null);
   let textEncoding = $state<string | null>(pin?.textEncoding ?? null);
@@ -323,7 +324,7 @@
 
   function publishIdentity() {
     if (!pinnedPath) return;
-    onIdentity?.({ resolvedPath: pinnedPath, baseVersion, textEncoding, newline, mixedNewlines });
+    onIdentity?.({ resolvedPath: pinnedPath, baseVersion, textEncoding, newline, mixedNewlines, ...(savedAs ? { savedAs } : {}) });
   }
 
   async function loadFile() {
@@ -386,8 +387,8 @@
       return;
     }
     const where = which === 'buffer'
-      ? await saveToComputer({ text: editorView?.state.doc.toString() ?? buffer.content ?? '', name: bufferFileName(filePath) }, sessionId)
-      : await saveToComputer({ path: filePath }, sessionId);
+      ? await saveToComputer({ text: editorView?.state.doc.toString() ?? buffer.content ?? '', name: bufferFileName(targetPath) }, sessionId)
+      : await saveToComputer({ path: targetPath }, sessionId);
     if (where) {
       notificationStore.showToast(which === 'buffer' ? 'Saved your edits to this computer' : 'Saved the file on disk to this computer',
         where, 'success');
@@ -470,6 +471,7 @@
       return;
     }
     if (mode === 'save-as' || !pinnedPath) pinnedPath = outcome.value.path ?? path;
+    if (mode === 'save-as') savedAs = true;
     baseVersion = outcome.value.version ?? null;
     conflict = null;
     diskContent = null;
