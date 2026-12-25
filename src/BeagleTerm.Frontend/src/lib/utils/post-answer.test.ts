@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { acceptedWord, answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, unsentWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, takesOwnWords, formAnswer } from './post-answer';
+import { acceptedWord, answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, unsentWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, takesOwnWords, textOf, formAnswer } from './post-answer';
 import { parsePost, type Post } from '$lib/stores/posts.svelte';
 
 const base = (extra: Record<string, unknown> = {}): Post =>
@@ -25,6 +25,13 @@ describe('a press that was accepted', () => {
 
   it('is not said for a button that opens a file: that shows for itself', () => {
     expect(acceptedWord(base({ actions, pressed: pressed('log') }))).toBeNull();
+  });
+
+  it("takes the question's text away once the daemon did what it asked, and only then", () => {
+    const body = 'It is **ignored until you trust it**.';
+    expect(textOf(base({ actions, body }))).toBe(body);
+    expect(textOf(base({ actions, body, pressed: pressed('ok') }))).toBe(body);
+    expect(textOf(base({ actions, body, pressed: pressed('ok', 'Trusted: app.') }))).toBeNull();
   });
 });
 

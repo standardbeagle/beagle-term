@@ -51,7 +51,7 @@
   import { startPointerDrag } from '$lib/utils/pointer-drag';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { KIND_WORD, noticeHeadline } from '$lib/utils/notice-acts';
+  import { callsToAct, kindWord, noticeHeadline } from '$lib/utils/notice-acts';
   import { ACCEPTED_MS, acceptedWord } from '$lib/utils/post-answer';
   import { questionKeys, questionTakingOver } from '$lib/utils/post-placement';
   import { closePanel } from '$lib/utils/panel-close';
@@ -614,7 +614,7 @@
     ></div>
     <header>
       {#if shown}
-        <span class="kind" class:warn={shown.kind === 'action' || shown.severity !== 'info'}>{KIND_WORD[shown.kind]}</span>
+        <span class="kind" class:warn={callsToAct(shown) || (shown.severity !== 'info' && !shown.resolved)}>{kindWord(shown)}</span>
         <span class="project" title={shown.projectName}>{shown.projectName}</span>
       {:else}
         <span class="kind">Notice</span>
