@@ -101,6 +101,19 @@ describe('showing a terminal', () => {
     expect(d.calls).toEqual(['reattach d9', 'terminal d9/pane-p1', 'focus d9']);
   });
 
+  it('leaves the keyboard where it is when asked to stay, whichever way the terminal comes', () => {
+    d.panes.set('p1', { desktopId: 'd2', processId: 'x' });
+    expect(showTerminal('p1', { stay: true })).toBe(true);
+    d.panes.clear();
+    u.hosts = listed(null);
+    expect(showTerminal('p1', { stay: true })).toBe(true);
+    d.panes.clear();
+    d.detached.set('p1', { desktopId: 'd9', name: 'Old' });
+    expect(showTerminal('p1', { stay: true })).toBe(true);
+    expect(d.calls.filter((c) => c.startsWith('terminal'))).toEqual(['terminal d2/x', 'terminal d1/pane-p1', 'terminal d9/pane-p1']);
+    expect(d.calls.filter((c) => c.startsWith('focus'))).toEqual([]);
+  });
+
   it('asks the hosts once more for a terminal it has not heard of', async () => {
     u.afterRefresh = listed(null);
     expect(await pressShowTerminal('p1', () => showTerminal('p1'))).toBeNull();

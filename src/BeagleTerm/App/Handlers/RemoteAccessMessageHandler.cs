@@ -279,7 +279,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
 
     /// <summary>
     /// <c>remote:setStartAgents {deviceId, enabled}</c>: turns a device's Start agents scope (queueing a claude or agy
-    /// session in a project through its host's backlog) on or off, the same way as Full terminal.
+    /// session in a project through its host's backlog, and moving what waits there) on or off, the same way as Full terminal.
     /// </summary>
     private Task SetStartAgentsAsync(string method, RequestIds ids, JsonElement payload) =>
         SetScopeAsync(method, ids, payload, StartAgentsScope, "start agents");

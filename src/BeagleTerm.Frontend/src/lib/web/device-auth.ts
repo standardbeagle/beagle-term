@@ -22,6 +22,8 @@ export interface SessionInfo {
   label: string;
   scopes: string[];
   expiresAt: string;
+  /** Whether the host takes a move of the backlog from this device. Absent on an older host: it does not. */
+  mayMovePlan?: boolean;
 }
 
 export type SessionState = 'ok' | 'unpaired' | 'offline';

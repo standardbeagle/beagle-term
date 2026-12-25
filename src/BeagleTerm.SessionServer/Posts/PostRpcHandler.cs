@@ -107,6 +107,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     /// <summary>A live terminal's display name, agent and launch directory, by process id.</summary>
     internal Func<string, (string? Name, string? Agent, string? LaunchCwd)?> DescribeProcess { get; set; } = _ => null;
 
+    /// <summary>The terminal a post names as the one it is about (<see cref="TerminalReference"/>).</summary>
+    internal Func<string, TerminalReference.Answer> LocateTerminal { get; set; } = TerminalReference.Answer.Unknown;
+
     /// <summary>Whether an older window sees a post as a notice: it did not come from a surface, and is in the queue.</summary>
     internal static bool IsLegacyNotice(Post p) => p.Surface is null && p.InQueue;
 
@@ -333,6 +336,13 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if ((body ?? html)?.Contains('\0') == true) { await BadAsync(client, request, "The body is invalid", ct); return; }
         if (ParseActions(request.GetParam("actions")) is not { } actions)
         { await BadAsync(client, request, $"actions: up to {MaxActions} of {{id, label, effect}}", ct); return; }
+        var about = TerminalReference.Read(request.GetParam("terminal"), LocateTerminal);
+        if (about.Error is null && TerminalReference.Settle(actions, LocateTerminal) is var (settled, refusedAction))
+        {
+            actions = settled;
+            about = refusedAction ?? about;
+        }
+        if (about.Error is not null) { await RefuseAsync(client, request, about.Error, new { reason = about.Reason }, ct); return; }
         var question = PostAsks.Parse(request.GetParam("question"), out var questionError);
         if (questionError is not null) { await BadAsync(client, request, questionError, ct); return; }
         if (question is not null)
@@ -366,7 +376,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             string.IsNullOrWhiteSpace(title) ? null : title, body, html, actions, new PostFrom(pid, who.Name, who.Agent, Owner: owner),
             default, default, null, null, Summary: string.IsNullOrWhiteSpace(summary) ? null : summary.Trim(), Ask: question,
             Cwd: request.GetStringParam("cwd") is { } postCwd && IsClean(postCwd, ProjectRpcHandler.MaxPathChars) ? postCwd : who.LaunchCwd,
-            Scope: host ? Post.HostScope : null, Demand: demand), out before);
+            Scope: host ? Post.HostScope : null, Demand: demand) { Terminal = about.Terminal }, out before);
         }
         catch (PostStore.PostStoreFull ex)
         {
@@ -471,14 +481,14 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         return list;
     }
 
-    /// <summary><c>event</c>, <c>open-panel:&lt;id&gt;</c>, <c>open-file:&lt;path&gt;[:&lt;line&gt;]</c> or <c>command:&lt;line&gt;</c>.</summary>
+    /// <summary><c>event</c>, <c>open-panel:&lt;id&gt;</c>, <c>open-file:&lt;path&gt;[:&lt;line&gt;]</c>, <c>open-terminal:&lt;terminal&gt;</c> or <c>command:&lt;line&gt;</c>.</summary>
     internal static bool IsValidEffect(string effect)
     {
         if (effect.Length > MaxEffectChars || effect.Contains('\0') || effect.Contains('\n') || effect.Contains('\r')) return false;
         if (effect == "event") return true;
         var colon = effect.IndexOf(':');
         if (colon <= 0 || colon == effect.Length - 1) return false;
-        return effect[..colon] is "open-panel" or "open-file" or "command";
+        return effect[..colon] is "open-panel" or "open-file" or "open-terminal" or "command";
     }
 
     // ---- reads ------------------------------------------------------------------------------------

@@ -1132,10 +1132,11 @@ func (f *fleetCLI) stats(args []string) int {
 
 // trendWords says the daemon's verdict for a person.
 var trendWords = map[string]string{
-	"more-efficient":  "more efficient: more work done at the same or a lower wait",
-	"less-efficient":  "less efficient: less work done, or longer waits for the same work",
+	"more-efficient":  "more efficient: more work done without clearly longer waits, or the same work with clearly shorter ones",
+	"less-efficient":  "less efficient: clearly longer waits without more work done",
 	"mixed":           "mixed: more work but longer waits, or less work with shorter waits",
-	"steady":          "steady: about the same work at about the same wait",
+	"steady":          "steady: no more work than before, and about the same waits",
+	"not-comparable":  "can't tell yet: older days may count containers' holds as runs, and the answer depends on how many",
 	"not-enough-data": "not enough history yet (two complete days with runs on each side)",
 }
 

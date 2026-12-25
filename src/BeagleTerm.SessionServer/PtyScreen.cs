@@ -73,6 +73,8 @@ internal sealed class PtyScreen
     private readonly XTerm.Terminal _terminal;
     private readonly XTerm.TerminalByteFeed _feed;
     private readonly string _ownerId;
+    /// <summary>To this screen's own terminal, which goes when it does.</summary>
+    private readonly BeagleTerm.Utilities.EventSubscriptionTracker _subscriptions = new();
 
     /// <param name="ownerId">Session or process id, used only to attribute log lines.</param>
     public PtyScreen(string ownerId, int cols, int rows)
@@ -88,6 +90,8 @@ internal sealed class PtyScreen
         _terminal.Resize(cols, rows);
         _feed = new XTerm.TerminalByteFeed(_terminal);
         _terminal.OscReceived += payload => OscObserver?.Invoke(payload);
+        EventHandler<XTerm.Events.TerminalEvents.DataEventArgs> answered = (_, e) => AnswerObserver?.Invoke(e.Data);
+        _subscriptions.Track(() => _terminal.DataReceived += answered, () => _terminal.DataReceived -= answered);
         _terminal.FullReset += () =>
         {
             LinesTrimmed = false; // the terminal starts anew, and so does what it can have lost
@@ -129,6 +133,12 @@ internal sealed class PtyScreen
     /// owner's lock, so it must only record and return.
     /// </summary>
     public Action<string>? OscObserver { get; set; }
+
+    /// <summary>
+    /// Told what this screen would reply to a question in the stream (<see cref="TerminalQuestions"/>), at the point of the question.
+    /// Runs on the feeding thread under the owner's lock, so it must only record and return.
+    /// </summary>
+    public Action<string>? AnswerObserver { get; set; }
 
     /// <summary>
     /// Applies raw PTY bytes to the screen.
@@ -523,7 +533,46 @@ internal sealed class PtyScreen
             else MaskLogicalLine(row, end, first, lines, ref masked);
             row = end;
         }
+        MaskWholeRows(first, lines, ref masked);
         return lines;
+    }
+
+    /// <summary>
+    /// The same for rows a narrower pane cut (<see cref="BufferLine.WholeText"/>), read as they were before the cut. Beside the
+    /// reading above, not instead of it: a program may have drawn on since, and then the cells are what counts.
+    /// </summary>
+    private void MaskWholeRows(int first, string[] lines, ref bool[]? masked)
+    {
+        var buffer = _terminal.Buffer;
+        var lo = Math.Max(0, first - ProcessTokens.TokenChars);
+        var hi = Math.Min(buffer.Length, first + lines.Length + ProcessTokens.TokenChars);
+        var cut = false;
+        for (var row = lo; row < hi && !cut; row++) cut = buffer.GetLine(row)?.IsCut == true;
+        if (!cut) return;
+
+        var text = new StringBuilder();
+        var starts = new int[hi - lo];
+        for (var row = lo; row < hi; row++)
+        {
+            var whole = buffer.GetLine(row)?.WholeText() ?? string.Empty;
+            if (text.Length > 0 && !(whole.Length > 0 && ProcessTokens.IsTokenChar(text[^1]) && ProcessTokens.IsTokenChar(whole[0])))
+                text.Append('\n');
+            starts[row - lo] = text.Length;
+            text.Append(whole);
+        }
+        var before = text.ToString();
+        var after = before.ToCharArray();
+        if (!ProcessTokens.MaskInPlace(after)) return;
+        for (var i = 0; i < lines.Length && first + i < hi; i++)
+        {
+            var start = starts[first + i - lo];
+            char[]? row = null;
+            for (var c = 0; c < lines[i].Length && start + c < after.Length; c++)
+                if (after[start + c] != before[start + c] && lines[i][c] == before[start + c]) (row ??= lines[i].ToCharArray())[c] = after[start + c];
+            if (row is null) continue;
+            lines[i] = new string(row).TrimEnd();
+            (masked ??= new bool[lines.Length])[i] = true;
+        }
     }
 
     /// <summary>Masks a token anywhere in rows <paramref name="row"/>..<paramref name="end"/>, read as one line.</summary>

@@ -50,6 +50,14 @@ export function clockText(at: number, now: number): string {
 
 type Contact = Pick<FleetMachine, 'state' | 'downSince' | 'answeredAt' | 'polledAt'>;
 
+/**
+ * Whether a machine is merely silent: it was asked and does not answer. That is normal (switched off, out of reach) and never drawn as a
+ * fault. One the daemon has no way to ask reads `unreachable` too, but without a `downSince`: that one is a fault of the setup.
+ */
+export function isSilent(m: Pick<FleetMachine, 'state' | 'downSince'>): boolean {
+  return (m.state === 'unreachable' || m.state === 'stale') && toMs(m.downSince) !== undefined;
+}
+
 /** "offline 1h 2m": how long a machine has not answered, where there is room for little. Null while it answers, or when the daemon does not say. */
 export function offlineShort(m: Pick<FleetMachine, 'state' | 'downSince'>, now: number): string | null {
   return m.state === 'unreachable' && toMs(m.downSince) !== undefined ? `offline ${ageText(m.downSince, now)}` : null;
@@ -622,10 +630,11 @@ export function machineRunCounts(snapshot: FleetSnapshot, machine: string): { ru
 
 /** The daemon's trend verdict in words (FleetRunStats.Trend decides it). */
 export const TREND_TEXT: Record<string, string> = {
-  'more-efficient': 'More efficient: more work done at the same or a lower wait',
-  'less-efficient': 'Less efficient: less work done, or longer waits for the same work',
+  'more-efficient': 'More efficient: more work done without clearly longer waits, or the same work with clearly shorter ones',
+  'less-efficient': 'Less efficient: clearly longer waits without more work done',
   mixed: 'Mixed: more work but longer waits, or less work with shorter waits',
-  steady: 'Steady: about the same work at about the same wait',
+  steady: 'Steady: no more work than before, and about the same waits',
+  'not-comparable': "Can't tell yet: older days may count containers' holds as runs, and the answer depends on how many",
   'not-enough-data': 'Not enough history yet to call a trend'
 };
 

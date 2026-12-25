@@ -266,6 +266,17 @@ const statsOutcomeReply = `{"days":1,"from":"2026-12-04","to":"2026-12-04","time
    "cancelledBySystem":1,"fleetFaults":5,"infraFailureRate":0.119,"unclassifiedRuns":0,"unclassifiedFailures":0,"bookedOverUsedCores":2.1,"bookedOverPeakMem":3.4,"unknown":7,"unmeasuredCoreHours":9.5,"unmeasuredRuns":3,"otherMayBeHolds":12}},
  "trend":{"verdict":"steady","windowDays":3},"collection":[],"storedHours":1,"retentionDays":400}`
 
+func TestFleetStats_SaysInWordsWhenTheTrendCannotBeCompared(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.stats": {strings.Replace(statsOutcomeReply, `"steady"`, `"not-comparable"`, 1)}}}
+	cli, out, errOut := newFleetCLI(f)
+	if code := cli.run([]string{"stats"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if want := "Trend: can't tell yet: older days may count containers' holds as runs"; !strings.Contains(out.String(), want) {
+		t.Errorf("stats lacks %q:\n%s", want, out)
+	}
+}
+
 func TestFleetStats_ShowsFleetFaultsApartFromVerdicts_AndTheirCauses(t *testing.T) {
 	f := &fakeFleet{replies: map[string][]string{"fleet.stats": {statsOutcomeReply}}}
 	cli, out, errOut := newFleetCLI(f)

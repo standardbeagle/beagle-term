@@ -360,6 +360,147 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         Assert.False(_store.Exists(ChatQueueStore.Kind, Chat));
     }
 
+    /// <summary>
+    /// The user stopped the queue; neither a live upgrade nor a restart that resumes the conversation makes it go on. A queue that was
+    /// running goes on, as nobody stopped it.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task AfterTheNextDaemon_OnlyAQueueNobodyStopped_GoesOnByItself(bool stopped, bool liveUpgrade)
+    {
+        using (var svc = NewService(persistent: true))
+        {
+            _agent.Running = true;
+            await svc.ApplyAsync(Chat, "add", "next", null);
+            if (stopped) await svc.OnUserStopAsync(Chat);
+            svc.SaveBeforeStop(TestTimeouts.Hang);
+            // The daemon ends its agents as it goes down: nobody stopped anything by that.
+            await EndTurn(svc, AgentTurnOutcomes.Exited);
+            await svc.OnAgentExitedAsync(Chat);
+        }
+
+        using var next = NewService(persistent: true);
+        next.LoadRecovered();
+        var chat = liveUpgrade ? Chat : "new-chat";
+        if (liveUpgrade) await next.ContinueAfterHandoverAsync(Chat);
+        else await next.AdoptAsync(chat, Chat, contextRestored: true);
+
+        Assert.Equal(stopped ? "" : "next", string.Join(",", _agent.Sent));
+        Assert.Equal(stopped ? ChatQueuePauses.Stopped : null, next.Snapshot(chat).Paused);
+    }
+
+    /// <summary>The agent ends while "Send now" interrupts it: nobody stopped the queue, so it goes on with the next daemon.</summary>
+    [Fact]
+    public async Task AnAgentThatEndsDuringAnInterrupt_DoesNotStopTheQueue()
+    {
+        using (var svc = NewService(persistent: true))
+        {
+            _agent.Running = true;
+            var q = await svc.ApplyAsync(Chat, "add", "next", null);
+            await svc.ApplyAsync(Chat, "sendNow", null, Id(q, 0));
+            await EndTurn(svc, AgentTurnOutcomes.Exited);
+            Assert.Equal(ChatQueuePauses.Exited, svc.Snapshot(Chat).Paused);
+            await svc.OnAgentExitedAsync(Chat);
+        }
+
+        using var next = NewService(persistent: true);
+        next.LoadRecovered();
+        await next.AdoptAsync("new-chat", Chat, contextRestored: true);
+        Assert.Equal(["next"], _agent.Sent);
+    }
+
+    /// <summary>A question that is open when the chat comes back pauses its queue; the next daemon knows of that pause too.</summary>
+    [Fact]
+    public async Task AQueuePausedAsItsChatComesBack_StaysPausedWithTheNextDaemon()
+    {
+        using (var svc = NewService(persistent: true))
+        {
+            _agent.Running = true;
+            await svc.ApplyAsync(Chat, "add", "next", null);
+        }
+        _agent.Running = false;
+        _agent.Question = true;
+        using (var second = NewService(persistent: true))
+        {
+            second.LoadRecovered();
+            await second.AdoptAsync("new-chat", Chat, contextRestored: true);
+            Assert.Equal(ChatQueuePauses.Permission, second.Snapshot("new-chat").Paused);
+        }
+        _agent.Question = false;
+
+        using var third = NewService(persistent: true);
+        third.LoadRecovered();
+        await third.AdoptAsync("newer-chat", "new-chat", contextRestored: true);
+        Assert.Empty(_agent.Sent);
+        Assert.Equal(ChatQueuePauses.Permission, third.Snapshot("newer-chat").Paused);
+    }
+
+    /// <summary>
+    /// What the next daemon cannot tell, it asks: a file from a server that did not record a stop, and one that is behind because its last
+    /// save failed (a prompt sent with "Send anyway" can still be in it).
+    /// </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task AfterTheNextDaemon_AQueueNobodyCanTellAbout_WaitsForContinue(bool lastSaveFailed, bool liveUpgrade)
+    {
+        using (var svc = NewService(persistent: true))
+        {
+            _agent.Running = true;
+            await svc.ApplyAsync(Chat, "add", "a", null);
+            await svc.ApplyAsync(Chat, "add", "b", null);
+            if (lastSaveFailed)
+            {
+                var inTheWay = BlockWrites(Chat);
+                await EndTurn(svc, AgentTurnOutcomes.Done);
+                await svc.ApplyAsync(Chat, "sendUnsaved", null, null);
+                Assert.Equal(["a"], _agent.Sent);
+                Directory.Delete(inTheWay); // nothing wrote again before the end
+            }
+            else await _store!.ResetAsync(ChatQueueStore.Kind, Chat, new TranscriptHeader { Command = ChatQueueStore.AcpSurface },
+                [new ChatQueueItem { Id = "a", Text = "a" }.ToLine()]);
+        }
+        _agent.Running = false;
+        _agent.Sent.Clear();
+
+        using var next = NewService(persistent: true);
+        next.LoadRecovered();
+        var chat = liveUpgrade ? Chat : "new-chat";
+        if (liveUpgrade) await next.ContinueAfterHandoverAsync(Chat);
+        else await next.AdoptAsync(chat, Chat, contextRestored: true);
+        Assert.Empty(_agent.Sent);
+        Assert.Equal(lastSaveFailed ? ChatQueuePauses.MaybeSent : ChatQueuePauses.Unknown, next.Snapshot(chat).Paused);
+
+        // Asked once: what the user says then is recorded.
+        await next.ApplyAsync(chat, "resume", null, null);
+        Assert.Equal(["a"], _agent.Sent);
+        Assert.All(new ChatQueueStore(_store!).LoadAll(), q => Assert.Null(q.Paused));
+    }
+
+    /// <summary>A stopped queue whose agent ends and starts again in the same daemon is still stopped; so is one that came back from a terminal.</summary>
+    [Theory]
+    [InlineData(ChatQueuePauses.Exited)]
+    [InlineData(ChatQueuePauses.InTerminal)]
+    public async Task AStoppedQueue_StaysStopped_WhenItsAgentComesBack(string away)
+    {
+        using var svc = NewService(persistent: true);
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "a", null);
+        await svc.OnUserStopAsync(Chat);
+        _agent.Running = false;
+        await svc.OnAgentExitedAsync(Chat, away);
+        Assert.Equal(away, svc.Snapshot(Chat).Paused);
+
+        await svc.AdoptAsync("new-chat", Chat, contextRestored: true);
+        Assert.Empty(_agent.Sent);
+        Assert.Equal(ChatQueuePauses.Stopped, svc.Snapshot("new-chat").Paused);
+    }
+
     [Fact]
     public async Task AnItemFoundDispatching_IsUncertain_WithResendAndDiscard()
     {
@@ -407,7 +548,10 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
 
         if (contextRestored)
         {
-            // A proven session/load: it drains as normal — the agent is idle, so now. The uncertain item stays.
+            // A proven session/load, but one prompt may have been sent already: the user looks first. The uncertain item stays.
+            Assert.Empty(_agent.Sent);
+            Assert.Equal(ChatQueuePauses.MaybeSent, q.Paused);
+            q = await svc.ApplyAsync("new-chat", "resume", null, null);
             Assert.Equal(["next"], _agent.Sent);
             Assert.Equal(["uncertain"], States(q));
             Assert.Null(q.Paused);
@@ -498,7 +642,7 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
 
         Directory.Delete(inTheWay);
         await SavedLater(svc, "new-chat");
-        var (chat, items) = Assert.Single(new ChatQueueStore(_store).LoadAll());
+        var (chat, items, _) = Assert.Single(new ChatQueueStore(_store).LoadAll());
         Assert.Equal(("new-chat", "next"), (chat, Assert.Single(items).Text));
     }
 

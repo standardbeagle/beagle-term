@@ -70,7 +70,9 @@ public sealed class AnsweredQuestionsTests
     {
         var pty = new Pty();
         using var process = Terminal(pty);
-        process.AttachAndStartReading(null);
+        // A window has the question; with none there the daemon replies (TerminalQuestionsTests).
+        await using var window = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(Stream.Null));
+        process.AttachAndStartReading(window);
         await pty.SayAsync("\x1b[4;18H\x1b[6nasked");
         for (var until = DateTime.UtcNow + TestTimeouts.Hang; DateTime.UtcNow < until; await Task.Delay(5))
             if (process.Preview()?.Contains("asked") == true) break;

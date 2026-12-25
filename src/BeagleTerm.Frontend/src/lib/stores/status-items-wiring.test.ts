@@ -17,6 +17,7 @@ vi.mock('./settings-dialog.svelte', () => ({ settingsDialog: { open: vi.fn() } }
 vi.mock('$lib/utils/rail-open', () => ({ openNode: vi.fn() }));
 
 import { clickStatusItem } from './status-items-wiring';
+import { planView } from './plan-view.svelte';
 import type { HostedStatusItem } from '$lib/utils/status-items';
 
 const item = { clickAction: 'run', click: 'gs -s', key: 'git', hostKey: 'local' } as unknown as HostedStatusItem;
@@ -42,5 +43,13 @@ describe('a status item that runs a line on its host', () => {
     tryRequest.mockResolvedValue(ENDED);
     expect(await clickStatusItem(item)).toBeNull();
     expect(createPtyProcess).toHaveBeenCalledWith('d1', 'gs', ['-s'], undefined, expect.anything());
+  });
+
+  it('takes the planning page away, which would hide the terminal it opens', async () => {
+    managers = [];
+    planView.open('overview');
+    expect(await clickStatusItem(item)).toBeNull();
+    expect(createPtyProcess).toHaveBeenCalledOnce();
+    expect(planView.isOpen).toBe(false);
   });
 });

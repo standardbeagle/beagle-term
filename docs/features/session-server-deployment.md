@@ -118,8 +118,20 @@ existing server. Set `BEAGLE_UPGRADE_ASK=always` to require confirmation for eve
 running server.  If hashes match and the daemon socket is
 alive, the connect completes with a single SSH probe call — no upload, no restart.
 
+During an SSH upload the connection shows the megabytes sent, the total and the percentage. A WSL distro reads the
+payload from the Windows disk, so nothing is uploaded there.
+
 The two stamp files are independent.  Switching a host from SC to FD (or vice versa) results in
 a mismatch on the newly selected stamp file, triggering a redeploy.
+
+### An SSH update sends only what changed
+
+An SSH host that already has an install is asked which contents it holds: it hashes the payload's files there and then. The
+app sends an archive of the missing contents, the host copies the rest from its install into the staging directory, and the
+whole set must hash to the payload's version hash before the usual swap. The install is only read. When the set can't be
+put together or proven, when the host has no `sha256sum` or `shasum`, or when at least 80 % of the archive would be sent
+anyway, the whole archive is sent. A WSL distro always takes the whole archive, which it reads from the Windows disk.
+Code: `ChangedFilesUpload.cs`; states: [changed-files-upload](../states/changed-files-upload.md).
 
 ### A host that keeps an early build
 
@@ -197,6 +209,11 @@ session-server/
   linux-x64-fd.tar.gz  # pre-built tar for FD
   linux-x64-fd.hash    # SHA-256 of the FD payload
 ```
+
+The payloads are precompiled: BeagleTerm's own files, PowerShell and ps-bash ship as machine code (`Precompile.targets`), so
+the first connect to a host doesn't wait for them to be compiled. That adds about 15 MB to either upload,
+which is 12 seconds more at 10 Mbit/s, once per version and host. To build payloads without it, set
+`BEAGLE_PRECOMPILE_PAYLOAD=off` for `scripts/build.sh` or `scripts/publish-windows.ps1`.
 
 The `FindEmbeddedServerDir` helper checks for `BeagleTerm.SessionServer` (the apphost binary)
 in the SC directory and returns `null` if absent, causing a graceful fallback or an informative

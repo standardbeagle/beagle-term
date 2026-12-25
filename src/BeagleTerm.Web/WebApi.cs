@@ -436,8 +436,12 @@ internal sealed class WebApi
         await JsonAsync(context, 200, result.Value!);
     }
 
-    private static object Describe(DeviceSession s) =>
-        new { deviceId = s.DeviceId, label = s.Label, scopes = s.Scopes, expiresAt = s.ExpiresAt.ToString("o") };
+    /// <summary><c>mayMovePlan</c> is whether the gate lets this device send <c>plan:move</c>, so no page has to know which scope that takes.</summary>
+    private static object Describe(DeviceSession s) => new
+    {
+        deviceId = s.DeviceId, label = s.Label, scopes = s.Scopes, expiresAt = s.ExpiresAt.ToString("o"),
+        mayMovePlan = DeviceGate.Lists(s.Scopes, "plan:move"),
+    };
 
     internal static readonly string ClearedCookie = $"{DeviceSessions.CookieName}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict";
 

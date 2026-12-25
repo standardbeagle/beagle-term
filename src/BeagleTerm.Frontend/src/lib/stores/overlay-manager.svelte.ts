@@ -23,6 +23,7 @@ import { sendLayoutCommand } from './layout-commands';
 import { editRounds } from './edit-rounds.svelte';
 import { railSources } from './rail-sources';
 import { agentProcesses } from './agent-processes.svelte';
+import { interruptions } from './interruptions.svelte';
 import type { AiChatSession } from './ai-chat.svelte';
 import { AgentStats } from './agent-stats.svelte';
 import { isAbsoluteHostPath } from '$lib/utils/host-path';
@@ -92,7 +93,7 @@ const nullAiChatSession: AiChatSession = {
   providerState: null, scrollTop: 0, agentCwd: null, totalCost: 0, stats: new AgentStats(),
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
   providerNeedsInput: false, providerAskId: null, blockedOnUser: false, askKey: null, asksUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
-  recheckRequest: 0, requestRecheck: () => {}, takeRecheck: () => false,
+  recheckRequest: 0, recheckManager: undefined, recheckPending: false, requestRecheck: () => {}, takeRecheck: () => false,
   bridgeFailure: null,
   turnFolds: {}, applyTurnFold: () => {}, openFolds: {}, toggleFold: () => {},
   open: () => {}, close: () => {}, background: () => {}, foreground: () => {},
@@ -311,6 +312,10 @@ export function applyAgentRestore(
     // click answered into nothing (the hub, 2026-12-13). Ask it to recheck: a chat that still claims a live agent
     // re-attaches and the daemon's `acp:attached {recovered}` turns it read-only, with Resume.
     if (restore.recovered && kind === 'acp') open.session.requestRecheck();
+    // A /claude chat whose CLI runs on: the connection that carried its output is gone (a live upgrade, a server that
+    // crashed, a dropped link), and a pipe delivers nothing until it is attached again. The chat stood still over a
+    // working CLI, looking ready.
+    if (!restore.recovered && kind === 'claude') open.session.requestRecheck(restore.sessionManagerId);
     return null;
   }
 
@@ -349,6 +354,19 @@ export function applyAgentRestore(
  *
  * @param onBackground - Called when an AI session is backgrounded (e.g. to show sidebar).
  */
+/**
+ * A server that took over after a crash holds processes it could not reach at first. A /claude chat among them that is
+ * open here attaches again: it stood still, or was already shown as lost. One reported as unverified is verified again
+ * by its reporter (desktop.svelte.ts), which comes back here through restore.
+ */
+export function recheckTakenOver(overlays: Iterable<DesktopOverlayState>, processIds: string[]) {
+  const all = [...overlays];
+  for (const id of processIds) {
+    if (interruptions.entryFor(id)?.retry) continue;
+    for (const overlay of all) overlay.findChat('claude', id)?.session.requestRecheck();
+  }
+}
+
 export function createOverlayManager(onBackground: () => void): OverlayManager {
   const overlayStates = new Map<string, DesktopOverlayState>();
 
@@ -468,6 +486,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       }));
     return () => unsubs.forEach((u) => u());
   });
+
+  $effect(() => on<{ processIds?: string[] }>('process:recovered',
+    (payload) => recheckTakenOver(overlayStates.values(), payload?.processIds ?? [])));
 
   function hostKeyFor(desktopId: string | undefined, pid: string | null): string | null {
     if (pid == null) return null;

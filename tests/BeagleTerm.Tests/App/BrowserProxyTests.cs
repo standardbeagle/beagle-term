@@ -1,10 +1,12 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using BeagleTerm.App.Browser;
 using BeagleTerm.PowerShell.Network;
 using BeagleTerm.Utilities;
+using Microsoft.Win32.SafeHandles;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
 
@@ -451,6 +453,9 @@ public sealed class BrowserProxyTests : IAsyncLifetime
         Assert.NotEqual(proxy.Port, asked.Value.Client.Port);
     }
 
+    private const int DupFdCloExec = 1030; // F_DUPFD_CLOEXEC, on Linux
+    [DllImport("libc", SetLastError = true)] private static extern int fcntl(int fd, int command, int least);
+
     [Fact]
     public async Task OnceTheClientClosedItsEnd_TheServersOwnIsNotTakenForIt()
     {
@@ -464,7 +469,19 @@ public sealed class BrowserProxyTests : IAsyncLifetime
             using var accepted = await listener.AcceptSocketAsync().WaitAsync(Bound);
             var (theirs, ours) = ((IPEndPoint)accepted.RemoteEndPoint!, (IPEndPoint)accepted.LocalEndPoint!);
             Assert.Equal(LoopbackPeer.Owner.Ours, BrowserProxy.SystemsOwnerOf(theirs, ours));
-            client.Dispose();
+            var clients = SockDiag.HolderOf(theirs, ours)?.Inode;
+            using (var copy = new SafeFileHandle(fcntl((int)client.Client.Handle, DupFdCloExec, 0), ownsHandle: true))
+            {
+                Assert.False(copy.IsInvalid);
+                client.Dispose();
+                // Still open through the copy: this user's, by the client's own socket and not the server's.
+                Assert.Equal(LoopbackPeer.Owner.Ours, BrowserProxy.SystemsOwnerOf(theirs, ours));
+                Assert.Equal(clients, SockDiag.HolderOf(theirs, ours)?.Inode);
+            }
+            // A program another test starts at this moment has such a copy too, from its fork to its exec. Waited for is
+            // only that the kernel stops naming the client's own socket; any other answer goes to the assertion.
+            await EventWaiters.WaitForConditionAsync(
+                () => clients is null || SockDiag.HolderOf(theirs, ours)?.Inode != clients, Bound, "the last copy of the client's end to close");
             Assert.Equal(LoopbackPeer.Owner.Unproven, BrowserProxy.SystemsOwnerOf(theirs, ours));
             Assert.Equal(LoopbackPeer.Owner.Ours, BrowserProxy.SystemsOwnerOf(ours, theirs)); // still open, and this process's
         }

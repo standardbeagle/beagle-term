@@ -1,5 +1,6 @@
 /**
- * The questions waiting on the user, from every source (`questionsFrom` in `utils/questions.ts`), and
+ * What waits on the user: each daemon's own list, with what only this window sees (`utils/needs-you-list.ts`), the one list
+ * behind the bar's count and the planning pages (`needs-you.svelte.ts`), and
  * this window's ROUND through them: which one is on screen, which ones were skipped. The top bar's pill
  * shows the count and opens the queue; the queue pages through them and draws each with the renderer
  * its source already has. The notice column and the interview popup ask the same round what comes
@@ -16,19 +17,66 @@
 import { untrack } from 'svelte';
 import { notices } from './posts.svelte';
 import { reviews } from './reviews.svelte';
-import { inboxStore } from './inbox.svelte';
+import { inboxStore, waitingUnplaced } from './inbox.svelte';
+import { interruptions } from './interruptions.svelte';
 import { railClock } from './rail.svelte';
+import { hostKeyOfRoute, hostLinks } from './host-links.svelte';
+import { needsYou } from './needs-you.svelte';
+import { createSource, REQUEST_TIMEOUT_MS } from './plan-source.svelte';
+import { processStore } from './process.svelte';
+import { tryRequest } from './rpc';
+import { unplacedStore } from './unplaced.svelte';
+import { processActivity } from './process-activity.svelte';
+import { surfaces } from './surfaces.svelte';
+import { turnOutcomes } from './turn-outcomes.svelte';
+import { heldSignature, idsOf, look, needsYouFrom, NOTHING_SEEN, ownOrRead, type AskedAttention, type Seen } from '$lib/utils/needs-you-list';
+import { parseAttention, parseHosts } from '$lib/utils/project-plan-parse';
 import { questionsFrom, type QuestionItem } from '$lib/utils/questions';
 import { nextActiveQuestion, roundOrder, skippedCount, withSkipped } from '$lib/utils/question-round';
 
+/** Asked again this often besides what is pushed: a terminal's own waiting can end without a word to the window. */
+const ATTENTION_POLL_MS = 15_000;
+
+const everyPost = () => [...new Map([...notices.closed, ...notices.all].map((p) => [`${p.hostKey} ${p.id}`, p])).values()];
+
+function hostOfTerminal(processId: string): string | null {
+  const route = processStore.getProcess(processId)?.sessionManagerId;
+  return (route ? hostKeyOfRoute(route) : null) ?? unplacedStore.hosts.find((h) => h.processes.some((p) => p.processId === processId))?.key ?? null;
+}
+
 function createQuestions() {
   const inbox = inboxStore();
-  const items = $derived<QuestionItem[]>(questionsFrom({
+  const held = $derived<QuestionItem[]>(questionsFrom({
     posts: notices.questions,
     surfaces: reviews.pending,
     needs: inbox.lists.needs,
     now: railClock.now
   }));
+  /** How many asks went out. */
+  let asks = 0;
+  const attention = createSource<AskedAttention>(async () => {
+    const ask = ++asks;
+    const r = await tryRequest<unknown>('plan:attention', {}, { timeoutMs: REQUEST_TIMEOUT_MS });
+    if (!r.ok) throw r.error;
+    return parseHosts(r.value, (v) => ({ ...parseAttention(v), ask }));
+  }, ATTENTION_POLL_MS, { changedBy: ['backlog:changed', 'backlog:removed', 'backlog:state'] });
+  const stopped = $derived(new Set(interruptions.interruptions.flatMap((i) => (i.reason === 'daemon-stopped' && i.daemonInstanceId ? [i.daemonInstanceId] : []))));
+  /**
+   * Every terminal at a prompt, on a desktop or not. The record keeps what a host said last while it is away, where the Inbox
+   * stops listing its terminals. The window's own question on a terminal is no prompt: it must not keep one that has ended.
+   */
+  const prompts = $derived([
+    ...processActivity.atPrompt(),
+    ...waitingUnplaced().flatMap((p) => (processActivity.holds(p.daemonProcessId) === null ? [p.daemonProcessId] : []))
+  ]);
+  const ids = $derived(idsOf({ prompts, posts: everyPost(), surfaces: surfaces.all, held, turns: turnOutcomes.all }));
+  // Plain, not reactive: read by the derivation that writes it, which gives the same again for the same ids.
+  let lastSeen: Seen = NOTHING_SEEN;
+  const seen = $derived((lastSeen = look(lastSeen, ids, asks)));
+  const list = $derived(needsYouFrom({
+    hosts: ownOrRead(attention.hosts, needsYou.read), stopped, seen, posts: everyPost(), held, hostOf: hostOfTerminal, holds: (id) => processActivity.holds(id)
+  }));
+  const items = $derived(list.waits.map((w) => w.question));
   const keys = $derived(items.map((q) => q.key));
 
   let open = $state(false);
@@ -54,6 +102,17 @@ function createQuestions() {
   // Pin what is shown, and remember where it stood, so a question arriving later never moves the
   // queue under the user. A round that ran out of questions starts the next one with nothing skipped.
   $effect.root(() => {
+    $effect(() => attention.start());
+    // A host that has just connected was not among those asked.
+    $effect(() => untrack(() => hostLinks.onLinked(() => attention.changed())));
+    // What the window hears at once (a card, an answer, a prompt) its daemons have decided anew: ask them.
+    let before: string | null = null;
+    $effect(() => {
+      void seen;
+      const now = heldSignature(ids, everyPost());
+      if (before !== null && before !== now) untrack(() => attention.changed());
+      before = now;
+    });
     $effect(() => {
       const key = resolvedKey;
       const now = keys;
@@ -81,6 +140,8 @@ function createQuestions() {
     return next.key ? items.find((q) => q.key === next.key) ?? null : null;
   }
 
+  needsYou.provide({ list: () => list, refresh: () => attention.refresh({ anew: true }) });
+
   return {
     /** Every question asking, in this round's order. */
     get items(): QuestionItem[] {
@@ -88,6 +149,10 @@ function createQuestions() {
     },
     get count(): number {
       return items.length;
+    },
+    /** All that wait for the user, those too that a host counts and does not list: what the bar and the pages say. */
+    get total(): number {
+      return list.total;
     },
     /** How many questions this round skipped that still ask. */
     get skippedCount(): number {

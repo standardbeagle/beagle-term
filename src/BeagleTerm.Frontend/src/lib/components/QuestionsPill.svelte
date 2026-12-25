@@ -2,7 +2,8 @@
   /**
    * `! 2 need you` — the one global needs-you count, in the status bar (core-state UI, Decision 6). Everything asking
    * the user is counted: an agent's question or interview, a form, a permission prompt, a credential or replace
-   * question, a terminal waiting at a prompt, on any host. Its tooltip lists each as `where › asker: first 60
+   * question, a terminal waiting at a prompt, an outage, on any host: the list the planning pages show too
+   * (`needs-you-list.ts`), so both say the same number. Its tooltip lists each as `where › asker: first 60
    * characters · age`, so the question text the old top-of-window pill showed is one hover away; the rail banner and
    * that pill are gone.
    *
@@ -32,7 +33,7 @@
 
   const questions = questionsStore();
   const overlays = getOverlayManager();
-  const count = $derived(questions.count);
+  const count = $derived(questions.total);
   const title = $derived(questions.items.map((q) => needsYouLine(q, activityClock.now)).join('\n'));
   const card = $derived(questions.items.find(isCard));
   const newest = $derived(questions.items.length ? questions.items[questions.items.length - 1] : undefined);
