@@ -56,7 +56,6 @@ import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
-import { inFlightCount } from './rpc';
 import { restoreSettled } from './restore-settled';
 import { RESTORE_MAX_ATTEMPTS, RESTORE_TIMEOUT_MS, RESTORE_RETRY_DELAYS_MS } from './desktop-restore';
 
@@ -190,18 +189,19 @@ describe('window.__beagleRestoreSettled', () => {
 
   it('a cleanup drops the liveness list still out: nothing acts on it later', async () => {
     vi.useFakeTimers();
-    const before = inFlightCount();
     desktopStore.initialize();
     emit('sm:active-list', { sessionManagers: [] });
     const [req] = sent('desktop:restore');
     emit('desktop:restored', { correlationId: req.correlationId, desktops: [desktopWithInlinePty()] });
     await vi.advanceTimersByTimeAsync(0);
-    expect(sent('sm:list-processes').length).toBeGreaterThan(0);
+    const lists = sent('sm:list-processes').map((p) => p.correlationId);
+    expect(lists.length).toBeGreaterThan(0);
     vi.mocked(sessionManagerStore.disconnect).mockClear();
     const reported = vi.spyOn(restoreStatus, 'reportVerifyFailure');
 
     desktopStore.cleanup();
-    expect(inFlightCount(), 'no request is left waiting').toBe(before);
+    expect(sent('rpc:cancel').map((p) => p.correlationId), 'the requests are ended, not only ignored')
+      .toEqual(expect.arrayContaining(lists));
     expect(restoreSettled.settled, 'its work is over with the layout').toBe(true);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(reported).not.toHaveBeenCalled();
