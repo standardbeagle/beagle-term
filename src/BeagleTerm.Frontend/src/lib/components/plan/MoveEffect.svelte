@@ -60,6 +60,8 @@
   .effect {
     position: sticky; top: -14px; z-index: 4; max-height: 46vh; overflow: auto; margin: 0 0 14px; padding: 10px 12px;
     border: 1px solid var(--accent); border-radius: 8px; background: var(--surface-raised);
+    /* A gap in the page's colour: a row scrolled half under it ran into its last line. */
+    box-shadow: 0 10px 0 var(--surface-base);
   }
   .head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 14px; }
   .what { flex: 1 1 22em; margin: 0; min-width: 0; line-height: 1.45; overflow-wrap: anywhere; }
