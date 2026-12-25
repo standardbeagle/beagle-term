@@ -157,6 +157,10 @@ function createProjectPlanStore() {
         work?.source.watched ? work.source.refresh({ reread: true }) : undefined
       ]);
     },
+    /** The pieces once more, after a change that they show. An ask that is out may be from before it. */
+    async rereadPieces(): Promise<void> {
+      await Promise.all([overview, work?.source].map((x) => (x?.watched ? x.refresh({ anew: true }) : undefined)));
+    },
 
     get move(): PlanMove { return move; },
     get moveBusy(): boolean { return isBusy(move); },

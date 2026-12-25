@@ -16,6 +16,9 @@ export const MAY_NOT_MOVE = "This device may not start agents, so it can't chang
 /** The same for a page as a whole, in place of the controls that are missing on it. */
 export const MAY_NOT_WORK = "This device may not start agents, so it can't add, start or move work. Turn on “Start agents” for it in Settings › Remote access on your computer.";
 
+/** In place of the buttons that change goals: only the window changes them, whatever a device may do else. */
+export const MAY_NOT_GOALS = 'Goals are set and changed in the BeagleTerm window on your computer.';
+
 /** In place of either while the computer has not answered. */
 export const NOT_ASKED = "Your computer hasn't said yet whether this device may start agents, so the order can't be changed.";
 
