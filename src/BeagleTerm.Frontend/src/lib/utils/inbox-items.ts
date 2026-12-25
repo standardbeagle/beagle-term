@@ -751,7 +751,8 @@ export function buildInbox(src: InboxSources): InboxLists {
       key,
       item: { kind: 'request', key, request: 'secret', requestId: key, hostKey },
       section: 'needs',
-      title: names.length === 1 ? `Use ${names[0]} on ${host}?` : `Use ${names.length} secrets on ${host}?`,
+      // The host is the second line's: after a long name it was cut off here.
+      title: names.length === 1 ? `Use ${names[0]}?` : `Use ${names.length} secrets?`,
       orb: 'needs',
       phrases: [`${host} waits for your answer`, ...(names.length > 1 ? [names.join(', ')] : [])],
       where: [host],

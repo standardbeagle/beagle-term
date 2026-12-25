@@ -187,7 +187,7 @@
         Not answering lends nothing; the question stays in the Inbox ({secondsLeft(q)}s).
         {#if more > 0}{more} more {more === 1 ? 'question' : 'questions'} waiting.{/if}
       </p>
-      <div class="actions">
+      <div class="actions four">
         <button type="button" class="quiet" bind:this={refuseRef} onclick={() => answer(q, 'not-now')} data-testid="secret-consent-not-now">Not now</button>
         <span class="spacer"></span>
         <button type="button" class="plain" onclick={() => answer(q, 'deny')} data-testid="secret-consent-deny">Deny</button>
@@ -266,6 +266,13 @@
 
   .spacer {
     flex: 1;
+  }
+
+  /* Too narrow for four in a row: one under the other, in the same order, so the main one is last and none is left on
+     a line of its own. */
+  @media (max-width: 600px) {
+    .four { flex-direction: column; }
+    .four .spacer { display: none; }
   }
 
   button {
