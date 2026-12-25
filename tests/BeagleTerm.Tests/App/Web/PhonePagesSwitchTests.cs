@@ -59,7 +59,7 @@ public sealed class PhonePagesSwitchTests : IDisposable
                 answer = _statusFails ? (1, "") : (0, _notConnected ? "null" : _serve?.ToJsonString() ?? "null");
                 break;
             case "status --json":
-                answer = (0, _notConnected ? """{"BackendState":"Starting"}""" : $$"""{"BackendState":"Running","Self":{"DNSName":"{{_name}}."}}""");
+                answer = (0, _notConnected ? """{"BackendState":"Starting"}""" : $$$"""{"BackendState":"Running","Self":{"DNSName":"{{{_name}}}."}}""");
                 break;
             case "serve --bg --https=8444 http://127.0.0.1:5291":
                 Assert.True(PhonePagesChoice.Read(Choice)?.Shared, "shared before it is on record");
