@@ -445,7 +445,7 @@ agent?}`, `backlog.removeSource {id}`; subscribers hear `backlog.sources {source
 status changes. The GUI relays them as `backlog:listSources` / `backlog:addSource` /
 `backlog:removeSource` / `backlog:sources`.
 
-**Surfaces.** The Backlog tab shows each host's Sources (list with last-pull status, add form built from
+**Surfaces.** A project's page shows its trackers under "Imported from" (list with last-pull status, add form built from
 the kind's settings, remove) and badges an imported item with its kind and ref, linking back to it; the
 row's meta line says the lease. `bctl backlog source add KIND [--project P] [--agent A] NAME=VALUE…`
 / `list` / `remove ID`; MCP `backlog_source_add` / `backlog_source_list` / `backlog_source_remove`. Pause,
