@@ -11,6 +11,7 @@ import type {
   OverviewCounts, OverviewResult, PlanHost, PlannedItem, ProjectOverview, PullRequest, SourceRead, StepId, TrackedTask, TrackedTasks,
   WorkFinish, WorkLate, WorkPiece, WorkResult, WorkStage
 } from '$lib/types/project-plan';
+import { answerGoals } from './goal-fixtures';
 import type { Goal, GoalLink, GoalsResult, GoalSuggestion } from '$lib/types/project-goals';
 
 export const NOW = Date.UTC(2026, 2, 11, 15, 20);
@@ -149,6 +150,10 @@ export const SIGN_IN: Goal = {
   version: 'v-1c', past: 'v-1b v-1a'
 };
 export const FAST_START: Goal = { id: 'g-2', title: 'The first page in under a second', state: 'done', revision: 2, changedAt: NOW - 5 * DAY, createdAt: NOW - 30 * DAY, version: 'v-5b', past: 'v-5a' };
+export const SPRING: Goal = { id: 'g-4', title: 'Spring release', state: 'open', revision: 1, changedAt: NOW - DAY, createdAt: NOW - DAY, dueOn: '2026-03-11', version: 'v-4a' };
+export const UNPLUGGED: Goal = { id: 'g-5', title: 'Work without a connection', state: 'open', revision: 1, changedAt: NOW - DAY, createdAt: NOW - DAY, version: 'v-5a' };
+/** What a merge replaced of SIGN_IN. */
+export const REPLACED: Goal = { ...SIGN_IN, title: 'Sign-in with passkeys only', revision: 2, changedAt: NOW - 3 * DAY, dueOn: '2026-03-27', version: 'v-1x', past: 'v-1a' };
 export const DROPPED: Goal = { id: 'g-3', title: 'A desktop widget', state: 'open', deleted: true, revision: 4, changedAt: NOW - 9 * DAY, createdAt: NOW - 40 * DAY, version: 'v-6d', past: 'v-6c v-6b v-6a' };
 export const PASSKEYS_GOAL: GoalLink = {
   project: ORCHARD, piece: 'branch:feat/passkeys', goalId: SIGN_IN.id, revision: 1, changedAt: NOW - 2 * DAY, version: 'v-2'
@@ -240,6 +245,13 @@ export interface PlanScene {
   work: Record<string, WorkResult>;
   /** What this computer's `backlog:list` answers, where a scene needs more of the items than their plan says. */
   listed?: Record<string, unknown>;
+  /** What `goal:list` answers, and what the page changed of it (goal-fixtures.ts); made with the first question. */
+  goals?: PlanHost<GoalsResult>[];
+  /** Hosts that have not got the last change of the goals. */
+  behind?: Array<{ hostKey: string; label: string; connected: boolean }>;
+  /** What a merge replaced, by the goal's id. */
+  replaced?: Record<string, Goal[]>;
+  deleted?: Record<string, { goal: Goal; pieces: Array<{ project: string; piece: string; choice: string }> }>;
 }
 
 export const workAt = (hostKey: string, key: string) => `${hostKey} ${key}`;
@@ -688,6 +700,8 @@ export function answerPlan(scene: PlanScene, type: string, payload: Record<strin
     case 'plan:move':
       makeMove(scene, payload);
       return asSent({ hostKey: payload.hostKey, undo: UNDO });
-    default: throw new Error(`No such question: ${type}`);
+    default:
+      if (type.startsWith('goal:')) return answerGoals(scene, type, payload);
+      throw new Error(`No such question: ${type}`);
   }
 }
