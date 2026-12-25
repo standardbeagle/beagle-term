@@ -60,7 +60,12 @@ For a choice inside a review, give one action per option (a standalone choice is
       actions: [{id: "ok", label: "Use it", style: "primary"}]}
 
 On `timeout` the question stays up, and `surface_wait_event {surface_id: "plan", wait_seconds: 600}`
-keeps waiting. Close it with `surface_close` once it is answered and no longer useful.
+keeps waiting.
+
+An answered page closes itself after two minutes (an interview after an hour), also when your agent has ended;
+the answer stays in the history. So don't close it, and post again rather than update it later. Posting
+something new, or waiting on it again, asks anew and it stays. Only if the user still needs the page itself,
+pass `keep: "<why>"` (`--keep`); they see the reason. A page nobody answered stays.
 
 A surface you wait on asks, so it is a post (beagleterm-notices): it is listed in its project's
 queue and in the user's inbox until answered, and the user can answer it from the queue's card as

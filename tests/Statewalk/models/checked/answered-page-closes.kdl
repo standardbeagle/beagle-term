@@ -1,0 +1,78 @@
+// The life of a page the user answers (SurfaceRecord.ClosesAt, SurfaceStore.CloseAnswered, AnswerDelivery.CloseAnswered): it closes itself
+// some time after its answer, whether or not its agent still runs, and stays while nobody has answered it. The daemon reads which
+// pages are due and closes them a moment later: its agent may post something new under the same id in between.
+//
+// The protection: a page is closed only while it is the very record that was read as due.
+//
+// Safety: `a-new-question-is-never-closed`: a question posted meanwhile is not taken away unanswered. Without the protection
+// (unprotected/answered-page-closes.kdl) statewalk check finds answer, timeOver, askAnew, closeById.
+// Checked only: AnsweredPageTests forces that order.
+model "answered-page-closes"
+fixture "a-page-with-its-answer"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+actor "agent" role="agent"
+
+machine "Page" {
+    state "Asking" initial=#true terminal=#true observe="surface.list names it, with no answer"
+    state "Answered" observe="surface.list names it, with its answer; it closes when its time is over"
+    state "Kept" terminal=#true observe="surface.list names it, with its answer and the reason its agent keeps it"
+    state "AskingAnew" terminal=#true observe="surface.list names it, with another question and no answer"
+    state "Closed" terminal=#true observe="surface.removed: answered; post.list has the question and its answer"
+    state "QuestionLost" terminal=#true observe="surface.removed: answered, though it asked something nobody had answered"
+    instance "p"
+
+    action "answer" description="the user presses one of its buttons" {
+        move from="Asking" to="Answered"
+        roles "user"
+    }
+    action "keep" description="its agent gives a reason to keep it" {
+        move from="Answered" to="Kept"
+        roles "agent"
+        requires "a is Running" bound=#true
+    }
+    action "askAnew" description="its agent posts something else under the same id" {
+        move from="Answered" to="AskingAnew"
+        roles "agent"
+        requires "a is Running" bound=#true
+    }
+}
+
+machine "Agent" {
+    state "Running" initial=#true terminal=#true observe="the agent runs in the terminal"
+    state "Ended" terminal=#true observe="the agent has ended, the terminal is still there"
+    instance "a"
+
+    action "end" description="the agent ends" {
+        move from="Running" to="Ended"
+        roles "agent"
+    }
+}
+
+machine "Closer" {
+    state "Waiting" initial=#true terminal=#true observe="no page's time is over"
+    state "Due" observe="it has read that the page was answered and its time is over"
+    state "Done" terminal=#true observe="it has looked at the page again, and closed it or left it"
+    instance "c"
+
+    action "timeOver" description="the page was answered two minutes ago" {
+        move from="Waiting" to="Due"
+        roles "daemon"
+        requires "p is Answered" bound=#true
+    }
+    action "close" description="the page is still the one it read: its answer is filed and it goes" {
+        move from="Due" to="Done"
+        roles "daemon"
+        requires "p is Answered" bound=#true
+        effect instance="p" from="Answered" to="Closed"
+    }
+    action "leave" description="it was posted again or kept since: it stays" {
+        move from="Due" to="Done"
+        roles "daemon"
+        requires "p in (Kept, AskingAnew)" bound=#true
+    }
+}
+
+invariant "a-new-question-is-never-closed" "not (p is QuestionLost)"
+invariant "an-answered-page-is-looked-at" "c is Done => not (p is Answered)"

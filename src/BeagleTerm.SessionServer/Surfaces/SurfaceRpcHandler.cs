@@ -126,7 +126,9 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         _resolve = resolve;
         Store = store ?? new SurfaceStore();
         Delivery = new Posts.AnswerDelivery(Store, posts ?? new Posts.PostStore(null)) { SurfacePostClosed = Archived, QuestionSettled = SettleUserWait };
+        Delivery.CwdOf = CwdOfOwner;
         Consent = new UserConsent(Store);
+        Store.AnsweredOver = () => Delivery.CloseAnswered();
         Store.Changed = r =>
         {
             // As it stands when it is said: another client may have changed or closed it since.
@@ -193,7 +195,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     {
         Delivery = new Posts.AnswerDelivery(Store, posts)
         {
-            SurfacePostClosed = Archived, Answered = Delivery.Answered, QuestionSettled = SettleUserWait,
+            SurfacePostClosed = Archived, Answered = Delivery.Answered, QuestionSettled = SettleUserWait, CwdOf = CwdOfOwner,
         };
         return Delivery;
     }
@@ -258,6 +260,8 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
 
     /// <summary>Where a terminal is now: its pane's cwd (kept current), else where it was started.</summary>
     private static string? CwdOf(MessageRpcHandler.Peer owner) => owner.Pane?.Cwd ?? owner.Process.LaunchCwd;
+
+    private string? CwdOfOwner(string ownerId) => _resolve(ownerId) is { } owner ? CwdOf(owner) : null;
 
     internal object ArchiveWire(Posts.Post p, bool withData) => new
     {
@@ -352,6 +356,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             : null,
         published = r.Published,
         chosen = r.Chosen is { } c ? new { actionId = c.ActionId, at = c.At.ToString("O") } : null,
+        keep = r.Keep,
     };
 
     private static object EventWire(SurfaceEvent e) => new
@@ -533,7 +538,8 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         }
         var outcome = Build(owner, carrier, request.GetStringParam("id"), request.GetStringParam("kind"),
             request.GetStringParam("title"), request.GetStringParam("placement"), request.GetParam("data"),
-            request.GetParam("actions"), request.GetStringParam("state"), Store.Get(owner.Id, request.GetStringParam("id") ?? ""));
+            request.GetParam("actions"), request.GetStringParam("state"), Store.Get(owner.Id, request.GetStringParam("id") ?? ""),
+            keep: request.GetStringParam("keep"));
         if (outcome.Refusal is { } bad)
         {
             await RefuseAsync(client, request, bad, ct);
@@ -632,7 +638,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             request.GetParam("actions") is { } a ? a : null,
             request.GetStringParam("state") ?? prior.State,
             prior,
-            keepActions: request.GetParam("actions") is null);
+            keepActions: request.GetParam("actions") is null, keep: request.GetStringParam("keep") ?? prior.Keep);
         if (outcome.Refusal is { } bad)
         {
             await RefuseAsync(client, request, bad, ct);
@@ -652,7 +658,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
 
     internal (SurfaceRecord? Record, Refusal? Refusal) Build(MessageRpcHandler.Peer owner, string carrier,
         string? id, string? kind, string? title, string? placement, JsonElement? data, JsonElement? actions,
-        string? state, SurfaceRecord? prior, bool keepActions = false)
+        string? state, SurfaceRecord? prior, bool keepActions = false, string? keep = null)
     {
         if (!IsCleanId(id))
             return (null, new("'id' must be 1-64 letters, digits, '-', '_', '.' or ':'", new { reason = "bad-id" }));
@@ -688,7 +694,8 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         var bytes = Utf8(raw) + Utf8(title) + parsed.Sum(a => Utf8(a.Label) + Utf8(a.Effect.Target)
             + Utf8(a.Effect.Command) + 32);
         var record = new SurfaceRecord(id!, owner.Id, new SurfaceEmitter(owner.Id, owner.Name, owner.PaneId), carrier,
-            kind, CleanText(title, MaxTitleChars), placement, d.Clone(), parsed, state, Store.NextSeq(), DateTime.UtcNow, bytes);
+            kind, CleanText(title, MaxTitleChars), placement, d.Clone(), parsed, state, Store.NextSeq(), DateTime.UtcNow, bytes,
+            Keep: CleanText(keep, MaxTitleChars) is { Length: > 0 } reason ? reason : null);
         return (record, null);
     }
 

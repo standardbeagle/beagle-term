@@ -100,6 +100,19 @@ not arrive is said on the card, and the buttons stay usable.
 
 Modelled in [pressed-button](../states/pressed-button.md).
 
+### An answered page closes itself
+
+The daemon closes a surface two minutes after its answer (`surface.removed {reason: "answered"}`), an interview one hour after its
+last redraw between rounds or as finished. Whether its terminal still runs an agent makes no difference. Answered means: submitted
+while its emitter waited on it, or one of its declared `event` buttons pressed. What was asked and answered stays as its post; a
+press nobody waited for, or a changed answer, gets its post when the page closes.
+
+- It stays when it asks anew: posted with something else, waited on again, or the answer changed (its time starts again).
+- It stays when its emitter gives a reason: `keep: "<why>"` on `surface.post` or `surface.update`. The card shows it.
+- A page nobody answered stays, and so does a published widget.
+
+Modelled in [answered-page-closes](../states/answered-page-closes.md).
+
 Events are kept until they are heard. An event is written to `posts.db` (`unheard_answers`), with the answer on its
 post, before the waiting terminal is woken, so a lost reply, a daemon crash or a live upgrade does not lose it. The states
 of an answer are generated from the model that tests them: [answers](../states/answers.md), and

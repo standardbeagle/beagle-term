@@ -19,6 +19,8 @@ internal sealed record SurfaceEmitter(string ProcessId, string Name, string? Pan
 /// <para><see cref="Published"/>: a published widget (<see cref="PublishedWidget"/>) — its data was
 /// validated and rebuilt by the daemon, only a republish changes it, and it outlives its owner as an
 /// ended record the way a pin does.</para>
+/// <para><see cref="AnsweredAt"/>: since when it has its answer and asks nothing more (<see cref="IsAnswered"/>); it then closes itself
+/// (<see cref="ClosesAt"/>) unless its emitter keeps it, and says why (<see cref="Keep"/>).</para>
 /// </summary>
 internal sealed record SurfaceRecord(
     string Id,
@@ -36,8 +38,29 @@ internal sealed record SurfaceRecord(
     int Bytes,
     SurfaceReview? Review = null,
     bool Published = false,
-    SurfaceChoice? Chosen = null)
+    SurfaceChoice? Chosen = null,
+    DateTime? AnsweredAt = null,
+    string? Keep = null)
 {
+    /// <summary>How long an answered page stays: time to see that the answer arrived, and to change it.</summary>
+    internal static readonly TimeSpan AnsweredFor = TimeSpan.FromMinutes(2);
+    /// <summary>The same for an interview: its agent may be preparing the next round, which carries on the page's history.</summary>
+    internal static readonly TimeSpan InterviewAnsweredFor = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// Whether it has its answer and asks nothing more: submitted, a button pressed, or an interview between rounds or finished.
+    /// Never one its terminal waits on, and never a published widget, whose buttons are its controls.
+    /// </summary>
+    internal bool IsAnswered => !Published && Review is not { State: SurfaceReview.Pending }
+        && (Review is { State: SurfaceReview.Submitted } || Chosen is not null || Rests);
+
+    /// <summary>An interview whose round was answered (<c>thinking</c>) or that is finished (<c>done</c>).</summary>
+    internal bool Rests => Finished || InterviewStatus(Kind, Data) == "thinking";
+
+    /// <summary>When it closes itself; null while it asks, or when its emitter keeps it.</summary>
+    internal DateTime? ClosesAt => Keep is null && AnsweredAt is { } at
+        ? at + (InterviewStatus(Kind, Data) is null ? AnsweredFor : InterviewAnsweredFor) : null;
+
     public string Key => SurfaceStore.KeyOf(OwnerProcessId, Id);
 
     /// <summary>Whether <paramref name="other"/> asks the same: a redrawn surface keeps its id and may ask something else.</summary>
@@ -54,10 +77,14 @@ internal sealed record SurfaceRecord(
     public bool Finished => IsFinished(Kind, Data);
 
     /// <summary><see cref="Finished"/>, for a surface held in another form (a post keeps its own copy).</summary>
-    internal static bool IsFinished(string kind, JsonElement data) =>
+    internal static bool IsFinished(string kind, JsonElement data) => InterviewStatus(kind, data) == "done";
+
+    /// <summary>What an interview's page says it is doing; null for any other surface.</summary>
+    private static string? InterviewStatus(string kind, JsonElement data) =>
         kind == "frame" && data.ValueKind == JsonValueKind.Object
         && data.TryGetProperty("app", out var app) && app.ValueKind == JsonValueKind.String && app.GetString() == InterviewApp
-        && data.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String && status.GetString() == "done";
+            ? data.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String ? status.GetString() : ""
+            : null;
 }
 
 /// <summary>
@@ -88,7 +115,9 @@ internal sealed record SurfaceReview(string State, DateTime Since, string? Cwd, 
 /// <param name="EventId">The act that told the emitter.</param>
 /// <param name="Before">The button this one replaced, when the user changed their mind.</param>
 /// <param name="Label">Its words when it was pressed; <paramref name="BeforeLabel"/> those of the one it replaced.</param>
-internal sealed record SurfaceChoice(string ActionId, DateTime At, string EventId, string? Label = null, string? Before = null, string? BeforeLabel = null);
+/// <param name="Values">What was sent with it, masked fields left out: for the record made when the page closes.</param>
+internal sealed record SurfaceChoice(string ActionId, DateTime At, string EventId, string? Label = null, string? Before = null, string? BeforeLabel = null,
+    JsonElement? Values = null);
 
 /// <summary>
 /// A user act on a surface, queued for its owner (<c>surface.waitEvent</c>). Its id is random and never changes: it is
@@ -226,7 +255,11 @@ internal sealed class SurfaceStore
         if (record.Bytes > limit) return (PutResult.TooLarge, record);
         List<SurfaceRecord> expired = [];
         PutResult result;
-        lock (_lock) result = PutLocked(ref record, byUser, update, expired);
+        lock (_lock)
+        {
+            result = PutLocked(ref record, byUser, update, expired);
+            ArmAnsweredLocked();
+        }
         Expired(expired, "store full or aged out");
         if (result == PutResult.Ok) Changed?.Invoke(record);
         return (result, record);
@@ -252,7 +285,9 @@ internal sealed class SurfaceStore
             var next = change(before);
             if (Equals(next.Review, before.Review) && Equals(next.Chosen, before.Chosen)) return null;
             after = before with { Review = next.Review, Chosen = next.Chosen, Seq = NextSeq() };
+            after = after with { AnsweredAt = after.IsAnswered ? _now() : null };
             owner.Surfaces[id] = after;
+            ArmAnsweredLocked();
         }
         if (announce) Announce(after);
         return (before, after);
@@ -295,7 +330,9 @@ internal sealed class SurfaceStore
         // same. One that asks something else is a new question, and so is one posted after the press was heard, or answered on its review.
         if (record.Chosen is null && prior is { Chosen: { } chosen, Review: not { State: SurfaceReview.Submitted } } && record.StillAsks(prior)
             && (update || UnheardLocked(owner, chosen.EventId)))
-            record = record with { Chosen = chosen };
+            record = record with { Chosen = chosen, AnsweredAt = prior.AnsweredAt };
+        // Every redraw of an interview that asks nothing starts its time again: its agent is at work, or has just said its last words.
+        record = record with { AnsweredAt = record.IsAnswered ? record.AnsweredAt ?? _now() : null };
         owner.Surfaces[record.Id] = record;
         _totalBytes += record.Bytes - (prior?.Bytes ?? 0);
         return PutResult.Ok;
@@ -406,6 +443,62 @@ internal sealed class SurfaceStore
             if (owner.Gone && owner.Surfaces.Count == 0) _owners.Remove(ownerProcessId);
         }
         Removed?.Invoke(ownerProcessId, id, reason);
+        return true;
+    }
+
+    // ---- answered pages close themselves -----------------------------------------------------------
+
+    private Timer? _answeredTimer;
+
+    /// <summary>Some answered surface's time is over (<see cref="Posts.AnswerDelivery.CloseAnswered"/>). Outside the locks.</summary>
+    internal Action? AnsweredOver { get; set; }
+
+    /// <summary>Looks again when the next answered surface is due, whether or not its terminal or agent is still there.</summary>
+    private void ArmAnsweredLocked()
+    {
+        DateTime? next = null;
+        foreach (var owner in _owners.Values)
+            foreach (var r in owner.Surfaces.Values)
+                if (r.ClosesAt is { } at && (next is null || at < next)) next = at;
+        if (next is not { } due) return;
+        _answeredTimer ??= new Timer(BeagleTerm.Utilities.CallbackGuard.ForTimer("answered pages", m => ServerLog.Log(m), () =>
+        {
+            try { AnsweredOver?.Invoke(); }
+            finally { lock (_lock) ArmAnsweredLocked(); }
+        }), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        var left = due - _now();
+        _answeredTimer.Change(left < TimeSpan.FromSeconds(5) ? TimeSpan.FromSeconds(5) : left, Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>The answered surfaces whose time is over.</summary>
+    internal IReadOnlyList<SurfaceRecord> AnsweredDue()
+    {
+        lock (_lock)
+        {
+            var now = _now();
+            return [.. _owners.Values.SelectMany(o => o.Surfaces.Values).Where(r => r.ClosesAt <= now)];
+        }
+    }
+
+    /// <summary>
+    /// Closes an answered surface, but only as it was seen: one posted again, waited on or answered anew since is another question,
+    /// and stays. <paramref name="record"/> files its answer first where no post has it. No answer is being saved meanwhile.
+    /// </summary>
+    internal bool CloseAnswered(SurfaceRecord seen, Action record)
+    {
+        lock (_unheardGate)
+        {
+            lock (_lock)
+            {
+                if (!_owners.TryGetValue(seen.OwnerProcessId, out var owner) || !owner.Surfaces.TryGetValue(seen.Id, out var now)
+                    || !ReferenceEquals(now, seen)) return false;
+                owner.Surfaces.Remove(seen.Id);
+                _totalBytes -= seen.Bytes;
+                if (owner.Gone && owner.Surfaces.Count == 0) _owners.Remove(seen.OwnerProcessId);
+            }
+        }
+        try { record(); }
+        finally { Removed?.Invoke(seen.OwnerProcessId, seen.Id, "answered"); }
         return true;
     }
 
@@ -1024,6 +1117,7 @@ internal sealed class SurfaceStore
                 }
                 stored.Add(record);
             }
+            ArmAnsweredLocked();
         }
         ImportEvents(handed);
         Expired(expired, "store full or aged out");
