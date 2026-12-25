@@ -7,6 +7,7 @@
  * asked while no viewer is there or nobody can see the window.
  */
 import { flushSync, untrack } from 'svelte';
+import { on } from './messages';
 import { tryRequest, type RpcError } from './rpc';
 import { MAY_NOT_MOVE, planAccess } from './plan-access.svelte';
 import { pageVisibility, whileVisible } from './page-visibility.svelte';
@@ -25,6 +26,8 @@ export const PLAN_READS: readonly PlanRead[] = ['overview', 'machines', 'account
 export const PLAN_POLL_MS: Record<PlanRead | 'work', number> = { overview: 15_000, machines: 15_000, backlog: 15_000, work: 15_000, accounts: 60_000 };
 /** While a host is still reading its projects, a later ask knows more: the first of those comes after this (plan-pace.ts). */
 export const PLAN_READING_MS = 3_000;
+/** A change of the backlog is read this long after it, so a burst of them is read once. */
+export const PLAN_CHANGED_MS = 1_000;
 const REQUEST_TIMEOUT_MS = 25_000;
 
 /** A host that gives no answer now keeps its last one, with the reason; its `at` says how old it is. */
@@ -46,7 +49,7 @@ interface Source<T> {
  * One question to every host. `ask` gives the hosts' answers or throws; `take` may refuse one that is from before a change the
  * page has made (it is then asked again).
  */
-function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollMs: number, o: { reading?: (h: PlanHost<T>[]) => Record<string, number>; mark?: () => number; isOld?: (mark: number) => boolean; taken?: (h: PlanHost<T>[]) => void } = {}): Source<T> {
+function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollMs: number, o: { reading?: (h: PlanHost<T>[]) => Record<string, number>; mark?: () => number; isOld?: (mark: number) => boolean; taken?: (h: PlanHost<T>[]) => void; changedBy?: readonly string[] } = {}): Source<T> {
   let hosts = $state.raw<PlanHost<T>[]>([]);
   let loaded = $state(false);
   let error = $state<string | null>(null);
@@ -54,6 +57,8 @@ function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollM
   let viewers = 0;
   let stopPoll: (() => void) | undefined;
   let soon: ReturnType<typeof setTimeout> | undefined;
+  let changed: ReturnType<typeof setTimeout> | undefined;
+  let stopHearing: (() => void)[] = [];
   let pace: Pace = CALM;
   let out: Promise<void> | null = null;
   let again = false;
@@ -112,6 +117,20 @@ function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollM
     return mine;
   }
 
+  /** Not put off by a further change: a backlog that never rests is still read. Out of sight, the poll reads it on return. */
+  function hear() {
+    changed ??= setTimeout(() => { changed = undefined; if (viewers > 0 && pageVisibility.isVisible()) void refresh({ anew: true }); }, PLAN_CHANGED_MS);
+  }
+  function stopAll() {
+    stopPoll?.();
+    stopPoll = undefined;
+    for (const s of stopHearing) s();
+    stopHearing = [];
+    clearTimeout(soon);
+    clearTimeout(changed);
+    changed = undefined;
+  }
+
   return {
     get hosts() { return hosts; },
     get loaded() { return loaded; },
@@ -123,20 +142,19 @@ function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollM
         pace = CALM;
         if (pageVisibility.isVisible()) void refresh();
         stopPoll = whileVisible(() => void refresh(), pollMs);
+        stopHearing = (o.changedBy ?? []).map((type) => on(type, hear));
       });
       let stopped = false;
       return () => {
         if (stopped) return;
         stopped = true;
-        if (--viewers === 0) { stopPoll?.(); stopPoll = undefined; clearTimeout(soon); }
+        if (--viewers === 0) stopAll();
       };
     },
     refresh,
     reset() {
       turn++;
-      stopPoll?.();
-      stopPoll = undefined;
-      clearTimeout(soon);
+      stopAll();
       viewers = 0;
       hosts = []; loaded = false; error = null; raw = ''; again = false; out = null; pace = CALM;
     }
@@ -160,6 +178,7 @@ function createProjectPlanStore() {
   const machines = createSource<MachinesResult>(() => answerOf('plan:machines', {}, parseMachines), PLAN_POLL_MS.machines);
   const accounts = createSource<AccountsResult>(() => answerOf('plan:accounts', {}, parseAccounts), PLAN_POLL_MS.accounts);
   const backlog = createSource<BacklogPlan>(() => answerOf('plan:backlog', {}, parseBacklogPlan), PLAN_POLL_MS.backlog, {
+    changedBy: ['backlog:changed', 'backlog:removed', 'backlog:state'],
     mark: () => move.changes,
     isOld: (mark) => isFromBefore(move, mark),
     taken: (hosts) => { for (const h of hosts) if (h.result && h.error === null) tell({ is: 'line', hostKey: h.hostKey, order: h.result.order }); }
