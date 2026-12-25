@@ -483,13 +483,13 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
 - **Nobody has resumed it.** Everything stays on disk for 90 days. The Inbox says what waits and shows the command that
   resumes the conversation. An open question can still be answered (`awaitsResume` on the post), and a reply to a notice is
   kept. A message from another process to the ended one is refused (`exited`), as before.
-- **An agent whose conversation is not known** (it reported no id) leaves its open questions open too, for the same 90 days. The
-  user can answer them, and the answer stands on the card. What the user sent it is kept too. Mail from others is not:
-  they are told that it was not read. BeagleTerm's own notes to it go. No other terminal is given any of it, with one
-  exception: when another agent was started in the same shell afterwards and its conversation is known, what the terminal
-  still had open counts as that conversation's, and whoever resumes it gets the earlier agent's questions and answers too. The
-  process is the terminal: while its shell still runs, the next agent started there reads what the one before it asked and was
-  answered, as it reads its mail.
+- **An agent whose conversation is not known** (it reported no id) leaves its open questions open too, for the same 90 days.
+  The user can answer them, and the answer stands on the card. While a question of its is open, what the user sent it is kept
+  too. Mail from others is not: they are told that it was not read. Nor are BeagleTerm's own notes to it. Another agent gets
+  what is kept in two ways only: the user gives it (below), or an agent was started in the same shell afterwards and its
+  conversation is known. Then what the terminal still had open counts as that conversation's, and whoever resumes it gets the
+  earlier agent's questions and answers too. The process is the terminal: while its shell still runs, the next agent started
+  there reads what the one before it asked and was answered, as it reads its mail.
 - **Another agent goes on with the work.** An agent in a new conversation says so with `bctl notice takeover <question-id>`
   (MCP `notice_takeover`, `notice.takeOver` on the wire). Saying it gives it nothing. The user gets one card that names both
   agents, where each runs or ran, and the questions. Only a press on it gives what waits to the other agent, all of it, as if it had
@@ -526,9 +526,10 @@ Limits:
   only a Claude started with `--resume` or `--session-id` is followed there.
 - **A session server that runs elevated, or as root, follows no agent.** It keeps no resume records unless
   `BEAGLE_RESUME_ALLOW_ELEVATED=1` ([AI CLI hooks](../guides/ai-cli-hooks.md)), so it knows no conversation.
-- When an agent that is not followed ends, no other agent is given its open questions: only the user sees the answer, on the
-  card. Its unread mail is dropped, and its senders are told ([Exit](#mail-on-disk)). An answer it had not heard stays on disk
-  under its old id, where nobody reads it; the Inbox still shows the question as answered.
+- When an agent that is not followed ends, no other agent is given its open questions unless the user says so: the user sees
+  the answer on the card. Unread mail from others is dropped, and its senders are told ([Exit](#mail-on-disk)); so is mail
+  from the user when no question of its is open. An answer it had not heard stays on disk under its old id, where nobody reads
+  it; the Inbox still shows the question as answered.
 - What a program that is no agent asked is closed when its terminal ends ("Its terminal ended, so nobody is left to hear an
   answer").
 - An `action` notice with buttons is no question here: over the bounds, an old one that nobody pressed can make room for a

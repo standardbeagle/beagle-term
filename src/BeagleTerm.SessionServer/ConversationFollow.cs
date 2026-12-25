@@ -87,7 +87,7 @@ internal sealed partial class ConversationFollow : IDisposable
         posts.Delivery.AwaitsResume = follow.AwaitsResume;
         posts.Delivery.Ended = follow.KeepAsked;
         // Its mail is looked at first when a process ends: what the user sent it is kept only once it is known that it asked.
-        messages.Ending = follow.KeepAsked;
+        messages.Mailboxes.Ending = follow.KeepAsked;
         // An answer for an agent nobody has resumed yet: what the Inbox says waits has changed.
         var answered = posts.Delivery.Answered;
         posts.Delivery.Answered = pid =>
@@ -443,7 +443,7 @@ internal sealed partial class ConversationFollow : IDisposable
 
     /// <summary>The messages that wait for an ended process, without those that only say the user dismissed something: nobody resumes an agent for that.</summary>
     private int? MailToRead(string process, PostStore.Waiting waiting) =>
-        _mail.WaitingFor(process) - waiting.Answers.Count(e => e.Type == Dismissed && _mail.HoldsAnswer(e.EventId));
+        _mail.WaitingFor(process, except: waiting.Answers.Where(e => e.Type == Dismissed).Select(e => e.EventId).ToHashSet(StringComparer.Ordinal));
 
     /// <summary>What an act is when the user closed the question without an answer: an outcome to tell, not something to read.</summary>
     private const string Dismissed = "dismissed";

@@ -1229,13 +1229,9 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         }
     }
 
-    /// <summary>A process left the index, and its mail has not been looked at yet: who decides what is kept for it hears it first (<see cref="ConversationFollow.KeepAsked"/>).</summary>
-    internal Action<string>? Ending { get; set; }
-
     /// <summary>A process left the index: its mailbox goes with it, now, so its mail is not found again after a restart.</summary>
     internal void OnProcessGone(string process)
     {
-        Ending?.Invoke(process);
         NoteEndedHere(process);
         Mailboxes.Prune(CurrentAddress);
         // Saved for it as it was being taken over, and not given to it any more.

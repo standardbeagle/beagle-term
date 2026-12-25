@@ -118,11 +118,13 @@ public sealed partial class ConversationFollowTests : IDisposable
         }
 
         /// <summary>The terminal ends; done once the daemon has told everyone, whatever the pass over the conversations does.</summary>
-        public async Task GoneAsync(string id)
+        /// <param name="before">What happens here between its end and the daemon hearing of it.</param>
+        public async Task GoneAsync(string id, Action? before = null)
         {
             var gone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Processes.ProcessGone = pid =>
             {
+                if (pid == id) before?.Invoke();
                 Messages.OnProcessGone(pid);
                 Surfaces.OnProcessGone(pid);
                 Follow.Changed(pid);
@@ -430,17 +432,28 @@ public sealed partial class ConversationFollowTests : IDisposable
     }
 
     /// <summary>Nobody can resume it, but it asked something: what the user sent it while it ran is kept, BeagleTerm's own notes are not.</summary>
-    [Fact]
-    public async Task WhatTheUserSentAnAgentWithNoKnownConversation_IsKept_AndBeagleTermsOwnNotesAreNot()
+    /// <param name="end">Its end is heard of at once, after another act has looked at all mail, or only by the next daemon.</param>
+    [Theory]
+    [InlineData("heard")]
+    [InlineData("pruned-first")]
+    [InlineData("no-daemon")]
+    public async Task WhatTheUserSentAnAgentWithNoKnownConversation_IsKept_AndBeagleTermsOwnNotesAreNot(string end)
     {
         var rig = Daemon();
         await StartAsync(rig, "old");
         await AskAsync(rig, "old");
         foreach (var sender in new[] { PostRpcHandler.ReplySenderName, "BeagleTerm" })
             Assert.True((await rig.Messages.SendFromDaemonAsync(P("old"), sender, "while it ran", typed: false, CancellationToken.None)).Delivered);
-        await rig.EndAsync(P("old"));
+        if (end == "no-daemon")
+        {
+            rig.Follow.Freeze();
+            rig = Daemon();
+            await rig.Messages.SweepNeverTakenOverAsync();
+        }
+        else await rig.GoneAsync(P("old"), end == "pruned-first" ? () => rig.Messages.Mailboxes.Prune(rig.Messages.CurrentAddress) : null);
+        await rig.PassAsync();
 
-        Assert.Equal(1, rig.Messages.Mailboxes.WaitingFor(P("old")));
+        Assert.Equal((1, 1), (rig.Messages.Mailboxes.WaitingFor(P("old")), rig.Messages.Mailboxes.HeldCount));
         Assert.StartsWith("1 message waits", Notice(rig)!.Title);
         Assert.False((await rig.Messages.SendFromDaemonAsync(P("old"), "BeagleTerm", "after it ended", typed: false, CancellationToken.None)).Delivered);
         Assert.True((await rig.Messages.SendFromDaemonAsync(P("old"), PostRpcHandler.ReplySenderName, "after it ended", typed: false, CancellationToken.None)).Delivered);

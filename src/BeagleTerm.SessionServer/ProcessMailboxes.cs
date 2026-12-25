@@ -241,9 +241,30 @@ internal sealed class ProcessMailboxes
 
     private bool IsKept(Message m) => MailboxStore.KeyOf(m) is var process && (Keeps(process) || (IsUsers(m) && KeepsUsers(process)));
 
-    /// <summary>The user said it: no process sent it, and it is no note of BeagleTerm's own (a shutdown, a machine in overuse).</summary>
+    /// <summary>The user said it: no process sent it, and it is no note of BeagleTerm's own (a shutdown, a machine in overuse).
+    /// Told by the address: the file keeps no connection id.</summary>
     private static bool IsUsers(Message m) => m.From is { ProcessId: null } from
-        && (from.ClientId != MessageRpcHandler.DaemonClientId || from.Name == Posts.PostRpcHandler.ReplySenderName || AnswerOf(m) is not null);
+        && (from.Address != "beagleterm" || from.Name == Posts.PostRpcHandler.ReplySenderName || AnswerOf(m) is not null);
+
+    /// <summary>
+    /// Called, outside the lock, with an ended process before mail the user sent it is dropped: whoever knows what it asked may
+    /// have it kept (<see cref="ConversationFollow.KeepAsked"/>). Any act prunes, also before the process's end is told of.
+    /// </summary>
+    internal Action<string>? Ending { get; set; }
+
+    private bool IsUsersToGo(Item i) => IsUsers(i.Message) && !IsKept(i.Message);
+
+    /// <summary>Tells <see cref="Ending"/> of each process that has ended with unread mail from the user, and says which.</summary>
+    private HashSet<string> TellEnding(Func<string, string?> currentAddress)
+    {
+        if (Ending is not { } ending) return [];
+        HashSet<string> gone;
+        lock (_lock)
+            gone = _frozen || _stopping ? [] : [.. _boxes.Where(b => b.Value.Items.Exists(IsUsersToGo) && currentAddress(b.Key) is null)
+                .SelectMany(b => b.Value.Items).Where(IsUsersToGo).Select(i => MailboxStore.KeyOf(i.Message))];
+        foreach (var process in gone) ending(process);
+        return gone;
+    }
 
     /// <summary>
     /// Raised, outside the lock, with the processes that ended with mail whose sender can be told: that mail is held until it
@@ -713,6 +734,7 @@ internal sealed class ProcessMailboxes
         var kept = 0;
         var owed = new HashSet<string>(StringComparer.Ordinal);
         if (_unread) SyncFromStore();
+        var told = TellEnding(currentAddress);
         var claimed = 0;
         lock (_lock)
         {
@@ -723,6 +745,8 @@ internal sealed class ProcessMailboxes
             {
                 var now = currentAddress(address);
                 if (now == address) continue;
+                // It ended this moment: the next prune, at the latest when its end is told of, asks about its mail first.
+                if (now is null && Ending is not null && box.Items.Exists(i => IsUsersToGo(i) && !told.Contains(MailboxStore.KeyOf(i.Message)))) continue;
                 _boxes.Remove(address);
                 wake.Add(box.Arrived);
                 if (now is not null)
@@ -856,9 +880,10 @@ internal sealed class ProcessMailboxes
         return result;
     }
 
-    /// <summary>What is held for a process this daemon does not have and nobody will resume, and no reader is being handed.</summary>
+    /// <summary>What is held for a process that has ended and nobody will resume, and no reader is being handed.</summary>
     internal IReadOnlyList<Message> HeldFor(string process)
     {
+        Ending?.Invoke(process);
         lock (_lock) return _frozen || _stopping ? [] : [.. (_held.GetValueOrDefault(process) ?? []).Where(i => i.OfferedTo is null && !IsKept(i.Message)).Select(i => i.Message)];
     }
 
@@ -885,9 +910,11 @@ internal sealed class ProcessMailboxes
     }
 
     /// <summary>Messages kept for a process that has ended; null when the file could not be read, so nobody can say.</summary>
-    internal int? WaitingFor(string process)
+    /// <param name="except">The acts whose message is not counted.</param>
+    internal int? WaitingFor(string process, IReadOnlySet<string>? except = null)
     {
-        lock (_lock) return _unread ? null : ItemsOfLocked(process).Count(i => IsKept(i.Message));
+        lock (_lock)
+            return _unread ? null : ItemsOfLocked(process).Count(i => IsKept(i.Message) && !(AnswerOf(i.Message) is { } a && except?.Contains(a.EventId) == true));
     }
 
     private List<Item> ItemsOfLocked(string process) =>
