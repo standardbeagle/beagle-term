@@ -268,7 +268,89 @@ public class OlderServerNoticeTests
         Assert.Equal(1, upgrades);
     }
 
-    /// <summary>The same for an upgrade the user asked for: the reconnect offers the older server and starts no upgrade of its own.</summary>
+    /// <summary>
+    /// After a failed upgrade the user asks for it "when idle" and then cancels: they kept the older server, so the next connection offers it
+    /// again and does not upgrade it.
+    /// </summary>
+    [Fact]
+    public async Task AFailedUpgradeTheUserAskedForAgainAndCancelled_IsNotStartedByTheNextConnection()
+    {
+        using var manager = new FakeHostManager();
+        var upgrades = 0;
+        FakeHostConnection? current = null;
+        var offers = System.Threading.Channels.Channel.CreateUnbounded<OlderServerNotice>();
+        manager.OlderServerAttached += (_, e) => offers.Writer.TryWrite(e.Notice);
+        manager.Host = async c =>
+        {
+            c.Answers(method => method switch
+            {
+                "server.shutdownPreview" => new { total = 0, liveUpgrade = true, noImpact = true },
+                "server.announceShutdown" => new { id = "sd-1", pending = true, plan = new { id = "sd-1", action = "replace", untilIdle = true } },
+                _ => (object)new { id = "", pending = false },
+            });
+            if (c.ReplacementConfirmer is RefuseServerReplacement) c.ReplacementConfirmer = new UpgradesByItself();
+            if (await c.ConfirmDeploymentAsync(ServerDeployment.Evaluate("/embedded", Local, Remote, socketRunning: true), Local, Remote, CancellationToken.None)
+                && Interlocked.Increment(ref upgrades) == 1)
+                throw new IOException("the swap did not answer");
+            Volatile.Write(ref current, c);
+        };
+        Task<OlderServerNotice> Offered() => offers.Reader.ReadAsync().AsTask().WaitAsync(TestTimeouts.Hang);
+
+        await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        await Offered();
+        Assert.True(manager.ReplaceOlderServer("box", ServerReplaceMode.WhenIdle));
+        Assert.True(manager.CancelPendingReplace("box"));
+        await Offered();
+        Volatile.Read(ref current)!.Drop();
+
+        Assert.NotNull((await Offered()).UpgradeFailure);
+        Assert.Equal(1, upgrades);
+    }
+
+    /// <summary>
+    /// The connection is lost and back while an automatic upgrade waits for a chat's turn, and the user cancels before the wait has noticed:
+    /// the older server is offered, and the upgrade does not begin again on the new connection.
+    /// </summary>
+    [Fact]
+    public async Task AWaitForChatsCancelledRightAfterAReconnect_DoesNotBeginAgain()
+    {
+        using var manager = new FakeHostManager();
+        var announced = System.Threading.Channels.Channel.CreateUnbounded<bool>();
+        var offered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var back = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        FakeHostConnection? first = null;
+        manager.OlderServerAttached += (_, _) => offered.TrySetResult();
+        manager.BridgeReconnected += (_, _) => back.TrySetResult();
+        manager.Host = async c =>
+        {
+            Interlocked.CompareExchange(ref first, c, null);
+            c.Answers(method =>
+            {
+                if (method == "server.announceShutdown") announced.Writer.TryWrite(true);
+                return method switch
+                {
+                    "server.shutdownPreview" => new { total = 0, liveUpgrade = true, noImpact = false, defer = true, chats = 1,
+                        chatClasses = new { defers = 1, resumes = 0, asks = 0 } },
+                    "server.shutdownStatus" => new { pending = false },
+                    _ => (object)new { id = "sd-1", pending = true, plan = new { id = "sd-1", action = "replace", untilIdle = true } },
+                };
+            });
+            c.ReplacementConfirmer = new UpgradesByItself();
+            await c.ConfirmDeploymentAsync(ServerDeployment.Evaluate("/embedded", Local, Remote, socketRunning: true), Local, Remote, CancellationToken.None);
+        };
+
+        await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        await announced.Reader.ReadAsync().AsTask().WaitAsync(TestTimeouts.Hang);
+        first!.Drop();
+        await back.Task.WaitAsync(TestTimeouts.Hang);
+        Assert.True(manager.CancelPendingReplace("box"));
+
+        await offered.Task.WaitAsync(TestTimeouts.Hang);
+        // Nothing says that no further upgrade will come: one that did would be announced within moments.
+        await Assert.ThrowsAsync<TimeoutException>(() => announced.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromMilliseconds(500)));
+    }
+
+    /// <summary>An upgrade the user asked for that loses the connection: the reconnect offers the older server and starts no upgrade of its own.</summary>
     [Fact]
     public async Task AnUpgradeTheUserAskedForThatLostTheConnection_IsOfferedAfterwards_NotRepeated()
     {
