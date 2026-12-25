@@ -1,0 +1,126 @@
+// UNPROTECTED VARIANT of ../chat-queue-restart.kdl, for evidence only: a file that does not say is taken for a running queue.
+// `statewalk check` on it must report a violation of a-stopped-queue-waits; testwalk does not run it.
+model "unprotected-chat-queue-restart-no-record"
+fixture "a-chat-with-queued-prompts"
+
+actor "server" role="server"
+actor "user" role="user"
+
+machine "Server" {
+    state "Serving" initial=#true terminal=#true observe="the chat runs, and its queue goes on as each turn ends"
+    state "Down" observe="the server ended; the queue is in its file only"
+    state "GoesOn" terminal=#true observe="the next server sends the queued prompts by itself"
+    state "Waits" terminal=#true observe="N prompts waiting, the reason, and Continue"
+    state "Continued" terminal=#true observe="the user pressed Continue, and the queue goes on"
+    instance "server"
+
+    action "end" environment=#true description="the server is stopped, crashes, or hands over to a newer one" {
+        move from="Serving" to="Down"
+    }
+    action "read-running" description="the next server reads the queue, and the chat has its conversation again" {
+        move from="Down" to="GoesOn"
+        roles "server"
+        requires "not (record is SaysStopped)" bound=#true
+        requires "mark is None" bound=#true
+    }
+    action "read-stopped" description="the same, and the file says that the queue was stopped" {
+        move from="Down" to="Waits"
+        roles "server"
+        requires "record is SaysStopped" bound=#true
+    }
+    action "read-cannot-tell" description="the same, and the file is marked as behind, or doesn't say" {
+        move from="Down" to="Waits"
+        roles "server"
+        requires "mark is Behind or record is SaysNothing" bound=#true
+    }
+    action "read-fresh" environment=#true description="the agent starts a fresh conversation" {
+        move from="Down" to="Waits"
+    }
+    action "continue" description="the user looks at the prompts and presses Continue" {
+        move from="Waits" to="Continued"
+        roles "user"
+    }
+}
+
+machine "Queue" {
+    state "Running" initial=#true terminal=#true observe="nobody stopped the queue"
+    state "Stopped" terminal=#true observe="the user stopped the queue"
+    instance "queue"
+
+    action "stop" description="the user presses Stop, and that is saved" {
+        move from="Running" to="Stopped"
+        roles "user"
+        requires "server is Serving" bound=#true
+        requires "record is SaysRunning" bound=#true
+        requires "mark is None" bound=#true
+        effect instance="record" from="SaysRunning" to="SaysStopped"
+    }
+    action "stop-not-saved" description="the user presses Stop, and the file cannot be written" {
+        move from="Running" to="Stopped"
+        roles "user"
+        requires "server is Serving" bound=#true
+        requires "mark is Behind" bound=#true
+    }
+    action "stop-older-server" description="the user presses Stop in a server that does not record it" {
+        move from="Running" to="Stopped"
+        roles "user"
+        requires "server is Serving" bound=#true
+        requires "record is SaysNothing" bound=#true
+    }
+}
+
+machine "Record" {
+    state "SaysRunning" initial=#true terminal=#true observe="the file says that the queue was running"
+    state "SaysStopped" terminal=#true observe="the file says why the queue waits"
+    state "SaysNothing" terminal=#true observe="the file is from a server that did not write it down"
+    instance "record"
+
+    action "older-server" environment=#true description="the server is from before the state was written" {
+        move from="SaysRunning" to="SaysNothing"
+        requires "server is Serving" bound=#true
+        requires "mark is None" bound=#true
+        requires "queue is Running" bound=#true
+    }
+}
+
+machine "Mark" {
+    state "None" initial=#true terminal=#true observe="the file is what the chat shows"
+    state "Behind" terminal=#true observe="an empty file beside it says that it is behind"
+    instance "mark"
+
+    action "save-fails" environment=#true description="the queue's file cannot be written" {
+        move from="None" to="Behind"
+        requires "server is Serving" bound=#true
+    }
+}
+
+machine "Prompt" {
+    state "Waiting" initial=#true terminal=#true observe="the prompt waits in the queue"
+    state "Sent" terminal=#true observe="the agent has the prompt, and the file does not list it"
+    state "SentAndListed" terminal=#true observe="the agent has the prompt, and the file still lists it"
+    state "SentTwice" terminal=#true observe="the agent got the prompt again, and nobody asked for that"
+    instance "prompt"
+
+    action "send" description="its turn comes" {
+        move from="Waiting" to="Sent"
+        roles "server"
+        requires "server is Serving" bound=#true
+        requires "queue is Running" bound=#true
+        requires "mark is None" bound=#true
+    }
+    action "send-anyway" description="the user sends it although that cannot be saved" {
+        move from="Waiting" to="SentAndListed"
+        roles "user"
+        requires "server is Serving" bound=#true
+        requires "mark is Behind" bound=#true
+    }
+    action "send-by-itself" description="the next server sends what the file lists" {
+        move from="Waiting" to="Sent"
+        move from="SentAndListed" to="SentTwice"
+        roles "server"
+        requires "server is GoesOn" bound=#true
+    }
+}
+
+invariant "a-stopped-queue-waits" "server is GoesOn => queue is Running"
+invariant "nothing-is-sent-twice-by-itself" "not (prompt is SentTwice)"

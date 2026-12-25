@@ -315,7 +315,7 @@ internal sealed partial class ProcessRpcHandler
     });
 
     /// <summary>
-    /// Start <paramref name="wake"/> failed. Said only once its CLI is gone: the words ask the user to press Resume, and
+    /// Start <paramref name="wake"/> failed. Said only once its CLI is gone: the words ask the user to press Continue, and
     /// a Resume that finds the failed CLI still ending would be refused, or be ended by that exit.
     /// </summary>
     private async Task WakeFailedAsync(string chatId, int wake, ManagedProcess? cli, string why = ChatQueuePauses.WakeFailed)

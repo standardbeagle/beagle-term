@@ -21,6 +21,16 @@ internal sealed partial class ChatQueueService
     internal static readonly TimeSpan HandoverSaveTimeout = TimeSpan.FromSeconds(0.75);
     internal const string HandoverNotSaved = "the prompts queued in a chat could not be saved";
 
+    /// <summary>This daemon ends, and its agents with it.</summary>
+    private volatile bool _stopping;
+
+    /// <summary>Writes the queue when it was stopped, or goes on, since the last write: the next daemon must know which.</summary>
+    private async Task RecordStopAsync(ChatState st)
+    {
+        if (st.Unsaved || st.Forgotten || !st.Persisted || st.Items.Count == 0 || st.Lasting == st.StoppedOnDisk) return;
+        await PersistAsync(st).ConfigureAwait(false);
+    }
+
     /// <summary>What a live upgrade cannot hand on now, for the user, or null: tried once more within <paramref name="tryFor"/>.</summary>
     public string? NotSaved(TimeSpan tryFor)
     {
@@ -73,13 +83,15 @@ internal sealed partial class ChatQueueService
         List<ChatQueueItem> items;
         lock (st.Items) items = [.. st.Items];
         var wrote = false;
+        var stopped = st.Lasting;
         try
         {
             if (items.Count > 0 || st.Persisted)
             {
                 if (HasFilesOf(st.ChatId, except: st, s => s.OldQueueIds))
                     throw new IOException("the file still holds the prompts of the chat that continued this one");
-                await _store.SaveAsync(st.ChatId, items).ConfigureAwait(false);
+                await _store.SaveAsync(st.ChatId, items, stopped).ConfigureAwait(false);
+                st.StoppedOnDisk = stopped;
                 st.Persisted = items.Count > 0;
                 wrote = true;
                 lock (st.Items)
@@ -104,6 +116,9 @@ internal sealed partial class ChatQueueService
             _log?.Invoke($"[queue] not saved for {st.ChatId}: {ex.GetType().Name}: {ex.Message}");
             st.SaveProblem = ProblemOf(ex);
             st.Unsaved = true;
+            // Whatever is still there is behind: if this daemon ends before a save works, the next one must ask.
+            foreach (var id in !wrote && st.Persisted ? st.OldQueueIds.Add(st.ChatId) : st.OldQueueIds)
+                if (!_store.MarkUnsure(id)) _log?.Invoke($"[queue] nor could it be marked as behind: {id}");
             ArmSaveRetry(st);
             return false;
         }
@@ -239,6 +254,7 @@ internal sealed partial class ChatQueueService
                 }
             }
             else if (st is { Paused: ChatQueuePauses.NotSaved, PausedBefore: { } before }) st.Paused = before;
+            await RecordStopAsync(st);
             Publish(st);
         }
         finally { st.Gate.Release(); }
@@ -250,6 +266,7 @@ internal sealed partial class ChatQueueService
     /// </summary>
     public void SaveBeforeStop(TimeSpan within)
     {
+        _stopping = true;
         if (_writesHeld || !(HasDeletes || _chats.Values.Any(IsBehind))) return;
         if (!SaveAll(lastBeforeHandover: false, within)) _log?.Invoke("[queue] prompts could not be saved before the stop");
     }
