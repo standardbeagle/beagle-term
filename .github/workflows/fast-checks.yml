@@ -194,3 +194,5 @@ jobs:
         run: node tests/playwright/scripts/check-e2e-platforms.mjs
       - name: E2E spec platforms check, its own tests
         run: node --test tests/playwright/scripts/check-e2e-platforms.test.mjs tests/playwright/scripts/specs-for-change.test.mjs
+      - name: The Linux E2E script refuses settings it cannot run with
+        run: node --test tests/playwright/scripts/run-e2e-linux.test.mjs
