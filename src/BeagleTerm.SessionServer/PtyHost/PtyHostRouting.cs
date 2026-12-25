@@ -286,7 +286,7 @@ internal static class PtyHostRouting
     }
 
     /// <summary>Copies the host binaries to their content-addressed directory (once per distinct build of the host).</summary>
-    internal static string Install(Options options)
+    internal static string Install(Options options, ProgramCopy.Steps? steps = null)
     {
         var source = options.SourceDir;
         if (!File.Exists(Path.Combine(source, HostDll)))
@@ -294,6 +294,7 @@ internal static class PtyHostRouting
         var files = Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories)
             .Where(f => !f.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase))
             .Select(f => Path.GetRelativePath(source, f).Replace('\\', '/'))
+            .Where(f => !ProgramCopy.IsOwnFile(f))
             .OrderBy(f => f, StringComparer.Ordinal)
             .ToList();
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -304,59 +305,13 @@ internal static class PtyHostRouting
         }
         var hash = Convert.ToHexString(sha.GetHashAndReset())[..16].ToLowerInvariant();
         var target = Path.Combine(options.InstallRoot, hash);
-        if (File.Exists(Path.Combine(target, HostDll))) return target;
+        if (ProgramCopy.IsWhole(target, HostDll)) return target;
 
         Directory.CreateDirectory(options.InstallRoot);
         var staging = Path.Combine(options.InstallRoot, ".staging-" + Guid.NewGuid().ToString("N")[..8]);
-        try
-        {
-            foreach (var rel in files)
-            {
-                var to = Path.Combine(staging, rel);
-                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                File.Copy(Path.Combine(source, rel), to);
-            }
-            MoveIntoPlace(staging, target);
-        }
-        finally
-        {
-            try { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); } catch { }
-        }
+        ProgramCopy.Make(source, files, HostDll, target, staging, m => ServerLog.Log($"ptyhost: {m}"), steps: steps);
         ServerLog.Log($"ptyhost: installed host binaries to {target}");
         return target;
-    }
-
-    /// <summary>How long a just-copied host directory may stay locked before the install gives up.</summary>
-    internal static readonly TimeSpan MoveRetryBudget = TimeSpan.FromSeconds(10);
-
-    /// <summary>
-    /// Renames the staged copy into place. On Windows the rename of binaries copied a moment ago is refused
-    /// (<c>Access to the path '.staging-…' is denied</c>) while something still has one of them open — the virus
-    /// scanner reading every new DLL is the usual holder, and every build's host is new to it — so a refused rename
-    /// is tried again for a few seconds before the install fails. Another start that put the same copy in place
-    /// first is a success, not a failure.
-    /// </summary>
-    private static void MoveIntoPlace(string staging, string target)
-    {
-        var sw = Stopwatch.StartNew();
-        var pause = TimeSpan.FromMilliseconds(100);
-        while (true)
-        {
-            if (File.Exists(Path.Combine(target, HostDll))) return; // another start won the race
-            try
-            {
-                Directory.Move(staging, target);
-                return;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                if (File.Exists(Path.Combine(target, HostDll))) return;
-                if (sw.Elapsed >= MoveRetryBudget) throw;
-                ServerLog.Log($"ptyhost: installing the host binaries was refused ({ex.GetType().Name}); retrying");
-                Thread.Sleep(pause);
-                if (pause < TimeSpan.FromSeconds(1)) pause *= 2;
-            }
-        }
     }
 
     private static string Muxer()

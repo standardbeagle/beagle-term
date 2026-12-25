@@ -69,10 +69,12 @@ public static class ServerImage
 
     /// <summary>
     /// Makes (or finds) the image of <paramref name="installDir"/> under <paramref name="root"/> and returns its
-    /// directory, then removes images nothing runs from. Staged and renamed into place, so an image directory either
-    /// is complete or does not exist; a copy that fails leaves nothing behind.
+    /// directory, then removes images nothing runs from. <see cref="ProgramCopy"/> makes it, so an image that is used is
+    /// complete, also when Windows would not have the new folder renamed.
     /// </summary>
-    public static string Prepare(string installDir, string root, Action<string>? log = null)
+    public static string Prepare(string installDir, string root, Action<string>? log = null) => Prepare(installDir, root, log, steps: null);
+
+    internal static string Prepare(string installDir, string root, Action<string>? log, ProgramCopy.Steps? steps)
     {
         installDir = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var files = FilesOf(installDir);
@@ -91,27 +93,8 @@ public static class ServerImage
             throw new IOException($"not enough free space in {root} for the server image ({bytes / (1024 * 1024)} MB needed, {f0 / (1024 * 1024)} MB free)");
 
         var staging = Path.Combine(root, StagingPrefix + Environment.ProcessId + "-" + Guid.NewGuid().ToString("N")[..8]);
-        try
-        {
-            foreach (var file in files)
-            {
-                var to = Path.Combine(staging, file.Relative);
-                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                File.Copy(Path.Combine(installDir, file.Relative), to);
-                File.SetLastWriteTimeUtc(to, file.WrittenUtc);
-            }
-            var copied = Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories).Count();
-            if (copied != files.Count)
-                throw new IOException($"the server image copy has {copied} files, the install {files.Count}");
-            File.WriteAllText(Path.Combine(staging, SourceMarker), installDir);
-            try { Directory.Move(staging, target); }
-            catch (IOException) when (IsComplete(target, installDir)) { /* another start made it first */ }
-        }
-        finally
-        {
-            try { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); }
-            catch (Exception ex) { log?.Invoke($"server image: could not remove the staging copy {staging}: {ex.Message}"); }
-        }
+        ProgramCopy.Make(installDir, files.ConvertAll(f => f.Relative), DaemonDll, target, staging, log,
+            notes: new Dictionary<string, string> { [SourceMarker] = installDir }, steps);
         if (!IsComplete(target, installDir))
             throw new IOException($"the server image {target} is incomplete after the copy");
         log?.Invoke($"server image: copied {files.Count} files ({bytes / (1024 * 1024)} MB) of {installDir} to {target}");
@@ -158,6 +141,7 @@ public static class ServerImage
             var name = Path.GetFileName(dir);
             if (string.Equals(name, keep, StringComparison.OrdinalIgnoreCase)) continue;
             if (name.StartsWith(StagingPrefix, StringComparison.Ordinal) && StagedByLiveProcess(name)) continue;
+            if (ProgramCopy.IsBeingFilled(dir)) continue;
             var aside = name.StartsWith(SweepPrefix, StringComparison.Ordinal)
                 ? dir
                 : Path.Combine(root, SweepPrefix + Guid.NewGuid().ToString("N")[..8]);
@@ -189,7 +173,7 @@ public static class ServerImage
             {
                 if (Excluded.Any(e => string.Equals(e, top, StringComparison.OrdinalIgnoreCase))) continue;
             }
-            if (rel.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase)) continue;
+            if (rel.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase) || ProgramCopy.IsOwnFile(rel)) continue;
             var info = new FileInfo(path);
             list.Add(new ImageFile(rel, info.Length, info.LastWriteTimeUtc));
         }
@@ -211,7 +195,7 @@ public static class ServerImage
     }
 
     private static bool IsComplete(string target, string installDir) =>
-        File.Exists(Path.Combine(target, DaemonDll))
+        ProgramCopy.IsWhole(target, DaemonDll)
         && string.Equals(SourceOf(target), installDir, StringComparison.OrdinalIgnoreCase);
 
     private static bool StagedByLiveProcess(string name)

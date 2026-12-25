@@ -273,7 +273,8 @@ internal sealed class RunspaceHostLauncher
                 var name = Path.GetFileName(rel);
                 return !name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase)
                     && !name.EndsWith(".log", StringComparison.OrdinalIgnoreCase)
-                    && !name.StartsWith(InUsePrefix, StringComparison.Ordinal);
+                    && !name.StartsWith(InUsePrefix, StringComparison.Ordinal)
+                    && !ProgramCopy.IsOwnFile(rel);
             })
             .OrderBy(f => f, StringComparer.Ordinal)
             .ToList();
@@ -300,7 +301,7 @@ internal sealed class RunspaceHostLauncher
         return Convert.ToHexString(sha.GetHashAndReset())[..16].ToLowerInvariant();
     }
 
-    internal static string Install(Options options)
+    internal static string Install(Options options, ProgramCopy.Steps? steps = null)
     {
         var source = options.SourceDir;
         if (!File.Exists(Path.Combine(source, "BeagleTerm.SessionServer.dll")))
@@ -308,33 +309,13 @@ internal sealed class RunspaceHostLauncher
         var files = FilesToCopy(source);
         var hash = ContentHash(source, files);
         var target = Path.Combine(options.InstallRoot, hash);
-        if (File.Exists(Path.Combine(target, "BeagleTerm.SessionServer.dll"))) return target;
+        if (ProgramCopy.IsWhole(target, "BeagleTerm.SessionServer.dll")) return target;
 
         var sw = Stopwatch.StartNew();
         Directory.CreateDirectory(options.InstallRoot);
         var staging = Path.Combine(options.InstallRoot, ".staging-" + Guid.NewGuid().ToString("N")[..8]);
-        long bytes = 0;
-        try
-        {
-            foreach (var rel in files)
-            {
-                var from = Path.Combine(source, rel);
-                var to = Path.Combine(staging, rel);
-                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                File.Copy(from, to);
-                if (!OperatingSystem.IsWindows())
-                {
-                    try { File.SetUnixFileMode(to, File.GetUnixFileMode(from)); } catch { }
-                }
-                bytes += new FileInfo(to).Length;
-            }
-            try { Directory.Move(staging, target); }
-            catch (IOException) when (File.Exists(Path.Combine(target, "BeagleTerm.SessionServer.dll"))) { /* another start won the race */ }
-        }
-        finally
-        {
-            try { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); } catch { }
-        }
+        ProgramCopy.Make(source, files, "BeagleTerm.SessionServer.dll", target, staging, m => ServerLog.Log($"ps-host: {m}", "ps-host"), steps: steps);
+        var bytes = files.Sum(rel => new FileInfo(Path.Combine(target, rel)).Length);
         ServerLog.Log($"ps-host: installed {files.Count} files ({bytes / (1024 * 1024)} MB) to {target} in {sw.ElapsedMilliseconds}ms", "ps-host");
         return target;
     }
@@ -358,7 +339,7 @@ internal sealed class RunspaceHostLauncher
                         Directory.Delete(dir, recursive: true);
                     continue;
                 }
-                if (InUse(dir)) continue;
+                if (InUse(dir) || ProgramCopy.IsBeingFilled(dir)) continue;
                 Directory.Delete(dir, recursive: true);
                 ServerLog.Log($"ps-host: removed the unused copy {name}", "ps-host");
             }
