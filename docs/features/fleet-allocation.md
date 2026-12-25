@@ -713,12 +713,14 @@ grant for the run its page named and asks once more with `grant`, which the daem
 `WindowGrant`). It is never an argument, never logged and never forwarded between daemons. The private key is sealed
 in the instance's data directory (`window-key/`) under the platform's key store; `window-key/window-grant.pub` is the
 line each machine needs in `~/.tman/window-keys`. Only the desktop window on Windows signs
-in this version (`MessageRouterOptions.SignsWindowGrants`). The dev server, the web host, an agent, and a window without a
-readable key ask unsigned.
+in this version (`MessageRouterOptions.SignsWindowGrants`). The dev server, the web host and a window without a readable
+key ask unsigned.
 
 The rule
-(`FleetQueueControl.Refusal`, `ProjectRefusal`): the window may do anything, with `force: "user"` on what is not
-its own; an agent may start or move its own run (the proof `fleet.cancel` uses) and may lower its own project.
+(`FleetQueueControl.Refusal`, `StartRefusal`, `PrioRefusal`, `ProjectRefusal`): the window may do anything, with `force: "user"` on what is not
+its own; an agent may lower its own run (the proof `fleet.cancel` uses) or its own project.
+Raising, and starting a waiting run now (`start-is-the-users`), are the user's: an agent sees its own run waiting, not whose place it takes. A run is lowered against the priority
+its machine reports when asked (`not-lower`, `priority-unknown`).
 A run is an agent's own when its terminal started it (the run's `btproc` label or its wrap) or carries its agent
 session. That is for a terminal of the aggregating daemon. A terminal on another host is proved by its own host's
 daemon and relayed by the window, and owns the runs whose `origin` names that host and that terminal, both as the
