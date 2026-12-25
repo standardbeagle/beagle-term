@@ -15,6 +15,9 @@ namespace BeagleTerm.Statewalk;
 /// </summary>
 static class Program
 {
+    /// <summary>The exit code when a driver names no fixture, shares one or cannot be made: a mistake in this assembly, said in one line.</summary>
+    private const int BadDriver = 3;
+
     static async Task<int> Main()
     {
         // Before any daemon type loads: its log, its instance and its path settings are this run's own, so
@@ -30,7 +33,14 @@ static class Program
         string? line;
         try
         {
-            Fixtures.Find();
+            // Only this call: anything else that goes wrong here is a crash, and aborts.
+            try { Fixtures.Find(); }
+            catch (InvalidOperationException e)
+            {
+                Console.Error.WriteLine($"driver: {e.Message}");
+                return BadDriver;
+            }
+
             while ((line = await input.ReadLineAsync()) != null)
             {
                 if (line.Trim().Length == 0) continue;

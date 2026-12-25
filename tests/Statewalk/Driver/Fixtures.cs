@@ -6,7 +6,7 @@ namespace BeagleTerm.Statewalk;
 /// The scenario drivers of this assembly, by the fixture each one names in its own <c>const string Fixture</c>. They are
 /// found, not listed: a list here was one place that every branch adding a model edited, so no two of them could merge
 /// alone. A driver takes its scenario's own directory (not made yet), or nothing. One that names no fixture, or one that
-/// another names too, stops this program, and with it the tier; StatewalkModelsTests (fast gate) holds models to drivers.
+/// another names too, ends this program with its name (exit 3), and with it the tier; StatewalkModelsTests (fast gate) holds models to drivers.
 /// </summary>
 static class Fixtures
 {
