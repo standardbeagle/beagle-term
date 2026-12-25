@@ -54,7 +54,9 @@ internal sealed record FleetMachineWire(
     // How far its clock is ahead of the daemon's (behind: negative); the times it gave are corrected by it. Absent when it is right.
     long? ClockAheadSeconds = null,
     // Why its queue has no cores to give while it runs nothing itself: its sibling has them (NoCoresWhyOf). Absent when it has some.
-    string? NoCoresWhy = null);
+    string? NoCoresWhy = null,
+    // While it does not answer: what was started from here and ran or waited there when it last did (FleetAwayRuns). Absent when nothing was.
+    FleetAwayWire? Away = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
     FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
@@ -228,7 +230,7 @@ internal static class FleetAggregator
                         .Select(l => l.Id).ToList()))
                 .ToList();
             var volume = poll.Disk is { } disk ? FleetDisk.Volume(disk, diskBars) : null;
-            var diskAlerts = volume is null ? null : FleetDisk.Alerts(volume, diskBars);
+            var diskAlerts = poll.Disk is null ? null : FleetDisk.Alerts(poll.Disk, diskBars);
             machines.Add(new FleetMachineWire(spec.Name, spec.Role, spec.Reach == "wsl" ? "local" : spec.Reach, poll.State, poll.Error,
                 poll.PolledAt?.ToUnixTimeMilliseconds(), spec.Host, spec.Os, spec.Surface, spec.Kind, spec.Fit,
                 capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots, spec.Ssh,

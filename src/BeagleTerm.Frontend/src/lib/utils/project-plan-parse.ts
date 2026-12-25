@@ -6,21 +6,21 @@
 import type {
   Account, AccountsResult, Attention, AttentionItem, BacklogPlan, BacklogUndo, GitHubWork, Issue, LikelyRange, Machine, MachineRun,
   MachinesResult, MergedPullRequest, OverviewResult, PlanHost, PlannedItem, ProjectOverview, PullRequest, SourceRead, TrackedTask,
-  TrackedTasks, WorkFinish, WorkPiece, WorkResult, WorkStage
+  TrackedTasks, WorkFinish, WorkLate, WorkPiece, WorkResult, WorkStage
 } from '$lib/types/project-plan';
 import type { GoalSuggestion, WorkGoal } from '$lib/types/project-goals';
 
-type Fields = Record<string, unknown>;
+export type Fields = Record<string, unknown>;
 
-const obj = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
-const isObj = (v: unknown): v is Fields => !!v && typeof v === 'object' && !Array.isArray(v);
-const num = (v: unknown, d = 0): number => (typeof v === 'number' && Number.isFinite(v) ? v : d);
-const numOrNull = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d);
-const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+export const obj = (v: unknown): Fields => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Fields) : {});
+export const isObj = (v: unknown): v is Fields => !!v && typeof v === 'object' && !Array.isArray(v);
+export const num = (v: unknown, d = 0): number => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+export const numOrNull = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+export const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d);
+export const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []);
 /** Every entry `one` can make something of. */
-const list = <T>(v: unknown, one: (o: Fields) => T | null): T[] =>
+export const list = <T>(v: unknown, one: (o: Fields) => T | null): T[] =>
   (Array.isArray(v) ? v : []).flatMap((e) => { const t = isObj(e) ? one(e) : null; return t === null ? [] : [t]; });
 /** An address a press may open: a page's, never another scheme somebody wrote into a title's place. */
 const link = (v: unknown): string | null => (typeof v === 'string' && /^https?:\/\//i.test(v) ? v : null);
@@ -37,11 +37,19 @@ function parseStage(v: unknown): WorkStage | null {
   return { at: v.at, state: str(v.state, 'resting'), done: strings(v.done), since: numOrNull(v.since), unattended: v.unattended === true };
 }
 
+function parseLate(v: unknown): WorkLate | null {
+  if (!isObj(v) || typeof v.state !== 'string') return null;
+  return {
+    state: v.state, by: strOrNull(v.by), limitAt: numOrNull(v.limitAt), samples: numOrNull(v.samples), milestone: strOrNull(v.milestone), goal: strOrNull(v.goal),
+    missing: strOrNull(v.missing), waitedMs: numOrNull(v.waitedMs), ofThoseRead: v.ofThoseRead === true
+  };
+}
+
 const parseGoal = (v: unknown): WorkGoal | null => (!isObj(v) || typeof v.id !== 'string' ? null : {
   id: v.id, title: str(v.title) || v.id, state: str(v.state, 'open'), dueOn: strOrNull(v.dueOn)
 });
 
-function parseSuggestion(s: Fields): GoalSuggestion | null {
+export function parseSuggestion(s: Fields): GoalSuggestion | null {
   const from = obj(s.from);
   if (typeof s.id !== 'string' || typeof s.title !== 'string' || typeof from.processId !== 'string') return null;
   return {
@@ -78,6 +86,7 @@ export function parsePiece(p: Fields): WorkPiece | null {
     tasks: list(p.tasks, (t) => (typeof t.id !== 'string' ? null : { id: t.id, title: strOrNull(t.title), status: strOrNull(t.status), by: str(t.by) })),
     finish: parseFinish(p.finish),
     stage: parseStage(p.stage),
+    late: parseLate(p.late),
     goal: parseGoal(p.goal),
     goalChoice: strOrNull(p.goalChoice),
     suggestions: list(p.suggestions, parseSuggestion)
@@ -91,7 +100,7 @@ function parseAttentionItem(a: Fields): AttentionItem | null {
   const o = isObj(a.owner) && typeof a.owner.processId === 'string' ? a.owner : null;
   return {
     kind: a.kind, title: a.title, since: num(a.since), key: strOrNull(a.key), project: strOrNull(a.project), guess: a.guess === true,
-    noticeId: strOrNull(a.noticeId), surfaceId: strOrNull(a.surfaceId), number: numOrNull(a.number), url: link(a.url), readAt: numOrNull(a.readAt),
+    noticeId: strOrNull(a.noticeId), surfaceId: strOrNull(a.surfaceId), itemId: strOrNull(a.itemId), number: numOrNull(a.number), url: link(a.url), readAt: numOrNull(a.readAt),
     owner: o && { processId: str(o.processId), name: str(o.name) || str(o.processId), agent: strOrNull(o.agent) }
   };
 }
@@ -101,7 +110,7 @@ export function parseAttention(v: unknown): Attention {
   const needsYou = list(a.needsYou, parseAttentionItem);
   const forAgents = list(a.forAgents, parseAttentionItem);
   return {
-    at: num(a.at), projectsNotRead: num(a.projectsNotRead), needsYou, forAgents,
+    at: num(a.at), daemonInstanceId: str(a.daemonInstanceId), projectsNotRead: num(a.projectsNotRead), needsYou, forAgents,
     needsYouTotal: Math.max(num(a.needsYouTotal), needsYou.length), forAgentsTotal: Math.max(num(a.forAgentsTotal), forAgents.length),
     forAgentsAtLeast: a.forAgentsAtLeast === true, terminalsNotPlaced: num(a.terminalsNotPlaced)
   };
@@ -123,7 +132,7 @@ function parseProject(p: Fields): ProjectOverview | null {
   return {
     key: p.key, name: p.name, url: link(p.url), github: parseSource(p.github), tasks: parseSource(p.tasks),
     counts: {
-      needsYou: num(c.needsYou), forAgents: num(c.forAgents), running: num(c.running), queued: num(c.queued), unattended: num(c.unattended),
+      needsYou: num(c.needsYou), forAgents: num(c.forAgents), running: num(c.running), queued: num(c.queued), unattended: num(c.unattended), late: numOrNull(c.late),
       pullRequests: numOrNull(c.pullRequests), drafts: numOrNull(c.drafts), issues: numOrNull(c.issues), tasks: numOrNull(c.tasks),
       atLeast: strings(c.atLeast)
     },
@@ -251,7 +260,8 @@ export function parseMachines(v: unknown): MachinesResult {
 const parseAccount = (a: Fields): Account | null => (typeof a.id !== 'string' ? null : {
   id: a.id, provider: str(a.provider), name: str(a.name) || str(a.provider) || a.id, state: str(a.state, 'unknown'), asOf: numOrNull(a.asOf),
   leftPct: numOrNull(a.leftPct), refillsAt: numOrNull(a.refillsAt), emptyFrom: numOrNull(a.emptyFrom), emptyUntil: numOrNull(a.emptyUntil),
-  limits: list(a.limits, (l) => (typeof l.leftPct !== 'number' ? null : { name: str(l.name), leftPct: l.leftPct, refillsAt: numOrNull(l.refillsAt) }))
+  emptyLimit: strOrNull(a.emptyLimit),
+  limits: list(a.limits, (l) => (typeof l.leftPct !== 'number' ? null : { name: str(l.name), leftPct: l.leftPct, refillsAt: numOrNull(l.refillsAt), oneModel: typeof l.oneModel === 'boolean' ? l.oneModel : null }))
 });
 
 export function parseAccounts(v: unknown): AccountsResult {

@@ -259,6 +259,11 @@ internal static class BridgeRefusals
                 or TypedGapCode or TypedClosedCode or TypedUnknownCode or TypedElsewhereCode
                 ? code.GetString() : null;
 
+    /// <summary>Why a command was not typed (<c>process.input {command}</c>); null for anything the page has no words for.</summary>
+    public static string? CommandRefusalCode(JsonRpcError? error)
+        => DataOf(error) is { } data && data.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String
+            && code.GetString() is "draft-present" or "question" or "not-at-prompt" or ProcessExitedCode ? code.GetString() : null;
+
     /// <summary>The last numbered key the session server has, as a refused one's answer says; null when it says nothing.</summary>
     public static long? TypedThrough(JsonRpcError? error)
         => DataOf(error) is { } data

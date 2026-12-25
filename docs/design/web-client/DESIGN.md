@@ -36,6 +36,9 @@ Paths are relative to the repository root.
 - **Request checks:**
   - Host allowlist: the configured ts.net name, or 127.0.0.1 for tests.
   - Exact Origin match. No CORS headers at all.
+  - Any request a page of another origin caused is refused on every address (`Sec-Fetch-Site`), a page on another port of the same
+    name included: it is the same site, so the SameSite cookie does not hold it back. A link that opens the app in a tab still works.
+    A browser too old to send the header (Safari before 16.4) is held by the Origin and session checks only.
   - Headers: `CSP default-src 'self'`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
   - `/session-file` and `/plugins/*` are refused.
   - Spike first: does `HttpListener` accept a forwarded `Host: *.ts.net`? If not, use Kestrel bound to 127.0.0.1.
@@ -48,9 +51,9 @@ Paths are relative to the repository root.
   - **respond** (default on): compose and quick answers into agent terminals, and the agent's own `surface_ask` actions. Writes use a new `InputPolicy.RemoteUserKeys` (ownership passes only with the holder named in force; `DraftRule.WaitIfSubmits`; `LogName "input.remote"`).
   - **approve:** `UserConsent` cards, and turning on **chats** for the device itself, each with WebAuthn user verification.
   - **terminal** (default off): the raw key bar into plain shells.
-  - **agents** ("Start agents", default off): `backlog:add` — queue a claude or agy session in a project on its host. The device names a project KEY, an agent, an optional prompt and a priority; never a folder, a command, a desktop or an estimate (`DeviceGate.Refuse`). Its own scope rather than Full terminal's, so a user can allow agents without plain shells; it adds no power Full terminal lacks (a shell in the project can run `claude`). Reading the queue (`backlog:list`, the `backlog:*` pushes) is observe.
+  - **agents** ("Start agents", default off): `backlog:add` — queue a claude or agy session in a project on its host. The device names a project KEY, an agent, an optional prompt and a priority; never a folder, a command, a desktop or an estimate (`DeviceGate.Refuse`). Its own scope rather than Full terminal's, so a user can allow agents without plain shells; it adds no power Full terminal lacks (a shell in the project can run `claude`). Reading the queue (`backlog:list`, the `backlog:*` pushes) is observe. Also `plan:move`: change the order in which that work starts, and undo it, from the page "Next days" (revised 2026-12-24), with that page's fields and no others.
   - **files** ("Transfer files", default off; revised 2026-12-11 at the user's request): `files:*` — attach a file to a terminal's host and save one from it, and browse and view the host's files (see "Files"). Saving an edited file (`files:write`) needs **terminal** as well. Typing the attached path is typing, under respond / terminal and the daemon's device rules. Its replies go to the asking socket only.
-  - **Never:** secrets, SSH credentials, any other `file.*` (listing, writing anywhere, reading without the files scope), settings, plugins, any spawn but the two above, every other `backlog:*` write, desktop shutdown, server replace, layout.
+  - **Never:** secrets, SSH credentials, any other `file.*` (listing, writing anywhere, reading without the files scope), settings, plugins, any spawn but the two above, every `backlog:*` write but `backlog:add`, desktop shutdown, server replace, layout.
 - **Pairing:**
   1. The desktop asks for a code: 128-bit, single use, 5 min, at most 3 attempts.
   2. The QR code is `https://<host>.ts.net:8443/pair#c=<code>`, so the code is in the fragment and never reaches logs.

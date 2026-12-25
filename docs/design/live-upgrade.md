@@ -307,6 +307,8 @@ The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transpo
   resumes it by itself with no continuation prompt (`shouldAutoResume`).
 - **What cannot be saved delays an upgrade, and never ends it** ([upgrade-waits-for-save](../states/upgrade-waits-for-save.md)). The next
   daemon reads the chats' queues, the backlog and the leases from their files, so a daemon that cannot write one refuses (`stage: "save"`).
+  So does one that cannot write down what the upgrade ends (`ShutdownLedger.HandOver`, [upgrade-needs-its-record](../states/upgrade-needs-its-record.md)):
+  the next daemon brings that work back from this record. An upgrade that ends nothing needs none, and a stop goes on without it.
   A live preview says so as `notSaved`, in words for the user: what the daemon knows to be unsaved now, or, for a file it can only judge by
   trying, the last refusal, for a minute and then twice as long each time, up to half an hour. The window then asks nothing, because a
   restart would lose what is not saved. The tag reads "upgrade waiting" with the reason (`phase: waitingForSave`, said again every minute),
@@ -827,7 +829,26 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   and after a minute offers the user another.
 - **No PowerShell session is built on the way.** The managers are rebuilt in the background, as after an
   upgrade: a daemon that built one first answered so late on a busy machine that the window killed it.
-- **What a crash still loses:** runspaces in the daemon, ACP agents and pipes chats (`/claude`).
+- **A `/claude` chat is taken over too.** Its conversation is in its transcript, where every chunk is stored with the
+  place in the host's stream it ends at (`PipeStreamMark`, in the same write). Its note holds only what the turn reader
+  and the prompt queue knew at one place, and is written every second the chat has output, without waiting for the file.
+  The next server reads on from where the file ends: what the file has beyond the note is given to the readers, what the
+  note has beyond the file is read again for the file and kept from the readers (`chat-crash` model).
+  - **Secrets.** The host's bytes are raw, and a new server holds no secret. The note names those that were being
+    replaced; the chat is not read until each is held again. A secret the user denies or removed is not, and the chat
+    waits on. The program waits once the host's buffer is full, for a minute; then the host gives up the oldest output,
+    and the chat says that some is missing. After 20 s with a window attached an Inbox notice says why it stands still.
+  - **A live upgrade before the file has caught up** hands on how far the readers are (`HandedPipeState.ReadThrough`).
+  - **Output the file could not take** (full queue, full disk) is said in the file where it is missing, so a mark never
+    vouches for what is not there.
+  - **After three servers in a row went down** the readers' state is left out, and so is what the file lacks, which is
+    said in the chat. The conversation stays.
+  - A chat the host does not answer for at first is reported as still running, never offered read-only with Resume: that
+    would start a second agent on the conversation. An open chat attaches again when it is taken over later.
+  - A file without marks (an older build's) is kept whole and continued from the note; its last moments may stand in it
+    twice. With transcripts off (`BEAGLE_TRANSCRIPT_DIR=off`) there is nothing to continue, and the chat is ended as
+    before.
+- **What a crash still loses:** runspaces in the daemon and ACP agents.
   Their transcripts come back as before (§4), read-only, with Resume.
 - `BEAGLE_CRASH_RECOVERY=off` ends a crashed daemon's terminals at the next start, as before.
 

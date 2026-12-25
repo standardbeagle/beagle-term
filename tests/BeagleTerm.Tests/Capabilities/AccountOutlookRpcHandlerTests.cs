@@ -76,6 +76,11 @@ public sealed class AccountOutlookRpcHandlerTests
         Says(Alice($$$""","use":{"now":true,"emptyAt":{"at":{{{At + 15 * Hour}}},"from":{{{At + from * Hour}}}{{{until}}}}}"""));
         var account = Assert.Single((await Ask()).Accounts);
         Assert.Equal((At + emptyFrom * Hour, At + emptyUntil * Hour), (account.EmptyFrom, account.EmptyUntil));
+        // Only a certain end stops work nobody asked for; another provider's account never does.
+        Assert.Equal(emptyUntil is not null, AccountOutlookRules.WouldRunOut([account], "claude"));
+        Assert.False(AccountOutlookRules.WouldRunOut([account], "codex"));
+        Assert.True(AccountOutlookRules.WouldRunOut([account with { LeftPct = 0 }], "claude"));
+        Assert.False(AccountOutlookRules.WouldRunOut([account with { LeftPct = null, EmptyFrom = null, EmptyUntil = null }], "claude"));
     }
 
     [Fact]
