@@ -88,7 +88,12 @@ sealed class DiskNoticeDriver : IScenarioDriver, IFleetDiskNoticesHost
             Temp: _tempUnread ? null : new FleetDiskReading("/tmp", 100 * 1024, _tempGb * 1024), TempRead: !_tempUnread))];
     public Task<IReadOnlyList<(string Path, long Size)>> LargestAsync(string machine, DiskShortage shortage, CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<(string, long)>>([]);
-    // A list, not a set: a second notice beside the first would show.
-    public bool Ask(OveruseQuestion question) { _open.Add(question); return true; }
+    // As the daemon's store does (SurfaceStore.Put): the same id replaces what is up. Under another id it stands beside it, and shows as a second notice.
+    public bool Ask(OveruseQuestion question)
+    {
+        _open.RemoveAll(q => q.OwnerProcessId == question.OwnerProcessId && q.Id == question.Id);
+        _open.Add(question);
+        return true;
+    }
     public void Withdraw(string ownerProcessId, string questionId) => _open.RemoveAll(q => q.Id == questionId);
 }
