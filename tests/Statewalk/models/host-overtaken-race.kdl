@@ -8,13 +8,15 @@
 // whose loop still owes the tab "failed".
 //
 // Safety: once the new loop has connected the tab reads connected, whatever the old one still had to say
-// (`asked-ends-connected`). After Disconnect it reads disconnected (`left-stays-left`). After Stop trying alone the old
+// (`asked-ends-connected`). A replacement of the server that was cancelled right after Stop trying leaves a loop that
+// answers for it (`replaced-is-answered`): the stopped one says nothing more. After Disconnect it reads disconnected (`left-stays-left`). After Stop trying alone the old
 // loop does have the last word, and it is that BeagleTerm stopped trying (`stopped-is-said`).
 //
 // host-stop-race.kdl did not find this: its loop always finds its host, so it can only say Connected or nothing, and no
 // state of it is a loop on its way to say anything else. The unprotected variant (unprotected/host-overtaken-race.kdl)
 // speaks after its look whatever has happened since: statewalk check finds reconnectNow, connect, hushAsked, a tab that
-// reads trying for a connected host.
+// reads trying for a connected host. unprotected/host-overtaken-race-replaced.kdl leaves the answer to the stopped loop:
+// stop, replaceAfterStop, a tab that reads trying with nothing trying.
 model "host-overtaken-race"
 fixture "host-away-absent"
 
@@ -45,7 +47,7 @@ machine "Loop" {
     action "hushAsked" environment=#true description="a new loop has taken over: the old one says nothing more" {
         move from="AboutToSpeak" to="Ended"
         roles "window"
-        requires "u in (Asked, AskedAfterStop)" bound=#true
+        requires "u in (Asked, AskedAfterStop, ReplacedAfterStop)" bound=#true
     }
 }
 
@@ -55,6 +57,7 @@ machine "Press" {
     state "Stopped" terminal=#true observe="(Stop trying has returned)" description="The user stopped the trying."
     state "Asked" terminal=#true observe="(Reconnect now has returned)" description="The user asked for a full reconnect."
     state "AskedAfterStop" terminal=#true observe="(Stop trying and then Reconnect now have returned)" description="The user stopped the trying, and then asked for a full reconnect."
+    state "ReplacedAfterStop" terminal=#true observe="(Stop trying has returned, and a replacement started then was cancelled)" description="The user stopped the trying, started to replace the server, and cancelled that."
     instance "u"
 
     action "disconnect" environment=#true description="Disconnect" {
@@ -86,6 +89,12 @@ machine "Press" {
         requires "p is AboutToSpeak" bound=#true
         effect instance="s" from="None" to="Running"
     }
+    action "replaceAfterStop" environment=#true description="replace the server right after Stop trying, and cancel that: a new loop owes the answer" {
+        move from="Stopped" to="ReplacedAfterStop"
+        roles "window"
+        requires "p is AboutToSpeak" bound=#true
+        effect instance="s" from="None" to="Running"
+    }
 }
 
 machine "Successor" {
@@ -110,5 +119,6 @@ machine "Tab" {
 }
 
 invariant "asked-ends-connected" "s is Done => w is Connected"
+invariant "replaced-is-answered" "u is ReplacedAfterStop => not (s is None)"
 invariant "left-stays-left" "u is Left => w is Disconnected"
 invariant "stopped-is-said" "(u is Stopped and p is Ended) => w is GivenUp"

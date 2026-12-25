@@ -21,23 +21,40 @@ internal static class FleetQueueControl
     internal const int MaxPriority = 9;
     internal const int MaxReasonChars = 200;
 
-    /// <summary>What a start-now says to tman (and its measured.jsonl) when its asker gave no reason.</summary>
-    internal static string DefaultReason(bool byWindow) =>
-        byWindow ? "started now from BeagleTerm by the user" : "started now from BeagleTerm by its agent";
+    /// <summary>What a start-now says to tman (and its measured.jsonl) when the user gave no reason.</summary>
+    internal const string DefaultReason = "started now from BeagleTerm by the user";
 
     /// <summary>
     /// Why the asker may not do this, or null when it may.
     /// <list type="bullet">
     /// <item>The user's window may do anything; on a run that is not its own it must say <c>force: "user"</c> — the panel
     /// asked first — exactly as a cancel.</item>
-    /// <item>An agent may start, raise or lower its OWN run (the terminal that started it, or its agent session), never
-    /// another agent's.</item>
+    /// <item>An agent may only lower the priority of its OWN run (the terminal that started it, or its agent session), never
+    /// another agent's (<see cref="PrioRefusal"/>). It starts none past the line (<see cref="StartRefusal"/>).</item>
     /// </list>
     /// A whole project is <see cref="ProjectRefusal"/>.
     /// </summary>
     internal static string? Refusal(bool byWindow, bool force, bool mine) =>
         byWindow ? mine || force ? null : "force-required"
         : mine ? null : "not-yours";
+
+    /// <summary>
+    /// Why the asker may not start a waiting run now, or null when it may. Only the user may: a start-now passes the whole line,
+    /// more than any priority does, and an agent sees its own run waiting and not whose place it takes.
+    /// </summary>
+    internal static string? StartRefusal(bool byWindow, bool force, bool mine) =>
+        Refusal(byWindow, force, mine) ?? (byWindow ? null : "start-is-the-users");
+
+    /// <summary>
+    /// Why the asker may not give one run this priority, or null when it may. Raising is the user's: an agent sees its own run
+    /// waiting and not whose place it takes. It may set its own run to at most what it has <paramref name="now"/>; null, what
+    /// it has could not be read, is a refusal, as for a project.
+    /// </summary>
+    internal static string? PrioRefusal(bool byWindow, bool force, bool mine, int priority, int? now) =>
+        Refusal(byWindow, force, mine) is { } refusal ? refusal
+        : byWindow ? null
+        : now is not { } has ? "priority-unknown"
+        : priority <= has ? null : "not-lower";
 
     /// <summary>
     /// Why the asker may not give a whole project this priority, or null when it may. The window may, with
@@ -89,9 +106,9 @@ internal static class FleetQueueControl
     internal static bool ValidPriority(int n) => n is >= MinPriority and <= MaxPriority;
 
     /// <summary>A reason tman can be given on every shell (TmanExec's quoting rules), bounded; null when it cannot.</summary>
-    internal static string? CleanReason(string? reason, bool byWindow)
+    internal static string? CleanReason(string? reason)
     {
-        var r = string.IsNullOrWhiteSpace(reason) ? DefaultReason(byWindow) : reason.Trim();
+        var r = string.IsNullOrWhiteSpace(reason) ? DefaultReason : reason.Trim();
         if (r.Length > MaxReasonChars) r = r[..MaxReasonChars];
         return TmanExec.IsPlainWord(r) || TmanExec.IsQuotableText(r) ? r : null;
     }

@@ -1,0 +1,90 @@
+// What a window is told last of a desktop, or of a post, is how it stands (DesktopRpcHandler.Publish, DesktopChangeFeed, PostFeed,
+// PostRpcHandler's Store.Changed). Every change is announced with the row it changed and a revision, and a window keeps what the
+// highest revision says. One client's changes are made one after another; two clients' are not: the first may be made first and
+// announced last, for making a change and announcing it are two steps.
+//
+// The protection: the row is read when it is this announcement's turn, under the lock that gives the revision. Which change is
+// announced last does not matter then: it says how the row stands.
+//
+// Safety: `the-last-word-is-how-it-stands`: once both changes are announced, the window shows what is stored. With each change
+// announcing the row it made (unprotected/said-as-it-stands.kdl) statewalk check finds: makeFirst, makeSecond, saySecond, sayFirst.
+// The second change may be the thing's end: the window then showed a desktop that was shut down.
+// Checked only: SaidAsItStandsTests forces the order for a desktop renamed, one shut down, and a post answered.
+model "said-as-it-stands"
+fixture "two-clients-change-one-row"
+
+actor "daemon" role="daemon"
+actor "client" role="client"
+
+machine "FirstChange" {
+    state "Asked" initial=#true observe="the first client's request is in flight"
+    state "Made" observe="stored; the windows have not been told"
+    state "Said" terminal=#true observe="announced, and the first client's request is answered"
+    instance "f"
+
+    action "makeFirst" description="the first client's change is stored" {
+        move from="Asked" to="Made"
+        roles "client"
+        effect instance="r" from="Start" to="First"
+        effect instance="r" from="Second" to="First"
+    }
+    action "sayFirst" description="announced, with the row as the first client left it" {
+        move from="Made" to="Said"
+        roles "daemon"
+        requires "r is First" bound=#true
+        effect instance="w" from="Start" to="First"
+        effect instance="w" from="Second" to="First"
+    }
+    action "sayFirstWithSecond" description="announced, with the row as the second client left it" {
+        move from="Made" to="Said"
+        roles "daemon"
+        requires "r is Second" bound=#true
+        effect instance="w" from="Start" to="Second"
+        effect instance="w" from="First" to="Second"
+    }
+}
+
+machine "SecondChange" {
+    state "Asked" initial=#true observe="the second client's request is in flight"
+    state "Made" observe="stored; the windows have not been told"
+    state "Said" terminal=#true observe="announced, and the second client's request is answered"
+    instance "s"
+
+    action "makeSecond" description="the second client's change is stored" {
+        move from="Asked" to="Made"
+        roles "client"
+        effect instance="r" from="Start" to="Second"
+        effect instance="r" from="First" to="Second"
+    }
+    action "saySecondWithFirst" description="announced, with the row as the first client left it" {
+        move from="Made" to="Said"
+        roles "daemon"
+        requires "r is First" bound=#true
+        effect instance="w" from="Start" to="First"
+        effect instance="w" from="Second" to="First"
+    }
+    action "saySecond" description="announced, with the row as the second client left it" {
+        move from="Made" to="Said"
+        roles "daemon"
+        requires "r is Second" bound=#true
+        effect instance="w" from="Start" to="Second"
+        effect instance="w" from="First" to="Second"
+    }
+}
+
+machine "Row" {
+    state "Start" initial=#true terminal=#true observe="desktop.list, or post.list, says: as it was"
+    state "First" terminal=#true observe="desktop.list, or post.list, says: as the first client left it"
+    state "Second" terminal=#true observe="desktop.list, or post.list, says: as the second client left it"
+    instance "r"
+}
+
+machine "Window" {
+    state "Start" initial=#true terminal=#true observe="the highest revision the window was told says: as it was"
+    state "First" terminal=#true observe="the highest revision the window was told says: as the first client left it"
+    state "Second" terminal=#true observe="the highest revision the window was told says: as the second client left it"
+    instance "w"
+}
+
+invariant "the-last-word-is-how-it-stands" "f is Said and s is Said and r is First => w is First"
+invariant "the-last-word-is-how-it-stands-second" "f is Said and s is Said and r is Second => w is Second"

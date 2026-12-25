@@ -5,6 +5,7 @@
    */
   import type { Snippet } from 'svelte';
   import type { Post } from '$lib/stores/post-model';
+  import OptionalMark from '$lib/components/OptionalMark.svelte';
   import { moveRank, toggleChoice } from '$lib/utils/post-round';
   import { answeredWords, type RoundAnswer } from '$lib/utils/round-answer.svelte';
 
@@ -22,9 +23,9 @@
 {#each answer.round.questions as q (q.id)}
   {@const d = answer.draft(q.id)}
   <fieldset class="q" data-testid="post-round-question" data-question={q.id} data-kind={q.kind} disabled={!takesAnswer || answer.sending}>
-    {#if q.prompt}<legend class="prompt">{q.prompt}{#if !q.required}<span class="muted"> (optional)</span>{/if}</legend>{/if}
+    {#if q.prompt || !q.required}<legend class="prompt">{q.prompt ?? ''}{#if !q.required}{' '}<OptionalMark />{/if}</legend>{/if}
     {#if !takesAnswer && post.answer}
-      <p class="answered" data-testid="post-round-answer">{answeredWords(post, q.id) ?? 'Skipped'}</p>
+      <p class="answered" data-testid="post-round-answer">{answeredWords(post, q.id) ?? 'Left empty'}</p>
       {#if answer.unsentWords(q.id)}<p class="muted unsent" data-testid="post-round-unsent">You wrote, and it was not sent: {answer.unsentWords(q.id)}</p>{/if}
     {:else if q.kind === 'choice' || q.kind === 'multi' || q.kind === 'confirm'}
       <div class="options" role={q.kind === 'multi' ? 'group' : 'radiogroup'}>
@@ -42,8 +43,10 @@
         <p class="muted hint">{q.min === q.max ? `Choose ${q.min}` : `Choose ${q.min} to ${q.max}`}</p>
       {/if}
       {#if q.freeText}
+        {@const words = q.kind === 'choice' ? 'Something else, or anything to add' : 'Anything to add'}
+        <div class="words">{words}{#if q.required}{' '}<OptionalMark />{/if}</div>
         <div class="say">
-          <textarea rows="2" maxlength="4000" placeholder={q.kind === 'choice' ? 'In your own words: instead of an option, or with it' : 'Anything to add (optional)'}
+          <textarea rows="2" maxlength="4000" placeholder="In your own words" aria-label={words}
             data-testid="post-round-text" value={d.text}
             oninput={(e) => answer.set(q.id, { choices: d.choices, text: e.currentTarget.value })}></textarea>
           {@render beside?.(d.text, (text) => answer.set(q.id, { choices: d.choices, text }))}
@@ -81,7 +84,7 @@
           </li>
         {/each}
       </ol>
-      {#if !q.required}<p class="muted hint">Left in this order, it counts as skipped.</p>{/if}
+      {#if !q.required}<p class="muted hint">Left in this order, it counts as left empty.</p>{/if}
     {/if}
   </fieldset>
 {/each}
@@ -100,6 +103,7 @@
     width: 100%; box-sizing: border-box; padding: 4px 6px; font: inherit; color: var(--fg-primary);
     background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 3px;
   }
+  .words { margin-top: 0.25rem; font-size: 0.9em; color: var(--fg-muted); }
   .say { display: flex; align-items: flex-end; gap: 0.5rem; }
   .scale { display: flex; align-items: center; gap: 0.5rem; }
   .rank { margin: 0; padding-left: 1.25rem; }

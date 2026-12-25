@@ -453,6 +453,9 @@ internal sealed class SurfaceStore
         return RaiseResult.Queued;
     }
 
+    /// <summary>Reads once no act is being saved: one that began before this is recorded in all it changes.</summary>
+    internal T WithAnswersSaved<T>(Func<T> read) { lock (_unheardGate) return read(); }
+
     private static RaiseResult AfterSave(Posts.UnheardAnswers.AddResult saved) => saved switch
     {
         Posts.UnheardAnswers.AddResult.Added => RaiseResult.Queued,
@@ -549,20 +552,31 @@ internal sealed class SurfaceStore
                     if (claim) owner.Claimed.UnionWith(offered.Select(e => e.EventId));
                     return offered;
                 }
+                // Out of time: it stops counting as open in the same step as it looked, so an act after this look is mailed.
+                if (DateTime.UtcNow >= deadline)
+                {
+                    LeaveLocked();
+                    return [];
+                }
                 arrived = owner.Arrived.Task;
             }
             var remaining = deadline - DateTime.UtcNow;
-            if (remaining <= TimeSpan.Zero) return [];
+            if (remaining <= TimeSpan.Zero) continue;
             try { await arrived.WaitAsync(remaining, ct).ConfigureAwait(false); }
             catch (TimeoutException) { }
         }
         }
         finally
         {
-            if (counted is not null)
-                lock (_lock)
-                    if (counted.WaitingOn.GetValueOrDefault(on) <= 1) counted.WaitingOn.Remove(on);
-                    else counted.WaitingOn[on]--;
+            lock (_lock) LeaveLocked();
+        }
+
+        void LeaveLocked()
+        {
+            if (counted is null) return;
+            if (counted.WaitingOn.GetValueOrDefault(on) <= 1) counted.WaitingOn.Remove(on);
+            else counted.WaitingOn[on]--;
+            counted = null;
         }
     }
 
@@ -638,6 +652,84 @@ internal sealed class SurfaceStore
         }
         Wake(ownerProcessId);
         if (released.Count > 0) ReleasedActs?.Invoke(ownerProcessId, released);
+    }
+
+    /// <summary>
+    /// What the user did on one surface id is about to be written to who waits for it: until the result says how that went
+    /// (<see cref="Given.Heard"/>, <see cref="Given.Lost"/>) nobody else is given it, here or in the mailbox. A reader of the reply may ask at once.
+    /// </summary>
+    internal Given Giving(string ownerProcessId, string surfaceId)
+    {
+        string[] ids;
+        lock (_unheardGate)
+        {
+            SyncLocked(ownerProcessId, create: false);
+            lock (_lock)
+            {
+                if (!_owners.TryGetValue(ownerProcessId, out var owner)) return new(this, ownerProcessId, []);
+                ids = owner.Events.Where(e => e.SurfaceId == surfaceId && !owner.Claimed.Contains(e.EventId)).Select(e => e.EventId).ToArray();
+                owner.Claimed.UnionWith(ids);
+            }
+        }
+        return new(this, ownerProcessId, ids);
+    }
+
+    /// <summary>Acts already claimed (<see cref="OfferEventsAsync"/>) are about to be written: as <see cref="Giving(string, string)"/>.</summary>
+    internal Given Giving(string ownerProcessId, string[] claimed) => new(this, ownerProcessId, claimed);
+
+    /// <summary>
+    /// Acts in a reply that is being written. It ends with exactly the acts it began with: their owner may end meanwhile, and
+    /// another wait may be giving others.
+    /// </summary>
+    internal sealed class Given
+    {
+        private readonly SurfaceStore _store;
+        private readonly string _owner;
+        private readonly string[] _ids;
+        private readonly IDisposable? _mail;
+
+        internal Given(SurfaceStore store, string owner, string[] ids)
+        {
+            (_store, _owner, _ids) = (store, owner, ids);
+            _mail = ids.Length > 0 ? store.HoldMail?.Invoke(ids) : null;
+        }
+
+        /// <summary>The reply was read: the acts are heard, and their messages are not news any more.</summary>
+        internal void Heard()
+        {
+            _store.Heard(_owner, _ids);
+            _mail?.Dispose();
+        }
+
+        /// <summary>The reply reached nobody: the acts are offered again, and mailed. The mailbox takes them again first.</summary>
+        internal void Lost()
+        {
+            _mail?.Dispose();
+            if (_ids.Length > 0) _store.Release(_owner, _ids);
+        }
+    }
+
+    /// <summary>Keeps these acts out of the mailbox until disposed (<see cref="Given"/>). Called outside the lock.</summary>
+    internal Func<IReadOnlyCollection<string>, IDisposable>? HoldMail { get; set; }
+
+    /// <summary>Whether a reply carrying this act is being written now: it is mailed if that reply is lost (<see cref="ReleasedActs"/>).</summary>
+    internal bool IsBeingGiven(string ownerProcessId, string eventId)
+    {
+        lock (_lock) return _owners.TryGetValue(ownerProcessId, out var o) && o.Claimed.Contains(eventId);
+    }
+
+    /// <summary>A wait on one surface id ended with nobody to give its outcome to: what no other wait is giving is mailed (<see cref="ReleasedActs"/>).</summary>
+    internal void NotHeard(string ownerProcessId, string surfaceId)
+    {
+        List<SurfaceEvent> left;
+        lock (_unheardGate)
+        {
+            SyncLocked(ownerProcessId, create: false);
+            lock (_lock)
+                left = _owners.TryGetValue(ownerProcessId, out var owner)
+                    ? owner.Events.FindAll(e => e.SurfaceId == surfaceId && !owner.Claimed.Contains(e.EventId)) : [];
+        }
+        if (left.Count > 0) ReleasedActs?.Invoke(ownerProcessId, left);
     }
 
     /// <summary>Takes the owner's acts and counts them as heard at once (<see cref="OfferEventsAsync"/>, then <see cref="Heard"/>).</summary>

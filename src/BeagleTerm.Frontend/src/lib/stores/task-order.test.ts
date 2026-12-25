@@ -78,10 +78,30 @@ describe('taskOrderStore', () => {
 
   it('reads the stored order back, and does not write before it has arrived', async () => {
     taskOrderStore.initialize();
-    taskOrderStore.reorder('d1', ['x']);
-    expect(writes()).toHaveLength(0);
     await reply(JSON.stringify({ d1: ['b', 'a'], junk: 5 }));
     expect(ids(taskOrderStore.ordered('d1', t('a', 'b', 'c')))).toEqual(['b', 'a', 'c']);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it('an order made before the stored one arrived stands, beside the other desktops\' stored ones, and is saved then', async () => {
+    taskOrderStore.initialize();
+    taskOrderStore.reorder('d1', ['c', 'a']);
+    taskOrderStore.forgetDesktop('d3');
+    expect(writes()).toHaveLength(0);
+    await reply(JSON.stringify({ d1: ['b', 'a'], d2: ['y', 'x'], d3: ['gone'] }));
+    expect(ids(taskOrderStore.ordered('d1', t('a', 'b', 'c')))).toEqual(['c', 'a', 'b']);
+    expect(writes()).toHaveLength(1);
+    expect(JSON.parse((writes()[0][1] as { value: string }).value)).toEqual({ d1: ['c', 'a'], d2: ['y', 'x'] });
+  });
+
+  it('a stored order that could not be read is never written over; the next change asks for it again', async () => {
+    taskOrderStore.initialize();
+    emit('ui:pref:error', { error: 'boom', correlationId: getId() });
+    await vi.advanceTimersByTimeAsync(0);
+    taskOrderStore.reorder('d1', ['a']);
+    expect(writes()).toHaveLength(0);
+    await reply(JSON.stringify({ d2: ['y'] }));
+    expect(JSON.parse((writes()[0][1] as { value: string }).value)).toEqual({ d1: ['a'], d2: ['y'] });
   });
 
   it('a corrupt stored value reads as no order', async () => {

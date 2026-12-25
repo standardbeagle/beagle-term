@@ -58,6 +58,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `runner-a-one-run` (`Fleet/OveruseDriver`): the over-use check behind `FleetRpcHandler`, over a fake tman
   (`OveruseDriver.Snapshot`): runner-a with one run whose tree burns the cores and holds the memory the scenario
   sets, and the machine's pressure and memory in use, polled every 15 s of test time.
+- `runner-a-long-run` (`Fleet/LongRunDriver`): the real over-use check over a fake tman whose run is inside its booking and
+  over its predicted time; the notes typed into its agent's terminal are counted.
 - `lead-and-claude-mate` (`Mailbox/MailboxDriver`): `MessageRpcHandler` over a `ProcessRpcHandler` holding two
   terminals (a bash lead, a claude mate) and the activity tick (`ActivityPublisher.Poll`) that drives the ping.
 - `host-connected` (`Hosts/HostConnectionDriver`), `host-away-answering` (`Hosts/HostStopDriver`) and
@@ -72,6 +74,9 @@ daemon process has no test clock a client can move. The model's fixture picks th
   process, message, surface and post handlers over one `posts.db` (`ResumableDaemon`), with `ConversationFollow` wired as the
   daemon wires it. The next daemon is another of these over the same files. Only a spawn's own rule writes the evidence of
   which conversation a terminal runs; that a daemon has settled who runs is set by the driver.
+- `two-downloads-of-one-name` (`Transfers/SaveDownloadDriver`): the window's `LocalFileSaver` saving two files into one folder of
+  the run's temp directory. The driver stands in for the rename and the wait (`FinishedDownload.Steps`): it decides when each
+  happens and whether another program refuses it, and a rename that goes ahead is the real one.
 - `daemon-no-desktops` (`Desktops/DesktopsDriver`): `DesktopRpcHandler` over a `LayoutService` built as the
   daemon builds it, on a `desktops.db` in the run's temp directory.
 - `claude-quiet` (`Activity/ActivityQuietDriver`): one claude terminal that prints nothing (silence is the test
@@ -121,6 +126,9 @@ daemon process has no test clock a client can move. The model's fixture picks th
   request goes through (`HandoverGate`) between the client and the old one; a request parked at `handover.admitted` has
   been let in and has not started. Passing on is the same request to the second daemon's handlers: the socket
   between them is `LiveUpgradeRequestTests`'.
+- `a-server-hands-over` (`Upgrade/LiveUpgradeRollbackDriver`): real session servers in one process, with a real terminal (`cat`)
+  and the real exchange of a live upgrade between them. The driver takes the new server's steps one at a time, so no pause point
+  is needed. The only driver that binds a socket: one named after its own temp directory. Linux only.
 - `claude-under-bash` (`Status/ProgramStatusDriver`): one bash terminal whose process table, as the daemon reads
   it, has claude under it; the terminal and `process.listActivity` read the test clock
   (`ManagedProcess.StatusClock`, `ProcessRpcHandler.ActivityClock`).
@@ -129,8 +137,8 @@ Common to all:
 
 - Isolation: every reset is a fresh handler, table, clock and temp directory; the process sets
   `BEAGLETERM_INSTANCE=statewalk`, its own `BEAGLE_SERVER_LOG`, and a `BEAGLE_PATHS_FILE` that does not
-  exist. It opens no socket, so it cannot reach a running daemon, the user's desktops or any machine. A terminal
-  is a `FeedPty`: no program, no OS process; what its program prints is fed, what the daemon types is kept.
+  exist. It opens no socket (`a-server-hands-over` opens its own), so it cannot reach a running daemon, the user's desktops or any machine. A terminal
+  is a `FeedPty` (there: a real `cat`): no program, no OS process; what its program prints is fed, what the daemon types is kept.
 - Identity: each terminal is a process id with a token minted by `ProcessTokens`, exactly as the daemon
   mints one per terminal; the window is a connection that declares `window: true`.
 - Environment actions are the one place a driver reaches past the RPC surface, and each driver's summary
@@ -179,10 +187,11 @@ the poll inside `FleetMachinePoller.Run`.
 | `follow-answer-race` | `a-question-of-an-ended-agent` (`Follow/FollowAnswerDriver`) | `post.answer.addressed` |
 | `follow-clear-race` | `a-terminal-that-went-on` (`Follow/FollowRaceDrivers`) | none: `ConversationFollow.Settled` holds the pass |
 | `reply-has-a-hearer` | `a-notice-with-a-file` (`Follow/ReplyHearerDriver`) | none: `ConversationFollow.Settled` holds a daemon that has just started |
-| `host-stop-race` | `host-away-answering` (`Hosts/HostStopDriver`) | the manager's own calls out, none in the product: `probe.answering` (the fake host), `probe.published` (is this connection usable?), `probe.announcing` and `user.telling` (the tab's event handler), `user.cancelled` (the loop's cancel), `probe.told` (the manager's word that the bridge is back) |
+| `host-stop-race` | `host-away-answering` (`Hosts/HostStopDriver`) | the manager's own calls out, none in the product: `probe.answering` (the fake host), `probe.published` (is this connection usable?), `probe.announcing` (the tab's event handler), `user.telling` (`OnDisconnectedByUser`), `user.cancelled` (the loop's cancel), `probe.told` (the manager's word that the bridge is back) |
 | `host-overtaken-race` | `host-away-absent` (`Hosts/HostOvertakenDriver`) | the manager's own calls out, none in the product: `loop.speaking` (`OnReconnectAttemptStarting`, between a loop's look for a cancel and its word to the tab), `host.answering` (the fake host) |
 | `host-join-replaced` | `host-away-joined` (`Hosts/HostJoinDriver`) | `terminal.woken`: the manager's `JoinerWokeForTests`, where a connect that waited on a reconnect attempt wakes, before it looks again |
-| `host-drop-race` | `host-link-dropping` (`Hosts/HostDropDriver`) | the manager's own calls out, none in the product: `drop.evicted` (`OnConnectionDropped`), `user.telling` (the tab's event handler) |
+| `host-drop-race` | `host-link-dropping` (`Hosts/HostDropDriver`) | the manager's own calls out, none in the product: `loop.ending` (`OnReconnectLoopEnded`, the earlier loop), `drop.evicted` (`OnConnectionDropped`), `user.telling` (`OnDisconnectedByUser`) |
+| `host-left-and-back` | `host-connected-leaving` (`Hosts/HostLeftAndBackDriver`) | `user.held` (the manager's `HeldForTests`: the host is marked as left, nothing is cancelled) and the manager's own call out `user.telling` (`OnDisconnectedByUser`, before Disconnect tells the tab); `back.said` in the tab's handler, as the next connect says Connected and before its connection is in the registry |
 | `window-subscription` | `window-subscription` (`Hosts/WindowSubscriptionDriver`) | none: the real `DaemonDesktopBackend`, `HostLinks`, routes and forwarding over two connections without a transport, one host used by two names, with a tab on it or without |
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
 | `answer-is-heard` | `agent-asked-without-waiting` (`Durable/AnswerHeardDriver`) | none (the hooks are its order) |
@@ -192,10 +201,13 @@ the poll inside `FleetMachinePoller.Run`.
 | `prompt-asked-again` | `an-answered-prompt-still-up` (`Activity/PromptAskedAgainDriver`) | none (the test clock is its order) |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
 | `backlog-folder-race` | `two-items-in-one-project` (`Backlog/BacklogFolderDriver`) | the driver's own source: `Claim` answers when the step says so |
+| `backlog-lease-end-race` | `an-imported-run-about-to-end` (`Backlog/BacklogLeaseEndDriver`) | the service's own words, none in the product: `Changed` (an exit on record, not yet reported) and `Removed` (the item is out); the driver's own tracker answers when the step says so |
 | `chat-thread-race` | `chat-with-a-waiting-message` (`Chat/ChatThreadDriver`) | `chat.thread.saved` |
 | `chat-auto-move-race` | `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`) | `chat.judge.answered` |
 | `chat-judge-race` | `chat-being-judged` (`Chat/ChatJudgeDriver`) | `chat.judge.answered` |
 | `tile-start-race` | `one-tile-in-two-windows` (`Durable/TileStartRaceDriver`) | `process.spawn.claimed`, `process.spawn.recorded` |
+| `desktop-shutdown-race` | `a-desktop-with-one-tile` (`Desktops/DesktopShutdownRaceDriver`) | `session.stop.read`, `process.spawn.claimed`; the driver's own fake terminal: `terminal.spawn` |
+| `user-consent-race` | `an-agent-asks-the-user` (`Durable/UserConsentDriver`) | `consent.timeUp` |
 | `secret-store-race` | `a-host-asks-to-store-a-secret` (`Secrets/SecretStoreDriver`) | `secret.store.declining` |
 | `powershell-load-race` | `no-session-yet` (`PowerShell/LoadDriver`) | the driver's own load: `load.halfway` |
 | `db-limit-race` | `an-endless-db-query` (`Database/DbLimitDrivers`) | `db.query.stepping` |
