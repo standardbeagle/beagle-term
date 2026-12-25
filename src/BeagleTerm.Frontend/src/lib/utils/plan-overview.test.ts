@@ -3,7 +3,7 @@ import { DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PAPERKITE, SECOND, TIDEPOOL, WEEK_
 import { PLAN_PAGES_HERE } from '$lib/stores/plan-view.svelte';
 import { resolveFormats, useFormats, viewerFormats } from './formats.svelte';
 import { windowKeyOf } from './rail-projects';
-import { accountRisks, accountRoom, attentionAct, attentionWords, cautions, leadSentence, machineRoom, moreWords, onHost, pieceWho, projectGroups, railStatus, severalHosts, shownOf, waitsOn } from './plan-overview';
+import { accountRisks, accountRoom, attentionAct, attentionWords, cautions, isAway, leadSentence, machineRoom, moreWords, onHost, pieceWho, projectGroups, railStatus, severalHosts, shownOf, waitsOn } from './plan-overview';
 import { mergeAccounts, mergeOverviews, silentHosts, sourcesOf, type PlanOverview, type PlanProject } from './project-plan';
 
 const before = viewerFormats();
@@ -107,6 +107,20 @@ describe('the projects', () => {
     expect(pieceWho(limits)).toBe('limits and 1 more, #41');
     expect(pieceWho({ ...passkeys, title: 'auth' })).toBe('');
     expect(onHost(['This PC', 'cellar'])).toBe('on this PC and cellar');
+  });
+});
+
+describe('what a silent host said last', () => {
+  it('is marked as that, and no time is counted on for it', () => {
+    const { o, say } = of('hostGone');
+    const orchard = project(o, ORCHARD);
+    const who = (id: string) => pieceWho(orchard.pieces.find((p) => p.id === id)!, true);
+    expect(who('branch:feat/passkeys')).toBe('auth, as last known, cellar does not answer');
+    expect(who('branch:feat/rate-limits')).toBe('load and 1 more, #41, on this PC and cellar');
+    expect(attentionWords(o.needsYou[0], NOW, true).why).toBe('Question from auth, since 14:28, as last known, cellar does not answer');
+    expect([isAway(orchard), isAway(project(o, TIDEPOOL))]).toEqual([false, true]);
+    expect(say).toContain(' cellar does not answer. What it said last is counted in.');
+    expect(of('hostAway').say).not.toContain('What it said last');
   });
 });
 
