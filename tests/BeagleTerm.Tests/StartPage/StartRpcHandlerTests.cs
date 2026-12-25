@@ -73,6 +73,55 @@ public sealed class StartRpcHandlerTests
         static string? Reason(JsonElement reply) => reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString();
     }
 
+    /// <summary>
+    /// A read that really blocks, on the thread production gives it: every look and every retry gives up on it at its limit and
+    /// leaves nothing behind, none starts a second read beside it, and once it has ended the next retry reads afresh.
+    /// </summary>
+    [Fact]
+    public async Task ASourceThatBlocks_IsReadOnce_AndKeepsNothingOfWhoGaveUpOnIt()
+    {
+        using var disk = new ManualResetEventSlim();
+        using var began = new SemaphoreSlim(0);
+        var reads = 0;
+        var read = new SharedStartRead(new Source("a", () =>
+        {
+            Interlocked.Increment(ref reads);
+            began.Release();
+            disk.Wait(TestTimeouts.Hang);
+            return Many("a", 1);
+        }));
+        var time = new FakeTimeProvider();
+        var handler = new StartRpcHandler([read, Now("b", () => Many("b", 1))], time);
+
+        var run = (await Ask(handler)).GetProperty("result").GetProperty("runId").GetString();
+        Assert.True(await began.WaitAsync(TestTimeouts.Hang));
+        for (var i = 0; i < 5; i++)
+        {
+            await Ask(handler);
+            time.Advance(StartRun.SourceLimit);
+            Assert.Equal("timedOut", await State(run));
+            Assert.Equal(0, read.Waiting);
+            await Ask(handler, new { runId = run, retry = "a" });
+            Assert.Equal("pending", await State(run));
+        }
+        time.Advance(StartRun.SourceLimit);
+        Assert.Equal(1, Volatile.Read(ref reads));
+
+        disk.Set();
+        await Until(() => Task.FromResult(read.Waiting is null));
+        Assert.Equal("timedOut", await State(run));
+        await Ask(handler, new { runId = run, retry = "a" });
+        await Until(async () => await State(run) == "found");
+        Assert.Equal(2, Volatile.Read(ref reads));
+
+        static async Task Until(Func<Task<bool>> so)
+        {
+            for (var deadline = DateTime.UtcNow + TestTimeouts.Hang; !await so(); await Task.Delay(10)) Assert.True(DateTime.UtcNow < deadline);
+        }
+        async Task<string?> State(string? runId) =>
+            (await Ask(handler, new { runId })).GetProperty("result").GetProperty("sources")[0].GetProperty("state").GetString();
+    }
+
     [Fact]
     public async Task AReadThatHangs_IsJoinedByTheNextLook_NeverStartedAgainBesideItself()
     {

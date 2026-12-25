@@ -14,24 +14,63 @@ internal interface IStartSource
 }
 
 /// <summary>
-/// One source's reads, shared by every run: a read that hangs (a dead network folder on PATH) is waited for by whoever
-/// asks next, never started a second time beside itself. So a source holds one thread at most.
+/// One source's reads, shared by every run: a read that hangs (a disk that does not answer) is waited for by whoever asks
+/// next, never started a second time beside itself. So a source holds one thread at most, and nothing of a run that has
+/// stopped waiting: what <see cref="Ask"/> gives back is disposed then.
 /// </summary>
 internal sealed class SharedStartRead(IStartSource source, Func<Func<StartReading>, Task<StartReading>>? run = null)
 {
     private readonly object _gate = new();
     private readonly Func<Func<StartReading>, Task<StartReading>> _run = run ?? OnItsOwnThread;
-    private Task<StartReading>? _reading;
+    /// <summary>Who waits for the read that is going on; null when none is.</summary>
+    private List<Asker>? _askers;
 
     public string Id => source.Id;
 
-    public Task<StartReading> Read()
+    /// <summary>How many wait for the read that is going on; null when none is.</summary>
+    internal int? Waiting { get { lock (_gate) return _askers?.Count; } }
+
+    /// <summary>
+    /// The next answer, from the read that is going on or a new one: what it gave, or why it could not be read. It may come
+    /// before this returns, and once at most after the asker let go.
+    /// </summary>
+    public IDisposable Ask(Action<StartReading?, Exception?> answered)
     {
+        var asker = new Asker(this, answered);
         lock (_gate)
         {
-            if (_reading is { IsCompleted: false } still) return still;
-            return _reading = _run(source.Read);
+            if (_askers is { } waiting)
+            {
+                waiting.Add(asker);
+                return asker;
+            }
+            _askers = [asker];
         }
+        Task<StartReading> reading;
+        try { reading = _run(source.Read); }
+        catch (Exception ex) { reading = Task.FromException<StartReading>(ex); }
+        reading.ContinueWith(Ended, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return asker;
+    }
+
+    private void Ended(Task<StartReading> read)
+    {
+        List<Asker> waiting;
+        lock (_gate)
+        {
+            waiting = _askers ?? [];
+            _askers = null;
+        }
+        // Outside the lock: a run answers under its own, and asks for a read under it.
+        foreach (var asker in waiting)
+            asker.Answered(read.IsCompletedSuccessfully ? read.Result : null,
+                read.IsCompletedSuccessfully ? null : read.Exception?.GetBaseException() ?? new OperationCanceledException());
+    }
+
+    private sealed class Asker(SharedStartRead read, Action<StartReading?, Exception?> answered) : IDisposable
+    {
+        public Action<StartReading?, Exception?> Answered { get; } = answered;
+        public void Dispose() { lock (read._gate) read._askers?.Remove(this); }
     }
 
     /// <summary>Not a pool thread: a hung disk read would keep one from the daemon's own work.</summary>
@@ -66,6 +105,8 @@ internal sealed class StartRun
         /// <summary>Which asking an answer or a limit belongs to; one of an earlier asking changes nothing.</summary>
         public int Asked;
         public ITimer? Limit;
+        /// <summary>Its place among those that wait for the read; given up when it is answered or its limit has passed.</summary>
+        public IDisposable? Waits;
     }
 
     private readonly object _gate = new();
@@ -127,19 +168,16 @@ internal sealed class StartRun
         source.Limit?.Dispose();
         source.Limit = _time.CreateTimer(CallbackGuard.ForTimer("start source limit", m => ServerLog.Log(m),
             () => Answer(source, asked, StartSourceStates.TimedOut, null), _time), null, SourceLimit, Timeout.InfiniteTimeSpan);
-        Task<StartReading> reading;
-        try { reading = source.Read.Read(); }
-        catch (Exception ex) { reading = Task.FromException<StartReading>(ex); }
-        reading.ContinueWith(t =>
+        source.Waits = source.Read.Ask((reading, error) =>
         {
-            if (t.IsCompletedSuccessfully)
+            if (reading is not null)
             {
-                Answer(source, asked, t.Result.Entries.Count > 0 ? StartSourceStates.Found : StartSourceStates.Nothing, t.Result);
+                Answer(source, asked, reading.Entries.Count > 0 ? StartSourceStates.Found : StartSourceStates.Nothing, reading);
                 return;
             }
-            _failed(source.Read.Id, t.Exception?.GetBaseException() ?? new OperationCanceledException());
+            _failed(source.Read.Id, error!);
             Answer(source, asked, StartSourceStates.Failed, null);
-        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        });
     }
 
     private void Answer(Source source, int asked, string state, StartReading? reading)
@@ -149,6 +187,8 @@ internal sealed class StartRun
             if (source.Asked != asked || source.State != StartSourceStates.Pending) return;
             source.Limit?.Dispose();
             source.Limit = null;
+            source.Waits?.Dispose();
+            source.Waits = null;
             source.State = state;
             source.Reason = reading?.Reason;
             source.Truncated = reading?.Entries.Count > MaxEntriesPerSource;
