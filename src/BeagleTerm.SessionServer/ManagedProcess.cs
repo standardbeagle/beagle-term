@@ -2824,7 +2824,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         // Nobody has looked since this daemon took the terminal over.
         if (HandedState is null) CurrentActivity(StatusClock.GetUtcNow().UtcDateTime);
-        return TypingPlace(typist) == meant && (HandedState == ActivityClassifier.NeedsInput || !AsksUnreported());
+        // Read before the place: a question reported in between then changes the place or is found on the screen.
+        var reported = HandedState == ActivityClassifier.NeedsInput;
+        return TypingPlace(typist) == meant && (reported || !AsksUnreported());
     }
 
     private bool AsksUnreported()
