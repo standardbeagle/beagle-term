@@ -22,6 +22,7 @@
   import { fitVisualViewport } from '../visual-viewport';
   import { quickReplies } from '../quick-replies.svelte';
   import QuickReplies from './QuickReplies.svelte';
+  import HeldNotice from './HeldNotice.svelte';
   import MicButton from './MicButton.svelte';
   import CountMark from '$lib/components/marks/CountMark.svelte';
   import { unreadWords } from '$lib/utils/unread-messages';
@@ -70,7 +71,7 @@
 
   // Files: attach (to the terminal's computer, its path typed at the prompt as any key the phone sends), send, save.
   const files = createFileTransfer(transport, () => view.target, () => scopes, {
-    type: (text) => view.keys(text)
+    type: (text, onTyped) => view.keys(text, onTyped, text.trim())
   });
   let filesOpen = $state(false);
   let wholeDate = $state(false);
@@ -172,7 +173,7 @@
       }
       return;
     }
-    void view.keys(KEYS[k].keys);
+    void view.keys(KEYS[k].keys, undefined, NAMES[k] ?? LABELS[k]);
   }
 
   /** One tap: Ctrl+`ch` goes to the terminal and the menu closes. */
@@ -181,7 +182,7 @@
     if (code === null) return;
     recordCtrlUse(ch);
     ctrlOpen = false;
-    void view.keys(code);
+    void view.keys(code, undefined, `Ctrl+${ch.toUpperCase()}`);
   }
 
   /** A tap: `/name ` into the compose box, ready for arguments — nothing is sent. */
@@ -216,29 +217,21 @@
     // Enter does not go through the Send button, so a second one must not type the same line twice.
     if (sending || composing) return;
     const sent = text;
-    refusedLine = sent;
-    if (await take(sent, () => view.compose(sent))) refusedLine = null;
+    // Also when it goes in only after "Type anyway": until then the words stay, and what was written since is kept.
+    await onItsWay(() => view.compose(sent, () => (text = unsent(text, sent))));
   }
   /** A line of the box is on its way. Not `view.status`: a drag or an attachment meanwhile has its own word there. */
   let composing = $state(false);
-  /** The box's line as it was refused: "Type anyway" repeats it, and it goes from the box once it is taken. */
-  let refusedLine: string | null = null;
-  async function take(line: string, request: () => Promise<boolean>): Promise<boolean> {
+  async function onItsWay(request: () => Promise<unknown>) {
     composing = true;
     try {
-      const taken = await request();
-      if (taken) text = unsent(text, line);
-      return taken;
+      await request();
     } finally {
       composing = false;
     }
   }
   async function typeAnyway() {
-    if (composing) return;
-    const line = refusedLine;
-    // A key, a quick reply or a drag refused since is what it repeats then, and the box keeps its line.
-    if (line === null || view.repeats !== line) await view.typeAnyway();
-    else if (await take(line, () => view.typeAnyway())) refusedLine = null;
+    if (!composing) await onItsWay(() => view.typeAnyway());
   }
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -248,6 +241,10 @@
   }
 
   const sending = $derived(view.status?.kind === 'sending');
+  /** The refused line, for the Files sheet that covers it. */
+  const refusedNow = $derived(view.status?.kind === 'refused'
+    ? { text: view.status.text, words: view.status.held?.request.words, accept: view.status.held ? () => void typeAnyway() : undefined }
+    : null);
 
   /** The link whose sheet is open: a path tapped, a link held, or (with `links`) the screen's list to choose from. */
   let path = $state<ScreenLink | null>(null);
@@ -293,10 +290,14 @@
 
   {#if view.screen?.exited}
     <p class="muted" data-testid="terminal-ended">This terminal has ended.</p>
+    {#if text.trim()}
+      <p class="muted">Not sent:</p>
+      <blockquote class="unsent" data-testid="terminal-unsent">{text}</blockquote>
+    {/if}
   {:else if view.screen?.state === 'suspended'}
     <!-- Nothing typed reaches a stopped program, so the keys give way to the one act that helps. -->
     <div class="status" data-kind="refused" role="status" data-testid="terminal-suspended">
-      <span>{view.status?.kind === 'refused' ? view.status.text : 'Paused by Ctrl+Z.'}</span>
+      <span>{view.status?.kind === 'refused' && view.status.whileStopped ? view.status.text : 'Paused by Ctrl+Z.'}</span>
       <button type="button" class="answer" disabled={sending} onclick={() => void view.resume()} data-testid="terminal-resume">Resume</button>
     </div>
   {:else if view.canType}
@@ -311,10 +312,7 @@
 
     {#if view.status && view.status.kind !== 'sending'}
       <div class="status" data-kind={view.status.kind} role="status" data-testid="terminal-status">
-        <span>{view.status.text}</span>
-        {#if view.status.holderClientId}
-          <button type="button" class="link" disabled={composing} onclick={() => void typeAnyway()} data-testid="terminal-type-anyway">Type anyway</button>
-        {/if}
+        <HeldNotice text={view.status.text} words={view.status.held?.request.words} busy={composing} onaccept={view.status.held ? () => void typeAnyway() : undefined} />
         <button type="button" class="link" onclick={() => view.dismissStatus()} aria-label="Dismiss">✕</button>
       </div>
     {/if}
@@ -423,6 +421,9 @@
       {#if files.status.cancel}
         <button type="button" class="link" onclick={files.status.cancel} data-testid="terminal-files-cancel">Cancel</button>
       {:else}
+        {#if files.status.typePaths && view.canType}
+          <button type="button" class="link" disabled={sending || composing} onclick={files.status.typePaths} data-testid="terminal-files-type">Type {(files.status.paths?.length ?? 0) > 1 ? 'their paths' : 'its path'}</button>
+        {/if}
         <button type="button" class="link" onclick={() => files.dismiss()} aria-label="Dismiss">✕</button>
       {/if}
     </div>
@@ -430,7 +431,7 @@
 </section>
 
 {#if filesOpen}
-  <FilesSheet {files} canType={view.canType} initialPath={filesPath} onclose={() => (filesOpen = false)} onbrowse={() => openBrowser()} />
+  <FilesSheet {files} refused={refusedNow} typing={sending || composing} canType={view.canType} initialPath={filesPath} onclose={() => (filesOpen = false)} onbrowse={() => openBrowser()} />
 {/if}
 
 {#if browseOpen}
@@ -815,5 +816,12 @@
 
   .readonly {
     padding: 10px 4px;
+  }
+
+  .unsent {
+    margin: 0 12px 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
   }
 </style>

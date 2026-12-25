@@ -15,7 +15,9 @@
   import { BACKLOG_AGENTS, MAX_PROMPT_CHARS, backlogDetail, backlogStateWord, hasTerminal, type BacklogAgent } from '$lib/utils/backlog';
   import { cardAgent } from '$lib/utils/card-identity';
   import { START_AGENTS_OFF, type ProjectAgents, type StartWhen } from '../project-agents.svelte';
-  import { CHAT_AGENTS, CHAT_AGENT_LABEL, CHATS_OFF, type ChatAgent } from '../chats.svelte';
+  import { CHAT_AGENTS, CHAT_AGENT_LABEL, type ChatAgent } from '../chats.svelte';
+  import ChatsOff from './ChatsOff.svelte';
+  import type { Approvals } from '../approvals';
 
   interface Props {
     agents: ProjectAgents;
@@ -30,9 +32,13 @@
     onstartchat?: (agent: ChatAgent, prompt: string, rest: () => string) => Promise<string | null>;
     /** Whether this device has the Agent chats scope as well. */
     canChat?: boolean;
+    scopes?: readonly string[];
+    /** For turning agent chats on from here; and called when that may have changed what this phone may do. */
+    approvals?: Approvals | null;
+    onscopes?: () => void;
   }
 
-  let { agents, canStart, onopen, onstartchat, canChat = false }: Props = $props();
+  let { agents, canStart, onopen, onstartchat, canChat = false, scopes, approvals = null, onscopes }: Props = $props();
 
   /** A terminal (claude or agy through the backlog), or an `/acp` agent chat. */
   let kind = $state<'terminal' | 'chat'>('terminal');
@@ -40,11 +46,7 @@
   let chatBusy = $state(false);
 
   async function startChat(): Promise<void> {
-    if (!onstartchat || chatBusy) return;
-    if (!canChat) {
-      message = { ok: false, text: CHATS_OFF };
-      return;
-    }
+    if (!onstartchat || chatBusy || !canChat) return;
     chatBusy = true;
     const sent = prompt;
     const refusal = await onstartchat(chatAgent, sent, () => unsent(prompt, sent));
@@ -136,7 +138,9 @@
         <textarea bind:value={prompt} rows="4" maxlength={MAX_PROMPT_CHARS} placeholder="Leave empty to open it at its prompt"
           data-testid="mobile-start-agent-prompt"></textarea>
       </label>
-      {#if kind === 'chat'}
+      {#if kind === 'chat' && !canChat}
+      <ChatsOff {approvals} {scopes} onchanged={onscopes} />
+      {:else if kind === 'chat'}
       <div class="actions">
         <button type="submit" class="primary" disabled={chatBusy} data-testid="mobile-start-chat">
           {chatBusy ? 'Starting…' : 'Start chat'}

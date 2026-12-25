@@ -8,7 +8,7 @@
    * success for the fleet, drawn in a neutral colour). Asked of the daemon as `fleet:stats`, which
    * computes every figure from its hourly run history (FleetRunStats.cs); this only draws the answer.
    */
-  import { upTo } from '$lib/utils/formats.svelte';
+  import { calendarDay, upTo } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import type { FleetRunStats } from '$lib/types/fleet';
@@ -65,7 +65,7 @@
 <section class="stats" data-testid="fleet-stats" aria-label="Builds, tests and CI over time">
   <div class="head">
     <h3>Efficiency</h3>
-    {#if stats}<span class="range">{stats.from} – {stats.to}</span>{/if}
+    {#if stats}<span class="range">{calendarDay(stats.from)} – {calendarDay(stats.to)}</span>{/if}
     <button type="button" class="refresh" onclick={() => void load()} disabled={loading}>Refresh</button>
   </div>
   {#if error}
@@ -88,7 +88,7 @@
       <svg class="chart" viewBox="0 0 {WIDTH} {HEIGHT}" width={WIDTH} height={HEIGHT} role="img" data-testid="fleet-stats-chart"
         aria-label="Runs a day, up to {chart.maxRuns}, with the p90 queue wait, up to {waitText(chart.maxWait)}">
         {#each chart.bars as b (b.date)}
-          <rect class="bar" x={b.x} y={b.y} width={b.width} height={b.height}><title>{b.date}: {b.runs} runs</title></rect>
+          <rect class="bar" x={b.x} y={b.y} width={b.width} height={b.height}><title>{calendarDay(b.date)}: {b.runs} runs</title></rect>
         {/each}
         {#if chart.waitPath}<path class="wait" d={chart.waitPath} />{/if}
       </svg>
