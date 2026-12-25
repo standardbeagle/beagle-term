@@ -46,6 +46,8 @@ public sealed class ProjectGoalMessageHandlerTests : IDisposable
     [InlineData("goal:unlink", """{"project":"web","piece":"pr:4","seen":"v7"}""", "goal.unlink", """{"project":"web","piece":"pr:4","seen":"v7","window":true}""")]
     [InlineData("goal:take", """{"suggestion":"s1","seen":null}""", "goal.take", """{"suggestion":"s1","seen":null,"window":true}""")]
     [InlineData("goal:refuse", """{"suggestion":"s1"}""", "goal.refuse", """{"suggestion":"s1","window":true}""")]
+    [InlineData("piece:correct", """{"project":"web","piece":"branch:topic","part":"pr:4","belongs":false,"seen":"v7"}""", "piece.correct", """{"project":"web","piece":"branch:topic","part":"pr:4","belongs":false,"seen":"v7","window":true}""")]
+    [InlineData("piece:correct", """{"project":"web","piece":"branch:topic","part":"pr:4","belongs":null,"seen":null}""", "piece.correct", """{"project":"web","piece":"branch:topic","part":"pr:4","belongs":null,"seen":null,"window":true}""")]
     public async Task AChange_LeavesToTheLetter(string type, string asked, string method, string sent)
     {
         _local.Answer = new(1L, JsonDocument.Parse("""{"goals":[],"links":[]}""").RootElement.Clone(), null);
@@ -65,6 +67,9 @@ public sealed class ProjectGoalMessageHandlerTests : IDisposable
     [InlineData("goal:delete", """{"hostKey":"local","id":"","revision":1}""")]
     [InlineData("goal:delete", """{"id":"g1","revision":1}""")]
     [InlineData("goal:history", """{"project":"web"}""")]
+    [InlineData("piece:correct", """{"hostKey":"local","project":"web","piece":"pr:4","part":"task:t1","seen":null}""")]
+    [InlineData("piece:correct", """{"hostKey":"local","project":"web","piece":"pr:4","part":"task:t1","belongs":"no","seen":null}""")]
+    [InlineData("piece:correct", """{"hostKey":"local","project":"web","piece":"pr:4","part":"task:t1","belongs":true}""")]
     public async Task ARequestThatDoesNotSayAll_GoesNowhere(string type, string asked)
     {
         var (reply, payload) = await SendAsync(type, asked);
@@ -83,6 +88,23 @@ public sealed class ProjectGoalMessageHandlerTests : IDisposable
         Assert.Equal("local", payload.GetProperty("hostKey").GetString());
         Assert.Equal(link, Assert.Single(payload.GetProperty("links").EnumerateArray()).GetRawText());
         Assert.Equal(0, payload.GetProperty("behind").GetArrayLength());
+    }
+
+    /// <summary>It stays on its host: no other one is asked, or told that something may have changed.</summary>
+    [Fact]
+    public async Task ACorrection_ComesBackAsItCame_AndIsCarriedNowhere()
+    {
+        const string said = """{"project":"web","part":"pr:4","piece":"branch:topic","belongs":false,"at":5,"version":"v2"}""";
+        const string asked = """{"hostKey":"local","project":"web","piece":"branch:topic","part":"pr:4","belongs":false,"seen":null}""";
+        _local.Answer = new(1L, JsonDocument.Parse($$"""{"set":{{said}},"removed":[]}""").RootElement.Clone(), null);
+        var (_, payload) = await SendAsync("piece:correct", asked);
+        Assert.Equal(said, payload.GetProperty("set").GetRawText());
+        Assert.Equal(0, payload.GetProperty("removed").GetArrayLength());
+        _page.Sent.Clear();
+        _local.Throws = new IOException("cut");
+        Assert.Equal("no-word", (await SendAsync("piece:correct", asked)).Payload.GetProperty("code").GetString());
+        Assert.All(_local.Requests, r => Assert.Equal("piece.correct", r.Method));
+        Assert.Empty(_carrier.Behind());
     }
 
     /// <summary>Somebody was faster: the page gets the goal as it is now, and the daemon's own sentence.</summary>
