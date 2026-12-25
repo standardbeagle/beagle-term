@@ -117,6 +117,9 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         return false;
     }
 
+    /// <summary>The terminal a surface names as the one it is about (<see cref="TerminalReference"/>).</summary>
+    internal Func<string, TerminalReference.Answer> LocateTerminal { get; set; } = TerminalReference.Answer.Unknown;
+
     /// <summary>The repository a directory is in (the daemon's shared cache when wired). Never throws.</summary>
     internal Func<string?, BeagleTerm.Capabilities.RepoIdentity> ResolveRepo { get; set; } = SafeResolve;
 
@@ -343,6 +346,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         kind = r.Kind,
         title = r.Title,
         placement = r.Placement,
+        terminal = r.Terminal?.Wire(),
         data = r.Data,
         actions = r.Actions.Select(a => new
         {
@@ -551,7 +555,13 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, bad, ct);
             return;
         }
-        var (put, stored) = Store.PutAndGet(outcome.Record!);
+        var about = TerminalReference.Read(request.GetParam("terminal"), LocateTerminal);
+        if (about.Error is not null)
+        {
+            await RefuseAsync(client, request, new(about.Error, new { reason = about.Reason }), ct);
+            return;
+        }
+        var (put, stored) = Store.PutAndGet(outcome.Record! with { Terminal = about.Terminal });
         if (PutRefusal(put) is { } refusal)
         {
             await RefuseAsync(client, request, refusal, ct);
@@ -650,7 +660,15 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, bad, ct);
             return;
         }
-        var (put, stored) = Store.PutAndGet(outcome.Record!, update: true);
+        // Not named: it stays about the terminal it was about. A null says it is about the emitter's own again.
+        var terminal = request.GetParam("terminal");
+        var about = TerminalReference.Read(terminal, LocateTerminal);
+        if (about.Error is not null)
+        {
+            await RefuseAsync(client, request, new(about.Error, new { reason = about.Reason }), ct);
+            return;
+        }
+        var (put, stored) = Store.PutAndGet(outcome.Record! with { Terminal = terminal is null ? prior.Terminal : about.Terminal }, update: true);
         if (PutRefusal(put) is { } refusal)
         {
             await RefuseAsync(client, request, refusal, ct);
