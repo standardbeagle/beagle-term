@@ -388,6 +388,12 @@ internal sealed class PostStore
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
+    /// <summary>
+    /// Posted again in its own place within the last second: a press that does not say which version it was made on
+    /// (a client from before <c>seen</c>) may have been meant for the one before.
+    /// </summary>
+    internal bool JustReplaced(Post p) => p.PostedAt is { } at && at > p.CreatedAt && Now - at < TimeSpan.FromSeconds(1);
+
     private static readonly AsyncLocal<string?> Acting = new();
 
     /// <summary>

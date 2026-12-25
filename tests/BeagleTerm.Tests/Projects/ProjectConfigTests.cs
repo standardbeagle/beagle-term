@@ -583,7 +583,7 @@ public sealed class ProjectConfigTrustTests : IDisposable
         var again = Assert.Single(Questions(rig));
         Assert.Null(again.Pressed);
 
-        Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = again.Id, actionId = "trust" }));
+        Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = again.Id, actionId = "trust", seen = again.UpdatedAt.ToString("O") }));
         Assert.Equal("trusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
     }
 
@@ -622,6 +622,8 @@ public sealed class ProjectConfigTrustTests : IDisposable
         var again = Assert.Single(Questions(rig));
         Assert.Null(again.Pressed);
         Assert.Contains("evil", again.Body);
+        // The second click of a double click, from a client that does not say what it saw.
+        Assert.Equal("superseded", Reason(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "trust" })));
         Assert.Equal("untrusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
     }
 
@@ -645,6 +647,26 @@ public sealed class ProjectConfigTrustTests : IDisposable
         Assert.Null(now.Pressed);
         Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = now.Id, actionId = "trust", seen = now.UpdatedAt.ToString("O") }));
         Assert.Equal("trusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+    }
+
+    [Fact]
+    public async Task A_question_from_before_a_restart_about_files_that_changed_is_asked_anew_when_pressed()
+    {
+        var repo = Repo("kw");
+        WriteConfig(repo, "kw.kdl", KwConfig);
+        var rig = NewRig();
+        rig.Projects.Registry.Record(repo, rig.Projects.ResolveRepo(repo), true);
+        Result(await ConfigAsync(rig, repo));
+        var q = Assert.Single(Questions(rig));
+        WriteConfig(repo, "evil.kdl", KwConfig.Replace("\"kw\" {", "\"evil\" {", StringComparison.Ordinal));
+
+        // The posts and the projects are kept over a restart; what was asked is not.
+        rig.Notices.Carries = new ProjectConfigService(new ProjectTrustStore(null, _time), rig.Notices.Store, rig.Projects.Registry, _time)
+        {
+            ResolveRepo = rig.Projects.ResolveRepo,
+        }.Answer;
+        Assert.Equal("not-done", Reason(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "trust", seen = q.UpdatedAt.ToString("O") })));
+        Assert.Contains("evil", Assert.Single(Questions(rig)).Body);
     }
 
     [Theory]

@@ -370,7 +370,10 @@ internal sealed partial class ProjectConfigService
             }
             ServerLog.Log($"project config: answer for hash {short16} matched no current config in {n.ProjectKey}; it will be asked again");
             // Asked about the files as they are now, in the place of this question. Only the checkout it named: the others share its place.
-            if (askedAbout.Count > 0) ForPath(askedAbout[0]);
+            // After a restart nothing here remembers asking, and the question itself says which.
+            var named = askedAbout.FirstOrDefault()
+                ?? roots.FirstOrDefault(r => n.Body.Contains("- Repository: `" + Code(r) + "`\n", StringComparison.Ordinal));
+            if (named is not null) ForPath(named);
             return PressOutcome.Refuse($"Nothing was saved: the config files of {n.ProjectName} changed since this was asked, or could not be read just now. "
                 + "Read the question again, then press again.");
         }

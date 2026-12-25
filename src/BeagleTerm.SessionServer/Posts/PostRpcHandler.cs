@@ -640,7 +640,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var asked = id is null ? null : Store.Get(id);
         // Pressed on a version that was posted again since: the user has not read what it asks now (as SettledAs, for an answer).
         var seen = SeenOf(request);
-        if (asked is not null && seen is { } at && asked.UpdatedAt.ToUniversalTime() > at.AddMilliseconds(1))
+        if (asked is not null && (seen is { } at ? asked.UpdatedAt.ToUniversalTime() > at.AddMilliseconds(1)
+            : asked.From.ProcessId is null && Store.JustReplaced(asked)))
         {
             await RefuseAsync(client, request, "This notice changed since you saw it. Read it again, then press again.", new { reason = Superseded }, ct);
             return;
