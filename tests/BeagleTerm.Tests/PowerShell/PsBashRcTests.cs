@@ -12,7 +12,8 @@ namespace BeagleTerm.Tests.PowerShell;
 /// test via an injected <c>PSBASH_HOME</c> so the real user profile is never touched and
 /// parallel tests don't collide.
 /// </summary>
-[Collection("PsRunspaceSerial")]
+// A host given PSBASH_HOME writes it into the process, where every other host built meanwhile reads it.
+[Collection("ProcessEnvironment")]
 public class PsBashRcTests
 {
     private static IReadOnlyDictionary<string, string> HomeEnv(string home)
