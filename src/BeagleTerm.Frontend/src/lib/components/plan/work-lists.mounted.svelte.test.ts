@@ -393,6 +393,12 @@ describe('the backlog on Next days', () => {
     expect(words(one('work-refused'))).toContain('It has begun here');
     expect(one('work-detail')).not.toBeNull();
 
+    // The other host has it, and did not hear that it may go on.
+    await click(one('work-go-to-host'));
+    expect(one('work-refused')).toBeNull();
+    await answer('plan:rehost', { hostKey: 'me@box:22', id: 'x1', heldThere: true });
+    expect(words(one('work-refused'))).toMatch(/^"Task e1" is on .* now, and is still held back there: open it and press "Let it go on"\./);
+
     // One that names a folder of its host stays there.
     await click(titleOf('e2'));
     expect(one('work-detail')!.dataset.item).toBe('e2');
