@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
-import { testTempDir, type TestTempDir } from './temp';
+import { testTempDir } from './temp';
 
 export interface OwnPrompt {
   /** For `bctl term split --template`. */
@@ -25,10 +25,13 @@ export function ownPrompt(): OwnPrompt {
   // The run's own data folder, never the templates of the person whose machine this is.
   const data = process.env.BEAGLE_DATA_DIR?.trim();
   if (!data) throw new Error('BEAGLE_DATA_DIR is not set, so a template would land among the user\'s own: run the spec through tman e2e1');
-  const made: TestTempDir[] = [];
-  const emptyProfileFolder = () => { made.push(testTempDir('pwsh-config')); return made[0].path; };
-  const text = `command "pwsh" "-NoLogo"\nenv "XDG_CONFIG_HOME" "${emptyProfileFolder()}"\n`;
-  const { path: profileFolder, dispose } = made[0];
+  const config = testTempDir('pwsh-config');
+  // Its own data folder too: PSReadLine reads the command history of whoever has the account, and adds to it.
+  const history = testTempDir('pwsh-data');
+  const dispose = () => { config.dispose(); history.dispose(); };
+  const profileFolder = config.path;
+  const emptyProfileFolder = () => profileFolder;
+  const text = `command "pwsh" "-NoLogo"\nenv "XDG_CONFIG_HOME" "${emptyProfileFolder()}"\nenv "XDG_DATA_HOME" "${history.path}"\n`;
 
   const template = `own-prompt-${randomUUID().slice(0, 8)}`;
   const file = join(data, 'templates', `${template}.kdl`);
