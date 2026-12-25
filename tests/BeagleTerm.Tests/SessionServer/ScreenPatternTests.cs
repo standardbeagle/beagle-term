@@ -1,4 +1,7 @@
+using System.Collections;
+using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using BeagleTerm.SessionServer;
@@ -15,12 +18,24 @@ namespace BeagleTerm.Tests.Sessions;
 [Collection("TimingSensitive")]
 public class ScreenPatternTests
 {
-    /// <summary>How each reads without what bounds it (an atomic group, a limited gap), where that is not only "(?>".</summary>
+    /// <summary>How each read before it was bounded, where that is not only "(?>" taken out.</summary>
     private static readonly Dictionary<string, string> Unbounded = new()
     {
         ["SubagentRow"] = @"^\s*[◯○◌]\s+(\S+)(?:\s\(\+(\d+)\))?(?:\s{2,}(\S.*?))?\s*$",
-        ["DialogFooter"] = @"\bEnter to (?:select|confirm)\b|\bto navigate\b[^\n]*\bEsc to cancel\b",
+        ["FirstChoiceYes"] = @"^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b",
+        ["CodexChoice"] = @"\bYes, proceed\b|\(y\)\s*$|^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b",
+        ["GeminiChoice"] = @"\bAllow (?:once|always|for this session)\b|^\s*[│|]?\s*(?:[❯>›●]\s*)?1\.\s+Yes\b",
     };
+
+    /// <summary>A row each pattern is there for. The blanks in it vary, and it stands alone or among <see cref="Pieces"/>.</summary>
+    private static readonly string[] Rows =
+    [
+        "◯ general-purpose (+3)  waiting on 2 shells   32m", " ○ Explore  reading the notes", "waiting on two shells", "✻ Cooked for 2m", "❯ hello",
+        "⏺ Done with it.", "────────────", "✻ Cooking… (12s · esc to interrupt)", "(esc to cancel, 12s)", "2 background agents", "1 shell · 3 monitors", "4 background tasks",
+        "Do you want to proceed?", "Would you like to proceed?", "Allow execution of: 'x'?", "│ ❯ 1. Yes", " 1. Yes, and more", "› Yes, proceed (y)", "● Allow once",
+        "│ ☐ Which one do you want? │", "Which one?", "Enter to select · ↑/↓ to navigate · Esc to cancel", "↑/↓ to navigate · Esc to cancel",
+        "Proceed? [Y/n] ", "password for me: ", "Enter the verification code (6 digits): ", "Press any key to continue . . .",
+    ];
 
     /// <summary>What the screens below are made of: every word and mark a pattern looks for, and what may stand between them.</summary>
     private static readonly string[] Pieces =
@@ -53,10 +68,38 @@ public class ScreenPatternTests
             Assert.NotEqual(typeof(Regex), p.Pattern.GetType());
             Assert.Equal(Regex.InfiniteMatchTimeout, p.Pattern.MatchTimeout);
         });
-        // One built any other way would not be among them.
-        Assert.DoesNotContain(typeof(ActivityClassifier).GetFields(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public),
-            f => f.FieldType == typeof(Regex));
+        // Nor does any table or rule hold one built another way.
+        var held = new List<Regex>();
+        foreach (var field in typeof(ActivityClassifier).GetFields(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public))
+            Collect(field.GetValue(null), held);
+        Assert.True(held.Count > 10, $"only {held.Count} patterns found in tables: the walk no longer reaches them");
+        Assert.All(held, r => Assert.Contains(Patterns, p => ReferenceEquals(p.Pattern, r)));
+
+        static void Collect(object? value, List<Regex> into)
+        {
+            switch (value)
+            {
+                case Regex r: into.Add(r); break;
+                case null or string: break;
+                case IEnumerable many: foreach (var item in many) Collect(item, into); break;
+                case ITuple tuple: for (var i = 0; i < tuple.Length; i++) Collect(tuple[i], into); break;
+                default:
+                    var type = value.GetType();
+                    // KeyValuePair and the classifier's own records; anything else holds no pattern.
+                    if (type.Assembly == typeof(ActivityClassifier).Assembly || type.IsGenericType && type.GetGenericTypeDefinition() == typeof(KeyValuePair<,>))
+                        foreach (var p in type.GetProperties().Where(p => p.GetIndexParameters().Length == 0 && !p.GetMethod!.IsStatic))
+                            Collect(p.GetValue(value), into);
+                    break;
+            }
+        }
     }
+
+    /// <summary>The one answer that changed: the words of a footer may be 80 characters apart, not any number.</summary>
+    [Theory]
+    [InlineData(80, true)]
+    [InlineData(81, false)]
+    public void AFootersWords_MayBeEightyCharactersApart(int gap, bool found) =>
+        Assert.Equal(found, Named("DialogFooter").IsMatch("to navigate" + new string(' ', gap) + "Esc to cancel"));
 
     /// <summary>What bounds a pattern changes no answer: on random screens it finds what the linear-time engine finds without it.</summary>
     [Theory]
@@ -66,17 +109,25 @@ public class ScreenPatternTests
         var pattern = Named(name);
         var reference = new Regex(WithoutBound(name), pattern.Options | RegexOptions.NonBacktracking);
         var random = new Random(20261225);
-        var found = 0;
+        var found = new int[pattern.GetGroupNumbers().Length];
         for (var i = 0; i < 6000; i++)
         {
             var screen = new StringBuilder();
-            for (var n = random.Next(1, 9); n > 0; n--) screen.Append(Pieces[random.Next(Pieces.Length)]);
+            if (i % 2 == 0) AppendRow(screen, random);
+            if (i % 4 != 0) for (var n = random.Next(1, 9); n > 0; n--) screen.Append(Pieces[random.Next(Pieces.Length)]);
             var text = screen.ToString();
             var expected = Said(reference, text);
             Assert.True(expected == Said(pattern, text), $"{name} on <{text}>: {expected} / {Said(pattern, text)}");
-            if (expected.Length > 0) found++;
+            foreach (Match m in pattern.Matches(text))
+                for (var g = 0; g < found.Length; g++) if (m.Groups[g].Success) found[g]++;
         }
-        Assert.True(found > 0, $"{name} matched nothing in 6000 screens");
+        Assert.All(found, (n, g) => Assert.True(n >= 10, $"{name}: group {g} matched {n} times in 6000 screens"));
+
+        static void AppendRow(StringBuilder screen, Random random)
+        {
+            foreach (var c in Rows[random.Next(Rows.Length)])
+                screen.Append(c != ' ' ? c.ToString() : random.Next(20) switch { 0 => "", 1 => "\t", 2 => "   ", 3 => "  ", _ => " " });
+        }
 
         static string Said(Regex regex, string text) => string.Join(" ", regex.Matches(text)
             .Select(m => string.Join(",", m.Groups.Values.Select(g => g.Success ? $"{g.Index}+{g.Length}" : "-"))));
@@ -91,14 +142,32 @@ public class ScreenPatternTests
         foreach (var screen in HostileScreens()) pattern.Count(screen);
     }
 
+    /// <summary>The screens are hostile: on one of them each of these takes many times as long without what bounds it.</summary>
     [Theory]
     [InlineData("FirstChoiceYes")]
     [InlineData("QuestionRow")]
     [InlineData("SubagentRow")]
     public void WithoutItsBound_AHostileScreenIsGoneOverAgainAndAgain(string name)
     {
-        var pattern = Limited(WithoutBound(name), Named(name).Options);
-        Assert.Throws<RegexMatchTimeoutException>(() => { foreach (var screen in HostileScreens()) pattern.Count(screen); });
+        var bounded = Limited(Named(name).ToString(), Named(name).Options);
+        var unbounded = Limited(WithoutBound(name), Named(name).Options);
+        Took(bounded, "x"); Took(unbounded, "x"); // compiled before they are timed
+        var worst = 0.0;
+        foreach (var screen in HostileScreens())
+        {
+            var without = Took(unbounded, screen);
+            if (without < 20) continue;
+            worst = Math.Max(worst, without / Math.Max(0.1, Enumerable.Range(0, 3).Min(_ => Took(bounded, screen))));
+            if (worst > 10) return;
+        }
+        Assert.Fail($"{name}: at most {worst:F1} times as long");
+
+        static double Took(Regex pattern, string screen)
+        {
+            var clock = Stopwatch.StartNew();
+            try { pattern.Count(screen); } catch (RegexMatchTimeoutException) { }
+            return clock.Elapsed.TotalMilliseconds;
+        }
     }
 
     private static Regex Limited(string pattern, RegexOptions options) =>

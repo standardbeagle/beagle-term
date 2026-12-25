@@ -335,8 +335,9 @@ internal static partial class ActivityClassifier
     /// Every pattern here is compiled at build time and has no time limit. A limit is the clock's: it also runs out for a
     /// thread a busy machine does not schedule, or while code is first compiled, and a question waiting on the user then
     /// read as unknown. What bounds a match is the pattern: a run is given back to nothing that could take it another way
-    /// (an atomic group where two runs of blanks meet), so a hostile screen costs what its length costs.
-    /// <c>ScreenPatternTests</c> holds each one to that and to the answers of the linear-time engine.
+    /// (an atomic group where two runs of blanks meet) and a gap between two words has a limit or ends with its row, so
+    /// a hostile screen is never gone over again and again. <c>ScreenPatternTests</c> holds each one to that and to the
+    /// answers of the linear-time engine.
     /// <para>They ran on that engine itself. It keeps tables of 0.1 to 2.5 MB per pattern for the daemon's life, 22 MB
     /// for the ones here, most of it for <c>\b</c> and for ignoring case.</para>
     /// </summary>
@@ -384,8 +385,9 @@ internal static partial class ActivityClassifier
     [GeneratedRegex(@"(?m)^(?>[ \t│|]*)(?:☐|☒|✔|□|■)?(?>[ \t]*)([^ \t│|\n?][^\n?]{1,239}\?)[ \t│|]*$", Exact)]
     private static partial Regex QuestionRow { get; }
 
-    // A footer's words are a few characters apart. Without a limit a row that repeats "to navigate" is read to its end each time.
-    [GeneratedRegex(@"\bEnter to (?:select|confirm)\b|\bto navigate\b[^\n]{0,500}\bEsc to cancel\b", Exact | RegexOptions.IgnoreCase)]
+    // A footer's words are a few characters apart ("to navigate · Esc to cancel"). Without a limit a row that repeats
+    // "to navigate" is read to its end each time, and that once more for each question above it.
+    [GeneratedRegex(@"\bEnter to (?:select|confirm)\b|\bto navigate\b[^\n]{0,80}\bEsc to cancel\b", Exact | RegexOptions.IgnoreCase)]
     private static partial Regex DialogFooter { get; }
 
     /// <summary>
