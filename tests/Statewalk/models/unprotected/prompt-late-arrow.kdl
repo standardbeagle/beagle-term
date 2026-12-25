@@ -1,0 +1,64 @@
+// UNPROTECTED VARIANT of ../prompt-late-arrow.kdl, for evidence only: a press beside an unread arrow is typed.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// A press right after one that was refused because the highlight did not move (ProcessRpcHandler.Prompts, UnseenArrow). To
+// reach a choice the daemon types arrows, one at a time, and reads the screen after each. A program that is busy for longer
+// than the daemon waits leaves the arrow unread; the press is refused and nothing is chosen. The arrow is still on its way.
+//
+// The protection: until the highlight shows that the arrow was read, or its question has been away for a whole second and the
+// program has printed since, a press types nothing and is refused. The daemon looks for that itself, whether or not a window does.
+//
+// Safety: a press never takes another choice than the one pressed (`only-what-was-pressed`). Without the protection,
+// statewalk check finds: typed, reads, heard. The screen still showed the pressed choice, so the Enter went out at once,
+// behind the arrow.
+//
+// Driven on a test clock, with no pause point. Not modelled: an arrow the user typed in the terminal, which a busy program may
+// have left unread as well; a resize, which takes the question away without the program (PromptAnswerTests); a program that
+// prints for a second without its question and without reading its keys, which would read the arrow later.
+model "unprotected-prompt-late-arrow"
+fixture "an-arrow-the-program-has-not-read"
+
+actor "daemon" role="daemon"
+
+machine "Arrow" {
+    state "Unread" initial=#true terminal=#true observe="the daemon typed it for a refused press; the highlight has not moved"
+    state "Read" terminal=#true observe="the program moved its highlight, and the daemon saw it"
+    state "Forgotten" terminal=#true observe="its question was away for a second, and the program asks in the same words again"
+    instance "arrow"
+
+    action "reads" environment=#true description="the program reads the keys that waited for it" {
+        move from="Unread" to="Read"
+        roles "daemon"
+    }
+    action "asksAgain" environment=#true description="the program drops its keys, works for a while and asks the same again" {
+        move from="Unread" to="Forgotten"
+        roles "daemon"
+        requires "second is Unsent" bound=#true
+    }
+}
+
+machine "Press" {
+    state "Unsent" initial=#true terminal=#true observe="nobody has pressed again"
+    state "Typed" observe="the Enter waits behind the arrow; the window was told that it was sent"
+    state "Refused" terminal=#true observe="the window was told that nothing was chosen; the program heard no Enter"
+    state "Given" terminal=#true observe="the program heard the pressed choice"
+    state "ChoseAnother" terminal=#true observe="the program heard another choice than the pressed one"
+    instance "second"
+
+    action "typed" environment=#true description="the user presses the first choice while the arrow is unread: the Enter is typed" {
+        move from="Unsent" to="Typed"
+        roles "daemon"
+        requires "arrow is Unread" bound=#true
+    }
+    action "heard" environment=#true description="the program reads the Enter after the arrow" {
+        move from="Typed" to="ChoseAnother"
+        roles "daemon"
+        requires "arrow is Read" bound=#true
+    }
+    action "given" environment=#true description="the user presses the first choice once no arrow is on its way" {
+        move from="Unsent" to="Given"
+        roles "daemon"
+        requires "arrow is Read or arrow is Forgotten" bound=#true
+    }
+}
+
+invariant "only-what-was-pressed" "count(Press, ChoseAnother) == 0"

@@ -123,6 +123,7 @@ function report() {
 }
 
 // tman 0.24's waiters for the queue-controls spec; their priority and start-now come from queue-state.json.
+// q-false's prediction names the 12 earlier runs it comes from: the daemon shows none that rests on fewer than three.
 const queueStateFile = path.join(dir, 'queue-state.json');
 function queueState() {
   try { return JSON.parse(fs.readFileSync(queueStateFile, 'utf8')); } catch { return { 'q-false': { priority: 0 }, 'q-short': { priority: 0 } }; }
@@ -136,7 +137,7 @@ function queueWaiters() {
   });
   return [
     base('q-false', { command: 'cargo build', name: 'cargo-build', cores: 6, memMb: 2048, position: 1,
-      measuredSince: iso(10 * 60_000), predicted: { memMb: 1500, cores: 1.5, wallSeconds: 420 }, predictedWallSeconds: 420,
+      measuredSince: iso(10 * 60_000), predicted: { memMb: 1500, cores: 1.5, wallSeconds: 420, runs: 12 }, predictedWallSeconds: 420,
       labels: { kind: 'build', repo: 'proj-a' } }),
     base('q-short', { command: 'make', name: 'make-all', cores: 1, memMb: 30000, position: 2, queuedAt: iso(12 * 60_000),
       waitingOn: st['q-short']?.startNowAt ? 'memory pressure' : null, labels: { kind: 'build', repo: 'proj-a' } })
