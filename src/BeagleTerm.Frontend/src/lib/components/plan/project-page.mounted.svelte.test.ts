@@ -276,6 +276,37 @@ describe('a project', () => {
     expect(words(row.querySelector('[data-testid="prompt-result"]'))).toBe('Nothing was sent. The question changed.');
   });
 
+  it('shows the question that its buttons answer, also while the list still tells of the one before', async () => {
+    const s = scenes.normal();
+    const waits = s.overview[0].result!.attention.needsYou;
+    waits[0] = { ...waits[0], kind: 'permission', surfaceId: null, noticeId: null, title: 'Run the tests?' };
+    const summary = summaryOf(s) as Reply;
+    const question = `Delete the index? ${'It is large. '.repeat(40)}And it cannot be undone.`;
+    summary.hosts[0].summary!.projects[0].terminals[0].prompt = {
+      id: 'p-2', question, detail: [], choices: [{ index: 1, label: 'Yes', title: 'Yes' }, { index: 2, label: 'No', title: 'No' }]
+    };
+    await show(s, ORCHARD, summary);
+    const row = all('[data-testid="plan-waits"]')[0];
+    expect(row.querySelectorAll('[data-testid="prompt-choice"]')).toHaveLength(2);
+    expect(words(row.querySelector('.t'))).toBe(question);
+    expect(row.querySelector('.t')!.classList.contains('whole')).toBe(true);
+    expect(words(row)).not.toContain('Run the tests?');
+  });
+
+  it('shows what a terminal asks where the overview does not have the project', async () => {
+    const summary = summaryOf(scenes.normal()) as Reply;
+    const [asking] = summary.hosts[0].summary!.projects[0].terminals;
+    Object.assign(asking, { state: 'needs-input', stateSinceMs: NOW - 180_000, prompt: {
+      id: 'p-1', question: 'Do you want to proceed?', detail: ['npm test'], choices: [{ index: 1, label: 'Yes', title: 'Yes' }, { index: 2, label: 'No', title: 'No' }]
+    } });
+    await show('empty', ORCHARD, summary);
+    const row = all('[data-testid="plan-waits"]').find((r) => r.dataset.processId === asking.processId)!;
+    expect(words(row.querySelector('.t'))).toBe('Do you want to proceed?');
+    expect(words(row)).toContain('waiting 3 min');
+    expect(row.querySelectorAll('[data-testid="prompt-choice"]')).toHaveLength(2);
+    expect(part('next')).not.toContain('Nothing waits');
+  });
+
   it('says among its sources when the terminals and checks were read, and that they are old once a read fails', async () => {
     await show('normal', ORCHARD, summaryOf(scenes.normal()));
     const source = () => all('.sources li').find((li) => words(li).includes('Terminals and checks'))!;

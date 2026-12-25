@@ -2,14 +2,17 @@
  * The words and the grouping of the page "All projects" and of the sidebar's line per project, pure. What waits for whom,
  * what runs and when it is likely done are the daemon's; this puts them into sentences and lists.
  */
-import { hostInText } from './host-name';
+import { ASKS_UNKNOWN, askText } from './ask-text';
+import { hostInText, hostLabelOf } from './host-name';
 import { capitalized, joined, least, plural } from './plan-words';
 import { compareNames, count } from './formats.svelte';
 import {
   ageText, emptyRefillsAt, isLate, likelyText, OLD_AFTER_MS, rangeText, spanText, whenText, type PlanAccount, type PlanAttentionItem, type PlanMachine, type PlanOverview, type PlanPiece,
   type PlanProject, type PlanSource, type PlanTone
 } from './project-plan';
+import { waitingTerminals } from './project-summary';
 import type { OverviewCounts } from '$lib/types/project-plan';
+import type { ProjectView } from '$lib/types/project-summary';
 
 // ---- counts that are only the least there is --------------------------------------------------------------------------------
 
@@ -128,6 +131,15 @@ export function attentionWords(i: PlanAttentionItem, now: number, manyHosts = fa
     ...(i.readAt !== null && now - i.readAt > OLD_AFTER_MS ? [`as read ${ageText(i.readAt, now)}`] : [])
   ].join(', ');
   return { who: i.project ?? i.owner?.name ?? 'No project', title: i.title, why };
+}
+
+/** The terminals that wait for the user, as the summary of a project tells them. */
+export function waitingTerminalsAsItems(view: ProjectView, now: number): PlanAttentionItem[] {
+  return waitingTerminals(view).map((t) => ({
+    kind: 'waiting', title: t.prompt?.question ?? askText(t.why?.detail) ?? ASKS_UNKNOWN, since: t.stateSinceMs ?? now, key: null, project: view.name, projectKey: view.key,
+    guess: false, noticeId: null, surfaceId: null, number: null, url: null, readAt: null, owner: { processId: t.processId, name: t.name, agent: t.agent },
+    hostKey: t.hostKey, hostLabel: hostLabelOf(t.hostKey, t.hostLabel)
+  }));
 }
 
 export function attentionAct(i: PlanAttentionItem): { act: AttentionAct; label: string } {
