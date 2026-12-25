@@ -43,6 +43,10 @@ namespace BeagleTerm.SessionServer;
 /// await is ever held across <c>_lock</c>. A send into a dead transport releases the client and
 /// keeps the unsent tail for the next attach (the VPN-blip contract).</para>
 ///
+/// <para><b>Notices that go first.</b> A notice the output must not overtake (a queued prompt was sent,
+/// before its answer) holds delivery from <see cref="HoldForNotice"/> until <see cref="NoticeSent"/>. The
+/// chunks wait in the ring; the read loop does not (docs/states/sent-notice-first.md).</para>
+///
 /// <para><b>Flow control.</b> A holder that acknowledges what it has consumed
 /// (<see cref="AckOutput"/>) gets a credit window: the pump counts the bytes of every confirmed
 /// send, the holder's acks subtract, and while more than <see cref="OutputAckWindow"/> is
@@ -123,6 +127,10 @@ internal sealed class PtyOutputPump
     private bool _repaintLacksLines;
     private bool _repaintLeftUnsaid; // the last repaint built lacks lines and does not say so
     private TaskCompletionSource? _resumesSettled;
+
+    // Notices on their way to the holder that the output must not overtake. Guarded by _lock.
+    private int _noticesOwed;
+    private TaskCompletionSource? _noticesSettled;
 
     /// <summary>Unacknowledged bytes past which the reader waits. Settable for tests.</summary>
     internal long OutputAckWindow { get; set; } = 512 * 1024;
@@ -543,6 +551,28 @@ internal sealed class PtyOutputPump
     }
 
     /// <summary>
+    /// Holds delivery for a notice that must reach the holder ahead of whatever is delivered from here on. Every call is
+    /// answered by one <see cref="NoticeSent"/>, whatever became of the notice, or the output stalls.
+    /// </summary>
+    internal void HoldForNotice()
+    {
+        lock (_lock) _noticesOwed++;
+    }
+
+    /// <summary>The notice was written, or never will be: what waited behind the last one goes out.</summary>
+    internal void NoticeSent()
+    {
+        lock (_lock)
+        {
+            if (--_noticesOwed > 0) return;
+            _noticesSettled?.TrySetResult();
+            _noticesSettled = null;
+        }
+        // Not awaited: a program that keeps printing would keep the next notice waiting behind its output.
+        _ = DeliverAsync();
+    }
+
+    /// <summary>
     /// Brings the holder up to date and releases the claim's hold. Screen mode paints the current
     /// screen and drops the ring through what the snapshot covers; then (both modes) the ring is
     /// drained — for a pipe, from the claim's watermark, i.e. from the top. If no snapshot can be
@@ -657,17 +687,26 @@ internal sealed class PtyOutputPump
         while (true)
         {
             Task settled;
+            bool notice;
             lock (_lock)
             {
                 _programEnded = true;
-                if (_resumesOwed == 0)
+                if (_resumesOwed == 0 && _noticesOwed == 0)
                 {
                     _ended = true;
                     if (_client is not null) _forwarding = true;
                     break;
                 }
-                _resumesSettled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                settled = _resumesSettled.Task;
+                notice = _noticesOwed > 0;
+                settled = notice
+                    ? (_noticesSettled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task
+                    : (_resumesSettled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            }
+            if (notice)
+            {
+                // No limit here: like the output's own, a notice's write is bounded by the client's send timeout.
+                await settled.ConfigureAwait(false);
+                continue;
             }
             try { await settled.WaitAsync(EndClaimLimit, StallClock).ConfigureAwait(false); }
             catch (TimeoutException)
@@ -714,13 +753,14 @@ internal sealed class PtyOutputPump
     /// Output that never reached this server: said where it is missing, to the window, the screen and the record alike.
     /// Called by the read loop before it appends what came after.
     /// </summary>
-    public void OutputMissing(long bytes)
+    /// <param name="through">Where the stream goes on, when that is known already.</param>
+    public void OutputMissing(long bytes, long? through = null)
     {
         lock (_lock)
         {
             // What was held back as the possible start of a secret cannot be continued by what comes next.
             if (_redactor.HasHeld && _redactor.Flush(Secrets.SecretLeaseCache.Process.Redaction) is { Length: > 0 } held) AppendLocked(held);
-            AppendLocked(NotKeptLocked(bytes));
+            AppendLocked(NotKeptLocked(bytes), through);
             StampOutputLocked();
         }
     }
@@ -799,7 +839,7 @@ internal sealed class PtyOutputPump
                 if (_redactor.HasHeld) ScheduleRedactorFlushLocked();
                 if (bytes.Length == 0) return _ring.NewestSeq;
             }
-            AppendLocked(bytes);
+            AppendLocked(bytes, ThroughLocked());
             seq = _ring.NewestSeq;
             StampOutputLocked();
         }
@@ -818,10 +858,16 @@ internal sealed class PtyOutputPump
     internal delegate void StoredChunkSink(ReadOnlySpan<byte> bytes);
 
     /// <summary>
+    /// The same, with the place in the PTY host's stream all that was stored now reaches (<see cref="PtyHost.PipeStreamMark"/>):
+    /// null when it has none, or the redactor still holds bytes from before it back.
+    /// </summary>
+    internal delegate void StoredThroughSink(ReadOnlySpan<byte> bytes, long? through);
+
+    /// <summary>
     /// Where a stored chunk is mirrored (a pipes process's transcript), or null. Every byte the
     /// ring keeps reaches it in order, post-redaction (docs/design/secrets/SPEC.md §7.1).
     /// </summary>
-    internal StoredChunkSink? Stored { get; set; }
+    internal StoredThroughSink? Stored { get; set; }
 
     /// <summary>
     /// A reader of every stored chunk, screen or pipe alike — a check run's parser (Checks/CheckTracker).
@@ -831,6 +877,8 @@ internal sealed class PtyOutputPump
 
     private readonly Secrets.SecretRedactor _redactor = new();
     private Timer? _redactorFlush;
+
+    private long? ThroughLocked() => _streamEnd == 0 || _redactor.HasHeld ? null : _streamEnd;
 
     /// <summary>
     /// A held tail (the possible start of a secret) is released if no next chunk arrives soon: an echo
@@ -848,14 +896,14 @@ internal sealed class PtyOutputPump
         {
             if (!_redactor.HasHeld) return;
             var bytes = _redactor.Flush(Secrets.SecretLeaseCache.Process.Redaction);
-            if (bytes.Length > 0) AppendLocked(bytes);
+            if (bytes.Length > 0) AppendLocked(bytes, ThroughLocked());
             StampOutputLocked();
         }
         if (deliver) _ = DeliverAsync();
     }
 
     /// <summary>One chunk into the ring and (in screen mode) the emulator. Under <see cref="_lock"/>.</summary>
-    private void AppendLocked(ReadOnlySpan<byte> bytes)
+    private void AppendLocked(ReadOnlySpan<byte> bytes, long? through = null)
     {
         {
             _ring.Append(bytes);
@@ -864,7 +912,7 @@ internal sealed class PtyOutputPump
             // loop from its own raw buffer, which wrote every leased secret to disk in plaintext
             // (and process.transcript handed it back after a restart) while the ring showed the
             // placeholder. The sink only enqueues (TranscriptStore never blocks an append).
-            Stored?.Invoke(bytes);
+            Stored?.Invoke(bytes, through);
             if (Observed is { } observed)
             {
                 try { observed(bytes); }
@@ -1049,6 +1097,20 @@ internal sealed class PtyOutputPump
     }
 
     /// <summary>
+    /// Where a RUNNING pipes process's stream stands, for a crash note: the offset its ring and transcript reach and the
+    /// ring's counts. Null while the redactor holds a possible start of a secret back, as for a screen.
+    /// </summary>
+    internal (RingHandover Counts, DateTime? LastOutputAt, long Offset)? CheckpointPipe()
+    {
+        if (_hasScreen) return null;
+        lock (_lock)
+        {
+            if (_redactor.HasHeld) return null;
+            return (_ring.CountsForNote(), LastOutputAt, _streamEnd);
+        }
+    }
+
+    /// <summary>
     /// Output that follows the seeded screen and was already delivered once, by a server that crashed: onto the screen,
     /// redacted as live output is, with nobody told (no OSC notification or bell is raised a second time) and nothing
     /// put in the ring (an attach paints the screen). Where <paramref name="lost"/> bytes are missing in front of it, the
@@ -1109,7 +1171,7 @@ internal sealed class PtyOutputPump
 
     /// <summary>
     /// Drains the ring to the holder. A no-op while nobody holds it, while forwarding is paused,
-    /// and while a claim's hold is pending. A chunk counts as delivered only once its send is
+    /// while a claim's hold is pending, and while a notice goes first. A chunk counts as delivered only once its send is
     /// confirmed, so a send into a dead transport keeps the tail for the next attach.
     ///
     /// <para>
@@ -1217,6 +1279,8 @@ internal sealed class PtyOutputPump
                 return default; // detached, backgrounded or never attached: the ring keeps it
             if (_paintPending)
                 return default; // claimed but not yet resumed: the paint / reply must land first
+            if (_noticesOwed > 0)
+                return default; // NoticeSent drains
 
             // A truncation marker goes first, where the gap occurred. Only PEEKED here and
             // committed after a confirmed send, so a failed send does not swallow it.

@@ -203,6 +203,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         _hostUse.Forget(processId);
         ForgetLineage(processId);
         AutoContinue?.Forget(processId);
+        RestartFactsChanged?.Invoke();
         try { ProcessGone?.Invoke(processId); }
         catch (Exception ex) { ServerLog.Log($"process.gone: {processId} subscriber failed: {ex.GetType().Name}"); }
     }
@@ -311,6 +312,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         Indexed?.Invoke(managed.Id);
         managed.SuspensionChanged = (process, suspended) => PublishSuspension(process, suspended);
         managed.ActivityNudge = NudgeActivity;
+        managed.FolderChanged = RestartFactsChanged;
+        RestartFactsChanged?.Invoke();
         managed.UserTyped = OnUserTyped;
         // The program, never its arguments: a command line can carry a token, and events are logged.
         Bus?.Emit(Events.EventTypes.ProcessStarted, EventSubjectOf(managed), new
@@ -590,7 +593,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         // or new pane opened from a terminal starts where that terminal IS: facts the caller cannot have (WorkCwd).
         // Either one stands in for the caller's cwd, which only says where the terminal was first started.
         string? cwd = WorkCwd.ForSpawn(
-            ContinueOf(autoContinueAsk) is { } restartOf ? Ledger?.Peek(restartOf)?.Cwd : null,
+            ContinueOf(autoContinueAsk) is { } restartOf
+                ? Ledger?.Peek(restartOf) is { } cut ? cut.Cwd : RestartRecord?.Peek(restartOf)?.FolderInsteadOf(request.GetStringParam("cwd")) : null,
             BesideCwd(request.GetStringParam("cwdOf")));
         if (cwd is null && request.GetStringParam("cwd") is { Length: > 0 } requestedCwd)
         {
@@ -1755,6 +1759,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                     // Closing the chat discards its resume record too.
                     ProgramResumeStore.Forget(forgetStore, processId);
                 }
+                ClosedByUser?.Invoke(processId);
                 // ...and its prompt queue, unless a restart of it is about to take that over.
                 if (!_claudeQueue.AdoptionPendingFor(processId)) await ForgetChatQueueAsync(processId, cancellationToken);
                 // ...and a handover the user closed the chat in the middle of (D8): the conversation is nobody's to come back to.
@@ -2642,6 +2647,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         // before it comes to its terminal).
         var closed = exiting is { Closed: true }
             || _sessionManagers.TryGetValue(sessionManagerId, out var manager) && manager.IsStopping;
+        if (closed) ClosedByUser?.Invoke(processId);
         // Before the index entry goes: an attach finds the one or the other.
         if (!closed && exiting?.Pump.EndFrame() is { } lastScreen)
         {

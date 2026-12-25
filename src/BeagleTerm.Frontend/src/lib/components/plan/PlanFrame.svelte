@@ -135,7 +135,7 @@
   .plan :global(.plan-link:disabled), .plan :global(.plan-link[aria-disabled='true']) { color: var(--text-muted); text-decoration: none; cursor: default; }
   /* A whole row that opens something. */
   .plan :global(.plan-row) { width: 100%; min-height: 30px; padding: 3px 0; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-  .plan :global(.plan-row:hover) { background: var(--surface-hover); }
+  .plan :global(.plan-row:hover) { background: var(--surface-hover); --text-muted: color-mix(in srgb, var(--text-primary) 82%, var(--surface-hover)); }
   .plan :global(.plan-row[aria-pressed='true']), .plan :global(.plan-row[aria-current='true']) {
     background: var(--surface-selected);
     /* The quiet text is 4.35:1 on that ground in the dark theme. */

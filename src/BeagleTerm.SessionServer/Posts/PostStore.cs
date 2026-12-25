@@ -486,7 +486,8 @@ internal sealed class PostStore
     }
 
     /// <summary><see cref="Add(Post)"/>, with the post it replaced as it was; null when it replaced none.</summary>
-    internal Post Add(Post draft, out Post? before)
+    /// <param name="answer">Its answer, when it was given before there was a post: it is added as answered, and never as a question.</param>
+    internal Post Add(Post draft, out Post? before, PostAnswer? answer = null)
     {
         before = null;
         Post stored;
@@ -507,10 +508,12 @@ internal sealed class PostStore
             {
                 stored = draft with { Id = string.IsNullOrEmpty(draft.Id) ? NewId() : draft.Id, CreatedAt = now, UpdatedAt = now, PostedAt = now, ReadAt = null, ClearedAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
             }
+            if (answer is not null)
+                stored = stored with { Answer = answer, State = Post.Answered, ReadAt = now, Resolved = new PostResolved(InboxRule.Answered, answer.At) };
             _posts.Add(stored);
             evicted = EvictLocked(stored);
             // BeagleTerm's own posts are few and keyed; what terminals post is what the bounds are for.
-            full = stored.From.ProcessId is not null && OverBoundsLocked();
+            full = answer is null && stored.From.ProcessId is not null && OverBoundsLocked();
             if (full)
             {
                 _posts.Remove(stored);
@@ -806,6 +809,12 @@ internal sealed class PostStore
         internal bool Any => Answers.Count + Open.Count > 0;
     }
 
+    /// <summary>Whether a post that still waits for the user leads them to <paramref name="processId"/>, whoever posted it (<see cref="Post.IsAbout"/>).</summary>
+    internal bool LeadsTo(string processId)
+    {
+        lock (_lock) return _posts.Any(p => InboxRule.IsOpen(p) && p.IsAbout(processId));
+    }
+
     /// <summary>What waits for <paramref name="processId"/>; null when it cannot be read now.</summary>
     internal Waiting? WaitingOf(string processId)
     {
@@ -849,6 +858,9 @@ internal sealed class PostStore
             // What another process asked again under its key: the agent that comes back to it is told so.
             changed.AddRange(_posts.Where(p => p.From.ProcessId != from && p.From.ProcessId != to && p.AskedBefore?.Contains(from) == true)
                 .Select(p => p with { AskedBefore = [.. p.AskedBefore!.Select(b => b == from ? to : b).Distinct()] }));
+            // Whoever posted it: what is about the terminal that ended is about the one its agent goes on in.
+            var about = _posts.Where(p => p.IsAbout(from) && changed.All(c => c.Id != p.Id)).ToList();
+            changed = [.. changed.Concat(about).Select(p => p.IsAbout(from) ? p.About(from, to, paneId) : p)];
             string[] except = [.. threads.Where(asked.Contains)];
             foreach (var thread in except)
                 ServerLog.Log($"post store: an answer in {from}/{thread} is not given to {to}, which asks something else there now (its post keeps the answer)");
@@ -924,7 +936,7 @@ internal sealed class PostStore
     /// Replaces an open post's surface content (the emitter redrew the question: a corrected title, an interview's
     /// "thinking…"), keeping everything else. Null when there is no such open post.
     /// </summary>
-    public Post? Refresh(string id, string? title, PostSurface surface)
+    public Post? Refresh(string id, string? title, PostSurface surface, PostTerminal? terminal = null)
     {
         Post updated;
         lock (_lock)
@@ -932,8 +944,9 @@ internal sealed class PostStore
             var at = _posts.FindIndex(n => n.Id == id);
             if (at < 0 || _posts[at].State != Post.Open) return null;
             var prior = _posts[at];
-            if (prior.Title == title && prior.Surface is { } s && s.Placement == surface.Placement && s.Shows(surface)) return prior;
-            updated = prior with { Title = title, Surface = surface, UpdatedAt = Now };
+            if (prior.Title == title && prior.Surface is { } s && s.Placement == surface.Placement && s.Shows(surface)
+                && prior.Terminal == terminal) return prior;
+            updated = prior with { Title = title, Surface = surface, Terminal = terminal, UpdatedAt = Now };
             _posts[at] = updated;
             DropUnusedPagesLocked();
         }
@@ -1133,6 +1146,8 @@ internal sealed class PostStore
         htmlPath = PagePathOf(n),
         actions = n.Actions.Where(a => Offers(n, a)).Select(a => new { id = a.Id, label = a.Label, effect = a.Effect }).ToArray(),
         from = new { processId = n.From.ProcessId, name = n.From.Name, agent = n.From.Agent, paneId = n.From.PaneId, owner = n.From.Owner?.Name },
+        // The terminal it is about, when its poster named one: "Go to terminal" goes there.
+        terminal = n.Terminal?.Wire(),
         createdAt = n.CreatedAt,
         updatedAt = n.UpdatedAt,
         // Changes only when it is posted (again): a client drops what was written for the one before.

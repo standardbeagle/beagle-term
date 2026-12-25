@@ -1761,6 +1761,46 @@ describe('ClaudeChat handover to a terminal', () => {
   });
 });
 
+describe('ClaudeChat whose connection was replaced under a running CLI', () => {
+  it('attaches again under the manager it has now, and stops nothing', async () => {
+    const onRestart = vi.fn();
+    const session = await liveChat('proc-1', { onRestart });
+    mockSend.mockClear();
+    session.requestRecheck('sm-2');
+    await settle();
+    expect(onRestart).toHaveBeenCalledTimes(1);
+    expect(onRestart.mock.calls[0]).toEqual([expect.objectContaining({ attachProcessId: 'proc-1' }), { quiet: true, sessionManagerId: 'sm-2' }]);
+    session.close();
+    await destroy();
+    expect(sent('process:kill')).toEqual([]);
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+  });
+
+  it('waits for an attach that is still out, then attaches again: the answer may come from the connection that is gone', async () => {
+    const onRestart = vi.fn();
+    const session = openSession();
+    mountChat(session, { attachProcessId: 'proc-1', onRestart });
+    await settle();
+    session.requestRecheck('sm-1');
+    await settle();
+    expect(onRestart).not.toHaveBeenCalled();
+    deliver('process:attached', { processId: 'proc-1', status: 'running' });
+    await settle();
+    expect(onRestart).toHaveBeenCalledTimes(1);
+    expect(session.recheckPending).toBe(false);
+  });
+
+  it('does not wait for an attach under a manager that has been replaced', async () => {
+    const onRestart = vi.fn();
+    const session = openSession();
+    mountChat(session, { attachProcessId: 'proc-1', onRestart });
+    await settle();
+    session.requestRecheck('sm-2');
+    await settle();
+    expect(onRestart).toHaveBeenCalledWith(expect.objectContaining({ attachProcessId: 'proc-1' }), { quiet: true, sessionManagerId: 'sm-2' });
+  });
+});
+
 /** A finished thread is stopped by its host and started again by its next message (docs/design/chat-threads.md §4.3). */
 describe('ClaudeChat whose finished thread was stopped', () => {
   const rested = (state: string, more: { held?: boolean; rest?: unknown } = {}) => {

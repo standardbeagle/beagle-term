@@ -150,6 +150,27 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
     }
 
     [Fact]
+    public void Watcher_GoesOnInTheNextServer_AndSkipsTheLineItLostItsPlaceIn()
+    {
+        var facts = new List<ClaudeFact>();
+        var line = Line("""{"type":"control_cancel_request","request_id":"r1"}""");
+        var before = new ClaudeStreamWatcher(facts.Add);
+        before.Feed(line.AsSpan(..20));
+        var held = before.ExportForHandover();
+        var after = new ClaudeStreamWatcher(facts.Add, startMidStream: true);
+        after.RestoreFromHandover(held.Tail, held.Discarding);
+        after.Feed(line.AsSpan(20..));
+        Assert.Equal([new ClaudeFact(ClaudeFactKind.PermissionWithdrawn, "r1")], facts);
+
+        after.Feed(line.AsSpan(..20));
+        after.LosePlace();
+        after.Feed(line.AsSpan(20..));
+        Assert.Single(facts);
+        after.Feed(line);
+        Assert.Equal(2, facts.Count);
+    }
+
+    [Fact]
     public void Watcher_SkipsAnOverlongLineWhole_AndReadsTheNextOne()
     {
         var facts = new List<ClaudeFact>();
