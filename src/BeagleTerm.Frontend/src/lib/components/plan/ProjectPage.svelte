@@ -99,7 +99,8 @@
   /** Without one goal here it is one list, as it is without goals at all. */
   const anyGoal = $derived(goalsHere.length > 0);
   const piecesTotal = $derived(work?.piecesTotal ?? project?.piecesTotal ?? 0);
-  const next = $derived(nextStep(needsYou, forAgents, pieces, backlogOf(projectPlanStore.lines, key, now)));
+  /** In the words of the question that the buttons below answer. */
+  const next = $derived.by(() => nextStep(needsYou.map((i) => ({ ...i, title: promptOf(i)?.question ?? i.title })), forAgents, pieces, backlogOf(projectPlanStore.lines, key, now)));
   const finish = $derived.by(() => {
     const n = project?.next;
     const f = n?.finish;

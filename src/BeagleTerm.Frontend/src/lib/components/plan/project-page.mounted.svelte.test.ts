@@ -310,6 +310,8 @@ describe('a project', () => {
     expect(words(row.querySelector('.t'))).toBe(question);
     expect(row.querySelector('.t')!.classList.contains('whole')).toBe(true);
     expect(words(row)).not.toContain('Run the tests?');
+    // Nor does the line at the top, which names the first thing that waits.
+    expect(words(host)).not.toContain('Run the tests?');
   });
 
   it('shows what a terminal asks where the overview does not have the project', async () => {
