@@ -467,11 +467,15 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   another program's: it is not passed on and not expired. `Clear-Site-Data: "cookies"` would take all of them, the app's sign-in included.
   - Taken for the page's though it is not: a cookie of another program that is for one path only, that is set while the page is open, or
     that takes a name the page used before.
-  - Left behind, and not passed on to B: a cookie a script of A set that no request of A carried. For a path of its own it is not seen
-    when B opens; then B gets it.
-  - After a restart of the web host nothing is known of what A stored, so it counts as another program's. A dev server that finds its
-    cookie missing sets a new one; one that only a script sets does not reach the server until it is removed in the browser.
-  - A page's scripts can read and overwrite any cookie of this name that is not `HttpOnly`. No server in between can prevent that.
+  - When A's server sets a cookie with the name, path and domain of another program's, the browser replaces that one, and what A set is
+    expired later. A page's scripts can also read and overwrite any cookie of this name that is not `HttpOnly`. No server in
+    between can prevent either.
+  - Left behind, and not passed on to B when it is for the whole address: a cookie a script of A set that no request of A carried. One for
+    a path is not seen when B opens, and B gets it there. The same goes for a script's cookie with the same name and value in a second
+    path, and for more than 8 places of one name or 128 names.
+  - After a restart of the web host, or when the phone is paired again, nothing is known of what A stored, so it counts as another
+    program's. A dev server that finds its cookie missing sets a new one; one that only a script sets does not reach the server under
+    that name until it is removed in the browser.
 - **Not covered: a tab of the page before that is still open.** For the browser it is the same origin as the new page, so its
   scripts can read the new page and send it requests. On the computer two ports are two origins. Close the old tab before
   opening a page with something to protect.
@@ -489,7 +493,7 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   So neither button leaves the port shared without the pages (`docs/states/phone-pages-switch.md`). A share of :8444 that is not
   ours, Funnel included, is never changed.
 - **When another program has the port** as the web host starts, the web host takes the share back by itself, because that only closes
-  something. It does so for the share on record in `web.pages.json` alone, when port and target are still exactly that. While tailscale
+  something. It does so for the share on record in `web.pages.json` alone, when name, port and target are still exactly that. While tailscale
   does not say, or is not connected under the name the share was made for, it is asked again every minute. Settings then says why the pages are off, and turning them on
   again takes the user's click. Not covered: the time in which no web host runs, a share made by hand that the user never turned on in
   Settings, and one made under an earlier tailnet name once the pages are turned on under a new one: one share is on record.

@@ -19,7 +19,7 @@ internal static class CookieJar
     /// <summary>More than this in one request, and the cookies are thrown away.</summary>
     internal const int MaxCookieChars = 16 * 1024;
 
-    /// <summary>What one answer says at most: a browser takes 256 KB of headers. What is left over goes with the next load.</summary>
+    /// <summary>What one answer says at most: a browser takes 256 KB of headers. Of too many cookies, what is left over goes with the next load.</summary>
     internal const int MaxAnswerChars = 128 * 1024;
 
     /// <summary>Paths a cookie is expired for, the shortest first. The browser names the path, before any sign-in.</summary>
@@ -80,18 +80,22 @@ internal static class CookieJar
     /// </summary>
     internal static string? ExpiryOf(string setCookie, string target)
     {
-        var parts = setCookie.Split(';', StringSplitOptions.TrimEntries);
+        // Read as a browser reads it: only blanks do not count, and the last of several attributes holds, also one without a value.
+        char[] blank = [' ', '\t'];
+        var parts = setCookie.Split(';');
         var at = parts[0].IndexOf('=');
         if (at <= 0) return null;
-        string? Said(string attribute) => parts.Skip(1).LastOrDefault(p => p.StartsWith(attribute, StringComparison.OrdinalIgnoreCase))?[attribute.Length..].Trim();
-        var path = Said("path=");
+        string? Said(string attribute) => parts.Skip(1).Select(p => (Part: p, At: p.IndexOf('=')))
+            .Where(p => (p.At < 0 ? p.Part : p.Part[..p.At]).Trim(blank).Equals(attribute, StringComparison.OrdinalIgnoreCase))
+            .Select(p => p.At < 0 ? "" : p.Part[(p.At + 1)..].Trim(blank)).LastOrDefault();
+        var path = Said("path");
         if (path is null || !path.StartsWith('/'))
         {
             var asked = target.Split('?')[0];
             path = asked.LastIndexOf('/') is var last and > 0 ? asked[..last] : "/";
         }
-        var name = parts[0][..at].Trim();
-        var domain = Said("domain=") is { Length: > 0 } d ? d : null;
+        var name = parts[0][..at].Trim(blank);
+        var domain = Said("domain") is { Length: > 0 } d ? d : null;
         if (path.Length > 256 || path.Any(c => c is <= ' ' or > '~') || name.Length is 0 or > PageCookies.MaxNameChars || name.Any(char.IsControl)
             || domain is { Length: > 253 } || domain?.Any(c => c is <= ' ' or > '~') == true) return null;
         return $"{name}=; Path={path}{(domain is null ? "" : "; Domain=" + domain)}; Max-Age=0; Secure";

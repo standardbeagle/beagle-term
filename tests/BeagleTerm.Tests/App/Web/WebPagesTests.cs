@@ -583,6 +583,73 @@ public sealed class WebPagesTests : IAsyncLifetime
         Assert.Equal("c1=2", cookies.Own("c1=2; more=1", "/"));
     }
 
+    /// <summary>Frameworks give their cookies the same names and values: what the page before had is no longer in the way.</summary>
+    [Fact]
+    public void ACookieLikeOneOfThePageBefore_IsThisPages_OnceThatOneIsGone()
+    {
+        const string Lang = "lang=en";
+        var a = new PageCookies(default);
+        Assert.Equal(Lang, a.Own(Lang, "/"));
+        var b = new PageCookies(Lang, a);
+        Assert.Null(b.Own(Lang, "/"));             // the browser did not remove it
+        Assert.Equal("else=1", b.Own("else=1", "/"));
+        Assert.Equal(Lang, b.Own(Lang, "/"));      // gone in between, so this one is B's
+        Assert.Contains("lang=; Path=/; Max-Age=0; Secure", b.Expiries("box"));
+        Assert.Equal("lang=c", new PageCookies(Lang, b).Own("lang=c", "/"));
+    }
+
+    [Fact]
+    public void ANameThatScriptsSetInSeveralPlaces_IsExpiredInEach()
+    {
+        var cookies = new PageCookies(default);
+        cookies.Own("tab=1", "/shop/cart?x");
+        cookies.Own("tab=2", "/admin/users");
+        cookies.Own("tab=2", "/elsewhere/page");
+        var expiries = cookies.Expiries("box");
+        Assert.Contains("tab=; Path=/shop; Max-Age=0; Secure", expiries);
+        Assert.Contains("tab=; Path=/admin; Max-Age=0; Secure", expiries);
+        Assert.DoesNotContain(expiries, e => e.Contains("/elsewhere"));
+    }
+
+    /// <summary>A session that is renewed with every answer, under a name another program has too.</summary>
+    [Fact]
+    public void AValueTheServerSetJustBefore_IsStillThePages()
+    {
+        var cookies = new PageCookies("sid=others");
+        for (var i = 0; i < 20; i++) Assert.True(cookies.Sets($"sid={i}; Path=/", "/", default));
+        Assert.Equal("sid=18; sid=19", cookies.Own("sid=18; sid=others; sid=19; sid=2", "/"));
+    }
+
+    [Fact]
+    public void ANameOfAnotherProgram_StaysItsOwn_WhenTheCookieIsGoneAndComesBack()
+    {
+        var cookies = new PageCookies("sid=1");
+        cookies.OpenedAgain(default);
+        Assert.Null(cookies.Own("sid=2", "/"));
+        Assert.Null(new PageCookies(default, cookies).Own("sid=3", "/"));
+    }
+
+    [Fact]
+    public void WhenAnAnswerCannotHoldAll_EveryNameIsExpiredForTheWholeAddress()
+    {
+        var cookies = new PageCookies(default);
+        for (var i = 0; i < PageCookies.MaxCookies; i++) cookies.Own($"c{i}=1", $"/{i}{string.Concat(Enumerable.Repeat("/part", 60))}");
+        var expiries = cookies.Expiries("box.tail1234.ts.net");
+        Assert.InRange(expiries.Sum(e => e.Length), 1, CookieJar.MaxAnswerChars);
+        for (var i = 0; i < PageCookies.MaxCookies; i++) Assert.Contains($"c{i}=; Path=/; Max-Age=0; Secure", expiries);
+    }
+
+    [Fact]
+    public void PlacesOfCookiesTheServerRemoved_AreFreeForOthers()
+    {
+        var cookies = new PageCookies(default);
+        for (var i = 0; i < 3 * PageCookies.MaxCookies; i++)
+        {
+            Assert.True(cookies.Sets($"login{i}=x; Path=/", "/", default));
+            Assert.True(cookies.Sets($"login{i}=; Path=/; Max-Age=0", "/", default));
+        }
+    }
+
     /// <summary>An answer the browser never followed did not expire anything, as far as is known.</summary>
     [Fact]
     public async Task CookiesOfAPage_AreStillKnown_WhenTheNextOneNeverArrived()
@@ -619,6 +686,8 @@ public sealed class WebPagesTests : IAsyncLifetime
         }
         (await Show(first, "ssh:a")).Dispose();
         (await Show(second, "ssh:b")).Dispose();
+        // The same page as before on this phone, whatever the other one saw meanwhile: it keeps what it stored.
+        using (var same = await Show(first, "ssh:a")) Assert.False(same.Headers.Contains("Clear-Site-Data"));
         using var again = await Show(first, "ssh:b");
         Assert.True(again.Headers.Contains("Clear-Site-Data"));
         Assert.Contains("p=; Path=/of1; Max-Age=0; Secure", again.Headers.GetValues("Set-Cookie"));
@@ -631,6 +700,9 @@ public sealed class WebPagesTests : IAsyncLifetime
     [InlineData("a=1; Path=x", "/p/q/r?s", "a=; Path=/p/q; Max-Age=0; Secure")]
     [InlineData("a; Path=/x", "/", null)]
     [InlineData("a=1; Path=/x y", "/", null)]
+    [InlineData("a=1; Path =/x", "/", "a=; Path=/x; Max-Age=0; Secure")]
+    [InlineData("a=1; Path=/x; Path", "/p/q", "a=; Path=/p; Max-Age=0; Secure")]
+    [InlineData("a=1; Path=/; Domain=b.c;DOMAIN = c.d ", "/", "a=; Path=/; Domain=c.d; Max-Age=0; Secure")]
     public void ACookie_IsExpiredWhereItWasSet(string cookie, string target, string? expiry) => Assert.Equal(expiry, CookieJar.ExpiryOf(cookie, target));
 
     [Fact]

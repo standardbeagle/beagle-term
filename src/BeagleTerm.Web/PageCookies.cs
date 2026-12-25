@@ -17,43 +17,68 @@ internal sealed class PageCookies
     /// <summary>Of each kind. A cookie past that could not be taken back, so it is neither set nor passed on.</summary>
     internal const int MaxCookies = 128;
     internal const int MaxNameChars = 256;
+    /// <summary>Names of others. With more than that nobody knows any more whose a new name is, and none is passed on.</summary>
+    internal const int MaxOthers = 512;
+    /// <summary>Twice what a browser keeps.</summary>
+    private const int MaxCookieChars = 8 * 1024;
+    /// <summary>Of one cookie: answers and requests cross, so the browser may still send one of the values before.</summary>
+    private const int MaxValues = 8;
+    /// <summary>Of one name that a script sets in several places.</summary>
+    internal const int MaxPlaces = 8;
+    private const int MaxPlaceChars = 256;
+
+    private static readonly char[] s_blank = [' ', '\t'];
+
+    /// <summary>A name that first came with one of the page's requests.</summary>
+    /// <param name="Values">The last cookies of that name.</param>
+    /// <param name="Places">What was asked for when a new value came along: the cookie's path is one of that.</param>
+    private sealed record Appeared(List<string> Values, HashSet<string> Places);
 
     private readonly object _lock = new();
-    /// <summary>Names that came along when the page was opened.</summary>
+    /// <summary>Names that came along when a page was opened. They stay others' when the cookie is gone and comes back.</summary>
     private readonly HashSet<string> _others = new(StringComparer.Ordinal);
-    /// <summary>What the page before left, exactly: it is being expired, and this page may use the name for its own.</summary>
+    /// <summary>What the page before left, exactly, until a request comes without it: it is being expired, and this page may use the name.</summary>
     private readonly HashSet<string> _left = new(StringComparer.Ordinal);
-    /// <summary>By what expires it, the cookie the server set.</summary>
-    private readonly Dictionary<string, string> _set = new(StringComparer.Ordinal);
-    /// <summary>By name, what was asked for when it first came along: its path is one of that.</summary>
-    private readonly Dictionary<string, string> _appeared = new(StringComparer.Ordinal);
+    /// <summary>By what expires it, the last values the server set.</summary>
+    private readonly Dictionary<string, List<string>> _set = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Appeared> _appeared = new(StringComparer.Ordinal);
 
     /// <param name="sent">What the browser sent when the page was opened.</param>
     /// <param name="before">Of the page this device had before, whose cookies the same answer expires.</param>
     public PageCookies(StringValues sent, PageCookies? before = null)
     {
-        foreach (var cookie in Split(sent))
-            if (before?.Has(cookie) == true) _left.Add(cookie);
-            else _others.Add(NameOf(cookie));
+        if (before is null)
+        {
+            foreach (var cookie in Split(sent)) AddOther(cookie);
+            return;
+        }
+        lock (before._lock)
+        {
+            _others.UnionWith(before._others);
+            foreach (var cookie in Split(sent))
+                if (before.IsPages(cookie)) _left.Add(cookie);
+                else AddOther(cookie);
+        }
     }
 
     /// <summary>The same server's page is opened again: it keeps its cookies, and what came since is another program's.</summary>
     public void OpenedAgain(StringValues sent)
     {
         lock (_lock)
-        {
-            // Judged by what was known until now: a name that was another program's does not become the page's here.
-            var others = Split(sent).Where(c => !IsPages(c)).Select(NameOf).ToArray();
-            _others.Clear();
-            _others.UnionWith(others);
-        }
+            foreach (var cookie in Split(sent))
+                if (!IsPages(cookie)) AddOther(cookie);
     }
 
     /// <summary>The page's own of what the browser sent with a request for <paramref name="target"/>, or null when there are none.</summary>
     public string? Own(StringValues sent, string target)
     {
+        var all = Split(sent).ToArray();
         string joined;
-        lock (_lock) joined = string.Join("; ", Split(sent).Where(c => Passes(c, target)).ToArray());
+        lock (_lock)
+        {
+            _left.IntersectWith(all);
+            joined = string.Join("; ", all.Where(c => Passes(c, target)).ToArray());
+        }
         return joined.Length == 0 ? null : joined;
     }
 
@@ -65,51 +90,84 @@ internal sealed class PageCookies
     {
         if (CookieJar.ExpiryOf(setCookie, target) is not { } expiry) return false;
         var pair = setCookie.Split(';')[0];
+        if (pair.Length > MaxCookieChars) return false;
         var at = pair.IndexOf('=');
         lock (_lock)
         {
-            if (ended.IsCancellationRequested || (_set.Count >= MaxCookies && !_set.ContainsKey(expiry))) return false;
-            _set[expiry] = pair[..at].Trim() + "=" + pair[(at + 1)..].Trim();
+            if (ended.IsCancellationRequested) return false;
+            if (!_set.TryGetValue(expiry, out var values))
+            {
+                // Set to nothing, as servers do to remove one.
+                if (_set.Count >= MaxCookies && _set.FirstOrDefault(s => s.Value[^1].IndexOf('=') == s.Value[^1].Length - 1).Key is { } removed) _set.Remove(removed);
+                if (_set.Count >= MaxCookies) return false;
+                _set[expiry] = values = [];
+            }
+            Remember(values, pair[..at].Trim(s_blank) + "=" + pair[(at + 1)..].Trim(s_blank));
             return true;
         }
     }
 
-    /// <summary>What expires the page's own: exactly those its server set, and by name those that came along.</summary>
+    /// <summary>
+    /// What expires the page's own: exactly those its server set, and by name those that came along. When an answer cannot hold all, each
+    /// name has its likeliest paths in it.
+    /// </summary>
     public string[] Expiries(string host)
     {
         lock (_lock)
-            return CookieJar.Fitting(_set.Keys.Concat(_appeared.GroupBy(a => a.Value, a => a.Key)
-                .SelectMany(names => CookieJar.Expired(names, host, names.Key))).Distinct()).ToArray();
+            return CookieJar.Fitting(_set.Keys.Concat(_appeared
+                .SelectMany(a => a.Value.Places.SelectMany(place => CookieJar.Expired([a.Key], host, place).Select((line, depth) => (line, depth))))
+                .OrderBy(l => l.depth).Select(l => l.line)).Distinct()).ToArray();
     }
 
     private bool Passes(string cookie, string target)
     {
-        if (_set.ContainsValue(cookie)) return true;
+        if (IsSet(cookie)) return true;
         var name = NameOf(cookie);
-        if (_others.Contains(name) || _left.Contains(cookie)) return false;
-        if (_appeared.ContainsKey(name)) return true;
-        if (_appeared.Count >= MaxCookies || name.Length > MaxNameChars) return false;
-        _appeared[name] = target;
+        if (_others.Contains(name) || _left.Contains(cookie) || cookie.Length > MaxCookieChars) return false;
+        if (!_appeared.TryGetValue(name, out var known))
+        {
+            if (_appeared.Count >= MaxCookies || _others.Count >= MaxOthers || name.Length > MaxNameChars) return false;
+            _appeared[name] = known = new([], new(StringComparer.Ordinal));
+        }
+        if (known.Values.Contains(cookie)) return true;
+        Remember(known.Values, cookie);
+        if (known.Places.Count < MaxPlaces) known.Places.Add(PlaceOf(target));
         return true;
     }
 
-    private bool Has(string cookie)
-    {
-        lock (_lock) return IsPages(cookie);
-    }
+    private bool IsSet(string cookie) => _set.Values.Any(v => v.Contains(cookie));
 
     private bool IsPages(string cookie)
     {
-        if (_set.ContainsValue(cookie)) return true;
+        if (IsSet(cookie)) return true;
         var name = NameOf(cookie);
-        return !_others.Contains(name) && (_appeared.ContainsKey(name) || _set.Values.Any(c => NameOf(c) == name));
+        return !_others.Contains(name) && (_appeared.ContainsKey(name) || _set.Values.Any(v => NameOf(v[0]) == name));
+    }
+
+    private void AddOther(string cookie)
+    {
+        if (_others.Count < MaxOthers) _others.Add(NameOf(cookie));
+    }
+
+    private static void Remember(List<string> values, string cookie)
+    {
+        values.Remove(cookie);
+        if (values.Count >= MaxValues) values.RemoveAt(0);
+        values.Add(cookie);
+    }
+
+    private static string PlaceOf(string target)
+    {
+        var query = target.IndexOf('?');
+        var path = query < 0 ? target : target[..query];
+        return path.Length > MaxPlaceChars ? path[..MaxPlaceChars] : path;
     }
 
     /// <summary>Empty for a cookie without a name.</summary>
-    private static string NameOf(string cookie) => cookie.IndexOf('=') is var at and > 0 ? cookie[..at].TrimEnd() : "";
+    private static string NameOf(string cookie) => cookie.IndexOf('=') is var at and > 0 ? cookie[..at].TrimEnd(s_blank) : "";
 
     /// <summary>Never one of ours: those are nobody's here.</summary>
     private static IEnumerable<string> Split(StringValues sent) => sent
-        .SelectMany(h => (h ?? "").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-        .Where(c => !WebPageRelay.IsOurs(c));
+        .SelectMany(h => (h ?? "").Split(';')).Select(c => c.Trim(s_blank))
+        .Where(c => c.Length > 0 && !WebPageRelay.IsOurs(c));
 }

@@ -61,7 +61,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
     private readonly string _host, _origin;
     private WebApplication? _app;
     private int _connections, _sockets;
-    /// <summary>By device, the page it last asked something of: its cookies are the ones that device still has.</summary>
+    /// <summary>By device, the page it last asked something of: what that one stored is what the device still has.</summary>
     private readonly Dictionary<string, WebPages.Page> _shown = [];
 
     /// <param name="host">The one name this address has, <c>name:port</c>, exactly as the browser sends Host.</param>
@@ -197,7 +197,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
         headers.SetCookie = $"{WebPages.CookieName}={opened.Cookie}; Path=/; Max-Age={(int)WebPages.LongestLife.TotalSeconds}; HttpOnly; Secure; SameSite=Lax";
         // Another dev server had this address: what its page stored, its workers, cached files and cookies are not this one's. Never
         // "cookies", which would take the app's sign-in along, and those of every other program and computer of the tailnet.
-        if (TakeCookies(opened.Page, opened.Changed, context.Request) is { } expiries)
+        if (TakeCookies(opened.Page, context.Request) is { } expiries)
         {
             headers["Clear-Site-Data"] = "\"cache\", \"storage\"";
             headers.SetCookie = new StringValues([.. headers.SetCookie, .. expiries]);
@@ -215,11 +215,11 @@ internal sealed class WebPageRelay : IAsyncDisposable
     /// before; null when that was the same server's, which keeps what it has. After a web host restart nothing is known of the page
     /// before: what it left is taken for another program's.
     /// </summary>
-    private string[]? TakeCookies(WebPages.Page page, bool changed, HttpRequest request)
+    private string[]? TakeCookies(WebPages.Page page, HttpRequest request)
     {
         WebPages.Page? before;
         lock (_shown) before = _shown.GetValueOrDefault(page.DeviceId);
-        if (!changed && before is not null && (before.Target.Host, before.Target.Port) == (page.Target.Host, page.Target.Port))
+        if (before is not null && (before.Target.Host, before.Target.Port) == (page.Target.Host, page.Target.Port))
         {
             page.Cookies = before.Cookies;
             page.Cookies.OpenedAgain(request.Headers.Cookie);

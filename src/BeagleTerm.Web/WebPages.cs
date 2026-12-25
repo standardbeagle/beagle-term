@@ -75,8 +75,6 @@ internal sealed class WebPages : IDisposable
     private readonly Func<string?, int, bool> _refused;
     private readonly object _lock = new();
     private Page? _page;
-    /// <summary>What was last seen at this address, and on which device: another one still has what it saw before.</summary>
-    private (string DeviceId, string? Host, int Port)? _shownLast;
     private (byte[] CookieHash, PageTarget Target)? _closedLast;
     private bool _disposed;
 
@@ -143,8 +141,8 @@ internal sealed class WebPages : IDisposable
         return new(page.Id, ticket, null, found.Computer, closed);
     }
 
-    /// <summary>The ticket, once: the page, its cookie, and whether another dev server had this address before.</summary>
-    public (Page Page, string Cookie, bool Changed)? Redeem(string ticket)
+    /// <summary>The ticket, once: the page and its cookie.</summary>
+    public (Page Page, string Cookie)? Redeem(string ticket)
     {
         Sweep();
         var cookie = WebDownloads.Random(32);
@@ -153,7 +151,7 @@ internal sealed class WebPages : IDisposable
             if (_page is not { Phase: Phase.Waiting, TicketHash: { } hash } page
                 || !CryptographicOperations.FixedTimeEquals(hash, WebDownloads.Hash(ticket))) return null;
             (page.TicketHash, page.CookieHash, page.Phase, page.Used) = (null, WebDownloads.Hash(cookie), Phase.Open, _auth.Time.GetUtcNow());
-            return (page, cookie, _shownLast != (page.DeviceId, page.Target.Host, page.Target.Port));
+            return (page, cookie);
         }
     }
 
@@ -167,8 +165,6 @@ internal sealed class WebPages : IDisposable
             if (_page is not { Phase: Phase.Open, CookieHash: { } hash } page
                 || !CryptographicOperations.FixedTimeEquals(hash, WebDownloads.Hash(cookie))) return null;
             page.Used = _auth.Time.GetUtcNow();
-            // Only now: the browser has the cookie, so it did what the same answer said about the page before.
-            _shownLast = (page.DeviceId, page.Target.Host, page.Target.Port);
             return page;
         }
     }
