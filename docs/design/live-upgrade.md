@@ -424,6 +424,12 @@ the terminals already running in the adopter); what arrives from then on is sett
 [terminal-let-go](../states/terminal-let-go.md). Not covered: an input that waits longer than that second (an agent's Enter behind
 the user's unfinished line), and `process.waitActivity`, are told that the terminal is not there.
 
+**The adopter answers nothing before it has the terminals.** It binds the path first and registers them after that, which took half a
+second for 60. A list asked for in between said that nothing ran, and a keeper that starts what is missing started a second copy. Every
+request but `auth` and `health` waits (`SessionServer.WaitForAdoptionAsync`; checked model
+[requests-before-adoption](../states/requests-before-adoption.md)), and one whose client leaves meanwhile is not done. Not covered: a
+program's question, which has its own socket (`ProgramQuestionService`) and is told "Unknown token" in that half second.
+
 **A terminal the user's window held stays the user's.** The adopter has it before the window has connected again, and a terminal
 nobody holds is anyone's to type into or end. The manifest therefore says which ones a window held (`windowHeld`), and the adopter refuses
 agents there as `user-held`, or asks the user, until a client attaches, for a minute at most. The session it runs in is kept the same way.
