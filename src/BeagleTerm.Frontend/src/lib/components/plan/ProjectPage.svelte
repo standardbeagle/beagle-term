@@ -167,7 +167,7 @@
 
   const askerOf = (i: PlanAttentionItem) => (i.owner ? view?.terminals.find((t) => t.processId === i.owner!.processId && t.hostKey === i.hostKey) : undefined);
   /** The question that a terminal's own screen asks. A notice or a card of the same terminal is another one. */
-  const onScreen = (i: PlanAttentionItem) => i.noticeId === null && i.surfaceId === null;
+  const onScreen = (i: PlanAttentionItem) => i.noticeId === null && i.surfaceId === null && i.itemId === null;
   const promptOf = (i: PlanAttentionItem) => (onScreen(i) ? (askerOf(i)?.prompt ?? null) : null);
   async function answer(at: { hostKey: string; processId: string }, promptId: string, choice: PromptChoice) {
     const r = await projectSummaryStore.answer(at, promptId, choice);

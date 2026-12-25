@@ -299,7 +299,7 @@ step it stands at: `task`, `branch`, `pull-request`, `checks` or `merge`. `done`
 
 | `state` | When |
 |---|---|
-| `waits-for-user` | One of its terminals is in `needsYou` |
+| `waits-for-user` | One of its terminals or backlog items is in `needsYou` |
 | `in-merge-queue` | Its pull request is in the merge queue, by a read less than 15 minutes old |
 | `working` | An agent works on it, or the backlog is starting one |
 | `checks-failed`, `changes-requested`, `conflicts`, `passed` | What its pull request is stuck on, as in `forAgents` |
@@ -307,7 +307,7 @@ step it stands at: `task`, `branch`, `pull-request`, `checks` or `merge`. `done`
 | `stalled` | Its checks or the merge queue were under way, and each read found them the same for an hour while all of them waited for their start, or for six hours where one had started or it is in the merge queue: GitHub ends a job on its own machines after six. `since` is the first of those reads. Reads 15 minutes or more apart do not count as one stretch |
 | `idle` | Its agent is there and does nothing |
 | `open` | A pull request without checks or a verdict |
-| `queued` | In the backlog, not started |
+| `queued` | In the backlog, not started: in line, entered or ready to run |
 | `resting` | Nothing says that anybody is at it |
 
 `since` is there only where something says since when. `unattended` marks a piece nobody is on, for which nothing runs, and

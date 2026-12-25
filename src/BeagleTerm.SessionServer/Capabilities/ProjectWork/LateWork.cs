@@ -39,7 +39,7 @@ internal static class LateWork
     internal static IReadOnlyDictionary<string, long> MergedBranches(GitHubWork github) =>
         github.Merged.Where(m => !m.FromFork).GroupBy(m => m.Branch, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Max(m => m.MergedAt), StringComparer.Ordinal);
 
-    private static bool IsNotBegun(WorkPiece piece) => piece.Terminals.Count == 0 && piece.Backlog.Count > 0 && piece.Backlog.All(i => i.State == BacklogStates.Queued);
+    private static bool IsNotBegun(WorkPiece piece) => piece.Terminals.Count == 0 && piece.Backlog.Count > 0 && piece.Backlog.All(i => i.State is BacklogStates.Queued or BacklogStates.Entered or BacklogStates.Ready);
 
     private static WorkLate Of(WorkGoal? goal, IEnumerable<GitHubIssueRef> closes, long? startedAt, bool unread, UsualTime? usual, TimeZoneInfo zone, long now)
     {
