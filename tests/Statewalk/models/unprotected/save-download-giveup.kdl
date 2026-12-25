@@ -1,0 +1,78 @@
+// UNPROTECTED VARIANT of ../save-download.kdl, for evidence only: a file that nobody could rename is deleted.
+// `statewalk check` on it must report the violations; testwalk does not run it.
+// The last step of saving a host's file on this computer (LocalFileSaver, FinishedDownload): every byte has arrived in a hidden
+// part file, and only the name is missing. Two downloads of report.txt end at the same moment, both have just seen that the name
+// is free, and another program, such as a virus scanner, may hold either file so that its rename is refused.
+//
+// The protection: a rename never replaces a file, so the second download takes the next name; a refused rename is tried again;
+// and when it stays refused the file is kept, under a name the user knows or where it is, and no later download clears it away.
+//
+// Safety: only a cancel costs the user what arrived (`nothing-that-arrived-is-lost`). Each protection has a variant without it,
+// and statewalk check finds the loss in each:
+//   unprotected/save-download.kdl          a rename replaces what has the name
+//   unprotected/save-download-giveup.kdl   a file that nobody could rename is deleted
+//   unprotected/save-download-later.kdl    a later download takes the kept part file for a leftover
+//
+// Driven without pause points in the product: the driver stands in for the rename and the wait (FinishedDownload.Steps), and
+// each rename that goes ahead is the real one. The two saves reach their renames together but do them one after the other: two
+// renames in the same instant are not forced, so on Linux, where taking a name is a step of its own, this says nothing of it.
+//
+// Not modelled: a rename that is refused when the other download already has the name, which is read as "taken" and goes on to
+// the next name; how often a refused rename is tried again (HeldRename.Waits, then the file is kept; FinishedDownloadTests); and
+// a cancelled part file that the other program does not let go of, which stays until a later download clears it.
+model "unprotected-save-download-giveup"
+fixture "two-downloads-of-one-name"
+
+actor "daemon" role="daemon"
+
+machine "Download" {
+    state "Renaming" initial=#true observe="every byte is in the part file, and the rename is about to be done"
+    state "Held" observe="another program holds the file; the rename is tried again in a moment"
+    state "First" terminal=#true observe="the file is report.txt, and the user is told so"
+    state "Second" terminal=#true observe="the file is report (1).txt, and the user is told so"
+    state "Kept" terminal=#true observe="the file is report (downloaded …).txt, and the user is told where it is"
+    state "KeptInPlace" terminal=#true observe="the file is still the part file, and the user is told where it is"
+    state "Cancelled" terminal=#true observe="the user cancelled, and the part file is deleted"
+    state "Lost" terminal=#true observe="the user did not cancel, and the file is nowhere"
+    instance "one"
+    instance "other"
+
+    action "rename" environment=#true description="the rename is done; nothing has the name" {
+        move from="Renaming" to="First"
+        roles "daemon"
+        requires "count(Download, First) == 0" bound=#true
+    }
+    action "renameTaken" environment=#true description="the rename is done; the other download has the name by now" {
+        move from="Renaming" to="Second"
+        roles "daemon"
+        requires "count(Download, First) == 1" bound=#true
+    }
+    action "refused" environment=#true description="another program holds the file, and the rename is refused" {
+        move from="Renaming" to="Held"
+        roles "daemon"
+        requires "count(Download, First) == 0" bound=#true
+    }
+    action "tryAgain" environment=#true description="the wait is over" {
+        move from="Held" to="Renaming"
+        roles "daemon"
+    }
+    action "giveUp" environment=#true description="every further try is refused too, but another name is not" {
+        move from="Held" to="Kept"
+        roles "daemon"
+    }
+    action "giveUpInPlace" environment=#true description="every further try is refused too, whatever the name" {
+        move from="Held" to="Lost"
+        roles "daemon"
+    }
+    action "cancel" environment=#true description="the user cancels the download while it waits" {
+        move from="Held" to="Cancelled"
+        roles "daemon"
+    }
+    action "laterDownload" environment=#true description="days later another download clears old part files from the folder" {
+        move from="KeptInPlace" to="KeptInPlace"
+        roles "daemon"
+    }
+}
+
+invariant "nothing-that-arrived-is-lost" "count(Download, Lost) == 0"
+invariant "one-file-has-the-name" "count(Download, First) <= 1"

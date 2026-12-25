@@ -78,10 +78,12 @@ compression), never feature behavior.
 
 ## Error handling
 
-Fail-fast, no fallbacks. Calling an unavailable capability returns a typed
-`CapabilityUnavailable` error and the UI disables the feature; there is no silent
-GUI-side fallback or dummy data. Dead GUI-side feature logic is deleted after a
-migration, not kept as a fallback path (replace-don't-keep).
+Fail-fast, no fallbacks. Calling an unavailable database capability returns a
+typed `CapabilityUnavailable` error (git returns ordinary errors), and only the
+file tree reads `capabilities.list` to disable itself (git and database UI do
+not). There is no silent GUI-side fallback or dummy data. Dead GUI-side feature
+logic is deleted after a migration, not kept as a fallback path
+(replace-don't-keep).
 
 ## Streaming capabilities
 

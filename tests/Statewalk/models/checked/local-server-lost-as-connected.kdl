@@ -1,0 +1,72 @@
+// A local session server that goes away as the window connects to it (LocalSessionBridgeManager `InitializeOnceAsync`,
+// `ReconnectLoopAsync`).
+//
+// A bridge says that it was lost once, to whoever listens at that moment. It is made and asked for its health before the
+// manager listens, and the manager acts only on the loss of the bridge it published. A server that went away in between was
+// published as connected: every request failed, nothing reconnected, and "Restart it" had no process to end.
+//
+// So the manager listens, publishes, and then asks the bridge whether it has already ended. An end after that question is
+// heard; an end before it is seen.
+//
+// Safety: a published bridge that has ended is always about to be replaced (`no-dead-bridge-is-kept`).
+//
+// Checked only: LocalSessionBridgeManagerReconnectTests loses the server before anyone listens, for a first connect and a
+// reconnect, and at the moment of publishing.
+model "local-server-lost-as-connected"
+
+actor "window" role="window"
+actor "server" role="server"
+
+machine "Link" {
+    state "Open" initial=#true terminal=#true observe="the server answers"
+    state "Ended" terminal=#true observe="no request is answered any more"
+    instance "link"
+
+    action "endsUnheard" environment=#true description="nobody listens yet, or the bridge is not the published one" {
+        move from="Open" to="Ended"
+        roles "server"
+        requires "bridge in (Made, Listening)" bound=#true
+    }
+    action "endsAsPublished" environment=#true description="heard: a loss like any other" {
+        move from="Open" to="Ended"
+        roles "server"
+        requires "bridge is Published" bound=#true
+        effect instance="bridge" from="Published" to="Replacing"
+    }
+    action "endsConnected" environment=#true description="heard" {
+        move from="Open" to="Ended"
+        roles "server"
+        requires "bridge is Connected" bound=#true
+        effect instance="bridge" from="Connected" to="Replacing"
+    }
+}
+
+machine "Bridge" {
+    state "Made" initial=#true observe="its server answered the health question"
+    state "Listening" observe="the window listens for its loss"
+    state "Published" observe="requests go to it"
+    state "Connected" terminal=#true observe="the window says connected"
+    state "Replacing" terminal=#true observe="dropped; the reconnect makes another"
+    instance "bridge"
+
+    action "listens" {
+        move from="Made" to="Listening"
+        roles "window"
+    }
+    action "publishes" {
+        move from="Listening" to="Published"
+        roles "window"
+    }
+    action "asksAndItLives" description="connected" {
+        move from="Published" to="Connected"
+        roles "window"
+        requires "link is Open" bound=#true
+    }
+    action "asksAndItEnded" description="a loss like any other" {
+        move from="Published" to="Replacing"
+        roles "window"
+        requires "link is Ended" bound=#true
+    }
+}
+
+invariant "no-dead-bridge-is-kept" "bridge is Connected => link is Open"

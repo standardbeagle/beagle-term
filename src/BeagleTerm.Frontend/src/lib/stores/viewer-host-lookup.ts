@@ -12,7 +12,10 @@ import type { ProcessSource } from '$lib/types/desktop';
 
 export const liveViewerHosts: ViewerHostLookup = {
   isLive: (id) => sessionManagerStore.getSessionManager(id)?.state === 'connected',
-  hostKeyOf: (source) => (!source || source.kind === 'local' || !source.uri ? undefined : connectionKeyFromUri(source.uri)),
+  // A remote host whose key is not known yet (psremote:// before its first connect) is keyed by its URI, which no
+  // session matches, so the viewer waits. "No key" would mean this machine, where the same path is another file.
+  hostKeyOf: (source) => (!source || source.kind === 'local' || !source.uri
+    ? undefined : connectionKeyFromUri(source.uri) ?? source.uri),
   liveOn: (hostKey) => sessionManagerStore.managersOn(hostKey).find((m) => m.state === 'connected')?.id,
   hostLabel: (hostKey) => hostLabelOf(hostKey, sessionManagerStore.managersOn(hostKey)[0]?.hostLabel)
 };

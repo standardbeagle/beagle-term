@@ -86,6 +86,100 @@ describe('editor owner binding', () => {
     editRounds.reset();
   });
 
+  it('ends the round when the user opens another file over it, or its program waits for good', async () => {
+    const { editRounds } = await import('./edit-rounds.svelte');
+    editRounds.reset();
+    const answered = vi.fn(async () => null);
+    editRounds.useAnswerer(answered);
+    editRounds.restore('a', '/round.md', { postId: 'post-9', hostKey: 'local', roundId: 'e_x', path: '/round.md', saved: false });
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('a');
+    manager.openEditor(overlay, '/round.md', { ownerProcessId: 'pa' });
+    expect(answered).not.toHaveBeenCalled();
+
+    manager.openEditor(overlay, '/plain.md', { ownerProcessId: 'pa' });
+
+    expect(answered).toHaveBeenCalledTimes(1);
+    expect(answered).toHaveBeenCalledWith(expect.objectContaining({ roundId: 'e_x' }), expect.anything());
+    editRounds.reset();
+  });
+
+  it('a round for the same path on another host is not ended by the file it replaces', async () => {
+    const { editRounds } = await import('./edit-rounds.svelte');
+    editRounds.reset();
+    const answered = vi.fn(async () => null);
+    editRounds.useAnswerer(answered);
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('a');
+    manager.openEditor(overlay, '/etc/hosts', { ownerProcessId: 'pa' });
+    // As editRounds.open does: linked first, so that the row the editor records carries it.
+    editRounds.restore('a', '/etc/hosts', { postId: 'post-9', hostKey: 'host-b', roundId: 'e_x', path: '/etc/hosts', saved: false });
+
+    manager.openEditor(overlay, '/etc/hosts', { ownerProcessId: 'pb', forRound: true });
+
+    expect(answered).not.toHaveBeenCalled();
+    expect(editRounds.answers('a', '/etc/hosts')).toBe(true);
+    editRounds.reset();
+  });
+
+  it('keeps the unsaved edits of one path on two hosts apart', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('a');
+    manager.openEditor(overlay, '/x', { ownerProcessId: 'pa' });
+    manager.updateEditorBuffer(overlay, 'typed on a', true);
+    manager.openEditor(overlay, '/x', { ownerProcessId: 'pb' });
+    expect(overlay.editorDirty).toBe(false);
+    manager.updateEditorBuffer(overlay, 'typed on b', true);
+    manager.openEditor(overlay, '/x', { ownerProcessId: 'pa' });
+    expect(overlay.editorContent).toBe('typed on a');
+    manager.openEditor(overlay, '/x', { ownerProcessId: 'pb' });
+    expect(overlay.editorContent).toBe('typed on b');
+  });
+
+  it('an editor whose process is gone keeps its edits for the host they were made on', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('a');
+    const identity = { resolvedPath: '/x', baseVersion: 'v1', textEncoding: 'utf-8', newline: 'lf', hostKey: 'host-a' };
+    manager.openEditor(overlay, '/x', { ownerProcessId: 'gone', identity });
+    manager.updateEditorBuffer(overlay, 'typed on a', true);
+    manager.openEditor(overlay, '/x', { ownerProcessId: 'pb' });
+    expect(overlay.editorContent).toBeNull();
+    manager.openEditor(overlay, '/x', { ownerProcessId: 'pa' });
+    expect(overlay.editorContent).toBe('typed on a');
+  });
+
+  it('the same file opened again through its gone process stays, and the program waiting for it still waits', async () => {
+    const { editRounds } = await import('./edit-rounds.svelte');
+    editRounds.reset();
+    const answered = vi.fn(async () => null);
+    editRounds.useAnswerer(answered);
+    editRounds.restore('a', '/x', { postId: 'post-9', hostKey: 'host-a', roundId: 'e_x', path: '/x', saved: false });
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('a');
+    const identity = { resolvedPath: '/x', baseVersion: 'v1', textEncoding: 'utf-8', newline: 'lf', hostKey: 'host-a' };
+    manager.openEditor(overlay, '/x', { ownerProcessId: 'gone', identity });
+    manager.updateEditorBuffer(overlay, 'typed', true);
+    manager.openEditor(overlay, '/x', { ownerProcessId: 'gone' });
+    expect(answered).not.toHaveBeenCalled();
+    expect(overlay.editorContent).toBe('typed');
+    expect(overlay.editorDirty).toBe(true);
+    editRounds.reset();
+  });
+
+  it('asked without a host, never picks one of two hosts\' drafts', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('a');
+    for (const owner of ['pa', 'pb']) {
+      manager.openEditor(overlay, '/x', { ownerProcessId: owner });
+      manager.updateEditorBuffer(overlay, `typed through ${owner}`, true);
+    }
+    manager.openEditor(overlay, '/y', { ownerProcessId: 'pa' });
+    manager.openEditor(overlay, '/x', { ownerProcessId: 'gone' });
+    expect(overlay.editorContent).toBeNull();
+    manager.openEditor(overlay, '/x', { ownerProcessId: 'pb' });
+    expect(overlay.editorContent).toBe('typed through pb');
+  });
+
   it('does not carry a buffer to the same path on a different host', () => {
     const manager = createOverlayManager(() => {});
     const overlay = manager.getOrCreateOverlay('a');

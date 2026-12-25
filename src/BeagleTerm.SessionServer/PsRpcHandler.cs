@@ -79,12 +79,13 @@ internal sealed class PsRpcHandler : RpcHandlerBase
     /// <summary>
     /// The guard <c>sm.exec</c> / <c>sm.cancel</c> / <c>sm.stop</c> apply, for the <c>ps.*</c>
     /// methods that change a session: another live window's manager is refused (its holder id in
-    /// the error data, for an informed <c>force</c>); a DETACHED one has no holder.
+    /// the error data, for an informed <c>force</c>); a DETACHED one has no holder,
+    /// unless it is kept for the window after a live upgrade.
     /// </summary>
     private static Task<bool> RefuseIfForeignAsync(ServerClient client, JsonRpcRequest request,
         SessionManagerInstance sm, CancellationToken cancellationToken)
         => OwnershipGuard.RefuseIfForeignAsync(client, request,
-            sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken);
+            sm.GuardedBy, cancellationToken);
 
     /// <summary>
     /// Session manager to answer a ROUTING question in. Routing is a Get-Command lookup, so it
@@ -355,8 +356,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                 // not the user's command: its text is the SDK's (server, user, WinRM internals).
                 ServerLog.Log($"{context}: remoting transport fault: {ex.GetType().Name}: {ex.Message}");
                 return RemoteLinkLost;
-            case System.Management.Automation.RuntimeException:
-                return ex.Message;
+            case System.Management.Automation.RuntimeException refused:
+                return Policy.PowerShellBlock.WithExplanation(ex.Message, refused.ErrorRecord);
             case RunspaceBusyException:
                 return RunspaceBusyException.UserMessage;
             case BeagleTerm.PowerShell.Remoting.PsRemoteException:

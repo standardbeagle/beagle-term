@@ -16,7 +16,7 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
     public GitHubRepos GitHub { get; } = new(cli ?? new GitHubCli(), time);
     public WorktrackTasks Tasks { get; } = new(worktrack ?? new WorktrackCli(), time);
 
-    /// <summary>The projects this host knows; wired by the daemon.</summary>
+    /// <summary>The projects this host lists (<see cref="ProjectOffer"/>), the same for every answer; wired by the daemon.</summary>
     internal Func<IReadOnlyList<ProjectEntry>> Projects { get; init; } = () => [];
     /// <summary>Every live terminal of this host and where it stands, its repository in error where that did not answer; wired by the daemon.</summary>
     internal Func<CancellationToken, Task<IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)>>> Everywhere { get; init; } =

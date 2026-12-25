@@ -31,11 +31,13 @@ internal sealed partial class FleetRpcHandler
         {
             case "fleet.allocation":
                 // {since, instanceId}: the revision a reader that takes steps already holds. {watching: false}: a window that only shows the fleet in passing.
+                // {looking: false}: one nobody has touched for a while.
                 if (alloc.Aggregates)
                 {
                     long? since = request.GetParam("since") is { ValueKind: JsonValueKind.Number } n && n.TryGetInt64(out var rev) ? rev : null;
                     await client.ReplyAsync(request, alloc.SnapshotSince(since, request.GetStringParam("instanceId"),
-                        watching: request.GetParam("watching") is not { ValueKind: JsonValueKind.False }), ct);
+                        watching: request.GetParam("watching") is not { ValueKind: JsonValueKind.False },
+                        looking: request.GetParam("looking") is not { ValueKind: JsonValueKind.False }), ct);
                 }
                 else await ForwardFromHereAsync(client, request, method, needsHolder: false, ct);
                 return;
@@ -173,7 +175,7 @@ internal sealed partial class FleetRpcHandler
     {
         var pid = CallerIdentity.Of(client, request).ProcessId;
         if (pid is null) return Task.CompletedTask;
-        _forwardedReserves.TryRemove(pid, out _);
+        // Not forgotten: a reservation asked for meanwhile is still the exit's to end, and ending none is harmless.
         return ForwardAsync("fleet.unreserve", new System.Text.Json.Nodes.JsonObject { ["all"] = true }, pid, _nameOf(pid),
             ForwardTimeout, CancellationToken.None);
     }
@@ -212,8 +214,24 @@ internal sealed partial class FleetRpcHandler
             AgentLabel: EventTypes.Bound(request.GetStringParam("agentLabel") ?? who.Name, 64),
             Parent: EventTypes.Bound(request.GetStringParam("parent"), 128),
             Ttl: TtlOf(request));
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("fleet.reserve.proven");
+#endif
         var (hold, error) = alloc.Holds.Start(spec);
         if (hold is null) { await FailAsync(client, request, error ?? "failed", ct); return; }
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("fleet.reserve.started");
+#endif
+        // As for a lease: the holder was proven live before the hold existed, and an exit in between ended every hold it
+        // had, none yet. A reservation has no TTL of its own, so this one kept the machine's room until the daemon ended.
+        // One that a window passed on for another host's terminal has nobody to answer to once that window is gone.
+        var holderGone = holder is { Host: FleetHolder.LocalHost } ? !_isLive(holder.ProcessId) : client.DisconnectCleanupStarted;
+        if (holderGone)
+        {
+            alloc.Holds.Release(hold.Id, holder is { Host: FleetHolder.LocalHost } ? "holder-exited" : "window-closed");
+            await FailAsync(client, request, "no-identity", ct);
+            return;
+        }
 
         if (request.GetParam("wait") is { ValueKind: JsonValueKind.True })
         {

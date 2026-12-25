@@ -1,7 +1,7 @@
 // A running inline terminal block carries the grip and the × a tile has (#169); a browser page
 // beside it closes without rearranging anything else (#166).
 import {installCursor, openApp, runCommand, newDesktop, showDesktop, clickOn, spotlight, say} from '../../lib/beagle.mjs';
-import {beaglectl, stackSpawn, bridgeLoopback} from '../../lib/stack.mjs';
+import {bctl, stackSpawn, bridgeLoopback} from '../../lib/stack.mjs';
 
 const ACTIVE = '.desktop-content:not(.hidden) ';
 const page_ = (title, body, bg) => `printf '%s' '<!doctype html><meta charset=utf-8><title>${title}</title><body style="font:20px system-ui;background:${bg};color:#e8eef6;padding:36px"><h1>${title}</h1>${body}</body>'`;
@@ -47,7 +47,7 @@ export default async (d) => {
   // A page beside the shell, closed with its ✕: the rest stays exactly where it was.
   for (const f of ['status.html', 'docs.html']) {
     await showDesktop(page, desk);
-    await beaglectl('open', '--panel', '--new', `http://127.0.0.1:8099/${f}`).catch((e) => console.log('  inline: open:', e.message));
+    await bctl('open', '--panel', '--new', `http://127.0.0.1:8099/${f}`).catch((e) => console.log('  inline: open:', e.message));
     await page.waitForTimeout(2000);
   }
   const panels = page.locator(`${ACTIVE}[data-testid="browser-panel"]:visible`);

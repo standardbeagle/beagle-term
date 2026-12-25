@@ -26,6 +26,7 @@
   import { noteCompaction, readAcpCompaction } from '$lib/utils/chat-compaction';
   import { userChunkText, withUserChunk } from '$lib/utils/acp-user-chunk';
   import AiChat from '$lib/components/AiChat.svelte';
+  import { putBackUnsent } from '$lib/utils/put-back-unsent';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import { noteHeldDropped, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
@@ -487,8 +488,8 @@
     sendAttach(sessionId, takeover) {
       reattachFailure = null;
       kept.lastReplayedPermission = null;
-      // The host answers a retry that overlaps its first replay without replaying again, and a
-      // retry goes out under a fresh id, so the slow first attempt cannot bind this chat either.
+      // The host answers every attach with the whole conversation. A retry goes out under a fresh id, so
+      // only its own answer binds, and the slow first one's replay is not shown as well.
       send('acp:attach', {
         sessionId, correlationId: session.correlationId, sessionManagerId,
         // Only ever the holder a refusal named, after the user chose to displace it.
@@ -530,7 +531,8 @@
   }, {
     // The chat's session, read at each use: the start in flight is the session's, not this mount's.
     get pendingStart() { return session.pendingStart; },
-    set pendingStart(v) { session.pendingStart = v; }
+    set pendingStart(v) { session.pendingStart = v; },
+    get replacedAttempts() { return session.replacedAttempts; }
   });
 
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
@@ -541,8 +543,8 @@
       // to a retried attach whose first answer arrived after all — binding again would re-record
       // the attachment and re-run the initial prompt. The recovered transcript this chat replaced
       // is closed in the same step this chat's own record is written below, so a reload never
-      // restores both.
-      if (!lifecycle.bind(payload.correlationId, payload.sessionId)) return;
+      // restores both — unless the agent refused to resume it, when it is the only copy and stays.
+      if (!lifecycle.bind(payload.correlationId, payload.sessionId, contextRestored(payload) === false)) return;
       kept.permission = parseAcpPermission(payload.permission);
       if (payload.queues === true) kept.queueSupported = true;
       bindCreated(payload.sessionId);
@@ -839,6 +841,7 @@
           activity.noteUserResponded();
           if (sess.isProcessing) sess.updateStatus('Responding...', sess.lastResponse);
         }
+        if (kept.answeredPermission?.requestId === payload.requestId) kept.answeredPermission = null;
         if (kept.lastReplayedPermission?.requestId === payload.requestId) kept.lastReplayedPermission = null;
       });
     });
@@ -1012,10 +1015,11 @@
     });
     const unsubResolved = lifecycle.on<{ sessionId: string; requestId?: string }>('acp:permissionResolved', (payload) => {
       if (payload.sessionId !== sess.sessionId || !payload.requestId) return;
+      // Answered: a refusal of this window's own answer that comes after this must not ask it again.
+      if (kept.answeredPermission?.requestId === payload.requestId) kept.answeredPermission = null;
       if (kept.pendingPermission?.requestId !== payload.requestId) return;
       flushSync(() => {
         kept.pendingPermission = null;
-        kept.answeredPermission = null;
         activity.noteUserResponded();
         sess.isProcessing = true;
         sess.updateStatus('Responding...', sess.lastResponse);
@@ -1024,6 +1028,7 @@
 
     const unsubError = lifecycle.on<{ sessionId?: string | null; error: string; correlationId?: string; requestId?: string }>('acp:error', (payload) => {
       if (!sess.isOurReply(payload, attachSessionId)) return;
+      if (lifecycle.refusesAnotherAttempt(payload.correlationId)) return;
       const unbound = !sess.sessionId;
       let heldOffer: typeof reattachFailure = null;
 
@@ -1041,10 +1046,11 @@
 
       // The answer to the prompt the user just dismissed did not land. Put the question back —
       // re-answerable, or dismissable if the request is gone for good — instead of letting it
-      // vanish while the agent may still be blocked on it.
-      const failedAnswer = payload.requestId && kept.answeredPermission?.requestId === payload.requestId
+      // vanish while the agent may still be blocked on it. Never over a question asked since: that one waits.
+      const answered = payload.requestId && kept.answeredPermission?.requestId === payload.requestId
         ? kept.answeredPermission : null;
-      if (failedAnswer) kept.answeredPermission = null;
+      if (answered) kept.answeredPermission = null;
+      const failedAnswer = kept.pendingPermission ? null : answered;
 
       // flushSync: appends an error message from a WS handler — paint now.
       flushSync(() => {
@@ -1062,7 +1068,7 @@
           reattachFailure = heldOffer;
         }
         sess.updateStatus(
-          failedAnswer ? 'Permission requested...' : heldOffer?.actionLabel ? 'Open in another window' : 'Error',
+          failedAnswer || kept.pendingPermission ? 'Permission requested...' : heldOffer?.actionLabel ? 'Open in another window' : 'Error',
           sess.lastResponse);
         sess.messages = [...sess.messages, {
           id: crypto.randomUUID(),
@@ -1165,7 +1171,8 @@
     });
 
     // A restart of a recovered chat (the overlay stamps the chat it replaced on `init`). Only
-    // while this chat is still to be created: once bound, the replaced one is already closed.
+    // while this chat is still to be created: once bound, the replaced one is closed, or, when the agent
+    // refused to go on with it, left alone.
     const restartOf = sess.init?.restartOf;
     lifecycle.setSuperseded(!sess.sessionId && !attachSessionId && typeof restartOf === 'string' && restartOf
       ? restartOf : null);
@@ -1185,8 +1192,13 @@
     } else if (sess.pendingStart?.kind === 'answered') {
       // This chat's create was answered while it was unmounted: the agent is running and already
       // recorded on the desktop (recordUnmountedBinding). Bind it now — never create again.
+      const { resumeRefused } = sess.pendingStart;
       const sessionId = lifecycle.takeAnswered();
-      if (sessionId) bindCreated(sessionId);
+      if (sessionId) {
+        bindCreated(sessionId);
+        // The answer itself is gone with the unmounted chat; what it said about the resume is not.
+        if (resumeRefused) showContinued(sess, { contextRestored: false });
+      }
     } else if (lifecycle.resumePending()) {
       // Remounted while this chat's own create or attach is still out: wait for ITS answer.
       // Sending it again started a second agent that nothing would ever close.
@@ -1255,7 +1267,7 @@
   /** Enter while a turn runs (queue), or Ctrl+Enter (Interrupt & send). A refused one goes back in the composer. */
   async function handleQueueMessage(sess: AiChatSession, content: string, interrupt: boolean) {
     const ok = await queueOp({ op: interrupt ? 'interrupt' : 'add', text: content });
-    if (!ok && !sess.inputValue) sess.inputValue = content;
+    if (!ok) putBackUnsent(sess, content);
   }
 </script>
 

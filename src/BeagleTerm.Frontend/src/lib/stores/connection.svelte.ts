@@ -50,6 +50,8 @@ export type ConnectionFailureReason =
   | 'configinvalid'
   /** The host's session data is from a newer BeagleTerm — update this app; Replace cannot help. */
   | 'serverdatanewer'
+  /** The session server can't open its file there now (held, not writable, disk full); it is tried again. */
+  | 'serverdataunavailable'
   /** The user disconnected the host; connects are refused until they press Reconnect. */
   | 'detachedbyuser'
   /** WSL on this computer: not installed, hung, a service error code, or no such distro (WslHealth). */
@@ -345,10 +347,17 @@ function createConnectionStore() {
   }
 
   /**
-   * Request a manual reconnect for a connectionKey.
+   * Request a manual reconnect for a connectionKey. Answers whether the backend had anything to retry.
    */
-  function reconnect(connectionKey: string): void {
-    send('connection:reconnect', { connectionKey });
+  async function reconnect(connectionKey: string): Promise<boolean> {
+    askedAgain(connectionKey);
+    const r = await tryRequest<{ triggered?: boolean }>('connection:reconnect', { connectionKey });
+    return r.ok && r.value?.triggered === true;
+  }
+
+  /** The host is asked for again: a Cancel still waiting to be confirmed no longer ends it (reconnect-after-cancel). */
+  function askedAgain(connectionKey: string): void {
+    clearCancelTimer(connectionKey);
   }
 
   /** The older-server notice for a key, if its connection kept one. */
@@ -535,16 +544,21 @@ function createConnectionStore() {
     send('workspace:cancel', { connectionKey });
     // The badge is driven only by the backend's stateChanged. If the cancel is never confirmed
     // (the host or the bridge has stopped answering), the user's Cancel must still end it here.
-    const timer = setTimeout(() => {
-      cancelTimers.delete(timer);
+    clearCancelTimer(connectionKey);
+    cancelTimers.set(connectionKey, setTimeout(() => {
+      cancelTimers.delete(connectionKey);
       settleInProgress(connectionKey, 'cancelled', 'Cancelled — the host did not confirm.');
-    }, CANCEL_CONFIRM_MS);
-    cancelTimers.add(timer);
+    }, CANCEL_CONFIRM_MS));
   }
 
   /** How long a Cancel waits for the backend's Failed(cancelled) before settling the badge itself. */
   const CANCEL_CONFIRM_MS = 10_000;
-  const cancelTimers = new Set<ReturnType<typeof setTimeout>>();
+  const cancelTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function clearCancelTimer(connectionKey: string): void {
+    clearTimeout(cancelTimers.get(connectionKey));
+    cancelTimers.delete(connectionKey);
+  }
 
   /**
    * Ends an in-progress (connecting / reconnecting) badge locally, for `connectionKey` or for all.
@@ -580,6 +594,7 @@ function createConnectionStore() {
         // Nothing reports on a connect to this page once the link is down: a "Connecting..."
         // badge would otherwise spin until the next stateChanged, which may never come.
         if (change.status === 'disconnected') {
+          for (const key of [...cancelTimers.keys()]) clearCancelTimer(key);
           settleInProgress(null, 'disconnected', 'The link to the backend dropped during the connect.');
         }
         if (change.status === 'connected' && change.reconnected) void readDisconnects();
@@ -589,6 +604,8 @@ function createConnectionStore() {
     unsubscribes.push(
       on<ConnectionStateChangedPayload>('connection:stateChanged', (payload) => {
         if (payload.disconnectId) heardDisconnect(payload.connectionKey, payload.disconnectId);
+        // The attempt a Cancel was about is over: the timer would end the next one.
+        if (payload.state !== 'connecting' && payload.state !== 'reconnecting') clearCancelTimer(payload.connectionKey);
         flushSync(() => {
           const now = Date.now();
           const newStates = new Map(connectionStates);
@@ -696,7 +713,7 @@ function createConnectionStore() {
       unsub();
     }
     unsubscribes = [];
-    for (const timer of cancelTimers) clearTimeout(timer);
+    for (const timer of cancelTimers.values()) clearTimeout(timer);
     cancelTimers.clear();
     connectionStates = new Map();
     olderServers = new Map();
@@ -788,6 +805,7 @@ function createConnectionStore() {
     getDesktopWorstState,
     desktopHasRemoteProcesses,
     reconnect,
+    askedAgain,
     disconnect,
     cancelReconnect,
     cancelConnect,
@@ -831,6 +849,8 @@ export function formatFailureReason(state: ConnectionState): string {
       return err || 'The SSH config for this host could not be applied';
     case 'serverdatanewer':
       return err || 'This host has session data from a newer BeagleTerm — update this app to connect';
+    case 'serverdataunavailable':
+      return err || 'BeagleTerm can\'t open the file with your desktops on this host';
     case 'detachedbyuser':
       return err || 'You disconnected this host — reconnect it to use it again';
     case 'wslnotinstalled':
