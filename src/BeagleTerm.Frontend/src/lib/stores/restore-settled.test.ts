@@ -189,11 +189,14 @@ describe('window.__beagleRestoreSettled', () => {
 
   it('a cleanup drops the liveness list still out: nothing acts on it later', async () => {
     vi.useFakeTimers();
+    const listeners = () => handlers.get('sm:complete')?.size ?? 0;
+    const before = listeners();
     desktopStore.initialize();
     emit('sm:active-list', { sessionManagers: [] });
     const [req] = sent('desktop:restore');
     emit('desktop:restored', { correlationId: req.correlationId, desktops: [desktopWithInlinePty()] });
     await vi.advanceTimersByTimeAsync(0);
+    expect(sent('sm:get-history').length, 'the history is asked for too, with a listener beside it').toBeGreaterThan(0);
     const lists = sent('sm:list-processes').map((p) => p.correlationId);
     expect(lists.length).toBeGreaterThan(0);
     vi.mocked(sessionManagerStore.disconnect).mockClear();
@@ -202,10 +205,30 @@ describe('window.__beagleRestoreSettled', () => {
     desktopStore.cleanup();
     expect(sent('rpc:cancel').map((p) => p.correlationId), 'the requests are ended, not only ignored')
       .toEqual(expect.arrayContaining(lists));
+    expect(listeners(), 'the history request leaves no listener').toBe(before);
     expect(restoreSettled.settled, 'its work is over with the layout').toBe(true);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(reported).not.toHaveBeenCalled();
     expect(sessionManagerStore.disconnect).not.toHaveBeenCalled();
+    reported.mockRestore();
+  });
+
+  it.each(['answered', 'refused'])('a connect %s after a cleanup starts nothing', async (how) => {
+    const connect = deferred<{ sessionManagerId: string }>();
+    mockCreateSessionManager.mockReturnValueOnce(connect.promise);
+    desktopStore.initialize();
+    emit('sm:active-list', { sessionManagers: [] });
+    const [req] = sent('desktop:restore');
+    emit('desktop:restored', { correlationId: req.correlationId, desktops: [desktopWithInlinePty()] });
+    const reported = vi.spyOn(restoreStatus, 'reportConnectFailure');
+
+    desktopStore.cleanup();
+    mockSend.mockClear();
+    if (how === 'answered') connect.resolve({ sessionManagerId: 'sm-1' });
+    else connect.reject(new Error('no daemon'));
+    await drain();
+    expect(mockSend.mock.calls.map((c) => c[0])).toEqual([]);
+    expect(reported).not.toHaveBeenCalled();
     reported.mockRestore();
   });
 
