@@ -46,8 +46,15 @@ internal sealed class ProjectRpcHandler : RpcHandlerBase
     public ProjectRpcHandler(ProjectRegistry? registry = null)
     {
         Registry = registry ?? new ProjectRegistry(null);
-        Registry.Changed = e => Broadcast("project.changed", new { project = ProjectRegistry.Wire(e) });
-        Registry.Removed = (key, reason) => Broadcast("project.removed", new { key, reason });
+        // As it stands when it is said: another client may have changed or forgotten it since.
+        Registry.Changed = e => Announcements.Say(() =>
+        {
+            if (Registry.Get(e.Key) is { } now) Broadcast("project.changed", new { project = ProjectRegistry.Wire(now) });
+        });
+        Registry.Removed = (key, reason) => Announcements.Say(() =>
+        {
+            if (Registry.Get(key) is null) Broadcast("project.removed", new { key, reason });
+        });
         Register("project.identify", RpcWork.Plumbing, HandleIdentify);
         Register("project.list", RpcWork.Plumbing, HandleList);
         Register("project.pin", RpcWork.Plumbing, HandlePin);
@@ -76,6 +83,8 @@ internal sealed class ProjectRpcHandler : RpcHandlerBase
     internal void CleanupClient(string clientId) => _subscribers.TryRemove(clientId, out _);
 
     internal int SubscriberCountForTest => _subscribers.Count;
+
+    internal Announcements Announcements { get; } = new("projects");
 
     private void Broadcast(string method, object payload)
     {

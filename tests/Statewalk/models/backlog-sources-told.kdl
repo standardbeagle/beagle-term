@@ -1,0 +1,107 @@
+// The list of a backlog's sources as windows are told it (BacklogRpcHandler.BroadcastSources). A pull that changed nothing is not worth a
+// word, so the daemon keeps what it said last and does not say the same again. What it said last was said to whoever listened then:
+// a window that came later has not heard it, and read a list of its own as it came.
+//
+// Kept too long, the last word silences a real change: the last window heard "none" and left, a source was added while nobody
+// listened, the next window read it, and when the source was removed the daemon had said "none" before and kept quiet. The window
+// showed a source that did not exist until it was reloaded.
+//
+// The protection: the last word is forgotten when a change finds nobody listening, and when a window comes.
+//
+// Safety: once a change was announced, a window that listens shows the list as it is (`a-source-there-is-listed`,
+// `a-source-gone-is-not-listed`).
+//
+// Driven with no pause point: the sources' own word Changed waits in the driver until the step that says it.
+model "backlog-sources-told"
+fixture "a-backlog-nobody-watches"
+
+actor "daemon" role="daemon"
+
+machine "Source" {
+    state "None" initial=#true terminal=#true observe="the backlog has no source"
+    state "There" terminal=#true observe="the backlog has a source"
+    instance "source"
+
+    action "adds" environment=#true description="a source is added" {
+        move from="None" to="There"
+        roles "daemon"
+        requires "change is Quiet" bound=#true
+        effect instance="change" from="Quiet" to="Made"
+    }
+    action "removes" environment=#true description="the source is removed" {
+        move from="There" to="None"
+        roles "daemon"
+        requires "change is Quiet" bound=#true
+        effect instance="change" from="Quiet" to="Made"
+    }
+}
+
+machine "Change" {
+    state "Quiet" initial=#true terminal=#true observe="every change was announced"
+    state "Made" observe="the sources have changed, and nobody was told"
+    instance "change"
+
+    action "saidThere" environment=#true description="the windows are told of the source" {
+        move from="Made" to="Quiet"
+        roles "daemon"
+        requires "source is There and not (window is Away)" bound=#true
+        effect instance="last" from="Nothing" to="There"
+        effect instance="last" from="None" to="There"
+        effect instance="window" from="SeesNone" to="SeesIt"
+    }
+    action "saidNone" environment=#true description="the windows are told that there is no source" {
+        move from="Made" to="Quiet"
+        roles "daemon"
+        requires "source is None and not (window is Away)" bound=#true
+        effect instance="last" from="Nothing" to="None"
+        effect instance="last" from="There" to="None"
+        effect instance="window" from="SeesIt" to="SeesNone"
+    }
+    action "saidToNobody" environment=#true description="nobody listens: the last word is forgotten" {
+        move from="Made" to="Quiet"
+        roles "daemon"
+        requires "window is Away" bound=#true
+        effect instance="last" from="None" to="Nothing"
+        effect instance="last" from="There" to="Nothing"
+    }
+}
+
+machine "Last" {
+    state "Nothing" initial=#true terminal=#true observe="the daemon keeps no last word"
+    state "None" terminal=#true observe="its last word: there is no source"
+    state "There" terminal=#true observe="its last word: there is a source"
+    instance "last"
+}
+
+machine "Window" {
+    state "Away" initial=#true terminal=#true observe="no window listens"
+    state "SeesNone" terminal=#true observe="a window listens, and lists no source"
+    state "SeesIt" terminal=#true observe="a window listens, and lists the source"
+    instance "window"
+
+    action "comesToNone" environment=#true description="a window comes, and reads that there is no source" {
+        move from="Away" to="SeesNone"
+        roles "daemon"
+        requires "source is None" bound=#true
+        effect instance="last" from="None" to="Nothing"
+        effect instance="last" from="There" to="Nothing"
+    }
+    action "comesToIt" environment=#true description="a window comes, and reads the source" {
+        move from="Away" to="SeesIt"
+        roles "daemon"
+        requires "source is There" bound=#true
+        effect instance="last" from="None" to="Nothing"
+        effect instance="last" from="There" to="Nothing"
+    }
+    action "leavesNone" environment=#true description="the window leaves" {
+        move from="SeesNone" to="Away"
+        roles "daemon"
+    }
+    action "leavesIt" environment=#true description="the window leaves" {
+        move from="SeesIt" to="Away"
+        roles "daemon"
+    }
+}
+
+invariant "a-source-there-is-listed" "(source is There and change is Quiet) => not (window is SeesNone)"
+invariant "a-source-gone-is-not-listed" "(source is None and change is Quiet) => not (window is SeesIt)"
