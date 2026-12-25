@@ -265,11 +265,35 @@ describe('what belongs to a piece, corrected', () => {
     expect(changes().slice(1).map((c) => `${c.hostKey} ${c.piece}`)).toEqual(['near branch:y', 'near branch:x', 'far branch:x']);
   });
 
-  it('by half on a host is not said to be left as it is', async () => {
+  it('is not taken from where it was put while it may have been taken out where it was', async () => {
     await show(scenes.normal());
     hosts(new Set(['near branch:x']));
     expect(await pieceCorrections.correct('x', [step('near', 'branch:y', true), step('near', 'branch:x', false)], [], 'Moved.')).toBe(false);
-    expect(pieceCorrections.undoable).toMatchObject({ can: true, text: expect.stringMatching(/^Moved\. An answer from .*near.* did not come, so Undo may not put everything back there\.$/) });
+    expect(pieceCorrections.undoable).toMatchObject({ can: false, text: expect.stringMatching(/^Moved\. An answer from .*near.* did not come, so it is not known whether it was taken out there\. Take back by hand what should not hold\.$/) });
+    world.asked = [];
+    expect(await pieceCorrections.undo()).toBe(false);
+    expect(changes()).toEqual([]);
+    // The second try is answered: all of it has a way back now.
+    hosts(new Set());
+    expect(await pieceCorrections.correct('x', [step('near', 'branch:y', true), step('near', 'branch:x', false)], [], 'Moved.')).toBe(true);
+    expect(pieceCorrections.undoable).toEqual({ can: true, text: 'Moved.' });
+  });
+
+  it('goes on being undone where it was left, once one host has it back', async () => {
+    await show(scenes.normal());
+    const silent = new Set<string>();
+    hosts(silent);
+    // Two have the piece it leaves, a third the piece it goes to.
+    await pieceCorrections.correct('x', [step('third', 'branch:y', true), step('near', 'branch:x', false), step('far', 'branch:x', false)], [], 'Moved.');
+    silent.add('far branch:x').add('third branch:y');
+    expect(await pieceCorrections.undo()).toBe(false);
+    silent.delete('third branch:y');
+    world.asked = [];
+    expect(await pieceCorrections.undo()).toBe(false);
+    expect(changes().map((c) => `${c.hostKey} ${c.piece}`)).toEqual(['far branch:x', 'third branch:y']);
+    silent.clear();
+    expect(await pieceCorrections.undo()).toBe(true);
+    expect(pieceCorrections.undoable).toBeNull();
   });
 
   it('is not taken from where it was put while no host has it back where it was', async () => {

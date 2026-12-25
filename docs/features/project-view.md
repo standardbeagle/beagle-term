@@ -298,7 +298,8 @@ alone, as the goals are, and is kept beside them in `goals.db`.
   the one it leaves. A pull request is corrected on every host that lists it. They are asked one after the other. A host that refuses keeps none of the
   others from it, and is named, as is one that gives no answer now. Undo puts back what was replaced, on
   every host that did it, also when one did it only on a second try. A host whose answer never came is named, and Undo leaves what it did not
-  answer to. A task goes out of the piece it was put with only once a host has it back in the one it left. It is not moved while
+  answer to. A task goes out of the piece it was put with only once a host has it back in the one it left, and there is no Undo where
+  the only answer to taking it out was lost. It is not moved while
   no host that answers has the piece it leaves. A paired device shows the corrections and changes none.
 
 ## Every project at once: `project.overview`
