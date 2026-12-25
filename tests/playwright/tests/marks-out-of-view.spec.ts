@@ -2,7 +2,8 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, runCommand, textarea, waitForSession } from '../fixtures';
+import { chmodSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { closeAllSessions, textarea, waitForSession } from '../fixtures';
 
 /**
  * A working mark that is scrolled out of view stands still (lib/utils/turn-in-view.ts) and costs no frames. What it
@@ -50,8 +51,9 @@ test('a mark out of view stands still, and is right in the first frame it is see
     await waitForSession(page, '/?auto-session');
     await setMotion(page, 'always');
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.motion), { timeout: 10_000 }).toBe('full');
-    const fake = `#!/bin/sh\nfor n in 1 2 3 4 5 6; do echo "line $n of $1"; done\nwhile :; do s=$(cat ${base}.$1 2>/dev/null || echo working); printf '\\033]7501;state=%s\\033\\\\' "$s"; sleep 0.5; done\n`;
-    await runCommand(page, `[IO.File]::WriteAllBytes('${base}', [Convert]::FromBase64String('${Buffer.from(fake).toString('base64')}')); chmod +x ${base}`);
+    const fake = `#!/bin/sh\nprintf '\\033]0;mark %s\\007' "$1"\nfor n in 1 2 3 4 5 6; do echo "line $n of $1"; done\nwhile :; do s=$(cat ${base}.$1 2>/dev/null || echo working); printf '\\033]7501;state=%s\\033\\\\' "$s"; sleep 0.5; done\n`;
+    writeFileSync(base, fake);
+    chmodSync(base, 0o755);
     const live = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
     // Which program each card is: its number, by the process the card shows.
     const programs = new Map<string, number>();
@@ -74,8 +76,14 @@ test('a mark out of view stands still, and is right in the first frame it is see
     // The last one starts to need the user while nobody can see its card.
     const last = (await cards(page)).at(-1)!;
     expect(last.inView).toBe(false);
-    await runCommand(page, `Set-Content -NoNewline ${base}.${programs.get(last.id)} 'blocked:kind=permission'`);
-    await expect.poll(async () => (await cards(page)).find((c) => c.id === last.id)?.state, { timeout: 15_000 }).toBe('needs-input');
+    writeFileSync(`${base}.${programs.get(last.id)}`, 'blocked:kind=permission');
+    try {
+      await expect.poll(async () => (await cards(page)).find((c) => c.id === last.id)?.state, { timeout: 15_000 }).toBe('needs-input');
+    } catch (e) {
+      const said = readdirSync('/tmp').filter((f) => `/tmp/${f}`.startsWith(`${base}.`)).map((f) => `${f}: ${readFileSync(`/tmp/${f}`, 'utf8')}`);
+      const names = await page.locator('aside.dock-sidebar .dock-card').evaluateAll((all) => all.map((c) => `${(c as HTMLElement).dataset.processId} ${c.getAttribute('aria-label')}`));
+      throw new Error(`${(e as Error).message}\nlast ${last.id}\nprograms ${JSON.stringify([...programs])}\n${said.join('\n')}\n${names.join('\n')}`);
+    }
     expect((await cards(page)).find((c) => c.id === last.id)!.inView, 'its card stays out of view').toBe(false);
 
     // Scrolled in: every painted frame from the first on says so, in colour and in words.
@@ -99,8 +107,8 @@ test('a mark out of view stands still, and is right in the first frame it is see
     expect((await cards(page)).some((c) => c.state === 'working' && !c.inView)).toBe(true);
   } finally {
     await setMotion(page, 'auto').catch(() => {});
-    await runCommand(page, `Remove-Item ${base}*`).catch(() => {});
     await ctx.close();
     await closeAllSessions();
+    for (const f of [base, ...Array.from({ length: CARDS }, (_, i) => `${base}.${i + 1}`)]) rmSync(f, { force: true });
   }
 });
