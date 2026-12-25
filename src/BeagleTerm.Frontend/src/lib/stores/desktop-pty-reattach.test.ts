@@ -367,10 +367,8 @@ describe('inline PTY reattach on restore', () => {
     // A tombstone renders where the terminal was. Keeping the record but showing nothing would
     // leave the pane silently missing, which is the behaviour this change exists to remove.
     const outputs = desktopStore.executionsForDesktop('d1').flatMap((e) => e.outputs);
-    const marker = outputs.find((o: any) => o.type === 'error');
-    expect(marker).toBeDefined();
-    expect((marker as any).message).toContain('session lost');
-    expect((marker as any).message).toContain('htop');
+    // Information, not an error: nothing failed. A command says that it was not run again.
+    expect(outputs).toEqual([{ type: 'info', message: 'Cut off, not run again: htop' }]);
     // ...and it is NOT a live terminal.
     expect(outputs.some((o: any) => o.type === 'pty')).toBe(false);
   });

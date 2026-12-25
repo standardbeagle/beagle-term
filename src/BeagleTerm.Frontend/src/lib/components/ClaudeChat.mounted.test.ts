@@ -235,7 +235,7 @@ describe('ClaudeChat whose daemon restarted', () => {
     const onRestart = vi.fn();
     await liveChat('proc-1', { onRestart, desktopId: 'desk-1' });
     // Cut off mid-turn, so it resumes by itself, once the read of its record has answered.
-    interrupt('proc-1', { continuable: { 'proc-1': { restart: true, continue: true } } });
+    interrupt('proc-1', { continuable: { 'proc-1': { restart: true, continue: true, back: 'conversation' } } });
     await settle();
     const [read] = sent('process:transcript');
     expect(onRestart).not.toHaveBeenCalled();
@@ -252,6 +252,26 @@ describe('ClaudeChat whose daemon restarted', () => {
     await settle();
     await settle();
     expect(onRestart).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['comes back as its conversation', { restart: true, continue: true, back: 'conversation' }, 1],
+    ['does not come back', { restart: false, continue: false, why: 'not-run-again', back: 'none' }, 0],
+    ['restarts, without saying what that means (an older one)', { restart: true, continue: true }, 0]
+  ])('with a resume record, the server says it %s', async (_what, verdict, resumes) => {
+    const onRestart = vi.fn();
+    await liveChat('proc-1', { onRestart, desktopId: 'desk-1' });
+    interrupt('proc-1', {
+      resumable: { 'proc-1': { argv: RECORD_ARGV, cwd: '/src', synthesized: true } }, continuable: { 'proc-1': verdict }
+    });
+    await settle();
+    const [read] = sent('process:transcript');
+    if (read) deliver('process:transcript:result', { correlationId: read.correlationId, result: { found: true, cwd: '/src' } });
+    await settle();
+    await settle();
+    expect(onRestart).toHaveBeenCalledTimes(resumes);
+    // Not by itself is still on offer.
+    if (!resumes) expect(host!.querySelector('[data-testid="restart-recovered"]')?.textContent?.trim()).toBe('Resume');
   });
 
   it('ignores an interruption of another process, and a reason that is not a restart', async () => {

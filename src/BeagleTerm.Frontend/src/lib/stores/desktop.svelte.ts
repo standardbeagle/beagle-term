@@ -1909,10 +1909,10 @@ function createDesktopStore() {
     completePtyExecution: (executionId, exitCode) => exec.completePtyExecution(executionId, exitCode, 'lost'),
     dropFromReverify: (sessionId) => restore.dropInlinePty(sessionId),
     forgetRecord: (sessionId) => forgetInlinePtySession(sessionId),
-    spawnInline: (ownerProcessId, commandLine, sessionManagerId, sessionId, choice) => {
+    spawnInline: (ownerProcessId, commandLine, sessionManagerId, sessionId, choice, byItself) => {
       const rec = sessionId ? restore.recordedPty(sessionId) : undefined;
       return restartInline(ownerProcessId, { command: commandLine, argv: rec?.argv, cwd: rec?.cwd,
-        ...(sessionId ? { continueOf: sessionId } : {}) }, sessionManagerId, choice);
+        ...(sessionId ? { continueOf: sessionId } : {}), ...(byItself ? { byItself } : {}) }, sessionManagerId, choice);
     },
     resumeInline: (ownerProcessId, cmd, sessionManagerId, sessionId) => resumeInline(ownerProcessId, cmd, sessionManagerId, sessionId),
     spawnTerminal: (ownerProcessId, label, info) => exec.createPtyExecutionForProcess(ownerProcessId, label, info),

@@ -359,9 +359,7 @@ describe('a daemon-restart tombstone can be cleared for good', () => {
 
     const tombstones = desktopStore.executionsForDesktop('d1').filter((e) => e.lostSessionId === 'p-top');
     expect(tombstones).toHaveLength(1);
-    expect(tombstones[0].outputs[0]).toMatchObject({ type: 'error' });
-    expect((tombstones[0].outputs[0] as { message: string }).message).toMatch(/session lost/i);
-    expect((tombstones[0].outputs[0] as { message: string }).message).toContain('top');
+    expect(tombstones[0].outputs[0]).toEqual({ type: 'info', message: 'Cut off, not run again: top' });
   });
 
   it('the tombstone carries the directory its record says the terminal ran in', async () => {

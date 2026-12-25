@@ -1051,6 +1051,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
    * desktop.svelte.ts), but there is nothing live to attach to, so without this the pane simply
    * would not appear and the loss would still be invisible in the place the user is looking. The
    * block is closed immediately — it is a record of something that ended, not a running terminal.
+   * Its line is information, not an error: nothing failed.
    */
   function createLostSessionExecution(
     processId: string,
@@ -1083,7 +1084,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       command,
       sessionId: ctx.getActiveSessionId() ?? '',
       startTime: now,
-      outputs: [{ type: 'error', message }],
+      outputs: [{ type: 'info', message }],
       lostSessionId,
       ...(where?.sessionManagerId ? { sessionManagerId: where.sessionManagerId } : {}),
       ...(where?.cwd ? { renderState: { cwd: where.cwd } } : {})
