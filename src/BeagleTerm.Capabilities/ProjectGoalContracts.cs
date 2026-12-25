@@ -198,7 +198,7 @@ public sealed record GoalHistoryResponse(
     [property: JsonPropertyName("versions")] IReadOnlyList<Goal> Versions,
     [property: JsonPropertyName("links")] IReadOnlyList<GoalLink> Links);
 
-/// <summary>What a change wrote, as this host has it now: what the window carries to the other hosts. Of the links the user's choice is the first; others are earlier ones of that piece whose time was wrong.</summary>
+/// <summary>What a change wrote, as this host has it now: what the window carries to the other hosts. Of the links the user's choice is the first; others are earlier ones whose time was wrong, of that piece or of work that shared a record's place with it.</summary>
 public sealed record GoalChange(
     [property: JsonPropertyName("goals")] IReadOnlyList<Goal> Goals,
     [property: JsonPropertyName("links")] IReadOnlyList<GoalLink> Links);

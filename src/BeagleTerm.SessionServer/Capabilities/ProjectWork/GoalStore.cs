@@ -339,7 +339,7 @@ internal sealed class GoalStore
     /// Those made while this host's clock was far ahead are no use to the others, which refuse them, and the new one would be none either.
     /// They are set back, in the order they had, as a new version: a host whose clock was as fast has them, and takes the new version over its copy.
     /// When they were made is not known, so they get the first times there are: with a later one they would win over what the user chose
-    /// elsewhere since.
+    /// elsewhere since. One that also says something of other work, which this choice is not about, is only just later than what it held over there.
     /// </para>
     /// </summary>
     /// <returns>The choice and what was set back for it; nothing where the piece was under no goal and is to be under none.</returns>
@@ -356,18 +356,32 @@ internal sealed class GoalStore
             throw new Refusal(GoalRefusals.Changed, "The goal of this work was changed meanwhile", link: shown ?? listed);
         if (mine is null) RoomForLink(db);
         var moment = Now;
-        var replaced = all.Where(l => l.Piece == piece || l.Piece == place || l.Now == piece || l.Now == place || at.Of(l.Piece, l.Now) == place).ToList();
-        var when = replaced.Where(l => !GoalRules.IsAhead(l.ChangedAt, moment)).Aggregate(moment, (latest, l) => Math.Max(latest, l.ChangedAt + 1));
+        // Everything that is shown where the new one will be, with its work or in the list, and whatever one that is set back is shown beside.
+        string Shown(GoalLink l) => at.Of(l.Piece, l.Now);
+        string Listed(GoalLink l) => l.Now ?? l.Piece;
+        string[] Names(GoalLink l) => [l.Piece, Listed(l), Shown(l)];
+        var listedAs = now ?? mine?.Now ?? piece;
+        HashSet<string> names = new([piece, place, listedAs], StringComparer.Ordinal);
+        List<GoalLink> touched;
+        do touched = all.Where(l => Names(l).Any(names.Contains)).ToList();
+        while (touched.Where(l => GoalRules.IsAhead(l, moment)).SelectMany(Names).Count(names.Add) > 0);
+        var timed = touched.Where(l => !GoalRules.IsAhead(l.ChangedAt, moment)).ToList();
         List<GoalLink> back = [];
         long next = 0;
-        foreach (var l in replaced.Where(l => l != mine && GoalRules.IsAhead(l, moment)).OrderBy(l => l.ChangedAt).ThenBy(l => l.Revision))
+        foreach (var l in touched.Where(l => l != mine && GoalRules.IsAhead(l, moment)).OrderBy(l => l.ChangedAt).ThenBy(l => l.Revision))
         {
             var seenThen = l.NowAt is { } nowAt && GoalRules.IsAhead(nowAt, moment) ? l with { NowAt = moment } : l;
-            back.Add(!GoalRules.IsAhead(l.ChangedAt, moment) ? seenThen : seenThen with
+            if (!GoalRules.IsAhead(l.ChangedAt, moment))
             {
-                Revision = l.Revision + 1, ChangedAt = next++, Version = GoalRules.NewVersion(), Past = GoalRules.PastAfter(l.Version, l.Past),
-            });
+                back.Add(seenThen);
+                continue;
+            }
+            // Where the new one does not take its place, it goes on holding over what it held over.
+            next = timed.Where(t => t != mine && ((Shown(t) == Shown(l) && Shown(l) != place) || (Listed(t) == Listed(l) && Listed(l) != listedAs)))
+                .Aggregate(next, (after, t) => Math.Max(after, t.ChangedAt + 1));
+            back.Add(seenThen with { Revision = l.Revision + 1, ChangedAt = next++, Version = GoalRules.NewVersion(), Past = GoalRules.PastAfter(l.Version, l.Past) });
         }
+        var when = timed.Concat(back).Aggregate(moment, (latest, l) => Math.Max(latest, l.ChangedAt + 1));
         var link = (mine ?? new GoalLink(project, piece, null, 0, 0)) with
         {
             GoalId = goal?.Id, Revision = (mine?.Revision ?? 0) + 1, ChangedAt = when, Version = GoalRules.NewVersion(), Past = GoalRules.PastAfter(mine?.Version, mine?.Past),
