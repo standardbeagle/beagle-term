@@ -26,7 +26,8 @@ namespace BeagleTerm.App.Telemetry;
 ///
 /// <para>
 /// A status carries <c>askNow</c>: whether the card shows. This side knows whether the question is unanswered; whether it may
-/// be asked yet is the session server's (<c>firstTask.get</c>). While that server cannot say, nothing is asked.
+/// be asked yet is the session server's (<c>firstTask.get</c>). Until that server has said yes, nothing is asked; its yes
+/// is for good, since a first task cannot stop having happened.
 /// </para>
 /// </summary>
 internal sealed class TelemetryMessageHandler : IMessageHandler, IDisposable
@@ -42,6 +43,10 @@ internal sealed class TelemetryMessageHandler : IMessageHandler, IDisposable
     private readonly object _statusGate = new();
     private readonly EventSubscriptionTracker _tracker = new();
     private int _subscribed;
+    /// <summary>The session server has said the question may be asked. Under <see cref="_statusGate"/>.</summary>
+    private bool _mayBeAsked;
+    /// <summary>How often the first task was forgotten (E2E only): a word asked for before that says nothing after it.</summary>
+    private int _forgotten;
 
     public TelemetryMessageHandler(MessageSender sender, Func<TelemetryService> service, SessionStore? store,
         Func<CancellationToken, Task<TallySnapshot?>>? daemonSource, Func<FirstTaskQuestion, CancellationToken, Task<bool>>? mayAsk = null)
@@ -102,17 +107,21 @@ internal sealed class TelemetryMessageHandler : IMessageHandler, IDisposable
 
     /// <summary>
     /// Says the status, with <c>askNow</c>. Read again after the session server answered, and said under a lock: a status
-    /// from before an answer never follows the one from after it, which would bring an answered question back.
+    /// from before an answer never follows the one from after it, which would bring an answered question back. Two words of
+    /// the server may arrive in either order: a "no" from before the first task does not take back the "yes" from after it.
     /// </summary>
     private async Task SayStatusAsync(Action<Dictionary<string, object?>> say)
     {
         var service = Service();
+        int forgotten;
+        lock (_statusGate) forgotten = _forgotten;
         var may = Unanswered(service.Status()) && _mayAsk is not null
             && await _mayAsk(new FirstTaskQuestion(Unanswered: true), CancellationToken.None).ConfigureAwait(false);
         lock (_statusGate)
         {
+            if (forgotten == _forgotten) _mayBeAsked |= may;
             var status = service.Status();
-            status["askNow"] = may && Unanswered(status);
+            status["askNow"] = _mayBeAsked && Unanswered(status);
             say(status);
         }
 
@@ -214,6 +223,7 @@ internal sealed class TelemetryMessageHandler : IMessageHandler, IDisposable
         var service = Service();
         // The first task is forgotten before the answer is: the reset announces a status, which must find it gone.
         if (_mayAsk is not null) await _mayAsk(new FirstTaskQuestion(Unanswered: false, StartOver: true), CancellationToken.None).ConfigureAwait(false);
+        lock (_statusGate) { _forgotten++; _mayBeAsked = false; }
         if (!service.ResetForE2e())
         {
             _sender.ReplyError("telemetry:e2eReset", ids, "Not available in this build.");

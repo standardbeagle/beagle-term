@@ -90,6 +90,52 @@ public sealed class TelemetryAskNowTests : IDisposable
         Assert.Equal(0, asked);
     }
 
+    /// <summary>One status is asked for before the first task and one after it; the server's words arrive in either order.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnceItMayBeAsked_AnOlderNoDoesNotHideIt(bool theNoArrivesLast)
+    {
+        var (before, no) = await StatusAskedFor();
+        var (after, yes) = await StatusAskedFor();
+        if (theNoArrivesLast) { await Say(yes, true, after); await Say(no, false, before); }
+        else { await Say(no, false, before); await Say(yes, true, after); }
+        lock (_transport.Sent) Assert.True(_transport.Sent[^1].GetProperty("payload").GetProperty("askNow").GetBoolean());
+    }
+
+    [Fact]
+    public async Task StartedOver_AYesFromBeforeSaysNothing()
+    {
+        var (status, word) = await StatusAskedFor();
+        await Ask("telemetry:e2eReset");
+        await Say(word, true, status);
+        lock (_transport.Sent) Assert.False(_transport.Sent[^1].GetProperty("payload").GetProperty("askNow").GetBoolean());
+    }
+
+    private readonly System.Threading.Channels.Channel<TaskCompletionSource<bool>> _words =
+        System.Threading.Channels.Channel.CreateUnbounded<TaskCompletionSource<bool>>();
+
+    /// <summary>A status that waits for the session server's word, which the test gives.</summary>
+    private async Task<(Task Status, TaskCompletionSource<bool> Word)> StatusAskedFor()
+    {
+        if (_handler is null)
+            Start((q, _) =>
+            {
+                if (q.StartOver) return Task.FromResult(false);
+                var word = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _words.Writer.TryWrite(word);
+                return word.Task;
+            });
+        var status = _handlers["telemetry:status"](JsonDocument.Parse("{}").RootElement.Clone());
+        return (status, await _words.Reader.ReadAsync().AsTask().WaitAsync(TestTimeouts.Hang));
+    }
+
+    private static async Task Say(TaskCompletionSource<bool> word, bool may, Task status)
+    {
+        word.SetResult(may);
+        await status.WaitAsync(TestTimeouts.Hang);
+    }
+
     [Fact]
     public async Task AnAnswerGivenWhileTheServerIsAsked_IsNotUndoneByTheOlderStatus()
     {
