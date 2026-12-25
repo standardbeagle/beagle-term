@@ -1,5 +1,8 @@
 <script lang="ts">
-  /** The planning pages this build has, at the top of the Projects list. */
+  /** Add work, and the planning pages this build has, at the top of the Projects list. */
+  import { addWork } from '$lib/stores/add-work.svelte';
+  import { backlogStore } from '$lib/stores/backlog.svelte';
+  import { countWords, workParts } from '$lib/utils/work-list';
   import { hasPlanPage, planView, type PlanPage } from '$lib/stores/plan-view.svelte';
 
   interface Props { onOpen?: () => void; onLeave?: () => void }
@@ -10,6 +13,8 @@
     { page: 'days', name: 'Next days', about: 'what goes first, what fits', icon: 'M3 5h7M7 10h7M11 15h6' }
   ];
   const pages = ALL.filter((p) => hasPlanPage(p.page));
+
+  const waiting = $derived(countWords({ ...workParts(backlogStore.hosts, [], (h) => h), running: [] }));
 
   function open(page: PlanPage) {
     planView.open(page);
@@ -24,11 +29,17 @@
 </script>
 
 <nav aria-label="Projects" data-testid="plan-nav">
+  {#if backlogStore.hosts.length > 0}
+    <button type="button" class="add" data-testid="rail-add-work" onclick={() => addWork.open()} onkeydown={onKeydown}>
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M10 4v12M4 10h12" /></svg>
+      <b>Add work</b>
+    </button>
+  {/if}
   {#each pages as p (p.page)}
     <button type="button" aria-current={planView.page === p.page ? 'page' : undefined} data-page={p.page} title={`${p.name}: ${p.about}`} onclick={() => open(p.page)} onkeydown={onKeydown}>
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d={p.icon} /></svg>
       <b>{p.name}</b>
-      <span>{p.about}</span>
+      <span>{p.page === 'days' && waiting ? waiting : p.about}</span>
     </button>
   {/each}
 </nav>
@@ -42,6 +53,8 @@
   button:hover { background: var(--rail-hover); }
   button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
   button[aria-current='page'] { background: var(--surface-selected); box-shadow: inset 3px 0 0 var(--accent); }
+  .add { min-height: 32px; margin-bottom: 4px; border: 1px solid var(--border-strong); }
+  .add svg { grid-row: auto; }
   svg { grid-row: 1 / 3; width: calc(18 * var(--px)); height: calc(18 * var(--px)); }
   b { font-weight: 600; }
   b, span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

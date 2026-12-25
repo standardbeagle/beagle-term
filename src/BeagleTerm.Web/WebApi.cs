@@ -187,8 +187,7 @@ internal sealed class WebApi
             await ErrorAsync(context, 405, "method-not-allowed");
             return;
         }
-        var site = request.Headers["Sec-Fetch-Site"].ToString();
-        if ((origin is not null && !_policy.OriginAllowed(origin)) || site is not ("" or "same-origin" or "none"))
+        if (!_policy.OriginAllowed(origin))
         {
             await ErrorAsync(context, 403, "bad-origin");
             return;

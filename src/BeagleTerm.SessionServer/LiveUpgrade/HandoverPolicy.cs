@@ -71,7 +71,7 @@ internal static class HandoverPolicy
         // one back (posts.db, in memory). The same item again is the same item.
         "delivery.give", "delivery.takeBack", "delivery.cancelDevice", "delivery.settle",
         // Posts, questions and surfaces (posts.db, in memory; a terminal's surfaces are in the manifest).
-        "notice.post", "notice.read", "notice.dismiss", "notice.action", "notice.answer", "notice.withdraw",
+        "notice.post", "notice.read", "notice.dismiss", "notice.action", "notice.answer", "notice.withdraw", "notice.takeOver",
         "post.post", "post.read", "post.dismiss", "post.action", "post.answer", "post.withdraw",
         "surface.post", "surface.publish", "surface.update", "surface.close", "surface.action", "surface.ack",
         // Desktops (desktops.db, the whole layout in memory).
@@ -95,6 +95,7 @@ internal static class HandoverPolicy
         // The other stores of a host.
         "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.retry",
         "backlog.clear", "backlog.choseHost", "backlog.addSource", "backlog.removeSource",
+        "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings",
         "project.pin", "project.forget", "check.report", "status.set", "status.clear", "turn.report", "events.emit",
         // UI actions: an installed one is a file, written before the answer; a terminal's lives in memory, like a status item.
         "action.register", "action.remove",

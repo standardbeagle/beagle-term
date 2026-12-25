@@ -19,6 +19,20 @@ describe('paired transport', () => {
     expect(await answers({ scopes: ['observe', 'agents'], mayMovePlan: false })).toBe(false);
     // An older host does not say.
     expect(await answers({ scopes: ['observe', 'agents'] })).toBe(false);
+    expect(planAccess.isRefused).toBe(true);
+  });
+
+  it('keeps the last answer while the computer cannot be reached, and blames no setting before the first', async () => {
+    const t = pairedTransport(async () => 'ok');
+    const offline = async () => { throw new TypeError('offline'); };
+    vi.stubGlobal('fetch', offline);
+    await t.scopes();
+    expect([planAccess.mayMove, planAccess.isRefused]).toEqual([false, false]);
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ scopes: ['agents'], mayMovePlan: true }), { status: 200 }));
+    await t.scopes();
+    vi.stubGlobal('fetch', offline);
+    await t.scopes();
+    expect([planAccess.mayMove, planAccess.isRefused]).toEqual([true, false]);
   });
 
   it('reads a device session: ok is ready, unpaired asks to pair, offline is a retry', () => {

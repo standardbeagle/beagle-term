@@ -27,20 +27,18 @@ export function lineParts(items: PlannedItem[]): LineParts {
   };
 }
 
-/** What holds a whole line, or some of its projects. Null: nothing does. */
-export function pausedWords(plan: BacklogPlan): string | null {
+/** What holds a whole line, or some of its projects. `items`: the host's backlog, which also has the entered ones. Null: nothing does. */
+export function pausedWords(plan: BacklogPlan, items: readonly Pick<PlannedItem, 'project' | 'projectName'>[] = []): string | null {
   const all = plan.paused.global ? 'This line is paused: nothing more starts until it goes on.' : null;
   const n = plan.paused.projects.length;
   if (n === 0) return all;
-  const names = [...new Set(plan.items.filter((i) => plan.paused.projects.includes(i.project)).map((i) => i.projectName))];
+  const names = [...new Map([...items, ...plan.items].filter((i) => plan.paused.projects.includes(i.project)).map((i) => [i.project, i.projectName])).values()];
   const them = names.length === n ? joined(names) : null;
   // Going on with the line does not go on with these, so they are named beside it.
   if (all) return `${all} Also paused separately: ${them ?? plural(n, 'project', 'projects')}.`;
   return them ? `Paused: ${them}. Nothing more of ${n === 1 ? 'it' : 'them'} starts until it goes on.` : `${plural(n, 'project is', 'projects are')} paused here.`;
 }
 
-/** The quiet half of a row: "claude, high priority". */
-export const itemWords = (i: PlannedItem): string => capitalized([i.agent || null, i.priority === 'normal' ? null : `${i.priority} priority`].filter(Boolean).join(', '));
 
 // ---- where an item can go -----------------------------------------------------------------------------------------------------
 

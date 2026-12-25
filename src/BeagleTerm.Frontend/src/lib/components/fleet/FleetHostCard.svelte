@@ -10,7 +10,7 @@
   import type { FleetKind, FleetMachine, FleetReserveParams } from '$lib/types/fleet';
   import { FLEET_KINDS } from '$lib/types/fleet';
   import {
-    ageText, coresText, hostBar, isSilent, memText, offlineText, surfaceColor, type BarResource, type HostGroup
+    ageText, awayText, coresText, hostBar, isSilent, memText, offlineText, surfaceColor, type BarResource, type HostGroup
   } from '$lib/utils/fleet-view';
   import FleetBudgetBar from './FleetBudgetBar.svelte';
   import FleetSurfaceConnection from './FleetSurfaceConnection.svelte';
@@ -139,6 +139,17 @@
         </div>
         {#if m.error}
           <p class="surface-error" class:calm={m.state === 'asleep' || isSilent(m)} data-testid="fleet-surface-error">{m.error}</p>
+        {/if}
+        {#if m.away}
+          <ul class="queues" aria-label="Runs on {m.name} when it last answered" data-testid="fleet-surface-away">
+            {#each m.away.runs as run (run.id)}
+              <li class="queue">
+                <span class="queue-name">{run.name ?? run.id}{run.repo ? ` · ${run.repo}` : ''}</span>
+                <span class="queue-depth">{awayText(m.name, run, m.away.lastSeenAt, now)}</span>
+              </li>
+            {/each}
+            {#if m.away.omitted}<li class="queue-depth">and {m.away.omitted} more</li>{/if}
+          </ul>
         {/if}
         {#if m.noCoresWhy}
           <p class="queue-depth" data-testid="fleet-surface-no-cores">no cores to give now: {m.noCoresWhy}</p>

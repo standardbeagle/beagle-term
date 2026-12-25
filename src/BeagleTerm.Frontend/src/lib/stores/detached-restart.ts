@@ -126,6 +126,8 @@ export function createDetachedRestart(deps: DetachedRestartDeps) {
       const verdict = verdictFor(reply.verdicts, rec.sessionId).verdict;
       if (verdict !== 'daemon-restarted') continue;
       const decision = continuable[rec.sessionId];
+      // Ended with the computer: the reattach opens it, with the note of what ran in it. Nobody would see that here.
+      if (decision?.gone) continue;
       const by = returnsBy(decision);
       const cmd = by === 'conversation' ? resumable[rec.sessionId] : undefined;
       // A conversation with no resume record is not started from its command line: that may hold its first prompt.
