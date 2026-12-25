@@ -188,6 +188,18 @@ test('the card covers no part of the command bar, at any width, and takes no roo
       await expectClear(`${width} px wide`);
       await shoot(page, `statistics-card-${width}`);
     }
+    // At 390 px the text is longer than its room: it fades out at the lower edge until the keyboard has scrolled to its end.
+    const text = card.getByTestId('telemetry-text');
+    const fades = () => card.locator('.actions').evaluate((el) => getComputedStyle(el, '::before').content !== 'none');
+    const hidden = () => text.evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
+    expect(await hidden(), 'text below the edge').toBeGreaterThan(1);
+    expect(await fades(), 'the text fades out while there is more').toBe(true);
+    await card.getByRole('button', { name: 'Close', exact: true }).focus();
+    await page.keyboard.press('Tab');
+    await expect(text).toBeFocused();
+    await page.keyboard.press('End');
+    await expect.poll(hidden, { message: 'End scrolls to the last line' }).toBeLessThanOrEqual(1);
+    await expect.poll(fades, { message: 'nothing fades at the end' }).toBe(false);
     // It lies over the page and is no row between the output and the bar: the bar stays where it is without it.
     await page.setViewportSize({ width: 1280, height: 720 });
     // The left column widens again over a moment, and the bar moves with it: measured once it has come to rest.

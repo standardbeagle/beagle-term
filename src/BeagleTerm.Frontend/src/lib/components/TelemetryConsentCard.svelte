@@ -13,6 +13,13 @@
   let previewError = $state<string | null>(null);
   let busy = $state(false);
 
+  /** The height of the text, of the area it scrolls in, and how far it is scrolled. */
+  let textHeight = $state(0);
+  let areaHeight = $state(0);
+  let scrolled = $state(0);
+  const scrolls = $derived(textHeight - areaHeight > 1);
+  const more = $derived(textHeight - areaHeight - scrolled > 1);
+
   async function togglePreview() {
     if (preview !== null) { preview = null; return; }
     previewError = null;
@@ -35,7 +42,10 @@
       data-testid="telemetry-close">&#x2715;</button>
   </header>
   <!-- The text scrolls; the question's answers never leave the screen, however short the window. -->
-  <div class="body" data-scroll-body>
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrollable region must be reachable by keyboard) -->
+  <div class="body" data-scroll-body data-testid="telemetry-text" role="region" aria-labelledby="telemetry-consent-title"
+    tabindex={scrolls ? 0 : undefined} bind:clientHeight={areaHeight} onscroll={(e) => (scrolled = e.currentTarget.scrollTop)}>
+  <div class="text" bind:clientHeight={textHeight}>
   <p class="lead">
     If you allow it, BeagleTerm sends a small summary once a day: counts and ranges, never what you type or see.
     It is off until you say yes.
@@ -60,8 +70,9 @@
     {/if}
   </p>
   </div>
+  </div>
 
-  <div class="actions">
+  <div class="actions" class:more>
     <button type="button" disabled={busy} onclick={() => answer(false)} data-testid="telemetry-decline">No thanks</button>
     <button type="button" class="primary" disabled={busy} onclick={() => answer(true)} data-testid="telemetry-allow">Allow</button>
   </div>
@@ -88,6 +99,9 @@
   header { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
   h2 { margin: 0; font-size: 1.05em; font-weight: 600; }
   .body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  .body:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  /* Holds its paragraphs' margins, so its height is all there is to scroll. */
+  .text { display: flow-root; }
   .lead { margin: 0 0 10px; }
   .small { margin: 10px 0; font-size: 0.85em; color: var(--text-muted); }
   .preview {
@@ -101,7 +115,16 @@
     white-space: pre;
   }
   .note { margin: 6px 0 0; }
-  .actions { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
+  /* The text fades out while there is more of it below. */
+  .actions.more::before {
+    content: '';
+    position: absolute;
+    inset: auto 0 calc(100% + 1px); /* just above the line over the answers */
+    height: 36px;
+    background: linear-gradient(to top, var(--surface-raised), transparent);
+    pointer-events: none;
+  }
+  .actions { position: relative; flex: none; display: flex; justify-content: flex-end; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
   button {
     font: inherit;
     padding: 6px 14px;
