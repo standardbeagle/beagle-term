@@ -7,6 +7,7 @@
  * Programmatic paths that NAME a new desktop on a host (`?auto-session`, `bctl desktop new --host`, a host
  * row's "New desktop on …") keep making that desktop; they do not come here.
  */
+import { processConnectionKey } from './connection.svelte';
 import { desktopStore } from './desktop.svelte';
 import { cliOf, consoleStore, type ConsoleRefusal, type MachineConnectHooks, type OtherMachine } from './console.svelte';
 import type { ConsoleMachine } from '../utils/console-target';
@@ -51,6 +52,17 @@ export function addMachineTo(cli: DesktopProcess, other: OtherMachine, opts: Mac
     }
   });
   return added;
+}
+
+/**
+ * Folds an extra shell into its desktop's console: on the host first, then here. The shell is the one the caller names,
+ * never the one in front when the host has answered. Null, or why the console refused.
+ */
+export async function foldShell(desktopId: string, cli: DesktopProcess, shell: DesktopProcess): Promise<string | null> {
+  const refused = await consoleStore.foldIntoCli(cli, shell);
+  if (refused) return refused.message;
+  desktopStore.foldShellIntoCli(desktopId, shell.id, cli.id, processConnectionKey(shell));
+  return null;
 }
 
 const cliById = (cliId: string): DesktopProcess | undefined =>

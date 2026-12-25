@@ -29,7 +29,7 @@
     group: ProjectGroup;
     onclose: () => void;
     /** The wire, for the project's backlog ("Start agent"); absent, the tab offers no agents. */
-    transport?: Pick<MobileTransport, 'request' | 'on'>;
+    transport?: Pick<MobileTransport, 'request' | 'on' | 'onLink'>;
     /** The device's scopes (`agents` = Start agents). */
     scopes?: readonly string[];
     /** The `/acp` chats: this project's are listed beside its terminals, and "Start agent" can start one. */
@@ -81,9 +81,9 @@
   async function newTerminal(shell?: string): Promise<void> {
     if (!group.key || starting) return;
     starting = true;
-    error = await store.newTerminal({ key: group.key, name: group.name, hostKey: group.hostKey, via: group.via }, shell);
+    // Closed as the new terminal comes up, and only then: by the time a slow host answers, another project may be open.
+    error = await store.newTerminal({ key: group.key, name: group.name, hostKey: group.hostKey, via: group.via }, shell, onclose);
     starting = false;
-    if (!error) onclose();
   }
 </script>
 
@@ -118,7 +118,7 @@
         {#if agents}
           <StartAgent {agents} canStart={scopes.includes(START_AGENTS_SCOPE)} onopen={jump}
             canChat={scopes.includes(CHATS_SCOPE)}
-            onstartchat={chats && group.key ? (agent, prompt) => chats.start({ key: group.key!, via: group.via }, agent, prompt) : undefined} />
+            onstartchat={chats && group.key ? (agent, prompt, rest) => chats.start({ key: group.key!, via: group.via }, agent, prompt, rest) : undefined} />
         {/if}
       {:else if id === 'messages'}
         <ProjectMessages {store} rows={messages} {shown} />

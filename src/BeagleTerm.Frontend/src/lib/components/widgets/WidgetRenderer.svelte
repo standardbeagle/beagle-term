@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { WidgetData } from '$lib/types';
   import { panelKinds, type PanelArgs, type PanelClient, type PanelWidgetComponent } from '$lib/stores/widget-panel-kinds.svelte';
+  import type { OnPanelData } from '$lib/utils/read-order';
   import type { Component } from 'svelte';
   import ErrorBoundary from '$lib/components/ErrorBoundary.svelte';
   import PluginWidgetWrapper from './PluginWidgetWrapper.svelte';
@@ -65,7 +66,7 @@
     client?: PanelClient;
     /** False while the hosting panel is frozen: the widget must not issue or apply anything. */
     connected?: boolean;
-    onData?: (data: Record<string, unknown>) => void;
+    onData?: OnPanelData;
     onOpen?: (path: string, line?: number) => void;
     onSpawn?: (kind: string, args: PanelArgs | null) => void;
   }

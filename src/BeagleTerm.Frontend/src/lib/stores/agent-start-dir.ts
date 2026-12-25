@@ -19,6 +19,8 @@ export async function resolveAgentStartDir(sessionManagerId: string | undefined,
         ? { ok: true, cwd: outcome.value.path }
         : { ok: false, error: `No such directory on this session's host: ${typed}` };
     }
+    // The path is on another host than the daemon that would start the agent: it starts nowhere.
+    if ((outcome.error.payload as { code?: unknown } | undefined)?.code === 'host-work-unavailable') return { ok: false, error: outcome.error.message };
   }
   // No session to ask, or a host too old to answer: an absolute path goes as typed (the host still refuses one that
   // is not a directory); anything else cannot be placed without the host.

@@ -170,7 +170,9 @@
   .th-title {
     display: flex;
     align-items: flex-start;
-    height: calc(18 * var(--px));
+    /* The project's name is a button: for a finger the line is as tall as one. */
+    --line: max(calc(18 * var(--px)), var(--tap));
+    height: var(--line);
     min-width: 0;
     flex: 0 1 auto;
     overflow: hidden;
@@ -186,14 +188,14 @@
     align-items: flex-start;
     flex: 0 1 auto;
     min-width: 0;
-    height: calc(18 * var(--px));
+    height: var(--line);
     /* Over the 18 px a pane's tab gives it (PaneTabs), which its text outgrows with the interface size. */
-    min-height: calc(18 * var(--px));
+    min-height: var(--line);
     overflow: hidden;
   }
   /* A zero-width first item a line tall: the first segment can then wrap off too, instead of being clipped mid-word. */
-  .th-rest::before { content: ''; width: 0; height: calc(18 * var(--px)); }
-  .seg { display: flex; align-items: center; height: calc(18 * var(--px)); min-width: 0; white-space: nowrap; }
+  .th-rest::before { content: ''; width: 0; height: var(--line); }
+  .seg { display: flex; align-items: center; height: var(--line); min-width: 0; white-space: nowrap; }
   .th-lead .seg { flex: 0 1 auto; overflow: hidden; }
   .th-lead .seg.primary { flex: none; max-width: 100%; }
   .th-rest .seg { flex: none; }

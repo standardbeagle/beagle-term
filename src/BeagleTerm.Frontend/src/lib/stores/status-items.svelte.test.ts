@@ -29,7 +29,7 @@ const HOSTS: Record<string, { key: string; label: string }> = {
   'sm-wsl': { key: 'wsl:Ubuntu', label: 'Ubuntu' }
 };
 let connected = ['sm-local', 'sm-local-2', 'sm-wsl'];
-let configured: StatusCommandSetting[] = [];
+let configured: StatusCommandSetting[] | null = [];
 
 const item = (id: string, text: string, over: Record<string, unknown> = {}) => ({ id, source: 'pushed', key: id, text, clickAction: 'focus', ...over });
 
@@ -102,6 +102,13 @@ describe('status items store', () => {
     expect(tryRequest).toHaveBeenCalledWith('status:configure', {
       sessionManagerId: 'sm-wsl', items: [{ id: 'cmd-b', label: 'Up', command: 'uptime', intervalSeconds: null }]
     });
+  });
+
+  it('while the configured commands are not known, tells no host anything: "none" would end them', () => {
+    configured = null;
+    statusItemsStore.configureAll();
+    links.linked!({ sessionManagerId: 'sm-wsl' });
+    expect(tryRequest.mock.calls.filter((c) => c[0] === 'status:configure')).toEqual([]);
   });
 
   it('after a Settings change, tells every connected host its set once — including a host that now has none', () => {

@@ -47,7 +47,7 @@ else
         [ -n "$version" ] || version="$(curl -fsSL "$repo.atom" 2>/dev/null \
             | grep -o 'href="[^"]*/releases/tag/[^"]*"' | head -n 1 \
             | sed 's#.*/releases/tag/\([^"]*\)"#\1#')" || version=""
-        [ -n "$version" ] || fail "could not find the newest release at $api or $repo.atom (offline, or GitHub's rate limit?). Set BCTL_VERSION to a release tag, e.g. BCTL_VERSION=v1.2.0-beta.1; the tags are listed at $repo"
+        [ -n "$version" ] || fail "could not find the newest release at $api or $repo.atom (offline, or GitHub's rate limit?). Set BCTL_VERSION to a release tag, e.g. BCTL_VERSION=v1.2.0-beta.2; the tags are listed at $repo"
         echo "Newest release: $version"
     fi
     base="$repo/download/$version"
