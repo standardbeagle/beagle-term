@@ -312,6 +312,27 @@ describe('phone file browser', () => {
     expect(showFile).toHaveBeenCalledOnce();
   });
 
+  it('a picture whose size was not known, and is too large to decode here, is shown by an element', async () => {
+    const h = host({});
+    const request = vi.fn(async () => ({ ok: true, value: { path: '/w/a.png', data: '', totalSize: 15 * 1024 * 1024 } }));
+    const showFile = vi.fn(async () => ({ as: 'image' as const, url: 'u', name: 'a.png', size: 15 * 1024 * 1024, close: vi.fn() }));
+    const fb = createFileBrowser({ ...h.t, request, showFile } as unknown as MobileTransport, target, () => editor, { drafts: memoryStore() });
+    await fb.openPath('/w/a.png');
+    expect(fb.file).toMatchObject({ kind: 'shown', name: 'a.png' });
+  });
+
+  it('the text of a page, read from disk again, is still its text', async () => {
+    const showFile = vi.fn(async () => ({ as: 'page' as const, url: 'u', name: 'a.html', size: 5, close: vi.fn() }));
+    const fb = showing({ '/w/a.html': '<p>hi' }, showFile);
+    await fb.openPath('/w/a.html');
+    await fb.showText();
+    fb.beginEdit();
+    fb.setDraft('<p>ho');
+    await fb.reload();
+    expect(fb.edit).toBeNull();
+    expect(fb.file).toMatchObject({ kind: 'text', read: { content: '<p>hi' } });
+  });
+
   it('a file the host does not show is read as text; a refusal is said', async () => {
     const fb = showing({ '/w/a.html': 'text' }, async () => { throw new TransferError('No', 'unsupported'); });
     await fb.openPath('/w/a.html');

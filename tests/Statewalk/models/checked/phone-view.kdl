@@ -10,7 +10,8 @@
 //
 // Not here: which version of the file a part is of, and the bounds on open files and connections (WebViewsTests).
 //
-// Check and TLC only: WebViewsTests forces each order over a real socket.
+// Check and TLC only: WebViewsTests forces the end of the access while the file is opened, open and sent, and the close while it is sent,
+// over a real socket.
 model "phone-view"
 
 actor "phone" role="phone"

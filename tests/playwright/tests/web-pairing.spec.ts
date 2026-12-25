@@ -284,7 +284,10 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
         await there;
       });
       expect(await video.evaluate((el) => (el as HTMLVideoElement).currentTime)).toBeCloseTo(2, 1);
-      expect(network.views.every((v) => v.status === 206 && /^bytes \d+-\d+\/\d+$/.test(v.contentRange ?? ''))).toBe(true);
+      // One the player gave up before its answer has no status.
+      const answered = network.views.filter((v) => v.status !== undefined);
+      expect(answered.length).toBeGreaterThan(0);
+      expect(answered.every((v) => v.status === 206 && /^bytes \d+-\d+\/\d+$/.test(v.contentRange ?? ''))).toBe(true);
       await shot('video');
 
       await open('large.bmp');

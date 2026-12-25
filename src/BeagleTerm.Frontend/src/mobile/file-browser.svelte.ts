@@ -244,7 +244,9 @@ export function createFileBrowser(
           file = { kind: 'image', path: got.path, name, size: got.blob.size, bitmap };
         } catch (err) {
           if (seq !== openSeq) return;
-          file = { kind: 'error', path, name, text: transferRefusalText(err) };
+          // Its size was not known here: shown by an element, as one from the folder's list is.
+          if (err instanceof TransferError && err.code === 'too-large-to-show' && (await show(path, name, seq))) return;
+          if (seq === openSeq) file = { kind: 'error', path, name, text: transferRefusalText(err) };
         }
         return;
       }
@@ -443,12 +445,13 @@ export function createFileBrowser(
     async reload(): Promise<void> {
       const path = file?.path ?? edit?.path;
       if (!path) return;
+      const asText = file?.kind === 'text';
       dropDraft(host(), path, store);
       refreshDrafts();
       edit = null;
       releaseHold?.();
       releaseHold = null;
-      await openPath(path);
+      await openPath(path, undefined, asText);
     },
 
     /** Leaves the editor without saving, forgetting the draft. */

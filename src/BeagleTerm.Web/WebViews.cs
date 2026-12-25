@@ -173,16 +173,12 @@ internal sealed class WebViews : IDisposable
             var content = await ReadAsync(version, part, stop.Token).ConfigureAwait(false);
             if (content is null)
             {
-                // Another file by now, or one whose host cannot say whether it is: looked at again, as another version.
+                // Another file by now, or one whose host cannot say whether it is: looked at again, as another version, and sent whole
+                // whatever was asked. A part of it would be put to the parts the browser has of the old one.
                 var file = await version.File.Reopen(stop.Token).ConfigureAwait(false);
                 version = new Look(file, NewTag());
-                part = Wanted(headers, version);
-                if (part.Whole) content = file.Content;
-                else
-                {
-                    await file.Content.NextAsync(stop.Token).ConfigureAwait(false);
-                    content = await ReadAsync(version, part, stop.Token).ConfigureAwait(false) ?? throw FileDownloadException.Changed();
-                }
+                part = new Part(0, file.Content.TotalSize, Whole: true);
+                content = file.Content;
                 lock (_lock) v.File = version;
             }
             var size = version.Content.TotalSize;

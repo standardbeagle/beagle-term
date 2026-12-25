@@ -129,6 +129,13 @@ public sealed class WebViewsTests : IAsyncLifetime
     private static async Task<byte[]> Read(HttpResponseMessage response) =>
         await response.Content.ReadAsByteArrayAsync(TestTimeouts.HangToken().Token);
 
+    /// <summary>The host breaks the connection. This side giving up at the hang bound is not that.</summary>
+    private static async Task AssertBroken(HttpResponseMessage response)
+    {
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => response.Content.CopyToAsync(Stream.Null, TestTimeouts.HangToken().Token));
+        Assert.False(ex is OperationCanceledException, "The connection was never broken.");
+    }
+
     private static byte[] Bytes(long from, long to, int salt = 0) =>
         Enumerable.Range(0, (int)(to - from)).Select(i => (byte)((from + i + salt) % 251)).ToArray();
 
@@ -221,6 +228,19 @@ public sealed class WebViewsTests : IAsyncLifetime
         Assert.Equal(Bytes(100, 200, 7), await Read(part));
     }
 
+    /// <summary>A player that names no version does not get a part of the new file for its parts of the old one.</summary>
+    [Fact]
+    public async Task APartOfAFileThatChanged_IsTheWholeNewFile()
+    {
+        var cookie = SignIn();
+        var (_, link) = await Begin(cookie);
+        using (var first = await Get(link, cookie, "bytes=0-1")) await Read(first);
+        (_version, _salt) = ("v2", 7);
+        using var rest = await Get(link, cookie, "bytes=100-");
+        Assert.Equal((HttpStatusCode.OK, null), (rest.StatusCode, Header(rest, "Content-Range")));
+        Assert.Equal(Bytes(0, 1000, 7), await Read(rest));
+    }
+
     [Fact]
     public async Task AFileThatChangesWhileItIsSent_BreaksTheConnection()
     {
@@ -233,7 +253,7 @@ public sealed class WebViewsTests : IAsyncLifetime
             return Task.FromResult<HostFileSlice?>(null);
         };
         using var response = await Get(link, cookie);
-        await Assert.ThrowsAnyAsync<Exception>(() => Read(response));
+        await AssertBroken(response);
     }
 
     [Fact]
@@ -358,7 +378,7 @@ public sealed class WebViewsTests : IAsyncLifetime
         using var response = await Get(link, cookie);
         await (await response.Content.ReadAsStreamAsync()).ReadExactlyAsync(new byte[Slice], TestTimeouts.HangToken().Token);
         await LoseAccess(how, cookie);
-        await Assert.ThrowsAnyAsync<Exception>(async () => await response.Content.CopyToAsync(Stream.Null, TestTimeouts.HangToken().Token));
+        await AssertBroken(response);
         Assert.Empty(_auth.Views!.Devices());
         if (how == "revoked") return;
         _store.SetWebDeviceScopes(_id, ["observe", "files"]);
@@ -369,6 +389,37 @@ public sealed class WebViewsTests : IAsyncLifetime
             using var late = await Get(l, cookie);
             Assert.Equal(HttpStatusCode.Gone, late.StatusCode);
         }
+    }
+
+    [Fact]
+    public async Task ClosingAFile_StopsWhatIsBeingSent()
+    {
+        _length = 10L << 40;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        _answer = offset => offset > 0 ? new TaskCompletionSource<HostFileSlice?>().Task : Task.FromResult<HostFileSlice?>(null);
+        using var response = await Get(link, cookie);
+        await (await response.Content.ReadAsStreamAsync()).ReadExactlyAsync(new byte[Slice], TestTimeouts.HangToken().Token);
+        await Post(WebViews.ClosePath, new { id }, cookie);
+        await AssertBroken(response);
+    }
+
+    [Fact]
+    public async Task APhoneThatTakesNothingForLong_IsLetGo()
+    {
+        _length = 10L << 40;
+        var cookie = SignIn();
+        var (_, link) = await Begin(cookie);
+        using var response = await Get(link, cookie);
+        using var hang = TestTimeouts.HangToken();
+        // The clock moves again and again: the host may still be filling the socket when it moves first.
+        while (_auth.Views!.ConnectionsOf(_id) > 0)
+        {
+            hang.Token.ThrowIfCancellationRequested();
+            _time.Advance(WebViews.ReceiverPatience);
+            await Task.Yield();
+        }
+        await AssertBroken(response);
     }
 
     [Theory]
@@ -429,7 +480,7 @@ public sealed class WebViewsTests : IAsyncLifetime
             await (await responses[i].Content.ReadAsStreamAsync()).ReadExactlyAsync(new byte[Slice], TestTimeouts.HangToken().Token);
             _time.Advance(TimeSpan.FromSeconds(1));
         }
-        await Assert.ThrowsAnyAsync<Exception>(() => Read(responses[0]));
+        await AssertBroken(responses[0]);
         Assert.Equal(WebViews.MaxConnections, _auth.Views!.ConnectionsOf(_id));
         foreach (var r in responses) r.Dispose();
     }
