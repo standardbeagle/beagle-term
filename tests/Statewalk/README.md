@@ -109,6 +109,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `backlog-one-slot` (`Backlog/BacklogSlotDriver`): a backlog with a running cap of one whose item runs a claude terminal,
   its hooks sent as `bctl activity hook` sends them, with the service's tick after every step. The items behind it start in
   fake terminals; handler, terminal and service read one test clock.
+- `a-project-in-a-temp-folder` (`Projects/ProjectOfferDriver`): the project registry with the daemon's rule for what lists
+  offer, over folders of the driver's own, on a test clock.
 - `claude-turn-hooks` (`Activity/HookOrderDriver`) and `agent-turns` (`Activity/OutcomeSettleDriver`): a claude
   terminal whose hooks (each stamped with when it fired) and reads land in the order the model says; the order of
   arrival is the interleaving, so no pause point is needed.
@@ -201,6 +203,8 @@ the poll inside `FleetMachinePoller.Run`.
 |---|---|---|
 | `lease-takeover-race` | `hub-restarting-holding-l1` (`Fleet/TakeoverDriver`) | `fleet.own.beforeRestore`, `fleet.route.owned` |
 | `lease-exit-race` | `runner-a-free-t1` (`Fleet/LeaseExitDriver`) | `fleet.lease.proven`, `fleet.lease.inserted` |
+| `reservation-exit-race` | `a-terminal-that-reserves-here` (`Fleet/ReservationExitDriver`) | `fleet.reserve.proven`, `fleet.reserve.started` |
+| `reservation-forward-race` | `a-terminal-that-reserves-on-hub` (`Fleet/ReservationForwardDriver`) | none: the real window backend runs between the two handlers, and the driver holds its request and its answer |
 | `lease-waiter-race` | `runner-a-held-l1-queued-on-c1` (`Fleet/WaiterDriver`) | `fleet.waiter.untied` |
 | `overuse-escalation-race` | `runner-a-agent-told` (`Fleet/EscalationDriver`) | `fleet.overuse.escalating`, `fleet.overuse.asked` |
 | `machine-poll-race` | `runner-a-hold-waiting` (`Fleet/PollDriver`) | the fake tman's `poll.started`, `poll.printed` |
@@ -218,6 +222,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `window-subscription` | `window-subscription` (`Hosts/WindowSubscriptionDriver`) | none: the real `DaemonDesktopBackend`, `HostLinks`, routes and forwarding over two connections without a transport, one host used by two names, with a tab on it or without |
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
 | `answer-is-heard` | `agent-asked-without-waiting` (`Durable/AnswerHeardDriver`) | none (the hooks are its order) |
+| `pressed-button` | `a-page-with-buttons` (`Durable/PressedButtonDriver`) | none (its two overlaps are in `SurfaceRpcTests.UnheardAnswers`) |
 | `answer-twice-race` | `one-question-in-two-windows` (`Durable/AnswerTwiceRaceDriver`) | `surface.action.checked`, `post.answer.addressed` |
 | `answer-changed-race` | `a-question-a-program-may-change` (`Follow/AnswerChangedDriver`) | `post.answer.addressed` |
 | `prompt-answer-race` | `one-prompt-on-two-devices` (`Activity/PromptAnswerDriver`) | `prompt.answer.checked` |

@@ -280,6 +280,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // still live and holding it must be named in `force`, exactly as sm.attach demands:
             // otherwise a restore or rebind in one window reclaims a shell another window
             // deliberately adopted, and two windows' reconnect loops trade it back and forth.
+            await ServerClient.SettleIfClosedAsync(_clients, LiveHolderOf(existing), client, request, cancellationToken);
             if (await OwnershipGuard.RefuseIfForeignAsync(client, request, HolderToAsk(client, request, existing), cancellationToken))
                 return;
 
@@ -970,6 +971,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // Same guard sm.stop / sm.disconnect apply: another live window's runspace is not ours
             // to run commands on (its holder id travels in the error data, for an informed
             // `force`).
+            await ServerClient.SettleIfClosedAsync(_clients, LiveHolderOf(sm), client, request, ct);
             if (await OwnershipGuard.RefuseIfForeignAsync(client, request, HolderToAsk(client, request, sm), ct))
                 return false;
 
@@ -1075,6 +1077,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
+        await ServerClient.SettleIfClosedAsync(_clients, LiveHolderOf(sm), client, request, ct);
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request, HolderToAsk(client, request, sm), ct))
             return;
 

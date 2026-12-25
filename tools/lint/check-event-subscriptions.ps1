@@ -97,9 +97,11 @@ $stale = @($allowed | Where-Object { $liveKeys -notcontains $_ })
 $failed = $false
 if ($violations.Count -gt 0) {
     Write-Host "ERROR: Unguarded event subscriptions found outside allowlist." -ForegroundColor Red
-    Write-Host "       Wrap them with EventSubscriptionTracker.Track(subscribe, unsubscribe)"
-    Write-Host "       or add an allowlist entry with rationale to:"
-    Write-Host "       tools/lint/event-subscription-allowlist.txt"
+    Write-Host "       A publisher that outlives its subscriber keeps it: after each reconnect the"
+    Write-Host "       event is handled once more, and the old listener is never freed."
+    Write-Host "       Wrap them with EventSubscriptionTracker.Track(subscribe, unsubscribe)."
+    Write-Host "       An entry whose text you changed is updated in place in"
+    Write-Host "       tools/lint/event-subscription-allowlist.txt; the list does not grow."
     Write-Host ""
     $violations | ForEach-Object { Write-Host $_.Line }
     $failed = $true
@@ -111,6 +113,24 @@ if ($stale.Count -gt 0) {
     Write-Host "       tools/lint/event-subscription-allowlist.txt:"
     Write-Host ""
     $stale | ForEach-Object { Write-Host $_ }
+    $failed = $true
+}
+
+# The list's ceiling, as in the .sh: more entries fail, and so do fewer until the number is lowered.
+$ceiling = @(if (Test-Path $allowlistPath) {
+    Select-String -CaseSensitive -Path $allowlistPath -Pattern '^# max-entries: ([0-9]{1,6})\s*$' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value }
+})
+if ($ceiling.Count -ne 1) {
+    Write-Host "ERROR: tools/lint/event-subscription-allowlist.txt needs exactly one '# max-entries: N' line." -ForegroundColor Red
+    $failed = $true
+}
+elseif ($allowed.Count -gt $ceiling[0]) {
+    Write-Host "ERROR: The allowlist holds $($allowed.Count) entries and may hold $($ceiling[0]). It only shrinks:" -ForegroundColor Red
+    Write-Host "       wrap the new subscription with EventSubscriptionTracker.Track(subscribe, unsubscribe)."
+    $failed = $true
+}
+elseif ($allowed.Count -lt $ceiling[0]) {
+    Write-Host "ERROR: The allowlist shrank to $($allowed.Count) entries. Lower its max-entries line from $($ceiling[0]) to $($allowed.Count)." -ForegroundColor Red
     $failed = $true
 }
 

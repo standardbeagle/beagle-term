@@ -109,6 +109,14 @@ describe('buildMobileInbox', () => {
     expect(build([asked({ readAt: iso(1) })], [waiting]).needs.map((r) => r.key)).toEqual(['term:p-claude']);
   });
 
+  it('an opened question hides its own wait, and not what its terminal asks since', () => {
+    const opened = asked({ readAt: iso(1), cleared: false });
+    const waiting = (evidence: string) => act({ processId: 'p-claude', state: 'needs-input', evidence });
+    const keys = (evidence: string) => build([opened], [waiting(evidence)]).needs.map((r) => r.key).sort();
+    expect(keys('Waiting for your answer: Ship the migration?')).toEqual(['post:n-1']);
+    expect(keys('Overwrite it?')).toEqual(['post:n-1', 'term:p-claude']);
+  });
+
   it('knows its terminal\'s wait for a question from another one', () => {
     const wait = (evidence: string, over: Partial<TerminalActivity> = {}) =>
       waitOf(asked(), act({ processId: 'p-claude', state: 'needs-input', evidence, attention: { ask: 5, cleared: false, ignored: false }, ...over }));
@@ -195,6 +203,16 @@ describe('postNeedsYou / postIsDone', () => {
     expect(postNeedsYou(post({ kind: 'action' }))).toBe(true);
     expect(postNeedsYou(post({ kind: 'action', readAt: iso(1) }))).toBe(false);
     expect(postNeedsYou(post({ kind: 'update' }))).toBe(false);
+  });
+
+  it('a question or call to act that was only opened, on any device, still needs you; what informs does not', () => {
+    const opened = { readAt: iso(1), cleared: false };
+    expect(postNeedsYou(asked(opened))).toBe(true);
+    expect(postNeedsYou(post({ kind: 'action', ...opened }))).toBe(true);
+    expect(postNeedsYou(post({ kind: 'update', readAt: iso(1), cleared: true }))).toBe(false);
+    const [row] = build([asked(opened)]).needs;
+    expect([dismissible(row), clearsByReading(row)]).toEqual([true, true]);
+    expect(postNeedsYou(asked({ readAt: iso(1), cleared: true }))).toBe(false);
   });
 
   it('a question cleared on any surface leaves Needs you unanswered, and stays findable and answerable', () => {

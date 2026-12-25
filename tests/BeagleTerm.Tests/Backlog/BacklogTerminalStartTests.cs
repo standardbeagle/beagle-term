@@ -113,6 +113,113 @@ public sealed class BacklogTerminalStartTests : IDisposable
         Assert.Equal((BacklogStates.Finished, exitCode), (backlog.Store.Get(id)!.State, backlog.Store.Get(id)!.ExitCode));
     }
 
+    /// <summary>
+    /// A server that is told to end takes the agents down with it: one started now would be killed at its start, and its item
+    /// would be over (tests/Statewalk/models/checked/backlog-ending.kdl).
+    /// </summary>
+    [Fact]
+    public async Task A_server_that_ends_starts_no_waiting_item()
+    {
+        await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var (backlog, started) = QuietBacklog(daemon);
+        var id = AddTo(backlog, "a");
+        var states = new List<string>();
+        backlog.Changed = item => states.Add(item.State);
+
+        daemon.RecordAndSaveOnSignal();
+        await backlog.TickAsync(CancellationToken.None);
+
+        Assert.Empty(started);
+        Assert.DoesNotContain(BacklogStates.Starting, states); // not even taken and put back
+        Assert.Equal((BacklogStates.Queued, 0), (backlog.Store.Get(id)!.State, backlog.Store.Get(id)!.Attempts));
+    }
+
+    [Fact]
+    public async Task An_item_that_gets_ready_when_the_server_is_told_to_end_goes_back_to_the_queue_and_gives_its_task_back()
+    {
+        await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var (backlog, started) = QuietBacklog(daemon);
+        var tracker = new TaskCompletionSource<BacklogClaim>(TaskCreationOptions.RunContinuationsAsynchronously);
+        backlog.Claim = (_, _) => tracker.Task;
+        var given = new List<bool>();
+        backlog.LeaseEnded = (_, ok, _) => given.Add(ok);
+        var id = AddTo(backlog, "a");
+        var tick = backlog.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Starting, backlog.Store.Get(id)!.State);
+
+        daemon.RecordAndSaveOnSignal();
+        tracker.SetResult(new BacklogClaim(new BacklogLease("me", null, null, 60, DateTime.UtcNow, null, BacklogLease.Held)));
+        await tick.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Empty(started);
+        Assert.Equal([false], given);
+        Assert.Equal((BacklogStates.Queued, 0), (backlog.Store.Get(id)!.State, backlog.Store.Get(id)!.Attempts));
+    }
+
+    /// <summary>The stop came after the last look, and the session manager it took down opened no terminal any more.</summary>
+    [Fact]
+    public async Task A_terminal_the_ending_server_refused_is_no_failed_try()
+    {
+        await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var (backlog, _) = QuietBacklog(daemon);
+        backlog.IsLive = _ => false;
+        backlog.Start = (_, _, _, _) =>
+        {
+            daemon.RecordAndSaveOnSignal();
+            return Task.FromResult(BacklogStartResult.Failed("spawn-failed: the session manager is stopping"));
+        };
+        var id = AddTo(backlog, "a");
+        await backlog.TickAsync(CancellationToken.None);
+
+        var item = backlog.Store.Get(id)!;
+        Assert.Equal((BacklogStates.Queued, 0, null), (item.State, item.Attempts, item.ProcessId));
+    }
+
+    /// <summary>The stop calls a live upgrade off, and the backlog goes on: with what ended meanwhile, not with new work.</summary>
+    [Fact]
+    public async Task A_hand_over_that_a_stop_calls_off_records_what_ended_and_starts_nothing()
+    {
+        await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var (backlog, started) = QuietBacklog(daemon);
+        var running = AddTo(backlog, "a");
+        await backlog.TickAsync(CancellationToken.None);
+        Assert.Equal([running], started);
+        var waiting = AddTo(backlog, "b");
+        Assert.True(await backlog.FreezeAsync(TestTimeouts.Hang));
+        backlog.OnExited("p-" + running, 0);
+
+        daemon.RecordAndSaveOnSignal();
+        backlog.ResumeAfterHandover();
+        await backlog.TickAsync(CancellationToken.None);
+
+        Assert.Equal([running], started);
+        Assert.Equal((BacklogStates.Finished, 0), (backlog.Store.Get(running)!.State, backlog.Store.Get(running)!.ExitCode));
+        Assert.Equal(BacklogStates.Queued, backlog.Store.Get(waiting)!.State);
+    }
+
+    /// <summary>A daemon's own backlog that ticks only when told to, and starts nothing real.</summary>
+    private (BacklogService Backlog, List<string> Started) QuietBacklog(BeagleTerm.SessionServer.SessionServer daemon)
+    {
+        var backlog = daemon.BacklogForTests;
+        var started = new List<string>();
+        backlog.NudgeOnChange = false;
+        backlog.HasSession = () => true;
+        backlog.IsLive = _ => true;
+        backlog.Capacity = null;
+        backlog.Claim = null;
+        backlog.ProjectRoot = _ => _dir.Path;
+        backlog.Worktrees = null;
+        backlog.Start = (item, _, _, _) =>
+        {
+            started.Add(item.Id);
+            return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+        };
+        return (backlog, started);
+    }
+
+    private static string AddTo(BacklogService backlog, string project) =>
+        backlog.Add(new(project, project, BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+
     /// <summary>Says that its program has ended while its output is still open.</summary>
     private sealed class EndingPty(int exitCode) : IPtyConnection
     {

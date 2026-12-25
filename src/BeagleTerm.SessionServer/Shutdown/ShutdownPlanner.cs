@@ -864,7 +864,18 @@ internal sealed class ShutdownPlanner : IDisposable
         _ledger?.Leaving();
     }
 
-    private void RecordLedger(string action, IReadOnlyList<ShutdownTerminal> terminals)
+    /// <summary>
+    /// A live upgrade hands on the terminals in <paramref name="moved"/>; what else runs is cut off
+    /// (<see cref="ShutdownLedger.HandOver"/>, taken back by <see cref="ShutdownLedger.HandoverFailed"/>).
+    /// </summary>
+    public void RecordForHandover(IReadOnlySet<string> moved)
+    {
+        string action;
+        lock (_gate) action = _plan?.Action ?? ActionStop;
+        RecordLedger(action, _host.Terminals(), moved);
+    }
+
+    private void RecordLedger(string action, IReadOnlyList<ShutdownTerminal> terminals, IReadOnlySet<string>? moved = null)
     {
         if (_ledger is null)
         {
@@ -877,7 +888,8 @@ internal sealed class ShutdownPlanner : IDisposable
             records.AddRange(OtherWork());
             // Always one line, so a stop that recorded nothing is evidence of that, not a silence.
             ServerLog.Log($"shutdownLedger: {action}: {terminals.Count} terminal(s), {records.Count - terminals.Count} other work item(s) to record");
-            if (records.Count > 0) _ledger.Record(action, records);
+            if (moved is not null) _ledger.HandOver(action, records, moved);
+            else if (records.Count > 0) _ledger.Record(action, records);
         }
         catch (Exception ex) { ServerLog.Log($"shutdown: ledger not recorded: {ex.GetType().Name}"); }
     }

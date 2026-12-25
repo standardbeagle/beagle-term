@@ -489,6 +489,41 @@ describe('MobileApp', () => {
     await vi.waitFor(() => expect(sent.find(([m]) => m === 'process:spawnInProject')?.[1]).toEqual({ project: 'repo:web' }));
   });
 
+  it('the Chats tab turns agent chats on with Face ID, and then lists them', async () => {
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const scopes = ['observe', 'respond'];
+    const approvals = {
+      status: async () => scopes.includes('approve')
+        ? { state: 'ready', registered: true, approve: true } : { state: 'not-allowed', registered: true, approve: false },
+      turnOn: async (scope: string) => (scopes.push(scope), null)
+    };
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const paired: MobileTransport = { ...transport({ kind: 'ready' }, sent, { 'chat:list': () => ({ chats: [] }) }), name: 'paired', scopes: async () => [...scopes] };
+    const push = { register: async () => {}, onFocusRequest: () => () => {}, clearShown: async () => {} };
+    mounted = mount(MobileApp as never, { target: host, props: { transport: paired, updates: noUpdates, approvals, push } }) as Record<string, unknown>;
+    const button = (id: string) => vi.waitFor(async () => {
+      await tick();
+      const el = host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    (await button('mobile-tab-chats')).click();
+    await button('mobile-chats-off');
+    expect(host.querySelector('[data-testid="mobile-chats-turn-on"]')).toBeNull();
+    // Approve is turned on at the computer; the user looks at the phone again.
+    scopes.push('approve');
+    document.dispatchEvent(new Event('visibilitychange'));
+    const on = await button('mobile-chats-turn-on');
+    expect(sent.some(([m]) => m === 'chat:list')).toBe(false);
+    on.click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="mobile-chats-off"]')).toBeNull();
+      expect(sent.some(([m]) => m === 'chat:list')).toBe(true);
+    });
+  });
+
   it('settings live in a drawer: ☰ opens it, a quick reply added there is kept, the scrim closes it', async () => {
     localStorage.removeItem('beagle.mobile.quickReplies');
     const host = await render(transport({ kind: 'ready' }, []));
