@@ -35,8 +35,9 @@ takes `--host wsl://… | ssh://…` like `term`.
 update restarts it, the operation stays ended: state `cut-off`, no exit code, and a `note` that says how to start it
 again (after a crash the id can be unknown instead: exit 125). That is not a failed build or test, so do not report it as one. Check what it already did and whether it is safe
 to run twice, then start it again yourself. With `--rerun` (MCP `rerun: true`) the server runs it again from the start.
-Use that only for something meant to keep running (a watcher, a local server) or safe to run twice. Pushes, publishes,
-deploys and merges never repeat, even with `--rerun`. `--once` says "never" out loud and wins over `--rerun`.
+Use that only for something meant to keep running (a watcher, a local server) or safe to run twice. Command lines
+that push, publish, deploy or merge never repeat, even with `--rerun`; they are recognised by their text only, so never
+ask it for a script that does such a thing under another name. State `pending`: not settled yet, keep waiting. `--once` says "never" out loud and wins over `--rerun`.
 `bctl serve run` asks for a re-run by itself, for servers only.
 
 MCP: `run_command` starts one, then `operation_wait`, `operation_get`, `operation_cancel`.

@@ -85,7 +85,7 @@ internal sealed partial class ProcessRpcHandler
     internal void RecordLink(string childId, string commandLine, LinkDecision link)
     {
         if (link.ReportTo is null) return;
-        _reportTo[childId] = (link.ReportTo, commandLine.Length > 300 ? commandLine[..300] + "…" : commandLine);
+        _reportTo[childId] = (link.ReportTo, Bounded(commandLine));
         if (!link.Proven || link.ParentPid is null) return;
         _provenParent[childId] = link.ParentPid;
         if (!link.EndWithParent) return;
@@ -138,6 +138,46 @@ internal sealed partial class ProcessRpcHandler
     {
         _endWithParent.TryRemove(processId, out _);
         _attention.TryRemove(processId, out _);
+    }
+
+    private static string Bounded(string commandLine) => commandLine.Length > 300 ? commandLine[..300] + "…" : commandLine;
+
+    // ---- across a stop of the server ---------------------------------------------------------------
+
+    /// <summary>A terminal the server before this one had -> the one that took its place here (<c>process.spawn {continueOf}</c>).</summary>
+    private readonly ConcurrentDictionary<string, string> _successors = new(StringComparer.Ordinal);
+
+    internal string? SuccessorOf(string processId) => _successors.GetValueOrDefault(processId);
+
+    /// <summary>Set by <see cref="MessageRpcHandler"/>: what was kept for a terminal of the server before this one goes to the one that took its place.</summary>
+    internal Action<string, string>? CameBack { get; set; }
+
+    /// <summary><paramref name="processId"/> goes on as <paramref name="successor"/> (itself, for one that ran all along).</summary>
+    private void CameBackAs(string processId, string successor)
+    {
+        // One per ledger record taken, and the ledger is bounded; this only stops a caller that never ends.
+        if (_successors.Count >= OperationStore.MaxRecords) _successors.Clear();
+        if (processId != successor) _successors[processId] = successor;
+        try { CameBack?.Invoke(processId, successor); }
+        catch (Exception ex) { ServerLog.Log($"process.cameBack: mail kept for {processId} not delivered: {ex.GetType().Name}"); }
+    }
+
+    /// <summary>Whether a terminal of the server before this one may still come back: its record waits, or it runs and has not answered yet.</summary>
+    internal bool MayComeBack(string processId) =>
+        Ledger?.Peek(processId) is not null || LeftRunning?.Invoke().StillRunning.Contains(processId) == true;
+
+    /// <summary>Who hears how a process ends, by its process id: a pane number means another terminal on the next server.</summary>
+    internal string? ReportsTo(string childId) =>
+        _provenParent.TryGetValue(childId, out var proven) ? proven
+        : !_reportTo.TryGetValue(childId, out var link) ? null
+        : link.Parent is ['%', ..] ? _panes.ResolveProcess(link.Parent) : SuccessorOf(link.Parent) ?? link.Parent;
+
+    /// <summary>An operation the server before this one was running was cut off: its parent is told, as it would be of its exit.</summary>
+    internal void ReportCutOff(OperationStore.Operation op, string parent)
+    {
+        var command = Bounded(op.Command ?? op.ResourceId);
+        try { ExitReported?.Invoke(new ExitReport(op.ResourceId, null, command, parent, command, 0, null) { CutOff = op.Cut?.Note ?? "" }); }
+        catch (Exception ex) { ServerLog.Log($"process.cutOff: report to {parent} failed: {ex.GetType().Name}"); }
     }
 
     // ---- needs-input notes ----------------------------------------------------------------------

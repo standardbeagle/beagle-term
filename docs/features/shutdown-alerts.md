@@ -124,6 +124,8 @@ The daemon decides (`Shutdown/ComesBack.cs`, the one owner of the rule); the win
 | Any other command: a build, a test run, a lint, a script | `none` | It stays ended and shows **Run again**. It runs only when the user presses that |
 | An agent whose conversation is not known | `none` | It stays ended. `why` is `conversation-unknown` |
 
+A script that starts an agent (`./review.sh`) is a command, also while the agent runs in it: it does not come back.
+
 **After the first update from a version before this rule**, plain shells recorded by the older server show **Run again**
 once instead of opening by themselves. The older record does not say that the command was only a shell. The next update
 opens them as described above.
@@ -154,8 +156,16 @@ How it works (`Shutdown/ShutdownLedger.cs`):
 - **A re-run is asked for, never assumed.** `process.spawn {rerun: true}` (`bctl op start --rerun`, run_command `rerun`)
   asks. `bctl serve run` and `serve_run` ask for servers only (a serve-like entry or the static server), not for the
   other scripts on the same list. `once: true` (`--once`) wins over it, and so do command lines matching `RerunPolicy`
-  (`git push`, `gh pr merge`, `gh release create`, `tman push-win`, `tman install-win`, `npm`/`pnpm`/`cargo publish`,
-  `dotnet nuget push`, `docker push`, plus `BEAGLE_NO_RERUN`, `;`-separated).
+  (`git push`, `gh pr merge`, `kubectl apply`, `terraform apply`, `docker push` and the like, any word that starts with
+  `deploy` or `publish`, plus `BEAGLE_NO_RERUN`, `;`-separated). **This reads the command line only.** A script with another
+  name that publishes something is not recognised, so ask for a re-run only of what is safe to run twice.
+- **Both still hold after Run again.** The record keeps `--once`, `--end-with-parent`, `--rerun` and `--report-to` for the
+  run the user starts.
+- **Only a window, the server itself, or the same command takes a record.** Any other spawn that names `continueOf` starts
+  as a new terminal, and the record stays.
+- **Never beside itself.** A server that dies after it wrote its records can leave the terminals running in the terminal
+  host. The next server drops the records of the ones it takes over. While one has not answered, its operation is `pending`:
+  nothing is started and nothing is said to be cut off.
 - **Carried out by the window.** A `daemon-restarted` casualty whose record says `restart` is brought back through the
   reporter's own restart / resume (the same path as the tombstone's button), with `continueOf: <old id>` on the spawn.
   The daemon takes the record (once - a second spawn naming it finds nothing) and, for `continue`, arms auto-continue
@@ -188,7 +198,12 @@ logged with its reason. `BEAGLE_AUTO_RESTART=off` stops all of it.
 - **Operations** (`bctl op start`, `run_command`) stay ended. The next daemon answers for the old id with the end state
   `cut-off`: `exitCode` null, an outcome of `unknown` with cause `cut-off-not-run-again`, `cutOff {action, why, at}` and a
   `note` that says how to start it again. It is neither a failed result nor an infrastructure alert. `operation.finished`
-  is sent for it. `bctl op wait` and `op start --wait` print what happened and exit 122.
+  is sent for it. `bctl op wait` and `op start --wait` print what happened and exit 122. A `--report-to` parent gets
+  `[op <id> cut off]` in its mailbox; if the stop cut the parent off too, the message waits until it is back. It is kept
+  in memory, so another stop before that loses it.
+- **Operations that are not settled** (about to run again, or in a terminal that has not answered) answer with the state
+  `pending`, `done: false` and a `note`. A wait goes on with the run that follows. One left to a window that has not opened
+  after ten minutes becomes `cut-off` (`why: no-window`); the window can still start it later.
 - **Operations started with `rerun`** that no desktop shows are run again by the daemon itself
   (`Shutdown/OperationRelaunch.cs`): the spawn as it was asked (command, args, template, cwd, env without the parent's
   report-to, secret NAMES - resolved again), through its own `process.spawn` with `continueOf`, so every spawn check

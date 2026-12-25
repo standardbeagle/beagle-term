@@ -29,12 +29,12 @@ internal static class ComesBack
 
     /// <summary>
     /// The rule for a record a server from before it wrote, which has fewer facts: an agent's terminal only from its
-    /// recorded conversation (the window and the daemon both look for one), nothing else on a guess.
+    /// recorded conversation (the window and the daemon both look for one), nothing else on a guess. A line that resumes an
+    /// agent does not prove a shell: <c>bash -lc "./deploy.sh; claude"</c> has one too, and opening it again runs the script.
     /// </summary>
     internal static string ForOlderRecord(ShutdownLedger.Entry e) =>
         e.Kind == LedgerKinds.Exec ? No
         : e.Chat == true || e.Kind == LedgerKinds.Acp ? e.Resumable == true ? Conversation : No
-        : e.ShellResume is { Count: > 0 } || e.Then is not null ? Shell
         : e.Agent is not null ? Conversation
         : No;
 }

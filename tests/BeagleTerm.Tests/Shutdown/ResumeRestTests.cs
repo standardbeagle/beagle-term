@@ -89,10 +89,10 @@ public sealed class ResumeRestTests : IDisposable
 
     /// <summary>What a daemon does at its start: says what was cut off, then starts what comes back. Returns the spawns it made.</summary>
     private static async Task<List<JsonElement>> StartUp(ShutdownLedger ledger, OperationStore operations, IReadOnlySet<string>? shown,
-        ResumeCommand? conversation = null, Func<JsonElement>? spawned = null)
+        ResumeCommand? conversation = null, Func<JsonElement>? spawned = null, Func<string, bool>? mayRun = null)
     {
         var spawns = new List<JsonElement>();
-        var steps = OperationRelaunch.Plan(ledger.PendingRelaunches(), shown);
+        var steps = OperationRelaunch.Plan(ledger.PendingRelaunches(), shown, mayRun);
         OperationRelaunch.SayCutOff(ledger, steps, operations);
         await OperationRelaunch.RunAsync(ledger, steps, (method, p) =>
         {
@@ -101,7 +101,9 @@ public sealed class ResumeRestTests : IDisposable
             spawns.Add(spawn);
             if (spawned is not null) return Task.FromResult(spawned());
             // The real spawn takes the record it continues (process.spawn {continueOf}).
-            ledger.Take(spawn.GetProperty("continueOf").GetString()!);
+            var cut = ledger.Take(spawn.GetProperty("continueOf").GetString()!)!;
+            operations.Redirect([.. cut.PriorOperationIds, OperationStore.IdForProcess(cut.ProcessId)],
+                operations.Begin("process", "p-new", "sm-cli", "npm").Id, cut.NextAttempt);
             return Task.FromResult(Spawn(new { processId = "p-new" }));
         }, _ => Task.FromResult(conversation), operations, CancellationToken.None);
         return spawns;
@@ -124,7 +126,7 @@ public sealed class ResumeRestTests : IDisposable
         Assert.Equal("sm-cli", spawn.GetProperty("sessionManagerId").GetString());
         Assert.Equal("p-op", spawn.GetProperty("continueOf").GetString());
         Assert.True(spawn.GetProperty("rerun").GetBoolean()); // and after the next stop too
-        Assert.Null(operations.Get("op-p-op"));
+        Assert.Equal(("op-p-new", OperationStore.States.Running), (operations.Get("op-p-op")!.Id, operations.Get("op-p-op")!.State));
 
         Assert.Empty(await StartUp(next, operations, NoDesktops));
         Assert.Empty(Daemon("third").PendingRelaunches());
@@ -262,8 +264,93 @@ public sealed class ResumeRestTests : IDisposable
         var next = Daemon("new");
         var operations = new OperationStore();
         Assert.Empty(await StartUp(next, operations, new HashSet<string> { "p-op" }));
-        Assert.Null(operations.Get("op-p-op")); // it is on its way back: not said to be cut off
+        // It is on its way back: whoever asks waits for it, instead of hearing that nobody knows it.
+        var pending = operations.Get("op-p-op")!;
+        Assert.Equal((OperationStore.States.Pending, false), (pending.State, pending.IsDone));
         Assert.True(next.Peek("p-op")!.Restart);
+
+        var waiting = operations.WaitForEndAsync(pending, TestTimeouts.Hang, CancellationToken.None);
+        var again = operations.Begin("process", "p-new", "sm-1", "npm");
+        operations.Redirect(["op-p-op"], again.Id, attempt: 2);
+        Assert.False(waiting.IsCompleted);
+        operations.Complete("p-new", 0, "ok");
+        Assert.Same(again, await waiting.WaitAsync(TestTimeouts.Hang));
+    }
+
+    /// <summary>No window came for it: whoever waits is told, once, and the window that opens later still finds the record.</summary>
+    [Fact]
+    public async Task AnOperationNoWindowCameFor_IsSaidToBeCutOff()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Operation("p-op", "npm run dev")]);
+        var next = Daemon("new");
+        var operations = new OperationStore();
+        var shown = new HashSet<string> { "p-op" };
+        await StartUp(next, operations, shown);
+        var waiting = operations.WaitForEndAsync(operations.Get("op-p-op")!, TestTimeouts.Hang, CancellationToken.None);
+
+        OperationRelaunch.GiveUpOnWindows(next, OperationRelaunch.Plan(next.PendingRelaunches(), shown), operations);
+        var op = await waiting.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal((OperationStore.States.CutOff, OperationRelaunch.NoWindow), (op.State, op.Cut!.Why));
+        Assert.True(next.Peek("p-op")!.Restart);
+
+        // The server after this one doesn't promise it again either.
+        var later = new OperationStore();
+        await StartUp(Daemon("third"), later, shown);
+        Assert.Equal(OperationStore.States.CutOff, later.Get("op-p-op")!.State);
+    }
+
+    /// <summary>
+    /// A terminal that may still run in its host is neither started a second time nor said to be cut off. It is settled once
+    /// that is known: gone, or taken over as itself.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnOperationThatMayStillRun_IsNotStartedBesideItself(bool ranOn)
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionStop, [Operation("p-op", "npm run dev"), Operation("p-build", "make", rerun: false)]);
+        var next = Daemon("new");
+        var operations = new OperationStore();
+        Assert.Empty(await StartUp(next, operations, NoDesktops, mayRun: _ => true));
+        Assert.All(["op-p-op", "op-p-build"], id => Assert.Equal(OperationStore.States.Pending, operations.Get(id)!.State));
+
+        if (ranOn)
+        {
+            var waiting = operations.WaitForEndAsync(operations.Get("op-p-build")!, TestTimeouts.Hang, CancellationToken.None);
+            var same = operations.Begin("process", "p-build", "sm-1", "make");
+            next.DropStillRunning(_ => true);
+            Assert.Empty(await StartUp(next, operations, NoDesktops));
+            Assert.Equal(OperationStore.States.Running, operations.Get("op-p-build")!.State);
+            operations.Complete("p-build", 0, "ok");
+            Assert.Same(same, await waiting.WaitAsync(TestTimeouts.Hang));
+            return;
+        }
+        Assert.Single(await StartUp(next, operations, NoDesktops));
+        Assert.Equal("op-p-new", operations.Get("op-p-op")!.Id);
+        Assert.Equal("not-run-again", operations.Get("op-p-build")!.Cut!.Why);
+    }
+
+    /// <summary>A start too large to keep cannot be repeated, and whoever waits is still told.</summary>
+    [Fact]
+    public async Task AnOperationWithAHugeStart_IsSaidToBeCutOff()
+    {
+        var huge = Operation("p-op", "npm run dev") with
+        { Relaunch = Spawn(new { command = "npm", args = new[] { new string('x', 70_000) }, launch = "operation" }) };
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [huge]);
+        var operations = new OperationStore();
+        Assert.Empty(await StartUp(Daemon("new"), operations, NoDesktops));
+        var op = operations.Get("op-p-op")!;
+        Assert.Equal(("npm", ShutdownLedger.TooLargeReason), (op.Command, op.Cut!.Why));
+    }
+
+    /// <summary>What the first start asked for is on the record for a run the user starts, too: never by itself, and who hears of its end.</summary>
+    [Fact]
+    public void TheRecord_KeepsWhatTheStartAskedFor()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace,
+            [Operation("p-op", "npm run dev", once: true, endsWithParent: true) with { ReportTo = "p-parent" }]);
+        var d = Daemon("new").Take("p-op")!;
+        Assert.Equal((true, true, "p-parent"), (d.RunOnce, d.EndsWithParent, d.ReportTo));
     }
 
     /// <summary>The desktops cannot be read: a window may be about to start it, so the daemon does not.</summary>

@@ -149,6 +149,7 @@ internal sealed partial class ProcessRpcHandler
             _chatQueue.Post(q => q.ContinueAfterHandoverAsync(id));
         }
         _operations?.Begin("process", id, managed.Model.SessionManagerId, managed.Model.Command);
+        CameBackAs(id, id);
         managed.HeldResume = HeldShellResume.From(handed.HeldResume); // typed only once this daemon serves (StartHeldResumes)
         managed.AttachAndStartReading(null);
         ServerLog.Log($"process.adopt: id={id} pid={handed.Pid} sm={managed.Model.SessionManagerId} (live upgrade)");

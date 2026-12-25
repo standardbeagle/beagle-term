@@ -57,6 +57,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         _desktops = desktops;
         _processes.ExitReported = DeliverExitReport;
         _processes.AttentionNoted = DeliverAttentionNote;
+        _processes.CameBack = DeliverKept;
         Ping = new MailboxPing(Mailboxes, processes);
         // Arrived or read: the count every window shows is pushed at the next (nudged) activity tick.
         _processes.UnreadMailOf = process => Mailboxes.Waiting(AddressesOf(PeerOf(process)), 0).Unread;
@@ -1026,12 +1027,15 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
 
     /// <summary>
     /// The daemon's mail on a child's behalf (exit report, attention note): from the child's address,
-    /// to the parent's mailbox. A parent that is gone gets nothing; the child's own exit is unaffected.
+    /// to the parent's mailbox. A parent that is gone gets nothing; the child's own exit is unaffected. One a server stop cut
+    /// off that may still come back has it kept (<see cref="DeliverKept"/>).
     /// </summary>
     private void MailParentFromChild(string what, string childId, string? childPane, string childName, string parentRef, string text)
     {
+        if (_processes.SuccessorOf(parentRef) is { } successor) parentRef = successor;
         if (Resolve(parentRef) is not { } parent || parent.Id == childId)
         {
+            if (parentRef != childId && Keep(parentRef, new KeptReport(what, childId, childPane, childName, text))) return;
             ServerLog.Log($"msg.{what}: {childId} -> {parentRef}: no such live parent");
             return;
         }
@@ -1046,6 +1050,38 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             Arrived(parent, ping: true);
         }
         ServerLog.Log($"msg.{what}: {id} {childId} -> {parent.Address} delivered={delivery.Delivered}{ReasonSuffix(delivery)}");
+    }
+
+    private sealed record KeptReport(string What, string ChildId, string? ChildPane, string ChildName, string Text);
+    internal const int MaxKeptPerParent = 32;
+    internal const int MaxKeptParents = 128;
+
+    /// <summary>Reports for parents a server stop cut off, by the parent's id then. In memory: another stop before the parent is back loses them.</summary>
+    private readonly Dictionary<string, List<KeptReport>> _keptReports = new(StringComparer.Ordinal);
+
+    private bool Keep(string parentRef, KeptReport report)
+    {
+        if (!_processes.MayComeBack(parentRef)) return false;
+        lock (_keptReports)
+        {
+            if (!_keptReports.TryGetValue(parentRef, out var kept))
+            {
+                if (_keptReports.Count >= MaxKeptParents) return false;
+                _keptReports[parentRef] = kept = [];
+            }
+            if (kept.Count >= MaxKeptPerParent) return false;
+            kept.Add(report);
+        }
+        ServerLog.Log($"msg.{report.What}: {report.ChildId} -> {parentRef}: kept until that terminal is back");
+        return true;
+    }
+
+    /// <summary>A terminal of the server before this one is back, as <paramref name="successor"/>: what was kept for it is delivered.</summary>
+    private void DeliverKept(string processId, string successor)
+    {
+        List<KeptReport>? kept;
+        lock (_keptReports) _keptReports.Remove(processId, out kept);
+        foreach (var r in kept ?? []) MailParentFromChild(r.What, r.ChildId, r.ChildPane, r.ChildName, successor, r.Text);
     }
 
     /// <summary>
@@ -1106,8 +1142,8 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// <summary>The headline, then as much of the screen's END as fits: the last lines are the verdict.</summary>
     internal static string ExitReportText(ProcessRpcHandler.ExitReport report)
     {
-        var head = $"[op {report.ProcessId} exited {report.ExitCode}] {report.Command}";
-        var tail = report.Tail?.TrimEnd();
+        var head = report.CutOff is null ? $"[op {report.ProcessId} exited {report.ExitCode}] {report.Command}" : $"[op {report.ProcessId} cut off] {report.Command}";
+        var tail = (report.CutOff ?? report.Tail)?.TrimEnd();
         if (string.IsNullOrEmpty(tail)) return head.Length > ProcessMailboxes.MaxTextChars ? head[..ProcessMailboxes.MaxTextChars] : head;
         var room = ProcessMailboxes.MaxTextChars - head.Length - 1;
         if (room <= 0) return head[..ProcessMailboxes.MaxTextChars];

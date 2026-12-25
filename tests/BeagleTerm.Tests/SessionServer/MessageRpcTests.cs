@@ -211,6 +211,31 @@ public partial class MessageRpcTests
         Assert.Equal(rig.MatePane, m.GetProperty("from").GetProperty("address").GetString());
     }
 
+    /// <summary>
+    /// The parent of an operation a server stop cut off is cut off too, and comes back later under another id: what became of
+    /// the operation waits for it, and is delivered once. A parent nobody can bring back gets nothing.
+    /// </summary>
+    [Fact]
+    public async Task ACutOffReport_WaitsForTheParentThatComesBack()
+    {
+        var rig = NewRig();
+        using var dir = TestTempDir.Create("cut-off-report");
+        var path = Path.Combine(dir.Path, BeagleTerm.SessionServer.Shutdown.ShutdownLedger.FileName);
+        new BeagleTerm.SessionServer.Shutdown.ShutdownLedger(path, "old").Record("stop",
+            [new BeagleTerm.SessionServer.Shutdown.LedgerTerminal("p-was-lead", "working", "claude", "claude")]);
+        rig.Processes.Ledger = new BeagleTerm.SessionServer.Shutdown.ShutdownLedger(path, "new");
+
+        foreach (var parent in new[] { "p-was-lead", "p-never-known" })
+            rig.Processes.ExitReported!(new ProcessRpcHandler.ExitReport("p-op", null, "make", parent, "make test", 0, null) { CutOff = "It was not run again." });
+        async Task<List<JsonElement>> MailAsync() =>
+            [.. Result(await CallAsync(rig, "msg.recv", new { @as = rig.LeadPane, peek = true })).GetProperty("messages").EnumerateArray()];
+        Assert.Empty(await MailAsync());
+
+        rig.Processes.CameBack!("p-was-lead", rig.Processes.Panes.ResolveProcess(rig.LeadPane)!);
+        rig.Processes.CameBack!("p-was-lead", rig.Processes.Panes.ResolveProcess(rig.LeadPane)!);
+        Assert.Equal("[op p-op cut off] make test\nIt was not run again.", Assert.Single(await MailAsync()).GetProperty("text").GetString());
+    }
+
     /// <summary>A message is never dropped without a word: who wrote to a process that ends first is told, once, and what it was.</summary>
     [Fact]
     public async Task ATerminalThatEndsWithUnreadMail_ItsSenderIsTold_Once()

@@ -78,6 +78,8 @@ internal sealed class DaemonShutdownHost(
             KnownConversation = managed.CurrentResume is not null,
             Relaunch = managed.RelaunchSpec,
             EndsWithParent = managed.EndsWithParent,
+            ReportTo = processes.ReportsTo(managed.Id),
+            StartedAs = TileStarts.DigestOf(managed.Model.Command, managed.Model.Args),
             Attempt = managed.RelaunchAttempt,
             PriorOperationIds = managed.PriorOperationIds,
         };

@@ -10,6 +10,7 @@ describe('whether the button runs a command a second time', () => {
     expect(pressRunsAgain({ back: 'shell', why: 'x' }, rec('npm', 'test'))).toBe(false);
     expect(pressRunsAgain({ back: 'conversation', why: 'x' }, rec('claude', '-p', 'do it'))).toBe(false);
     expect(pressRunsAgain({ back: 'none', why: 'conversation-unknown' }, rec('claude', 'do it'))).toBe(false);
+    expect(pressRunsAgain({ back: 'none', why: 'conversation-unknown' }, rec('./review.sh'))).toBe(true);
   });
 
   it('with nothing coming back, or no answer, the recorded line says it', () => {

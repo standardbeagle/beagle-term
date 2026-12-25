@@ -116,6 +116,7 @@ public sealed class ShutdownLedgerTests : IDisposable
     [Theory]
     [InlineData("\"Agent\":\"claude\"", true)]
     [InlineData("\"Agent\":null", false)]
+    [InlineData("\"Agent\":null,\"ShellResume\":[\"claude\",\"--resume\",\"c-1\"]", false)] // an agent ran in it: a script can start one too
     public void ARecordFromAnOlderServer_StartsNoCommand(string agent, bool back)
     {
         Directory.CreateDirectory(_dir);
@@ -141,6 +142,15 @@ public sealed class ShutdownLedgerTests : IDisposable
     [InlineData("fleet-run --cores 8 -- tman push-win")]
     [InlineData("gh pr merge 85 --squash")]
     [InlineData("tman run --name x -- npm publish")]
+    [InlineData("git -C ../repo push")]
+    [InlineData("git --no-pager push origin")]
+    [InlineData("gh -R o/r pr merge 85")]
+    [InlineData("kubectl --context prod apply -f x.yaml")]
+    [InlineData("terraform apply")]
+    [InlineData("yarn npm publish")]
+    [InlineData("npm run deploy")]
+    [InlineData("./deploy.sh prod")]
+    [InlineData("bash scripts/publish-windows.sh")]
     public void ADeployOrPush_IsNotReRun_EvenWhenAsked(string line)
     {
         Daemon("old").Record(ShutdownPlanner.ActionReplace, [Command("p-1", line, rerun: true)]);
@@ -154,6 +164,8 @@ public sealed class ShutdownLedgerTests : IDisposable
     [InlineData("git status")]
     [InlineData("git pushd-helper")]
     [InlineData("pnpm vitest")]
+    [InlineData("git log -- push")]
+    [InlineData("dotnet test --filter Redeploys")]
     public void TestsBuildsAndLookalikes_MayBeAskedFor(string line) =>
         Assert.Null(RerunPolicy.NotRerunnable(line, extra: ""));
 
@@ -165,6 +177,64 @@ public sealed class ShutdownLedgerTests : IDisposable
         var d = Daemon("new").Peek("p-1")!;
         Assert.False(d.Restart);
         Assert.Equal("run-once", d.Why);
+    }
+
+    /// <summary>
+    /// A line held for a terminal (another agent's resume, offered behind what runs there) does not make that terminal a
+    /// shell: a command that holds one is still a command, at a crash and at a stop.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "none")]
+    [InlineData(true, "shell")]
+    public void AHeldLine_DoesNotMakeACommandAShell(bool shell, string back)
+    {
+        string[] line = ["claude", "--resume", "c-1"];
+        var cut = new LedgerDecision("p-0", true, false, "x", "older", ShutdownPlanner.ActionStop) { ShellResume = line };
+        var crashed = Daemon("old");
+        crashed.Hold("p-1", new HeldShellResume(cut, line), shell);
+        Assert.Equal(back, Daemon("new").Peek("p-1")!.Back);
+
+        crashed.Record(ShutdownPlanner.ActionStop, [new LedgerTerminal("p-1", ActivityClassifier.Working, null, "x") { PlainShell = shell }]);
+        Assert.Equal(back, Daemon("new").Peek("p-1")!.Back);
+    }
+
+    /// <summary>The same when the next run of a cut-off terminal takes its record and holds the line.</summary>
+    [Theory]
+    [InlineData(false, "none")]
+    [InlineData(true, "shell")]
+    public void ATakenLine_IsHeldForWhatRunsNow(bool shell, string back)
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionStop,
+            [new LedgerTerminal("p-1", ActivityClassifier.Working, "claude", "x") { PlainShell = shell, ShellResume = ["claude", "--resume", "c-1"] }]);
+        Assert.NotNull(Daemon("new").Take("p-1", heldBy: "p-2", heldByShell: shell));
+        Assert.Equal(back, Daemon("third").Peek("p-2")!.Back);
+    }
+
+    /// <summary>A server that died after it wrote its records may have ended nothing: what runs on is not cut off.</summary>
+    [Fact]
+    public void WhatStillRuns_LosesItsRecord()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionStop, [Command("p-1", "npm run dev", rerun: true), Command("p-2", "npm run dev", rerun: true)]);
+        var next = Daemon("new");
+        next.DropStillRunning(id => id == "p-1");
+        Assert.Null(next.Peek("p-1"));
+        Assert.True(next.Peek("p-2")!.Restart);
+    }
+
+    /// <summary>
+    /// Who may go on as a cut-off terminal: a window, the server itself, or the very same command. Another program would
+    /// otherwise answer for an operation somebody waits for.
+    /// </summary>
+    [Fact]
+    public void ARecord_IsForAWindowOrTheSameCommand()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionStop, [Command("p-1", "npm run dev") with { StartedAs = TileStarts.DigestOf("npm", ["run", "dev"]) }, Command("p-2", "x")]);
+        var next = Daemon("new");
+        var d = next.Peek("p-1")!;
+        Assert.True(d.MayBeTakenBy(false, "npm", ["run", "dev"]));
+        Assert.False(d.MayBeTakenBy(false, "curl", ["example.test"]));
+        Assert.True(d.MayBeTakenBy(true, "curl", ["example.test"]));
+        Assert.False(next.Peek("p-2")!.MayBeTakenBy(false, "x", [])); // an older server's record does not say what it was
     }
 
     [Fact]

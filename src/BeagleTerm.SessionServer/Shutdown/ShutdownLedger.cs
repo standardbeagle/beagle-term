@@ -56,6 +56,12 @@ internal sealed record LedgerTerminal(string ProcessId, string State, string? Ag
     /// <summary>The operation ends with its parent (<c>endWithParent</c>): its parent is gone with the daemon, so it is not run alone.</summary>
     public bool EndsWithParent { get; init; }
 
+    /// <summary>The process its exit is reported to (<c>op start --report-to</c>), which hears that it was cut off.</summary>
+    public string? ReportTo { get; init; }
+
+    /// <summary>A digest of the command line it was started with (<see cref="TileStarts.DigestOf"/>): who may take its record (<see cref="LedgerDecision.MayBeTakenBy"/>).</summary>
+    public string? StartedAs { get; init; }
+
     /// <summary>Which run of the operation this was: 1, or one more than the run a replace cut off before it.</summary>
     public int Attempt { get; init; } = 1;
 
@@ -113,6 +119,21 @@ internal sealed record LedgerDecision(string ProcessId, bool Restart, bool Conti
     public System.Text.Json.JsonElement? Relaunch { get; init; }
     public int Attempt { get; init; } = 1;
     public IReadOnlyList<string> PriorOperationIds { get; init; } = [];
+    /// <summary>It must not run twice by itself (<c>--once</c>), and it was bound to its parent: both still hold for a run the user starts.</summary>
+    public bool RunOnce { get; init; }
+    public bool EndsWithParent { get; init; }
+    /// <summary>The process its exit is reported to, by its id on the server that went.</summary>
+    public string? ReportTo { get; init; }
+    public string? StartedAs { get; init; }
+
+    /// <summary>
+    /// Whether a spawn may go on as this one (<c>process.spawn {continueOf}</c>): the user's window and the daemon itself, or
+    /// whoever starts the very same command. Anybody else would put another program behind an operation somebody waits for,
+    /// and hand that program the wish to be run again.
+    /// </summary>
+    public bool MayBeTakenBy(bool windowOrDaemon, string command, IReadOnlyList<string>? args) =>
+        windowOrDaemon || (StartedAs is not null && StartedAs == TileStarts.DigestOf(command, args));
+
     public IReadOnlyList<string>? ShellResume { get; init; }
     /// <summary>Offered at a press, never typed by itself (<see cref="LedgerTerminal.ResumeByHand"/>).</summary>
     public bool ResumeByHand { get; init; }
@@ -146,8 +167,10 @@ internal sealed record LedgerDecision(string ProcessId, bool Restart, bool Conti
 /// (<see cref="ComesBack.Asked"/>): the ones that said so (<c>op start --once</c>), and the ones that match one of the
 /// patterns here — deploys, pushes, publishes, merges. The list is data: the built-ins below, plus
 /// <c>BEAGLE_NO_RERUN</c> (patterns separated by <c>;</c>). A pattern is words matched in order at word
-/// boundaries anywhere in the command line, so <c>fleet-run --name x -- tman push-win</c> matches
-/// <c>tman push-win</c>.
+/// boundaries anywhere in the command line, with options between them, so <c>fleet-run --name x -- tman push-win</c>
+/// matches <c>tman push-win</c> and <c>git -C repo push</c> matches <c>git push</c>. Any word that starts with deploy or
+/// publish counts too (<c>./deploy.sh</c>, <c>npm run deploy</c>). It reads the command line only: a script with another
+/// name that publishes something is not recognised, which is why a re-run has to be asked for in the first place.
 /// </summary>
 internal static class RerunPolicy
 {
@@ -155,9 +178,16 @@ internal static class RerunPolicy
 
     internal static readonly string[] BuiltIn =
     [
-        "git push", "gh pr merge", "gh release create", "tman push-win", "tman install-win",
-        "npm publish", "pnpm publish", "cargo publish", "dotnet nuget push", "docker push",
+        "git push", "git merge", "gh pr merge", "gh release create", "gh workflow run", "tman push-win", "tman install-win",
+        "dotnet nuget push", "docker push", "podman push", "gem push", "twine upload", "helm install", "helm upgrade",
+        "kubectl apply", "kubectl create", "kubectl delete", "terraform apply", "terraform destroy", "tofu apply", "tofu destroy",
     ];
+
+    /// <summary>What a match of <see cref="ReleaseWord"/> is recorded as.</summary>
+    internal const string ReleaseWords = "deploy, publish";
+    private static readonly Regex ReleaseWord = new(@"(?<![A-Za-z0-9])(?:deploy|publish)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    /// <summary>Between two words of a pattern: blanks, and options with or without a value.</summary>
+    private const string Options = @"(?:\s+-\S+(?:\s+[^\s-]\S*)?)*?\s+";
 
     /// <summary>The pattern a command line matches, or null when it is safe to run again.</summary>
     internal static string? NotRerunnable(string? commandLine, string? extra = null)
@@ -169,10 +199,14 @@ internal static class RerunPolicy
         {
             var words = pattern.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (words.Length == 0) continue;
-            var regex = @"(?<![\w.-])" + string.Join(@"\s+", words.Select(Regex.Escape)) + @"(?![\w.-])";
-            if (Regex.IsMatch(commandLine, regex, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50))) return pattern;
+            var regex = @"(?<![\w.-])" + string.Join(Options, words.Select(Regex.Escape)) + @"(?![\w.-])";
+            try
+            {
+                if (Regex.IsMatch(commandLine, regex, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50))) return pattern;
+            }
+            catch (RegexMatchTimeoutException) { return pattern; } // not read to its end: not known to be safe
         }
-        return null;
+        return ReleaseWord.IsMatch(commandLine) ? ReleaseWords : null;
     }
 }
 
@@ -258,26 +292,30 @@ internal sealed class ShutdownLedger
                 // Just restarted and not holding its line yet: the line is still only in the record.
                 var kept = had is { Held: true } && had.Cut == _instanceId && t is { Agent: null, ShellResume: null, Then: null } ? had : null;
                 var back = ComesBack.For(t);
-                var noRerun = NoRerunOf(t, back);
+                var tooLarge = t.Relaunch is { } spawn && spawn.GetRawText().Length > MaxRelaunchChars;
+                var noRerun = NoRerunOf(t, back) ?? (tooLarge && back == ComesBack.Asked ? TooLargeReason : null);
                 var line = t.ShellResume is { Count: > 0 and <= Osc7577.MaxArgs } fits ? fits.ToList() : null;
                 var noLine = line is null && t.ShellResume is { Count: > 0 } tooLong ? $"its command has {tooLong.Count} arguments, more than {Osc7577.MaxArgs}" : t.ShellResumeWhy;
-                var relaunch = t.Relaunch is { } r && r.GetRawText().Length <= MaxRelaunchChars ? r.Clone() : (System.Text.Json.JsonElement?)null;
-                if (t.Relaunch is not null && relaunch is null)
-                    ServerLog.Log($"shutdownLedger: {t.ProcessId}: its spawn is too large to keep; it is not re-run by the daemon");
+                // Too large to keep whole: enough of it that whoever waits for the operation is still told.
+                var relaunch = tooLarge ? OperationRelaunch.NameOnly(t.Relaunch!.Value) : t.Relaunch?.Clone();
+                if (tooLarge) ServerLog.Log($"shutdownLedger: {t.ProcessId}: its spawn is too large to keep; it is not re-run by the daemon");
                 entries[t.ProcessId] = new Entry
                 {
                     Cut = _instanceId,
                     Action = action,
                     State = kept?.State ?? t.State,
                     Agent = kept?.Agent ?? t.Agent,
-                    // A shell that still holds an agent's line comes back as that shell.
-                    Back = kept is not null && back == ComesBack.No ? kept.Back : back,
+                    Back = back,
                     NoRerun = noRerun,
                     RecordedAt = now,
                     Kind = t.Kind == LedgerKinds.Terminal ? null : t.Kind,
                     Conversation = t.ConversationKey is { Length: > 0 and <= 300 } c ? c : null,
                     Relaunch = relaunch,
                     Attempt = t.Attempt > 1 ? t.Attempt : null,
+                    Once = t.RunOnce ? true : null,
+                    EndsWithParent = t.EndsWithParent ? true : null,
+                    ReportTo = t.ReportTo is { Length: > 0 and <= 128 } parent ? parent : null,
+                    StartedAs = t.StartedAs,
                     PriorOperationIds = t.PriorOperationIds is { Count: > 0 } prior ? prior.TakeLast(MaxPriorOperationIds).ToList() : null,
                     ShellResume = line ?? kept?.ShellResume,
                     ResumeByHand = t.ResumeByHand ? true : kept?.ResumeByHand,
@@ -431,8 +469,9 @@ internal sealed class ShutdownLedger
     /// A restart names the record it continues: the record is taken (once — a second spawn naming it finds nothing)
     /// and its decision returned. Null when there is none to take. A line that resumes an agent in the shell isn't typed
     /// yet: it stays recorded in the same write, as held by <paramref name="heldBy"/>, until <see cref="Release"/>.
+    /// <paramref name="heldByShell"/>: that terminal only opened a shell (<see cref="PlainShell"/>), so it may be opened again by itself.
     /// </summary>
-    public LedgerDecision? Take(string processId, string? heldBy = null, bool autoContinueOff = false)
+    public LedgerDecision? Take(string processId, string? heldBy = null, bool autoContinueOff = false, bool heldByShell = false)
     {
         lock (_gate)
         {
@@ -445,7 +484,7 @@ internal sealed class ShutdownLedger
                 {
                     Cut = _instanceId, Held = true, Action = e.Action, Agent = e.Agent, RecordedAt = _time.GetUtcNow(),
                     State = autoContinueOff ? ActivityClassifier.Idle : e.State,
-                    Back = ComesBack.Shell, ShellResume = e.ShellResume, ResumeByHand = true, Then = autoContinueOff ? e.Then?.NotContinued() : e.Then, Cwd = e.Cwd,
+                    Back = heldByShell ? ComesBack.Shell : ComesBack.No, ShellResume = e.ShellResume, ResumeByHand = true, Then = autoContinueOff ? e.Then?.NotContinued() : e.Then, Cwd = e.Cwd,
                 };
             Save(entries);
             ServerLog.Log($"shutdownLedger: {processId} taken by its restart: continue={decision.Continue} ({decision.Why})");
@@ -508,7 +547,7 @@ internal sealed class ShutdownLedger
     /// the next one. Asked at every look, written only when it isn't there or is getting old. A stop's own record stands:
     /// a line typed during its grace period runs there, and is what the next daemon brings back.
     /// </summary>
-    public void Hold(string runningAs, HeldShellResume held, bool replace = false)
+    public void Hold(string runningAs, HeldShellResume held, bool shell, bool replace = false)
     {
         lock (_gate)
         {
@@ -521,7 +560,7 @@ internal sealed class ShutdownLedger
             {
                 Cut = _instanceId, Held = true, Action = held.Decision.Action, Agent = held.Agent, RecordedAt = now,
                 State = held.Decision.Continue ? ActivityClassifier.Working : ActivityClassifier.Idle,
-                Back = ComesBack.Shell, ShellResume = [.. held.Argv], ResumeByHand = true, Then = held.Decision.Then, Cwd = held.Decision.Cwd,
+                Back = shell ? ComesBack.Shell : ComesBack.No, ShellResume = [.. held.Argv], ResumeByHand = true, Then = held.Decision.Then, Cwd = held.Decision.Cwd,
             };
             Trim(entries);
             Save(entries);
@@ -572,6 +611,7 @@ internal sealed class ShutdownLedger
             {
                 "once" => "run-once",
                 EndsWithParentReason => "ends-with-parent",
+                TooLargeReason => TooLargeReason,
                 _ => "not-rerunnable",
             }
             : back == ComesBack.No ? agent ? "conversation-unknown" : "not-run-again"
@@ -590,6 +630,10 @@ internal sealed class ShutdownLedger
             Relaunch = e.Relaunch,
             Attempt = e.Attempt ?? 1,
             PriorOperationIds = e.PriorOperationIds ?? [],
+            RunOnce = e.Once == true,
+            EndsWithParent = e.EndsWithParent == true,
+            ReportTo = e.ReportTo,
+            StartedAs = e.StartedAs,
             ShellResume = e.ShellResume,
             ResumeByHand = e.ResumeByHand == true,
             Then = e.Then,
@@ -600,6 +644,7 @@ internal sealed class ShutdownLedger
     }
 
     private const string EndsWithParentReason = "ends-with-parent";
+    internal const string TooLargeReason = "start-too-large";
     /// <summary>The largest spawn kept for a daemon re-run (an operation's params, its task text included).</summary>
     internal const int MaxRelaunchChars = 64 * 1024;
     internal const int MaxPriorOperationIds = 8;
@@ -621,6 +666,7 @@ internal sealed class ShutdownLedger
     {
         "once" => "once",
         EndsWithParentReason => "ends with its parent",
+        TooLargeReason => "its start is too large to keep",
         _ => "matches '" + noRerun + "'",
     };
 
@@ -635,6 +681,26 @@ internal sealed class ShutdownLedger
             id = Load().Where(e => e.Value.Cut != _instanceId && e.Value.Conversation == conversationKey)
                 .OrderByDescending(e => e.Value.RecordedAt).Select(e => e.Key).FirstOrDefault();
         return id is null ? null : Take(id);
+    }
+
+    /// <summary>
+    /// These terminals run, held by this server: the stop that recorded them never ended them (its server died first, and the
+    /// PTY host kept them). They were not cut off, so their records go. A line one still holds stays (<see cref="TakeHeld"/>).
+    /// </summary>
+    public void DropStillRunning(Func<string, bool> runs)
+    {
+        lock (_gate)
+        {
+            var entries = Load();
+            var running = entries.Where(e => e.Value.Cut != _instanceId && e.Value.Held != true && runs(e.Key)).Select(e => e.Key).ToList();
+            if (running.Count == 0) return;
+            foreach (var id in running)
+            {
+                entries.Remove(id);
+                ServerLog.Log($"shutdownLedger: dropped {id}: it still runs, the stop that recorded it never ended it");
+            }
+            Save(entries);
+        }
     }
 
     /// <summary>The operations a previous daemon recorded with their spawn: run again, or said to be cut off (<see cref="OperationRelaunch"/>).</summary>
@@ -769,6 +835,10 @@ internal sealed class ShutdownLedger
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public JsonElement? Relaunch { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? Attempt { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<string>? PriorOperationIds { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Once { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? EndsWithParent { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ReportTo { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? StartedAs { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<string>? ShellResume { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ShellResumeWhy { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? ResumeByHand { get; set; }

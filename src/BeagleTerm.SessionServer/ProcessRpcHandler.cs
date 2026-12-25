@@ -153,7 +153,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     /// <summary>What a linked process's exit is reported with: who it was, what ran, how it ended.</summary>
     internal sealed record ExitReport(
-        string ProcessId, string? PaneId, string Name, string ReportTo, string Command, int ExitCode, string? Tail);
+        string ProcessId, string? PaneId, string Name, string ReportTo, string Command, int ExitCode, string? Tail)
+    {
+        /// <summary>What it says instead of an exit code: a server stop cut the process off (<see cref="ReportCutOff"/>).</summary>
+        public string? CutOff { get; init; }
+    }
 
     /// <summary>
     /// Set by <see cref="MessageRpcHandler"/>: delivers a linked process's exit to the parent it was
@@ -646,6 +650,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var autoContinue = AutoContinueBeforeSpawn(autoContinueAsk, command, args, cwd);
         // A restart of a terminal a stop or replace cut off names it: the ledger's record is taken once the program runs.
         var continueOf = ContinueOf(autoContinueAsk);
+        if (continueOf is not null) client.TryDeclareWindow(request);
+        if (continueOf is not null && Ledger?.Peek(continueOf) is { } record
+            && !record.MayBeTakenBy(client.IsWindow || client.IsReturningWindow || client.IsDaemonSelf, command, args))
+        {
+            ServerLog.Log($"process.spawn: {client.Id} may not go on as {continueOf}: another command, and not from a window; its record stays");
+            continueOf = null;
+        }
 
         // The chat and the terminal never run one conversation at once (D8): a /claude --resume of one in a terminal waits.
         if (HandoverRefusesSpawn(command, args, usePty) is { } handoverRefusal)
@@ -718,10 +729,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             SetInitialTags(managed.Id, tags);
             WireIndexed(managed);
             // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
-            var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id);
+            var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id, heldByShell: IsPlainShell(managed));
             // What its first start asked for still holds, whoever starts it again.
-            if (continued is { Back: Shutdown.ComesBack.Asked }) managed.Rerun = true;
-            if (continued is { Relaunch: not null }) managed.RelaunchSpec ??= Shutdown.OperationRelaunch.SpecOf(request.Params);
+            if (continued is not null) KeepWhatItsStartAskedFor(managed, continued, request);
             _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
             if (continued is { Relaunch: not null } cutOperation) ContinueOperation(managed, cutOperation);
             // Before the read loop starts (it starts after the reply), so the check reads every byte.

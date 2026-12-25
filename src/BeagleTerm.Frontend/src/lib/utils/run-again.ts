@@ -15,13 +15,14 @@ export function pressRunsAgain(
 ): boolean {
   if (decision?.back === 'asked') return true;
   if (decision?.back === 'shell' || decision?.back === 'conversation') return false;
-  // An agent whose conversation the server doesn't know: the press looks for it (`claude --continue`).
-  if (decision?.why === 'conversation-unknown') return false;
   // `none`, or a server that doesn't say: the recorded line tells a shell or a resume from a command.
   const [program, ...args] = recordArgv({ command: stripShellPrefix(rec.command), argv: rec.argv });
   if (!program) return false;
   const line = [programName(program), ...args].join(' ');
   if (fallbackName({ commandLine: line }).source === 'shell') return false;
   const resumes = restartInvocation(line, undefined, DEFAULT_RESUME_RULES).ruleId !== undefined;
+  // The recorded line is the agent, and the server doesn't know its conversation: the press looks for it (`claude --continue`).
+  // A script an agent ran in (`./review.sh`) has the same reason, and the press runs that script.
+  if (resumes && decision?.why === 'conversation-unknown') return false;
   return !resumes || args.some((a) => PROMPT_OPTIONS.some((o) => a === o || a.startsWith(o + '=')));
 }
