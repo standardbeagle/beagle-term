@@ -269,6 +269,29 @@ public sealed class DaemonDesktopLiveTests
         Assert.DoesNotContain(local.Calls, c => c.Method == "fleet.lease");
     }
 
+    /// <summary>A forwarded request that acts names the terminal that asks; one that only reads need not.</summary>
+    [Fact]
+    public async Task AForwardedRequestThatActs_NamesItsTerminal_AndReadingNeedsNone()
+    {
+        var (backend, local, remote, _) = Make();
+        local.FleetHomeJson = BothPlanes;
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@basehub:22");
+
+        string[] acting = ["fleet.overuseReply", "fleet.cancel", "fleet.prio", "fleet.startNow", "fleet.release", "fleet.unreserve"];
+        foreach (var method in acting)
+            remote.Raise("fleet.forwardRequested", $$$"""{"forwardId":"{{{method}}}","method":"{{{method}}}","timeoutMs":30000,"params":{"incident":"ou-1","action":"finishing"}}""");
+        remote.Raise("fleet.forwardRequested", """{"forwardId":"read","method":"fleet.stats","plane":"allocation","timeoutMs":30000,"params":{}}""");
+        await Until(() => remote.Calls.Count(c => c.Method == "fleet.forwardResult") == acting.Length + 1);
+
+        foreach (var method in acting)
+        {
+            Assert.Equal("no-identity", ResultOf(remote, method).GetProperty("reason").GetString());
+            Assert.DoesNotContain(local.Calls, c => c.Method == method);
+        }
+        Assert.True(ResultOf(remote, "read").GetProperty("ok").GetBoolean());
+    }
+
     [Fact]
     public async Task OneDaemonOwningBothPlanes_PerformsEitherKindOfForward()
     {

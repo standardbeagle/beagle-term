@@ -9,12 +9,13 @@ namespace BeagleTerm.Tests.Sessions;
 /// <summary>The gate every request of a live upgrade goes through, and the table that says which rule a request has.</summary>
 public sealed class HandoverGateTests
 {
-    private readonly HandoverGate _gate = new();
-    private int _served, _passedOn;
+    private HandoverGate _gate = new() { KeyWait = TestTimeouts.Hang };
+    private int _served, _passedOn, _tooLong;
 
     private Task Run(HandoverRule rule, Func<Task>? serve = null) => _gate.RunAsync(rule, "m",
         serve ?? (() => { Interlocked.Increment(ref _served); return Task.CompletedTask; }),
-        () => { Interlocked.Increment(ref _passedOn); return Task.CompletedTask; });
+        () => { Interlocked.Increment(ref _passedOn); return Task.CompletedTask; },
+        () => { Interlocked.Increment(ref _tooLong); return Task.CompletedTask; });
 
     private static Task Within(Task task) => task.WaitAsync(TestTimeouts.Hang);
 
@@ -56,7 +57,7 @@ public sealed class HandoverGateTests
     public async Task Closed_ServesWhatChangesNothing_AndHoldsTheRest_UntilItIsPassedOn()
     {
         Assert.Empty(await _gate.CloseAsync(TestTimeouts.Hang));
-        HandoverRule[] here = [HandoverRule.Here, HandoverRule.HereThenPassOn, HandoverRule.HereThenHangUp];
+        HandoverRule[] here = [HandoverRule.Here, HandoverRule.HereThenPassOn, HandoverRule.HereThenHangUp, HandoverRule.HereUntilDescribed];
         foreach (var rule in here) await Within(Run(rule));
         var held = Enum.GetValues<HandoverRule>().Except(here).Select(r => Run(r)).ToArray();
         Assert.All(held, h => Assert.False(h.IsCompleted));
@@ -88,6 +89,43 @@ public sealed class HandoverGateTests
         _gate.PassOn();
         await Within(next);
         Assert.Equal((1, 1), (_served, _passedOn));
+    }
+
+    /// <summary>The numbers taken are described with the terminals: a numbered key is written before that, or by the daemon that serves next.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Describing_WaitsForTheNumberedKeyBeingTyped_AndHoldsTheNext(bool upgraded)
+    {
+        await _gate.CloseAsync(TestTimeouts.Hang);
+        var writing = new TaskCompletionSource();
+        var typed = Run(HandoverRule.HereUntilDescribed, () => writing.Task);
+        var describing = _gate.DescribingAsync(TestTimeouts.Hang);
+        var next = Run(HandoverRule.HereUntilDescribed);
+        await Within(Run(HandoverRule.HereThenPassOn)); // input without a number never waits for this
+        Assert.False(describing.IsCompleted);
+        writing.SetResult();
+        Assert.True(await describing);
+        await Within(typed);
+        Assert.False(next.IsCompleted);
+
+        if (upgraded) _gate.PassOn();
+        else _gate.Reopen();
+        await Within(next);
+        // Besides the key that was being typed, which counts itself nowhere.
+        Assert.Equal(upgraded ? (1, 1) : (2, 0), (_served, _passedOn));
+    }
+
+    /// <summary>A successor that never starts must not have an old key typed minutes later: its window is told, and asks the user.</summary>
+    [Fact]
+    public async Task ANumberedKeyThatWaitsTooLong_IsRefused_AndNeverServed()
+    {
+        _gate = new HandoverGate { KeyWait = TimeSpan.FromMilliseconds(20) };
+        await _gate.CloseAsync(TestTimeouts.Hang);
+        Assert.True(await _gate.DescribingAsync(TestTimeouts.Hang));
+        for (var i = 0; i < 2; i++) await Within(Run(HandoverRule.HereUntilDescribed));
+        _gate.Reopen();
+        Assert.Equal((0, 0, 2, 0), (_served, _passedOn, _tooLong, _gate.Unsettled));
     }
 
     [Fact]
@@ -190,6 +228,8 @@ public sealed class HandoverGateTests
     [InlineData("msg.send", "{}", (int)HandoverRule.PassOn)]
     [InlineData("process.transcript", "{}", (int)HandoverRule.HereThenHangUp)]
     [InlineData("process.input", "{}", (int)HandoverRule.HereThenPassOn)]
+    [InlineData("process.input", """{"typed":{"run":1,"seq":1}}""", (int)HandoverRule.HereUntilDescribed)]
+    [InlineData("process.typing", "{}", (int)HandoverRule.HereThenPassOn)]
     [InlineData("process.list", "{}", (int)HandoverRule.HereThenPassOn)]
     [InlineData("process.attach", "{}", (int)HandoverRule.HereThenHangUp)]
     [InlineData("sm.listProcesses", "{}", (int)HandoverRule.HereThenHangUp)]

@@ -479,7 +479,11 @@ export function createPostsStore() {
     /** The user pressed one of a notice's actions: recorded on the host and reported to the poster. */
     async press(n: Notice, actionId: string): Promise<string | null> {
       const [sessionManagerId] = [...byManager([n]).keys()];
-      const outcome = await tryRequest(postHosts.has(n.hostKey) ? 'post:action' : 'notice:action', { sessionManagerId, id: n.id, actionId });
+      const outcome = await tryRequest(postHosts.has(n.hostKey) ? 'post:action' : 'notice:action', {
+        sessionManagerId, id: n.id, actionId,
+        // Which version was pressed: one posted again since is refused, not answered unread.
+        ...(n.updatedAt ? { seen: n.updatedAt } : {})
+      });
       return outcome.ok ? null : outcome.error.message;
     },
     /**

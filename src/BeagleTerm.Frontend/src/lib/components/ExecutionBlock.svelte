@@ -6,6 +6,7 @@
   import ExplainPanel from './assist/ExplainPanel.svelte';
   import PipelineXray from './object-grid/PipelineXray.svelte';
   import ObjectResult from './object-grid/ObjectResult.svelte';
+  import TypingNote from './TypingNote.svelte';
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
   import ConsolePrompt from './ConsolePrompt.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
@@ -508,6 +509,7 @@
   {#snippet tileBadges()}
     {#if execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded}{@render lifecycleBadge()}{/if}
     {@render stateBadges()}
+    <TypingNote processId={execution.endTime ? null : liveSessionId} />
   {/snippet}
   {#snippet tileStatus()}
     {#if isFullscreen && hiddenAttention > 0}
@@ -654,6 +656,7 @@
       <span class="badge exit-unknown" data-testid="exit-unknown" title={causeWords(execution.outcome) ?? 'Ended — its exit status is not known'}>ended</span>
     {/if}
     {@render stateBadges()}
+    {#if hasPty}<TypingNote processId={execution.endTime ? null : liveSessionId} />{/if}
     {#if ptyContext}
       <span class="pty-context" data-testid="pty-context">
         {#if ptyContext.where}

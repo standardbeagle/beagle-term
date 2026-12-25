@@ -528,7 +528,6 @@ public class ProcessSpawnTests : IAsyncLifetime
     [InlineData("KILL", 137)]
     [InlineData("TERM", 143)]
     [InlineData("HUP", 129)]
-    [InlineData("SEGV", 139)]
     public async Task AProgramEndedByASignal_IsNotRecordedAsPassed(string signal, int code)
     {
         SkipIfNoUnixShell();

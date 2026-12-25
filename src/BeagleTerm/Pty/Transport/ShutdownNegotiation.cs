@@ -27,13 +27,13 @@ internal static class ShutdownNegotiation
     /// Passed to the daemon as a fact: whether it CAN, and so what its plan waits for and tells each terminal, is its answer.
     /// </param>
     public static Task<bool> WaitForGoAheadAsync(ISessionBridge bridge, string reason, TimeSpan? pollEvery,
-        Action<string>? log, CancellationToken ct, TimeProvider? time = null, bool liveUpgrade = false)
-        => WaitForGoAheadAsync((method, args, token) => bridge.SendRequestAsync(method, args, token), reason, pollEvery, log, ct, time, liveUpgrade);
+        Action<string>? log, CancellationToken ct, TimeProvider? time = null, bool liveUpgrade = false, Action<string>? onPlan = null)
+        => WaitForGoAheadAsync((method, args, token) => bridge.SendRequestAsync(method, args, token), reason, pollEvery, log, ct, time, liveUpgrade, onPlan);
 
     /// <summary>The same, over any way of asking the daemon a question (the seam the tests use).</summary>
     internal static async Task<bool> WaitForGoAheadAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
         string reason, TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null,
-        bool liveUpgrade = false)
+        bool liveUpgrade = false, Action<string>? onPlan = null)
     {
         time ??= TimeProvider.System;
         JsonRpcResponse announce;
@@ -52,6 +52,7 @@ internal static class ShutdownNegotiation
             log?.Invoke("the session server does not take a shutdown announcement (an older build); replacing without a warning");
             return true;
         }
+        ReportPlan(result, onPlan);
         if (!IsPending(result, out var remaining)) return true;
 
         var giveUp = time.GetUtcNow() + remaining + Slack;
@@ -118,9 +119,10 @@ internal static class ShutdownNegotiation
     /// Told what the drain waits on, each time it is read (plan id, working, needs-input, whether this side keeps the wait
     /// for an older daemon): the Drain phase of the window's replace flow (<see cref="ReplaceFlows"/>).
     /// </param>
+    /// <param name="onPlan">Told the id of a plan this announce STARTED, for <see cref="GiveUpAsync"/>; not of one it joined.</param>
     internal static async Task<IdleWaitOutcome> WaitUntilIdleAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
         string reason, TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null,
-        Action<string?, int, int, bool>? onDrain = null, bool liveUpgrade = false, TimeSpan? askAfter = null)
+        Action<string?, int, int, bool>? onDrain = null, bool liveUpgrade = false, TimeSpan? askAfter = null, Action<string>? onPlan = null)
     {
         time ??= TimeProvider.System;
         var every = pollEvery ?? IdlePollEvery;
@@ -155,10 +157,66 @@ internal static class ShutdownNegotiation
             log?.Invoke("the session server refused the when-idle replace; nothing replaced");
             return IdleWaitOutcome.Abandoned;
         }
+        ReportPlan(result, onPlan);
         if (Flag(result, "proceeding")) return IdleWaitOutcome.Replace;
         if (!Flag(result, "pending")) return IdleWaitOutcome.Keep;
         ReportDrain(result, onDrain);
         return await PollPlanAsync(send, every, log, ct, time, onDrain, stopWhenOverdue: askAfter is not null).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The replacement this side announced does not come after all: its plan ends, also one that proceeds, or the daemon would hold
+    /// the chats' queues for it. Only that plan, by its id: another one is somebody else's.
+    /// </summary>
+    /// <param name="planId">
+    /// Null when this window started none: an automatic upgrade's plan of the window before a restart, or of a lost connection, is
+    /// found by its <see cref="AutomaticReason"/>. Nobody else would end it.
+    /// </param>
+    internal static async Task GiveUpAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send, string? planId, string reason, CancellationToken ct)
+    {
+        if (planId is null)
+        {
+            var status = await send("server.shutdownStatus", null, ct).ConfigureAwait(false);
+            if (status.IsError || status.Result is not { ValueKind: JsonValueKind.Object } s
+                || !s.TryGetProperty("plan", out var plan) || plan.ValueKind != JsonValueKind.Object
+                || !Flag(plan, "liveUpgrade") || Text(plan, "requestedBy") != "window" || Text(plan, "reason") != AutomaticReason) return;
+            planId = Text(plan, "id");
+        }
+        if (planId is not null) await send("server.cancelShutdown", new { id = planId, reason, notComing = true }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The user keeps the older server: the daemon's plan ends, whoever started it. One that proceeds already is ended only by the window
+    /// that announced it, by its id (<see cref="GiveUpAsync"/>); it would hold the chats' queues for a replacement that does not come.
+    /// </summary>
+    /// <param name="ownPlan">The plan this window started there, if it did.</param>
+    /// <param name="onlyAWindowsReplace">Leave a stop alone, and what this window or, when it started none, any window did not announce.</param>
+    internal static async Task KeepServerAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send, string? ownPlan, bool onlyAWindowsReplace, CancellationToken ct)
+    {
+        const string reason = "kept the older server";
+        string? id = null;
+        if (onlyAWindowsReplace)
+        {
+            var status = await send("server.shutdownStatus", null, ct).ConfigureAwait(false);
+            if (status.IsError || status.Result is not { ValueKind: JsonValueKind.Object } s
+                || !s.TryGetProperty("plan", out var plan) || plan.ValueKind != JsonValueKind.Object || Text(plan, "action") != "replace") return;
+            id = Text(plan, "id");
+            if (ownPlan is not null ? id != ownPlan : Text(plan, "requestedBy") != "window") return;
+        }
+        await send("server.cancelShutdown", new { id, reason }, ct).ConfigureAwait(false);
+        if (ownPlan is not null) await GiveUpAsync(send, ownPlan, reason, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>What an automatic upgrade says it waits for, on every host. A plan keeps the reason it was started with.</summary>
+    internal const string AutomaticReason = "upgrading to a newer build when its agent chats finish their turns";
+
+    private static string? Text(JsonElement e, string name)
+        => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static void ReportPlan(JsonElement announced, Action<string>? onPlan)
+    {
+        if (onPlan is null || Flag(announced, "alreadyPending")) return;
+        if (announced.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String) onPlan(id.GetString()!);
     }
 
     /// <summary>The plan's id and what it waits on, off an announce or a status reply (the plan, or its top level).</summary>
@@ -174,7 +232,9 @@ internal static class ShutdownNegotiation
 
     /// <summary>
     /// Picks up a when-idle wait the daemon still holds — after this GUI restarted, or after the bridge it was waiting on
-    /// broke. Null when there is nothing to resume (no plan, or not an until-idle replace): never starts one.
+    /// broke. Null when there is nothing to resume (no plan, or not an until-idle replace): never starts one. An automatic upgrade's
+    /// plan is not the user's "when idle", and only that upgrade's own check goes on with it: it asks first what would be cut off. Where this is asked, no such check runs, so the
+    /// plan is ended: it would hold the chats' queues with nobody following it.
     /// </summary>
     internal static async Task<IdleWaitOutcome?> ResumeUntilIdleAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send,
         TimeSpan? pollEvery, Action<string>? log, CancellationToken ct, TimeProvider? time = null,
@@ -186,6 +246,12 @@ internal static class ShutdownNegotiation
         if (status.IsError || status.Result is not { } s) return null;
         if (!(s.TryGetProperty("plan", out var plan) && plan.ValueKind == JsonValueKind.Object)) return null;
         if (!Flag(plan, "untilIdle") || !(plan.TryGetProperty("action", out var a) && a.GetString() == "replace")) return null;
+        if (Text(plan, "reason") == AutomaticReason)
+        {
+            try { await GiveUpAsync(send, null, "the upgrade does not come now", ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { log?.Invoke($"ending the automatic upgrade's plan failed ({ex.GetType().Name})"); }
+            return null;
+        }
         if (Flag(s, "proceeding")) return IdleWaitOutcome.Replace;
         if (!Flag(s, "pending")) return null;
         log?.Invoke("resuming the wait for every terminal to be idle before replacing the session server");
