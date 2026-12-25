@@ -69,16 +69,20 @@ project's open pull requests, open issues and recently merged pull requests on G
   has a login for that host.
 - **One read per repository, shared.** An answer up to 60 seconds old is given as it is. After that a conditional
   request asks whether any pull request or issue changed, which costs nothing when none did. The lists are read again
-  when one did, while a check or the merge queue is under way or a pull request just changed has no checks yet, and at
-  least every 5 minutes. A finished check that is run again changes no pull request, so it can show its old result for
+  when one did, while a check or the merge queue is under way (unless it is `stalled`) or a pull request just changed has
+  no checks yet, and at least every 5 minutes. A finished check that is run again changes no pull request, so it can show its old result for
   up to 5 minutes: `readAt` is the age of the checks.
 - **`refresh`** is answered by a read that started after it was asked, so a push made just before it is in the answer
   ([model](../states/shared-read-refresh.md)).
-- **Your hourly GitHub allowance stays yours.** One read costs 4 of its 5000 points; the question whether anything
+- **Your hourly GitHub allowance stays yours.** One read costs about 4 of its 5000 points, and 4 more for each further 100
+  open pull requests; the question whether anything
   changed has an allowance of its own. Below 1000 left of either, reading pauses until GitHub fills it up
   (`rate-limited`, with `resumesAt`), for `refresh` too.
-- **Limits:** the 50 pull requests and 50 issues changed last, and the 50 merged pull requests changed last, in the
-  order they were merged. The totals count all of them. A fork's project shows the fork's own pull requests, not the ones it opened in the original repository.
+- **Limits:** the 350 open pull requests changed last, the 50 issues changed last, and the 50 merged pull requests changed
+  last, in the order they were merged. Open pull requests past the first 50 are marked `brief`: their labels and the names
+  of their checks are not read. They are read at most every 10 minutes, for `refresh` too, so one that was closed can be
+  listed that much longer. Where some of them could not be read, the next read comes within 3 minutes. A pull request that
+  was read before `github.readAt` has a `readAt` of its own, in `project.attention` too. The totals count all of them. A fork's project shows the fork's own pull requests, not the ones it opened in the original repository.
 
 `github.state` is `ok`, `not-github`, `not-installed`, `not-signed-in`, `not-found`, `rate-limited` or `error`, and
 `github.text` says what to do about it. A read that fails keeps the lists of the last good one: `readAt` is when they
@@ -129,6 +133,10 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
   `estimated`, `longer-than-usual` (fewer than 3 took longer than this one already has) or `no-basis` (fewer than 3 merged,
   or its first commit is not known). Work without a pull request has no `finish`. `usual` is the repository's own measure.
 - `issuesMore` marks a piece whose pull request closes more issues than the 20 that are read.
+- `terminalsNotPlaced` counts the terminals whose folder did not answer within 2 seconds (a network drive that hangs). They
+  are in no piece, and one of them may be at work here. Only the first answer waits for such a folder; the next ones do
+  not, until it has answered. What it says late places its terminals for 2 minutes, on a branch they may have left since, so
+  that is not kept as a sighting.
 - Terminals and backlog items are those of the host that answers, so a piece without a terminal may have one elsewhere.
   At most 200 pieces are listed; `piecesTotal` counts them all.
 
@@ -163,8 +171,57 @@ terminal that has it in hand. Without one, nobody on this host has.
 - For one project GitHub is read as for `project.work`. For the whole host the answer holds what was read before.
   `readAt` on a pull request is how old the statement is, and `projectsNotRead` counts the projects that were never read
   or whose last read failed.
-- Longest waiting first, at most 200 in each list; the totals count all.
+- Longest waiting first, at most 200 in each list; the totals count all. `forAgentsAtLeast` says that more pull requests are
+  open than were read, so there may be more. `terminalsNotPlaced` is as in `project.work`.
+- For one project, `needsYou` holds what stands in it and what waits in a terminal that is on one of its pieces, even
+  after that terminal moved elsewhere. Such a wait is counted in both projects, and once for the host.
 - **Missing:** a permission question inside a chat panel (`/acp`, `/copilot`) is known only to the window that shows it.
+
+## Every project at once: `project.overview`
+
+`project.overview {refresh?}` answers for every project of the host: its counts, its pieces of work with their stage, and
+the piece likely to merge next. `bctl project overview` and the `project_overview` MCP tool show it. It holds
+`project.attention`'s answer for the same moment, and each project's "needs you" is counted from that.
+
+- **It never waits.** It answers from the reads `project.work` holds, and reads what is old behind the answer: after a
+  minute where something is under way, after five elsewhere, two repositories at a time, those under way first and then the
+  longest unread. `refresh` has it look at all of them again. A repository read within the last minute is then only asked
+  whether anything changed, and a check that was run again is no change. When nobody asks, nothing is read.
+- **It leaves GitHub's allowance to those who wait.** Behind an answer, a repository that did not change is read again after
+  an hour, or after 3 minutes while a check or the merge queue is under way. Where nothing moves there, that becomes 10
+  minutes, and an hour once it is `stalled`. All of it may cost 1000 points an hour, and nothing once fewer than 2000 are
+  left. A repository that was read within the hour leaves a quarter of the 1000 to the others, and one in which nothing
+  changed for up to 6 hours leaves half, so the busy ones do not take it all. What is held back stays as it was,
+  `rate-limited` with its `readAt` and `resumesAt`, and `project.work` still reads it.
+- **`reading`** counts the projects a later ask knows more about. A view asks again until it is 0
+  ([model](../states/project-overview-reads.md)).
+- **Unknown is not zero.** A count whose source was never read is null, and `github` and `tasks` say why, or how old it is.
+  `counts.atLeast` names the counts that are only the least there is, because the project has more than one read goes
+  through. It can name `piecesTotal` too.
+- **`next`** is the first piece in the merge queue, whether or not a time can be measured for it, else the one with the
+  earliest measured estimate that nothing holds up.
+- At most 200 projects with 12 pieces each, and about 1 MB of pieces; the totals count all, and `attention` and `reading` are
+  about all of them.
+
+**The stage of a piece** (`stage`, in `project.work` too) is decided in `Capabilities/ProjectWork/WorkStages.cs`. `at` is the
+step it stands at: `task`, `branch`, `pull-request`, `checks` or `merge`. `done` holds the earlier steps something proves.
+`state` is the first of these that is true:
+
+| `state` | When |
+|---|---|
+| `waits-for-user` | One of its terminals is in `needsYou` |
+| `in-merge-queue` | Its pull request is in the merge queue, by a read less than 15 minutes old |
+| `working` | An agent works on it, or the backlog is starting one |
+| `checks-failed`, `changes-requested`, `conflicts`, `passed` | What its pull request is stuck on, as in `forAgents` |
+| `checks-running`, `draft` | What its pull request says; checks run only by a read less than 15 minutes old |
+| `stalled` | Its checks or the merge queue were under way, and each read found them the same for an hour while all of them waited for their start, or for six hours where one had started or it is in the merge queue: GitHub ends a job on its own machines after six. `since` is the first of those reads. Reads 15 minutes or more apart do not count as one stretch |
+| `idle` | Its agent is there and does nothing |
+| `open` | A pull request without checks or a verdict |
+| `queued` | In the backlog, not started |
+| `resting` | Nothing says that anybody is at it |
+
+`since` is there only where something says since when. `unattended` marks a piece nobody is on, for which nothing runs, and
+which has not changed for a day; one that waits in the backlog is not.
 
 ## Prompts: `turn.report`
 
