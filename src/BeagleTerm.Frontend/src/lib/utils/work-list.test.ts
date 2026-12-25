@@ -57,6 +57,7 @@ describe('the parts', () => {
 describe('what a row says', () => {
   it('of a ready one: who runs it, what it needs, and when its plan was last held against main', () => {
     expect(rowNote(row(item('a', { planning: { revision: 1, plan: PLAN } })), NOW, false)).toEqual({ text: 'Claude, 1 core, 1 GB. Plan fits main as of 12:00', tone: 'quiet' });
+    expect(rowNote(row(item('a', { planning: { revision: 1, plan: { ...PLAN, needs: { cores: 2.333, memMb: null } } } })), NOW, false).text).toContain('Claude, 2.3 cores.');
     expect(rowNote(row(item('a', { planning: { revision: 1, plan: { ...PLAN, commit: null, needs: null } } })), NOW, true).text).toBe('Claude on this PC. Plan last checked: 12:00');
     const before = { ...PLAN, checkedAt: NOW - 48 * HOUR };
     expect(rowNote(row(item('a', { planning: { revision: 1, plan: before } })), NOW, false).text).toMatch(/Plan fits main as of .*(Sun|6).*12:00$/);

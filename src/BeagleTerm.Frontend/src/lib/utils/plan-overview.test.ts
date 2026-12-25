@@ -21,7 +21,7 @@ const project = (o: PlanOverview, key: string) => o.projects.find((p) => p.key =
 
 describe('the sentence at the top', () => {
   it('says what needs the user, what needs an agent, what runs and what is done next', () => {
-    expect(of('normal').say).toBe('2 things need you, 2 need an agent, 3 running and 1 in line. Next to finish: Compress old snapshots in tidepool, 16:00 to 16:30.');
+    expect(of('normal').say).toBe('2 things need you, 2 need an agent, 3 running and 1 in the backlog. Next to finish: Compress old snapshots in tidepool, 16:00 to 16:30.');
   });
 
   it('says that nothing waits, and names a host that does not answer but not one that is only older', () => {
@@ -38,7 +38,7 @@ describe('the sentence at the top', () => {
 
   it('never gives a count that is only the least there is as the count', () => {
     const { o, say } = of('cutShort');
-    expect(say).toContain('2 things need you, at least 13 need an agent, at least 3 running and 1 in line.');
+    expect(say).toContain('2 things need you, at least 13 need an agent, at least 3 running and 1 in the backlog.');
     o.projects[0].counts.running = 0;
     o.projects[1].counts.running = 0;
     expect(leadSentence(o, [], NOW).map((p) => p.text).join('')).toContain(', 0 known running and');
@@ -54,7 +54,7 @@ describe('the sentence at the top', () => {
 
   it('counts and names nothing that stands still as running or next', () => {
     const { say } = of('standsStill');
-    expect(say).toContain(', 2 running and 1 in line.');
+    expect(say).toContain(', 2 running and 1 in the backlog.');
     expect(say).not.toContain('Compress old snapshots');
   });
 
@@ -207,7 +207,7 @@ describe('the sidebar\'s line', () => {
   const line = (name: SceneName, key: string) => { const { o, silent } = of(name); return railStatus(project(o, key), o, new Set(silent.map((h) => h.hostKey)), NOW); };
 
   it('says what waits, what runs and what is open', () => {
-    expect(line('normal', ORCHARD)).toEqual({ text: 'Needs you, 52 min, 1 running, 1 in line, 1 open, 3 issues', tone: 'need', next: '16:50 to 19:20' });
+    expect(line('normal', ORCHARD)).toEqual({ text: 'Needs you, 52 min, 1 running, 1 in the backlog, 1 open, 3 issues', tone: 'need', next: '16:50 to 19:20' });
     expect(line('normal', PAPERKITE_HERE)).toMatchObject({ text: '1 open', tone: 'quiet', next: null });
   });
 
@@ -225,7 +225,7 @@ describe('the sidebar\'s line', () => {
   });
 
   it('says of what it could not count in full that it is the least', () => {
-    expect(line('cutShort', ORCHARD).text).toBe('Needs you, 52 min, at least 1 running, 1 in line, at least 348 open, 3 issues');
+    expect(line('cutShort', ORCHARD).text).toBe('Needs you, 52 min, at least 1 running, 1 in the backlog, at least 348 open, 3 issues');
     expect(line('cutShort', TIDEPOOL).next).toBeNull();
   });
 
