@@ -71,7 +71,7 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       const interview = surfaces.all.some((s) => s.ownerProcessId === act.ownerProcessId && s.id === act.surfaceId && isInterview(s));
       // A question no terminal carries opens where the component that asks it registered (review-homes).
       if (openReviewHome(act.ownerProcessId)) return;
-      if (act.ref) openNode(act.ref, ctx.chats);
+      if (act.ref) openNode(act.ref, ctx.chats, { ask: false });
       else if (!interview) ctx.say?.('Its terminal is not on an open desktop.');
       if (interview) {
         interviewPopup.open({ ownerProcessId: act.ownerProcessId, id: act.surfaceId });

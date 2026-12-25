@@ -60,7 +60,7 @@
       "dur": 2.2,
       "kicker": "3 · Automation",
       "title": "Scripts and agents drive the window",
-      "sub": "beaglectl opens editors, viewers, git panels and the dock from any terminal."
+      "sub": "bctl opens editors, viewers, git panels and the dock from any terminal."
     },
     {
       "id": "automation",
@@ -104,7 +104,7 @@
       {"id": "n2", "at": "terminals+11", "text": "Full-screen programs like htop run inline, in a real terminal."},
       {"id": "n3", "at": "images+0.4", "text": "Sixel and iTerm2 images draw right in the block."},
       {"id": "n4", "at": "images+7.5", "text": "Reload the page, and they come straight back."},
-      {"id": "n5", "at": "automation+0.4", "text": "beaglectl lets any script or agent drive the window: a git panel,"},
+      {"id": "n5", "at": "automation+0.4", "text": "bctl lets any script or agent drive the window: a git panel,"},
       {"id": "n6", "at": "automation+9", "text": "an editor someone else is writing into, a viewer, even a folder."},
       {"id": "n7", "at": "reload+0.4", "text": "Reload in the middle of a command,"},
       {"id": "n8", "at": "reload+8", "text": "and the command never noticed. The server holds the session, not the window."}
