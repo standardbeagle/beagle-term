@@ -146,7 +146,7 @@ describe('what waits', () => {
 
 describe('the room', () => {
   const m = (over = {}) => machineRoom({ ...machine('cellar', [], over), hostKey: LOCAL, hostLabel: 'x', scheduled: true }, NOW);
-  const a = (over = {}) => accountRoom({ ...account('a', 'claude', 'Claude, main', over), hostKey: LOCAL, hostLabel: 'x' }, NOW);
+  const a = (over = {}) => accountRoom({ ...account('a', 'claude', 'Claude, main', over), hostKey: LOCAL, hostLabel: 'x', onHosts: [{ hostKey: LOCAL, hostLabel: 'x' }] }, NOW);
 
   it('is what is free, with its age when it is old', () => {
     expect(m()).toMatchObject({ pct: 37.5, text: '6 of 16 cores, 20 of 48 GB free', old: false });
