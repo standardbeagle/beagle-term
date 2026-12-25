@@ -90,6 +90,64 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
         while (!done()) await Task.Delay(10, hang.Token);
     }
 
+    /// <summary>
+    /// Asks for the message's thread. A machine can hold the queue's file so long that the move is not saved: then every
+    /// message must still be here, said to be unsaved, and saved once the file is free. It is asked for again after that.
+    /// </summary>
+    private async Task AskForThreadAsync(string id)
+    {
+        while (true)
+        {
+            var before = _svc.Snapshot(Chat).Items.Select(i => (string)i["text"]!).ToList();
+            var q = await _svc.ApplyAsync(Chat, "thread", null, id);
+            if ((string)q.Items.Single(i => (string)i["id"]! == id)["state"]! == ChatQueueStates.Moving) return;
+
+            Assert.Equal(ChatQueuePauses.NotSaved, q.Paused);
+            Assert.True(q.NotSaved);
+            Assert.Equal(before, q.Items.Select(i => (string)i["text"]!));
+            Assert.Empty(SentTo(Thread));
+            _notSaved?.Invoke();
+            await Until(() =>
+            {
+                _time.Advance(TimeSpan.FromMinutes(1));
+                return !_svc.Snapshot(Chat).NotSaved;
+            });
+            Assert.Equal(before, new ChatQueueStore(_store).LoadAll().Single(c => c.ChatId == Chat).Items.Select(i => i.Text));
+            // With a turn running, Resume sends nothing yet: the queue is as it was before the first request.
+            if (_agent.Running.Contains(Chat)) await _svc.ApplyAsync(Chat, "resume", null, null);
+        }
+    }
+
+    /// <summary>Called when a move was not saved: lets go of the file a test holds.</summary>
+    private Action? _notSaved;
+
+    [Fact]
+    public async Task AMoveThatCouldNotBeSaved_KeepsEveryMessage_SavesThemLater_AndCanBeAskedForAgain()
+    {
+        _agent.Running.Add(Chat);
+        await _svc.ApplyAsync(Chat, "add", "a", null);
+        var id = Id(await _svc.ApplyAsync(Chat, "add", "b", null), 0);
+        var inTheWay = _store.PathFor(ChatQueueStore.Kind, Chat) + ".tmp";
+        Directory.CreateDirectory(inTheWay);
+        var refused = 0;
+        _notSaved = () =>
+        {
+            refused++;
+            Directory.Delete(inTheWay);
+        };
+
+        await AskForThreadAsync(id);
+        Assert.Equal(1, refused);
+        Assert.Equal(["a:moving", "b:queued"], Lines(_svc.Snapshot(Chat)));
+        _host.Ready();
+        await Until(() => _svc.Snapshot(Chat).Items[0]["thread"] is not null);
+        Assert.NotNull(await _svc.ClaimThreadAsync(Chat, id));
+        Assert.True(await _svc.TakeThreadAsync(Chat, id, FakeHost.Folder, Thread));
+        Assert.Equal(["a"], SentTo(Thread));
+        await EndTurn(Chat);
+        Assert.Equal(["b"], SentTo(Chat));
+    }
+
     /// <summary>A busy chat with "a", "b" waiting; "a" is asked to run in a thread. Its item id.</summary>
     private async Task<string> MoveFirstAsync(bool ready = true)
     {
@@ -97,7 +155,7 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
         await _svc.ApplyAsync(Chat, "add", "a", null);
         var q = await _svc.ApplyAsync(Chat, "add", "b", null);
         var id = Id(q, 0);
-        await _svc.ApplyAsync(Chat, "thread", null, id);
+        await AskForThreadAsync(id);
         if (ready)
         {
             _host.Ready();
@@ -331,7 +389,8 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
     [Fact]
     public async Task TypedStraightIntoAThread_NeverGoesToAnIdleChat()
     {
-        await _svc.ApplyAsync(Chat, "thread", "elsewhere", null);
+        var q = await _svc.ApplyAsync(Chat, "thread", "elsewhere", null);
+        if (q.NotSaved) await AskForThreadAsync(Id(q, 0));
         Assert.Empty(_agent.Sent);
         Assert.Equal(["elsewhere:moving"], Lines(_svc.Snapshot(Chat)));
     }
@@ -386,7 +445,7 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
         var first = _host.Place;
         await _svc.ApplyAsync(Chat, "threadUndo", null, id);
         _host.Place = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        await _svc.ApplyAsync(Chat, "thread", null, id);
+        await AskForThreadAsync(id);
 
         first.SetResult(FakeHost.Folder);
         Assert.Equal(FakeHost.Folder, await _host.Discarded.Task.WaitAsync(TestTimeouts.Hang));
@@ -424,12 +483,12 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
         await EndTurn(Chat);
 
         _host.Place = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        await _svc.ApplyAsync(Chat, "thread", null, id);
+        await AskForThreadAsync(id);
         Assert.Equal(["a:queued", "b:queued"], Lines(await _svc.ApplyAsync(Chat, "threadUndo", null, id)));
         Assert.Empty(SentTo(Chat));
 
         _host.Place = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        await _svc.ApplyAsync(Chat, "thread", null, id);
+        await AskForThreadAsync(id);
         _host.Ready();
         await Until(() => _svc.Snapshot(Chat).Items[0]["thread"] is not null);
         Assert.NotNull(await _svc.ClaimThreadAsync(Chat, id));
