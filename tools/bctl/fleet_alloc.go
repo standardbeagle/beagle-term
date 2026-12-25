@@ -1140,7 +1140,7 @@ var trendWords = map[string]string{
 }
 
 func renderFleetStats(w io.Writer, s fleetRunStats) {
-	fmt.Fprintf(w, "Fleet runs %s to %s (%s)\n", statsDay(s.From, s.yearly()), statsDay(s.To, s.yearly()), s.TimeZone)
+	fmt.Fprintf(w, "Fleet runs %s to %s (%s)\n", calendarDay(s.From, s.yearly()), calendarDay(s.To, s.yearly()), s.TimeZone)
 	if missing := missingWork(s); len(missing) > 0 {
 		fmt.Fprintf(w, "Missing recent work: %s\n", strings.Join(missing, "; "))
 	}
@@ -1190,18 +1190,6 @@ func (s fleetRunStats) yearly() bool {
 	return len(s.From) >= 4 && len(s.To) >= 4 && s.From[:4] != s.To[:4]
 }
 
-// statsDay is a calendar day for a person ("Thu 3 Dec", with the year when yearly). It has no instant, so no zone moves it.
-func statsDay(date string, yearly bool) string {
-	d, err := time.Parse(time.DateOnly, date)
-	if err != nil {
-		return date
-	}
-	if yearly {
-		return d.Format("Mon 2 Jan 2006")
-	}
-	return d.Format("Mon 2 Jan")
-}
-
 func renderStatsDays(w io.Writer, title string, h fleetRunHostStats, yearly bool) {
 	cores := ""
 	if h.CapacityCores != nil {
@@ -1229,7 +1217,7 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats, yearly bool
 			statsRatio(d.BookedOverPeakMem), statsSecs(d.WaitP50Seconds), statsSecs(d.WaitP90Seconds), statsPct(d.Utilisation), statsKinds(d.Kinds))
 	}
 	for _, d := range h.Days {
-		row(statsDay(d.Date, yearly), d)
+		row(calendarDay(d.Date, yearly), d)
 	}
 	row("total", h.Total)
 	if len(h.Total.InfraCauses) > 0 {
