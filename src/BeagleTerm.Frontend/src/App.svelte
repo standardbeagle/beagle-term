@@ -1530,7 +1530,7 @@
     {:catch}
       <div class="add-failed" role="alert">
         <p>The form for adding work could not be shown.</p>
-        <button type="button" onclick={() => addWork.close()}>Close</button>
+        <button type="button" data-panel-close onclick={() => addWork.close()}>Close</button>
       </div>
     {/await}
   {/if}

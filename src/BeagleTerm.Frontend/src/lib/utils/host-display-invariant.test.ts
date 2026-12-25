@@ -73,7 +73,9 @@ const ALLOWED: Record<string, string> = {
     "already the rule: project-plan.ts puts each host's label in with hostLabelOf",
   'lib/components/plan/ProjectPage.svelte::h.hostLabel':
     "already the rule: project-plan.ts puts each host's label in with hostLabelOf",
-  "lib/components/plan/PieceDetail.svelte::manyHosts ? `, ${onHost(piece.onHosts.map((h) => h.hostLabel))}` : ''":
+  "lib/components/plan/PieceDetail.svelte::piece.old ? `, ${lastKnown(piece.hostLabel)}` : manyHosts ? `, ${onHost(piece.onHosts.map((h) => h.hostLabel))}` : ''":
+    "already the rule: project-plan.ts puts each host's label in with hostLabelOf",
+  'lib/components/plan/PieceDetail.svelte::t.old ? lastKnown(t.hostLabel) : `for ${spanText(now - t.startedAt)}`':
     "already the rule: project-plan.ts puts each host's label in with hostLabelOf",
   'lib/components/plan/NextDays.svelte::hostInText(h.hostLabel)':
     "already the rule: project-plan.ts puts each host's label in with hostLabelOf",
@@ -102,10 +104,11 @@ const PRODUCERS: Record<string, { file: string; uses: RegExp[] }> = {
   'mobile/components/CardHeader.svelte::identity.host': { file: 'mobile/card-facts.ts', uses: [/\bhostWorthShowing\(/] },
   'lib/components/plan/AllProjects.svelte::h.hostLabel': { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
   'lib/components/plan/ProjectPage.svelte::h.hostLabel': { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
-  "lib/components/plan/PieceDetail.svelte::manyHosts ? `, ${onHost(piece.onHosts.map((h) => h.hostLabel))}` : ''": { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
   'lib/components/plan/NextDays.svelte::hostInText(h.hostLabel)': { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
   'lib/components/plan/NextDays.svelte::hostInText(l.hostLabel)': { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
   "lib/components/plan/WorkDetail.svelte::manyHosts ? ` on ${hostInText(row.hostLabel)}` : ''": { file: 'lib/components/plan/NextDays.svelte', uses: [/\bhostLabelOf\(/] },
+  "lib/components/plan/PieceDetail.svelte::piece.old ? `, ${lastKnown(piece.hostLabel)}` : manyHosts ? `, ${onHost(piece.onHosts.map((h) => h.hostLabel))}` : ''": { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
+  'lib/components/plan/PieceDetail.svelte::t.old ? lastKnown(t.hostLabel) : `for ${spanText(now - t.startedAt)}`': { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
 };
 
 const producerSources = import.meta.glob<string>('/src/**/*.{ts,svelte}', { query: '?raw', import: 'default', eager: true });
