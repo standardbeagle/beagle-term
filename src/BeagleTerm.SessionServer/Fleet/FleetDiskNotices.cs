@@ -15,6 +15,11 @@ internal interface IFleetDiskNoticesHost
 
     bool Ask(OveruseQuestion question);
     void Withdraw(string ownerProcessId, string questionId);
+
+    /// <summary>The user's fixer as set now, or what is wrong with the setting; neither when none is set.</summary>
+    (FleetFixer? Fixer, string? Problem) Fixer();
+    /// <summary>Starts the fixer; the task ends with its exit code. Null when it could not be started.</summary>
+    Task<int>? StartFixer(FleetFixer fixer, string finding);
 }
 
 /// <summary>
@@ -24,6 +29,11 @@ internal interface IFleetDiskNoticesHost
 /// the bar does not make it come and go). A machine that does not answer, and a part that could not be read, say nothing: nothing is raised
 /// for it, and nothing taken down. What the user has read stays unsaid until there was room again; something else that runs short is said.
 /// Nothing is ever deleted here. Model: tests/Statewalk/models/disk-notice.kdl.
+/// <para>
+/// A fixer the user has set (<see cref="FleetFixer"/>) is told first, once for each thing that runs short, and the user only when that is
+/// still short after the fixer's time. Whatever keeps the fixer from helping (it cannot be started, it fails, an earlier call still works)
+/// means that the user is told at once: a fixer may delay a notice, never swallow it. Model: tests/Statewalk/models/disk-fixer.kdl.
+/// </para>
 /// </summary>
 internal sealed class FleetDiskNotices : IDisposable
 {
@@ -49,6 +59,8 @@ internal sealed class FleetDiskNotices : IDisposable
     private readonly SemaphoreSlim _ticking = new(1, 1);
     private readonly ITimer? _timer;
     private readonly Dictionary<string, Watch> _watches = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The last call of the fixer for each machine: there is never a second one beside it. Only under <see cref="_gate"/>.</summary>
+    private readonly Dictionary<string, Task<int>> _fixing = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Something a machine runs short of. Mutable only under <see cref="_gate"/>.</summary>
     private sealed class Low(DiskShortage what, DateTimeOffset since, FleetDiskReading first)
@@ -61,6 +73,25 @@ internal sealed class FleetDiskNotices : IDisposable
         /// <summary>The user has read it.</summary>
         public bool Left { get; set; }
         public IReadOnlyList<(string Path, long Size)>? Largest { get; set; }
+        /// <summary>The fixer was told, or there is none that could be.</summary>
+        public bool Offered { get; set; }
+        public FixerCall? Fixer { get; set; }
+        /// <summary>Why the fixer that is set was not told.</summary>
+        public string? FixerProblem { get; set; }
+
+        public bool Stands(DateTimeOffset now) => Again && now - Since >= StandsFor;
+    }
+
+    /// <summary>One call of the fixer: it has until <paramref name="Until"/>, unless it fails before.</summary>
+    private sealed record FixerCall(FleetFixer Fixer, DateTimeOffset Until, Task<int> Run)
+    {
+        private bool Failed => Run.IsCompleted && !(Run.IsCompletedSuccessfully && Run.Result == 0);
+        public bool HasTime(DateTimeOffset now) => now < Until && !Failed;
+
+        public string Outcome(ViewerFormats formats) =>
+            !Run.IsCompleted ? $"has had {formats.Number((long)Fixer.Time.TotalMinutes)} minutes and is still running."
+            : !Failed ? "has ended, and there is still not enough room."
+            : Run.IsCompletedSuccessfully ? $"failed (exit code {Run.Result})." : "failed.";
     }
 
     /// <summary>One machine. Mutable only under <see cref="_gate"/>.</summary>
@@ -72,7 +103,12 @@ internal sealed class FleetDiskNotices : IDisposable
 
         /// <summary>What the notice should say now, the home and room for data first.</summary>
         public IReadOnlyList<Low> ToSay(DateTimeOffset now) =>
-            Lows.Where(l => l is { Again: true, Left: false } && now - l.Since >= StandsFor).OrderBy(l => l.What.Temp).ThenBy(l => l.What.Files).ToList();
+            InOrder(Lows.Where(l => l is { Left: false, Offered: true } && l.Stands(now) && l.Fixer?.HasTime(now) != true));
+
+        /// <summary>What the fixer has not been told of yet.</summary>
+        public IReadOnlyList<Low> ToOffer(DateTimeOffset now) => InOrder(Lows.Where(l => !l.Offered && l.Stands(now)));
+
+        private static List<Low> InOrder(IEnumerable<Low> lows) => lows.OrderBy(l => l.What.Temp).ThenBy(l => l.What.Files).ToList();
     }
 
     public FleetDiskNotices(IFleetDiskNoticesHost host, HostHealthThresholds bars, TimeProvider? time = null, bool startTimer = true, Func<ViewerFormats>? formats = null)
@@ -97,6 +133,7 @@ internal sealed class FleetDiskNotices : IDisposable
         try
         {
             var disks = _host.Disks();
+            var offer = new List<(string Machine, IReadOnlyList<Low> Lows)>();
             var due = new List<(string Machine, Low Lead)>();
             var withdraw = new List<string>();
             lock (_gate)
@@ -112,6 +149,16 @@ internal sealed class FleetDiskNotices : IDisposable
                     if (disk is null) continue;
                     if (!_watches.TryGetValue(machine, out var w)) _watches[machine] = w = new Watch();
                     Take(w, disk, now);
+                    if (w.ToOffer(now) is { Count: > 0 } lows) offer.Add((machine, lows));
+                }
+            }
+            await Task.WhenAll(offer.Select(o => OfferAsync(o.Machine, o.Lows, ct))).ConfigureAwait(false);
+            lock (_gate)
+            {
+                var now = _time.GetUtcNow();
+                foreach (var (machine, disk) in disks)
+                {
+                    if (disk is null || !_watches.TryGetValue(machine, out var w)) continue;
                     var say = w.ToSay(now);
                     if (say.SequenceEqual(w.Said)) continue;
                     if (say.Count > 0) due.Add((machine, say[0]));
@@ -141,13 +188,45 @@ internal sealed class FleetDiskNotices : IDisposable
         w.Lows.AddRange(FleetDisk.Shortages(disk, _bars).Where(s => !w.Lows.Any(l => s.SameAs(l.What))).Select(s => new Low(s, now, disk)).ToList());
     }
 
+    /// <summary>Tells the fixer, where one is set and free. After it the user is told, or the fixer has its time.</summary>
+    private async Task OfferAsync(string machine, IReadOnlyList<Low> lows, CancellationToken ct)
+    {
+        FixerCall? call = null;
+        string? problem = null;
+        try
+        {
+            (var fixer, problem) = _host.Fixer();
+            bool busy;
+            lock (_gate) busy = _fixing.TryGetValue(machine, out var before) && !before.IsCompleted;
+            if (fixer is not null && !busy)
+            {
+                var largest = await LargestAsync(machine, lows[0].What, ct).ConfigureAwait(false);
+                if (_host.StartFixer(fixer, fixer.Finding(machine, lows.Select(l => l.What).ToList(), largest)) is { } run)
+                    call = new FixerCall(fixer, _time.GetUtcNow() + fixer.Time, run);
+                else problem = "its command could not be started";
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) { problem = ex.GetType().Name; }
+        if (call is not null) ServerLog.Log($"fleet.disk: told the fixer about {machine}");
+        else if (problem is not null) ServerLog.Log($"fleet.disk: the fixer was not told about {machine}: {problem}");
+        lock (_gate)
+        {
+            if (call is not null) _fixing[machine] = call.Run;
+            foreach (var low in lows) (low.Offered, low.Fixer, low.FixerProblem) = (true, call, problem);
+        }
+    }
+
+    private async Task<IReadOnlyList<(string Path, long Size)>> LargestAsync(string machine, DiskShortage shortage, CancellationToken ct)
+    {
+        try { return await _host.LargestAsync(machine, shortage, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) { return []; }
+    }
+
     private async Task TellAsync(string machine, Low lead, CancellationToken ct)
     {
         if (lead.Largest is null)
         {
-            IReadOnlyList<(string, long)> largest;
-            try { largest = await _host.LargestAsync(machine, lead.What, ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) { largest = []; }
+            var largest = await LargestAsync(machine, lead.What, ct).ConfigureAwait(false);
             lock (_gate) lead.Largest = largest;
         }
         OveruseQuestion question;
@@ -160,7 +239,7 @@ internal sealed class FleetDiskNotices : IDisposable
             // Answerable before it is visible.
             w.Said = say;
             question = new OveruseQuestion(QuestionId(machine), FleetOveruse.WindowOwner, Title(machine, say[0].What),
-                Text(say.Select(l => l.What).ToList(), say[0].Largest ?? [], _formats()), [new OveruseChoice(LeaveChoice, "OK", "default")]);
+                Text(say.Select(l => l.What).ToList(), say[0].Largest ?? [], _formats(), OfFixer(say, _formats())), [new OveruseChoice(LeaveChoice, "OK", "default")]);
         }
         if (_host.Ask(question)) { ServerLog.Log($"fleet.disk: told the user about {machine}"); return; }
         ServerLog.Log($"fleet.disk: could not tell the user about {machine} (surface refused)");
@@ -190,12 +269,18 @@ internal sealed class FleetDiskNotices : IDisposable
         return clean.Length > 0 ? clean : "?";
     }
 
+    /// <summary>What became of the fixer, for a user who set one; null when it was not asked about any of <paramref name="said"/>.</summary>
+    private static string? OfFixer(IReadOnlyList<Low> said, ViewerFormats formats) =>
+        said.Select(l => l.Fixer).FirstOrDefault(f => f is not null) is { } call ? $"The fixer you set, `{Plain(call.Fixer.Command)}`, {call.Outcome(formats)}"
+        : said.Select(l => l.FixerProblem).FirstOrDefault(p => p is not null) is { } problem ? $"The fixer you set was not used: {Plain(problem)}." : null;
+
     internal static string Title(string machine, DiskShortage s) => $"{machine}: {Almost(s)}";
 
     private static string Almost(DiskShortage s) => $"almost no {(s.Files ? "room for new files" : "space left")} in {Plain(s.Mount)}";
 
     /// <summary>What the notice says: the first of <paramref name="all"/> in full, with what uses the most there, then the others in a line.</summary>
-    internal static string Text(IReadOnlyList<DiskShortage> all, IReadOnlyList<(string Path, long Size)> largest, ViewerFormats formats)
+    internal static string Text(IReadOnlyList<DiskShortage> all, IReadOnlyList<(string Path, long Size)> largest, ViewerFormats formats,
+        string? fixer = null)
     {
         var s = all[0];
         var place = s.Temp ? "the temporary folder" : "the home folder";
@@ -205,6 +290,7 @@ internal sealed class FleetDiskNotices : IDisposable
                 : $"Uses the most in {place}: " + string.Join(", ", largest.Select(l =>
                     $"`{Plain(l.Path)}` ({(s.Files ? formats.Number(l.Size) + (l.Size == 1 ? " file" : " files") : Size(l.Size / 1024, formats))})")) + ".")
             + string.Concat(all.Skip(1).Select(o => $"\n\nAlso {Almost(o)}: {Left(o, formats)}"))
+            + (fixer is null ? "" : "\n\n" + fixer)
             + "\n\nWhat you can do: "
             + (s.Temp ? "delete what no running work needs in the temporary folder." : "delete old build results, caches or downloads there, the largest first.")
             + " This message goes away by itself when there is room again.";
@@ -235,4 +321,7 @@ internal sealed class FleetDiskNoticesHost(FleetAllocations allocations, IFleetO
 
     public bool Ask(OveruseQuestion question) => questions.Ask(question);
     public void Withdraw(string ownerProcessId, string questionId) => questions.Withdraw(ownerProcessId, questionId);
+
+    public (FleetFixer? Fixer, string? Problem) Fixer() => allocations.FixerPath is { } path ? FleetFixer.Read(path) : (null, null);
+    public Task<int>? StartFixer(FleetFixer fixer, string finding) => fixer.Start(finding);
 }

@@ -33,6 +33,11 @@ public sealed class FleetDiskNoticesTests
         }
         public bool Ask(OveruseQuestion question) { if (Refuses) return false; Withdraw("", question.Id); Open.Add(question); return true; }
         public void Withdraw(string ownerProcessId, string questionId) => Open.RemoveAll(q => q.Id == questionId);
+        public Func<(FleetFixer? Fixer, string? Problem)> Setting { get; set; } = () => (null, null);
+        public List<string> Findings { get; } = [];
+        public TaskCompletionSource<int> Call { get; } = new();
+        public (FleetFixer? Fixer, string? Problem) Fixer() => Setting();
+        public Task<int>? StartFixer(FleetFixer fixer, string finding) { Findings.Add(finding); return Call.Task; }
     }
 
     private readonly Host _host = new();
@@ -212,6 +217,72 @@ public sealed class FleetDiskNoticesTests
         var said = Assert.Single(_host.Open);
         Assert.Equal("runner-a: almost no space left in /", said.Title);
         Assert.Contains("Also almost no space left in /scratch", said.Markdown);
+    }
+
+    private static readonly FleetFixer MakeRoom = new("make-room", [], TimeSpan.FromMinutes(30));
+
+    [Fact]
+    public async Task AFixer_GetsTheFindingFirst_AndTheUserIsToldOfWhatItWasNotToldOf()
+    {
+        _host.Setting = () => (MakeRoom, null);
+        _host.Largest = [("/home/me/old \"builds\"\n", 4096)];
+        _host.Now["runner-a"] = new FleetDiskReading("/", 500 * Gb, Gb, TempRead: true);
+        using var check = Check();
+        await RunAsync(check);
+        Assert.Empty(_host.Open);
+        using (var finding = System.Text.Json.JsonDocument.Parse(Assert.Single(_host.Findings)))
+        {
+            var root = finding.RootElement;
+            Assert.Equal("runner-a", root.GetProperty("machine").GetString());
+            var what = Assert.Single(root.GetProperty("shortOf").EnumerateArray());
+            Assert.Equal(("/", "space", 1024L, "MB"), (what.GetProperty("folder").GetString(), what.GetProperty("what").GetString(),
+                what.GetProperty("free").GetInt64(), what.GetProperty("unit").GetString()));
+            Assert.Equal("/home/me/old \"builds\"\n", Assert.Single(root.GetProperty("largest").EnumerateArray()).GetProperty("path").GetString());
+        }
+
+        // The temporary folder runs short while the fixer works on the home: said at once, and of the home nothing yet.
+        _host.Now["runner-a"] = TempFull(homeFreeGb: 1);
+        await RunAsync(check);
+        var said = Assert.Single(_host.Open);
+        Assert.Equal("runner-a: almost no space left in /scratch", said.Title);
+        Assert.DoesNotContain("fixer", said.Markdown);
+
+        await RunAsync(check, 30);
+        said = Assert.Single(_host.Open);
+        Assert.Equal("runner-a: almost no space left in /", said.Title);
+        Assert.Contains("The fixer you set, `make-room`, has had 30 minutes and is still running.", said.Markdown);
+        Assert.Contains("Also almost no space left in /scratch", said.Markdown);
+        Assert.Single(_host.Findings);
+    }
+
+    [Theory]
+    [InlineData(0, 30, "has ended, and there is still not enough room.")]
+    [InlineData(3, 1, "failed (exit code 3).")]
+    public async Task WhatBecameOfTheFixer_IsSaid(int exitCode, int minutes, string outcome)
+    {
+        _host.Setting = () => (MakeRoom, null);
+        _host.Now["runner-a"] = new FleetDiskReading("/", 500 * Gb, Gb);
+        using var check = Check();
+        await RunAsync(check);
+        _host.Call.SetResult(exitCode);
+        await RunAsync(check, minutes);
+        Assert.Contains("The fixer you set, `make-room`, " + outcome, Assert.Single(_host.Open).Markdown);
+    }
+
+    [Fact]
+    public async Task ASettingThatCannotBeUsed_NeverHidesTheDisk()
+    {
+        _host.Now["runner-a"] = new FleetDiskReading("/", 500 * Gb, Gb);
+        _host.Setting = () => (null, "fleet-fixer.kdl: the fixer has no command");
+        using var check = Check();
+        await RunAsync(check);
+        Assert.Contains("The fixer you set was not used: fleet-fixer.kdl: the fixer has no command.", Assert.Single(_host.Open).Markdown);
+
+        _host.Setting = () => throw new NotSupportedException();
+        _host.Now["runner-b"] = new FleetDiskReading("/", 500 * Gb, Gb);
+        await RunAsync(check);
+        Assert.Equal(2, _host.Open.Count);
+        Assert.Empty(_host.Findings);
     }
 
     [Fact]

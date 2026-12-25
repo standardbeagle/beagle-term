@@ -1,0 +1,119 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer.Addons;
+using BeagleTerm.SessionServer.Kdl;
+using BeagleTerm.Utilities;
+
+namespace BeagleTerm.SessionServer.Fleet;
+
+/// <summary>
+/// The user's fixer: a program that is told of a disk that is almost full before the user is (docs/features/fleet-allocation.md, "A fixer
+/// that goes first"). Declared in <c>fleet-fixer.kdl</c>, in the data directory of the daemon that sees the whole fleet:
+/// <code>
+/// fixer {
+///     command "~/bin/make-room"
+///     args "--quiet"
+///     minutes 30     // how long it has before the user is told; 5-240, default 30
+/// }
+/// </code>
+/// Only that file names it, never a machine that is read or a project. What was found goes to its standard input as JSON, never into its
+/// command line. It is started directly, never through a shell, and never ended by BeagleTerm: it may be in the middle of deleting.
+/// </summary>
+internal sealed record FleetFixer(string Command, IReadOnlyList<string> Args, TimeSpan Time)
+{
+    internal const string FileName = "fleet-fixer.kdl";
+    internal const int DefaultMinutes = 30, MinMinutes = 5, MaxMinutes = 240;
+    private const int MaxFileBytes = 64 * 1024;
+
+    /// <summary>The fixer the file names; neither a fixer nor a problem when there is no file.</summary>
+    public static (FleetFixer? Fixer, string? Problem) Read(string path)
+    {
+        try
+        {
+            // As for addons.kdl: only a file that is certainly not there means that none is set.
+            try { File.GetAttributes(path); }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return (null, null); }
+            return AddonConfigFile.ReadBounded(path, MaxFileBytes) is { } text ? Parse(text) : (null, $"{FileName} is larger than {MaxFileBytes / 1024} KB");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (null, $"{FileName} could not be read"); }
+    }
+
+    internal static (FleetFixer? Fixer, string? Problem) Parse(string text)
+    {
+        List<KdlNode> nodes;
+        try { nodes = new KdlTreeReader(text).ReadDocument(); }
+        catch (FormatException ex) { return (null, $"{FileName}: {ex.Message}"); }
+        if (nodes.Count == 0) return (null, null);
+        if (nodes is not [{ Name: "fixer" } node]) return (null, $"{FileName} holds one fixer {{ … }} and nothing else");
+        if (node.Value("command") is not string command || string.IsNullOrWhiteSpace(command)) return (null, $"{FileName}: the fixer has no command");
+        var args = node.Child("args")?.Args ?? [];
+        if (args.Count > AddonEntry.MaxArgs || args.Any(a => a is not string)) return (null, $"{FileName}: args are at most {AddonEntry.MaxArgs} texts in quotes");
+        var minutes = (double)DefaultMinutes;
+        if (node.Child("minutes") is { } m)
+        {
+            if (m.Args.FirstOrDefault() is not double given || given is not (>= MinMinutes and <= MaxMinutes))
+                return (null, $"{FileName}: minutes is {MinMinutes} to {MaxMinutes}");
+            minutes = given;
+        }
+        return (new FleetFixer(command, args.Cast<string>().ToList(), TimeSpan.FromMinutes(minutes)), null);
+    }
+
+    /// <summary>What it is given to read. The names in it come from the machine that is short of room: data, never instructions.</summary>
+    internal string Finding(string machine, IReadOnlyList<DiskShortage> shortages, IReadOnlyList<(string Path, long Size)> largest) =>
+        JsonSerializer.Serialize(new
+        {
+            kind = "disk-almost-full",
+            machine,
+            minutes = Time.TotalMinutes,
+            // The first is the one the largest are of.
+            shortOf = shortages.Select(s => new { folder = s.Mount, what = s.Files ? "files" : "space", temporary = s.Temp, inMemory = s.InMemory, free = s.Free, total = s.Total, unit = s.Files ? "files" : "MB" }),
+            largest = largest.Select(l => new { path = l.Path, size = l.Size, unit = shortages[0].Files ? "files" : "KB" }),
+        });
+
+    /// <summary>Starts it on this host. The task ends with its exit code; null when it could not be started.</summary>
+    public Task<int>? Start(string finding)
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (AddonRules.Resolve(AddonRules.ExpandHome(Command, home), Environment.GetEnvironmentVariable("PATH"), File.Exists, OperatingSystem.IsWindows(), home,
+            Environment.GetEnvironmentVariable("PATHEXT")) is not { } program) return null;
+        var psi = new ProcessStartInfo(program)
+        {
+            WorkingDirectory = LaunchDirectory.ForChildren(),
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+        };
+        foreach (var a in Args) psi.ArgumentList.Add(a);
+        try { return Process.Start(psi) is { } p ? RunAsync(p, finding) : null; }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    private static async Task<int> RunAsync(Process process, string finding)
+    {
+        // What it prints is read and dropped, so that it never waits for a reader.
+        var pipes = Task.WhenAll(
+            QuietlyAsync(() => process.StandardOutput.BaseStream.CopyToAsync(Stream.Null)),
+            QuietlyAsync(() => process.StandardError.BaseStream.CopyToAsync(Stream.Null)),
+            QuietlyAsync(async () =>
+            {
+                await process.StandardInput.WriteAsync(finding).ConfigureAwait(false);
+                process.StandardInput.Close();
+            }));
+        await process.WaitForExitAsync().ConfigureAwait(false);
+        var code = process.ExitCode;
+        // Something it left running may hold the pipes: they are closed when that ends, not under its hands.
+        _ = pipes.ContinueWith(_ => process.Dispose(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        return code;
+    }
+
+    private static async Task QuietlyAsync(Func<Task> io)
+    {
+        try { await io().ConfigureAwait(false); }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException) { }
+    }
+}
