@@ -144,8 +144,10 @@ internal sealed partial class FleetAllocations : IDisposable
     internal void StartOveruseCheck(ProcessRpcHandler processes, MessageRpcHandler messages,
         Surfaces.SurfaceRpcHandler surfaces, Events.EventBus? bus)
     {
-        if (!Aggregates || _diskNotices is not null) return;
+        if (!Aggregates || AwayRuns is not null) return;
         var host = new FleetOveruseHost(this, processes, messages, surfaces.Store, bus);
+        AwayRuns = new FleetAwayRuns(Poller, host.Ask, host.Withdraw, _time, look: LookAtRuns);
+        _lostQuestions = surfaces.RegisterDaemonQuestions(FleetAwayRuns.QuestionIdPrefix, AwayRuns.TryAnswer);
         _diskNotices = new FleetDiskNotices(new FleetDiskNoticesHost(this, host), DiskThresholds, _time);
         _diskQuestions = surfaces.RegisterDaemonQuestions(FleetDiskNotices.QuestionIdPrefix, _diskNotices.TryAnswer);
         if (!FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
@@ -176,6 +178,9 @@ internal sealed partial class FleetAllocations : IDisposable
         Annotate = before is null ? annotate : s => annotate(before(s));
     }
 
+    /// <summary>The runs of machines that do not answer, on the aggregating daemon once started.</summary>
+    internal FleetAwayRuns? AwayRuns { get; set; }
+    private IDisposable? _lostQuestions;
     private FleetDiskNotices? _diskNotices;
     private IDisposable? _diskQuestions;
 
@@ -340,6 +345,7 @@ internal sealed partial class FleetAllocations : IDisposable
             Polled = p =>
             {
                 if (!Aggregates) return;
+                AwayRuns?.Take(spec.Name, () => poller!.Last);
                 if (Usage.Record(spec.Name, p)) MarkDirty();
                 if (_startPolling) Runs?.OnPolled(SpecOf(spec.Name) ?? spec, transport, p);
             },
@@ -423,6 +429,12 @@ internal sealed partial class FleetAllocations : IDisposable
         lock (_gate) return Current();
     }
 
+    /// <summary>Builds a snapshot for its annotations alone: nobody is looking, so it neither counts as interest nor makes a revision.</summary>
+    internal void LookAtRuns()
+    {
+        lock (_gate) Build(_log.Rev);
+    }
+
     // Under _gate.
     private FleetSnapshotWire Current()
     {
@@ -463,6 +475,8 @@ internal sealed partial class FleetAllocations : IDisposable
             new Dictionary<string, string>(_wrapped), _inventoryProblem, Aggregates ? Usage : null, DiskThresholds: DiskThresholds);
         var snap = FleetAggregator.Build(facts, rev);
         if (Annotate is { } annotate) snap = annotate(snap);
+        // After the origins: only what was started from here is kept.
+        if (AwayRuns is { } away) snap = away.Annotate(snap);
         // What changed, without the clock: the poll times, the usage readings' times and the snapshot's own move every
         // poll, and counting them pushed the whole snapshot to every window on each poll of a fleet doing nothing.
         // The revision itself is left out too: with it in, every new revision was a change, and so made the next one.
@@ -892,6 +906,8 @@ internal sealed partial class FleetAllocations : IDisposable
 
     public void Dispose()
     {
+        _lostQuestions?.Dispose();
+        AwayRuns?.Dispose();
         _diskQuestions?.Dispose();
         _diskNotices?.Dispose();
         _overuseQuestions?.Dispose();

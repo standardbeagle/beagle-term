@@ -19,6 +19,7 @@
 import { flushSync } from 'svelte';
 import {
   displayOrder,
+  isWaiting,
   MAX_PROMPT_CHARS,
   parseBacklogItem,
   type BacklogAgent,
@@ -67,6 +68,9 @@ export function startedText(item: Pick<BacklogItem, 'state' | 'waitingText'>): s
     case 'starting':
     case 'running':
       return 'Starting now.';
+    case 'entered':
+      return 'Entered. An agent plans it, and it can start once the plan fits the code and everything else that is ready.';
+    case 'ready':
     case 'queued':
       return item.waitingText ? `Queued — ${item.waitingText}.` : 'Queued. It starts when the host has room.';
     case 'failed':
@@ -243,7 +247,7 @@ export function createProjectAgents(transport: Pick<MobileTransport, 'request' |
       }
       // A push may already have brought it further along (started); keep the newer word.
       const known = items[item.id];
-      if (!known || known.state === 'queued') put(item);
+      if (!known || isWaiting(known)) put(item);
       flushSync();
       return { ok: true, text: startedText(items[item.id] ?? item), id: item.id };
     }

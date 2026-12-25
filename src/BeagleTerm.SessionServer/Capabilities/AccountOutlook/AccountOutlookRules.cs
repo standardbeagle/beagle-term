@@ -153,6 +153,16 @@ internal static partial class AccountOutlookRules
     internal static Account AsOld(Account a) => a.State == AccountOutlookStates.Ok
         ? WithoutEnd(a) with { State = AccountOutlookStates.Old } : a;
 
+    /// <summary>
+    /// Whether <paramref name="provider"/>'s account would run out before it refills: one of them does even at the slower pace
+    /// measured, or none has anything left. Not known counts as no: most hosts cannot tell.
+    /// </summary>
+    internal static bool WouldRunOut(IReadOnlyList<Account> accounts, string provider)
+    {
+        var its = accounts.Where(a => a.Provider == provider).ToList();
+        return its.Exists(a => a is { EmptyFrom: not null, EmptyUntil: { } until } && !(a.Limits.FirstOrDefault(l => l.Name == a.EmptyLimit)?.RefillsAt <= until)) || (its.Count > 0 && its.TrueForAll(a => a.LeftPct < 1));
+    }
+
     private static Account WithoutEnd(Account a) => a with { EmptyFrom = null, EmptyUntil = null, EmptyLimit = null };
 
     [GeneratedRegex("^[a-z]+:[0-9a-f]{12}$")]

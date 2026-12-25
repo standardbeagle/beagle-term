@@ -109,7 +109,7 @@ describe('a docked terminal’s marks', () => {
     const marks = [...host.querySelectorAll<HTMLButtonElement>('[data-testid="message-mark"]')];
     expect(marks.map((m) => [m.dataset.count, m.getAttribute('aria-label')])).toEqual([['2', '2 unread messages'], ['2', '2 unread messages']]);
     expect(marks.every((m) => m.querySelector('[data-mark-icon="message"]'))).toBe(true);
-    expect(icon().getAttribute('aria-label')).toContain('2 unread messages');
+    expect(icon().querySelector('.dock-open')!.getAttribute('aria-label')).toContain('2 unread messages');
     marks[0].click();
     expect(messagesPopover.target?.owners.map((o) => o.processId)).toEqual(['d1']);
     marks[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));

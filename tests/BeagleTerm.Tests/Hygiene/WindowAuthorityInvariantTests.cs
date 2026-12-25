@@ -34,6 +34,24 @@ public class WindowAuthorityInvariantTests
     /// <summary><c>&lt;relpath&gt;::&lt;normalized line&gt;</c> → what it needs, and why.</summary>
     private static readonly Dictionary<string, (Needs Needs, string Why)> Sites = new(StringComparer.Ordinal)
     {
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else if (!client.IsWindow && Service.Store.Get(id) is { Plan.Questions.Count: > 0 } asks && (!asks.PlanAnswered || Service.PlanWriter is not null))"] =
+            (Needs.Any, "backlog.setPlan: an agent must not take a question to the user away, nor an answer from this host's planner; the user's phone may"),
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "backlog.answerPlan: the user's answer to a plan's question, from the desktop or a phone that may start agents"),
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);"] =
+            (Needs.Any, "backlog.planNow: an agent must not plan the user's open question or hold away; the user's phone may"),
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::var (outcome, item) = move is null ? Service.SetHeld(id, held.GetBoolean(), client.IsWindow)"] =
+            (Needs.Any, "backlog.hold: what the user held back, only the user lets go on, from the desktop or a phone that may start agents"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "backlog.choseHost: what the Add form opens with next time is the user's choice, not an agent's"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (client.IsWindow && !moved)"] =
+            (Needs.Any, "backlog.add: only what the user queued is kept as the form's last choice"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (!client.IsWindow || Pairs(given, \"question\", \"answer\", BacklogService.MaxAnswers, BacklogService.MaxAnswerText) is not { } pairs)"] =
+            (Needs.Any, "backlog.add: only the window passes on what the user answered on the host an item comes from"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::source ?? new BacklogSource(\"client\", null, null), held, client.IsWindow && !agentsHold, answers,"] =
+            (Needs.Any, "backlog.add: whose hold it is, so that an agent can't let go on what the user held back"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow);"] =
+            (Needs.Any, "backlog.update: an agent must not drop the user's open question with another task"),
         // ---- local window only ------------------------------------------------------------------
         [Ss + "Secrets/SecretRpcHandler.Backup.cs::var windows = _clients?.Values.Where(c => c.IsLocalWindow).ToArray() ?? [];"] =
             (Needs.Local, "who is told that the vault changed (without a name): the windows on this computer lend its secrets to the other hosts"),
@@ -113,6 +131,9 @@ public class WindowAuthorityInvariantTests
                           "a phone needs no Full terminal scope to start a chat, and needs it for Allow all"),
         [Ss + "ProcessRpcHandler.cs::|| !TryGetOwnerClient(processId, out var holder) || holder.Id == client.Id || !holder.IsLocalWindow)"] =
             (Needs.Local, "process.followUrl: a link followed on a phone is opened at the computer, by the desktop window that holds its terminal"),
+        [Ss + "Capabilities/ProjectWork/ProjectGoalRpcHandler.cs::if (!CallerIdentity.Of(client, request).IsLocalWindow)"] =
+            (Needs.Local, "goal.*: the user's goals and what they put under them are changed in the window on their computer, which carries them " +
+                          "to every host (goal.merge); a phone's gate lets none of it through, and an agent suggests"),
         // ---- any window, remote included --------------------------------------------------------
         [Ss + "DesktopRpcHandler.cs::&& !client.IsWindow"] =
             (Needs.Any, "desktop.shutdown: what another client cannot finish is handed to a window; a window's own request " +
@@ -174,10 +195,6 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "process.look: the user looking at a terminal, on any device, is the user reading it; it only reads, never acts"),
         [Ss + "Projects/ProjectRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "project pin / forget: the user's list, nothing runs"),
-        [Ss + "Backlog/BacklogRpcHandler.cs::if (!client.IsWindow)"] =
-            (Needs.Any, "backlog.choseHost: which host the user's Add form opens on; nothing runs"),
-        [Ss + "Backlog/BacklogRpcHandler.cs::if (client.IsWindow)"] =
-            (Needs.Any, "backlog.add: what the user picked, on any device, is what the form opens with next; an agent's add is not"),
         [Ss + "Capabilities/ProjectView/ProjectSummaryRpcHandler.cs::var reply = await BuildAsync(key, client.IsWindow, ct).ConfigureAwait(false);"] =
             (Needs.Any, "project.summary: the user reading their own agents' prompts, on any device; it only reads, never acts"),
         [Ss + "ProcessRpcHandler.cs::internal IEnumerable<ServerClient> WindowClients() => _clients.Values.Where(c => c.IsWindow);"] =

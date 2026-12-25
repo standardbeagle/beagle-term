@@ -222,7 +222,7 @@ describe('the tabs as the user arranged them', () => {
   it('has every tab and no More button until one is hidden', async () => {
     const rail = await mountRail(null);
     await rail.answer();
-    expect(shown()).toEqual(['inbox', 'sessions', 'projects', 'backlog', 'fleet']);
+    expect(shown()).toEqual(['inbox', 'sessions', 'projects', 'fleet']);
     expect(more()).toBeNull();
     await tabMenu('fleet');
     await choose('Hide');
@@ -256,7 +256,7 @@ describe('the tabs as the user arranged them', () => {
     expect(shown()).not.toContain('fleet');
     expect(saved()).toEqual([]);
     await rail.answer();
-    expect(shown()).toEqual(['sessions', 'inbox', 'backlog']);
+    expect(shown()).toEqual(['sessions', 'inbox']);
     expect(saved()).toEqual([{ order: ['sessions', 'old', 'inbox', 'projects', 'backlog', 'fleet'], hidden: ['projects', 'old', 'fleet'] }]);
   });
 
@@ -266,7 +266,7 @@ describe('the tabs as the user arranged them', () => {
     await choose('Move right');
     expect(shown().slice(0, 3)).toEqual(['inbox', 'projects', 'sessions']);
     await rail.answer();
-    expect(shown()).toEqual(['inbox', 'projects', 'sessions', 'backlog']);
+    expect(shown()).toEqual(['inbox', 'projects', 'sessions']);
   });
 
   it('reads the saved arrangement again once connected, and saves what was done meanwhile', async () => {
@@ -283,6 +283,16 @@ describe('the tabs as the user arranged them', () => {
     emit('ui:pref:value', { ...asks()[1][1], value: JSON.stringify({ order: [], hidden: ['backlog'] }) });
     await settle();
     expect(saved()).toEqual([{ order: [], hidden: ['backlog', 'fleet'] }]);
+  });
+
+  it('an arrangement from when Backlog was a tab of its own hides nothing else, and is kept', async () => {
+    const rail = await mountRail({ order: ['backlog', 'sessions', 'inbox', 'projects', 'fleet'], hidden: ['backlog'] });
+    await rail.answer();
+    expect(shown()).toEqual(['sessions', 'inbox', 'projects', 'fleet']);
+    expect(more()).toBeNull();
+    await tabMenu('fleet');
+    await choose('Hide');
+    expect(saved()).toEqual([{ order: ['backlog', 'sessions', 'inbox', 'projects', 'fleet'], hidden: ['backlog', 'fleet'] }]);
   });
 
   it('says that More is open, and closed again', async () => {
@@ -310,14 +320,14 @@ describe('the tabs as the user arranged them', () => {
   it('hiding the open tab goes to the desktops', async () => {
     const rail = await mountRail(null);
     await rail.answer();
-    host!.querySelector<HTMLElement>('[data-lens="backlog"]')!.click();
+    host!.querySelector<HTMLElement>('[data-lens="fleet"]')!.click();
     await settle();
-    host!.querySelector<HTMLElement>('[data-lens="backlog"]')!.focus();
-    await tabMenu('backlog');
+    host!.querySelector<HTMLElement>('[data-lens="fleet"]')!.focus();
+    await tabMenu('fleet');
     await choose('Hide');
     expect((document.activeElement as HTMLElement).dataset.lens).toBe('sessions');
     expect(host!.querySelector('[data-lens="sessions"]')!.getAttribute('aria-selected')).toBe('true');
-    expect(shown()).not.toContain('backlog');
+    expect(shown()).not.toContain('fleet');
   });
 
   it('keeps the keyboard in the panel when the saved arrangement arrives and disables the button it is on', async () => {

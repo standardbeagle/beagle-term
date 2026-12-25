@@ -51,10 +51,18 @@
   import MessagesSheet from './components/MessagesSheet.svelte';
   import { edgeSwipeOpen } from './edge-drawer';
   import { quickReplies } from './quick-replies.svelte';
-  import type { ProjectGroup } from './terminals-model';
+  import { groupAt, type ProjectAt, type ProjectGroup } from './terminals-model';
   import ChatsView from './components/ChatsView.svelte';
   import ChatView from './components/ChatView.svelte';
   import { createMobileChats, type MobileChats } from './chats.svelte';
+  import { startInputMode, inputMode } from '$lib/stores/input-mode.svelte';
+  import { planView, type PlanPage } from '$lib/stores/plan-view.svelte';
+  import { loadWithRetry } from '$lib/utils/load-retry';
+
+  /** The planning pages, loaded with the first one opened. */
+  let planScreen: Promise<typeof import('./components/PlanScreen.svelte')> | null = null;
+  const loadPlanScreen = () => (planScreen ??= loadWithRetry(() => import('./components/PlanScreen.svelte')).catch((e) => { planScreen = null; throw e; }));
+  let lastPlanPage: PlanPage = 'overview';
 
   /** A host the inbox cannot reach, as the rest of the app names it; the link itself is "Your computer". */
   const hostName = (h: InboxHost) => (h.hostKey ? hostLabelOf(h.hostKey, h.label) : 'Your computer');
@@ -81,6 +89,8 @@
   let addonsOpen = $state(false);
   /** A project's own screen, in a bottom sheet. */
   let project = $state<ProjectGroup | null>(null);
+  /** The tab it opens on, when it is not the first. */
+  let projectTab = $state<'messages' | undefined>();
   let refreshing = $state(false);
   let pull = $state<{ distance: number; phase: PullPhase | 'refreshing' }>({ distance: 0, phase: 'idle' });
   let pullEl = $state<HTMLElement | null>(null);
@@ -91,13 +101,15 @@
   const updateEnv = givenUpdates ?? browserUpdateEnv(updateHolds);
   const updater = createUpdater(updateEnv, {
     beforeReload: () =>
-      saveResume(updateEnv.session, { view, opened: store?.opened?.processId ?? null, scrollTop: scrollEl?.scrollTop ?? 0 })
+      saveResume(updateEnv.session, { view, opened: store?.opened?.processId ?? null, scrollTop: scrollEl?.scrollTop ?? 0,
+        plan: planView.page ? { page: planView.page, projectKey: planView.projectKey } : null })
   });
   let upd = $state<UpdateState>(updater.state);
   let scrollEl = $state<HTMLElement | null>(null);
   /** Where the page was before an update's reload, until it is back there. */
   let resume = takeResume(updateEnv.session);
   if (resume) view = resume.view;
+  if (resume?.plan) planView.open(resume.plan.page, { projectKey: resume.plan.projectKey });
   let unwireUpdates: (() => void) | null = null;
   /** The last move between builds and whether the user has looked at it (`changelog.ts`); a dot until they have. */
   let news = $state<News | null>(noteLaunch(updateEnv.local, ownCommit()));
@@ -224,8 +236,27 @@
       }) ?? null;
   }
 
+  $effect(() => { if (planView.page && planView.page !== 'project') lastPlanPage = planView.page; });
+  /** Brings a row of the inbox in view; false when the inbox does not have it. */
+  function showRow(ref: string): boolean {
+    if (!inbox || !rowKeyForRef(ref, inbox)) return false;
+    view = 'inbox';
+    focusRef = ref;
+    return true;
+  }
+
+  /** A project's Messages, over the planning pages. */
+  function showMessages(at: ProjectAt): void {
+    if (!store) return;
+    projectTab = 'messages';
+    project = groupAt(store.terminals, at, store.remoteHosts.find((h) => h.connectionKey === at.hostKey)?.sessionManagerId ?? null);
+  }
+
   onMount(() => {
     void begin();
+    // A phone is touched until something else is used on it.
+    const stopInputMode = startInputMode();
+    inputMode.note('touch');
     dropBustParam();
     const unsubUpdates = updater.subscribe((s) => {
       upd = s;
@@ -243,6 +274,8 @@
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       destroyed = true;
+      stopInputMode();
+      planView.close();
       if (updatedTimer) clearTimeout(updatedTimer);
       unsubUpdates();
       unwireUpdates?.();
@@ -332,7 +365,7 @@
 <svelte:window onclickcapture={keepComputerLink} />
 
 <div class="mobile" data-testid="mobile-app"
-  use:edgeSwipeOpen={{ enabled: session.kind === 'ready' && !drawerOpen && !project && !opened, onOpen: () => (drawerOpen = true) }}>
+  use:edgeSwipeOpen={{ enabled: session.kind === 'ready' && !drawerOpen && !project && !opened && !planView.isOpen, onOpen: () => (drawerOpen = true) }}>
   <header class="bar">
     {#if session.kind === 'ready'}
       <button type="button" class="menu" data-testid="mobile-menu" aria-label="Settings" aria-expanded={drawerOpen}
@@ -429,12 +462,29 @@
           d="M4 4h16v11H8l-4 4zm2 2v8.2L7.2 13H18V6zm2 2h8v1.5H8zm0 3h5v1.5H8z"/></svg>
         <span>Chats</span>{#if chatsWaiting}<span class="count">{chatsWaiting}</span>{/if}
       </button>
+      <button type="button" class="dock-btn" aria-pressed={planView.isOpen} data-testid="mobile-tab-projects" onclick={() => planView.open(lastPlanPage)}>
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor"
+          d="M3 5h9v3H3zm5 5.5h9v3H8zm5 5.5h8v3h-8z"/></svg>
+        <span>Projects</span>
+      </button>
       <button type="button" class="dock-btn" aria-pressed={drawerOpen} data-testid="mobile-tab-settings" onclick={() => (drawerOpen = true)}>
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor"
           d="M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zm8.5 4 2-1.6-2-3.4-2.4.8a7 7 0 0 0-1.7-1L16 4h-4l-.4 2.8a7 7 0 0 0-1.7 1L7.5 7 5.5 10.4 7.5 12l-2 1.6 2 3.4 2.4-.8c.5.4 1.1.8 1.7 1L12 20h4l.4-2.8c.6-.2 1.2-.6 1.7-1l2.4.8 2-3.4z"/></svg>
         <span>Settings</span>{#if unseenNews}<span class="news-dot" data-testid="mobile-news-dot" aria-label="What's new"></span>{/if}
       </button>
     </nav>
+  {/if}
+
+  {#if store && transport && planView.isOpen}
+    {#await loadPlanScreen() then { default: PlanScreen }}
+      <PlanScreen places={store} {transport} offline={store.link === 'disconnected'} {showRow} {showMessages} />
+    {:catch}
+      <section class="gate over" data-testid="mobile-plan-failed">
+        <h2>The project pages did not load</h2>
+        <p>Your computer may be out of reach.</p>
+        <button type="button" class="primary" data-panel-close onclick={() => planView.close()}>Close</button>
+      </section>
+    {/await}
   {/if}
 
   {#if drawerOpen}
@@ -468,7 +518,7 @@
 
   {#if store && project && !opened && !openedChat}
     {#key project.id}
-      <ProjectScreen {store} transport={transport ?? undefined} {scopes} group={project} onclose={() => (project = null)}
+      <ProjectScreen {store} transport={transport ?? undefined} {scopes} group={project} tab={projectTab} onclose={() => { project = null; projectTab = undefined; }}
         {canRun} chats={chats ?? undefined} {approvals} onscopes={readScopes} />
     {/key}
   {/if}
@@ -681,6 +731,13 @@
     height: 8px;
     border-radius: 50%;
     background: var(--accent, var(--intent-info));
+  }
+
+  .gate.over {
+    position: fixed;
+    inset: 0;
+    z-index: 15;
+    background: var(--surface-base);
   }
 
   .pull {

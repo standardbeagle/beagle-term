@@ -1,0 +1,854 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+
+/** The backlog's lists, its Add work form and its trackers over the REAL stores: each control sends the right `backlog:*` request. */
+
+// Force Svelte's client build (the server build's flushSync and reactivity notify nobody).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
+});
+
+const { handlers, mockSend } = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(payload: unknown) => void>>(),
+  mockSend: vi.fn()
+}));
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: (type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => handlers.get(type)?.delete(handler);
+  },
+  onConnectionChange: () => () => {},
+  discardQueued: () => {},
+  getConnectionStatus: () => 'connected'
+}));
+
+const { openTerminalOf } = vi.hoisted(() => ({ openTerminalOf: vi.fn(async (_id: string): Promise<string | null> => null) }));
+vi.mock('$lib/stores/plan-open', async (orig) => ({ ...(await orig<typeof import('$lib/stores/plan-open')>()), openTerminalOf }));
+
+import axe from 'axe-core';
+import { mount, unmount, tick, flushSync } from 'svelte';
+import AddWork from './AddWork.svelte';
+import AttentionList from './AttentionList.svelte';
+import NextDays from './NextDays.svelte';
+import ProjectPage from './ProjectPage.svelte';
+import WorkSources from './WorkSources.svelte';
+import '$lib/stores/host-links.svelte';
+import '$lib/stores/plan-shell-window';
+import { addWork } from '$lib/stores/add-work.svelte';
+import { backlogStore } from '$lib/stores/backlog.svelte';
+import { planAccess } from '$lib/stores/plan-access.svelte';
+import { planView } from '$lib/stores/plan-view.svelte';
+import { projectPlanStore } from '$lib/stores/project-plan.svelte';
+import { projectRegistry } from '$lib/stores/project-registry.svelte';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import { workActs } from '$lib/stores/work-acts.svelte';
+import { askNavView } from '$lib/stores/view-nav';
+import { waiting } from './plan-fixtures';
+
+const APP = 'origin:github.com/acme/app';
+const WEB = 'origin:github.com/acme/web';
+const NOW = Date.UTC(2026, 11, 8, 12);
+
+let host: HTMLElement;
+const mounted: Record<string, unknown>[] = [];
+let confirmStub: ReturnType<typeof vi.fn>;
+
+function emit(type: string, payload: unknown) {
+  for (const h of [...(handlers.get(type) ?? [])]) h(payload);
+}
+async function settle() {
+  for (let i = 0; i < 3; i++) { flushSync(); await tick(); await Promise.resolve(); }
+}
+const sent = (type: string) => mockSend.mock.calls.filter((c) => c[0] === type).map((c) => c[1] as Record<string, unknown>);
+/** Answers the latest `type` request the way the relay does. */
+async function answer(type: string, value: Record<string, unknown>) {
+  const req = sent(type).at(-1);
+  expect(req, `no ${type} was sent`).toBeDefined();
+  emit(`${type}:result`, { correlationId: req!.correlationId, ...value });
+  await settle();
+}
+const wire = (id: string, over: Record<string, unknown> = {}) => ({
+  id, project: APP, projectName: 'app', agent: 'claude', prompt: `prompt ${id}`, title: `Task ${id}`,
+  priority: 'normal', rank: 1024, state: 'queued', attempts: 0, createdAt: '2026-12-08T10:00:00Z', ...over
+});
+const PLAN = { summary: 'One line per request', touches: ['src/logging/'], commit: 'abc', checkedAt: NOW, needs: { cores: 4, memMb: 8192 }, questions: [] };
+const ready = (id: string, over: Record<string, unknown> = {}) => wire(id, { state: 'ready', planning: { revision: 3, plan: PLAN }, ...over });
+const entered = (id: string, code: string, text: string, over: Record<string, unknown> = {}, item: Record<string, unknown> = {}) =>
+  wire(id, { state: 'entered', planning: { revision: 2, why: { code, text }, ...over }, ...item });
+
+async function seed(items: unknown[], over: Record<string, unknown> = {}) {
+  const listed = backlogStore.refresh('sm1');
+  await settle();
+  await answer('backlog:list', {
+    items, paused: { global: false, projects: [] }, maxRunning: 3, running: 1, capacity: { provider: 'local', state: 'ok', text: '6 cores free' },
+    daemonInstanceId: 'i1', persistent: true, ...over
+  });
+  await listed;
+  await settle();
+}
+async function render() {
+  planView.open('days');
+  mounted.push(mount(NextDays, { target: host, props: { now: NOW } }) as Record<string, unknown>);
+  await settle();
+}
+const one = <T extends HTMLElement = HTMLElement>(id: string, within: ParentNode = document) => within.querySelector<T>(`[data-testid="${id}"]`);
+const words = (e: Element | null) => e?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+const ids = (part: string) => [...(one(`work-${part}`)?.querySelectorAll<HTMLElement>('[data-item]') ?? [])].map((r) => r.dataset.item);
+function row(id: string): HTMLElement {
+  const r = host.querySelector<HTMLElement>(`[data-testid="work-row"][data-item="${id}"]`);
+  expect(r, `row ${id}`).not.toBeNull();
+  return r!;
+}
+const titleOf = (id: string) => row(id).querySelector<HTMLElement>('[data-work-key]')!;
+async function click(el: Element | null | undefined) {
+  expect(el).toBeTruthy();
+  (el as HTMLElement).focus();
+  (el as HTMLElement).click();
+  await settle();
+}
+async function type(el: HTMLInputElement | HTMLTextAreaElement, text: string) {
+  el.value = text;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  await settle();
+}
+async function choose(el: HTMLSelectElement, value: string) {
+  [...el.options].forEach((o) => { o.selected = o.value === value; });
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  await settle();
+}
+
+beforeEach(() => {
+  mockSend.mockClear();
+  openTerminalOf.mockClear();
+  backlogStore.reset();
+  projectRegistry.reset();
+  host = document.body.appendChild(document.createElement('div'));
+  sessionManagerStore.adoptSessionManager({
+    id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected'
+  } as never);
+  projectRegistry.changed({ sessionManagerId: 'sm1', project: { key: APP, name: 'Acme App', kind: 'git', checkouts: [] } });
+  projectRegistry.changed({ sessionManagerId: 'sm1', project: { key: WEB, name: 'Acme Web', kind: 'git', checkouts: [] } });
+  confirmStub = vi.fn(() => true);
+  vi.stubGlobal('confirm', confirmStub);
+});
+
+afterEach(async () => {
+  for (const m of mounted.splice(0)) await unmount(m);
+  addWork.close();
+  addWork.prompt = '';
+  workActs.reset();
+  planView.close();
+  planAccess.reset();
+  projectPlanStore.reset();
+  host.remove();
+  sessionManagerStore.cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+/** A second host with the same project. */
+async function secondHost(id = 'sm2', key = 'me@box:22') {
+  sessionManagerStore.adoptSessionManager({
+    id, connectionKind: 'ssh', connectionKey: key, connectionUri: `workspace://${key}`, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected'
+  } as never);
+  projectRegistry.changed({ sessionManagerId: id, project: { key: APP, name: 'Acme App', kind: 'git', checkouts: [] } });
+  const listed = backlogStore.refresh(id);
+  await settle();
+  await answer('backlog:list', { items: [], paused: { global: false, projects: [] }, maxRunning: 2, running: 0, capacity: { provider: 'local', state: 'ok', text: '' }, daemonInstanceId: 'i2', persistent: true });
+  await listed;
+  await settle();
+}
+const fitOf = (hostKey: string, text: string, refusal: string | null = null) => ({ hostKey, label: hostKey, kind: 'ssh', error: null, unsupported: false, result: { refusal, hasPlace: refusal === null, load: 0.1, text } });
+
+describe('the backlog on Next days', () => {
+  it('says so when there is nothing in it', async () => {
+    await seed([]);
+    await render();
+    expect(words(one('work-empty'))).toContain('The backlog is empty');
+  });
+
+  it('lists what runs, what is ready, what is entered with the reason, and keeps what ended behind a link', async () => {
+    await seed([
+      wire('run', { state: 'running', activity: 'working', processId: 'p9' }),
+      ready('r2', { rank: 2 }), ready('r1', { rank: 1 }),
+      entered('e1', 'overlaps', 'Changes src/logging/ as "Task r1" does'),
+      wire('bad', { project: WEB, projectName: 'web', state: 'failed', reason: 'No such folder', attempts: 2 }),
+      wire('done', { state: 'finished', exitCode: 0 })
+    ]);
+    await render();
+    expect([ids('running'), ids('ready'), ids('entered')]).toEqual([['run'], ['r1', 'r2'], ['e1']]);
+    expect(words(one('work-hosts'))).toContain('1 of 3 agents running, 6 cores free');
+    expect(words(row('r1'))).toContain('Claude, 4 cores, 8 GB. Plan fits main as of');
+    expect(words(row('e1'))).toContain('Changes src/logging/ as "Task r1" does');
+    expect(one('work-failed')).toBeNull();
+    await click(one('work-show-failed'));
+    expect(words(row('bad'))).toContain('No such folder');
+    await click(titleOf('bad'));
+    expect(words(one('work-detail'))).toContain('Started2 times');
+  });
+
+  it('starts a ready item on the plan that was seen, and shows why the host would not', async () => {
+    await seed([ready('r1')]);
+    await render();
+    await click(one('work-start', row('r1')));
+    expect(sent('backlog:start').at(-1)).toMatchObject({ sessionManagerId: 'sm1', id: 'r1', revision: 3 });
+    expect(one<HTMLButtonElement>('work-start', row('r1'))!.disabled).toBe(true);
+    emit('backlog:start:error', { correlationId: sent('backlog:start').at(-1)!.correlationId, error: 'Its plan has changed since you read it' });
+    await settle();
+    expect(words(one('work-refused'))).toBe('Couldn\'t start "Task r1" on this PC: Its plan has changed since you read it.×');
+    expect(one<HTMLButtonElement>('work-start', row('r1'))!.disabled).toBe(false);
+  });
+
+  it('gives a plan\'s question a place for the answer, and sends it with the plan it belongs to', async () => {
+    await seed([entered('e1', 'question', 'The plan has a question for you', { plan: { ...PLAN, questions: ['Keep the old form?'] } })]);
+    await render();
+    expect(words(row('e1'))).toContain('Question for you: Keep the old form?');
+    await click(one('work-answer', row('e1')));
+    const form = one('work-answer-form')!;
+    const send = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(send.disabled).toBe(true);
+    await type(form.querySelector('textarea')!, ' Yes, for a release ');
+    await click(send);
+    expect(sent('backlog:answerPlan').at(-1)).toMatchObject({ id: 'e1', revision: 2, answers: [{ question: 'Keep the old form?', answer: 'Yes, for a release' }] });
+  });
+
+  it('asks nothing more once its host has the answer and the new plan is still to come', async () => {
+    await seed([entered('e1', 'question', 'You answered; it waits for a new plan', {
+      plan: { ...PLAN, questions: ['Keep it?'] }, asked: true, answered: true, waits: true, answers: [{ question: 'Keep it?', answer: 'Yes' }]
+    })]);
+    await render();
+    expect(one('work-answer', row('e1'))).toBeFalsy();
+    await click(one('work-see-plan', row('e1')));
+    expect(one('work-answer-form')).toBeFalsy();
+    expect(words(one('work-detail'))).toContain('You answered; it waits for a new plan');
+  });
+
+  it('says why no new plan came after an answer, and plans again without another one', async () => {
+    const plan = { ...PLAN, questions: ['Keep it?'] };
+    await seed([entered('asks', 'question', 'x', { plan }), entered('failed', 'question', 'x', { plan, problem: 'The plan could not be written', answered: true, answers: [{ question: 'Keep it?', answer: 'Yes' }] })]);
+    await render();
+    const again = () => [...one('work-detail')!.querySelectorAll<HTMLButtonElement>('.acts button')].find((b) => words(b) === 'Plan again');
+    await click(one('work-answer', row('asks')));
+    expect(again()).toBeUndefined();
+    await click(one('work-answer', row('failed')));
+    expect(words(one('work-answer-form'))).toContain('The last try at a new plan gave none: The plan could not be written. Your answer is kept');
+    await click(again()!);
+    expect(sent('backlog:planNow').at(-1)).toMatchObject({ id: 'failed' });
+  });
+
+  it('opens the item from "Needs you", on its project or on the page that lists it already', async () => {
+    await seed([entered('e1', 'question', 'The plan has a question for you', { plan: { ...PLAN, questions: ['Keep it?'] } })]);
+    const ask = { ...waiting('question', 'Keep it?', { itemId: 'e1', project: 'app', key: APP }), projectKey: APP, hostKey: 'local', hostLabel: 'this PC' };
+    planView.open('overview');
+    mounted.push(mount(AttentionList, { target: host, props: { items: [ask, { ...ask, itemId: 'gone' }], now: NOW, forUser: true } }) as Record<string, unknown>);
+    await settle();
+    const [here, gone] = host.querySelectorAll<HTMLElement>('[data-testid="plan-waits"]');
+    await click(gone.querySelector('button'));
+    expect([words(gone.querySelector('[role="alert"]')), planView.page]).toEqual(['It is not in the backlog any more.', 'overview']);
+    await click(here.querySelector('button'));
+    expect([planView.page, planView.projectKey, planView.pieceId]).toEqual(['project', APP, 'e1']);
+
+    await render();
+    await click(here.querySelector('button'));
+    expect([planView.page, planView.pieceId]).toEqual(['days', 'e1']);
+    expect(one('work-answer-form')).not.toBeNull();
+  });
+
+  it('asks for a plan now, and lets an item that was put back go on', async () => {
+    await seed([entered('none', 'no-plan', 'No plan yet'), entered('held', 'held', 'You put it back')], { plans: { onItsOwn: true, writer: true } });
+    await render();
+    await click(one('work-plan', row('none')));
+    expect(sent('backlog:planNow').at(-1)).toMatchObject({ id: 'none' });
+    await click(one('work-go-on', row('held')));
+    expect(sent('backlog:hold').at(-1)).toMatchObject({ id: 'held', held: false });
+  });
+
+  it('opens a running item\'s terminal, says what it asks, and says it when no terminal could be shown', async () => {
+    const why = { level: 'needs-you', rank: 0, headline: 'Waiting on you', detail: 'Trust this folder?', ageStyle: 'headline', ageFrom: NOW };
+    await seed([wire('run', { state: 'running', activity: 'needs-input', processId: 'p9', why })]);
+    await render();
+    expect(words(row('run'))).toContain('Asks you: Trust this folder?');
+    await click(one('work-terminal', row('run')));
+    expect(openTerminalOf).toHaveBeenCalledWith('p9');
+    expect(one('work-refused')).toBeNull();
+    openTerminalOf.mockResolvedValueOnce('It is on no desktop.');
+    await click(one('work-terminal', row('run')));
+    expect(words(one('work-refused'))).toContain('It is on no desktop.');
+  });
+
+  it('pauses and resumes the whole host', async () => {
+    await seed([wire('a')]);
+    await render();
+    await click(one('work-pause-host'));
+    expect(sent('backlog:pause').at(-1)!.project).toBeUndefined();
+    await answer('backlog:pause', { paused: { global: true, projects: [] } });
+    expect(words(one('work-hosts'))).toContain('paused, so nothing new starts');
+    await click(one('work-pause-host'));
+    expect(sent('backlog:resume').at(-1)).toMatchObject({ sessionManagerId: 'sm1' });
+  });
+
+  it('removes after asking, tries a failed one again, and forgets what has ended but what its host keeps', async () => {
+    await seed([ready('a'), wire('bad', { state: 'failed', reason: 'no folder' }), wire('kept', { state: 'finished', planning: { revision: 3, plan: PLAN, landing: 'waiting' } })]);
+    await render();
+    await click(titleOf('a'));
+    confirmStub.mockReturnValueOnce(false);
+    await click(one('work-remove'));
+    expect(sent('backlog:remove')).toEqual([]);
+    await click(one('work-remove'));
+    expect(sent('backlog:remove').at(-1)).toMatchObject({ sessionManagerId: 'sm1', id: 'a' });
+    await answer('backlog:remove', { id: 'a', removed: true });
+    expect(one('work-detail')).toBeNull();
+    expect(ids('ready')).toEqual([]);
+    await click(one('work-show-failed'));
+    await click(one('work-retry', row('bad')));
+    expect(sent('backlog:retry').at(-1)).toMatchObject({ id: 'bad' });
+    await click(one('work-clear'));
+    expect(sent('backlog:clear').at(-1)).toMatchObject({ sessionManagerId: 'sm1' });
+    emit('backlog:removed', { sessionManagerId: 'sm1', id: 'bad' });
+    await answer('backlog:clear', { removed: 1 });
+    expect(one('work-show-failed')).toBeNull();
+    await click(one('work-show-finished'));
+    expect(ids('finished')).toEqual(['kept']);
+    // Nothing is left that could be cleared, and the page says why.
+    expect(one('work-clear')).toBeNull();
+    expect(words(one('work-kept'))).toBe('1 stays until the work is on main or given up');
+  });
+
+  it('says in the open detail, once, what was refused, and puts the priority back', async () => {
+    await seed([ready('r1')]);
+    await render();
+    await click(titleOf('r1'));
+    const select = one<HTMLSelectElement>('work-priority')!;
+    await choose(select, 'urgent');
+    emit('backlog:update:error', { correlationId: sent('backlog:update').at(-1)!.correlationId, error: 'The item is gone' });
+    await settle();
+    expect(document.querySelectorAll('[data-testid="work-refused"]')).toHaveLength(1);
+    expect(words(one('work-refused', one('work-detail')!))).toContain('The item is gone');
+    expect(select.value).toBe('normal');
+  });
+
+  it('keeps each refusal until its own item is acted on again or it is put away', async () => {
+    await seed([ready('r1'), ready('r2', { rank: 2048 }), wire('bad', { state: 'failed', reason: 'no folder' })]);
+    await render();
+    const refuse = async (id: string, error: string) => {
+      await click(one('work-start', row(id)));
+      emit('backlog:start:error', { correlationId: sent('backlog:start').at(-1)!.correlationId, error });
+      await settle();
+    };
+    const said = () => [...document.querySelectorAll('[data-testid="work-refused"]')].map((e) => words(e as HTMLElement));
+    await refuse('r1', 'First');
+    await refuse('r2', 'Second');
+    expect(said()).toEqual([expect.stringContaining('First'), expect.stringContaining('Second')]);
+    await click(one('work-start', row('r1')));
+    expect(said()).toEqual([expect.stringContaining('Second')]);
+    await click(one('work-refused')!.querySelector('button'));
+    expect(said()).toEqual([]);
+  });
+
+  it('keeps an answer that is being written when its host goes away, and drops it once it is sent', async () => {
+    const item = entered('half', 'question', 'A question', { plan: { ...PLAN, questions: ['Keep it?'] } });
+    await seed([item]);
+    await render();
+    await click(titleOf('half'));
+    const field = () => one('work-answer-form')!.querySelector('textarea')!;
+    await type(field(), 'Yes, bec');
+    await seed([]);
+    expect(one('work-detail')).toBeNull();
+    await seed([item]);
+    expect(field().value).toBe('Yes, bec');
+    await click(one('work-answer-form')!.querySelector('button'));
+    await answer('backlog:answerPlan', { item });
+    expect(field().value).toBe('');
+    expect(workActs.hasDrafts).toBe(false);
+  });
+
+  it('orders entered items from the detail, one act at a time, and says what was refused', async () => {
+    await seed([entered('e1', 'no-plan', 'No plan', { }), wire('e2', { state: 'entered', rank: 2048, planning: { revision: 1, why: { code: 'no-plan', text: 'No plan' } } })]);
+    await render();
+    await click(titleOf('e1'));
+    expect(one<HTMLButtonElement>('work-earlier')!.disabled).toBe(true);
+    await click(one('work-later'));
+    expect(sent('backlog:reorder').at(-1)).toMatchObject({ id: 'e1', position: 'bottom' });
+    expect(one<HTMLButtonElement>('work-later')!.disabled).toBe(true);
+    emit('backlog:reorder:error', { correlationId: sent('backlog:reorder').at(-1)!.correlationId, error: 'It has begun' });
+    await settle();
+    expect(words(one('work-refused'))).toContain('It has begun');
+  });
+
+  it('never changes a priority by moving an item, and offers no move without the times it would change', async () => {
+    await seed([entered('n1', 'no-plan', 'No plan'), entered('n2', 'no-plan', 'No plan', {}, { rank: 2048 }), entered('low', 'no-plan', 'No plan', {}, { priority: 'low' }), ready('r1'), ready('r2', { rank: 2048 })]);
+    await render();
+    await click(titleOf('n2'));
+    expect(one<HTMLButtonElement>('work-later')!.disabled).toBe(true);
+    await click(one('work-earlier'));
+    expect(sent('backlog:reorder').at(-1)).toMatchObject({ id: 'n2', beforeId: 'n1' });
+    await click(titleOf('low'));
+    expect(one('work-earlier')).toBeNull();
+    await click(titleOf('r1'));
+    expect(one('work-detail')!.dataset.item).toBe('r1');
+    expect(one('work-later')).toBeNull();
+  });
+
+  it('gives the keyboard to the next row when the item in the detail is removed', async () => {
+    await seed([ready('r1', { rank: 1 }), ready('r2', { rank: 2 })]);
+    await render();
+    await click(titleOf('r1'));
+    await click(one('work-remove'));
+    await answer('backlog:remove', { id: 'r1', removed: true });
+    expect(document.activeElement).toBe(titleOf('r2'));
+  });
+
+  it('a removal that ends late leaves the detail opened meanwhile alone', async () => {
+    await seed([ready('r1', { rank: 1 }), ready('r2', { rank: 2 })]);
+    await render();
+    await click(titleOf('r1'));
+    await click(one('work-remove'));
+    await click(titleOf('r2'));
+    await answer('backlog:remove', { id: 'r1', removed: true });
+    expect(one('work-detail')!.dataset.item).toBe('r2');
+  });
+
+  it('sends an item to another host, the one with most room first in line, and says why it could not', async () => {
+    await seed([entered('e1', 'no-plan', 'No plan yet'), entered('e2', 'no-plan', 'No plan yet', {}, { cwd: '/w/here' })]);
+    await secondHost();
+    await render();
+    await click(titleOf('e1'));
+    await click(one('work-other-host'));
+    expect(sent('plan:fit').at(-1)).toMatchObject({ project: APP, agent: 'claude', hostKey: 'local' });
+    await answer('plan:fit', { hosts: [fitOf('local', '2 of 2 agents running'), fitOf('me@box:22', '0 of 2 agents running'), fitOf('me@old:22', 'claude isn\'t installed on this host', 'no-agent')], suggested: 'me@box:22' });
+    const list = one('work-other-hosts')!;
+    expect(words(list)).toContain('0 of 2 agents running. Suggested');
+    expect(words(list)).toContain('claude isn\'t installed on this host');
+    expect(words(list)).not.toContain('2 of 2 agents');
+    expect(list.querySelectorAll('[data-testid="work-go-to-host"]')).toHaveLength(1);
+    await click(one('work-go-to-host'));
+    expect(sent('plan:rehost').at(-1)).toMatchObject({ hostKey: 'local', id: 'e1', to: 'me@box:22' });
+    emit('plan:rehost:error', { correlationId: sent('plan:rehost').at(-1)!.correlationId, error: 'It has begun here' });
+    await settle();
+    expect(words(one('work-refused'))).toContain('It has begun here');
+    expect(one('work-detail')).not.toBeNull();
+
+    // The other host has it, and did not hear that it may go on.
+    await click(one('work-go-to-host'));
+    expect(one('work-refused')).toBeNull();
+    await answer('plan:rehost', { hostKey: 'me@box:22', id: 'x1', heldThere: true });
+    expect(words(one('work-refused'))).toMatch(/^"Task e1" is on .* now, and is still held back there: open it and press "Let it go on"\./);
+    // Of the item it is there, so that letting that one go on takes it away.
+    expect(workActs.refused.map((r) => r.about)).toEqual(['me@box:22 x1']);
+
+    // One that names a folder of its host stays there.
+    await click(titleOf('e2'));
+    expect(one('work-detail')!.dataset.item).toBe('e2');
+    expect(one('work-other-host')).toBeNull();
+  });
+
+  it('offers no Remove for a planned item whose agent is at work: only the item says which files it holds', async () => {
+    const run = { state: 'running', activity: 'working', processId: 'p9' };
+    await seed([wire('planned', { ...run, planning: { revision: 3, plan: PLAN } }), wire('old', run)]);
+    await render();
+    await click(titleOf('planned'));
+    expect(one('work-remove')).toBeNull();
+    await click(titleOf('old'));
+    expect(one('work-remove')).not.toBeNull();
+  });
+
+  it('says where an imported item came from, its lease and the folder it works in', async () => {
+    await seed([wire('t', {
+      state: 'running', activity: 'working', processId: 'p9', worktree: { path: '/w/app-t', branch: 'bl/t', state: 'active' },
+      source: { kind: 'worktrack', ref: 'T1', url: 'https://track.example/ui/t/T1', sourceId: 'src_1' }, lease: { state: 'held', expiresAt: '2026-12-09T15:00:00Z', note: null }
+    })]);
+    await render();
+    await click(titleOf('t'));
+    for (const s of ['worktrack T1', 'lease held', 'worktree bl/t']) expect(words(one('work-detail'))).toContain(s);
+  });
+
+  it('on a device that may not start agents: shows the plans, and has nothing to start or change', async () => {
+    planAccess.ofDevice(false);
+    await seed([ready('r1'), entered('e1', 'overlaps', 'Overlaps', { plan: PLAN }), wire('bad', { state: 'failed' })], { plans: { onItsOwn: true, writer: true } });
+    await render();
+    await click(one('work-show-failed'));
+    for (const act of ['start', 'plan', 'retry', 'clear', 'pause-host']) expect(one(`work-${act}`), act).toBeNull();
+    await click(one('work-see-plan', row('e1')));
+    expect(words(one('work-detail'))).toContain('One line per request');
+    for (const id of ['work-remove', 'work-priority', 'work-earlier', 'days-add']) expect(one(id), id).toBeNull();
+    expect(words(one('work-may-not'))).toContain('may not start agents');
+  });
+
+  it('has no fault a screen reader would meet', async () => {
+    await seed([wire('run', { state: 'running', activity: 'working', processId: 'p9' }), ready('r1'), entered('e1', 'question', 'q', { plan: { ...PLAN, questions: ['Which?'] } }), wire('bad', { state: 'failed' })]);
+    await render();
+    await click(one('work-show-failed'));
+    await click(titleOf('e1'));
+    const r = await axe.run(one('plan-frame')!, { rules: { 'color-contrast': { enabled: false }, region: { enabled: false }, 'heading-order': { enabled: false } } });
+    expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join(' | ')}`)).toEqual([]);
+  });
+});
+
+describe('the backlog from the keyboard', () => {
+  const onRow = () => (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-item]')?.dataset.item ?? null;
+  const ask = async (command: string, fromSearch = false) => {
+    const said = await askNavView('backlog', command, { fromSearch });
+    await settle();
+    return said;
+  };
+  const three = () => seed([
+    wire('run', { state: 'running', activity: 'working', processId: 'p9' }), wire('q1', { rank: 1024 }), wire('q2', { rank: 2048 })
+  ]);
+
+  it('next and previous walk the items, and stop at the ends', async () => {
+    await three();
+    await render();
+    await ask('next');
+    expect(onRow()).toBe('run');
+    expect(await ask('prev')).toBe('This is the first item');
+    for (const id of ['q1', 'q2']) { await ask('next'); expect(onRow()).toBe(id); }
+    expect(await ask('next')).toBe('This is the last item');
+  });
+
+  it('acts only on a row the user can see selected; a command picked in Go to counts as from the list', async () => {
+    await three();
+    await render();
+    expect(await ask('remove')).toContain('Selected "Task run"');
+    expect(confirmStub).not.toHaveBeenCalled();
+    const dialog = document.body.appendChild(document.createElement('div'));
+    dialog.setAttribute('role', 'dialog');
+    dialog.innerHTML = '<input />';
+    const elsewhere = document.body.appendChild(document.createElement('input'));
+    try {
+      titleOf('q1').focus();
+      dialog.querySelector('input')!.focus();
+      await ask('down', true);
+      expect(sent('backlog:reorder')).toHaveLength(1);
+      titleOf('q2').focus();
+      elsewhere.focus();
+      expect(await ask('up', true)).toContain('Selected');
+      expect(sent('backlog:reorder')).toHaveLength(1);
+    } finally {
+      dialog.remove();
+      elsewhere.remove();
+    }
+  });
+
+  it('moves and pauses the selected item, and says why when it cannot', async () => {
+    await three();
+    await render();
+    titleOf('run').focus();
+    expect(await ask('down')).toContain('cannot move further down');
+    expect(await ask('retry')).toContain('nothing to try again');
+    titleOf('q1').focus();
+    expect(await ask('up')).toContain('cannot move further up');
+    expect(await ask('terminal')).toContain('has no terminal');
+    await ask('down');
+    expect(sent('backlog:reorder').at(-1)).toMatchObject({ id: 'q1', position: 'bottom' });
+    await ask('pauseProject');
+    expect(sent('backlog:pause').at(-1)).toMatchObject({ project: APP });
+    await ask('pauseHost');
+    expect(sent('backlog:pause').at(-1)!.project).toBeUndefined();
+  });
+
+  it('on a device that may only start work: says why an item without a time cannot be moved there', async () => {
+    planAccess.ofDevice(true);
+    await seed([entered('e1', 'no-plan', 'No plan yet', {}, { rank: 1 }), entered('e2', 'no-plan', 'No plan yet', {}, { rank: 2 })]);
+    await render();
+    titleOf('e1').focus();
+    expect(await ask('down')).toBe('Only the window on your computer can do that');
+    titleOf('e1').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    expect(words(one('work-refused'))).toContain('Couldn\'t move "Task e1" on this PC: Only the window on your computer can do that.');
+    expect(sent('backlog:reorder')).toEqual([]);
+  });
+
+  it('keeps the keyboard on the list when the selected item goes', async () => {
+    await three();
+    await render();
+    titleOf('q1').focus();
+    await seed([wire('q2', { rank: 2048 }), wire('q3', { rank: 4096 })]);
+    await settle();
+    expect(onRow()).toBe('q2');
+  });
+
+  it('arrows move between rows, and leave a row\'s own buttons alone', async () => {
+    await three();
+    await render();
+    const press = (el: Element, key: string) => el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    titleOf('run').focus();
+    press(titleOf('run'), 'ArrowDown');
+    await settle();
+    expect(onRow()).toBe('q1');
+    const button = one('work-terminal', row('run'))!;
+    button.focus();
+    press(button, 'ArrowDown');
+    await settle();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('goes only through the rows on screen, and on through the others once they are shown', async () => {
+    await seed([...Array.from({ length: 20 }, (_, n) => ready(`r${n}`, { rank: n + 1 })), entered('e1', 'no-plan', 'No plan')]);
+    await render();
+    const shown = ids('ready');
+    expect(shown.length).toBeLessThan(20);
+    titleOf(shown.at(-1)!).focus();
+    await ask('next');
+    expect(onRow()).toBe('e1');
+    await click([...one('work-ready')!.querySelectorAll('button')].find((b) => /^Show \d+ more/.test(words(b))));
+    titleOf(shown.at(-1)!).focus();
+    await ask('next');
+    expect(onRow()).toBe(`r${shown.length}`);
+  });
+
+  it('an empty backlog says so', async () => {
+    await render();
+    for (const command of ['open', 'next', 'prev', 'remove', 'pauseHost']) expect(await ask(command)).toBe('Nothing in the backlog');
+  });
+});
+
+describe('adding work', () => {
+  const field = <T extends HTMLElement>(name: string) => one<T>(`add-work-${name}`)!;
+  async function open(at?: { hostKey?: string; project?: string }) {
+    addWork.open(at);
+    mounted.push(mount(AddWork, { target: host }) as Record<string, unknown>);
+    await settle();
+  }
+  const pickProject = async (key: string) => {
+    await click(one('project-picker-button'));
+    await click(document.querySelector(`[data-testid="project-picker-option"][data-project="${key}"]`));
+  };
+
+  it('says how busy the chosen host is, and offers the one with more room', async () => {
+    await seed([]);
+    await secondHost();
+    await open({ hostKey: 'local', project: APP });
+    expect(sent('plan:fit').at(-1)).toMatchObject({ project: APP, agent: 'claude', hostKey: 'local' });
+    await answer('plan:fit', { hosts: [fitOf('local', '2 of 2 agents running'), fitOf('me@box:22', '0 of 2 agents running')], suggested: 'me@box:22' });
+    expect(words(one('add-work-fit'))).toContain('2 of 2 agents running');
+    await click(one('add-work-use-host'));
+    expect(addWork.place).toEqual({ hostKey: 'me@box:22', project: APP });
+    await answer('plan:fit', { hosts: [fitOf('me@box:22', '0 of 2 agents running')], suggested: 'me@box:22' });
+    expect(one('add-work-use-host')).toBeNull();
+    // What was said for one agent says nothing of another.
+    await choose(field<HTMLSelectElement>('agent'), 'agy');
+    expect(sent('plan:fit').at(-1)).toMatchObject({ agent: 'agy' });
+    expect(one('add-work-fit')).toBeNull();
+  });
+
+  it('asks how busy the hosts are anew when one connects, not for each change in a backlog', async () => {
+    await seed([]);
+    await secondHost();
+    await open({ hostKey: 'local', project: APP });
+    const asked = sent('plan:fit').length;
+    backlogStore.changed({ sessionManagerId: 'sm1', item: wire('n1') });
+    await settle();
+    expect(sent('plan:fit')).toHaveLength(asked);
+    await secondHost('sm3', 'me@third:22');
+    expect(sent('plan:fit')).toHaveLength(asked + 1);
+  });
+
+  it('adds to the project it was opened from, with the agent and priority chosen', async () => {
+    await seed([]);
+    await open({ hostKey: 'local', project: APP });
+    expect(document.activeElement).toBe(field('prompt'));
+    await type(field<HTMLTextAreaElement>('prompt'), 'Fix the login bug');
+    await choose(field<HTMLSelectElement>('agent'), 'agy');
+    await choose(field<HTMLSelectElement>('priority'), 'urgent');
+    await click(field('submit'));
+    expect(sent('backlog:add').at(-1)).toMatchObject({ sessionManagerId: 'sm1', project: APP, prompt: 'Fix the login bug', agent: 'agy', priority: 'urgent' });
+    await answer('backlog:add', { item: wire('new') });
+    expect(addWork.isOpen).toBe(false);
+    expect(addWork.prompt).toBe('');
+  });
+
+  it('starts as the user last chose, and another project brings its own until one is chosen by hand', async () => {
+    await seed([]);
+    backlogStore.stateChanged({ sessionManagerId: 'sm1', choices: {
+      projects: [
+        { project: APP, agent: 'claude', priority: 'low', at: '2026-12-08T09:00:00Z' },
+        { project: WEB, agent: 'agy', priority: 'high', at: '2026-12-08T10:00:00Z' }
+      ],
+      host: { host: 'local', at: '2026-12-08T10:00:00Z' }
+    } });
+    await open();
+    const chosen = () => [field<HTMLSelectElement>('agent').value, field<HTMLSelectElement>('priority').value];
+    expect(words(one('project-picker-button'))).toContain('Acme Web');
+    expect(chosen()).toEqual(['agy', 'high']);
+    await pickProject(APP);
+    expect(chosen()).toEqual(['claude', 'low']);
+    await choose(field<HTMLSelectElement>('priority'), 'urgent');
+    await pickProject(WEB);
+    expect(chosen()).toEqual(['claude', 'urgent']);
+  });
+
+  it('forgets a priority chosen by hand when it was closed empty, and keeps it with a text', async () => {
+    await seed([]);
+    backlogStore.stateChanged({ sessionManagerId: 'sm1', choices: {
+      projects: [{ project: APP, agent: 'claude', priority: 'low', at: '2026-12-08T09:00:00Z' }], host: { host: 'local', at: '2026-12-08T09:00:00Z' }
+    } });
+    addWork.open();
+    addWork.setPriority('urgent');
+    addWork.close();
+    addWork.open();
+    expect(addWork.priority).toBe('low');
+    addWork.setPriority('urgent');
+    addWork.prompt = 'Fix the import';
+    addWork.close();
+    addWork.open({ hostKey: 'local', project: APP });
+    expect(addWork.priority).toBe('urgent');
+  });
+
+  it('does not start on a project its host no longer offers, but on the one chosen before it', async () => {
+    await seed([]);
+    projectRegistry.changed({ sessionManagerId: 'sm1', project: { key: WEB, name: 'Acme Web', kind: 'git', checkouts: [], offered: false } });
+    backlogStore.stateChanged({ sessionManagerId: 'sm1', choices: {
+      projects: [
+        { project: APP, agent: 'claude', priority: 'low', at: '2026-12-08T09:00:00Z' },
+        { project: WEB, agent: 'agy', priority: 'high', at: '2026-12-08T10:00:00Z' }
+      ],
+      host: { host: 'local', at: '2026-12-08T10:00:00Z' }
+    } });
+    await open();
+    expect(addWork.place).toEqual({ hostKey: 'local', project: APP });
+    expect(field<HTMLSelectElement>('priority').value).toBe('low');
+  });
+
+  it('sends nothing without a text, says what the host refused, and keeps the text when it is closed', async () => {
+    await seed([]);
+    await open({ hostKey: 'local', project: APP });
+    await click(field('submit'));
+    expect(words(field('error'))).toBe('Write what the agent should do.');
+    expect(sent('backlog:add')).toEqual([]);
+    await type(field<HTMLTextAreaElement>('prompt'), 'Fix it');
+    field('prompt').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    emit('backlog:add:error', { correlationId: sent('backlog:add').at(-1)!.correlationId, error: 'The backlog is full' });
+    await settle();
+    expect(words(field('error'))).toBe('The backlog is full');
+    field('prompt').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await settle();
+    expect(addWork.isOpen).toBe(false);
+    addWork.open();
+    expect(addWork.prompt).toBe('Fix it');
+  });
+
+  it('keeps what is typed while the last one is on its way', async () => {
+    await seed([]);
+    await open({ hostKey: 'local', project: APP });
+    await type(field<HTMLTextAreaElement>('prompt'), 'First');
+    await click(field('submit'));
+    await type(field<HTMLTextAreaElement>('prompt'), 'Second');
+    await answer('backlog:add', { item: wire('new') });
+    expect([addWork.prompt, addWork.isOpen]).toEqual(['Second', true]);
+    expect(words(field('told'))).toContain('“First” was added');
+  });
+
+  it('says that a priority chosen while the last one was on its way came too late', async () => {
+    await seed([]);
+    await open({ hostKey: 'local', project: APP });
+    await type(field<HTMLTextAreaElement>('prompt'), 'Fix it');
+    await click(field('submit'));
+    await choose(field<HTMLSelectElement>('priority'), 'urgent');
+    await answer('backlog:add', { item: wire('new') });
+    expect([addWork.isOpen, addWork.prompt, addWork.priority]).toEqual([true, 'Fix it', 'urgent']);
+    expect(words(field('told'))).toBe('“Fix it” was added as it was when you pressed Add. What the form says now was not.');
+  });
+
+  it('says a refusal that came while it was closed when it is opened again', async () => {
+    await seed([]);
+    await open({ hostKey: 'local', project: APP });
+    await type(field<HTMLTextAreaElement>('prompt'), 'Fix it');
+    await click(field('submit'));
+    addWork.close();
+    emit('backlog:add:error', { correlationId: sent('backlog:add').at(-1)!.correlationId, error: 'The backlog is full' });
+    await settle();
+    addWork.open();
+    expect([addWork.prompt, addWork.error]).toEqual(['Fix it', '“Fix it” was not added: The backlog is full']);
+  });
+
+  it('has no fault a screen reader would meet', async () => {
+    await seed([]);
+    await open({ hostKey: 'local', project: APP });
+    const r = await axe.run(one('add-work')!, { rules: { 'color-contrast': { enabled: false }, region: { enabled: false } } });
+    expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join(' | ')}`)).toEqual([]);
+  });
+});
+
+describe('the page of a project that only a backlog knows', () => {
+  it('has its name and its items', async () => {
+    const gone = 'origin:github.com/acme/gone';
+    await seed([entered('g1', 'no-plan', 'No plan yet', {}, { project: gone, projectName: 'orchard' })]);
+    planView.open('project', { projectKey: gone });
+    mounted.push(mount(ProjectPage, { target: host, props: { now: NOW } }) as Record<string, unknown>);
+    await settle();
+    expect(one('project-not-here')).toBeNull();
+    expect(words(host.querySelector('.title'))).toBe('orchard');
+    expect(ids('entered')).toEqual(['g1']);
+    expect(words(one('project-next'))).toBe('In its backlog: 1 entered.');
+    expect(words(one('project-little'))).toContain('only its backlog is known');
+  });
+});
+
+describe('the trackers a project imports from', () => {
+  it('lists them with their last read, adds one with its settings, and stops one after asking', async () => {
+    await seed([]);
+    await answer('backlog:listSources', {
+      sources: [{ id: 'src_1', kind: 'worktrack', project: APP, projectName: 'app', settings: { workspace: 'alpha' }, agent: 'claude', status: { lastPullAt: '2026-12-08T11:50:00Z', ready: 3, queued: 1 } }],
+      kinds: [{ kind: 'worktrack', settings: [{ name: 'workspace', required: true, help: 'its workspace' }, { name: 'tag', required: false, help: 'tags' }] }]
+    });
+    mounted.push(mount(WorkSources, { target: host, props: { queues: [{ hostKey: 'local', project: APP }], name: 'app', now: NOW } }) as Record<string, unknown>);
+    await settle();
+    expect(words(one('work-source'))).toContain('Worktrack, workspace alpha');
+    await click(one('work-source-add'));
+    const form = one('work-source-form')!;
+    await click(form.querySelector('button[type="submit"]'));
+    expect(words(one('work-sources')!.querySelector('[role="alert"]'))).toBe('Fill in workspace.');
+    await type(form.querySelector('input')!, ' beta ');
+    await click(form.querySelector('button[type="submit"]'));
+    expect(sent('backlog:addSource').at(-1)).toMatchObject({ project: APP, kind: 'worktrack', settings: { workspace: 'beta' }, agent: 'claude' });
+    await answer('backlog:addSource', { source: { id: 'src_2', kind: 'worktrack', project: APP, projectName: 'app', settings: { workspace: 'beta' } } });
+    expect(one('work-source-form')).toBeNull();
+    expect(document.querySelectorAll('[data-testid="work-source"]')).toHaveLength(2);
+    await click(one('work-source')!.querySelector('button'));
+    expect(confirmStub).toHaveBeenCalled();
+    expect(sent('backlog:removeSource').at(-1)).toMatchObject({ id: 'src_1' });
+  });
+
+  const TRACKER = { kind: 'worktrack', settings: [{ name: 'workspace', required: true, help: 'its workspace' }] };
+
+  it('keeps what is filled in when the host goes away, and says so when it is sent', async () => {
+    await seed([]);
+    await answer('backlog:listSources', { sources: [], kinds: [TRACKER] });
+    mounted.push(mount(WorkSources, { target: host, props: { queues: [{ hostKey: 'local', project: APP }], name: 'app', now: NOW } }) as Record<string, unknown>);
+    await settle();
+    await click(one('work-source-add'));
+    await type(one('work-source-form')!.querySelector('input')!, 'beta');
+    backlogStore.reset();
+    await settle();
+    const form = one('work-source-form')!;
+    expect(form.querySelector('input')!.value).toBe('beta');
+    await click(form.querySelector('button[type="submit"]'));
+    expect(words(one('work-sources')!.querySelector('[role="alert"]'))).toBe('The backlog on this PC cannot be reached now. What you filled in stays here.');
+    expect(sent('backlog:addSource')).toEqual([]);
+  });
+
+  it('on Next days: shows one of a project its host no longer lists, where it can be stopped', async () => {
+    await seed([]);
+    const source = (id: string, project: string) => ({ id, kind: 'worktrack', project, projectName: 'orchard', settings: { workspace: id }, agent: 'claude', status: {} });
+    await answer('backlog:listSources', { sources: [source('a', APP), source('b', 'origin:github.com/acme/gone')], kinds: [TRACKER] });
+    await render();
+    expect(document.querySelectorAll('[data-testid="work-source"]')).toHaveLength(1);
+    expect(words(one('work-source'))).toContain('orchard Worktrack, workspace b, on this PC');
+    expect(one('work-source-add')).toBeNull();
+    await click(one('work-source')!.querySelector('button'));
+    expect(sent('backlog:removeSource').at(-1)).toMatchObject({ id: 'b' });
+  });
+});

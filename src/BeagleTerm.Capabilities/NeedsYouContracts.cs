@@ -43,6 +43,7 @@ public sealed record AttentionOwner(
 /// <param name="Guess">Read off a screen by a model, not said by the program. Show it as a guess.</param>
 /// <param name="NoticeId">The notice to answer or open.</param>
 /// <param name="SurfaceId">The card to answer, in the terminal <paramref name="Owner"/>.</param>
+/// <param name="ItemId">The backlog item whose plan asks; it is answered in that item (<c>backlog.answerPlan</c>).</param>
 /// <param name="Number">The pull request.</param>
 /// <param name="ReadAt">When GitHub was read for it, epoch ms: how old the statement is.</param>
 /// <param name="Owner">The terminal it is in, or one that works on it; null: no owner yet.</param>
@@ -58,7 +59,8 @@ public sealed record AttentionItem(
     [property: JsonPropertyName("number"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Number = null,
     [property: JsonPropertyName("url"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Url = null,
     [property: JsonPropertyName("readAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ReadAt = null,
-    [property: JsonPropertyName("owner"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AttentionOwner? Owner = null);
+    [property: JsonPropertyName("owner"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AttentionOwner? Owner = null,
+    [property: JsonPropertyName("itemId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ItemId = null);
 
 /// <summary>
 /// The answer to <c>project.attention</c>. Both lists hold what waited longest first, at most 200 each; the totals count

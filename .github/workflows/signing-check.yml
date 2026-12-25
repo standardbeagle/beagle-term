@@ -20,12 +20,11 @@ jobs:
     # code out is the `release` environment (its reviewer, and the branches and tags it allows).
     if: github.repository == 'standardbeagle/beagle-term' && github.ref == 'refs/heads/main'
     environment: release
-    runs-on: [self-hosted, Windows, X64]
+    runs-on: windows-latest
     defaults:
       run:
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-    # 20m for the work, the rest for the queue: the runner waits for room on the machine inside the job.
-    timeout-minutes: 115
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -36,6 +35,11 @@ jobs:
       AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
       AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
     steps:
+      - name: Only on GitHub's machines
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::A job that can sign or publish runs on GitHub's machines only."
+          exit 1
       - uses: actions/checkout@v4
       - uses: ./.github/actions/private-temp
       - uses: actions/setup-dotnet@v4
