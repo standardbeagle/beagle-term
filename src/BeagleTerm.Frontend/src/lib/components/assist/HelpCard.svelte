@@ -31,7 +31,9 @@
 
   async function use(code: string) {
     onClose();
-    await prefillInput(sessionManagerId, code);
+    if (await prefillInput(sessionManagerId, code)) return;
+    const { desktopStore } = await import('$lib/stores/desktop.svelte');
+    desktopStore.addSystemError(code, 'Not inserted: the session this help was read from is no longer connected.');
   }
 </script>
 

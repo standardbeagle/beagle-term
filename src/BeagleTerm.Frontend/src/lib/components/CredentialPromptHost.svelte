@@ -19,6 +19,7 @@
       offerRemember={authPromptStore.credential.offerRemember === true}
       onSubmit={(rid, credential, remember) => authPromptStore.respond(rid, credential, remember)}
       onCancel={(rid) => authPromptStore.cancel(rid)}
+      onTimeout={(rid) => authPromptStore.timedOut(rid)}
     />
   {/key}
 {/if}

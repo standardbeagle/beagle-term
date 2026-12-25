@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { ownActs } from '$lib/utils/question-hold.svelte';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import { RpcError } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
@@ -557,6 +558,29 @@ describe('mobile inbox, several hosts (W3-contract.md §3.3)', () => {
     store.stop();
   });
 
+  it('counts a terminal’s state from when it began, also after its host went away and came back', async () => {
+    const since = NOW - 3 * 3600_000;
+    const t = fakeTransport({
+      'hosts:list': () => ok({ hosts: [host('online')] }),
+      'post:list': () => ok({ posts: [] }),
+      'process:listActivity': (p) =>
+        ok({ processes: p.sessionManagerId === BOX ? [{ processId: 'p-box', sessionManagerId: 'sm-daemon-on-box', state: 'idle', agent: 'claude', stateSince: since }] : [] })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+    const seen = () => store.terminals.flatMap((g) => g.projects).flatMap((p) => p.cards).find((c) => c.activity.processId === 'p-box')?.since;
+    expect(seen()).toBe(since);
+
+    t.emit('hosts:changed', { hosts: [host('offline', 'not-running')] });
+    t.emit('hosts:changed', { hosts: [host('online')] });
+    await settle();
+    await settle();
+    expect(seen()).toBe(since);
+    store.stop();
+  });
+
   it('keeps an answer to a question of an offline host on the computer, once, and says when it cannot', async () => {
     const t = twoHosts(host('online'));
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
@@ -821,7 +845,10 @@ describe('swipe to clear, with Undo', () => {
     await vi.advanceTimersByTimeAsync(UNDO_MS - 100);
     expect(t.sent.some((s) => s.method === 'post:read' || s.method === 'post:dismiss')).toBe(false);
 
+    expect(ownActs.has('post:n-ask')).toBe(true);
+    ownActs.undo('post:n-ask');
     store.undoClear('post:n-ask');
+    expect(ownActs.has('post:n-ask')).toBe(true);
     expect(store.inbox.needs.map((r) => r.key)).toEqual(['post:n-ask']);
     expect(store.pending).toEqual([]);
     await vi.advanceTimersByTimeAsync(UNDO_MS);
@@ -923,6 +950,48 @@ describe('every terminal, grouped by project', () => {
     expect(await store.newTerminal(project, 'windows:pwsh')).toBeNull();
     expect(t.sent.find((s) => s.method === 'process:spawnInProject')?.payload)
       .toEqual({ project: 'repo:/w/web', shell: 'windows:pwsh', sessionManagerId: 'sm-r' });
+    store.stop();
+  });
+
+  it('a terminal opened while a slow host starts the new one stays in front', async () => {
+    let started!: (outcome: RpcOutcome<unknown>) => void;
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'process:listActivity': () => ok({ processes: [{ processId: 'p-shell', sessionManagerId: 'sm-1', state: 'idle', title: 'bash' }] }),
+      'process:spawnInProject': () => new Promise<RpcOutcome<unknown>>((r) => (started = r))
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+
+    const asked = store.newTerminal({ key: 'repo:/w/web', name: 'web', hostKey: 'local', via: null });
+    expect(store.open('p-shell')).toBe(true);
+    started(ok({ processId: 'p-started', sessionManagerId: 'sm-1' }));
+    expect(await asked).toBeNull();
+    expect(store.opened?.processId).toBe('p-shell');
+    // The new one is in the list.
+    expect(store.open('p-started')).toBe(true);
+    store.stop();
+  });
+
+  it('a terminal that starts after the user went to a chat or another project stays in the list', async () => {
+    let started!: (outcome: RpcOutcome<unknown>) => void;
+    let place = 'terminals';
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'process:listActivity': () => ok({ processes: [] }),
+      'process:spawnInProject': () => new Promise<RpcOutcome<unknown>>((r) => (started = r))
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false, where: () => place });
+    store.start();
+    await settle();
+    const asked = store.newTerminal({ key: 'repo:/w/web', name: 'web', hostKey: 'local', via: null });
+    place = 'chat';
+    started(ok({ processId: 'p-started', sessionManagerId: 'sm-1' }));
+    expect(await asked).toBeNull();
+    expect(store.opened).toBeNull();
+    expect(store.open('p-started')).toBe(true);
     store.stop();
   });
 

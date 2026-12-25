@@ -26,6 +26,16 @@ internal sealed partial class ProcessRpcHandler
 
     internal const int MaxProjectKeyChars = 2048;
 
+    /// <summary>
+    /// The session manager a terminal nobody named a session for starts under: any live one of this daemon, as it runs
+    /// as the daemon's user wherever it starts. Never a tab on another host whose commands this daemon carries
+    /// (PowerShell remoting): that one starts no programs here, and ids are random, so it was picked whenever its id
+    /// sorted first. Null when there is none, which is "no session yet", not a failed start.
+    /// </summary>
+    internal SessionManagerInstance? AnyLocalManager
+        => _sessionManagers.Values.Where(m => m.ConnectionKind != BeagleTerm.Sessions.ConnectionKind.PsRemote)
+            .OrderBy(m => m.Id, StringComparer.Ordinal).FirstOrDefault();
+
     private void RegisterProjectTerminalMethods() => Register("process.spawnInProject", RpcWork.NewWork, HandleSpawnInProject);
 
     private async Task HandleSpawnInProject(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -52,8 +62,7 @@ internal sealed partial class ProcessRpcHandler
                 new { reason = "bad-request" }, ct);
             return;
         }
-        // Any live session manager of this daemon: the shell runs as the daemon's user wherever it starts.
-        var sm = _sessionManagers.Values.OrderBy(m => m.Id, StringComparer.Ordinal).FirstOrDefault();
+        var sm = AnyLocalManager;
         if (sm is null && SpawnInProjectOverride is null)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
@@ -75,7 +84,7 @@ internal sealed partial class ProcessRpcHandler
                 _panes.Bind(managed.Id, pane, window: pane, title: null, cwd: root);
             }
         }
-        catch (WindowsShells.WindowsShellUnavailableException no)
+        catch (ExecutableNotFoundException no) when (no is WindowsShells.WindowsShellUnavailableException or ProgramBlockedException)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, no.Message, new { reason = no.Reason }, ct);
             return;

@@ -47,6 +47,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>This daemon has the process: it runs, or has exited and is still being retired (its last output read, its exit told).</summary>
     internal bool HasProcess(string processId) => _processIndex.ContainsKey(processId);
 
+    /// <summary>
+    /// The process runs, or has ended and its end is still to be told (<see cref="ExitObserved"/>), with its exit code. Who keeps a
+    /// record of how it ended waits for that: a process whose last output is still being read already counts as exited.
+    /// </summary>
+    internal bool RunsOrEndIsUntold(string processId) =>
+        _processIndex.TryGetValue(processId, out var managed) && (managed.Model.State != ProcessModelState.Exited || !managed.ExitReported);
+
     /// <summary>Every indexed process that is not over, for the activity publisher's poll.</summary>
     internal IEnumerable<ManagedProcess> LiveProcesses() =>
         _processIndex.Values.Where(p => p.Model.State != ProcessModelState.Exited);
@@ -947,6 +954,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>When a process's current turn began (<see cref="ActivityPublisher.TurnStartedAt"/>), once wired.</summary>
     internal Func<string, DateTime?>? TurnStartedAt { get; set; }
 
+    /// <summary>When a process entered the state it is in (<see cref="ActivityPublisher.StateSince"/>), once wired.</summary>
+    internal Func<string, string, long?>? StateSince { get; set; }
+
     /// <summary>One process's activity row: the shape of process.listActivity and process.waitActivity.</summary>
     private object ActivityRow(ManagedProcess managed, ActivityClassifier.Verdict? verdict,
         Dictionary<string, (string Key, string Name, string? Branch)?>? projects = null, ServerClient? viewer = null)
@@ -987,6 +997,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // process's age. Null when it is not working.
             turnStartedAt = TurnStartedAt?.Invoke(m.Id) is { } began
                 ? new DateTimeOffset(DateTime.SpecifyKind(began, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : (long?)null,
+            // When it entered `state`, as process.activity says it; null when nobody knows.
+            stateSince = StateSince?.Invoke(m.Id, verdict?.State ?? ActivityClassifier.Unknown),
             startedAt = m.StartedAt.ToString("O"),
             evidence = verdict?.Evidence,
             background = ActivityPublisher.BackgroundPayload(verdict?.Background),
@@ -1578,7 +1590,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // process has no holder and stays killable by anyone — the reattach contract, not a hole.
         // See OwnershipGuard.
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -1975,7 +1987,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -2030,7 +2042,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // that suspended a terminal the desktop shows must be able to bring it back.
         client.TryDeclareWindow(request);
         if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -2100,7 +2112,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -2141,7 +2153,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -2182,7 +2194,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -2240,6 +2252,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
         }
 
+        // A terminal's program says so with its token, also in the first request of its connection: it is not the window
+        // a terminal is kept for (PtyOutputPump.TryClaim).
+        CallerIdentity.Of(client, request);
         var cols = GetIntParam(request, "cols");
         var rows = GetIntParam(request, "rows");
         // Names the holder the caller expects to displace (see ManagedProcess.AttachAsync and
@@ -2248,14 +2263,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // A takeover is the user's to give when the user's window holds it: by id it would be
         // a consent bypass (take it over, then kill it as its holder). Only a window takes over
         // from a window; anyone else is refused and is not told the window's id.
-        if (OwnershipGuard.IsUserHeld(managed.AttachedClientId, client)) takeover = null;
+        if (OwnershipGuard.IsUserHeld(managed.GuardedBy, client)) takeover = null;
 
         // Claim first, reply, THEN replay. ManagedProcess.ResumeAfterAttachAsync replays a pipes
         // process's entire retained transcript (a /claude chat), and the GUI binds its processId
         // on this reply and drops notifications for processes it has not heard of — so a replay
         // that overtook the reply was discarded silently and a restored panel came back empty.
         // Matches session.attach and acp.attach, which have always ordered it this way.
-        if (!managed.TryClaim(client, cols, rows, takeover, CellPixelSize.FromRequest(request)))
+        // The attaching client is the owner from the claim on: after a reconnect the original owner is gone, and
+        // process.exited must reach whoever holds the process. Recorded with the claim, not after it: a window that takes
+        // it over in between is the later owner, and was overwritten by the one it displaced, which then got its exit.
+        // Model: tests/Statewalk/models/checked/attach-owner.kdl.
+        if (!managed.TryClaim(client, cols, rows, takeover, CellPixelSize.FromRequest(request),
+                onClaimed: () => _processOwners[processId] = client.Id))
         {
             // Refused because it has just ended: the last screen is there once the exit has been reported.
             if (managed.Model.State == ProcessModelState.Exited)
@@ -2267,7 +2287,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
             if (!request.IsNotification)
             {
-                var holder = managed.AttachedClientId;
+                var holder = managed.GuardedBy;
                 if (holder is not null && managed.Model.State != ProcessModelState.Exited)
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
                         AttachTakeover.RefusedMessage, OwnershipGuard.HolderData(holder, client), cancellationToken);
@@ -2277,10 +2297,6 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
             return;
         }
-
-        // The attaching client is now the owner: after a reconnect the original owner is gone, and
-        // process.exited must reach whoever currently holds the process, not a dead connection.
-        _processOwners[processId] = client.Id;
 
         // The claim holds live delivery until the resume, so the resume runs whatever happens to
         // the reply: a write that throws must not leave the process's output held forever.
@@ -2314,6 +2330,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         finally
         {
             await managed.ResumeAfterAttachAsync();
+            // As for a spawn: this client's cleanup may have looked before the claim. It raises its flag first, so
+            // whichever runs second sees the other. By value: another window may hold it by now.
+            if (client.DisconnectCleanupStarted)
+            {
+                _processOwners.TryRemove(new KeyValuePair<string, string>(processId, client.Id));
+                managed.DetachIf(client);
+            }
         }
         RefreshChatPlaceInBackground(managed);
     }

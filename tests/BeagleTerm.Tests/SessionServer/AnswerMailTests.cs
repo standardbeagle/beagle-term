@@ -14,7 +14,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// posted without a wait used to be answered into a queue nobody read: five answers sat unheard for forty minutes while their
 /// agent told the user it was waiting for them.
 /// </summary>
-public sealed class AnswerMailTests
+public sealed partial class AnswerMailTests
 {
     private static JsonElement Result(JsonElement reply, string what) => LiveUpgradeTests.Result(reply, what);
 
@@ -212,13 +212,54 @@ public sealed class AnswerMailTests
         box.Enqueue(Answer("a-e1", "e1"));
         box.Enqueue(Answer("a-e2", "e2"));
 
-        box.Ack("p1", ["a-e1"]); // message_read in the turn
+        box.Ack("p1", ["a-e1"], "recv"); // message_read in the turn
         box.Withdraw(["e2"]);    // a wait took this one
         Assert.Empty(heard);
         Assert.Equal(0, box.Count("p1"));
 
         box.TurnEnded("p1");
         Assert.Equal(["e1"], heard);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnAnswerTheAgentAcks_IsHeardAtOnce_AndNotShownAgainInTheSameTurn(bool byId)
+    {
+        var box = new ProcessMailboxes();
+        var heard = new List<string>();
+        box.AnswersHeard = (_, ids) => heard.AddRange(ids);
+        box.SaysTurnEnds("p1");
+        box.Enqueue(Answer("a-e1", "e1"));
+        box.Ack("p1", ["a-e1"], "hook");
+        box.Enqueue(Answer("a-e2", "e2"));
+
+        // It used to count 0, and every prompt queued in the running turn showed the answer again. --all leaves e2, which was never shown, unread.
+        Assert.Equal(1, box.Ack("p1", byId ? ["a-e1"] : null));
+        Assert.Equal(["e1"], heard);
+        box.TurnEnded("p1");
+        Assert.Equal(["e1"], heard);
+        Assert.Equal("a-e2", Assert.Single(box.Waiting(["p1"], 10).Newest).Id);
+        Assert.Equal(ProcessMailboxes.Read, box.StateOf("a-e1", "p1"));
+        Assert.Equal(0, box.Ack("p1", ["a-e1"]));
+    }
+
+    [Fact]
+    public void AnAnswerWithAMaskedValue_IsNotSettledByAnAck_BeforeAWaitReadIt()
+    {
+        var box = new ProcessMailboxes();
+        var heard = new List<string>();
+        box.AnswersHeard = (_, ids) => heard.AddRange(ids);
+        box.SaysTurnEnds("p1");
+        var masked = Answer("a-e1", "e1");
+        box.Enqueue(masked with { Answer = masked.Answer! with { Masked = true } });
+        box.Ack("p1", ["a-e1"], "hook");
+
+        Assert.Equal(0, box.Ack("p1", ["a-e1"]));
+        Assert.Equal(0, box.Ack("p1", null));
+        Assert.Empty(heard);
+        box.Withdraw(["e1"]); // the wait that returned the value
+        Assert.Equal(ProcessMailboxes.Read, box.StateOf("a-e1", "p1"));
     }
 
     [Fact]
@@ -260,7 +301,22 @@ public sealed class AnswerMailTests
         Assert.Contains("asked again since", late);
         Assert.Contains("chose \"Postgres\" (pg)", late); // from the act: the re-asked card has no answer any more
         Assert.Contains("took that card back", AnswerMail.Text(post with { State = Post.Withdrawn }, e, at));
-        Assert.Contains("no longer exists", AnswerMail.Text(null, e, at));
-        Assert.Contains("dismissed", AnswerMail.Text(post with { Answer = null }, e with { Type = "dismissed", ActionId = null }, at));
+        var put = e with { Type = "dismissed", ActionId = null, Values = null, Withheld = null };
+        Assert.Contains("without answering it", AnswerMail.Text(post with { Answer = null, State = Post.Open }, put, at));
+        Assert.Equal("[beagleterm] The user closed \"Which database?\" (n-7), which they had answered. Nothing about that answer changed.",
+            AnswerMail.Text(post, put, at));
+    }
+
+    [Fact]
+    public void AClosedPanelThatAskedNothing_IsNamed_AndIsNotSaidToBeAQuestion()
+    {
+        var at = new DateTime(2026, 12, 24, 15, 9, 37, DateTimeKind.Utc);
+        var closed = new SurfaceEvent("e1", "ai-usage", "dismissed", null, null, at);
+        Assert.Equal("[beagleterm] The user closed your panel \"ai-usage\". Only that panel: a question of yours that waits still does.",
+            AnswerMail.Text(null, closed, at));
+        Assert.StartsWith("[beagleterm] The user closed your panel \"ai-usage\" 5 min ago", AnswerMail.Text(null, closed, at.AddMinutes(5)));
+
+        var pressed = AnswerMail.Text(null, closed with { Type = "action", ActionId = "refresh" }, at);
+        Assert.Equal("[beagleterm] The user answered your panel \"ai-usage\": action refresh.", pressed);
     }
 }

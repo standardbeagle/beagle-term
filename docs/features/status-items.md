@@ -1,6 +1,8 @@
 # Status-bar items
 
-The status bar can carry your own items beside the built-in ones. They come from two places:
+The status bar can carry your own items beside the built-in ones. The session server also adds
+an item when an add-on is not running as it should; clicking it opens Settings › Add-ons
+(click action `addons`). Your own items come from two places:
 
 - **Pushed from a terminal.** Any program in a BeagleTerm terminal, on any host (this computer, WSL, SSH), puts a
   short line there with `bctl status set` and updates it as often as it likes.
@@ -156,7 +158,8 @@ do not fit go into a **+N** menu at the end.
 | CLI and MCP | `tools/bctl/status_items.go` |
 
 The session server makes every decision: whose item it is, what its text is, whether a run happened and what it
-shows, and what a click does (`clickAction`: `run`, `focus` or `rerun`). The window only shows the items and carries
-out the click. `status.changed` always carries the host's whole list, which is bounded, together with the daemon's
-instance id, so a window replaces its copy and never has to merge one. A server that
-was replaced (a live upgrade) has a new instance id: the window drops the items of the one before it on that host.
+shows, and what a click does (`clickAction`: `run`, `focus`, `rerun` or `addons`, which opens Settings > Add-ons).
+The window only shows the items and carries out the click. `status.changed` always carries the host's whole list,
+which is bounded, together with the daemon's instance id, so a window replaces its copy and never has to merge one.
+A server that was replaced (a live upgrade) has a new instance id: the window drops the items of the one before it
+on that host.

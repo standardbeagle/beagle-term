@@ -60,9 +60,12 @@ adds the flags that put each into ACP mode:
 | `/acp codex` | `codex-acp` | Codex, through the official ACP adapter (install: `npm install -g @agentclientprotocol/codex-acp`) |
 | `/acp cursor` | `agent acp` | Cursor CLI (install: `curl https://cursor.com/install -fsS \| bash`; it also ships with the Cursor app) |
 
-Any other agent runs as you typed it, and flags you type are passed verbatim and never added
-to (`/acp my-agent --serve`). Each agent uses its own sign-in; there is no API key or model
-setting in BeagleTerm. Gemini CLI is end-of-life and replaced by Antigravity: use `/acp agy`.
+`gemini` and `goose` are also known names (not offered in the picker): `/acp gemini` runs
+`gemini --experimental-acp` (stripping allow-all flags) and `/acp goose` runs `goose acp`.
+BeagleTerm puts the ACP arguments before your flags unless you already specified ACP mode. Any other agent runs as you typed it, and
+flags you type are passed verbatim and never added to (`/acp my-agent --serve`). Each agent
+uses its own sign-in; there is no API key or model setting in BeagleTerm. Gemini CLI is
+end-of-life and replaced by Antigravity: use `/acp agy`.
 
 **Bare `/acp` opens a picker.** It lists the built-in agents with their install hints, and the
 agent this project last started on this host is already selected, so **Enter** starts it again.
@@ -121,7 +124,9 @@ checked (2026-12-12):
 "Always allow for this session" is the agent's own choice too. When the agent offers it on a
 permission prompt, it appears as a button on that prompt. Otherwise the agent's approval setting
 above does the same job: Copilot's Allow all, Antigravity's Accept edits, or Codex's full access.
-BeagleTerm never adds a grant the agent did not offer.
+BeagleTerm never adds a session grant the agent did not offer. An `/acp` permission prompt can
+carry BeagleTerm's own "Always allow in this project" button, which saves a
+[project rule](acp-review.md) on the host and answers later matching requests itself.
 
 The header follows the agent: a mode the agent changes on its own (its `/plan` command, for
 example) shows the new value. An agent that reports its mode or model only through the older ACP
@@ -160,10 +165,11 @@ commands. If the agent has its own command with the same name, the agent's comma
 Agent chats live in the session server, not in the window. Reloading the GUI or losing a VPN
 link detaches a chat rather than ending it, and a running agent keeps working. When you reconnect,
 the chat reattaches with its transcript replayed. If the session server itself restarted, the
-chat reopens read-only over the recorded conversation, with a Restart button that resumes the
-provider's session where it can. The chat's close button closes the view only and docks the
-agent, still running (panel-close.ts); Shut down on its dock card, Ctrl+C twice in an idle chat,
-or shutting down its desktop is what ends it.
+chat reopens read-only over the recorded conversation, with a Resume button when
+BeagleTerm has a matching resume record, or Start over otherwise. Resume starts a new session if
+the provider cannot resume the recorded one. The chat's close button
+closes the view only and docks the agent, still running (panel-close.ts); Shut down on its dock
+card, Ctrl+C twice in an idle chat, or shutting down its desktop is what ends it.
 
 ### Copilot chats from older versions
 

@@ -58,7 +58,7 @@ PF-3（eUuHQHeWLNxh）立 `EventSubscriptionTracker`。Fix-4（IC5uk2WGSeMz）�
 鍵非行號。行號隨無關之編輯而漂，生偽敗與默漏；正規化之訂閱文則不隨行移。
 `  #`（二空格加井號）之前為鍵。
 
-現存 64 項。皆有其窄生命期或配對 `-=`，故今日安全。然每次觸及應遷至 tracker。
+表中諸項皆有其窄生命期或配對 `-=`，故今日安全。然每次觸及應遷至 tracker。
 
 重生鍵表：`pwsh tools/lint/check-event-subscriptions.ps1 -Keys`
 （或 `bash tools/lint/check-event-subscriptions.sh --keys`）
@@ -95,10 +95,4 @@ exit 1 則 PR 受阻。
 - 觸及允許表中之文件時：就便遷至 tracker。
 - 每次清一項，從允許表刪之。
 
-### 已清（Cleared）
-
-- `NotificationService` 六項（昔標 `TODO(DESIGN-5 follow-up)`）已遷至 tracker。
-- `WorkspaceMessageHandler` 二項（`WorkspaceConnectionManager.Default` 之 `Reconnected`、
-  `BootstrapFailed`）已遷。此二項本不當入表：發布者乃靜態單例，訂閱又為匿名 lambda，
-  無從 `-=`。其理由「handler recreated with router」實述其漏，非豁其罪。
-  **戒**：理由若描述「訂閱者重建而發布者不變」，此非豁免之由，正是漏之徵。
+**戒**：理由若描述「訂閱者重建而發布者不變」，此非豁免之由，正是漏之徵。

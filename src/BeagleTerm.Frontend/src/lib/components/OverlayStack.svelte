@@ -6,6 +6,7 @@
   import { loadFileEditor } from '$lib/components/lazy-components';
   import { whileVisible } from '$lib/stores/page-visibility.svelte';
   import { describeLoadError } from '$lib/utils/lazy-module';
+  import { editedFile } from '$lib/utils/editor-file';
   import { viewerPanels } from '$lib/stores/viewer-panels';
   import { liveViewerHosts } from '$lib/stores/viewer-host-lookup';
   import ViewerPanelBody from '$lib/components/viewers/ViewerPanelBody.svelte';
@@ -109,7 +110,7 @@
   /** Every desktop's processes: a viewer's owner terminal may have moved to another desktop. */
   const allProcesses = $derived(desktopStore.desktops.flatMap((d) => d.processes));
   // The editor answers a Program Edit round: its conflict choices then include ending the round.
-  const editRoundBound = $derived(editRounds.answers(desktopId ?? null, overlay.editingFilePath));
+  const editRoundBound = $derived(editRounds.answers(desktopId ?? null, editedFile(overlay)));
   const editorSessionId = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
     ?.processes.find((p) => p.id === overlay.editorOwnerProcessId)?.sessionManagerId ?? null);
 
@@ -753,9 +754,9 @@
         identity={overlay.editorIdentity}
         jump={overlay.editorJump}
         onClose={() => overlayManager.closeEditor(overlay)}
-        onSave={() => editRounds.saved(desktopId ?? null, overlay.editingFilePath ?? '')}
+        onSave={() => editRounds.saved(desktopId ?? null, editedFile(overlay) ?? '')}
         answersRound={editRoundBound}
-        onConflict={(standing) => editRounds.conflict(desktopId ?? null, overlay.editingFilePath ?? '', standing)}
+        onConflict={(standing) => editRounds.conflict(desktopId ?? null, editedFile(overlay) ?? '', standing)}
         onEndRound={() => editRounds.endInConflict(desktopId ?? null, overlay.editingFilePath ?? '')}
         onBufferChange={(content, dirty) => overlayManager.updateEditorBuffer(overlay, content, dirty)}
         onIdentity={(identity) => overlayManager.updateEditorIdentity(overlay, identity)}

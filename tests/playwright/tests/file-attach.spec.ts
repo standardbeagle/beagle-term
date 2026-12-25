@@ -152,17 +152,17 @@ test.describe('attach a file to a terminal', () => {
 
     await closeAllSessions();
     await waitForSession(page, '/?auto-session');
-    const got = await page.evaluate(async ({ path }) => {
+    const got = await page.evaluate(async ({ path, maxBytes }) => {
       const rpc = (await import('/src/lib/stores/rpc.ts' as string)) as {
         tryRequest(m: string, p: Record<string, unknown>, o?: { timeoutMs?: number }): Promise<unknown>;
       };
       const t = (await import('/src/lib/utils/host-file-transfer.ts' as string)) as {
-        downloadFromHost(p: string, r: Record<string, unknown>, tr: unknown): Promise<{ name: string; blob: Blob }>;
+        downloadFromHost(p: string, r: Record<string, unknown>, tr: unknown, o: { maxBytes: number }): Promise<{ name: string; blob: Blob }>;
       };
       const sessionManagerId = (window as unknown as { __beagleDesktop?: { activeSessionManagerId?: string } }).__beagleDesktop?.activeSessionManagerId;
-      const file = await t.downloadFromHost(path, { sessionManagerId }, rpc.tryRequest);
+      const file = await t.downloadFromHost(path, { sessionManagerId }, rpc.tryRequest, { maxBytes });
       return { name: file.name, bytes: Array.from(new Uint8Array(await file.blob.arrayBuffer())) };
-    }, { path });
+    }, { path, maxBytes: content.length });
 
     expect(got.name).toBe(`out-${token}.bin`);
     expect(Buffer.from(got.bytes).equals(content)).toBe(true);

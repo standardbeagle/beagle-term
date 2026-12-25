@@ -129,13 +129,20 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         Consent = new UserConsent(Store);
         Store.Changed = r =>
         {
-            Broadcast("surface.changed", new { surface = Wire(r) });
+            // As it stands when it is said: another client may have changed or closed it since.
+            Announcements.Say(() =>
+            {
+                if (Store.Get(r.OwnerProcessId, r.Id) is { } now) Broadcast("surface.changed", new { surface = Wire(now) });
+            });
             // A question redrawn while it waits on the user: its post shows what it shows now.
             if (r.Review is { State: SurfaceReview.Pending }) Delivery?.Refreshed(r);
             // A question its emitter finished without an answer: its open post shows the end and closes, as withdrawn.
             else if (r.Finished) Delivery?.Finished(r);
         };
-        Store.Removed = (owner, id, reason) => Broadcast("surface.removed", new { ownerProcessId = owner, id, reason });
+        Store.Removed = (owner, id, reason) => Announcements.Say(() =>
+        {
+            if (Store.Get(owner, id) is null) Broadcast("surface.removed", new { ownerProcessId = owner, id, reason });
+        });
         Register("surface.post", RpcWork.Plumbing, HandlePost);
         Register("surface.publish", RpcWork.Plumbing, HandlePublish);
         Register("surface.update", RpcWork.Plumbing, HandleUpdate);
@@ -301,6 +308,8 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
 
     /// <summary>Clients subscribed to surface changes now (tests).</summary>
     internal int SubscriberCountForTest => _subscribers.Count;
+
+    internal Announcements Announcements { get; } = new("surfaces");
 
     /// <summary>A string's size in UTF-8 bytes — what every surface limit is stated in.</summary>
     private static int Utf8(string? s) => s is null ? 0 : Encoding.UTF8.GetByteCount(s);
@@ -806,7 +815,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
                 }
                 if (!Consent.TryAnswer(ownerId, id, actionId == UserConsent.AllowAction, by: $"device {device} (webauthn)"))
                 {
-                    await RefuseAsync(client, request, new("No such action", new { reason = "no-action" }), ct);
+                    await RefuseAsync(client, request, ConsentSettled(ownerId, id!) ?? new("No such action", new { reason = "no-action" }), ct);
                     return;
                 }
                 await client.ReplyAsync(request, new { delivered = true }, ct);
@@ -816,7 +825,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
                 && (actionId is not (UserConsent.AllowAction or UserConsent.DenyAction)
                     || !Consent.TryAnswer(ownerId, id!, actionId == UserConsent.AllowAction)))
             {
-                await RefuseAsync(client, request, new("No such action", new { reason = "no-action" }), ct);
+                await RefuseAsync(client, request, ConsentSettled(ownerId, id!) ?? new("No such action", new { reason = "no-action" }), ct);
                 return;
             }
             await client.ReplyAsync(request, new { delivered = true }, ct);
@@ -850,6 +859,11 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         var (result, answered) = Delivery.Deliver(ownerId, id!, actionId!, values, partial: partial, shown: surface);
         if (result == Posts.AnswerDelivery.Result.Changed)
         {
+            if (Store.Get(ownerId, id!) is null)
+            {
+                await RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
+                return;
+            }
             await RefuseAsync(client, request, new(Posts.PostRpcHandler.SupersededMessage, new { reason = Posts.PostRpcHandler.Superseded }), ct);
             return;
         }
@@ -1001,33 +1015,35 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// Writes a wait's reply. For a client that does not acknowledge, the written reply is the acknowledgement: a write
-    /// that failed (the connection is gone) puts the events back for its next wait.
+    /// Writes a wait's reply. For a client that does not acknowledge, the written reply is the acknowledgement. A reply
+    /// nobody reads (the connection is gone) leaves the events for the next wait, and mails them.
     /// </summary>
     private async Task GiveAsync(ServerClient client, JsonRpcRequest request, string ownerId, IReadOnlyList<SurfaceEvent> events,
         bool acknowledges, CancellationToken ct)
     {
         var wire = events.Select(EventWire).ToArray();
-        if (acknowledges)
-        {
-            await client.WriteResponseAsync(request.Id, new { events = wire, needsAck = true }, ct);
-            return;
-        }
+        // Asked before the write: a client that has read its reply may close at once. The wait outlives the connection, and
+        // while it is open what the user does is not mailed (AnswerDelivery.Mailed), so a wait nobody reads says so below.
+        var live = client.IsLiveHolder;
+        var ids = events.Select(e => e.EventId).ToArray();
+        // One that acknowledges is still given them until it does, and claims nothing.
+        var given = acknowledges ? null : Store.Giving(ownerId, ids);
         var written = false;
         try
         {
-            await client.WriteResponseAsync(request.Id, new { events = wire }, ct);
-            written = !client.IsFaulted;
+            if (acknowledges) await client.WriteResponseAsync(request.Id, new { events = wire, needsAck = true }, ct);
+            else await client.WriteResponseAsync(request.Id, new { events = wire }, ct);
+            written = live && !client.IsFaulted;
         }
         finally
         {
             if (events.Count > 0)
             {
-                var ids = events.Select(e => e.EventId).ToArray();
-                if (written) Store.Heard(ownerId, ids);
+                if (written) given?.Heard();
                 else
                 {
-                    Store.Release(ownerId, ids);
+                    if (given is null) Store.Release(ownerId, ids);
+                    else given.Lost();
                     ServerLog.Log($"surface.waitEvent: the reply to {ownerId} was lost; {ids.Length} act(s) kept for its next wait");
                 }
             }

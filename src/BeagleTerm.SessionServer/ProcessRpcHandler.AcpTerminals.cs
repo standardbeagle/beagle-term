@@ -21,7 +21,7 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     internal SessionManagerInstance? SessionManagerForAgentTerminal(string? preferred)
         => preferred is not null && _sessionManagers.TryGetValue(preferred, out var own) ? own
-            : _sessionManagers.Values.OrderBy(m => m.Id, StringComparer.Ordinal).FirstOrDefault();
+            : AnyLocalManager;
 
     /// <summary>Test seam: the spawn itself (program, args, cwd, env) instead of a session manager's.</summary>
     internal Func<string, string[], string, IReadOnlyDictionary<string, string>, CancellationToken, Task<ManagedProcess>>? SpawnAgentTerminalOverride { get; set; }

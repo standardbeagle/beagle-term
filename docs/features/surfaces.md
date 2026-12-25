@@ -42,9 +42,12 @@ survive GUI reloads and reconnects but not a daemon restart.
   (BEAGLE_PROCESS_ID, `%N`) and never taken from the caller. `emitter` is filled in from the same
   resolution.
 - `kind` is fixed once posted. A different kind needs a new id.
-- `placement`: `panel` (the default), `pinned`, `overlay`, `inline`. The strip above a terminal's
-  output draws `pinned` (collapsed to a line) and `panel`. Overlay and inline placements are not
-  drawn yet. An interview (`app: "beagle-interview/1"`) is the exception, whatever its placement:
+- `placement`: `panel` (the default), `pinned`, `overlay`, `inline`. In a terminal pane, the strip above
+  the output shows `pinned` notes collapsed to a line. `panel` surfaces appear as pane tabs
+  (`PaneTabs`). On hosts that support posts, interviews and other surfaces awaiting an answer appear
+  in the post column regardless of placement; the terminal shows a marker that opens the post. On
+  hosts without post support, the strip shows interview chips. The strip draws `panel` surfaces only where there is no pane around it.
+  Overlay and inline placements are not drawn yet. An interview (`app: "beagle-interview/1"`) is the exception, whatever its placement:
   see Apps below.
 - `state`: `fresh`, `stale` (the emitter is recomputing), `closed` (the owner exited; see below).
 
@@ -372,7 +375,17 @@ The window shows "not saved" for it rather than losing it silently.
 
   **Rounds are sized by the user's attention.** "Send what I've answered" sends a question the user
   has not answered — or not touched: a slider or ranking always holds a value — as `{skipped: true}`;
-  bctl returns it in `skipped` for a later round and records no decision. Each answer carries
+  bctl returns it in `skipped` for a later round and records no decision.
+
+  **An optional question is never left to do.** `required: false` (or `optional: true`) marks it
+  "Optional"; the count, the rail's chip and the phone leave it out, and "Send answers" sends the round
+  without it. It goes back as `{leftEmpty: true}` and bctl lists it in `leftEmpty`, never in `skipped`:
+  settled, not to be asked again. A last `text` question titled "Anything else…" is optional unless it
+  says `required: true`, and an optional last `text` question that is only a title is drawn as the
+  round's quiet last field instead of a card (`closingField`). bctl refuses a question field it does not
+  know and names the nearest one, since a field dropped in silence left a question required.
+
+  Each answer carries
   `seconds`, the active time on that question (each interaction is credited with the gap before it,
   capped at 45s idle). The result carries `nextRoundHint`: about two minutes of attention at the
   measured pace, capped at what was answered when anything was skipped, clamped to 2-8.
@@ -385,6 +398,5 @@ simulated, not yet in the window.
 - OSC and terminal-socket carriers, including the socket's token and `beagle-terminal.kdl` entries.
 - Overlay and inline placements, and moving a surface between placements.
 - A `surface` keymap context (action `key`s are shown in tooltips but not bound).
-- Surfaces in agent chats (`/claude`): the strip is drawn for terminals only.
 - E2E on WSL and SSH. A local daemon + `bctl mcp` round trip (post, pin, refuse, ask → press →
   answer) has been run by hand. The frontend is covered by unit tests only.

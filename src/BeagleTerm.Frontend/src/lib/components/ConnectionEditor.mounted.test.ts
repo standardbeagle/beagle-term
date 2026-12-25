@@ -354,3 +354,75 @@ describe('ConnectionEditor delete', () => {
     expect(input('ce-name').value).toBe('Build box');
   });
 });
+
+describe('ConnectionEditor: another connection chosen while one is being saved', () => {
+  const other = { id: 'b', name: 'other', transportKind: 'ssh', hostname: 'other.example', port: 22, username: 'me', authMethod: 'agent' };
+  const button = (text: string) => [...host!.querySelectorAll('button')].find((b) => b.textContent?.trim() === text) as HTMLButtonElement;
+  const nameField = () => [...host!.querySelectorAll<HTMLInputElement>('.edit-panel input')].find((i) => i.value === 'other' || i.value === 'edited')!;
+  function type(input: HTMLInputElement, value: string) {
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  /** A new connection's Save is out; the user goes to `other`, then the answer comes. */
+  async function saveNewThenChooseOther(answer: unknown) {
+    store.profiles = [other];
+    let reply!: (v: unknown) => void;
+    store.createProfile.mockImplementation(() => new Promise((r) => { reply = r; }));
+    host = document.body.appendChild(document.createElement('div'));
+    mounted = mount(ConnectionEditor as never, {
+      target: host, props: { onClose: vi.fn(), draft: { name: 'fresh', transportKind: 'ssh', hostname: 'fresh.example' } }
+    } as never) as Record<string, unknown>;
+    await settle();
+    button('Save').click();
+    await settle();
+    expect(store.createProfile).toHaveBeenCalledTimes(1);
+    host.querySelector<HTMLButtonElement>('.profile-list-item')!.click();
+    await settle();
+    reply(answer);
+    await settle();
+  }
+
+  it('the next Save writes to the connection on screen, not over the new one', async () => {
+    await saveNewThenChooseOther({ ok: true, value: { id: 'fresh-id' } });
+    expect(host!.querySelector('.profile-list-item.selected')?.textContent).toContain('other');
+    store.updateProfile.mockResolvedValue({ ok: true, value: other });
+    type(nameField(), 'edited');
+    await settle();
+    button('Save').click();
+    await settle();
+    expect(store.updateProfile).toHaveBeenCalledTimes(1);
+    expect(store.updateProfile.mock.calls[0][0]).toBe('b');
+  });
+
+  it('away and back to the connection being saved, it shows what was saved', async () => {
+    const mine = { ...other, id: 'a', name: 'mine' };
+    store.profiles = [mine, other];
+    let reply!: (v: unknown) => void;
+    store.updateProfile.mockImplementation(() => new Promise((r) => { reply = r; }));
+    host = document.body.appendChild(document.createElement('div'));
+    mounted = mount(ConnectionEditor as never, { target: host, props: { onClose: vi.fn() } } as never) as Record<string, unknown>;
+    await settle();
+    const row = (name: string) => [...host!.querySelectorAll<HTMLButtonElement>('.profile-list-item')].find((b) => b.textContent!.includes(name))!;
+    const field = () => host!.querySelector<HTMLInputElement>('#ce-name')!;
+    row('mine').click();
+    await settle();
+    type(field(), 'renamed');
+    await settle();
+    button('Save').click();
+    await settle();
+    row('other').click();
+    await settle();
+    row('mine').click();
+    await settle();
+    expect(field().value).toBe('mine');
+    reply({ ok: true, value: { ...mine, name: 'renamed' } });
+    await settle();
+    expect(field().value).toBe('renamed');
+  });
+
+  it('a refusal names the connection it is about', async () => {
+    await saveNewThenChooseOther({ ok: false, error: { code: 'error', message: 'the disk is full' } });
+    expect(host!.querySelector('.edit-panel')?.textContent).toContain('fresh was not saved: the disk is full');
+  });
+});

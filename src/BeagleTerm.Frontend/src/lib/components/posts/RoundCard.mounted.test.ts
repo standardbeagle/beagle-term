@@ -147,3 +147,24 @@ describe("RoundCard's own words", () => {
     expect(chosen()).toEqual(['ship']);
   });
 });
+
+describe("RoundCard's own words beside options", () => {
+  const ask = (kind: string, required: boolean) => {
+    const p = post();
+    p.round = parseRound({
+      protocol: 'question', id: 'q_1', state: 'open',
+      questions: [{ id: 'a', kind, prompt: 'Ship it now?', options, freeText: true, min: required ? 1 : 0, max: 1, required }]
+    }) as never;
+    update(p);
+    return [...host.querySelectorAll('[data-testid="optional-mark"]')].map((m) => m.parentElement!.textContent!.replace(/\s+/g, ' ').trim());
+  };
+
+  it('a question that must be answered marks only its words as optional', () => {
+    expect(ask('choice', true)).toEqual(['Something else, or anything to add Optional']);
+    expect(ask('multi', true)).toEqual(['Anything to add Optional']);
+  });
+
+  it('a question that may be left empty says so once, at its title', () => {
+    expect(ask('choice', false)).toEqual(['Ship it now? Optional']);
+  });
+});

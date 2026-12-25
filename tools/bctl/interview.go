@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -111,6 +112,9 @@ func normalizeQuestions(raw []any) ([]map[string]any, error) {
 		}
 		seen[id] = true
 		where = fmt.Sprintf("question %q", id)
+		if err := checkQuestionFields(q); err != nil {
+			return nil, fmt.Errorf("%s: %v", where, err)
+		}
 		title, _ := q["title"].(string)
 		if strings.TrimSpace(title) == "" {
 			return nil, fmt.Errorf("%s needs a title (the question itself)", where)
@@ -132,6 +136,10 @@ func normalizeQuestions(raw []any) ([]map[string]any, error) {
 			return nil, fmt.Errorf("%s: kind %q is not one of %s", where, kind, interviewKindList)
 		}
 		q["kind"] = kind
+		// The usual last question. Asked as required it held the whole round until something was written in it.
+		if _, said := q["required"]; !said && kind == "text" && i == len(raw)-1 && anythingElseRe.MatchString(title) {
+			q["required"] = false
+		}
 		if c, ok := q["confidence"].(string); ok && c != "" {
 			if c == "med" {
 				c = "medium"
@@ -253,6 +261,96 @@ func normalizeQuestions(raw []any) ([]map[string]any, error) {
 		out = append(out, q)
 	}
 	return out, nil
+}
+
+// questionFields are the fields a question takes; the MCP schema and the usage text describe them.
+var questionFields = []string{"id", "title", "kind", "body", "why", "placeholder", "multiline", "options", "recommended", "confidence",
+	"allowOther", "allowAdd", "required", "optional", "min", "max", "step", "value", "labels", "buckets", "states", "arrows", "tree", "chart", "voice"}
+
+// questionFieldFor names the field meant by some that are often sent instead.
+var questionFieldFor = map[string]string{"question": "title", "prompt": "title", "text": "title", "label": "title", "type": "kind",
+	"description": "body", "detail": "body", "details": "body", "context": "body", "reason": "why", "choices": "options", "items": "options",
+	"recommendation": "recommended", "default": "recommended", "skippable": "optional", "mandatory": "required", "free_text": "allowOther",
+	"freeText": "allowOther", "allow_other": "allowOther", "allow_add": "allowAdd", "columns": "buckets", "transitions": "arrows"}
+
+var anythingElseRe = regexp.MustCompile(`(?i)^\s*anything else\b`)
+
+// checkQuestionFields refuses a field no question has: ignored, it left the agent believing it was honoured (an
+// `optional: true` the user then had to fill in). `optional: true` is `required: false`, said the other way round.
+func checkQuestionFields(q map[string]any) error {
+	names := make([]string, 0, len(q))
+	for k := range q {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		if contains(questionFields, k) {
+			continue
+		}
+		if k == "multiple" {
+			return errors.New(`unknown field "multiple": use kind: "multi"`)
+		}
+		if right := nearestField(k, questionFields, questionFieldFor); right != "" {
+			return fmt.Errorf("unknown field %q: use %q", k, right)
+		}
+		return fmt.Errorf("unknown field %q: a question takes %s", k, strings.Join(questionFields, ", "))
+	}
+	for _, k := range []string{"required", "optional"} {
+		if v, given := q[k]; given {
+			if v == nil {
+				delete(q, k)
+			} else if _, ok := v.(bool); !ok {
+				return fmt.Errorf("%s is true or false", k)
+			}
+		}
+	}
+	if optional, given := q["optional"].(bool); given {
+		if required, both := q["required"].(bool); both && required == optional {
+			return fmt.Errorf("required: %v and optional: %v contradict each other; give required alone", required, optional)
+		}
+		q["required"] = !optional
+		delete(q, "optional")
+	}
+	return nil
+}
+
+// nearestField is the known field an unknown one stands for: by its usual other name, or one written differently or
+// mistyped by a letter or two. Empty when nothing is near.
+func nearestField(name string, known []string, other map[string]string) string {
+	if right := other[name]; right != "" {
+		return right
+	}
+	plain := func(s string) string {
+		return strings.ToLower(strings.NewReplacer("_", "", "-", "", " ", "").Replace(s))
+	}
+	best, at := "", 3
+	for _, k := range known {
+		if d := editDistance(plain(name), plain(k)); d < at && d*3 <= len(k) {
+			best, at = k, d
+		}
+	}
+	return best
+}
+
+// editDistance counts the letters to add, drop or change to make one word the other.
+func editDistance(a, b string) int {
+	row := make([]int, len(b)+1)
+	for j := range row {
+		row[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		diagonal := row[0]
+		row[0] = i
+		for j := 1; j <= len(b); j++ {
+			change := diagonal
+			if a[i-1] != b[j-1] {
+				change++
+			}
+			diagonal = row[j]
+			row[j] = min(change, row[j]+1, row[j-1]+1)
+		}
+	}
+	return row[len(b)]
 }
 
 // normalizeBuckets checks a buckets question's columns: 2 to 6, each a label or {id, label}.
@@ -711,12 +809,15 @@ func interviewOutcome(c caller, req interviewRequest, data map[string]any, round
 		out["answers"], out["text"] = answers, strings.Join(lines, "\n")
 		history = append(history, entries...)
 		out["status"] = "answered"
-		var skipped []string
+		var skipped, leftEmpty []string
 		total, timed := 0.0, false
 		for _, x := range answers {
 			m, _ := x.(map[string]any)
 			if m["skipped"] == true {
 				skipped = append(skipped, fmt.Sprint(m["id"]))
+			}
+			if m["leftEmpty"] == true {
+				leftEmpty = append(leftEmpty, fmt.Sprint(m["id"]))
 			}
 			if s, ok := m["seconds"].(float64); ok {
 				total, timed = total+s, true
@@ -724,6 +825,9 @@ func interviewOutcome(c caller, req interviewRequest, data map[string]any, round
 		}
 		if timed {
 			out["seconds"] = total
+		}
+		if len(leftEmpty) > 0 {
+			out["leftEmpty"] = leftEmpty
 		}
 		if action == "end" {
 			out["status"] = "ended"
@@ -938,6 +1042,20 @@ func resolveAnswers(data map[string]any, values map[string]any, round int, media
 		if note != "" {
 			res["note"] = clip(note, maxInterviewText)
 		}
+		// An optional question without an answer is settled, however the page sent it: the user had nothing to say. Not where
+		// they did, and it was lost (a sketch that could not be saved) or is in no column yet (an item of their own).
+		nothing := said == "" && res["mediaErrors"] == nil && res["added"] == nil
+		if q["required"] == false && res["delegated"] == nil && (a["leftEmpty"] == true || a["skipped"] == true || nothing) {
+			res["leftEmpty"] = true
+			answers = append(answers, res)
+			line := fmt.Sprintf("%d. %s: (left empty)", i+1, title)
+			if note != "" {
+				line += " — " + note
+				entries = append(entries, map[string]any{"round": round, "id": id, "title": title, "answer": "(left empty)", "note": clip(note, 400)})
+			}
+			lines = append(lines, line)
+			continue
+		}
 		if a["skipped"] == true && res["delegated"] == nil {
 			// Sent with "Send what I've answered": not answered yet, to be asked in a later round.
 			res["skipped"] = true
@@ -1003,7 +1121,8 @@ func readAddedItems(a map[string]any, label map[string]string) []string {
 // A round is sized to about two minutes of the user's active attention (roundBudgetSeconds): the
 // page measures the active seconds spent on each question, so the hint is that budget over the mean
 // time an answered question took. A question the user skipped ("Send what I've answered") says the
-// round was more than they wanted, so the hint never exceeds what they did answer. Without timings
+// round was more than they wanted, so the hint never exceeds what they did answer. An optional one
+// left empty says nothing of the kind, and has no time worth counting. Without timings
 // (a page that does not measure), a fully answered round earns one more question. Always 2 to 8.
 func nextRoundHint(answers []any) int {
 	asked, answered, skipped := 0, 0, 0
@@ -1016,6 +1135,9 @@ func nextRoundHint(answers []any) int {
 		asked++
 		if m["skipped"] == true {
 			skipped++
+			continue
+		}
+		if m["leftEmpty"] == true {
 			continue
 		}
 		answered++
@@ -1065,9 +1187,13 @@ kind: choice (default with options) | multi | text (default without) | confirm |
       | chart {chart: {type: bar|line, categories: [...], series: [{label, values: [...]}]}}
       | sketch {voice?: true}: a canvas plus a recording, transcribed on this host (BEAGLE_TRANSCRIBE).
 An option is a label or {id, label, detail?, recommended?, bucket? (buckets), preview? (HTML), previewMarkdown?}.
+"required": false (or "optional": true) marks a question Optional: the round is sent without it, and it comes back
+"leftEmpty", which is an answer. A last text question titled "Anything else..." is optional unless "required": true.
+A field no question has is refused.
 Start with 3-5 questions; each answer says the active "seconds" it took, and "nextRoundHint" sizes the
 next round. Questions the user did not get to come back "skipped": ask them in a later round.
-Every round ends with a field for the user's own words. They come back as "note", also alone, with every question skipped.
+Every round ends with a field for the user's own words. They come back as "note", also alone, with every question skipped;
+when your last question is itself "Anything else...", they are its "text".
 The id defaults to "interview" (or pass --id). Every command takes --host and --as.`
 
 func init() {
@@ -1238,7 +1364,14 @@ func interviewMCPTools() []mcpTool {
 			"recommended": map[string]any{"description": "Your recommendation: an option id (choice, confirm), a list of ids (multi, rank; pickorder: the chosen ids in order), {bucketId: [ids]} (buckets), text (text), a number (scale). tree: mark branches recommended instead. statechart, chart and sketch take none."},
 			"confidence":  map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}, "description": "How sure you are of the recommendation."},
 			"allowOther":  flag("Offer a \"something else\" box (default true for choice and multi)."),
-			"required":    flag("False lets the user send the round without answering this one."),
+			"required":    flag("Default true. False marks the question Optional: the user sends the round without it, and it comes back leftEmpty (nothing to add: do not ask again). A last text question titled \"Anything else...\" is optional unless you pass true."),
+			"optional":    flag("The same said the other way round: optional: true is required: false."),
+			"placeholder": str("text only: the hint inside the empty field."),
+			"multiline":   flag("text only: false for a one-line field."),
+			"step":        num("scale only: the slider's step."),
+			"value":       num("scale only: where the slider starts (default: your recommendation)."),
+			"labels":      map[string]any{"type": "object", "description": "scale only: {min, max}, what the two ends mean."},
+			"allowAdd":    flag("buckets only: false keeps the user from adding items of their own."),
 		},
 		"required": []string{"title"},
 	}
@@ -1254,8 +1387,8 @@ func interviewMCPTools() []mcpTool {
 				"answer, add a note, say \"you decide\", send only what they have answered, or end the interview. Returns " +
 				"{status: answered | ended | revisit | dismissed | timeout, answers: [{id, title, choice|choices|text|value|order|" +
 				"buckets|confirmed+corrections|path+steps+outcome|verdict+annotations|sketch+audio+transcript, label(s), other?, " +
-				"note?, delegated?, acceptedRecommendation?, skipped?, seconds?}], note: what the user added in their own words at the " +
-				"end of the round (it can come alone, every question skipped: read it first), skipped: [ids to ask " +
+				"note?, delegated?, acceptedRecommendation?, skipped?, leftEmpty? (an optional question they had nothing to say to: settled), seconds?}], note: what the user added in their own words at the " +
+				"end of the round (it can come alone, every question skipped: read it first; when your last question is itself an \"Anything else\" field, they are its text), skipped: [ids to ask " +
 				"again later], nextRoundHint: how many questions to ask next, text: one decision line per question}. Call again " +
 				"with new questions for the next round: the decision log carries over. With no questions it keeps waiting for " +
 				"the round already up. Finish with interview_summary (confirm what you understood) and interview_done.",

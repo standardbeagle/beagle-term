@@ -33,6 +33,17 @@ public sealed class DispatchOrderingPolicyTests
     }
 
     [Fact]
+    public void AStopOfANamedCommand_IsOnNoChain_AndOneOfWhateverRunsKeepsItsPlace()
+    {
+        static string? Key(string method, object p) => DispatchOrdering.KeyFor(
+            JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, method, p))!, authenticated: true);
+
+        Assert.Null(Key("sm.cancel", new { sessionId = "s1", executionId = "e1" }));
+        Assert.NotNull(Key("sm.cancel", new { sessionId = "s1" }));
+        Assert.Equal(Key("sm.execRouted", new { sessionId = "s1" }), Key("sm.cancel", new { sessionId = "s1" }));
+    }
+
+    [Fact]
     public async Task EveryRegisteredMethodHasAnExplicitOrderingPolicy()
     {
         var server = IsolatedDaemon.Create();

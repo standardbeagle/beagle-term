@@ -33,11 +33,20 @@ internal static class AnswerMail
     internal static string Text(Post? post, SurfaceEvent e, DateTime now)
     {
         var b = new StringBuilder("[beagleterm] ");
-        var asked = post is null ? "your question" : $"\"{Short(post.Title ?? post.Summary ?? "your notice", 120)}\" ({post.Id})";
+        var asked = post is null ? $"your panel \"{Short(e.SurfaceId, 120)}\"" : $"\"{Short(post.Title ?? post.Summary ?? "your notice", 120)}\" ({post.Id})";
         var wait = post is null ? $"`bctl surface wait {e.SurfaceId}`" : $"notice_wait {{id: \"{post.Round?.RoundId ?? post.Id}\"}}";
         if (post?.Round is not null) asked = $"\"{Short(post.Title ?? "your question", 120)}\" ({post.Round.RoundId})";
         switch (e.Type)
         {
+            // No question stood in that thread: a plain panel was closed. Said as a question dismissed without an answer, and
+            // without its name, it read as the answer to whatever the agent had really asked.
+            case "dismissed" when post is null:
+                b.Append($"The user closed {asked}{Ago(e.At, now)}. Only that panel: a question of yours that waits still does.");
+                break;
+            // Its card stayed up after the answer, and is put away now.
+            case "dismissed" when post?.State == Post.Answered:
+                b.Append($"The user closed {asked}{Ago(e.At, now)}, which they had answered. Nothing about that answer changed.");
+                break;
             case "dismissed":
                 b.Append($"The user dismissed {asked} without answering it{Ago(e.At, now)}. Do not wait for an answer.");
                 break;
@@ -79,8 +88,8 @@ internal static class AnswerMail
         }
         if (e.Withheld is { Count: > 0 } masked)
             b.Append($"\nMasked fields ({string.Join(", ", masked.Select(m => Short(m, 40)))}) are not in this message: read them with {wait} while this terminal runs.");
-        if (post is null) b.Append("\nThat card no longer exists.");
-        else if (post.State == Post.Withdrawn) b.Append("\nYou took that card back since: do not act on it without checking it still applies.");
+        if (post is null) return b.ToString();
+        if (post.State == Post.Withdrawn) b.Append("\nYou took that card back since: do not act on it without checking it still applies.");
         else if (e.Type != "dismissed" && post.Round is null && post.Answer is null && post.Pressed is null)
             b.Append("\nThat card was asked again since (same key) and is open: this answers the earlier one.");
         return b.ToString();
