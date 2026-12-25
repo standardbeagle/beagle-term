@@ -139,6 +139,8 @@ describe('checks and terminals', () => {
   });
   it('lists who waits for the user first, from the pieces where the window has no more', () => {
     expect(terminalsHere(null, orchard.pieces, NOW, false).map((t) => [t.name, t.state.text])).toEqual([['auth', 'Needs you'], ['limits', 'Working'], ['load', 'Working']]);
+    // One piece on two hosts, with a terminal on each.
+    expect(terminalsHere(null, orchard.pieces, NOW, true).map((t) => t.what.split(', ').at(-1))).toEqual(['on this PC', 'on this PC', 'on cellar']);
     const view = { terminals: [
       { processId: 'sh', name: 'shell', agent: null, state: 'idle', stateSinceMs: null, branch: 'main', hostKey: LOCAL, hostLabel: 'this computer' },
       { processId: 't-auth', name: 'auth', agent: 'claude', state: 'needs-input', stateSinceMs: NOW - 5 * MIN, branch: 'x', hostKey: LOCAL, hostLabel: 'this computer' }
