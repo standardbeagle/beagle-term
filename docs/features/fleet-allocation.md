@@ -261,8 +261,8 @@ not a service (a dev server is not a build) and not a lease. The kinds `ci` and 
 booked from BeagleTerm (`FleetKinds.Shown` vs `FleetKinds.All`).
 
 A tman run started inside another one carries that run's id as `tmanParentId`. Running, it
-usually uses that run's booking and is not counted as another run; one that waits for a booking of its own, or that
-runs in an agent's slot, is counted. `bctl fleet top` lists it under the run it is inside, by its own name, and
+usually uses that run's booking and is not counted as another run; one that waits for a booking of its own, or
+whose outer entry is no counted run (an agent's slot, a service), is counted. `bctl fleet top` lists it under the run it is inside, by its own name, and
 the panel's table marks it "inside …".
 
 Each host carries `runs {running, waiting, oldestWaitSince?, attention?, stalledAfterMinutes}`, with

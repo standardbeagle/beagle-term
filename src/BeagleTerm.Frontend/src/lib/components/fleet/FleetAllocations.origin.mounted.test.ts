@@ -79,4 +79,12 @@ describe('FleetAllocations: a run inside another', () => {
     const inside = (id: string) => el.querySelector(`[data-allocation-id="${id}"] [data-testid="fleet-inside"]`)?.textContent;
     expect([inside('outer'), inside('inner'), inside('orphan'), inside('elsewhere')]).toEqual([undefined, 'inside unit tests', undefined, undefined]);
   });
+
+  it('knows a hold BeagleTerm supervises by its id in tman, which is what the run inside names', () => {
+    const el = render([
+      run('held', { tmanId: 't-held', hold: true, source: 'beagleterm', state: 'held', agentLabel: 'slot' }),
+      run('in-slot', { tmanParentId: 't-held' })
+    ]);
+    expect(el.querySelector('[data-allocation-id="in-slot"] [data-testid="fleet-inside"]')?.textContent).toBe('inside slot');
+  });
 });

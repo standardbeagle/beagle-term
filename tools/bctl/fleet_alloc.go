@@ -220,7 +220,7 @@ type fleetAllocation struct {
 	Source     string          `json:"source"`
 	// The tman run on the same machine it runs inside: a part of that run.
 	TmanParentID string   `json:"tmanParentId"`
-	TmanID       string   `json:"tmanId"` // when it is not ID: a hold BeagleTerm supervises
+	TmanID       string   `json:"tmanId"` // differs from ID on a hold BeagleTerm supervises
 	Reason       string   `json:"reason"`
 	Actions      []string `json:"actions"`
 	Group        string   `json:"group"`
