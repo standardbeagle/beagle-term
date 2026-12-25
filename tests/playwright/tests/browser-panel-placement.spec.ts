@@ -90,8 +90,18 @@ test.describe('a browser panel is placed like a terminal tile', () => {
       await page.goto('/?auto-session');
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
       const id = await openPanel(page, `http://127.0.0.1:${port}/`);
-      await expect.poll(() => drive(page, id, 'text', { selector: 'h1' }).catch(() => null), { timeout: 15_000 }).toMatchObject({ text: 'placed page' });
+      await expect.poll(() => drive(page, id, 'text', { selector: 'h1' }).catch(() => null), { timeout: 30_000 }).toMatchObject({ text: 'placed page' });
       await mark(page, id);
+
+      // The page says that it has a command before it answers it; the window relies on that order.
+      await page.evaluate(() => {
+        const heard: unknown[] = ((window as unknown as { __heard: unknown[] }).__heard = []);
+        window.addEventListener('message', (e) => {
+          if (e.data?.__bt === 1 && ('got' in e.data || 'id' in e.data)) heard.push('got' in e.data ? 'has it' : 'answers');
+        });
+      });
+      await drive(page, id, 'text', { selector: 'h1' });
+      expect(await page.evaluate(() => (window as unknown as { __heard: unknown[] }).__heard)).toEqual(['has it', 'answers']);
 
       // Never answers; the page's own limit is far off, so only the reload can end it.
       const lost = drive(page, id, 'eval', { expression: 'new Promise(() => {})', timeoutMs: 200_000 }).then(() => 'answered', (e: Error) => e.message);

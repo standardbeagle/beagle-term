@@ -120,6 +120,18 @@ describe('bridge client', () => {
       await expect(p).rejects.toThrow(replaced);
     });
 
+    it('a hello meant for one page and heard by the next judges nothing', async () => {
+      const { client, start } = setup();
+      const p = client.call('text', {});
+      const first = start('second');
+      const next = start('third');
+      client.handleMessage(says({ got: 1, doc: 'third' }));
+      client.handleMessage(says({ got: first, doc: 'third' }));
+      client.handleMessage(says({ got: next, doc: 'third' }));
+      client.handleMessage(says({ id: 1, ok: true, result: 'hi' }));
+      await expect(p).resolves.toBe('hi');
+    });
+
     it('keeps its own messages to itself', () => {
       const { client, start, onEvent } = setup();
       const hello = start('new');

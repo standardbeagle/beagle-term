@@ -8,7 +8,9 @@
  * A command goes with its document: one the old page had, or that arrived between two pages, is never
  * answered. Each page says which commands it has (`got`). When a new page starts, `hello` is sent after
  * everything sent so far; once the page has `hello`, a command it does not have will not come, and that
- * call fails at once. It is not sent again: the old page may have done it. Nothing here touches the DOM —
+ * call fails at once. It is not sent again: the old page may have done it. A page without the bridge
+ * script (a PDF, the proxy's error page) never starts, so there a lost command still waits its time.
+ * Model: `panel-page-replaced`. Nothing here touches the DOM —
  * the panel supplies `post` (the iframe's `contentWindow.postMessage`) and feeds `handleMessage`
  * only messages whose `source` is its own iframe.
  */
