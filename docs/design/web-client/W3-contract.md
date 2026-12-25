@@ -22,8 +22,8 @@ Tests use `http://127.0.0.1:<port>` directly. Every rule below holds for both.
 | `/ws` | §3 |
 | `/session-file`, `/plugins/*` | always 404 |
 
-Headers on every response (W2): `Content-Security-Policy: default-src 'self'`, `Referrer-Policy: no-referrer`,
-`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`. **No CORS header, ever.**
+Headers on every response (W2): `Content-Security-Policy: default-src 'self'; img-src 'self' data:`,
+`Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`. **No CORS header, ever.**
 Under that CSP a page may not use inline `<script>`, inline `<style>`, or `style="…"` attributes set from markup
 (the CSSOM, `el.style.x = …`, is allowed). `connect-src` falls back to `'self'`, which covers same-host `wss:`.
 
