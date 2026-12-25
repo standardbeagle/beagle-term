@@ -152,7 +152,7 @@ internal static partial class WorkPieces
             Earlier = earlier.Take(MaxEarlier).Select(s => new WorkEarlierAgent(s.ProcessId, s.Name, s.Agent, Now(s),
                 ProjectSummaryAggregator.Ms(s.FirstSeen), ProjectSummaryAggregator.Ms(s.LastSeen), WorkLinkProofs.Seen)).ToList(),
             EarlierTotal = earlier.Count,
-            Backlog = d.Items.Select(i => new WorkBacklogItem(i.Item.Id, i.Item.Title, i.Item.State, i.Item.Priority, i.By)).ToList(),
+            Backlog = d.Items.Select(i => new WorkBacklogItem(i.Item.Id, i.Item.Title, i.Item.State, i.Item.Priority, i.By) { ProcessId = i.Item.IsActive ? i.Item.ProcessId : null }).ToList(),
             Issues = d.PullRequests.SelectMany(p => p.Closes).DistinctBy(i => (i.Number, i.Url))
                 .Select(i => new WorkIssue(i.Number, i.Title, i.Url, WorkLinkProofs.PullRequest)).ToList(),
             IssuesMore = d.PullRequests.Any(p => p.ClosesTotal > p.Closes.Count),

@@ -197,7 +197,11 @@ public sealed record WorkBacklogItem(
     [property: JsonPropertyName("title")] string Title,
     [property: JsonPropertyName("state")] string State,
     [property: JsonPropertyName("priority")] string Priority,
-    [property: JsonPropertyName("by")] string By);
+    [property: JsonPropertyName("by")] string By)
+{
+    /// <summary>The terminal it runs in, which is one part with it (<see cref="WorkCorrection"/>); null while it does not run.</summary>
+    [JsonPropertyName("processId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ProcessId { get; init; }
+}
 
 public sealed record WorkIssue(
     [property: JsonPropertyName("number")] int Number,
