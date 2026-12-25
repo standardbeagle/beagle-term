@@ -25,13 +25,15 @@ vi.mock('./rpc', () => ({
   }
 }));
 
-const { PLAN_POLL_MS, PLAN_READING_MS, projectPlanStore: store } = await import('./project-plan.svelte');
+const { PLAN_POLL_MS, projectPlanStore: store } = await import('./project-plan.svelte');
+const { PLAN_READING_MS } = await import('./plan-source.svelte');
 const { planView } = await import('./plan-view.svelte');
 const { pageVisibility } = await import('./page-visibility.svelte');
+const { pageUse, UNUSED_AFTER_MS, UNUSED_POLL_MS } = await import('./page-use');
 
 const settle = () => vi.advanceTimersByTimeAsync(0);
 const times = (type: string) => asked.filter((a) => a.type === type).length;
-const refused = (message: string, code = 'backend'): Promise<Outcome> => Promise.resolve({ ok: false, error: Object.assign(new Error(message), { code }) });
+const refused = (message: string, code = 'backend', why?: string): Promise<Outcome> => Promise.resolve({ ok: false, error: Object.assign(new Error(message), { code, payload: { code: why } }) });
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW });
@@ -68,6 +70,20 @@ describe('asking', () => {
     pageVisibility.setMinimized(false);
     await settle();
     expect(asked.map((a) => a.type).sort()).toEqual(['plan:accounts', 'plan:backlog', 'plan:machines', 'plan:overview']);
+  });
+
+  it('asks less often while nobody touches the window, and at once when somebody does', async () => {
+    const stopUse = pageUse.start();
+    try {
+      store.start('overview');
+      await vi.advanceTimersByTimeAsync(UNUSED_AFTER_MS);
+      const inUse = times('plan:overview');
+      await vi.advanceTimersByTimeAsync(3 * UNUSED_POLL_MS);
+      expect(times('plan:overview')).toBe(inUse + 3);
+      window.dispatchEvent(new Event('pointerdown'));
+      await settle();
+      expect(times('plan:overview')).toBe(inUse + 4);
+    } finally { stopUse(); }
   });
 
   it('asks again soon while a host is still reading', async () => {
@@ -237,6 +253,23 @@ describe('moving an item', () => {
     store.applyMove();
     await settle();
     expect(store.move.told).toContain('not known whether this was done');
+  });
+
+  it('keeps the undo when it reached nobody, and not when the daemon refused it', async () => {
+    await look();
+    store.applyMove();
+    await settle();
+    for (const [code, why] of [['backend', 'not-connected'], ['backend', 'not-saved'], ['disconnected', 'link-down']]) {
+      instead = (type) => (type === 'plan:move' ? refused('Not now', code, why) : undefined);
+      store.undoMove();
+      await settle();
+      expect(store.move.told, why).not.toContain('not known');
+      expect(store.move.undo, why).not.toBeNull();
+    }
+    instead = (type) => (type === 'plan:move' ? refused('It was moved again since', 'backend', 'changed') : undefined);
+    store.undoMove();
+    await settle();
+    expect(store.move).toMatchObject({ told: 'It was moved again since', undo: null });
   });
 
   // Model plan-move, `the-move-stays`.

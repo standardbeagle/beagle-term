@@ -366,6 +366,16 @@ describe('a pressed button', () => {
     expect(mockTryRequest).toHaveBeenCalledTimes(1);
   });
 
+  it('says why the page stays, once it is answered', async () => {
+    mockTryRequest.mockResolvedValue({ ok: true, value: {} });
+    const kept = (el: HTMLElement) => el.querySelector('[data-testid="surface-keep"]')?.textContent;
+    const { el } = await render(page(1, { keep: 'You compare it tomorrow' }));
+    expect(kept(el)).toBeUndefined();
+    button(el, 'Looks good').click();
+    await settle();
+    expect(kept(el)).toBe('Kept open: You compare it tomorrow');
+  });
+
   it('is still marked in a window opened later, and changing it is a step of its own', async () => {
     mockTryRequest.mockResolvedValueOnce({ ok: false, error: { message: 'You answered this already', payload: { code: 'answer-given' } } })
       .mockResolvedValue({ ok: true, value: {} });

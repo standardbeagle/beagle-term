@@ -171,11 +171,14 @@ $buildCommit = git -C $repo rev-parse --verify --quiet HEAD 2>$null
 if ($LASTEXITCODE -ne 0) { $buildCommit = $null }
 elseif (git -C $repo status --porcelain) { $buildCommit = "$buildCommit changed" }
 # The app and its local server load the same copies of the shared files, so both publishes precompile them
-# (Precompile.targets). The payload publishes the app runs through Exec do not get the property.
-# BEAGLE_PRECOMPILE=off builds a package without it.
+# (Precompile.targets). The payload publishes the app runs through Exec do not get that property, but one of their
+# own. BEAGLE_PRECOMPILE=off and BEAGLE_PRECOMPILE_PAYLOAD=off build a package without the one or the other.
 $precompiled = $env:BEAGLE_PRECOMPILE -ne 'off'
 $precompile = "-p:BeaglePrecompile=$("$precompiled".ToLowerInvariant())"
-dotnet publish $project -c $Configuration -r $rid -o $publishDir $precompile @versionArgs @(Get-FleetMsBuildArgs)
+$payloadPrecompiled = if ($env:BEAGLE_PRECOMPILE_PAYLOAD) { $env:BEAGLE_PRECOMPILE_PAYLOAD } else { 'on' }
+if ($payloadPrecompiled -cnotin 'on', 'off') { throw "BEAGLE_PRECOMPILE_PAYLOAD is 'on' or 'off', not '$payloadPrecompiled'." }
+$precompilePayload = "-p:BeaglePrecompilePayload=$(if ($payloadPrecompiled -eq 'on') { 'true' } else { 'false' })"
+dotnet publish $project -c $Configuration -r $rid -o $publishDir $precompile $precompilePayload @versionArgs @(Get-FleetMsBuildArgs)
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
 
 # --- re-sync wwwroot ---------------------------------------------------------------
@@ -335,7 +338,7 @@ if ($buildCommit) { [System.IO.File]::WriteAllText((Join-Path $publishDir 'build
 # Delegated to scripts/verify-package.ps1 so the "is this shippable" rules live in one
 # place and can be run (and tested) against any package directory independently.
 Write-Host "==> Verifying package" -ForegroundColor Cyan
-& (Join-Path $PSScriptRoot 'verify-package.ps1') -Path $publishDir -Rid $rid -ExpectPrecompiled:$precompiled
+& (Join-Path $PSScriptRoot 'verify-package.ps1') -Path $publishDir -Rid $rid -ExpectPrecompiled:$precompiled -PayloadPrecompiled $payloadPrecompiled
 if ($LASTEXITCODE -ne 0) { throw "Package verification failed — refusing to ship a broken build." }
 
 $size = '{0:N0} MB' -f ((Get-ChildItem $publishDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)

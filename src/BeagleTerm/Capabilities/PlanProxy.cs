@@ -15,6 +15,10 @@ internal sealed class PlanProxy(ISessionBridge bridge)
     public Task<(object? Result, string? Error, bool Unsupported)> OverviewAsync(bool refresh, CancellationToken ct) =>
         AskAsync(ProjectOverviewCapabilityMethods.Overview, new ProjectOverviewRequest(refresh ? true : null), ct);
 
+    /// <summary>What waits for the user and what for an agent, on the whole host. It has nothing read anew.</summary>
+    public Task<(object? Result, string? Error, bool Unsupported)> AttentionAsync(CancellationToken ct) =>
+        AskAsync(ProjectWorkCapabilityMethods.Attention, null, ct);
+
     public Task<(object? Result, string? Error, bool Unsupported)> WorkAsync(string project, bool refresh, CancellationToken ct) =>
         AskAsync(ProjectWorkCapabilityMethods.Work, new ProjectWorkRequest(project, refresh ? true : null), ct);
 
