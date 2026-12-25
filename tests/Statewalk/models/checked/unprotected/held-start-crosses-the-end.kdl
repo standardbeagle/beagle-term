@@ -1,0 +1,120 @@
+// UNPROTECTED VARIANT of ../held-start-crosses-the-end.kdl, for evidence only: a late refusal is taken as a new drain, and each wait forgets the press before it.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A start held because its host drains for an update, and the answer that crosses the user's on the wire
+// (ReplaceFlows `PastDrain`, `WaitAsync`; ProcessHandler `SpawnHoldingForDrainAsync`).
+//
+// The held start is tried again now and then. While it is out, the user can keep the older server, or press "Start now". The
+// daemon may still refuse that try with the plan that has just been cancelled. That refusal opened the drain again: the window
+// went on saying the host waits for its update, and no one ended it. And the press was forgotten with the wait before it.
+//
+// So a word of a plan whose drain is over changes nothing, and a press belongs to the wait that follows it.
+//
+// Safety: a server the user kept is not shown as waiting for an update (`a-kept-server-does-not-drain`); a press is not
+// forgotten (`no-press-is-lost`).
+//
+// Not here: the replacement itself, and a daemon too old to hold the plan. Checked only: DrainHoldTests puts the refusal
+// after the cancel, and the press before the refusal.
+model "unprotected-held-start-crosses-the-end"
+
+actor "window" role="window"
+actor "host" role="host"
+actor "user" role="user"
+
+machine "Plan" {
+    state "Pending" initial=#true terminal=#true observe="the daemon drains: a start is refused"
+    state "Gone" terminal=#true observe="cancelled: a start is taken"
+    instance "plan"
+
+    action "cancelArrives" environment=#true {
+        move from="Pending" to="Gone"
+        roles "host"
+        requires "choice is Kept" bound=#true
+    }
+}
+
+machine "Choice" {
+    state "Open" initial=#true terminal=#true observe="the update waits"
+    state "Kept" terminal=#true observe="the user kept the older server"
+    instance "choice"
+
+    action "keeps" description="the window ends the drain and asks the daemon to cancel its plan" {
+        move from="Open" to="Kept"
+        roles "user"
+        effect instance="flow" from="Draining" to="Kept"
+    }
+}
+
+machine "Flow" {
+    state "Draining" initial=#true terminal=#true observe="waits to be updated"
+    state "Kept" terminal=#true observe="not updated"
+    instance "flow"
+}
+
+machine "Press" {
+    state "None" initial=#true terminal=#true observe="nothing pressed"
+    state "Pressed" observe="Start now was pressed"
+    state "Taken" terminal=#true observe="the next try carries it"
+    state "Lost" terminal=#true observe="forgotten"
+    instance "press"
+
+    action "pressesWhileAsked" description="Start now, as a try is out" {
+        move from="None" to="Pressed"
+        roles "user"
+        requires "start is Asked" bound=#true
+        requires "flow is Draining" bound=#true
+    }
+}
+
+machine "Start" {
+    state "Waiting" initial=#true terminal=#true observe="held"
+    state "Asked" observe="on its way to the daemon"
+    state "StartingNow" observe="on its way with the user's word"
+    state "Started" terminal=#true observe="it runs"
+    instance "start"
+
+    action "looksAgain" {
+        move from="Waiting" to="Asked"
+        roles "window"
+    }
+    action "refused" description="still draining" {
+        move from="Asked" to="Waiting"
+        roles "host"
+        requires "plan is Pending" bound=#true
+        requires "flow is Draining" bound=#true
+        requires "press is None" bound=#true
+    }
+    action "refusedLate" description="the refusal is taken as a new drain" {
+        move from="Asked" to="Waiting"
+        roles "host"
+        requires "flow is Kept" bound=#true
+        requires "press is None" bound=#true
+        effect instance="flow" from="Kept" to="Draining"
+    }
+    action "refusedPressed" description="the press went with the wait before" {
+        move from="Asked" to="Waiting"
+        roles "host"
+        requires "plan is Pending" bound=#true
+        requires "press is Pressed" bound=#true
+        effect instance="press" from="Pressed" to="Lost"
+    }
+    action "taken" {
+        move from="Asked" to="Started"
+        roles "host"
+        requires "plan is Gone" bound=#true
+        requires "press is None" bound=#true
+    }
+    action "takenPressed" {
+        move from="Asked" to="Started"
+        roles "host"
+        requires "plan is Gone" bound=#true
+        requires "press is Pressed" bound=#true
+        effect instance="press" from="Pressed" to="Taken"
+    }
+    action "startsNow" {
+        move from="StartingNow" to="Started"
+        roles "host"
+    }
+}
+
+invariant "a-kept-server-does-not-drain" "choice is Kept => not (flow is Draining)"
+invariant "no-press-is-lost" "not (press is Lost)"

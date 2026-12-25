@@ -1,6 +1,6 @@
 ---
 name: beagleterm-fleet
-description: Take turns on shared machines with other agents - bctl fleet lease waits for a machine (by name or kind), holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what; fleet top shows what every machine's tman runs and fleet reserve books capacity before heavy work; fleet start-now and fleet prio start a run waiting on a false bottleneck or move work in line; fleet stats shows builds, tests and CI per host per day; also the fleet_lease, fleet_renew, fleet_release, fleet_status, fleet_allocation, fleet_stats, fleet_reserve, fleet_unreserve, fleet_cancel, fleet_start_now, fleet_prio and fleet_overuse_reply MCP tools; bctl provenance says who started any run. Use when you are about to run E2E, a build or anything heavy on a shared machine, when a shared box seems busy or broken by someone else's run, when your run waits on a false bottleneck or BeagleTerm asks you to scale back, or to answer its message that your run uses more than it booked.
+description: Take turns on shared machines with other agents - bctl fleet lease waits for a machine (by name or kind), holds it while your terminal lives and releases it when your command exits; fleet status shows who holds what; fleet top shows what every machine's tman runs and fleet reserve books capacity before heavy work; fleet prio lets other work go first; fleet stats shows builds, tests and CI per host per day; also the fleet_lease, fleet_renew, fleet_release, fleet_status, fleet_allocation, fleet_stats, fleet_reserve, fleet_unreserve, fleet_cancel, fleet_prio and fleet_overuse_reply MCP tools; bctl provenance says who started any run. Use when you are about to run E2E, a build or anything heavy on a shared machine, when a shared box seems busy or broken by someone else's run, when your run waits on a false bottleneck or BeagleTerm asks you to scale back, or to answer its message that your run uses more than it booked.
 ---
 
 # Fleet leases
@@ -110,19 +110,18 @@ bookings is a **false bottleneck**: `fleet_allocation` marks it `bottleneck: "fa
 "trust real use" switch: `on`, `observe`, `off` - the user's to change). The window shows the same in the
 Fleet panel's Queue, by project.
 
-    bctl fleet start-now <run-id> --reason "false bottleneck: fits by measure"
-    bctl fleet prio <run-id> 3              # one waiting run of yours, -9..9 (each step = 5 min in line)
+    bctl fleet prio <run-id> -3             # let others go before one waiting run of yours (each step = 5 min in line)
     bctl fleet prio --project my-repo -2    # yield your own project: its waiting runs, and its future runs
 
-Start-now skips the line and the bookings, never the machine's limits: tman still checks the real free
-memory and cores with its pressure guard and memory floor, and when they do not fit yet the run keeps
-waiting and `waitingOn` says on what. You may start or move only your own runs, and may only LOWER your
+Starting a waiting run past the line is the user's alone (Start now in the Fleet panel). If yours waits on a
+false bottleneck and matters now, tell them in one line which run and why; it keeps its place meanwhile. tman
+still checks the real free memory and cores, and `waitingOn` says what a started run waits on. You may only LOWER one of your own runs or your
 OWN project (the one your terminal, or a run of yours, is in): never above what the project or any of its
-waiting runs has now, so 0 is refused (`not-lower`) for a project the user set to -5. When that cannot be read
-the answer is `priority-unknown` and nothing changes. Raising a project, another project
+waiting runs has now, so 0 is refused (`not-lower`) for a project the user set to -5, and 3 for a run at 0. When that cannot be read
+the answer is `priority-unknown` and nothing changes. Raising a run or a project, another project
 (`not-your-project`) or another agent's run is the user's (tell them; the Fleet panel has the buttons). When a review job some fleets run posts that a machine is short (`state-review-shortage-<host>`),
 scale back: lower your project (`bctl fleet prio --project <repo> -3`), cancel what can wait, or move it to
-another host (`fleet-run --host`). MCP: `fleet_start_now` (allocation_id, reason), `fleet_prio`
+another host (`fleet-run --host`). MCP: `fleet_prio`
 (allocation_id or project, priority).
 
 ## When BeagleTerm says your run uses more than it booked
@@ -149,6 +148,11 @@ bctl fleet overuse reply ov-0123456789ab --action finishing --note "2 min left, 
 
 Restarting pays when most of the run is still ahead; a run near its end is cheaper to let finish and fix
 for next time. MCP: `fleet_overuse_reply {incident, action, note}`.
+
+**"Your lease on … looks stuck"** (incident `sl-…`): the command holding your lease has used no CPU and read or written nothing for
+half an hour or more, and no run of yours is active. Look at it: if it hangs, stop it (the lease ends with it) and run it again
+with a time limit (`timeout 2h …`, `ssh -o ServerAliveInterval=15`). If it is fine, answer with `--action finishing --note "why"`.
+Nothing is stopped for you; the user is asked only when somebody has waited 15 minutes for the machine without an answer from you.
 
 ## Whose run is this: provenance
 
@@ -222,7 +226,7 @@ If the run stays over, the user is asked whether to cancel it, and their answer 
 
 - *force-required* / *not yours*: the allocation belongs to another terminal or agent (or you tried to
   raise a project); leave it, or ask the user.
-- *not waiting*: the run started or ended before your start-now or prio landed.
+- *not waiting*: the run started or ended before your prio landed.
 - *no-tman*: that machine has no tman, so there is nothing to reserve there.
 
 - *not a BeagleTerm terminal*: run it inside the terminal that will hold the lease.

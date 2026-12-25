@@ -817,7 +817,7 @@ internal sealed class HostSession
             _endAtExit = _end;
             _exitedAt = _clock.GetTimestamp();
             _exitCode = e?.ExitCode ?? _pty.ExitCode;
-            _exitSignal = e?.ExitSignal ?? 0;
+            _exitSignal = e?.ExitSignal ?? _pty.ExitSignal;
         }
         string leftOut;
         lock (_errorOutput) leftOut = _errorOutput.LeftOut();

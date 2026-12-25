@@ -57,7 +57,7 @@ public sealed class ShellResumeQuestionTests
         Assert.Null(rig.Shell.HeldResume);
     }
 
-    /// <summary>"Run it again" (<see cref="InputPolicy.CommandAtPrompt"/>): its Enter would run whatever stands before it.</summary>
+    /// <summary>"Run again" (<see cref="InputPolicy.CommandAtPrompt"/>): its Enter would run whatever stands before it.</summary>
     [Fact]
     public async Task ACommandAtAPress_IsTypedOnlyAtAnEmptyProvenPrompt()
     {
@@ -592,7 +592,7 @@ public sealed class ShellResumeQuestionTests
         await using var rig = new Rig();
         var ledger = rig.UseLedger();
         var mine = rig.Processes.Ledger!;
-        mine.Hold(rig.Shell.Id, new HeldShellResume(Decision, Decision.ShellResume!));
+        mine.Hold(rig.Shell.Id, new HeldShellResume(Decision, Decision.ShellResume!), shell: true);
         mine.Record(ShutdownPlanner.ActionStop, [new LedgerTerminal(rig.Shell.Id, ActivityClassifier.Idle, "claude", "bash") { ShellResume = Decision.ShellResume }]);
         if (stop != "announced") mine.Settle([rig.Shell.Id]);
         if (stop == "cancelled") mine.ForgetOwn();
@@ -737,7 +737,8 @@ public sealed class ShellResumeQuestionTests
         rig.Pty.Draw("\r\nuser@host:~$ ");
         await resume.WaitAsync(TestTimeouts.Hang);
         rig.Processes.Ledger!.Record(ShutdownPlanner.ActionStop, [seen]);
-        Assert.True(ledger("next").Take(rig.Shell.Id)!.ResumeByHand);
+        Assert.Null(ledger("next").Take(rig.Shell.Id)!.ShellResume); // the one record that has it is the lost terminal's
+        Assert.True(ledger("next").Take("p-old")!.ResumeByHand);
     }
 
     /// <summary>The same stop, but the terminal takes only part of the line: neither record types it again without the user.</summary>

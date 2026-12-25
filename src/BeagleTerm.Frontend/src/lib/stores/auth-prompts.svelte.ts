@@ -10,7 +10,7 @@
  */
 import { neverSent } from '$lib/stores/late-delivery';
 import { flushSync } from 'svelte';
-import { on, send } from '$lib/stores/messages';
+import { on, onConnectionChange, send } from '$lib/stores/messages';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { serverReplacePromptStore, type ServerReplacePrompt } from '$lib/stores/server-replace-prompt.svelte';
 
@@ -40,6 +40,14 @@ function createAuthPromptStore() {
    */
   let queue = $state<CredentialPrompt[]>([]);
 
+  /** Cancelled while the page's link was down. The backend still waits for these: it is told once the link is back. */
+  const untold = new Set<string>();
+
+  function tellCancel(requestId: string) {
+    if (neverSent(send('auth:cancel', { requestId }))) untold.add(requestId);
+    else untold.delete(requestId);
+  }
+
   function remove(requestId: string) {
     queue = queue.filter((c) => c.requestId !== requestId);
   }
@@ -47,10 +55,15 @@ function createAuthPromptStore() {
   /** Subscribes the bus handlers. Returns the unsubscribes. */
   function subscribe(): (() => void)[] {
     return [
+      onConnectionChange(({ status }) => {
+        if (status === 'connected') for (const id of [...untold]) tellCancel(id);
+      }),
       // From the WebSocket, outside any Svelte event: mutate, then flush (flush-sync rule — the
       // wrapped form never runs its callback under vitest).
       on<CredentialPrompt>('auth:required', (payload) => {
         if (typeof payload.requestId !== 'string' || payload.requestId === '') return;
+        // Asked again (a resync) after the user cancelled it: that is the answer.
+        if (untold.has(payload.requestId)) return tellCancel(payload.requestId);
         const next: CredentialPrompt = {
           requestId: payload.requestId,
           prompt: payload.prompt,
@@ -69,6 +82,7 @@ function createAuthPromptStore() {
       // request nothing is listening for, ahead of the next host's question.
       on<{ requestId?: string }>('auth:expired', (payload) => {
         if (typeof payload?.requestId !== 'string') return;
+        untold.delete(payload.requestId);
         remove(payload.requestId);
         flushSync();
       }),
@@ -111,18 +125,29 @@ function createAuthPromptStore() {
     subscribe,
     /**
      * Answers ONE request, by the id its dialog was opened for. The secret goes straight onto the
-     * wire and is never kept here: this store holds questions, not answers.
+     * wire and is never kept here: this store holds questions, not answers. False when it was not sent and the
+     * question is still open.
      */
-    respond(requestId: string, value: string, remember = false) {
+    respond(requestId: string, value: string, remember = false): boolean {
       const asked = queue.find((c) => c.requestId === requestId);
-      if (!asked) return;
+      if (!asked) return true;
       // "Remember" is only ever sent for a question that offered it.
       // Not sent (the page's link is down): the question stays, or the user could not answer it again.
-      if (neverSent(send('auth:response', { requestId, credential: value, ...(remember && asked.offerRemember ? { remember: true } : {}) }))) return;
+      if (neverSent(send('auth:response', { requestId, credential: value, ...(remember && asked.offerRemember ? { remember: true } : {}) }))) return false;
       remove(requestId);
+      return true;
     },
+    /** The question goes at once, link or no link: a modal the user cannot leave would hold the whole window. */
     cancel(requestId: string) {
-      if (neverSent(send('auth:cancel', { requestId }))) return;
+      remove(requestId);
+      tellCancel(requestId);
+    },
+    /**
+     * The backend's own wait is over, so the question goes even if it cannot be told: its `auth:expired` was missed if
+     * the link was down when it was sent.
+     */
+    timedOut(requestId: string) {
+      send('auth:cancel', { requestId });
       remove(requestId);
     },
     /**
@@ -134,6 +159,7 @@ function createAuthPromptStore() {
     },
     reset() {
       queue = [];
+      untold.clear();
     }
   };
 }

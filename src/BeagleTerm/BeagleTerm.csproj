@@ -221,6 +221,7 @@
                                Condition="Exists('$(MSBuildThisFileDirectory)..\..\global.json')" />
     <SessionServerPublishInput Include="$(MSBuildThisFileDirectory)..\..\nuget.config"
                                Condition="Exists('$(MSBuildThisFileDirectory)..\..\nuget.config')" />
+    <SessionServerPublishInput Include="$(MSBuildThisFileDirectory)..\..\Precompile.targets" />
     <SessionServerPublishInput Include="$(MSBuildThisFileDirectory)..\..\NOTICE" />
   </ItemGroup>
 
@@ -322,4 +323,5 @@
 
   <Import Project="..\BeagleTerm.Core\PowerShell\PowerShellLogging.props" />
 
+  <Import Project="..\..\Precompile.targets" />
 </Project>

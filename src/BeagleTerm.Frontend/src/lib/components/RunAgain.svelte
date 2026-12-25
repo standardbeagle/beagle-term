@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * "Run it again" on the note of a shell that was reopened after a restart of the computer: types the line of the
+   * "Run again" on the note of a shell that was reopened after a restart of the computer: types the line of the
    * program that ran in it, at the user's press only. Shown while the shell is open. The daemon types it at an empty
    * prompt only; when it did not, the button stays and says why.
    */
@@ -21,7 +21,7 @@
 </script>
 
 <button type="button" class="run-again" data-testid="run-again" title={`Types: ${line}`}
-  disabled={asking} onclick={run}>Run it again</button>
+  disabled={asking} onclick={run}>Run again</button>
 {#if notTyped}<span class="not-typed" role="status" data-testid="run-again-refused">{notTyped}</span>{/if}
 
 <style>

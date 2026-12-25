@@ -101,7 +101,7 @@ public sealed class LostWorkAnswerTests : IDisposable
     {
         Ran(new() { ["command"] = Command("npm", "test") }, "replace");
         var told = Told("command", Monday);
-        Assert.True(told.GetProperty("restart").GetBoolean());
+        Assert.False(told.GetProperty("restart").GetBoolean()); // a command never runs again by itself
         Assert.False(told.TryGetProperty("gone", out _));
     }
 

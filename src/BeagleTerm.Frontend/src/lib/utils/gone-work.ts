@@ -20,7 +20,7 @@ export interface GoneWork {
   program?: { name: string; line?: string; withheld?: true };
 }
 
-/** What a reopened shell's block says; `line` is what its "Run it again" types. */
+/** What a reopened shell's block says; `line` is what its "Run again" types. */
 export interface ReopenedNote { message: string; line?: string }
 
 const FOLDERS = ['there', 'gone', 'unreachable', 'unknown'] as const;
@@ -58,7 +58,7 @@ function wasRunning(program: NonNullable<GoneWork['program']>): string {
   return `${program.name} was running.${program.withheld ? ' The rest of its command was not kept, because it may hold a password or a key.' : ''}`;
 }
 
-/** Why "Run it again" typed nothing, from the daemon's reason. */
+/** Why "Run again" typed nothing, from the daemon's reason. */
 export function notTypedText(code: string | undefined, line: string): string {
   switch (code) {
     case 'draft-present': return 'Not typed: there is unsent text in this terminal. Send or clear it first.';

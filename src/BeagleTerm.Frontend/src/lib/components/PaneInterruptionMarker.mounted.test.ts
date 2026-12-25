@@ -20,16 +20,17 @@ const h = vi.hoisted(() => ({
   reason: 'daemon-restarted' as string,
   needsCwd: false,
   gone: undefined as unknown,
-  noteReopened: vi.fn()
+  noteReopened: vi.fn(),
+  runsAgain: false
 }));
 
 vi.mock('$lib/stores/interruptions.svelte', () => ({
   interruptions: {
     reasonFor: () => h.reason,
-    entryFor: () => ({ sessionManagerId: 'sm-1', restart: h.restart, resume: h.resume, resumeCommand: () => h.resumeCommand, restartNeedsCwd: () => h.needsCwd, holderClientId: 'client-other', gone: () => h.gone }),
+    entryFor: () => ({ sessionManagerId: 'sm-1', restart: h.restart, resume: h.resume, resumeCommand: () => h.resumeCommand, restartNeedsCwd: () => h.needsCwd, runsAgain: () => h.runsAgain, holderClientId: 'client-other', gone: () => h.gone }),
     dismissSession: (...a: unknown[]) => h.dismissSession(...a)
   },
-  describeLostSession: () => 'The session server restarted; this terminal ended.'
+  describeLostSession: (...a: unknown[]) => (a[3] ? 'It was not run again.' : 'The session server restarted; this terminal ended.')
 }));
 vi.mock('$lib/stores/process.svelte', () => ({
   processStore: { attachProcess: vi.fn(), takeOverProcess: (...a: unknown[]) => h.takeOverProcess(...a) }
@@ -110,6 +111,34 @@ describe('PaneInterruptionMarker Restart', () => {
   it('Dismiss retires the lost session through the store (tombstone, record, inbox, dock card)', async () => {
     await click('dismiss-interruption');
     expect(h.dismissLostSession).toHaveBeenCalledWith('p-1');
+  });
+});
+
+describe('PaneInterruptionMarker for a command that was cut off', () => {
+  beforeEach(() => { h.runsAgain = true; });
+  afterEach(() => { h.runsAgain = false; h.needsCwd = false; });
+  const button = () => host!.querySelector('[data-testid="restart-interruption"]')?.textContent?.trim();
+
+  it('says it was not run again, and offers to run it again', async () => {
+    await mountMarker('daemon-restarted');
+    expect(host!.querySelector('[data-testid="pane-interruption"]')?.textContent).toContain('It was not run again.');
+    expect(button()).toBe('Run again');
+    h.restart.mockResolvedValue({ ok: true });
+    await clickRestart();
+    expect(h.restart).toHaveBeenCalledWith('p-1');
+  });
+
+  it('still says it will ask for a directory', async () => {
+    h.needsCwd = true;
+    await mountMarker('daemon-restarted');
+    expect(button()).toBe('Restart in…');
+  });
+
+  it("offers Resume when its program left a resume command: a press may use that", async () => {
+    h.resumeCommand = { argv: ['deploy', '--resume', '7'] };
+    await mountMarker('daemon-restarted');
+    expect(host!.querySelector('[data-testid="resume-interruption"]')?.textContent?.trim()).toBe('Resume');
+    expect(host!.querySelector('[data-testid="restart-interruption"]')).toBeNull();
   });
 });
 
@@ -228,10 +257,10 @@ describe('PaneInterruptionMarker after a restart of the computer', () => {
   const button = () => host!.querySelector('[data-testid="restart-interruption"]')?.textContent?.trim();
   const shell = { cause: 'machine', shell: true, folder: 'there', cwd: '/work/api', program: { name: 'npm', line: 'npm run dev' } };
 
-  it('offers a command only as Run it again', async () => {
+  it('offers a command only as Run again', async () => {
     h.gone = { cause: 'machine', shell: false };
     await mountMarker('daemon-restarted');
-    expect(button()).toBe('Run it again');
+    expect(button()).toBe('Run again');
     expect(h.restart).not.toHaveBeenCalled();
     h.restart.mockResolvedValue({ ok: true, executionId: 'e-2' });
     await clickRestart();

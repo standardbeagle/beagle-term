@@ -1,0 +1,66 @@
+// UNPROTECTED VARIANT of ../user-consent-race.kdl, for evidence only: the end of the minute does not look for an answer.
+// `statewalk check` on it must report the violations; testwalk does not run it.
+// An agent asks to act on a terminal the user's window holds (`force:"user"`), and the session server puts Allow and Deny on
+// that terminal (UserConsent). The user has a minute; then it counts as a no.
+//
+// The protection: an answer and the end of the minute each settle the question, and only the first of them counts. When the
+// minute ends while an answer was just taken, the answer is what the agent gets.
+//
+// Safety: a user whose answer was accepted sees it carried out (`an-accepted-yes-counts`, `an-accepted-no-counts`). Without the
+// protection, statewalk check finds timeUp, allow, endCounts: the window says Allow was taken and the action is refused.
+//
+// Not modelled: an agent that disconnects while it waits. Nobody is left to act on an answer, and one given after that is
+// refused as too late.
+//
+// Driven with one pause point: `consent.timeUp`, after the minute has ended and before that counts.
+model "unprotected-user-consent-race"
+fixture "an-agent-asks-the-user"
+
+actor "daemon" role="daemon"
+
+machine "Request" {
+    state "Waiting" initial=#true observe="the question is on the terminal; the agent waits"
+    state "TimeUp" observe="the minute is over and does not count yet"
+    state "Allowed" terminal=#true observe="the agent may act"
+    state "Declined" terminal=#true observe="the agent was told that the user said no"
+    state "Unanswered" terminal=#true observe="the agent was told that nobody answered"
+    instance "request"
+
+    action "timeUp" environment=#true description="the minute has passed" {
+        move from="Waiting" to="TimeUp"
+        roles "daemon"
+    }
+    action "endCounts" environment=#true description="the end of the minute settles the question, whatever was answered since" {
+        move from="TimeUp" to="Unanswered"
+        roles "daemon"
+    }
+}
+
+machine "Answer" {
+    state "None" initial=#true terminal=#true observe="the user has not answered"
+    state "Yes" terminal=#true observe="the window was told that Allow was taken"
+    state "No" terminal=#true observe="the window was told that Deny was taken"
+    state "TooLate" terminal=#true observe="the window was told that the question has ended"
+    instance "answer"
+
+    action "allow" environment=#true description="the user presses Allow" {
+        move from="None" to="Yes"
+        roles "daemon"
+        requires "request in (Waiting, TimeUp)" bound=#true
+        effect instance="request" from="Waiting" to="Allowed"
+    }
+    action "deny" environment=#true description="the user presses Deny" {
+        move from="None" to="No"
+        roles "daemon"
+        requires "request in (Waiting, TimeUp)" bound=#true
+        effect instance="request" from="Waiting" to="Declined"
+    }
+    action "allowLate" environment=#true description="the user presses Allow after the end of the minute has counted" {
+        move from="None" to="TooLate"
+        roles "daemon"
+        requires "request is Unanswered" bound=#true
+    }
+}
+
+invariant "an-accepted-yes-counts" "not (answer is Yes and request in (Declined, Unanswered))"
+invariant "an-accepted-no-counts" "not (answer is No and request in (Allowed, Unanswered))"

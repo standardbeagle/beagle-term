@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"time"
 )
 
@@ -161,10 +162,12 @@ func noticeMCPTools() []mcpTool {
 				}
 				if env := s.pqEnv(a); env != nil && isRoundID(id) {
 					_, r, err := pqWaitRound(id, waitDuration(numArg(a, "wait_seconds", 0)), env)
-					if err != nil {
+					if err == nil {
+						return roundWaitWire(r, nil)
+					}
+					if !roundUnknown(err) {
 						return "", err
 					}
-					return roundWaitWire(r, nil)
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
 					return noticeWait(c, id, numArg(a, "wait_seconds", 0))
@@ -179,6 +182,7 @@ func noticeMCPTools() []mcpTool {
 				"project": str("A project key, name or path. Default: the project of your working directory."),
 				"all":     flag("Every project on this host."),
 				"unread":  flag("Only notices the user has not read."),
+				"closed":  flag("The questions that have ended instead, each with how (ended): answered, dismissed, withdrawn or poster-gone."),
 				"limit":   num("At most this many (1-500)."),
 			}),
 			Annotations: readOnly,
@@ -194,16 +198,39 @@ func noticeMCPTools() []mcpTool {
 				if boolArg(a, "unread") {
 					params["unread"] = true
 				}
+				if boolArg(a, "closed") {
+					params["closed"] = true
+				}
 				if n := numArg(a, "limit", 0); n > 0 {
 					if n > noticeMaxListed {
 						n = noticeMaxListed
 					}
 					params["limit"] = int(n)
 				}
-				return noticeCall(s, a, "notice.list", params)
+				listed, err := noticeCall(s, a, "notice.list", params)
+				if err == nil && boolArg(a, "closed") && !allEnded(listed) {
+					return "", errors.New("this host's server is too old to list closed questions")
+				}
+				return listed, err
 			},
 		},
 	}
+}
+
+// allEnded: every notice of a reply says how it ended. A server from before {closed} lists the open ones instead.
+func allEnded(listed string) bool {
+	var reply struct {
+		Notices []noticeWire `json:"notices"`
+	}
+	if json.Unmarshal([]byte(listed), &reply) != nil {
+		return false
+	}
+	for _, n := range reply.Notices {
+		if n.Ended == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func noticeCall(s *mcpServer, a map[string]any, method string, params map[string]any) (string, error) {
@@ -263,8 +290,45 @@ func noticeWait(c *Client, id string, seconds float64) (string, error) {
 	return string(r), nil
 }
 
+var noticeQuestionFields = []string{"options", "recommended", "multiple", "free_text", "freeText"}
+
+// noticeQuestionFieldFor names the field meant by some that are often sent instead.
+var noticeQuestionFieldFor = map[string]string{"choices": "options", "items": "options", "recommendation": "recommended",
+	"default": "recommended", "multi": "multiple", "allowOther": "free_text", "allow_other": "free_text", "text": "free_text"}
+
+// checkNoticeQuestionFields refuses a field a notice's question does not have, naming the right one: ignored, it left the
+// agent believing it was honoured.
+func checkNoticeQuestionFields(q map[string]any) error {
+	names := make([]string, 0, len(q))
+	for k := range q {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		switch {
+		case contains(noticeQuestionFields, k):
+			continue
+		case k == "optional" || k == "required" || k == "skippable":
+			return fmt.Errorf("unknown field %q in question: a notice asks one question, and the user may always dismiss it; "+
+				"to ask several with an optional one among them use interview_ask (required: false)", k)
+		case k == "title" || k == "question" || k == "prompt" || k == "body":
+			return fmt.Errorf("unknown field %q in question: the notice's own title is the question, and its body the context", k)
+		}
+		if right := nearestField(k, noticeQuestionFields, noticeQuestionFieldFor); right != "" {
+			return fmt.Errorf("unknown field %q in question: use %q", k, right)
+		}
+		return fmt.Errorf("unknown field %q in question: it takes options, recommended, multiple, free_text", k)
+	}
+	return nil
+}
+
 // questionArg reads an MCP question object ({options, recommended, multiple, free_text}).
 func questionArg(raw any) (*noticeQuestion, error) {
+	if m, ok := raw.(map[string]any); ok {
+		if err := checkNoticeQuestionFields(m); err != nil {
+			return nil, err
+		}
+	}
 	b, _ := json.Marshal(raw)
 	var in struct {
 		Options     []noticeOption  `json:"options"`

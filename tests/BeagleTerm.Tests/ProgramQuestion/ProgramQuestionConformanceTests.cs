@@ -348,11 +348,11 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
 
     /// <summary>bctl asks from a shell the agent ran it in; that shell ends at once, and the agent is who waits.</summary>
     [Fact]
-    public async Task ARoundTheAgentAsked_IsBoundToTheAgent_AndOutlivesItOnlyWhileItsConversationIsKnown()
+    public async Task ARoundTheAgentAsked_StaysWhileItsTerminalRuns_AndThenWhileItsQuestionsAreKept()
     {
-        var known = true;
+        var kept = new HashSet<string>();
+        _posts.Delivery.AwaitsResume = kept.Contains;
         _pq.AgentAsking = (_, asker) => asker == 501 ? 500 : null;
-        _pq.KnowsConversation = _ => known;
         _pids[500] = 1; _pids[501] = 1; _pids[777] = 1;
         async Task<string> Ask(int pid) =>
             Ok(await Call(new PqConnection(), "question.ask", Choice(extra: new { bind = "process", pid }))).GetProperty("id").GetString()!;
@@ -365,9 +365,47 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
         Assert.Equal("open", RoundState.Of(PostOf(agents)));
         Assert.Equal("owner-gone", RoundState.Of(PostOf(scripts)));
 
-        known = false;
+        // The terminal is gone, and this looks before anybody was told: its end is told first (ConversationFollow.KeepAsked).
+        _posts.Delivery.Ended = pid => kept.Add(pid);
+        _live.Remove("p-a");
+        _pq.Sweep();
+        Assert.Equal("open", RoundState.Of(PostOf(agents)));
+
+        _posts.Delivery.Ended = null;
+        kept.Clear();
         _pq.Sweep();
         Assert.Equal("owner-gone", RoundState.Of(PostOf(agents)));
+    }
+
+    /// <summary>Its questions stay open after an agent has quit to its shell; the next agent there is not refused for them.</summary>
+    [Fact]
+    public async Task RoundsOfAnAgentThatQuit_StayOpen_AndLeaveTheNextOneItsPlaces()
+    {
+        _pq.AgentAsking = (_, asker) => asker;
+        _pids[500] = 1; _pids[600] = 1;
+        async Task<JsonElement> Ask(int pid) => await Call(new PqConnection(), "question.ask", Choice(extra: new { bind = "process", pid }));
+        for (var i = 0; i < ProgramQuestionService.MaxOpenRounds; i++) Ok(await Ask(500));
+        Assert.Equal((-32005, "rate-limited"), Err(await Ask(600)));
+
+        _pids.Remove(500);
+        for (var i = 0; i < ProgramQuestionService.MaxOpenRounds; i++) Ok(await Ask(600));
+        Assert.Equal((-32005, "rate-limited"), Err(await Ask(600)));
+        _pq.Sweep();
+        Assert.Equal(2 * ProgramQuestionService.MaxOpenRounds, _posts.Store.List(filter: PostStore.StillWaits).Count);
+    }
+
+    /// <summary>The user forgets the project of an open round: whoever waits on it hears that it is over, then and afterwards.</summary>
+    [Fact]
+    public async Task ForgettingARound_EndsTheWaitOnIt()
+    {
+        var conn = new PqConnection();
+        var id = Ok(await Call(conn, "question.ask", Choice())).GetProperty("id").GetString()!;
+        var waiting = Call(conn, "question.wait", new { id });
+        Assert.False(waiting.IsCompleted);
+
+        Assert.Equal(1, _posts.Store.Forget([PostOf(id).Id]));
+
+        Assert.Equal("dismissed", Ok(await waiting).GetProperty("state").GetString());
     }
 
     [Fact]
@@ -387,6 +425,20 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
         await waiting;
         var fresh = Ok(await Call(conn, "question.ask", Choice("Third", new { key = "deploy-target" })));
         Assert.NotEqual(first.GetProperty("id").GetString(), fresh.GetProperty("id").GetString());
+    }
+
+    /// <summary>What the user put away was the question they saw: another one under its key is new to them, the same one again is not.</summary>
+    [Fact]
+    public async Task TheSameKey_WithAnotherQuestion_IsNewToTheUser()
+    {
+        var conn = new PqConnection();
+        var id = Ok(await Call(conn, "question.ask", Choice("First", new { key = "deploy-target" }))).GetProperty("id").GetString()!;
+        _posts.Store.MarkRead([PostOf(id).Id], null, clear: true);
+        Ok(await Call(conn, "question.ask", Choice("First", new { key = "deploy-target" })));
+        Assert.True(_posts.Store.Cleared(PostOf(id)));
+        Ok(await Call(conn, "question.ask", Choice("Second", new { key = "deploy-target" })));
+        Assert.False(_posts.Store.Cleared(PostOf(id)));
+        Assert.Null(PostOf(id).ReadAt);
     }
 
     [Fact]

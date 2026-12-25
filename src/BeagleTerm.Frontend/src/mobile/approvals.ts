@@ -68,6 +68,7 @@ const ANSWER_WORDS: Record<string, string> = {
   gone: 'This card is no longer open.',
   answered: 'Already answered elsewhere.',
   invalid: 'That answer does not fit the question.',
+  'not-grantable': 'That is turned on at your computer, in Settings › Remote access.',
   unavailable: 'Your computer did not take the answer. Try again.',
   'rate-limited': 'Too many tries. Wait a minute.',
   'no-session': 'Signed out. Reload the page.'
@@ -139,6 +140,11 @@ export interface Approvals {
    * words, or null when the computer took the answer.
    */
   answerPrompt(ref: PromptRef, answer: { values: Record<string, string> } | { choices: number[] }): Promise<string | null>;
+  /**
+   * Turns one of this device's scopes on, with a fresh assertion bound to that scope; needs the approve scope, and the
+   * computer takes only `chats`. Must be called straight from the tap. Resolves to an error in words, or null once it is on.
+   */
+  turnOn(scope: string): Promise<string | null>;
 }
 
 /** A console prompt as the phone answers it: its id, and the host's route id (null for this computer). */
@@ -226,6 +232,10 @@ export function createApprovals(env: ApprovalsEnv = browserApprovalsEnv()): Appr
       const ask = { promptId: ref.promptId };
       // The secret rides only in the last request, beside the assertion that lets it through; nothing here keeps it.
       return verified('/api/prompt/challenge', ask, '/api/prompt/answer', { ...ask, ...answer });
+    },
+
+    async turnOn(scope) {
+      return verified('/api/scope/challenge', { scope }, '/api/scope/grant', { scope });
     }
   };
 
@@ -269,7 +279,7 @@ export function createApprovals(env: ApprovalsEnv = browserApprovalsEnv()): Appr
   }
 
   // A Face ID / fingerprint sheet in flight holds an automatic update off (`app-update.ts`).
-  return { ...approvals, register: held(approvals.register), answer: held(approvals.answer), answerPrompt: held(approvals.answerPrompt) };
+  return { ...approvals, register: held(approvals.register), answer: held(approvals.answer), answerPrompt: held(approvals.answerPrompt), turnOn: held(approvals.turnOn) };
 }
 
 function held<A extends unknown[], R>(fn: (...args: A) => Promise<R>): (...args: A) => Promise<R> {

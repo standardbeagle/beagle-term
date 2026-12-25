@@ -72,12 +72,15 @@
     desktopStore.dismissLostSession(sessionId);
   }
 
+  /** The press runs a command a second time, rather than opening a shell or going on with a conversation. */
+  const runsAgain = $derived(entry?.runsAgain?.(sessionId) ?? false);
+
   /** It ended with the computer: said in those words, and a shell is reopened rather than restarted. */
   const gone = $derived(reason === 'daemon-restarted' ? entry?.gone?.(sessionId) : undefined);
   const hostKey = $derived(hostKeyOfSessionManager(entry?.sessionManagerId ?? sessionManagerId));
   const text = $derived(!reason ? '' : gone
     ? [describeGone(gone, hostKey), entry?.detail].filter(Boolean).join(' ')
-    : describeLostSession(reason, entry?.detail, entry?.lostWith));
+    : describeLostSession(reason, entry?.detail, entry?.lostWith, runsAgain));
   /** The shell's folder is not there to open: the user names one, starting from the one it was in. */
   const folderMissing = $derived(gone?.shell === true && gone.folder !== undefined && gone.folder !== 'there');
 
@@ -121,8 +124,8 @@
 
   const restartLabel = $derived(gone?.shell
     ? (busy ? 'Reopening…' : needsCwd || folderMissing ? 'Reopen in…' : 'Reopen')
-    : gone ? (busy ? 'Starting…' : needsCwd ? 'Run it again in…' : 'Run it again')
-      : busy ? 'Restarting…' : needsCwd ? 'Restart in…' : 'Restart');
+    : gone ? (busy ? 'Starting…' : needsCwd ? 'Run again in…' : 'Run again')
+      : busy ? 'Restarting…' : needsCwd ? 'Restart in…' : runsAgain ? 'Run again' : 'Restart');
 
   /**
    * Runs the lost command again in this pane. The reporter's own act (it knows the command and

@@ -15,6 +15,7 @@ sealed class FeedPty : IPtyConnection
     private readonly MemoryStream _writes = new();
     private volatile bool _ended;
     private int _eof;
+    private long _fed, _taken, _read;
 
     /// <param name="pid">The OS pid it claims: 0 (none) unless the daemon is to look a process tree up under it,
     /// which the driver then fakes (<see cref="BeagleTerm.SessionServer.ManagedProcess.ProcessTable"/>).</param>
@@ -29,6 +30,8 @@ sealed class FeedPty : IPtyConnection
     public Stream WriterStream { get; }
     public int Pid { get; }
     public int ExitCode => 0;
+    /// <summary>Whether a live upgrade can stop the read loop (<see cref="BeagleTerm.SessionServer.ManagedProcess.FreezeAsync"/>).</summary>
+    public bool SupportsCancellableRead { get; init; }
 #pragma warning disable CS0067
     public event EventHandler<PtyExitedEventArgs>? ProcessExited;
 #pragma warning restore CS0067
@@ -36,9 +39,13 @@ sealed class FeedPty : IPtyConnection
     /// <summary>The program prints <paramref name="text"/>.</summary>
     public void Feed(string text)
     {
+        Interlocked.Increment(ref _fed);
         _queue.Enqueue(Encoding.UTF8.GetBytes(text));
         _ready.Release();
     }
+
+    /// <summary>The daemon came back for more after the last thing printed, so that is on its screen.</summary>
+    public bool IsRead => Interlocked.Read(ref _read) == Interlocked.Read(ref _fed);
 
     /// <summary>Everything the daemon has typed into this terminal.</summary>
     public string Typed
@@ -92,8 +99,10 @@ sealed class FeedPty : IPtyConnection
     {
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
         {
+            Interlocked.Exchange(ref pty._read, Interlocked.Read(ref pty._taken));
             await pty._ready.WaitAsync(ct);
             if (!pty._queue.TryDequeue(out var chunk) || chunk is null) return 0;
+            Interlocked.Increment(ref pty._taken);
             chunk.CopyTo(buffer);
             return chunk.Length;
         }

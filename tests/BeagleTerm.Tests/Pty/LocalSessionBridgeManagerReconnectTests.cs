@@ -39,8 +39,14 @@ public sealed class LocalSessionBridgeManagerReconnectTests
         public Task SendNotificationAsync(string method, object? @params = null,
             CancellationToken ct = default) => Task.CompletedTask;
 
+        public bool IsClosed { get; private set; }
+
+        /// <summary>As the real one: closed first, then said once, to whoever listens at that moment.</summary>
         public void RaiseDisconnected(string reason = "socket closed")
-            => Disconnected?.Invoke(this, new TransportDisconnectedEventArgs(reason));
+        {
+            IsClosed = true;
+            Disconnected?.Invoke(this, new TransportDisconnectedEventArgs(reason));
+        }
 
         public void Dispose()
         {
@@ -315,6 +321,86 @@ public sealed class LocalSessionBridgeManagerReconnectTests
 
         Assert.True(await WaitFor(() => Volatile.Read(ref built) == 3 && manager.IsAvailable), "nobody reconnected");
         Assert.True(await WaitFor(() => ReferenceEquals(Volatile.Read(ref announced), manager.CurrentBridge)), "the server that is there was never announced");
+    }
+
+    [Fact]
+    public async Task AServerLostAsAnOnDemandConnectFinishes_IsNotAnnouncedAsTheWayBack_AndTheNextOneIs()
+    {
+        var bridges = new[] { new FakeBridge(), new FakeBridge(), new FakeBridge() };
+        var built = 0;
+        using var manager = NewManager(_ => Task.FromResult<ISessionBridge?>(bridges[Math.Min(Interlocked.Increment(ref built), 3) - 1]));
+        Assert.True(await manager.TryInitializeAsync());
+        // A request connects the second one as the first is lost, before any loop has started; the second is lost as it is asked about.
+        manager.ReplacementConfirmer = new LosesItOnceAsked(n => n == 2, () => bridges[1].RaiseDisconnected());
+        var announced = new System.Collections.Concurrent.ConcurrentQueue<ISessionBridge>();
+        manager.BridgeReconnected += (_, e) => announced.Enqueue(e.NewBridge);
+
+        var asked = false;
+        manager.BridgeDropped += (_, _) =>
+        {
+            if (asked) return;
+            asked = true;
+            _ = Record.ExceptionAsync(() => manager.GetOrCreateBridgeAsync(new LocalTransportConfig())); // it may find none, or the third
+        };
+
+        bridges[0].RaiseDisconnected();
+
+        Assert.True(await WaitFor(() => announced.Contains(bridges[2])), "the server that is there was never announced");
+        Assert.Same(bridges[2], Assert.Single(announced));
+        Assert.Same(bridges[2], manager.CurrentBridge);
+    }
+
+    private static FakeBridge LostBeforeAnyoneListens()
+    {
+        var bridge = new FakeBridge();
+        bridge.RaiseDisconnected();
+        return bridge;
+    }
+
+    [Fact]
+    public async Task AServerLostBeforeItsBridgeIsListenedTo_IsReplaced_ForTheFirstConnect()
+    {
+        var dead = LostBeforeAnyoneListens();
+        var next = new FakeBridge();
+        var built = 0;
+        using var manager = NewManager(_ => Task.FromResult<ISessionBridge?>(Interlocked.Increment(ref built) == 1 ? dead : next));
+
+        Assert.Same(next, await manager.GetOrCreateBridgeAsync(new LocalTransportConfig()));
+        Assert.Equal(1, Volatile.Read(ref dead.Disposals));
+    }
+
+    [Fact]
+    public async Task AServerLostBeforeItsBridgeIsListenedTo_IsReplaced_ForAReconnect()
+    {
+        var first = new FakeBridge();
+        var dead = LostBeforeAnyoneListens();
+        var next = new FakeBridge();
+        var built = 0;
+        using var manager = NewManager(_ => Task.FromResult<ISessionBridge?>(
+            Interlocked.Increment(ref built) switch { 1 => first, 2 => dead, _ => next }));
+        Assert.True(await manager.TryInitializeAsync());
+        var announced = new System.Collections.Concurrent.ConcurrentQueue<ISessionBridge>();
+        manager.BridgeReconnected += (_, e) => announced.Enqueue(e.NewBridge);
+
+        first.RaiseDisconnected();
+
+        Assert.True(await WaitFor(() => announced.Contains(next)), "the window kept a dead bridge");
+        Assert.Same(next, manager.CurrentBridge);
+        Assert.Same(next, Assert.Single(announced)); // the dead one was never announced as the way back
+        Assert.Equal(1, Volatile.Read(ref dead.Disposals));
+    }
+
+    [Fact]
+    public async Task ServersThatAllGoAwayAsTheyAreConnected_AreGivenUpOn_AndNoDeadBridgeIsKept()
+    {
+        using var manager = NewManager(_ => Task.FromResult<ISessionBridge?>(LostBeforeAnyoneListens()));
+        var failed = 0;
+        manager.BridgeReconnectFailed += (_, _) => Interlocked.Increment(ref failed);
+
+        Assert.False(await manager.TryInitializeAsync());
+
+        Assert.True(await WaitFor(() => Volatile.Read(ref failed) >= 1), "the window was never told");
+        Assert.True(await WaitFor(() => !manager.IsAvailable), "a dead bridge was kept");
     }
 
     /// <summary>Loses the server <paramref name="times"/> times, waiting for its replacement in between (not after the last).</summary>

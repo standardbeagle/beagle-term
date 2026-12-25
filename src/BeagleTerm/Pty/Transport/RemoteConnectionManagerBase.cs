@@ -224,6 +224,21 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// <inheritdoc cref="ISessionBridgeManager.OlderServerAttached"/>
     public event EventHandler<OlderServerAttachedEventArgs>? OlderServerAttached;
 
+    /// <inheritdoc cref="ISessionBridgeManager.EarlyBuildAttached"/>
+    public event EventHandler<EarlyBuildAttachedEventArgs>? EarlyBuildAttached;
+
+    /// <inheritdoc cref="ISessionBridgeManager.EarlyBuilds"/>
+    public IReadOnlyDictionary<string, Utilities.EarlyBuildMark> EarlyBuilds => Connections
+        .Where(c => c.Value.EarlyBuild is not null && IsConnected(c.Value))
+        .ToDictionary(c => c.Key, c => c.Value.EarlyBuild!, StringComparer.Ordinal);
+
+    private void ReportEarlyBuild(string key, TConn connection)
+    {
+        if (connection.EarlyBuild is not { } mark) return;
+        try { EarlyBuildAttached?.Invoke(this, new EarlyBuildAttachedEventArgs(key, mark)); }
+        catch (Exception ex) { Console.Error.WriteLine($"[{LogPrefix}] EarlyBuildAttached handler failed for {key}: {ex.Message}"); }
+    }
+
     /// <summary>
     /// Keys whose NEXT connect has the version question approved, because the user asked for the
     /// replacement themselves (<see cref="ReplaceOlderServer"/>). Consumed by the connect it was
@@ -289,7 +304,11 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     _replaceApproved.TryRemove(key, out _);
                     _liveOnly.TryRemove(key, out _);
                 }
-                var now = Connections.TryGetValue(key, out var c) ? c.OlderServer : null;
+                Connections.TryGetValue(key, out var c);
+                // The host was marked to keep its early build while this upgrade waited: the connect left the server as it is.
+                if (c?.EarlyBuild is not null)
+                    return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Failed, "the host keeps an early build for now");
+                var now = c?.OlderServer;
                 if (now is null) return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Upgraded);
                 // Not upgraded: the old server is still there.
                 return new LiveUpgradeAttempt(now.LiveUpgradeRefused ? LiveUpgradeAttemptOutcome.Refused : LiveUpgradeAttemptOutcome.Failed,
@@ -389,8 +408,11 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// </summary>
     public ReplaceFlows Flows { get; set; } = ReplaceFlows.Default;
 
-    private Action<string?, int, int, bool> DrainReporter(string key) => (plan, working, needsInput, legacy) =>
-        Flows.Drain(key, plan, working, needsInput, legacy);
+    private Action<string?, int, int, bool> DrainReporter(string key, CancellationToken waiting) => (plan, working, needsInput, legacy) =>
+    {
+        // An answer read as the user kept the server is not a new drain (an older daemon's has no plan id to tell it by).
+        if (!waiting.IsCancellationRequested) Flows.Drain(key, plan, working, needsInput, legacy);
+    };
 
     /// <summary>
     /// Raises <see cref="OlderServerAttached"/> for a connection that just came up on an older server. A connect whose
@@ -454,7 +476,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 {
                     outcome = await ShutdownNegotiation.WaitUntilIdleAsync(
                         (m, a, t) => attached.SendRequestAsync(m, a, t), "replaced by a newer build", null, Log, cts.Token,
-                        onDrain: DrainReporter(connectionKey), liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled).ConfigureAwait(false);
+                        onDrain: DrainReporter(connectionKey, cts.Token), liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
                 catch (Exception ex) { Log($"waiting for idle failed: {ex.Message}"); outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
@@ -530,7 +552,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             {
                 outcome = await ShutdownNegotiation.ResumeUntilIdleAsync((m, a, t) => attached.SendRequestAsync(m, a, t), null,
                     m => Console.Error.WriteLine($"[{LogPrefix}] {connectionKey}: {m}"), cts.Token,
-                    onDrain: DrainReporter(connectionKey)).ConfigureAwait(false);
+                    onDrain: DrainReporter(connectionKey, cts.Token)).ConfigureAwait(false);
             }
             catch (Exception) { outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
             if (outcome is null)
@@ -599,7 +621,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             try { cts!.Cancel(); } catch (ObjectDisposedException) { }
         }
         // Held work starts on the old daemon: its plan is being cancelled below (a held request that races the cancel is
-        // refused once more, and looks again on its next retry).
+        // refused once more, and looks again soon: ReplaceFlows.RetryAfterEnd).
         Flows.Cancel(connectionKey);
         if (!owned) return waited;
         // The daemon's plan goes too, whoever started it (a wait this GUI lost on a restart is still the daemon's).
@@ -735,7 +757,21 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     {
         ReleaseUserDetach(connectionKey);
         CancelConnect(connectionKey);
-        return AskedFor(connectionKey);
+        if (AskedFor(connectionKey)) return true;
+        SayConnectedIfSo(connectionKey);
+        return false;
+    }
+
+    /// <summary>
+    /// Says Connected again for a host that is. The caller's connect finds that connection and raises nothing, so a tab
+    /// that had missed the word kept showing "reconnecting" however often the user pressed Reconnect.
+    /// </summary>
+    private void SayConnectedIfSo(string key)
+    {
+        // Under the gate a drop's new loop and a Disconnect speak under: either comes after this, or is seen here.
+        lock (_sayGate)
+            if (!IsDisposed && !IsDetachedByUser(key) && Connections.TryGetValue(key, out var live) && IsUsable(live))
+                RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(key, ConnectionStateKind.Connected));
     }
 
     /// <summary>
@@ -833,6 +869,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         var heldBefore = _userDetached.ContainsKey(connectionKey);
         var id = string.IsNullOrEmpty(disconnectId) ? Guid.NewGuid().ToString("N") : disconnectId;
         _userDetached[connectionKey] = id;
+        HeldForTests?.Invoke();
         var served = _configs.ContainsKey(connectionKey);
         served |= CancelConnect(connectionKey);
         served |= CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
@@ -849,10 +886,27 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         // "reconnecting" forever with nothing reconnecting it.
         TraceDisconnect("connection_state",
             new { connectionKey, state = nameof(ConnectionStateKind.Disconnected), source = "disconnect" });
-        RaiseConnectionStateChanged(
-            new ConnectionStateChangedEventArgs(connectionKey, ConnectionStateKind.Disconnected, disconnectId: id));
+        // Not for a host that a Reconnect brought back while this was on its way here. One it is still bringing back is
+        // not connected, and how that ends may never be said (the cancel above can have ended it), so this is.
+        lock (_sayGate)
+        {
+            var overtaken = served && !(_userDetached.TryGetValue(connectionKey, out var held) && held == id);
+            if (!overtaken || !(Connections.TryGetValue(connectionKey, out var live) && IsUsable(live)))
+            {
+                if (overtaken) _saidOverConnect[connectionKey] = 0;
+                RaiseConnectionStateChanged(
+                    new ConnectionStateChangedEventArgs(connectionKey, ConnectionStateKind.Disconnected, disconnectId: id));
+            }
+        }
         Console.Error.WriteLine($"[{LogPrefix}] Intentionally disconnected {connectionKey}");
     }
+
+    /// <summary>Called by a Disconnect that holds the key and has not cancelled anything yet. Tests park it here.</summary>
+    internal Action? HeldForTests { get; set; }
+
+    // Hosts a Disconnect called disconnected although the user had come back. A connect says Connected before it is in the
+    // registry, so that word can have come first: the connect says it again once it is there. Written under _sayGate.
+    private readonly ConcurrentDictionary<string, byte> _saidOverConnect = new();
 
     private static void TraceDisconnect(string name, object fields)
     {
@@ -927,6 +981,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     // The loop whose states count for a key: from its start until it ends, is replaced, or the user leaves the host.
     // A loop that was only told to stop keeps its word: Failed, or Connected when it had already succeeded.
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _speaker = new();
+
+    // Which loop a task in ReconnectTasks stands for, for as long as it is there.
+    private readonly ConcurrentDictionary<Task, CancellationTokenSource> _loopOf = new();
 
     // Makes "does this loop still speak for the key?" and the state it raises one step, against whoever takes the key
     // from it. They used to be two: a loop that had looked, and was overtaken by all of "Reconnect now" before it
@@ -1186,7 +1243,6 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     {
         ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_reconnectCts)
             .Remove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
-        _cancelVerdicts.TryRemove(cts, out _);
         cts.Dispose();
     }
 
@@ -1408,9 +1464,12 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 {
                     case PublishOutcome.Published:
                         published = true;
+                        lock (_sayGate) // a Disconnect at its last step either sees this connection or has left its mark
+                            if (_saidOverConnect.TryRemove(key, out _)) SayConnectedIfSo(key);
                         OnConnectionEstablished(key, config, connection);
                         RaiseBridgeConnected(config, connection);
                         ReportOlderServer(key, connection); // after Connected: the tab shows it until the next state
+                        ReportEarlyBuild(key, connection);
                         return connection;
 
                     case PublishOutcome.Cancelled:
@@ -1773,7 +1832,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     private readonly ConditionalWeakTable<TaskCompletionSource<Exception?>, TaskCompletionSource<Exception?>> _handedOver = new();
 
     /// <summary>
-    /// Takes an ending loop out of reach of a supersede, and takes the hand-over one recorded for it, in one step under
+    /// Takes an ending loop out of reach: from here a drop starts a loop of its own instead of deferring to this one (its
+    /// finishing mark used to go first, and a drop between that and the task's removal started nothing), and a supersede
+    /// finds nothing to replace. Takes the hand-over one recorded for it, in one step under
     /// the gate <see cref="StartReconnect"/> records under. A supersede then either landed first, and its hand-over is
     /// taken here, or finds no CTS to replace and records nothing. They were two steps: the take, then the CTS's removal
     /// in <see cref="OnReconnectLoopEnded"/>, and a "Reconnect now" landing between them recorded a hand-over nothing
@@ -1783,6 +1844,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     {
         lock (_reconnectGate)
         {
+            TakeFinishingMark(key, cts);
             ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_speaker)
                 .Remove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
             ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_reconnectCts)
@@ -1846,9 +1908,12 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             if (_userDetached.ContainsKey(key))
             {
                 left = true;
-                // A loop still running has been cancelled, and tells the waiters itself.
+                // A loop the disconnect took, or is about to take, tells the waiters itself. One that was replaced, or
+                // has ended, says nothing more.
                 if (ReconnectTasks.TryGetValue(key, out var running) && !running.IsCompleted
-                    && !_finishingReconnects.ContainsKey(key)) return false;
+                    && !_finishingReconnects.ContainsKey(key)
+                    && (_speaker.ContainsKey(key)
+                        || (_loopOf.TryGetValue(running, out var loop) && IsReconnectAbandoned(key, loop)))) return false;
             }
 
             while (!left)
@@ -1870,6 +1935,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     try
                     {
                         cts = CreateReconnectCts(key);
+                        _loopOf[self] = cts;
                         // Joinable from the moment it is published: whoever waited on the loop it replaces comes here.
                         _nextAttempt[key] = first;
                         if (superseded is not null) _successorOf[superseded] = first;
@@ -1889,9 +1955,10 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 if (ReconnectTasks.TryGetValue(key, out var existing)
                     && !existing.IsCompleted
                     && !_finishingReconnects.TryRemove(key, out _)
+                    && _speaker.ContainsKey(key)
                     && !supersede)
                 {
-                    break; // a live loop owns this key
+                    break; // a live loop owns this key; one that was taken from it, or has retired, does not
                 }
 
                 if (existing is not null)
@@ -1933,8 +2000,13 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             {
                 // Remove THIS entry only. A loop started after this one was marked finishing
                 // owns the key now, and a by-key removal would evict it.
-                ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
-                    .Remove(new KeyValuePair<string, Task>(key, self));
+                lock (_reconnectGate)
+                {
+                    ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
+                        .Remove(new KeyValuePair<string, Task>(key, self));
+                    _loopOf.TryRemove(self, out _);
+                    _cancelVerdicts.TryRemove(loopCts, out _); // kept until now: a disconnect asks why this loop ended
+                }
                 done.TrySetResult();
             }
         }
@@ -2010,8 +2082,15 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 if (attempt > 1 || next is null)
                 {
                     SettleAttempt(null);
+                    var last = next;
                     next = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    _nextAttempt[key] = next;
+                    // Never over a successor's: whoever joined that one would find nothing to wait on when this loop
+                    // ends, and connect by itself, out of reach of "Stop trying".
+                    lock (_reconnectGate)
+                        if (_speaker.TryGetValue(key, out var speaking) && ReferenceEquals(speaking, cts)) _nextAttempt[key] = next;
+                        else if (last is not null)
+                            ((ICollection<KeyValuePair<string, TaskCompletionSource<Exception?>>>)_nextAttempt)
+                                .Remove(new KeyValuePair<string, TaskCompletionSource<Exception?>>(key, last)); // settled: nobody's next
                 }
 
                 OnReconnectAttemptStarting(key, attempt);
@@ -2126,6 +2205,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     break;
                 }
                 ReportOlderServer(key, reconnected);
+                ReportEarlyBuild(key, reconnected);
                 RaiseBridgeConnected(config, reconnected);
                 OnReconnected(key, reconnected);
                 // A host that was being replaced is back on its new server: the flow continues (a no-op otherwise).
@@ -2167,7 +2247,6 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         finally
         {
             LeaveAway(key, cts);
-            TakeFinishingMark(key, cts);
             // Release anyone still waiting on an attempt this loop will never make. By value: a
             // successor loop may already have registered its own.
             // A replaced loop hands them to its successor first, so they follow it rather than look for it: it may be gone

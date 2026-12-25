@@ -2,6 +2,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 using Daemon = BeagleTerm.SessionServer.SessionServer;
 
@@ -86,6 +87,7 @@ public sealed partial class ClaudeChatQueueIntegrationTests
             await RestAsync(server, client, thread);
 
             Assert.False(Exited(client, thread), "a rest is not the chat's end");
+            Assert.Equal(thread, Assert.Single(server.ProjectWorkForTests.Resting()));
 
             await QueueAsync(client, thread, "add", "one more thing");
             await UntilAsync(() => Output(client, thread).Contains("Echo: one more thing"), "the answer after the rest");
@@ -157,14 +159,73 @@ public sealed partial class ClaudeChatQueueIntegrationTests
             await RestAsync(server, client, thread);
             var capacity = new NoBooking();
             slots.Capacity = capacity;
+            // "Not at once" is 15 seconds, and a loaded machine can take longer than that over the steps below.
+            var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+            server.ProcessHandlerForTests.ActivityClock = clock;
 
             await QueueAsync(client, thread, "add", "one more thing");
             await UntilAsync(() => LastQueue(client, thread) is { } q
                 && q.GetProperty("paused").GetString() == ChatQueuePauses.NoRoom, "the reason it waits");
             await UntilAsync(() => slots.ThreadCount == 0, "the slot it could not use");
             server.ProcessHandlerForTests.RetryWaitingThreads();
-            Assert.Equal(1, capacity.Asked);
+            // A refused try passes through Waking, and the freed slot starts one in the background too.
+            await UntilAsync(() => server.ProcessHandlerForTests.ThreadRestsForTest.PhaseOf(thread) == ClaudeRestPhase.Resting,
+                "the refused try to be over");
+            Assert.Equal(1, Volatile.Read(ref capacity.Asked));
             Assert.Equal("one more thing", LastQueue(client, thread)!.Value.GetProperty("items")[0].GetProperty("text").GetString());
+
+            clock.Advance(TimeSpan.FromSeconds(16));
+            server.ProcessHandlerForTests.RetryWaitingThreads();
+            await UntilAsync(() => Volatile.Read(ref capacity.Asked) == 2, "the next try, once its time has come");
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    /// <summary>Room for everyone; the server is told to end while a start books it.</summary>
+    private sealed class EndsWhileBooking(Action ends) : IBacklogCapacity
+    {
+        public string Name => "fake";
+        public BacklogRoom Check(BacklogItem item) => new(BacklogRoom.Free, null);
+        public Task<IBacklogGrant?> AcquireAsync(BacklogItem item, CancellationToken ct)
+        {
+            ends();
+            return Task.FromResult<IBacklogGrant?>(null);
+        }
+    }
+
+    /// <summary>
+    /// A server that is ending kills what it starts, and a message handed to that CLI is gone with it. The thread stays at rest
+    /// and keeps its message for the next server, whether the end came before it had a slot or after.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEndingServer_WakesNoThread_AndKeepsItsMessage(bool toldAfterTheSlot)
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var slots = Assert.IsType<BacklogService>(server.ProcessHandlerForTests.ThreadSlots);
+            var thread = (await StartThreadAsync(client, claude!)).Id;
+            await RestAsync(server, client, thread);
+            var starts = 0;
+            server.ProcessHandlerForTests.BeforeWakeSpawnForTest = () => Interlocked.Increment(ref starts);
+            var ends = !toldAfterTheSlot;
+            slots.ServerEnds = () => Volatile.Read(ref ends);
+            slots.Capacity = new EndsWhileBooking(() => Volatile.Write(ref ends, true));
+
+            await QueueAsync(client, thread, "add", "one more thing");
+            await UntilAsync(() => LastQueue(client, thread) is { } q && Paused(q) == BacklogService.ServerEndsText, "the reason it waits");
+            await UntilAsync(() => slots.ThreadCount == 0, "the slot it could not use");
+            server.ProcessHandlerForTests.RetryWaitingThreads();
+            // The slot that came back has the server look again too, at a moment of its own.
+            await UntilAsync(() => server.ProcessHandlerForTests.ThreadRestsForTest.PhaseOf(thread) == ClaudeRestPhase.Resting, "the thread at rest");
+            Assert.Equal(0, Volatile.Read(ref starts));
+            Assert.Equal("one more thing", LastQueue(client, thread)!.Value.GetProperty("items")[0].GetProperty("text").GetString());
+            Assert.Equal(["something else"], Sent(client, thread));
         }
         finally { await server.DisposeAsync(); }
     }
