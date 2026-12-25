@@ -392,6 +392,8 @@ the backlog is on none). When the window cannot, `whyNotShown` says why beside t
 
 **Next days** (`lib/components/plan/NextDays.svelte`, sidebar, Projects) is BeagleTerm's own backlog across projects
 and hosts, with the machines' runs and the AI accounts beside it. A project's page has the same lists for that project.
+An account that two hosts are signed in to is one row, by its newest reading: same provider, same name, and limits that refill at the
+same moments. Where that is not shown, both stay and each names its host (`mergeAccounts`).
 `WorkLists` draws both: what runs, what is ready to run in the order it starts, and what is entered with the reason it is
 not ready, in the daemon's words ([READY.md](../design/backlog/READY.md)). A row offers what applies now: Start now,
 Answer, Plan now, Terminal, Try again. The detail beside it has the plan, its questions, what planning used, the lease
@@ -425,7 +427,8 @@ taking a piece off have an Undo instead of a question. Next days says which goal
 that both answers carry.
 
 `stores/project-goals.svelte.ts` holds the list and every change, `utils/plan-goals.ts` groups the pieces and words the rest.
-How far a goal is counts its pieces that are no longer open, and only for projects whose open pieces were all listed. Pieces
+How far a goal is counts its pieces that are no longer open, and only for projects whose open pieces were all listed. No daemon
+says how such a piece ended, so the page says "1 of 3 pieces done or dropped", and "0 of 3 pieces done" while all are open. Pieces
 without a time are named before the time of the others, so no date hides them. A change goes to one host: for a piece the one
 whose `goalChoice` is shown, for a new goal this computer, or the piece's host when it is made there. `changed` means that
 nothing was made: the page shows the goal or the choice as it is now and why. A failed change stays in sight until the next try.

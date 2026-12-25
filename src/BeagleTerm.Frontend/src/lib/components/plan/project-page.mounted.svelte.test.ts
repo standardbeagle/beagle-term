@@ -127,7 +127,7 @@ describe('a project', () => {
       ['Spring release', ['Load test the new sign-in']], ['Sign-in without passwords', ['Move sign-in to passkeys', 'Rate limits per customer']]]);
     expect(titles(one('[data-testid="goal-none"]')!)).toEqual(['Faster first sign-in']);
     // The other project's piece of that goal is not counted here.
-    expect(words(one('[data-testid="goal-head"] p'))).toBe('11 Mar. 0 of 1 piece no longer open.');
+    expect(words(one('[data-testid="goal-head"] p'))).toBe('11 Mar, 0 of 1 piece done');
   });
 
   it('is one list without a goal in it', async () => {

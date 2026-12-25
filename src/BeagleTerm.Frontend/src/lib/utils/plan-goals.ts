@@ -186,11 +186,11 @@ export function goalProgress(g: GoalGroup, whole: ReadonlySet<string>): GoalProg
 export const wholeProjects = (projects: PlanProject[], silent: ReadonlySet<string>): Set<string> =>
   new Set(projects.filter((p) => p.piecesTotal <= p.pieces.length && !p.counts.atLeast.includes('piecesTotal') && p.parts.every((x) => !silent.has(x.hostKey))).map((p) => p.key));
 
-/** "2 of 5 no longer open". The daemons say what is open, and not how the rest ended. */
+/** "0 of 5 pieces done". The daemons say what is open, and not how the rest ended: a closed one may have been dropped. */
 export function progressWords(p: GoalProgress): string {
   if (p.total === 0) return 'Nothing is under it yet';
-  const words = p.closed === p.total ? (p.total === 1 ? 'Its one piece is no longer open' : `None of its ${count(p.total)} pieces is open any more`)
-    : `${count(p.closed)} of ${plural(p.total, 'piece', 'pieces')} no longer open`;
+  const words = p.closed === p.total ? (p.total === 1 ? 'Its one piece is done or dropped' : `All ${count(p.total)} pieces done or dropped`)
+    : `${count(p.closed)} of ${plural(p.total, 'piece', 'pieces')} done${p.closed > 0 ? ' or dropped' : ''}`;
   return p.unsure > 0 ? `${words}, ${count(p.unsure)} not known now` : words;
 }
 

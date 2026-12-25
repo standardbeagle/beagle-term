@@ -95,9 +95,9 @@ describe('how far a goal is', () => {
   it('counts what is no longer open, and what cannot be known', () => {
     const g = groupOf(a, [under(a, 'branch:x')], ['branch:x', 'branch:y', 'item:z']);
     expect(goalProgress(g, whole)).toEqual({ total: 3, closed: 2, unsure: 0 });
-    expect(progressWords(goalProgress(g, whole))).toBe('2 of 3 pieces no longer open');
+    expect(progressWords(goalProgress(g, whole))).toBe('2 of 3 pieces done or dropped');
     expect(goalProgress(g, new Set())).toEqual({ total: 3, closed: 0, unsure: 2 });
-    expect(progressWords(goalProgress(g, new Set()))).toBe('0 of 3 pieces no longer open, 2 not known now');
+    expect(progressWords(goalProgress(g, new Set()))).toBe('0 of 3 pieces done, 2 not known now');
   });
 
   it('knows a piece by its backlog item and by the choice too', () => {
@@ -151,7 +151,8 @@ describe('how far a goal is', () => {
     const [none, closed] = [groupOf(a, []), groupOf(a, [], ['branch:x'])];
     expect(progressWords(goalProgress(none, whole))).toBe('Nothing is under it yet');
     expect(goalWhen(none, goalProgress(none, whole), NOW).main).toBe('No time yet');
-    expect(progressWords(goalProgress(closed, whole))).toBe('Its one piece is no longer open');
+    expect(progressWords(goalProgress(closed, whole))).toBe('Its one piece is done or dropped');
+    expect(progressWords({ total: 3, closed: 3, unsure: 0 })).toBe('All 3 pieces done or dropped');
     expect(goalWhen(closed, goalProgress(closed, whole), NOW).main).toBe('Nothing is open');
   });
 });

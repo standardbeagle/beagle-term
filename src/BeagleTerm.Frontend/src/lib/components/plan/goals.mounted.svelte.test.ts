@@ -105,7 +105,7 @@ describe('All projects by goal', () => {
     expect([...first.querySelectorAll('.title')].map(words)).toEqual(['Load test the new sign-in', 'Compress old snapshots']);
     expect([...first.querySelectorAll(id('piece-under'))].map(words)).toEqual(['orchard-api', 'tidepool']);
     // The piece without a time comes before the time of the others, so none hides it.
-    expect(words(at('goal-head'))).toMatch(/^Spring release 11 Mar\. 0 of 2 pieces no longer open\. 1 piece has no time yet the other /);
+    expect(words(at('goal-head'))).toMatch(/^Spring release 11 Mar, 0 of 2 pieces done 1 piece has no time yet the other /);
     expect(words(at('goal-none'))).toMatch(/^No goal set/);
     press(at('goals-done'));
     expect(all(`${id('goal-group')} h3`).map(words)).toContain('The first page in under a second');
@@ -124,7 +124,7 @@ describe('All projects by goal', () => {
     await submit();
     expect(changes().map((a) => [a.type, a.payload])).toEqual([['goal:create', { hostKey: 'local', title: 'Beta', dueOn: '2026-04-02' }]]);
     expect(words(at('plan-detail'))).toContain('Beta');
-    expect(words(at('goal-day-text'))).toBe('2 Apr.');
+    expect(words(at('goal-day-text'))).toBe('2 Apr');
   });
 
   it('never takes goals that could not be read for none', async () => {
