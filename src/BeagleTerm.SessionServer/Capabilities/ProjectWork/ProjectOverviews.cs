@@ -38,7 +38,7 @@ internal static class ProjectOverviews
             read ? github!.PullRequestsTotal : null,
             read && github!.PullRequestsTotal <= github.PullRequests.Count ? github.PullRequests.Count(p => p.Draft) : null,
             read ? github!.IssuesTotal : null, tasks?.ReadAt is not null ? tasks.Total : null,
-            late) { AtLeast = AtLeastOf(project, late) };
+            late) { AtLeast = AtLeastOf(project, late, pieces.Any(p => p.Late?.State == WorkLateStates.NoBasis)) };
         var prs = (github?.PullRequests ?? []).ToDictionary(p => p.Number);
         return new ProjectOverview(project.Entry.Key, project.Entry.Name, github?.Url ?? PageOf(project.Entry.OriginUrl),
             new OverviewSource(github?.State, github?.Text, github?.ReadAt, github?.ResumesAt), new OverviewSource(tasks?.State, tasks?.Text, tasks?.ReadAt),
@@ -52,11 +52,11 @@ internal static class ProjectOverviews
     private static int RankOf(string state) => state == WorkStageStates.WaitsForUser ? 0 : WorkStages.IsUnderWay(state) ? 1 : state == WorkStageStates.Queued ? 2 : 3;
 
     /// <summary>The counts that are the least there is; null when there are none.</summary>
-    private static IReadOnlyList<string>? AtLeastOf(HostWork.Project project, int? late)
+    private static IReadOnlyList<string>? AtLeastOf(HostWork.Project project, int? late, bool someNotJudged)
     {
         var names = new List<string>();
         if (project.PullRequestsCut) names.AddRange(["forAgents", "running", "unattended", "piecesTotal"]);
-        if (project.PullRequestsCut && late is not null) names.Add("late");
+        if ((project.PullRequestsCut || someNotJudged) && late is not null) names.Add("late");
         if (project.GitHub is { Partial: true, ReadAt: not null }) names.AddRange(["pullRequests", "issues"]);
         if (project.Tasks is { More: true, ReadAt: not null }) names.Add("tasks");
         return names.Count == 0 ? null : names;
