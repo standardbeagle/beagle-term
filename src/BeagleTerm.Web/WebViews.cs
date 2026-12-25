@@ -173,14 +173,9 @@ internal sealed class WebViews : IDisposable
             HostFileStream content;
             if (version.Content.CanResume)
             {
-                try { content = part.From < part.End ? await version.Content.ResumeAsync(part.From, part.End, stop.Token).ConfigureAwait(false) : version.Content; }
-                catch (FileDownloadException ex) when (ex.Reason == FileDownloadFailure.Changed)
-                {
-                    // A link is for one version, on every connection: a browser that names none would put parts of the new file to
-                    // those it has of the old one. The page opens the file again.
-                    End([v]);
-                    return Gone;
-                }
+                content = part.From < part.End
+                    ? await version.Content.ResumeAsync(part.From, part.End, stop.Token, oneVersion: true).ConfigureAwait(false)
+                    : version.Content;
             }
             else
             {
@@ -235,6 +230,9 @@ internal sealed class WebViews : IDisposable
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             if (ex is not (OperationCanceledException or IOException or FileDownloadException)) LogFailure("failed", ex);
+            // A link is for one version, on every connection: a browser that names none would put parts of the new file to those it
+            // has of the old one. The page opens the file again.
+            if (ex is FileDownloadException { Reason: FileDownloadFailure.Changed }) End([v]);
             if (answering)
             {
                 // Its length was promised: the browser must not take a part for the whole.

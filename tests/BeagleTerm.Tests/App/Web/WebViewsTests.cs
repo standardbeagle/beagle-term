@@ -237,19 +237,24 @@ public sealed class WebViewsTests : IAsyncLifetime
         Assert.Equal(Bytes(100, 200, 7), await Read(part));
     }
 
-    [Fact]
-    public async Task AFileThatChangesWhileItIsSent_BreaksTheConnection()
+    /// <summary>Longer is no exception, unlike in a download: a file written anew in place and longer looks like one that grew.</summary>
+    [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    public async Task AFileThatChangesWhileItIsSent_BreaksTheConnection(int slicesAfter)
     {
         _length = 3 * Slice;
         var cookie = SignIn();
         var (_, link) = await Begin(cookie);
         _answer = offset =>
         {
-            if (offset >= Slice) _version = "v2";
+            if (offset >= Slice) (_version, _length) = ("v2", slicesAfter * Slice);
             return Task.FromResult<HostFileSlice?>(null);
         };
         using var response = await Get(link, cookie);
         await AssertBroken(response);
+        using var next = await Get(link, cookie, "bytes=0-9");
+        Assert.Equal(HttpStatusCode.Gone, next.StatusCode);
     }
 
     [Fact]
