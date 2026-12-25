@@ -683,6 +683,27 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         Assert.Equal(["new-chat:next"], OnDisk());
     }
 
+    /// <summary>A chat restarted a second time: the file its first restart wrote is now the only copy.</summary>
+    [Fact]
+    public async Task ARestartedChat_RestartedAgain_KeepsTheFileOfTheLastRestart()
+    {
+        var (svc, inTheWay) = await RestartedButNotSaved(contextRestored: false);
+        using var _ = svc;
+        Directory.Delete(inTheWay);
+        await SavedLater(svc, "new-chat");
+        Assert.Equal(["new-chat:next"], OnDisk());
+
+        inTheWay = BlockWrites("third-chat");
+        await svc.AdoptAsync("third-chat", "new-chat", contextRestored: false);
+        Assert.True(svc.IsBehindForTests("third-chat"));
+        await svc.ForgetAsync("new-chat");
+        Assert.Equal(["new-chat:next"], OnDisk());
+
+        Directory.Delete(inTheWay);
+        await SavedLater(svc, "third-chat");
+        Assert.Equal(["third-chat:next"], OnDisk());
+    }
+
     /// <summary>Closing the chat itself ends every file it has.</summary>
     [Fact]
     public async Task ClosingTheNewChat_EndsTheOldFileToo()
