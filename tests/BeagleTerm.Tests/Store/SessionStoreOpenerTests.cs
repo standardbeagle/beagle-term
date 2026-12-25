@@ -1,4 +1,5 @@
 using BeagleTerm.Store;
+using BeagleTerm.Tests.Fixtures;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Data.Sqlite;
 using Xunit;
