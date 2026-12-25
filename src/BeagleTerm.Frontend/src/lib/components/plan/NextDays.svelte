@@ -153,7 +153,9 @@
 
 <style>
   /* The page's columns: mark, work, what can be done, time, when. */
-  .days { --col-gap: 12px; --day-cols: 1.7em minmax(12em, 1.2fr) 13.5em minmax(12em, 1.5fr) 14em; }
+  .days { --col-gap: 12px; --acts: 13.5em; --day-cols: 1.7em minmax(12em, 1.2fr) var(--acts) minmax(12em, 1.5fr) 14em; }
+  /* Three buttons with room for a finger: their padding and gaps do not grow with the text (WorkRow). */
+  :global([data-input-mode='touch']) .days { --acts: calc(8.5em + 76px); }
   h3 { margin: 0; font-size: 1em; font-weight: 650; }
   section { margin: 0 0 18px; }
   .sec { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; margin: 8px 0 4px; }
@@ -181,7 +183,7 @@
   :global([data-input-mode='touch']) summary { min-height: 44px; padding: 12px 0; }
   details ul { padding-left: 1.2em; list-style: disc; color: var(--text-muted); line-height: 1.5; }
 
-  @container plan-page (max-width: 88em) { .days { --col-gap: 9px; --day-cols: 1.7em minmax(11em, 1.2fr) 13.5em minmax(7em, 1fr) 12em; } }
+  @container plan-page (max-width: 88em) { .days { --col-gap: 9px; --day-cols: 1.7em minmax(11em, 1.2fr) var(--acts) minmax(7em, 1fr) 12em; } }
   @container plan-page (max-width: 53em) {
     .heads, .legend { display: none; }
     .account { grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 8px 0; }
