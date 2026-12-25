@@ -137,6 +137,7 @@ func init() {
 		{name: "edit", run: cmdEdit},
 		{name: "project", run: cmdProject},
 		{name: "machines", run: cmdMachines},
+		{name: "accounts", run: cmdAccounts},
 		{name: "docs", run: cmdDocs},
 		{name: "top", run: cmdTop},
 		{name: "interview", run: cmdInterview},
@@ -269,7 +270,8 @@ Usage:
   bctl op list [--running]     List operations the session server knows (works with the GUI closed)
   bctl op get <id>             Read one operation: state, exit code, output tail
   bctl op wait <id> [--timeout <s>]   Block until it ends; exit status is its exit code
-                                (124 still running, 125 unknown, 130 cancelled)
+                                (124 still running, 125 unknown, 130 cancelled,
+                                75 no place on the session server: the run goes on)
   bctl op cancel <id> [--force <clientId>|user]   Stop it; naming an agent holder to override, or asking the user
   bctl term list [--needs-input]       Live terminals on the daemon and their state (JSON)
   bctl term read <id> [--json]         The visible screen as plain text
@@ -328,8 +330,12 @@ Usage:
                                 its open issues, on GitHub, and its worktrack tasks, from one shared read
   bctl project attention [PROJECT [--refresh]] [--json]   What waits for the user, here or in one project, and what
                                 an agent should pick up (stuck pull requests, notices, quiet agents)
+  bctl project overview [--refresh] [--json]   Every project of this host: what waits, what is under way and how
+                                far it is, and what is likely to merge next
   bctl machines [--json]        The machines work can run on: what is free, what runs and waits there and
                                 when it is likely to end or start, and maintenance
+  bctl accounts [--json]        What each AI account has left of its limits, when that fills up again and
+                                whether it runs out before
   bctl docs [list|view|review] [<file|dir>]   Browse plans and dev docs beside this terminal and review them:
                                 Approve / Request changes is written back to the doc (bctl docs --help)
   bctl interview ask|wait|summary|done|close   Ask the user rounds of questions in a page beside this
@@ -402,5 +408,5 @@ func outputJSON(v any, pretty bool) {
 
 func fatal(msg string) {
 	fmt.Fprintf(os.Stderr, "bctl: %s\n", msg)
-	os.Exit(1)
+	os.Exit(exitStatusFor(msg))
 }

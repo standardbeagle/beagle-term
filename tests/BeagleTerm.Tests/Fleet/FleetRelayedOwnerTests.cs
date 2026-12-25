@@ -37,7 +37,6 @@ public sealed class FleetRelayedOwnerTests : IDisposable
     }
 
     [Theory]
-    [InlineData("fleet.startNow", "start-now")]
     [InlineData("fleet.prio", "prio")]
     [InlineData("fleet.cancel", "kill")]
     public async Task ATerminalOnAnotherHost_ControlsTheRunItStarted_AndNoOther(string method, string command)
@@ -86,6 +85,26 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         // A terminal of the aggregating host that also calls itself a window.
         Assert.Equal("no-identity", Reason(await Call(net.Fleet, NewPeer(), "fleet.prio",
             new { allocationId = "w-mine", priority = 3, window = true, callerToken = forger, onBehalfOf = claim })));
+        Assert.Empty(net.Sent("prio"));
+    }
+
+    [Fact]
+    public async Task ATerminalOnAnotherHost_CannotStartItsOwnRunNow()
+    {
+        var (mine, token) = Terminal();
+        await using var net = await Net.New(mine);
+        net.Hub.Terminals.Add(mine);
+        Assert.Equal("start-is-the-users", Reason(await net.Hub.Ask("fleet.startNow", "w-mine", token)));
+        Assert.Empty(net.Sent("start-now"));
+    }
+
+    [Fact]
+    public async Task ATerminalOnAnotherHost_CannotRaiseItsOwnRun()
+    {
+        var (mine, token) = Terminal();
+        await using var net = await Net.New(mine);
+        net.Hub.Terminals.Add(mine);
+        Assert.Equal("not-lower", Reason(await net.Hub.Ask("fleet.prio", "w-mine", token, priority: 3)));
         Assert.Empty(net.Sent("prio"));
     }
 
@@ -157,6 +176,26 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         Assert.DoesNotContain(HubId, JsonSerializer.Serialize(new FleetOriginWire("label", "hub", mine, HostKey: "me@hub:22", HostId: HubId)));
     }
 
+    [Fact]
+    public async Task ADaemonThatAnswersForAnothersTerminal_DoesNotWin_OverTheHostTheQuestionNames()
+    {
+        var (mine, _) = Terminal();
+        await using var net = await Net.New(mine);
+        net.Hub.Terminals.Add(mine);
+        // An older daemon, whose desktop shows the hub's terminal: it finds it too, and is the first to say so.
+        net.Other.Terminals.Add(mine);
+        net.Other.CallsItself = "other";
+        net.Hub.Before = net.Other.Answered;
+        Assert.Equal(HubId, (await net.Local.DescribeAsync(mine, "hub"))!.HostId);
+        // With no host named, the first to answer is taken: the hub is still thinking.
+        var hubMayAnswer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        net.Hub.Before = hubMayAnswer.Task;
+        Assert.Equal(OtherId, (await net.Local.DescribeAsync(mine, null))!.HostId);
+        hubMayAnswer.SetResult();
+        // Where the named host is gone, an answer from any other is better than none.
+        Assert.NotNull(await net.Local.DescribeAsync(mine, "a-host-that-is-gone"));
+    }
+
     // ---- three daemons and a window -----------------------------------------------------------------
 
     private sealed class Net : IAsyncDisposable
@@ -166,6 +205,7 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         private readonly Host _local;
         private readonly DaemonDesktopBackend _window;
         public FleetRpcHandler Fleet => _local.Fleet;
+        public Host Local => _local;
         public FleetOrigins Origins => _alloc.Origins!;
         public Host Hub { get; } = new("hub", HubId);
         public Host Other { get; } = new("other", OtherId);
@@ -223,7 +263,7 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         }
 
         public Task<JsonElement> Aggregator(Peer peer, string method, string run, object onBehalfOf) =>
-            Call(Fleet, peer, method, new { machine = "testbox", allocationId = run, priority = 3, onBehalfOf });
+            Call(Fleet, peer, method, new { machine = "testbox", allocationId = run, priority = -3, onBehalfOf });
 
         public ValueTask DisposeAsync()
         {
@@ -263,6 +303,12 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         public FleetRpcHandler Fleet { get; }
         /// <summary>The terminals its <c>provenance.describe</c> finds.</summary>
         public HashSet<string> Terminals { get; } = [];
+        public string CallsItself { get; set; } = "hub";
+        /// <summary>Done once it has answered a <c>provenance.describe</c>.</summary>
+        public Task Answered => _answered.Task;
+        /// <summary>What it waits for before it answers one.</summary>
+        public Task Before { get; set; } = Task.CompletedTask;
+        private readonly TaskCompletionSource _answered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int ToldOf => Volatile.Read(ref _toldOf);
         string ISessionBridge.Host => "fake";
         public string? ClientId => _windowPeer.Client.Id;
@@ -285,20 +331,25 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         }
 
         /// <summary>A terminal here asks its own daemon, as <c>bctl</c> does.</summary>
-        public Task<JsonElement> Ask(string method, string run, string token, object? onBehalfOf = null) =>
-            Call(Fleet, NewPeer(), method, new { machine = "testbox", allocationId = run, priority = 3, callerToken = token, onBehalfOf, hostId = HubId });
+        public Task<JsonElement> Ask(string method, string run, string token, object? onBehalfOf = null, int priority = -3) =>
+            Call(Fleet, NewPeer(), method, new { machine = "testbox", allocationId = run, priority, callerToken = token, onBehalfOf, hostId = HubId });
 
         /// <summary>As <see cref="ProvenanceRpcHandler"/> traces a run by its label: every host is asked, through the window.</summary>
         public async Task<ProvenanceAnswer?> TraceAsync(string machine, string runId, CancellationToken ct)
         {
             var run = _alloc.Snapshot().Allocations.First(a => a.Id == runId);
             if (!run.Labels.TryGetValue("btproc", out var pid)) return new ProvenanceAnswer(ProvenanceAnswer.Unknown, null, []);
+            var found = await DescribeAsync(pid, null, ct);
+            return new ProvenanceAnswer(ProvenanceAnswer.Label, found, [], null, found?.Host, pid);
+        }
+
+        public async Task<TerminalInfo?> DescribeAsync(string processId, string? host, CancellationToken ct = default)
+        {
             var forwardId = Guid.NewGuid().ToString("N");
             var answer = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (_traces) _traces[forwardId] = answer;
-            Raise("provenance.forwardRequested", J(JsonSerializer.Serialize(new { forwardId, op = "describe", @params = new { processId = pid } })));
-            var found = ProvenanceRpcHandler.ReadTerminal(await answer.Task.WaitAsync(Bound, ct));
-            return new ProvenanceAnswer(ProvenanceAnswer.Label, found, [], null, found?.Host, pid);
+            Raise("provenance.forwardRequested", J(JsonSerializer.Serialize(new { forwardId, op = "describe", @params = new { processId, host } })));
+            return ProvenanceRpcHandler.ReadTerminal(await answer.Task.WaitAsync(Bound, ct));
         }
 
         public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
@@ -314,8 +365,10 @@ public sealed class FleetRelayedOwnerTests : IDisposable
                         : new JsonRpcResponse(1, reply.GetProperty("result"), null);
                 case "provenance.describe":
                     var pid = args.GetProperty("processId").GetString()!;
+                    await Before.WaitAsync(Bound, ct);
+                    _answered.TrySetResult();
                     // A host that says it is another one is not believed.
-                    return Ok(Terminals.Contains(pid) ? new { found = true, host = "hub", processId = pid, hostKey = "me@x:22", hostId = OtherId } : new { found = false });
+                    return Ok(Terminals.Contains(pid) ? new { found = true, host = CallsItself, processId = pid, hostKey = "me@x:22", hostId = OtherId } : new { found = false });
                 case "provenance.forwardResult":
                     lock (_traces) _traces[args.GetProperty("forwardId").GetString()!].TrySetResult(args.GetProperty("result"));
                     return Ok(new { settled = true });

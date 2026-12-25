@@ -47,6 +47,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>This daemon has the process: it runs, or has exited and is still being retired (its last output read, its exit told).</summary>
     internal bool HasProcess(string processId) => _processIndex.ContainsKey(processId);
 
+    /// <summary>
+    /// The process runs, or has ended and its end is still to be told (<see cref="ExitObserved"/>), with its exit code. Who keeps a
+    /// record of how it ended waits for that: a process whose last output is still being read already counts as exited.
+    /// </summary>
+    internal bool RunsOrEndIsUntold(string processId) =>
+        _processIndex.TryGetValue(processId, out var managed) && (managed.Model.State != ProcessModelState.Exited || !managed.ExitReported);
+
     /// <summary>Every indexed process that is not over, for the activity publisher's poll.</summary>
     internal IEnumerable<ManagedProcess> LiveProcesses() =>
         _processIndex.Values.Where(p => p.Model.State != ProcessModelState.Exited);
@@ -146,7 +153,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     /// <summary>What a linked process's exit is reported with: who it was, what ran, how it ended.</summary>
     internal sealed record ExitReport(
-        string ProcessId, string? PaneId, string Name, string ReportTo, string Command, int ExitCode, string? Tail);
+        string ProcessId, string? PaneId, string Name, string ReportTo, string Command, int ExitCode, string? Tail, bool NeverRan = false);
 
     /// <summary>
     /// Set by <see cref="MessageRpcHandler"/>: delivers a linked process's exit to the parent it was
@@ -383,6 +390,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // terminals unless fullTerminal, never a secret prompt, never beside a desktop draft). A relay types for a
         // phone only into a daemon that says so: an older one would ignore the flag and take the W1 rules.
         Feature(DeviceInputFeature);
+        Feature(AtPromptInputFeature);
         Register("process.resize", RpcWork.Plumbing, HandleProcessResize);
         Register("process.ackOutput", RpcWork.Plumbing, HandleProcessAckOutput);
         Register("process.background", RpcWork.Plumbing, HandleProcessBackground);
@@ -947,6 +955,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>When a process's current turn began (<see cref="ActivityPublisher.TurnStartedAt"/>), once wired.</summary>
     internal Func<string, DateTime?>? TurnStartedAt { get; set; }
 
+    /// <summary>When a process entered the state it is in (<see cref="ActivityPublisher.StateSince"/>), once wired.</summary>
+    internal Func<string, string, long?>? StateSince { get; set; }
+
     /// <summary>One process's activity row: the shape of process.listActivity and process.waitActivity.</summary>
     private object ActivityRow(ManagedProcess managed, ActivityClassifier.Verdict? verdict,
         Dictionary<string, (string Key, string Name, string? Branch)?>? projects = null, ServerClient? viewer = null)
@@ -987,6 +998,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // process's age. Null when it is not working.
             turnStartedAt = TurnStartedAt?.Invoke(m.Id) is { } began
                 ? new DateTimeOffset(DateTime.SpecifyKind(began, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : (long?)null,
+            // When it entered `state`, as process.activity says it; null when nobody knows.
+            stateSince = StateSince?.Invoke(m.Id, verdict?.State ?? ActivityClassifier.Unknown),
             startedAt = m.StartedAt.ToString("O"),
             evidence = verdict?.Evidence,
             background = ActivityPublisher.BackgroundPayload(verdict?.Background),
@@ -1578,7 +1591,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // process has no holder and stays killable by anyone — the reattach contract, not a hole.
         // See OwnershipGuard.
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -1779,12 +1792,20 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>The <c>server.capabilities</c> feature that says this daemon applies the device input rules.</summary>
     internal const string DeviceInputFeature = "input.device";
 
+    /// <summary>
+    /// The <c>server.capabilities</c> feature that says <c>process.input</c> takes <c>atPrompt: true</c>: typed only into a
+    /// shell proven to be at its prompt (<see cref="ShellPromptProbe"/>).
+    /// </summary>
+    internal const string AtPromptInputFeature = "input.atPrompt";
+
     /// <summary>The public words for a paired device's input refusal (the reason travels in data).</summary>
     internal static string DeviceRefusalMessage(string? reason) => reason switch
     {
         InputOutcome.NotAnAgent => "Refused: this terminal is not running an agent (typing into a shell needs the Full terminal scope)",
         InputOutcome.SecretPrompt => "Refused: this terminal is asking for a password or secret; answer it at the computer",
         InputOutcome.DraftPresent => "Refused: someone has an unsent line in this terminal at the computer",
+        InputOutcome.Question => "Refused: this terminal is asking something",
+        InputOutcome.NotAtPrompt => "Refused: this terminal's shell is not at its prompt",
         _ => "Refused",
     };
 
@@ -1831,11 +1852,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var caller = new InputCaller(client, request, CallerIdentity.Of(client, request).ProcessId, forced, SubjectOf(managed));
         // A /claude chat's Stop and answers are its prompt queue's facts, heard before the CLI can act on them.
         ObserveChatInput(processId, data);
+        // atPrompt: a line nobody is watching go in (the phone's "Run a command"), so only at the shell's own prompt.
+        var policy = InputPolicy.KeysFrom(client, device, fullTerminal);
+        if (request.GetParam("atPrompt") is { ValueKind: JsonValueKind.True }) policy = policy with { Shell = ShellPromptRule.Proven };
         InputOutcome outcome;
         try
         {
             outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart) with { Typist = typist, Answers = AnswersOf(client, request) },
-                InputPolicy.KeysFrom(client, device, fullTerminal), caller, cancellationToken);
+                policy, caller, cancellationToken);
         }
         catch (OperationCanceledException) { return; }
 
@@ -1865,8 +1889,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                     outcome.Fault!.Message, cancellationToken);
                 return;
-            case InputOutcome.NotAnAgent or InputOutcome.SecretPrompt or InputOutcome.DraftPresent:
-                // A paired device's refusals (RemoteUserKeys): fixed words, the reason in data, nothing typed.
+            case InputOutcome.NotAnAgent or InputOutcome.SecretPrompt or InputOutcome.DraftPresent
+                or InputOutcome.Question or InputOutcome.NotAtPrompt:
+                // A paired device's refusals (RemoteUserKeys), and atPrompt's: fixed words, the reason in data, nothing typed.
                 if (!request.IsNotification)
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, DeviceRefusalMessage(outcome.Reason),
                         new { processId, code = outcome.Reason, reason = outcome.Reason, state = outcome.State }, cancellationToken);
@@ -1975,7 +2000,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -2030,7 +2055,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // that suspended a terminal the desktop shows must be able to bring it back.
         client.TryDeclareWindow(request);
         if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -2100,7 +2125,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -2141,7 +2166,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -2182,7 +2207,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -2219,7 +2244,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (!_processIndex.TryGetValue(processId, out var managed))
+        // Before the lookup that decides: the terminal can end, or a resting one start again, while this waits.
+        if (_processIndex.TryGetValue(processId, out var managed))
+            await ServerClient.SettleIfClosedAsync(_clients, managed.LiveHolderId, client, request, cancellationToken);
+        if (!_processIndex.TryGetValue(processId, out managed))
         {
             if (await RefuseRestingAttachAsync(client, request, processId, cancellationToken)) return;
             if (await AttachEndedAsync(client, request, processId, cancellationToken)) return;
@@ -2240,6 +2268,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
         }
 
+        // A terminal's program says so with its token, also in the first request of its connection: it is not the window
+        // a terminal is kept for (PtyOutputPump.TryClaim).
+        CallerIdentity.Of(client, request);
         var cols = GetIntParam(request, "cols");
         var rows = GetIntParam(request, "rows");
         // Names the holder the caller expects to displace (see ManagedProcess.AttachAsync and
@@ -2248,14 +2279,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // A takeover is the user's to give when the user's window holds it: by id it would be
         // a consent bypass (take it over, then kill it as its holder). Only a window takes over
         // from a window; anyone else is refused and is not told the window's id.
-        if (OwnershipGuard.IsUserHeld(managed.AttachedClientId, client)) takeover = null;
+        if (OwnershipGuard.IsUserHeld(managed.GuardedBy, client)) takeover = null;
 
         // Claim first, reply, THEN replay. ManagedProcess.ResumeAfterAttachAsync replays a pipes
         // process's entire retained transcript (a /claude chat), and the GUI binds its processId
         // on this reply and drops notifications for processes it has not heard of — so a replay
         // that overtook the reply was discarded silently and a restored panel came back empty.
         // Matches session.attach and acp.attach, which have always ordered it this way.
-        if (!managed.TryClaim(client, cols, rows, takeover, CellPixelSize.FromRequest(request)))
+        // The attaching client is the owner from the claim on: after a reconnect the original owner is gone, and
+        // process.exited must reach whoever holds the process. Recorded with the claim, not after it: a window that takes
+        // it over in between is the later owner, and was overwritten by the one it displaced, which then got its exit.
+        // Model: tests/Statewalk/models/checked/attach-owner.kdl.
+        if (!managed.TryClaim(client, cols, rows, takeover, CellPixelSize.FromRequest(request),
+                onClaimed: () => _processOwners[processId] = client.Id))
         {
             // Refused because it has just ended: the last screen is there once the exit has been reported.
             if (managed.Model.State == ProcessModelState.Exited)
@@ -2267,7 +2303,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
             if (!request.IsNotification)
             {
-                var holder = managed.AttachedClientId;
+                var holder = managed.GuardedBy;
                 if (holder is not null && managed.Model.State != ProcessModelState.Exited)
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
                         AttachTakeover.RefusedMessage, OwnershipGuard.HolderData(holder, client), cancellationToken);
@@ -2277,10 +2313,6 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
             return;
         }
-
-        // The attaching client is now the owner: after a reconnect the original owner is gone, and
-        // process.exited must reach whoever currently holds the process, not a dead connection.
-        _processOwners[processId] = client.Id;
 
         // The claim holds live delivery until the resume, so the resume runs whatever happens to
         // the reply: a write that throws must not leave the process's output held forever.
@@ -2314,6 +2346,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         finally
         {
             await managed.ResumeAfterAttachAsync();
+            // As for a spawn: this client's cleanup may have looked before the claim. It raises its flag first, so
+            // whichever runs second sees the other. By value: another window may hold it by now.
+            if (client.DisconnectCleanupStarted)
+            {
+                _processOwners.TryRemove(new KeyValuePair<string, string>(processId, client.Id));
+                managed.DetachIf(client);
+            }
         }
         RefreshChatPlaceInBackground(managed);
     }
@@ -2334,6 +2373,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         CancellationToken cancellationToken)
     {
         if (_endedScreens.Find(processId) is not { } ended) return false;
+        // "Not found", which false leads to, is proof to the window that it is gone.
+        await ServerClient.SettleIfClosedAsync(_clients, ended.HolderId, client, request, cancellationToken);
         if (ended.HolderId is { } holder && holder != client.Id && ServerClient.IsLiveHolderId(_clients, holder)) return false;
         if (!request.IsNotification)
         {
@@ -2381,10 +2422,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             var tail = readTail && exiting is not null
                 ? exiting.Pump.TryScreenTail(OperationStore.MaxTailLines, OperationStore.MaxTailChars)
                 : null;
-            _operations?.Complete(processId, exitCode, tail, endedWithParent);
+            _operations?.Complete(processId, exitCode, tail, endedWithParent, neverRan: exiting is { NeverRan: true },
+                stopped: exiting is { Stopped: true });
             if (checking)
             {
-                var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled;
+                var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled
+                    || (exiting is { Stopped: true } && RunOutcome.FromStoppedExit(exitCode).Outcome == RunOutcome.Cancelled);
                 // The backstop (readTail false) retires a process disposed without an exit of its own.
                 if (readTail) Checks!.OnExited(processId, exitCode, tail, cancelled);
                 else Checks!.OnGone(processId);
@@ -2396,7 +2439,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 try
                 {
                     ExitReported?.Invoke(new ExitReport(processId, paneId, exiting?.Model.Name ?? link.Command,
-                        link.Parent, link.Command, exitCode, tail));
+                        link.Parent, link.Command, exitCode, tail, NeverRan: exiting is { NeverRan: true }));
                 }
                 catch (Exception ex)
                 {
@@ -2414,11 +2457,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     /// <summary>
     /// The outcome of a terminal's exit (<see cref="RunOutcome"/>): lost with its PTY host is the machinery's fault;
-    /// a placeholder code (a terminal adopted in a live upgrade) is not known; otherwise its exit code decides.
+    /// so is a program that never started; a placeholder code (a terminal adopted in a live upgrade) is not known;
+    /// otherwise its exit code decides.
     /// </summary>
-    internal static RunOutcome ExitOutcome(int exitCode, bool exitCodeKnown, bool lostWithHost, string? command) =>
+    internal static RunOutcome ExitOutcome(int exitCode, bool exitCodeKnown, bool lostWithHost, string? command, bool neverRan = false, bool stopped = false) =>
         lostWithHost ? new(RunOutcome.InfraFailed, "lost")
+        : neverRan ? new(RunOutcome.InfraFailed, ProgramNeverRan.Cause)
         : !exitCodeKnown ? new(RunOutcome.Unknown, "exit-unknown")
+        : stopped ? RunOutcome.FromStoppedExit(exitCode, command)
         : RunOutcome.FromExit(exitCode, command);
 
     internal void OnProcessExited(string sessionManagerId, string processId, int exitCode)
@@ -2428,13 +2474,16 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // A placeholder code (-1 from a terminal adopted in a live upgrade) is said to be one, never
         // passed off as the program's: the window then says "ended", not "failed with -1".
         var exitCodeKnown = exiting?.ExitCodeKnown ?? true;
+        var neverRan = exiting is { NeverRan: true };
+        if (neverRan) exitCode = -1; // how it was ended, not a program's
         var lostWithHost = exiting?.Connection is PtyHost.HostPtyConnection { HostLost: true };
         if (lostWithHost) PtyHost.LostWithHost.Note(processId);
         // How it ended, in the shared vocabulary (RunOutcome): a program that ran and exited non-zero delivered its
         // result (a test run's failing tests are a finding, not a failed terminal); a terminal lost with its PTY host,
         // a missing program or a kill is the machinery's and alerts. Decided here; the window renders it.
-        var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command);
-        ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : exitCodeKnown ? "" : " (unknown)")}");
+        var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command, neverRan,
+            stopped: exiting is { Stopped: true });
+        ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : neverRan ? " (never started)" : exitCodeKnown ? "" : " (unknown)")}");
         if (exiting?.EndedAsItStarted(exitCode, DateTime.UtcNow) is { } ended) ServerLog.Log($"process.exited: {ended}");
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);
         OnChatExited(processId);
@@ -2465,6 +2514,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             exitCode,
             exitCodeKnown,
             lostWith = lostWithHost ? PtyHost.LostWithHost.TerminalHost : null,
+            // Not an end but a start that failed, in words for the user.
+            failedStart = neverRan ? ProgramNeverRan.Message(exiting!.Model.Command) : null,
+            // What to start again: a window that reloaded has the block, but not the request it was started with.
+            launch = neverRan ? new { command = exiting!.Model.Command, args = exiting.Model.Args, cwd = exiting.LaunchCwd } : null,
             outcome = outcome.Wire()
         });
 

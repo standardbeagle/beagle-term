@@ -16,9 +16,11 @@ import (
 // everyone who asks. The daemon decides how old it may get and what every state means; this only shows it.
 
 type projectWorkReply struct {
-	At     int64  `json:"at"`
-	Name   string `json:"name"`
-	GitHub struct {
+	At int64 `json:"at"`
+	// TerminalsNotPlaced stand in folders that do not answer.
+	TerminalsNotPlaced int    `json:"terminalsNotPlaced"`
+	Name               string `json:"name"`
+	GitHub             struct {
 		State             string               `json:"state"`
 		Text              string               `json:"text"`
 		Repo              string               `json:"repo"`
@@ -190,6 +192,8 @@ type projectPullRequest struct {
 	Branch    string `json:"branch"`
 	Draft     bool   `json:"draft"`
 	CreatedAt int64  `json:"createdAt"`
+	// ReadAt is there where it was read before the others.
+	ReadAt    int64  `json:"readAt"`
 	Mergeable string `json:"mergeable"`
 	Review    string `json:"review"`
 	Checks    struct {
@@ -264,8 +268,7 @@ func projectReference(arg string) string {
 
 func runProjectWork(c caller, args []string, asJSON bool, getwd func() (string, error), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	refresh := hasFlag(args, "--refresh")
 	args = dropFlag(args, "--refresh")
@@ -340,6 +343,9 @@ func projectWorkParams(reference string, refresh bool) map[string]any {
 func printProjectWork(out io.Writer, r projectWorkReply) {
 	// A name, a title and a branch are other people's text: nothing in them may drive this terminal.
 	fmt.Fprintf(out, "Project  %s\n", stripControl(r.Name))
+	if text := notPlacedText(r.TerminalsNotPlaced); text != "" {
+		fmt.Fprintln(out, text)
+	}
 	printWorkPieces(out, r)
 	printGitHubWork(out, r)
 	printTrackedTasks(out, r)
@@ -387,7 +393,11 @@ func printGitHubWork(out io.Writer, r projectWorkReply) {
 		fmt.Fprintf(out, "What follows is from %s ago\n", age(g.ReadAt))
 	} else if r.At-g.ReadAt >= time.Minute.Milliseconds() {
 		// No pull request or issue changed since, but a check may have been run again.
-		fmt.Fprintf(out, "Checks   as of %s ago (--refresh reads them now)\n", age(g.ReadAt))
+		refresh := "--refresh reads them now"
+		if slices.ContainsFunc(g.PullRequests, func(p projectPullRequest) bool { return p.ReadAt > 0 }) {
+			refresh += ", those that say when they were read only 10 minutes after that"
+		}
+		fmt.Fprintf(out, "Checks   as of %s ago (%s)\n", age(g.ReadAt), refresh)
 	}
 	if g.Partial {
 		fmt.Fprintln(out, "GitHub left out a part your login may not see")
@@ -403,8 +413,12 @@ func printGitHubWork(out io.Writer, r projectWorkReply) {
 	count("Open pull requests", len(g.PullRequests), g.PullRequestsTotal)
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	for _, p := range g.PullRequests {
+		state := p.stateText()
+		if p.ReadAt > 0 {
+			state = strings.TrimPrefix(state+", read "+age(p.ReadAt)+" ago", ", ")
+		}
 		fmt.Fprintf(w, "  #%d\t%s\t%s\t%s\t%s\n", p.Number, age(p.CreatedAt), oneLine(stripControl(p.Title), 60),
-			oneLine(stripControl(p.Branch), 40), stripControl(p.stateText()))
+			oneLine(stripControl(p.Branch), 40), stripControl(state))
 	}
 	w.Flush()
 	count("Open issues", len(g.Issues), g.IssuesTotal)
@@ -452,12 +466,12 @@ func printTrackedTasks(out io.Writer, r projectWorkReply) {
 }
 
 func projectMCPTools() []mcpTool {
-	return []mcpTool{projectAttentionMCPTool(), {
+	return []mcpTool{projectAttentionMCPTool(), projectOverviewMCPTool(), {
 		Name: "project_work",
-		Description: "A project's open pull requests (checks with the failed ones named, review, conflicts, merge-queue place, " +
+		Description: "A project's open pull requests (checks, with the failed ones named except where brief is set, review, conflicts, merge-queue place, " +
 			"issues they close), open issues and recently merged pull requests on GitHub, from the one read BeagleTerm's host " +
 			"shares between everyone who asks: changes show within a minute, a finished check that is run again within five. " +
-			"github.readAt is when the checks were read. Use it instead of polling gh. github.state says why there " +
+			"github.readAt is when the checks were read; a pull request with a readAt of its own was read then, and refresh reads it again only 10 minutes after that. Use it instead of polling gh. github.state says why there " +
 			"is nothing or why it is old (not-github, not-installed, not-signed-in, not-found, rate-limited, error), and " +
 			"github.text says what to do. tasks holds the project's open worktrack tasks (doing, blocked, todo, backlog; most " +
 			"urgent first), with tasks.state and tasks.text used the same way (no-workspace, not-installed, not-connected, " +

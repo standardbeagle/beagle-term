@@ -1,0 +1,57 @@
+// The good daily copies of the file with the user's desktops, when a power cut has left the file itself empty or gone
+// (SessionStoreOpener, StoreCopies). SQLite takes an empty file for a new, sound database, so nothing fails by itself.
+//
+// This build sees that copies of a store are there and puts the newest back. An older build knows of no copies and starts a new
+// store in the lost one's place; from then on the daily copy copies that one, and only the newest three of a store are kept.
+//
+// Safety: no start of this build loses the desktops without a word, and the copies of the lost store are not pushed out by
+// copies of the one that took its place, however many days pass.
+//
+// Check and TLC only: the older build is another program. SessionStoreOpenerTests drives the same orders with real files.
+model "desktops-file-copies"
+
+actor "daemon" role="daemon"
+
+machine "File" {
+    state "Good" initial=#true terminal=#true observe="the file holds the user's desktops"
+    state "Lost" observe="the file is empty or gone"
+    state "Restored" terminal=#true observe="the newest good copy is in its place, and the user was told"
+    state "NewByOldBuild" terminal=#true observe="an older build started a new store in its place"
+    state "NewUnsaid" terminal=#true observe="this build started a new store in its place, without a word"
+    instance "file"
+
+    action "powerCut" environment=#true description="the computer loses power, or something removes the file" {
+        move from="Good" to="Lost"
+        roles "daemon"
+    }
+    action "olderBuildStarts" environment=#true description="an older build starts, and SQLite begins a new database" {
+        move from="Lost" to="NewByOldBuild"
+        roles "daemon"
+    }
+    action "starts" environment=#true description="this build starts, finds copies and no content, and puts the newest copy back" {
+        move from="Lost" to="Restored"
+        roles "daemon"
+        requires "copies is Kept"
+    }
+}
+
+machine "Copies" {
+    state "Kept" initial=#true terminal=#true observe="good copies of the user's desktops are beside the file"
+    state "PushedOut" terminal=#true observe="only copies of the new, empty store are left"
+    instance "copies"
+}
+
+machine "Days" {
+    state "Few" initial=#true terminal=#true observe="fewer than three daily copies since the new store began"
+    state "Many" terminal=#true observe="three or more"
+    instance "days"
+
+    action "threeDaysOfCopies" environment=#true description="each copy of the new store pushes out only copies of the new store" {
+        move from="Few" to="Many"
+        roles "daemon"
+        requires "file is NewByOldBuild"
+    }
+}
+
+invariant "the-lost-stores-copies-stay" "not (copies is PushedOut)"
+invariant "no-new-store-without-a-word" "not (file is NewUnsaid)"

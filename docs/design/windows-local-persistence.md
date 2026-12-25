@@ -278,7 +278,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | D | A lost PTY host is a loss, said once, with Reopen | 2 days | no |
 | E | `/claude` chats survive a server crash | 3 days | no |
 | F | A hung server is noticed, with Restart it | 2 days | 4 for automatic |
-| G | A damaged or locked database: moved aside, daily good copy, said | 3 days | no |
+| **G** | A damaged or locked database: moved aside, daily good copy, said | done, **open** | no |
 | H | Runspace hosts survive an upgrade and a crash | 4 days | no (still off) |
 | I | Warm spare runspace host; Windows memory and start-up measured | 2 days | no (still off) |
 | J | The file inventory as a test in the release (every file signed), and blocked starts explained | 2 days | no |

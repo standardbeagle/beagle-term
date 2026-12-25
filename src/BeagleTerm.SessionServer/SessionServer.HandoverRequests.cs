@@ -26,6 +26,15 @@ public sealed partial class SessionServer
     /// <summary>How long the successor gets to answer a request passed on to it, and this daemon waits for those answers before it stops.</summary>
     internal static readonly TimeSpan PassOnTimeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// How long the requests for a terminal that are under way get to finish once the successor has the terminals. The terminals run
+    /// there meanwhile; only what is asked of them here waits.
+    /// </summary>
+    internal static readonly TimeSpan LetGoTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>Test seam: a longer <see cref="LetGoTimeout"/>, for a test that holds such a request.</summary>
+    internal TimeSpan? LetGoTimeoutForTests { get; set; }
+
     internal const string UpgradingReason = "upgrading";
     private const string RequestsStage = "requests";
     /// <summary>Not tried again: what a file refuses now it refuses in half a minute too.</summary>
@@ -35,6 +44,12 @@ public sealed partial class SessionServer
 
     /// <summary>Test seam: the gate requests wait at during a hand-over.</summary>
     internal HandoverGate HandoverGateForTests => _handoverGate;
+
+    internal T HandlerForTests<T>() where T : RpcHandlerBase => Handlers().OfType<T>().Single();
+
+    private IHandoverParticipant[] HandoverParticipants() => [.. Handlers().OfType<IHandoverParticipant>()];
+
+    internal IEnumerable<string> ClientIdsForTests => _clients.Keys;
 
     /// <summary>Test seam: a shorter <see cref="RequestDrainTimeout"/>, for a test whose request overruns it.</summary>
     internal TimeSpan? RequestDrainTimeoutForTests { get; set; }
@@ -121,10 +136,13 @@ public sealed partial class SessionServer
     {
         switch (rule)
         {
-            case HandoverRule.HangUp:
+            case HandoverRule.HangUp or HandoverRule.HereThenHangUp:
+            // The successor makes one that names a handed session wait until this daemon has gone, which would wait for its answer.
+            case HandoverRule.HereThenPassOn when request.GetStringParam("sessionManagerId") is not null:
                 // No answer is the answer: the connection ends with this daemon, in a moment, and the client asks the next one.
                 return;
             case HandoverRule.AskAgain:
+            case HandoverRule.HereThenPassOn when HandoverPolicy.ForcesUser(request):
                 await RefuseUpgradingAsync(client, request, ct).ConfigureAwait(false);
                 return;
             case HandoverRule.StartThere:

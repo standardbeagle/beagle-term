@@ -137,7 +137,7 @@ describe('the daemon\'s FleetSnapshot, as the Fleet panel draws it', () => {
     expect(q('[data-host="desk"]').textContent).toContain('16 cores');
     expect(q('[data-host="desk"]').textContent).toContain('reserve');
     expect(q('[data-testid="fleet-panel-summary"]').textContent)
-      .toBe('e2e-hub 1/1 agents · buildhost3 unreachable · basebox-win 1 running · 2 waiting');
+      .toBe('e2e-hub 1/1 agents · buildhost3 unreachable · basebox-win leased · 2 waiting');
   });
 
   it("draws each machine's free disk and the daemon's disk alert, and nothing where the disk is unknown", async () => {

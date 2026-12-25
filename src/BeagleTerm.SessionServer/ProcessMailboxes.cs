@@ -69,6 +69,9 @@ internal sealed class ProcessMailboxes
     /// </summary>
     internal sealed record Receipt(string To, string? ToProcessId, string State, DateTime At, string? Via);
 
+    /// <summary>How a message was read when the agent itself said so (<c>bctl msg ack</c>, <c>message_ack</c>), not the reader that handed it over.</summary>
+    internal const string ByName = "ack";
+
     internal const string Queued = "queued";
     internal const string Read = "read";
     internal const string Dropped = "dropped";
@@ -103,9 +106,10 @@ internal sealed class ProcessMailboxes
 
     /// <summary>
     /// <c>Duplicate</c>: this recipient was already sent this id; nothing is added. <c>NotSaved</c>: it could not be
-    /// written to disk. <c>Upgrading</c>: this daemon is handing over to its successor.
+    /// written to disk. <c>Upgrading</c>: this daemon is handing over to its successor. <c>BeingGiven</c>: an answer that is being
+    /// written to a wait (<see cref="HoldAnswers"/>): it is mailed when that reply is lost.
     /// </summary>
-    internal enum EnqueueResult { Ok, MailboxFull, StoreFull, Duplicate, NotSaved, Upgrading }
+    internal enum EnqueueResult { Ok, MailboxFull, StoreFull, Duplicate, NotSaved, Upgrading, BeingGiven }
 
     /// <summary>Who is reading: its connection, and whether a reply can still reach it.</summary>
     internal sealed record Reader(string Id, Func<bool> IsAlive);
@@ -252,6 +256,7 @@ internal sealed class ProcessMailboxes
         {
             if (StateLocked(message) is Queued or Read) return EnqueueResult.Duplicate;
             if (_frozen) return EnqueueResult.Upgrading;
+            if (IsGivenLocked(message)) return EnqueueResult.BeingGiven;
             if (!HasRoomLocked(message)) return EnqueueResult.StoreFull;
             _boxes.TryGetValue(message.To, out var box);
             if (box is null && _boxes.Count >= MaxMailboxes) return EnqueueResult.StoreFull;
@@ -469,19 +474,20 @@ internal sealed class ProcessMailboxes
                 removed += read.Count;
             }
         if (removed > 0) Changed?.Invoke();
+        TellHeard();
         return removed;
     }
 
     /// <summary>
     /// Removes the named messages (or all, when <paramref name="ids"/> is null), recording each as read
-    /// <paramref name="via"/> (<c>ack</c>, or how the reader says it took them: <c>recv</c>, <c>hook</c>, <c>socket</c>).
+    /// <paramref name="via"/> (<see cref="ByName"/>, or how the reader says it took them: <c>recv</c>, <c>hook</c>, <c>socket</c>).
     /// </summary>
     public int Ack(string address, IReadOnlyCollection<string>? ids, string via = "ack")
     {
         int removed;
         lock (_lock)
         {
-            removed = _boxes.TryGetValue(address, out var box) ? ReadLocked(box, i => ids is null || ids.Contains(i.Message.Id), via) : 0;
+            removed = _boxes.TryGetValue(address, out var box) ? ReadLocked(box, i => ids is null || ids.Contains(i.Message.Id), via, named: ids is not null) : 0;
         }
         if (removed > 0) Changed?.Invoke();
         TellHeard();
@@ -509,19 +515,25 @@ internal sealed class ProcessMailboxes
 
     /// <summary>
     /// Read, as the reader says. An answer handed to an agent that says when its turns end is only <see cref="Item.Shown"/>, however
-    /// it read it (a hook, <c>message_read</c>): a turn that is interrupted, crashes or is compacted away has not heard it. An
-    /// agent without such hooks has heard it when it reads it.
+    /// it read it (a hook, <c>message_read</c>): a turn that crashes or is compacted away has not heard it. An
+    /// agent without such hooks has heard it when it reads it. An agent that acks an answer itself (<see cref="ByName"/>), by its id
+    /// (<paramref name="named"/>) or with all it was shown, says it has it: heard, whatever becomes of the turn.
     /// </summary>
-    private int ReadLocked(Box box, Predicate<Item> which, string via)
+    private int ReadLocked(Box box, Predicate<Item> which, string via, bool named = false)
     {
-        var shown = 0;
-        if (box.SaysTurnEnds)
-            foreach (var i in box.Items.Where(i => AnswerOf(i.Message) is not null && which(i)))
-            {
-                if (!i.Shown) shown++;
-                (i.Shown, i.OfferedTo, i.WillAck) = (true, null, false);
-            }
-        return shown + RemoveLocked(box, i => which(i) && !i.Shown, Read, via);
+        var byName = via == ByName;
+        List<Item> unsettled = box.SaysTurnEnds
+            ? box.Items.FindAll(i => AnswerOf(i.Message) is not null && which(i) && !(byName && (named || i.Shown)))
+            : [];
+        var read = RemoveLocked(box, i => which(i) && !unsettled.Contains(i), Read, via);
+        // Left of an ack of everything: answers this agent was never shown. They stay unread.
+        if (byName) return read;
+        foreach (var i in unsettled)
+        {
+            if (!i.Shown) read++;
+            (i.Shown, i.OfferedTo, i.WillAck) = (true, null, false);
+        }
+        return read;
     }
 
     /// <summary>This agent says when its turns end.</summary>
@@ -550,7 +562,7 @@ internal sealed class ProcessMailboxes
         TellHeard();
     }
 
-    /// <summary>The turn that was shown them did not end (interrupted, crashed), or its context was compacted: unread again.</summary>
+    /// <summary>The conversation that was shown them starts anew (a crash, a resume, a compaction): unread again.</summary>
     internal void ShowAgain(string address)
     {
         lock (_lock)
@@ -559,6 +571,37 @@ internal sealed class ProcessMailboxes
             foreach (var i in box.Items) i.Shown = false;
         }
         Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// These answers are being written to a wait: until the result is disposed no reader is handed them too, and none is added. What
+    /// <see cref="Withdraw"/> did not take by then is mail again.
+    /// </summary>
+    internal IDisposable HoldAnswers(IReadOnlyCollection<string> eventIds)
+    {
+        var hold = new AnswerHold(this);
+        lock (_lock)
+        {
+            _given[hold.Id] = [.. eventIds];
+            foreach (var i in _boxes.Values.SelectMany(b => b.Items))
+                if (i.Free && AnswerOf(i.Message) is { } a && eventIds.Contains(a.EventId)) (i.OfferedTo, i.WillAck) = (hold.Id, false);
+        }
+        return hold;
+    }
+
+    /// <summary>The answers now being written to a wait, by <see cref="AnswerHold.Id"/>.</summary>
+    private readonly Dictionary<string, HashSet<string>> _given = new(StringComparer.Ordinal);
+
+    private bool IsGivenLocked(Message m) => AnswerOf(m) is { } a && _given.Values.Any(ids => ids.Contains(a.EventId));
+
+    private sealed class AnswerHold(ProcessMailboxes store) : IDisposable
+    {
+        public readonly string Id = Guid.NewGuid().ToString("N");
+        public void Dispose()
+        {
+            lock (store._lock) store._given.Remove(Id);
+            store.Release(Id);
+        }
     }
 
     /// <summary>A wait took these answers: they are not mail any more.</summary>
@@ -596,6 +639,12 @@ internal sealed class ProcessMailboxes
     internal string? StateOf(string id, string process)
     {
         lock (_lock) return _receipts.TryGetValue(id, out var by) && by.TryGetValue(process, out var r) ? r.State : null;
+    }
+
+    /// <summary>Whether its reader was shown this message and has not said it has it (<see cref="Item.Shown"/>): delivered, not read.</summary>
+    internal bool WasShown(string id)
+    {
+        lock (_lock) return _boxes.Values.Any(b => b.Items.Exists(i => i.Shown && i.Message.Id == id));
     }
 
     private int RemoveLocked(Box box, Predicate<Item> which, string state, string? via)
@@ -775,6 +824,7 @@ internal sealed class ProcessMailboxes
             if (!stillRunning && !Keeps(process)) return null;
             if (StateLocked(message) is Queued or Read) return EnqueueResult.Duplicate;
             if (_frozen || _stopping) return EnqueueResult.Upgrading;
+            if (IsGivenLocked(message)) return EnqueueResult.BeingGiven;
             if (_held.TryGetValue(process, out var items) && items.Count >= MaxMessagesPerMailbox) return EnqueueResult.MailboxFull;
             if (!HasRoomLocked(message)) return EnqueueResult.StoreFull;
             var seq = ++_order;

@@ -136,6 +136,8 @@ internal sealed class ScreenStateSummarizer
         // Cheap checks first: this runs on every tick, and a quiet terminal stays quiet for hours.
         lock (_lock)
             if (_last.TryGetValue(id, out var seen) && (seen.Output == last.Value || now - seen.At < PerTerminalInterval)) return;
+        // Before the screen is read: a question answered in between must not outlive its answer.
+        var answers = process.AnswersRead;
         if (process.ScreenTextForSummary(ScreenLines) is not { Length: > 0 } screen) return;
         var redacted = ScreenRedactor.Redact(screen);
         if (string.IsNullOrWhiteSpace(redacted)) return;
@@ -156,7 +158,7 @@ internal sealed class ScreenStateSummarizer
         }
         // The guess is of the screen as the last output left it: a statement the program makes after that is newer
         // than anything the guess could say, and hides it (ManagedProcess.CurrentSurface).
-        _ = RunAsync(process, redacted, last.Value);
+        _ = RunAsync(process, redacted, last.Value, answers);
     }
 
     /// <summary>Forgets a terminal that is gone.</summary>
@@ -165,12 +167,12 @@ internal sealed class ScreenStateSummarizer
         lock (_lock) _last.Remove(processId);
     }
 
-    private async Task RunAsync(ManagedProcess process, string screen, DateTime readAt)
+    private async Task RunAsync(ManagedProcess process, string screen, DateTime readAt, long answers)
     {
         try
         {
             var answer = await _model.AskAsync(SystemPrompt, Prompt(screen), CancellationToken.None).ConfigureAwait(false);
-            if (Parse(answer, readAt, _model.Model) is { } guess && process.SetInferredStatus(guess))
+            if (Parse(answer, readAt, _model.Model) is { } guess && process.SetInferredStatus(guess, answers))
                 ServerLog.Log($"state summary: {process.Model.Id} inferred {guess.State}");
         }
         catch (Exception ex)

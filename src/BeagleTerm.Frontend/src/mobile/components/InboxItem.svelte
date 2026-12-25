@@ -37,6 +37,8 @@
   import CardHeader from './CardHeader.svelte';
   import GivenNote from '$lib/components/posts/GivenNote.svelte';
   import QuickReplies from './QuickReplies.svelte';
+  import HeldNotice from './HeldNotice.svelte';
+  import OptionalMark from '$lib/components/OptionalMark.svelte';
   import MicButton from './MicButton.svelte';
   import ConsolePromptCard from './ConsolePromptCard.svelte';
   import MobileInterview from './MobileInterview.svelte';
@@ -289,8 +291,8 @@
       {:else if actions.length}
         {#if ownWords}
           <label class="reply">
-            <span class="visually-hidden">In your own words</span>
-            <textarea rows="2" bind:value={() => text, write} placeholder="In your own words (optional)" disabled={busy} data-testid="mobile-own-words"></textarea>
+            <span class="words">In your own words <OptionalMark /></span>
+            <textarea rows="2" bind:value={() => text, write} disabled={busy} data-testid="mobile-own-words"></textarea>
             <MicButton value={text} onvalue={write} disabled={busy} />
           </label>
         {/if}
@@ -305,7 +307,7 @@
           {#each question.options as o (o.id)}
             <button type="button" class="option" role={question.multiple ? 'checkbox' : 'radio'}
               aria-checked={picked.includes(o.id)} disabled={busy} onclick={() => toggle(o.id)}>
-              <span class="label">{o.label}{#if question.recommended.includes(o.id)}<span class="rec"> (recommended)</span>{/if}</span>
+              <span class="label">{o.label}{#if question.recommended.includes(o.id)}<span class="rec">{' '}(recommended)</span>{/if}</span>
               {#if o.detail}<span class="detail">{o.detail}</span>{/if}
             </button>
           {/each}
@@ -314,8 +316,12 @@
 
       {#if canWrite}
         <label class="reply">
-          <span class="visually-hidden">Your answer</span>
-          <textarea rows="2" bind:value={() => text, write} placeholder={post.replyable && !question ? 'Reply…' : question?.options.length ? 'Something else, or anything to add' : 'Your answer'} disabled={busy}></textarea>
+          {#if question?.options.length}
+            <span class="words">Something else, or anything to add <OptionalMark /></span>
+          {:else}
+            <span class="visually-hidden">Your answer</span>
+          {/if}
+          <textarea rows="2" bind:value={() => text, write} placeholder={post.replyable && !question ? 'Reply…' : question?.options.length ? 'In your own words' : 'Your answer'} disabled={busy}></textarea>
           <MicButton value={text} onvalue={write} disabled={busy} />
         </label>
       {/if}
@@ -407,7 +413,12 @@
     </div>
   {/if}
 
-  {#if status?.error}
+  {#if status?.held && status.error}
+    <div class="held" role="alert" data-testid="mobile-row-held">
+      <HeldNotice text={status.error} words={status.held.request.words} {busy} onaccept={() => void store.typeAnyway(row.key)} />
+      <button type="button" class="drop" onclick={() => store.dismissHeld(row.key)} aria-label="Do not type it" data-testid="mobile-held-dismiss">✕</button>
+    </div>
+  {:else if status?.error}
     <p class="error" role="alert">{status.error}</p>
   {/if}
 </article>
@@ -596,8 +607,15 @@
 
   .reply {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-end;
     gap: 8px;
+  }
+
+  .words {
+    flex-basis: 100%;
+    color: var(--fg-muted);
+    font-size: 0.9rem;
   }
 
   .reply textarea {
@@ -646,6 +664,28 @@
   .note {
     font-size: 14px;
     color: var(--text-muted);
+  }
+
+  .drop {
+    flex: none;
+    min-width: 44px;
+    min-height: 44px;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+  }
+
+  /* The terminal view's refused line, on a card. */
+  .held {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 4px 4px 10px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--intent-warning) 40%, transparent);
+    background: var(--intent-warning-bg);
+    font-size: 14px;
   }
 
   .error {

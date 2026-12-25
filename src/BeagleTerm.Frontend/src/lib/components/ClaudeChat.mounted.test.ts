@@ -228,6 +228,32 @@ describe('ClaudeChat whose daemon restarted', () => {
     expect(restart.textContent?.trim()).toBe('Resume');
   });
 
+  it.each([
+    ['while the old chat is still drawn', false],
+    ['after the old chat is gone', true]
+  ])('the automatic resume does not restart a chat the user already restarted (%s)', async (_when, unmounts) => {
+    const onRestart = vi.fn();
+    await liveChat('proc-1', { onRestart, desktopId: 'desk-1' });
+    // Cut off mid-turn, so it resumes by itself, once the read of its record has answered.
+    interrupt('proc-1', { continuable: { 'proc-1': { restart: true, continue: true } } });
+    await settle();
+    const [read] = sent('process:transcript');
+    expect(onRestart).not.toHaveBeenCalled();
+
+    // The user does not wait for it.
+    (host!.querySelector('[data-testid="restart-recovered"]') as HTMLButtonElement).click();
+    if (unmounts) await destroy();
+    expect(onRestart).toHaveBeenCalledOnce();
+
+    deliver('process:transcript:result', {
+      correlationId: read.correlationId,
+      result: { found: true, cwd: '/src', resume: { argv: RECORD_ARGV, cwd: '/src', synthesized: true } }
+    });
+    await settle();
+    await settle();
+    expect(onRestart).toHaveBeenCalledOnce();
+  });
+
   it('ignores an interruption of another process, and a reason that is not a restart', async () => {
     const session = await liveChat('proc-1');
     interrupt('proc-OTHER');
@@ -920,6 +946,82 @@ describe('ClaudeChat turn state', () => {
     expect(session.inputValue).toBe('maybe');
   });
 
+  describe('a permission answer that was refused', () => {
+    async function answered(session: AiChatSession, requestId: string): Promise<string> {
+      output('proc-1', writePrompt(requestId));
+      await settle();
+      [...host!.querySelectorAll('button')].find((b) => /approve/i.test(b.textContent ?? ''))!.click();
+      await settle();
+      expect(session.pendingPermission).toBeNull();
+      return sent('process:input').at(-1)!.correlationId;
+    }
+    const refuse = (correlationId: string, code: string) => deliver('process:error', { processId: 'proc-1', correlationId, code, error: 'x' });
+
+    it('is asked again: the CLI still waits on it', async () => {
+      const session = await liveChat('proc-1');
+      const id = await answered(session, 'r1');
+      refuse(id, 'link-down');
+      await settle();
+      expect(session.pendingPermission?.requestId).toBe('r1');
+      expect(session.messages.at(-1)?.content).toBe('Your answer was not sent. The link to the BeagleTerm backend is down.');
+    });
+
+    it('can be dismissed when it cannot be answered from here, and says why', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', writePrompt('r0'));
+      await settle();
+      expect(host!.querySelector('[data-testid="permission-dismiss"]')).toBeNull();
+      [...host!.querySelectorAll('button')].find((b) => /approve/i.test(b.textContent ?? ''))!.click();
+      await settle();
+      refuse(sent('process:input').at(-1)!.correlationId, 'held-elsewhere');
+      await settle();
+      expect(host!.querySelector('[data-testid="permission-failure"]')?.textContent)
+        .toBe('Your answer was not sent. This chat is attached in another window.');
+      const writes = sent('process:input').length;
+      host!.querySelector<HTMLButtonElement>('[data-testid="permission-dismiss"]')!.click();
+      await settle();
+      expect(session.pendingPermission).toBeNull();
+      expect(sent('process:input')).toHaveLength(writes);
+      // The next one is a question of its own.
+      output('proc-1', writePrompt('r1'));
+      await settle();
+      expect(host!.querySelector('[data-testid="permission-failure"]')).toBeNull();
+    });
+
+    it('stays closed after Stop', async () => {
+      const session = await liveChat('proc-1');
+      const id = await answered(session, 'r1');
+      session.settleTurnLocally('Stopped.');
+      refuse(id, 'link-down');
+      await settle();
+      expect(session.pendingPermission).toBeNull();
+    });
+
+    it('never covers a question asked since', async () => {
+      const session = await liveChat('proc-1');
+      const id = await answered(session, 'r1');
+      output('proc-1', writePrompt('r2'));
+      await settle();
+      refuse(id, 'held-elsewhere');
+      await settle();
+      expect(session.pendingPermission?.requestId).toBe('r2');
+    });
+
+    it('stays closed when the CLI withdrew it, may have it, or is gone', async () => {
+      const session = await liveChat('proc-1');
+      const withdrawn = await answered(session, 'r1');
+      output('proc-1', { type: 'control_cancel_request', request_id: 'r1' });
+      refuse(withdrawn, 'link-down');
+      await settle();
+      expect(session.pendingPermission).toBeNull();
+      for (const code of ['delivery-uncertain', 'process-exited']) {
+        refuse(await answered(session, code), code);
+        await settle();
+        expect(session.pendingPermission).toBeNull();
+      }
+    });
+  });
+
   it('a refusal of someone else\'s write is not this chat\'s', async () => {
     const session = await liveChat('proc-1');
     type('mine', session);
@@ -1390,6 +1492,114 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
     mountChat(session);
     await settle();
     expect(sent('process:spawn')[0]).toMatchObject({ adoptQueueOf: 'old-proc' });
+  });
+});
+
+/** The recovered chat a restart replaced is deleted once the CLI continues it, and never when the CLI refused it. */
+describe('ClaudeChat that replaced a recovered chat', () => {
+  const RESUME = ['claude', '--resume', 'cli-old'];
+  const forgotten = () => sent('process:transcript').filter((p) => p.forget).map((p) => p.processId);
+  const spawned = (n: number, processId: string) => deliver('process:spawned', {
+    correlationId: sent('process:spawn')[n].correlationId, processId, pid: 1, sessionManagerId: 'sm-1'
+  });
+  const init = (processId: string) => output(processId, { type: 'system', subtype: 'init', session_id: 'cli-1', model: 'm' });
+
+  async function restarted() {
+    const session = createAiChatSession();
+    session.open({ restartOf: 'old-proc' });
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    spawned(0, 'proc-1');
+    await settle();
+    return session;
+  }
+
+  it('deletes it once the CLI is up in the same conversation', async () => {
+    await restarted();
+    expect(forgotten()).toEqual([]);
+    init('proc-1');
+    await settle();
+    expect(forgotten()).toEqual(['old-proc']);
+  });
+
+  it('keeps it when the CLI refused the conversation, also after a remount and a close', async () => {
+    const session = await restarted();
+    deliver('process:exited', { processId: 'proc-1', exitCode: 1 });
+    await settle();
+    expect(sent('process:spawn')).toHaveLength(2);
+    spawned(1, 'proc-2');
+    init('proc-2');
+    await settle();
+
+    // The CLI announces itself on every turn, so a remount must not bring the deletion back.
+    await destroy();
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    init('proc-2');
+    await settle();
+    session.close();
+    await destroy();
+    await settle();
+
+    // Only the refused spawn's own empty transcript went.
+    expect(forgotten()).toEqual(['proc-1']);
+  });
+
+  it.each([
+    ['after the chat was remounted', false],
+    ['while no chat was mounted', true]
+  ])('keeps it and starts a fresh conversation when the CLI refuses %s', async (_, hidden) => {
+    const session = await restarted();
+    await destroy();
+    if (hidden) deliver('process:exited', { processId: 'proc-1', exitCode: 1 });
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    if (!hidden) deliver('process:exited', { processId: 'proc-1', exitCode: 1 });
+    await settle();
+
+    expect(session.resumeRefused).toBe(true);
+    expect(sent('process:spawn')).toHaveLength(2);
+    expect(sent('process:spawn')[1].args).not.toContain('--resume');
+    spawned(1, 'proc-2');
+    init('proc-2');
+    await settle();
+    session.close();
+    await destroy();
+    await settle();
+    expect(forgotten()).toEqual(['proc-1']);
+  });
+
+  it('a continuation held for the CLI survives a remount, and goes once the CLI is up', async () => {
+    const session = createAiChatSession();
+    session.open({ restartOf: 'old-proc' });
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    deliver('process:spawned', {
+      correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1',
+      continue: { text: 'Go on.' }
+    });
+    await settle();
+    await destroy();
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    const told = () => inputs('proc-1').filter((r) => r.type === 'user').length;
+    expect(told()).toBe(0);
+    init('proc-1');
+    await settle();
+    expect(told()).toBe(1);
+  });
+
+  it('says a CLI ended that exited while no chat was mounted', async () => {
+    const session = await restarted();
+    init('proc-1');
+    await settle();
+    await destroy();
+    deliver('process:exited', { processId: 'proc-1', exitCode: 3 });
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    expect(session.isConnected).toBe(false);
+    expect(session.status).toBe('Exited (3)');
+    expect(sent('process:spawn')).toHaveLength(1);
   });
 });
 

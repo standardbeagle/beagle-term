@@ -597,6 +597,40 @@ describe('an inline PTY spawn in flight', () => {
     expect(fresh.outputs).toEqual([expect.objectContaining({ type: 'pty', command: 'claude', args: ['--resume'], cwd: '/work', respawnOf: 'rs-0123abcd' })]);
   });
 
+  it('a program that never ran ends its block as a failed start, and Start again asks for it afresh', () => {
+    restoreTwoDesktops();
+    const asked = { command: 'htop', args: ['-d', '5'], cwd: '/work', continueOf: 'process:cut' };
+    const executionId = desktopStore.createPtyExecution('htop -d 5', asked)!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1');
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:stuck', pid: 7, sessionManagerId: 'sm-1' });
+    emit('process:exited', { processId: 'process:stuck', exitCode: -1, exitCodeKnown: false, failedStart: 'htop did not start within 30 seconds.',
+      outcome: { outcome: 'infra-failed', cause: 'never-ran', alerts: true } });
+
+    const ended = desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
+    expect(ended.endTime).toBeDefined();
+    expect(ended.outcome?.cause).toBe('never-ran');
+    expect(ended.outputs).toContainEqual({ type: 'error', message: 'htop did not start within 30 seconds.' });
+    expect(ended.outputs).toContainEqual({ type: 'info', message: 'Not started.', startAgain: { replaces: 'process:stuck' } });
+
+    expect(desktopStore.startAgainAfterSlotWait(executionId)).toEqual({ ok: true });
+    const blocks = desktopStore.executionsForDesktop('d1');
+    expect(blocks.some((e) => e.id === executionId)).toBe(false);
+    const [pty] = blocks[blocks.length - 1].outputs;
+    expect(pty).toMatchObject({ type: 'pty', command: 'htop', args: ['-d', '5'], cwd: '/work' });
+    expect(pty).not.toHaveProperty('continueOf');
+  });
+
+  it('a restored block starts what the daemon says was to run, not a shell', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('claude --resume', { args: [], attachSessionId: 'process:stuck' })!;
+    emit('process:exited', { processId: 'process:stuck', exitCode: -1, exitCodeKnown: false, failedStart: 'claude did not start.',
+      launch: { command: 'claude', args: ['--resume'], cwd: '/work' } });
+
+    expect(desktopStore.startAgainAfterSlotWait(executionId)).toEqual({ ok: true });
+    const blocks = desktopStore.executionsForDesktop('d1');
+    expect(blocks[blocks.length - 1].outputs[0]).toMatchObject({ type: 'pty', command: 'claude', args: ['--resume'], cwd: '/work' });
+  });
+
   it('a slot wait that ran out says so', () => {
     restoreTwoDesktops();
     const executionId = desktopStore.createPtyExecution('codex', { args: [] })!;
@@ -635,6 +669,32 @@ describe('an inline PTY spawn in flight', () => {
   function block(executionId: string) {
     return desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
   }
+
+  it('a command sent and not confirmed when the link drops ends, and a late start shows it below', async () => {
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    restoreTwoDesktops();
+    // The tab's own connect answers, then the session it opens there: only then can it send a command.
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    const open = [...sent('createSession'), ...sent('workspace:openTab')].find((p) => p.processId === 'd1-p0')!;
+    emit('session:created', { sessionId: 'sess-1', processId: 'd1-p0', correlationId: open.correlationId });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    mockSend.mockClear();
+    desktopStore.execute('make all');
+    const [{ executionId }] = sent('sm:exec') as { executionId: string }[];
+    const blocks = () => desktopStore.executionsForDesktop('d1');
+    expect(blocks()[0].endTime).toBeUndefined();
+
+    dropLink();
+    expect(blocks()).toHaveLength(1);
+    expect(blocks()[0].endTime).toBeDefined();
+    expect(JSON.stringify(blocks()[0].outputs)).toContain('It may have run');
+
+    emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'x-1', clientExecutionId: executionId });
+    expect(blocks()).toHaveLength(2);
+    expect(blocks()[1]).toMatchObject({ id: 'x-1', command: 'make all' });
+    expect(blocks()[1].endTime).toBeUndefined();
+  });
 
   it('ends with an error when the link drops, so a remount neither reuses nor repeats it', () => {
     restoreTwoDesktops();
@@ -1061,6 +1121,21 @@ describe('a terminal tile that another window may start too', () => {
     const [again] = desktopStore.executionsForDesktop('d1');
     expect(again.id).not.toBe(tile);
     expect(again.outputs[0]).toMatchObject({ type: 'pty', command: 'htop', tileStart: { startOf: 'tile-1' } });
+  });
+
+  // The daemon has a start on record for the tile, so the new one has to name the process it takes the place of.
+  it('whose program never ran is started again in the place of that process', () => {
+    const tile = tileBlock();
+    desktopStore.registerInlineSpawn(tile, 'corr-1');
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:stuck', pid: 7, sessionManagerId: 'sm-tile' });
+    emit('process:exited', { processId: 'process:stuck', exitCode: -1, exitCodeKnown: false, failedStart: 'htop did not start.' });
+    const process = () => desktopStore.desktops.find((d) => d.id === 'd1')!.processes.find((p) => p.id === 'tile-1');
+    expect(process()?.state).toBe('exited');
+
+    expect(desktopStore.startAgainAfterSlotWait(tile)).toEqual({ ok: true });
+    expect(process()?.state).toBe('running');
+    const [again] = desktopStore.executionsForDesktop('d1');
+    expect(again.outputs[0]).toMatchObject({ type: 'pty', command: 'htop', tileStart: { startOf: 'tile-1', replaces: 'process:stuck' } });
   });
 
   // The daemon restarted before any window had recorded the tile's process: it ran, so it is not started by itself.

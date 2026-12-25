@@ -214,8 +214,7 @@ func watchHumanLine(l *watchLine) string {
 // exits or after --count lines, 124 on --timeout, 125 when there is no live terminal by that id.
 func runTermWatch(c eventsConn, args []string, out, errOut io.Writer) int {
 	fail := func(code int, format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return code
+		return failSaidWith(code, errOut, "bctl: ", format, a...)
 	}
 	asJSON := hasFlag(args, "--json")
 	styles := hasFlag(args, "--styles")
