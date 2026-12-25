@@ -3,6 +3,7 @@ import {
   followBackgroundRefusal, resetBackgroundAttaches, restartInlinePty, RESTART_OWNER_GONE,
   type InlinePtyRestartDeps
 } from './inline-pty-restart';
+import { LAUNCH_NOT_CHECKED, LaunchNotCheckedError } from './launch';
 import { DEFAULT_RESUME_RULES, RESTART_NEEDS_CWD } from '$lib/utils/process-resume';
 
 function deps(over: Partial<InlinePtyRestartDeps> = {}) {
@@ -49,6 +50,25 @@ describe('restartInlinePty', () => {
       expect(await restartInlinePty(d, 'owner', { command: 'htop -d 5', cwd: '/w' })).toMatchObject({ ok: true });
       expect(spawn.mock.calls[0][2]).toMatchObject({ command: 'htop', args: ['-d', '5'] });
     }
+  });
+
+  // The owner's session ended with its server: the typed words are not what the line meant there.
+  it('is not started from the typed words when the session that knows the line has ended', async () => {
+    const { spawn, d } = deps({ resolve: vi.fn(async () => { throw new LaunchNotCheckedError(); }) });
+    expect(await restartInlinePty(d, 'owner', { command: 'cdsp', cwd: '/w' }, 'sm-old')).toEqual({ ok: false, message: LAUNCH_NOT_CHECKED });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('starts on the session its tab reconnected to', async () => {
+    const resolve = vi.fn(async (_line: string, where: { reconnect?: () => Promise<string | null> }) => {
+      await where.reconnect!();
+      return ['claude'];
+    });
+    const reconnect = vi.fn(async () => 'sm-new');
+    const { spawn, d } = deps({ resolve, reconnect });
+    expect(await restartInlinePty(d, 'owner', { command: 'cdsp', cwd: '/w' }, 'sm-old')).toMatchObject({ ok: true });
+    expect(reconnect).toHaveBeenCalledWith('owner');
+    expect(spawn.mock.calls[0][2]).toMatchObject({ sessionManagerId: 'sm-new' });
   });
 
   it('refuses without a directory, before asking anything, and offers the choice', () => {

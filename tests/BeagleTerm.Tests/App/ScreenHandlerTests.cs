@@ -21,10 +21,11 @@ public sealed class ScreenHandlerTests
         public readonly ScriptBridge Bridge = new();
         private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
 
-        public Rig(bool deviceInput = true)
+        public Rig(bool deviceInput = true, bool atPrompt = true)
         {
             Bridge.On("server.capabilities", deviceInput
-                ? """{"methods":[],"features":["window.remote","input.device"]}"""
+                ? atPrompt ? """{"methods":[],"features":["window.remote","input.atPrompt","input.device"]}"""
+                    : """{"methods":[],"features":["window.remote","input.device"]}"""
                 : """{"methods":[],"features":["window.remote"]}""");
             var sender = new MessageSender(Transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             var registry = new SessionTransportRegistry();
@@ -74,6 +75,31 @@ public sealed class ScreenHandlerTests
         any.Bridge.On("process.input", """{"written":true}""");
         await any.SendAsync("screen:inputAny", """{"correlationId":"c2","processId":"p1","data":"MQ==","fullTerminal":false}""");
         Assert.Contains("\"fullTerminal\":true", Assert.Single(any.Bridge.Requests, r => r.Method == "process.input").Params);
+    }
+
+    [Fact]
+    public async Task ALineForAPrompt_IsRelayedAsOne_FromAFullTerminalOnly()
+    {
+        var any = new Rig();
+        any.Bridge.On("process.input", """{"written":true}""");
+        await any.SendAsync("screen:inputAny", """{"correlationId":"c1","processId":"p1","data":"MQ==","atPrompt":true}""");
+        Assert.Contains("\"atPrompt\":true", Assert.Single(any.Bridge.Requests, r => r.Method == "process.input").Params);
+
+        var agent = new Rig();
+        agent.Bridge.On("process.input", """{"written":true}""");
+        await agent.SendAsync("screen:input", """{"correlationId":"c2","processId":"p1","data":"MQ==","atPrompt":true}""");
+        Assert.DoesNotContain("atPrompt", Assert.Single(agent.Bridge.Requests, r => r.Method == "process.input").Params);
+    }
+
+    [Fact]
+    public async Task ALineForAPrompt_IsNotSentToADaemonThatWouldTypeItAnywhere()
+    {
+        var rig = new Rig(atPrompt: false);
+        rig.Bridge.On("process.input", """{"written":true}""");
+        var (type, payload) = await rig.SendAsync("screen:inputAny", """{"correlationId":"c1","processId":"p1","data":"MQ==","atPrompt":true}""");
+        Assert.Equal("screen:inputAny:error", type);
+        Assert.Equal("cannot-check", payload.GetProperty("code").GetString());
+        Assert.DoesNotContain(rig.Bridge.Requests, r => r.Method == "process.input");
     }
 
     [Fact]

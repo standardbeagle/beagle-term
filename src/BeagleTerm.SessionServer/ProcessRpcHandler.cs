@@ -390,6 +390,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         // terminals unless fullTerminal, never a secret prompt, never beside a desktop draft). A relay types for a
         // phone only into a daemon that says so: an older one would ignore the flag and take the W1 rules.
         Feature(DeviceInputFeature);
+        Feature(AtPromptInputFeature);
         Register("process.resize", RpcWork.Plumbing, HandleProcessResize);
         Register("process.ackOutput", RpcWork.Plumbing, HandleProcessAckOutput);
         Register("process.background", RpcWork.Plumbing, HandleProcessBackground);
@@ -1791,12 +1792,20 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
     /// <summary>The <c>server.capabilities</c> feature that says this daemon applies the device input rules.</summary>
     internal const string DeviceInputFeature = "input.device";
 
+    /// <summary>
+    /// The <c>server.capabilities</c> feature that says <c>process.input</c> takes <c>atPrompt: true</c>: typed only into a
+    /// shell proven to be at its prompt (<see cref="ShellPromptProbe"/>).
+    /// </summary>
+    internal const string AtPromptInputFeature = "input.atPrompt";
+
     /// <summary>The public words for a paired device's input refusal (the reason travels in data).</summary>
     internal static string DeviceRefusalMessage(string? reason) => reason switch
     {
         InputOutcome.NotAnAgent => "Refused: this terminal is not running an agent (typing into a shell needs the Full terminal scope)",
         InputOutcome.SecretPrompt => "Refused: this terminal is asking for a password or secret; answer it at the computer",
         InputOutcome.DraftPresent => "Refused: someone has an unsent line in this terminal at the computer",
+        InputOutcome.Question => "Refused: this terminal is asking something",
+        InputOutcome.NotAtPrompt => "Refused: this terminal's shell is not at its prompt",
         _ => "Refused",
     };
 
@@ -1843,11 +1852,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         var caller = new InputCaller(client, request, CallerIdentity.Of(client, request).ProcessId, forced, SubjectOf(managed));
         // A /claude chat's Stop and answers are its prompt queue's facts, heard before the CLI can act on them.
         ObserveChatInput(processId, data);
+        // atPrompt: a line nobody is watching go in (the phone's "Run a command"), so only at the shell's own prompt.
+        var policy = InputPolicy.KeysFrom(client, device, fullTerminal);
+        if (request.GetParam("atPrompt") is { ValueKind: JsonValueKind.True }) policy = policy with { Shell = ShellPromptRule.Proven };
         InputOutcome outcome;
         try
         {
             outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart) with { Typist = typist, Answers = AnswersOf(client, request) },
-                InputPolicy.KeysFrom(client, device, fullTerminal), caller, cancellationToken);
+                policy, caller, cancellationToken);
         }
         catch (OperationCanceledException) { return; }
 
@@ -1877,8 +1889,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                     outcome.Fault!.Message, cancellationToken);
                 return;
-            case InputOutcome.NotAnAgent or InputOutcome.SecretPrompt or InputOutcome.DraftPresent:
-                // A paired device's refusals (RemoteUserKeys): fixed words, the reason in data, nothing typed.
+            case InputOutcome.NotAnAgent or InputOutcome.SecretPrompt or InputOutcome.DraftPresent
+                or InputOutcome.Question or InputOutcome.NotAtPrompt:
+                // A paired device's refusals (RemoteUserKeys), and atPrompt's: fixed words, the reason in data, nothing typed.
                 if (!request.IsNotification)
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, DeviceRefusalMessage(outcome.Reason),
                         new { processId, code = outcome.Reason, reason = outcome.Reason, state = outcome.State }, cancellationToken);

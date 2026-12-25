@@ -224,6 +224,21 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// <inheritdoc cref="ISessionBridgeManager.OlderServerAttached"/>
     public event EventHandler<OlderServerAttachedEventArgs>? OlderServerAttached;
 
+    /// <inheritdoc cref="ISessionBridgeManager.EarlyBuildAttached"/>
+    public event EventHandler<EarlyBuildAttachedEventArgs>? EarlyBuildAttached;
+
+    /// <inheritdoc cref="ISessionBridgeManager.EarlyBuilds"/>
+    public IReadOnlyDictionary<string, Utilities.EarlyBuildMark> EarlyBuilds => Connections
+        .Where(c => c.Value.EarlyBuild is not null && IsConnected(c.Value))
+        .ToDictionary(c => c.Key, c => c.Value.EarlyBuild!, StringComparer.Ordinal);
+
+    private void ReportEarlyBuild(string key, TConn connection)
+    {
+        if (connection.EarlyBuild is not { } mark) return;
+        try { EarlyBuildAttached?.Invoke(this, new EarlyBuildAttachedEventArgs(key, mark)); }
+        catch (Exception ex) { Console.Error.WriteLine($"[{LogPrefix}] EarlyBuildAttached handler failed for {key}: {ex.Message}"); }
+    }
+
     /// <summary>
     /// Keys whose NEXT connect has the version question approved, because the user asked for the
     /// replacement themselves (<see cref="ReplaceOlderServer"/>). Consumed by the connect it was
@@ -301,9 +316,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 _triedUpgrades[key] = (notice.RemoteVersion, notice.LocalVersion);
                 _liveOnly[key] = 0;
                 _replaceApproved[key] = 0;
-                Utilities.OlderServerNotice? now;
+                TConn made;
                 // Asked of the connection the replace made, which may be lost again by now.
-                try { now = ((TConn)await ReplaceBridgeAsync(config, ct).ConfigureAwait(false)).OlderServer; }
+                try { made = (TConn)await ReplaceBridgeAsync(config, ct).ConfigureAwait(false); }
                 catch (Exception) when (!ct.IsCancellationRequested)
                 {
                     failed = true;
@@ -314,6 +329,14 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     _replaceApproved.TryRemove(key, out _);
                     _liveOnly.TryRemove(key, out _);
                 }
+                // The host was marked to keep its early build while this upgrade waited: the connect left the server as it is.
+                // Nothing was tried, so the upgrade is free to run once the mark ends.
+                if (made.EarlyBuild is not null)
+                {
+                    _triedUpgrades.TryRemove(key, out _);
+                    return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Failed, "the host keeps an early build for now");
+                }
+                var now = made.OlderServer;
                 // Refused: it answered and goes on serving. Asking again is the sequence's to decide.
                 if (now is null or { LiveUpgradeRefused: true }) _triedUpgrades.TryRemove(key, out _);
                 if (now is null) return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Upgraded);
@@ -1530,6 +1553,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                         OnConnectionEstablished(key, config, connection);
                         RaiseBridgeConnected(config, connection);
                         ReportOlderServer(key, connection); // after Connected: the tab shows it until the next state
+                        ReportEarlyBuild(key, connection);
                         return connection;
 
                     case PublishOutcome.Cancelled:
@@ -2265,6 +2289,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     break;
                 }
                 ReportOlderServer(key, reconnected);
+                ReportEarlyBuild(key, reconnected);
                 RaiseBridgeConnected(config, reconnected);
                 OnReconnected(key, reconnected);
                 // A host that was being replaced is back on its new server: the flow continues (a no-op otherwise).
