@@ -68,14 +68,20 @@ internal sealed partial class BacklogService
         item.State != BacklogStates.Entered ? null : Weigh(item, (all ?? _store.List()).Select(AsPlanned));
 
     /// <summary>
+    /// Nothing is asked of the user: the plan's questions are answered, and the plan that follows is still to be written. Where the
+    /// planner has gone, also after a last try of it that failed: an agent writes the next one.
+    /// </summary>
+    public bool WaitsForPlan(BacklogItem i) => i.PlanAnswered && (i.PlanAskedAt is not null || PlanWriter is null);
+
+    /// <summary>
     /// The items that wait for the user to answer their plan's question. Not one the user put back, nor one that is planned
-    /// again: that plan may ask something else, or nothing.
+    /// again: that plan may ask something else, or nothing. Where nobody is left to do that, the question stands.
     /// </summary>
     public IReadOnlyList<BacklogItem> AskingUser()
     {
         if (!PlansFirst) return [];
         var all = _store.List();
-        return [.. all.Where(i => i.Plan is { Questions.Count: > 0 } && i.PlanAskedAt is null && NotReadyBecause(i, all)?.Why == NotReady.Question)];
+        return [.. all.Where(i => i.Plan is { Questions.Count: > 0 } && !WaitsForPlan(i) && NotReadyBecause(i, all)?.Why == NotReady.Question)];
     }
 
     /// <summary>
@@ -311,6 +317,7 @@ internal sealed partial class BacklogService
         plan = plan with { Questions = [.. plan.Questions.Distinct(StringComparer.Ordinal)] };
         // With more, it could never be answered in full.
         if (plan.Questions.Count > MaxAnswers) return (null, $"the plan asks more than {MaxAnswers} questions");
+        if (plan.Questions.Any(q => q.Length > MaxAnswerText)) return (null, $"a question of the plan is longer than {MaxAnswerText} characters");
         if (plan.Summary.Length + (plan.TestedBy?.Length ?? 0) + plan.Questions.Sum(q => q.Length) > MaxPlanText) return (null, $"the plan is longer than {MaxPlanText} characters");
         if (plan.Touches.Concat(plan.ReliesOn).Concat(plan.DependsOn).Sum(p => (long)p.Length) > MaxPlanPathText) return (null, $"the plan's paths are longer than {MaxPlanPathText} characters; name folders");
         foreach (var p in plan.Touches.Concat(plan.ReliesOn))

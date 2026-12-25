@@ -194,7 +194,10 @@ public sealed class BacklogReadyServiceTests : IDisposable
         Give(s, id, Plan("src") with { Questions = ["and where?"] }, revision: 2);
         Assert.Equal(id, Asking(s));
         s.AskForPlan(id);
+        Assert.Equal(id, Asking(s)); // nobody here writes another
+        s.PlanWriter = new NoWriter();
         Assert.Equal("", Asking(s));
+        s.PlanWriter = null;
         Give(s, id, Plan("src"), revision: 3);
         Assert.Equal((BacklogStates.Ready, ""), (State(s, id), Asking(s)));
 
@@ -205,12 +208,17 @@ public sealed class BacklogReadyServiceTests : IDisposable
         Assert.Equal("", Asking(NewService(store, plansFirst: false)));
     }
 
+    private sealed class NoWriter : IPlanWriter
+    {
+        public Task<PlanAnswer> WriteAsync(PlanRequest request, string folder, string commit, CancellationToken ct) => throw new NotSupportedException();
+    }
+
     [Fact]
     public void Only_an_answer_to_this_plan_answers_it()
     {
         var s = NewService();
         var id = Add(s);
-        bool Answered() => s.Store.Get(id)!.QuestionsAnswered;
+        bool Answered() => s.Store.Get(id)!.PlanAnswered;
         var asks = Plan("src") with { Questions = ["which?", "where?", "which?"] };
         Give(s, id, asks);
         Assert.Equal(["which?", "where?"], s.Store.Get(id)!.Plan!.Questions);
@@ -228,6 +236,14 @@ public sealed class BacklogReadyServiceTests : IDisposable
         s.AnswerPlan(id, 5, [new PlanReply("which?", "that one")]);
         Assert.True(Answered());
 
+        // Once the planner has gone an answered plan waits for an agent's, also when the planner's last try failed.
+        Assert.True(s.WaitsForPlan(s.Store.Get(id)! with { PlanAskedAt = null }));
+        s.PlanWriter = new NoWriter();
+        Assert.False(s.WaitsForPlan(s.Store.Get(id)! with { PlanAskedAt = null }));
+        // An answer from before it said which plan it was for is asked for again.
+        Assert.False((s.Store.Get(id)! with { PlanAnswers = [new PlanReply("which?", "a"), new PlanReply("where?", "b")] }).PlanAnswered);
+
+        Assert.Contains("longer", s.SetPlan(id, Plan("src") with { Questions = [new string('q', BacklogService.MaxAnswerText + 1)] }, 6).Problem);
         var many = Plan("src") with { Questions = [.. Enumerable.Range(0, BacklogService.MaxAnswers + 1).Select(i => $"q{i}")] };
         Assert.Contains("questions", s.SetPlan(id, many, 6).Problem);
     }
