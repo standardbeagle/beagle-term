@@ -93,7 +93,7 @@
       </section>
     {/if}
     {#each old as l (l.hostKey)}<p class="caution" data-testid="line-old">The order and times on {hostInText(l.hostLabel)} are as read {ageText(l.plan.at, now)}.</p>{/each}
-    {#each lines as l (l.hostKey)}{@const paused = pausedWords(l.plan)}{#if paused}<p class="caution" data-testid="line-paused">{paused}</p>{/if}{/each}
+    {#each lines as l (l.hostKey)}{@const paused = pausedWords(l.plan, Object.values(backlogStore.host(l.hostKey)?.items ?? {}))}{#if paused}<p class="caution" data-testid="line-paused">{paused}</p>{/if}{/each}
     {#each silent as h (h.hostKey)}
       <p class="caution" data-testid="line-silent">The backlog on {hostInText(h.hostLabel)} {isShown(h) ? 'is shown as last read' : 'is not known'}. {h.why}</p>
     {/each}
