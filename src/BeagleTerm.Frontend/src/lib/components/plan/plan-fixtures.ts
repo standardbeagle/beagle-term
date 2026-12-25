@@ -41,7 +41,7 @@ export const piece = (id: string, title: string, o: Partial<WorkPiece> = {}): Wo
 });
 
 export const waiting = (kind: string, title: string, o: Partial<AttentionItem> = {}): AttentionItem => ({
-  kind, title, since: NOW - 52 * MIN, key: null, project: null, guess: false, noticeId: null, surfaceId: null, number: null, url: null, readAt: null,
+  kind, title, since: NOW - 52 * MIN, key: null, project: null, guess: false, noticeId: null, surfaceId: null, itemId: null, number: null, url: null, readAt: null,
   owner: null, ...o
 });
 

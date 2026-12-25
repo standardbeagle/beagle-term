@@ -40,6 +40,7 @@ vi.mock('$lib/stores/plan-open', async (orig) => ({ ...(await orig<typeof import
 import axe from 'axe-core';
 import { mount, unmount, tick, flushSync } from 'svelte';
 import AddWork from './AddWork.svelte';
+import AttentionList from './AttentionList.svelte';
 import NextDays from './NextDays.svelte';
 import ProjectPage from './ProjectPage.svelte';
 import WorkSources from './WorkSources.svelte';
@@ -52,6 +53,7 @@ import { projectRegistry } from '$lib/stores/project-registry.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { workActs } from '$lib/stores/work-acts.svelte';
 import { askNavView } from '$lib/stores/view-nav';
+import { waiting } from './plan-fixtures';
 
 const APP = 'origin:github.com/acme/app';
 const WEB = 'origin:github.com/acme/web';
@@ -204,6 +206,24 @@ describe('the backlog on Next days', () => {
     await type(form.querySelector('textarea')!, ' Yes, for a release ');
     await click(send);
     expect(sent('backlog:answerPlan').at(-1)).toMatchObject({ id: 'e1', revision: 2, answers: [{ question: 'Keep the old form?', answer: 'Yes, for a release' }] });
+  });
+
+  it('opens the item from "Needs you", on its project or on the page that lists it already', async () => {
+    await seed([entered('e1', 'question', 'The plan has a question for you', { plan: { ...PLAN, questions: ['Keep it?'] } })]);
+    const ask = { ...waiting('question', 'Keep it?', { itemId: 'e1', project: 'app', key: APP }), projectKey: APP, hostKey: 'local', hostLabel: 'this PC' };
+    planView.open('overview');
+    mounted.push(mount(AttentionList, { target: host, props: { items: [ask, { ...ask, itemId: 'gone' }], now: NOW, forUser: true } }) as Record<string, unknown>);
+    await settle();
+    const [here, gone] = host.querySelectorAll<HTMLElement>('[data-testid="plan-waits"]');
+    await click(gone.querySelector('button'));
+    expect([words(gone.querySelector('[role="alert"]')), planView.page]).toEqual(['It is not in the backlog any more.', 'overview']);
+    await click(here.querySelector('button'));
+    expect([planView.page, planView.projectKey, planView.pieceId]).toEqual(['project', APP, 'e1']);
+
+    await render();
+    await click(here.querySelector('button'));
+    expect([planView.page, planView.pieceId]).toEqual(['days', 'e1']);
+    expect(one('work-answer-form')).not.toBeNull();
   });
 
   it('asks for a plan now, and lets an item that was put back go on', async () => {
