@@ -2,15 +2,17 @@
 // that goes first"; FleetDiskNotices, FleetFixer). One machine, runner-a, one disk, and a fixer that has 30 minutes.
 //
 // Safety: a fixer may delay the notice, never swallow it. While nobody has told the user, the fixer works on it (`with-the-fixer-means-it-works`)
-// or has ended well, and has time left (`no-more-than-its-time`); it is never started beside a call that still runs (`never-two`). Three
-// things would break that: waiting on for a fixer that failed, letting it have as long as it takes, and starting it again meanwhile.
+// or has ended well, and has time left (`no-more-than-its-time`); it is never started beside a call that still runs (`never-two`). Four
+// things would break that: waiting on for a fixer that failed, letting it have as long as it takes, waiting for a silent machine to answer,
+// and starting it again meanwhile.
 //
 // Observed through the questions up, and the calls of the fixer that have not ended.
 //
 // Environment: the disk's readings, the fixer, and time through a test clock.
 //
-// Not modelled (unit tests, FleetDiskNoticesTests, FleetFixerTests): something else running short while the fixer works, a setting with a
-// mistake, what the notice says of the fixer, the program itself. Without a fixer: disk-notice.kdl.
+// Not modelled: a restart of the session server, which forgets the call (the documentation says so). In unit tests
+// (FleetDiskNoticesTests, FleetFixerTests): something else running short while the fixer works, a setting with a mistake, what the notice
+// says of the fixer, the program itself. Without a fixer: disk-notice.kdl.
 model "fleet-disk-fixer"
 fixture "runner-a-with-a-fixer"
 
@@ -78,12 +80,12 @@ machine "Disk" {
         set "time" "'over'"
         clock by="PT31M"
     }
-    action "silentPastItsTime" environment=#true description="the machine does not answer until the fixer's time is over, then its disk is still short" {
+    action "silentPastItsTime" environment=#true description="the machine falls silent, and the fixer's time goes by: the user is told all the same" {
         move from="WithFixer" to="Told"
         move from="FixerDone" to="Told"
         roles "user"
         set "time" "'over'"
-        clock by="PT41M"
+        clock by="PT31M"
     }
     action "endsLate" environment=#true description="a call that was not waited for any more ends, with a failure: that changes nothing" {
         requires "program == 'working'"

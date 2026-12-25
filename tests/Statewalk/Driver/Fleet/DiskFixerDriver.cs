@@ -10,7 +10,7 @@ namespace BeagleTerm.Statewalk;
 ///
 /// Bindings: the check looks every 30 s of test time at a home on 100 GB, a new reading every time; the fills actions = 1 GB free for
 /// 4 min, roomAgain = 50 GB for 4 min, and fixerMakesRoom the same after the fixer's call has ended with 0; fixerEnds, fixerFails, endsLate =
-/// the open call ends with 0, 1, 1; timeIsUp = 31 min, silentPastItsTime = no reading for 40 min and one minute of readings after it;
+/// the open call ends with 0, 1, 1; timeIsUp = 31 min, silentPastItsTime = no reading for 31 min;
 /// userReads = the window's answer (FleetDiskNotices.TryAnswer).
 /// Observed: the questions up, and the calls of the fixer that have not ended.
 /// </summary>
@@ -73,10 +73,7 @@ sealed class DiskFixerDriver : IScenarioDriver, IFleetDiskNoticesHost
                 return await AfterAsync(31);
             case "silentPastItsTime":
                 (_silent, _over) = (true, true);
-                await BeatAsync(40);
-                if (_open.Count > 0) return Reply.Fault("a notice about a machine that does not answer");
-                _silent = false;
-                return await AfterAsync(1);
+                return await AfterAsync(31);
             case "staysShort": return await AfterAsync(40);
             case "roomAgain":
                 (_freeGb, _read) = (50, false);

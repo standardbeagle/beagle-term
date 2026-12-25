@@ -15,16 +15,16 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// fixer {
 ///     command "~/bin/make-room"
 ///     args "--quiet"
-///     minutes 30     // how long it has before the user is told; 5-240, default 30
+///     minutes 30     // how long it has before the user is told; 15-240, default 30
 /// }
 /// </code>
 /// Only that file names it, never a machine that is read or a project. What was found goes to its standard input as JSON, never into its
-/// command line. It is started directly, never through a shell, and never ended by BeagleTerm: it may be in the middle of deleting.
+/// command line. No shell reads any word of it, and BeagleTerm never ends it: it may be in the middle of deleting.
 /// </summary>
 internal sealed record FleetFixer(string Command, IReadOnlyList<string> Args, TimeSpan Time)
 {
     internal const string FileName = "fleet-fixer.kdl";
-    internal const int DefaultMinutes = 30, MinMinutes = 5, MaxMinutes = 240;
+    internal const int DefaultMinutes = 30, MinMinutes = 15, MaxMinutes = 240;
     private const int MaxFileBytes = 64 * 1024;
 
     /// <summary>The fixer the file names; neither a fixer nor a problem when there is no file.</summary>
@@ -47,6 +47,12 @@ internal sealed record FleetFixer(string Command, IReadOnlyList<string> Args, Ti
         catch (FormatException ex) { return (null, $"{FileName}: {ex.Message}"); }
         if (nodes.Count == 0) return (null, null);
         if (nodes is not [{ Name: "fixer" } node]) return (null, $"{FileName} holds one fixer {{ … }} and nothing else");
+        // Said, never passed over: a word left out ("--dry-run" in the wrong place) is not a thing to delete files without.
+        if (node.Args.Count > 0 || node.Props.Count > 0) return (null, $"{FileName}: command, args and minutes each stand on a line of their own inside fixer {{ … }}");
+        if (node.Children.FirstOrDefault(c => c.Name is not ("command" or "args" or "minutes")) is { } odd) return (null, $"{FileName} line {odd.Line}: unknown word '{odd.Name}'");
+        if (node.Children.GroupBy(c => c.Name).FirstOrDefault(g => g.Count() > 1) is { } twice) return (null, $"{FileName}: {twice.Key} is there twice");
+        if (node.Children.FirstOrDefault(c => c.Props.Count > 0 || c.Children.Count > 0 || (c.Name != "args" && c.Args.Count != 1)) is { } wrong)
+            return (null, $"{FileName} line {wrong.Line}: {wrong.Name} takes {(wrong.Name == "args" ? "texts in quotes" : "one value")}");
         if (node.Value("command") is not string command || string.IsNullOrWhiteSpace(command)) return (null, $"{FileName}: the fixer has no command");
         var args = node.Child("args")?.Args ?? [];
         if (args.Count > AddonEntry.MaxArgs || args.Any(a => a is not string)) return (null, $"{FileName}: args are at most {AddonEntry.MaxArgs} texts in quotes");
@@ -78,7 +84,9 @@ internal sealed record FleetFixer(string Command, IReadOnlyList<string> Args, Ti
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (AddonRules.Resolve(AddonRules.ExpandHome(Command, home), Environment.GetEnvironmentVariable("PATH"), File.Exists, OperatingSystem.IsWindows(), home,
             Environment.GetEnvironmentVariable("PATHEXT")) is not { } program) return null;
-        var psi = new ProcessStartInfo(program)
+        // Its output goes nowhere by its own hand where that can be: a pipe to this daemon would break its next word after a restart.
+        IEnumerable<string> words = OperatingSystem.IsWindows() ? Args : ["-c", "exec \"$0\" \"$@\" >/dev/null 2>&1", program, .. Args];
+        var psi = new ProcessStartInfo(OperatingSystem.IsWindows() ? program : "/bin/sh")
         {
             WorkingDirectory = LaunchDirectory.ForChildren(),
             RedirectStandardInput = true,
@@ -88,14 +96,14 @@ internal sealed record FleetFixer(string Command, IReadOnlyList<string> Args, Ti
             CreateNoWindow = true,
             StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
         };
-        foreach (var a in Args) psi.ArgumentList.Add(a);
+        foreach (var a in words) psi.ArgumentList.Add(a);
         try { return Process.Start(psi) is { } p ? RunAsync(p, finding) : null; }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException) { return null; }
     }
 
     private static async Task<int> RunAsync(Process process, string finding)
     {
-        // What it prints is read and dropped, so that it never waits for a reader.
+        // What it prints all the same is read and dropped, so that it never waits for a reader.
         var pipes = Task.WhenAll(
             QuietlyAsync(() => process.StandardOutput.BaseStream.CopyToAsync(Stream.Null)),
             QuietlyAsync(() => process.StandardError.BaseStream.CopyToAsync(Stream.Null)),

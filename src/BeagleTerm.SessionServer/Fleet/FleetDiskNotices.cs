@@ -32,7 +32,8 @@ internal interface IFleetDiskNoticesHost
 /// <para>
 /// A fixer the user has set (<see cref="FleetFixer"/>) is told first, once for each thing that runs short, and the user only when that is
 /// still short after the fixer's time. Whatever keeps the fixer from helping (it cannot be started, it fails, an earlier call still works)
-/// means that the user is told at once: a fixer may delay a notice, never swallow it. Model: tests/Statewalk/models/disk-fixer.kdl.
+/// means that the user is told at once, and a machine that falls silent meanwhile does not keep the notice back: a fixer may delay a
+/// notice, never swallow it. Model: tests/Statewalk/models/disk-fixer.kdl.
 /// </para>
 /// </summary>
 internal sealed class FleetDiskNotices : IDisposable
@@ -156,9 +157,10 @@ internal sealed class FleetDiskNotices : IDisposable
             lock (_gate)
             {
                 var now = _time.GetUtcNow();
-                foreach (var (machine, disk) in disks)
+                // A machine that is silent too: what the fixer had its time for was found before, and is said now.
+                foreach (var (machine, _) in disks)
                 {
-                    if (disk is null || !_watches.TryGetValue(machine, out var w)) continue;
+                    if (!_watches.TryGetValue(machine, out var w)) continue;
                     var say = w.ToSay(now);
                     if (say.SequenceEqual(w.Said)) continue;
                     if (say.Count > 0) due.Add((machine, say[0]));

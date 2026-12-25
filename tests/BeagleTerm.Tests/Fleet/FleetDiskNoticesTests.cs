@@ -270,6 +270,20 @@ public sealed class FleetDiskNoticesTests
     }
 
     [Fact]
+    public async Task AMachineThatFallsSilentWhileTheFixerWorks_IsSaidAllTheSame()
+    {
+        _host.Setting = () => (MakeRoom, null);
+        _host.Now["runner-a"] = new FleetDiskReading("/", 500 * Gb, Gb);
+        using var check = Check();
+        await RunAsync(check);
+        _host.Now["runner-a"] = null;
+        await RunAsync(check, 29);
+        Assert.Empty(_host.Open);
+        await RunAsync(check, 1);
+        Assert.Equal("runner-a: almost no space left in /", Assert.Single(_host.Open).Title);
+    }
+
+    [Fact]
     public async Task ASettingThatCannotBeUsed_NeverHidesTheDisk()
     {
         _host.Now["runner-a"] = new FleetDiskReading("/", 500 * Gb, Gb);
