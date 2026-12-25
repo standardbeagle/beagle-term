@@ -974,6 +974,29 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         });
     }
 
+    /// <summary>A later chat had the closed chat's id and was restarted: the file under that id is the only copy of its prompts.</summary>
+    [Fact]
+    public async Task AClosedChatsLateDelete_KeepsTheFileALaterChatStillNeeds()
+    {
+        using var svc = NewService(persistent: true);
+        _agent.Running = true;
+        await svc.ApplyAsync(Chat, "add", "a", null);
+        var held = Path.ChangeExtension(_store!.PathFor(ChatQueueStore.Kind, Chat), ".archive");
+        Directory.CreateDirectory(held);
+        await Assert.ThrowsAnyAsync<Exception>(() => svc.ForgetAsync(Chat));
+        Directory.Delete(held);
+
+        await svc.ApplyAsync(Chat, "add", "b", null);
+        var inTheWay = BlockWrites("new-chat");
+        await svc.AdoptAsync("new-chat", Chat, contextRestored: false);
+        svc.SaveBeforeStop(TestTimeouts.Hang); // the late delete runs here
+        Assert.Equal([Chat + ":b"], OnDisk());
+
+        Directory.Delete(inTheWay);
+        await SavedLater(svc, "new-chat");
+        Assert.Equal(["new-chat:b"], OnDisk());
+    }
+
     /// <summary>The next daemon would show the closed chat's prompts again, so its file is tried once more before that.</summary>
     [Theory]
     [InlineData(true)]
