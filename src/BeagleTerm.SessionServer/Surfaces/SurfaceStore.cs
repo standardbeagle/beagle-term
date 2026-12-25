@@ -453,6 +453,9 @@ internal sealed class SurfaceStore
         return RaiseResult.Queued;
     }
 
+    /// <summary>Reads once no act is being saved: one that began before this is recorded in all it changes.</summary>
+    internal T WithAnswersSaved<T>(Func<T> read) { lock (_unheardGate) return read(); }
+
     private static RaiseResult AfterSave(Posts.UnheardAnswers.AddResult saved) => saved switch
     {
         Posts.UnheardAnswers.AddResult.Added => RaiseResult.Queued,
