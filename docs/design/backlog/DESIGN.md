@@ -185,7 +185,7 @@ special once it runs.
 - A start that **could not be tried** for a reason that is not the item's does not count as an attempt.
   The item stays queued with `waitingFor: no-session` ("Waiting for a session on this host (open
   BeagleTerm)") when the host has no live session manager to start it in.
-- A restart that catches an item `starting` puts it back in the queue, with reason `interrupted`. One whose
+- A restart that catches an item `starting` puts it back in the queue, with reason `interrupted`, and this is no counted try. One whose
   terminal was already opening counts as `running` under the earlier daemon: its agent may have done some of the work, or
   still be at it. Its terminal's id was saved before the terminal opened, so step 1 above finds it or ends the item.
 - A start that fails after its terminal opened has been made: the item is `running`, and no second agent is started.
@@ -330,6 +330,10 @@ says that its turn is over`.
 | Resume | Clears the switch and runs a tick at once. |
 
 - Pause never stops, signals or detaches a running agent. Running agents finish.
+- An item that is still getting ready (waiting for room, its tracker or its worktree) goes back to the queue, gives back
+  what it took, and this is no counted try (`tests/Statewalk/models/checked/backlog-pause.kdl`).
+- A session server that is stopping starts nothing either, and puts an item that is still getting ready back the same way;
+  it still records what ends (`tests/Statewalk/models/checked/backlog-ending.kdl`).
 - Both switches persist in `backlog.db`.
 - Any client may pause and resume, including an agent: pausing starts nothing, and "hold the queue
   while I fix the build" is a reasonable thing for an agent to say. See open decision 5.
@@ -493,6 +497,9 @@ The agent's first prompt ends with a note naming its task and saying that Beagle
 on the task or change its status through its own worktrack connection, and does not claim it a second time.
 
 The lifecycle is modelled in `tests/Statewalk/models/checked/backlog-tracker-lease.kdl`.
+A lease is given back once, although a run's exit, the renewal pass and the user's removal can each ask for it
+([backlog-lease-end-race](../../states/backlog-lease-end-race.md)): a removal asks in the step that takes the item out, and
+everybody else looks at the item again first, so an item that is gone, or was started again meanwhile, is left alone.
 
 ### 8.3 Linear (researched 2026-12-08: linear.app/developers, pages undated)
 
@@ -603,6 +610,10 @@ The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reor
   sentence;
 - one section per project, each with its own pause toggle and an Add form (prompt, agent, priority,
   title);
+- the Add form opens with the host, project, agent and priority the user last chose. The daemon remembers them
+  (`BacklogChoices`, `backlog-choices.json` beside `backlog.db`; `choices` in `backlog.list` and `backlog.state`), from
+  adds made in a window only. Which host was last added to is kept by this computer's daemon (`backlog.choseHost`); a
+  host that is away stays chosen and says so;
 - rows with a `StateRing`, the title, a priority badge, why it waits or why it failed, and actions to
   move up or down, remove and retry, and "Clear finished" for the host;
 - for a running item, a link that focuses its terminal.

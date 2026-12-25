@@ -61,10 +61,12 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     internal Func<string, bool>? PostWaited { get; set; }
 
     /// <summary>
-    /// The post an act on <paramref name="thread"/> of <paramref name="ownerId"/> answers, or null: the last one asked there. A
+    /// The post act <paramref name="e"/> of <paramref name="ownerId"/> answers, or null: the last one asked in its thread. A
     /// thread is used again (a plan sent for approval twice), and the first one's words told the asker of an answer long given.
+    /// A button pressed after that post had its answer is one on a page put there since, which is no post.
     /// </summary>
-    internal Post? PostOf(string ownerId, string thread) => Posts.LastIn(ownerId, thread);
+    internal Post? PostOf(string ownerId, SurfaceEvent e) =>
+        Posts.LastIn(ownerId, e.SurfaceId) is { } post && !(e.Type == "action" && post.Answer is { } given && e.At > given.At) ? post : null;
 
     /// <summary>
     /// The act goes to the owner's mailbox too, unless a wait open now will take it, or is giving it (no message to take back in the normal case);
@@ -73,7 +75,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     internal void Mailed(string ownerId, SurfaceEvent? e, string? postId)
     {
         if (e is null || Mail is null || Surfaces.IsWaitedOn(ownerId, e.SurfaceId) || Surfaces.IsBeingGiven(ownerId, e.EventId)) return;
-        var post = postId is null ? PostOf(ownerId, e.SurfaceId) : Posts.Get(postId);
+        var post = postId is null ? PostOf(ownerId, e) : Posts.Get(postId);
         if (!AnswerMail.Mails(post) || (post is not null && PostWaited?.Invoke(post.Id) == true)) return;
         try { Mail(ownerId, e, post); }
         catch (Exception ex) { ServerLog.Log($"answer delivery: the act for {ownerId} was not mailed ({ex.GetType().Name}); a wait still has it"); }
@@ -119,11 +121,13 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// <paramref name="taken"/>: the id the answer came under, saved in the same commit.
     /// <paramref name="asked"/>: as in <see cref="PostStore.SaveAnswer"/>. <paramref name="shown"/>: the surface the act was checked
     /// against, when it was made on the surface itself: one that was redrawn to ask something else since is not answered.
+    /// One whose button was pressed already (<see cref="SurfaceRecord.Chosen"/>) takes another press only as a <paramref name="change"/>
+    /// of mind, and a change needs an answer to change. The same button again is one only once the terminal heard the first press.
     /// </para>
     /// </summary>
     internal (Result Result, Post? Post) Deliver(string ownerId, string thread, string actionId, JsonElement? values,
         PostAnswer? answer = null, bool partial = false, string? postId = null, MailboxStore.Taken? taken = null, Post? asked = null,
-        SurfaceRecord? shown = null)
+        SurfaceRecord? shown = null, bool change = false)
     {
         var live = IsLive(ownerId);
         Post? post = null;
@@ -140,8 +144,10 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
             // surface is compared: its post follows a redraw, so one that is redrawn from here on is no longer this post when it is saved.
             var open = postId is null ? Posts.OpenIn(ownerId, thread) : Posts.Get(postId);
             var up = Surfaces.Get(ownerId, thread);
-            if (shown is not null && up?.StillAsks(shown) == false) return UnheardAnswers.AddResult.Changed;
+            // Dismissed, or taken back, since it was checked: its terminal has heard that, and is not told an answer after it.
+            if (shown is not null && up?.StillAsks(shown) != true) return UnheardAnswers.AddResult.Changed;
             var answersIt = up is not null && Answers(up);
+            if (change && up?.Chosen is null) return UnheardAnswers.AddResult.Changed;
             // What was asked says which values are masked, not what the terminal may have drawn in its place.
             var (kept, withheld) = MaskedValues.Withhold(shown?.Data ?? asked?.Surface?.Data ?? up?.Data ?? open?.Surface?.Data, values);
             if (withheld is { Count: > 0 } && AwaitsResume(ownerId))
@@ -155,10 +161,18 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
                 answer ?? new PostAnswer(actionId, [], null, kept?.Clone(), "event", default, open is null ? null : LabelOf(open, actionId)),
                 IsLive, out post, taken, asked ?? (shown is null ? null : open));
             if (added == UnheardAnswers.AddResult.Added)
-                submitted = Surfaces.SetReview(ownerId, thread, r => r.Review is { State: SurfaceReview.Pending } rv && answersIt && r.StillAsks(up!)
-                    ? rv with { State = SurfaceReview.Submitted } : r.Review, announce: false)?.After;
+                submitted = Surfaces.Change(ownerId, thread, r => !answersIt || !r.StillAsks(up!) ? r : r with
+                {
+                    Review = r.Review is { State: SurfaceReview.Pending } rv ? rv with { State = SurfaceReview.Submitted } : r.Review,
+                    Chosen = r.Actions.FirstOrDefault(a => a.Id == actionId && a.Effect.Type == "event") is { } button
+                        ? new SurfaceChoice(actionId, e.At, e.EventId, button.Label, r.Chosen?.ActionId, r.Chosen?.Label) : r.Chosen,
+                }, announce: false)?.After;
             return added;
-        }, wake: partial, ownerNow: OwnerNow, answered: owner => HasAnswer(owner, thread, postId), masked: () => saved?.Withheld);
+        }, wake: partial, ownerNow: OwnerNow, answered: owner => HasAnswer(owner, thread, postId)
+            || (shown is not null && !partial && Surfaces.Get(owner, thread) is { Chosen: { } chosen } given && given.StillAsks(shown)
+                && (!change || (chosen.ActionId == actionId && values is null && Surfaces.IsUnheard(owner, chosen.EventId)))
+                && given.Actions.Any(a => a.Id == actionId)),
+            masked: () => saved?.Withheld);
         switch (raised)
         {
             case SurfaceStore.RaiseResult.Queued: break;
@@ -320,7 +334,11 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         var draft = new Post("", key, name, "action", "info", null, null, r.Title, body, null, [],
             new PostFrom(r.OwnerProcessId, r.Emitter.Name, AgentOf(r.OwnerProcessId), r.Emitter.PaneId), default, default, null, null,
             Surface: surface, Thread: r.Id, Cwd: cwd, Repo: repo);
-        return Posts.Add(draft).Post;
+        var post = Posts.Add(draft).Post;
+        // Answered or gone while the post was made: the answer found no post to close, and this one would ask it again.
+        if (Surfaces.WithAnswersSaved(() => Surfaces.Get(r.OwnerProcessId, r.Id)) is { Review: not { State: SurfaceReview.Submitted } }) return post;
+        Withdrawn(r.OwnerProcessId, r.Id);
+        return null;
     }
 
     /// <summary>

@@ -116,6 +116,35 @@ public class TransportErrorLeakTests
         Assert.StartsWith("WSL:Ubuntu has session data", failed.Message);
     }
 
+    [Theory]
+    [InlineData(BeagleTerm.Store.StoreFaultCause.Locked, "Close that program")]
+    [InlineData(BeagleTerm.Store.StoreFaultCause.NotWritable, "Allow that on the host")]
+    [InlineData(BeagleTerm.Store.StoreFaultCause.DiskFull, "Free some space")]
+    [InlineData(BeagleTerm.Store.StoreFaultCause.Damaged, "Close that one")]
+    [InlineData(BeagleTerm.Store.StoreFaultCause.Other, "log on the host")]
+    public void AHostsDatabaseThatCannotBeOpened_IsSaid_WithoutTheHostsText(BeagleTerm.Store.StoreFaultCause cause, string doThis)
+    {
+        var there = new BeagleTerm.Store.StoreUnavailableException(cause, "/home/user/.config/desktops.db", "saved desktops");
+        var start = new InvalidOperationException("stage bootstrap:deploy failed",
+            new InvalidOperationException($"Session daemon failed to start on beagle@10.0.0.7: daemon start failed: {there.LogTag} {there}"));
+
+        foreach (var failed in new[] { WslConnection.WrapWithReason(start, host: "WSL:Ubuntu"), Wrapped() })
+        {
+            Assert.Equal(ConnectionFailureReason.ServerDataUnavailable, failed.Reason);
+            Assert.False(AwayHostPolicy.NeedsUser(failed.Reason)); // it passes: the connect is tried again
+            var wire = ErrorSanitizer.ForClient(failed);
+            Assert.Contains(doThis, wire);
+            Assert.DoesNotContain("/home/user", wire);
+            Assert.DoesNotContain("10.0.0.7", wire);
+        }
+
+        ConnectionFailedException Wrapped()
+        {
+            Assert.True(WorkspaceConnection.WrapWithPhaseContext(start, "bootstrap:deploy", out var wrapped, host: "user@devbox"));
+            return Assert.IsType<ConnectionFailedException>(wrapped);
+        }
+    }
+
     [Fact]
     public void ServerDataNewer_OtherStartFailures_AreNotMistakenForIt()
     {

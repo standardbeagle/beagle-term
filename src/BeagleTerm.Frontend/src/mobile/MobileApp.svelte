@@ -146,6 +146,7 @@
     refreshing = true;
     try {
       const check = updater.check({ manual: true }).catch(() => 'current' as const);
+      readScopes();
       if (store) await store.refresh();
       else if (session.kind !== 'ready' && session.kind !== 'starting') await begin();
       await check;
@@ -231,7 +232,9 @@
     const onHash = () => (focusRef = refFromHash(location.hash));
     // Back on screen: what the notifications said is in front of the user, so they (and the badge) go.
     const onVisible = () => {
-      if (document.visibilityState === 'visible') void pushClient?.clearShown().catch(() => {});
+      if (document.visibilityState !== 'visible') return;
+      void pushClient?.clearShown().catch(() => {});
+      readScopes(); // turned on at the computer meanwhile
     };
     window.addEventListener('hashchange', onHash);
     document.addEventListener('visibilitychange', onVisible);
@@ -286,10 +289,11 @@
    * on or off at the computer).
    */
   let scopes = $state<readonly string[]>(['observe', 'respond']);
+  const readScopes = (): void => void transport?.scopes().then((s) => (scopes = s)).catch(() => {});
   const openedChat = $derived(chats?.opened ?? null);
   $effect(() => {
     if ((!opened && !project && !openedChat && !addonsOpen && view !== 'chats') || !transport) return;
-    void transport.scopes().then((s) => (scopes = s)).catch(() => {});
+    readScopes();
   });
   /** Chats that wait on the user, for the dock's count. */
   const chatsWaiting = $derived(chats ? chats.chats.filter((c) => !c.exited && c.waiting > 0).length : 0);
@@ -355,7 +359,7 @@
         <button type="button" class="primary" onclick={() => void begin()}>Try again</button>
       </section>
     {:else if store && chats && view === 'chats'}
-      <ChatsView {chats} {scopes} hostName={chatHostName} />
+      <ChatsView {chats} {scopes} {approvals} onscopes={readScopes} hostName={chatHostName} />
     {:else if store && inbox && view === 'terminals'}
       {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}
         <p class="banner" role="alert" data-testid="mobile-unreachable"><strong>{hostName(h)}</strong> {h.reason}</p>
@@ -443,7 +447,7 @@
   {#if store && project && !opened && !openedChat}
     {#key project.id}
       <ProjectScreen {store} transport={transport ?? undefined} {scopes} group={project} onclose={() => (project = null)}
-        chats={chats ?? undefined} />
+        chats={chats ?? undefined} {approvals} onscopes={readScopes} />
     {/key}
   {/if}
 

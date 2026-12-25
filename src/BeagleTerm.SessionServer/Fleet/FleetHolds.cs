@@ -162,7 +162,19 @@ internal sealed class FleetHolds : IDisposable
             lock (_gate) _holds.Remove(hold.Id);
             return (null, transport.ViaSsh ? "unreachable" : "no-tman");
         }
-        lock (_gate) hold.Process = process;
+        bool endedMeanwhile;
+        lock (_gate)
+        {
+            endedMeanwhile = hold.State == "ended";
+            if (!endedMeanwhile) hold.Process = process;
+        }
+        if (endedMeanwhile)
+        {
+            // Its holder went, or it was cancelled, while its tman was being started: that end had no process to stop.
+            try { process.Stop(); } catch (Exception ex) { ServerLog.Log($"fleet: stopping hold {hold.Id}: {ex.GetType().Name}"); }
+            process.Dispose();
+            return (hold, null);
+        }
         WatchExit(hold, process, generation: 0);
         if (spec.Ttl is { } ttl && ttl > TimeSpan.Zero)
             hold.Expiry = _time.CreateTimer(_ => _expiryGuard.Invoke(() => Release(hold.Id, "expired")), null, ttl, Timeout.InfiniteTimeSpan);

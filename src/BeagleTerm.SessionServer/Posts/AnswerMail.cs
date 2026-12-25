@@ -31,7 +31,8 @@ internal static class AnswerMail
     internal static bool Mails(Post? post) => post?.Answer?.Via != "mailbox";
 
     /// <summary>The message: what was asked, what the user did, when, and whether the question still stands as it was.</summary>
-    internal static string Text(Post? post, SurfaceEvent e, DateTime now)
+    /// <param name="shown">The surface the act was on: while it keeps this press, the words of its button and the one it replaced.</param>
+    internal static string Text(Post? post, SurfaceEvent e, DateTime now, SurfaceRecord? shown = null)
     {
         var b = new StringBuilder("[beagleterm] ");
         var asked = post is null ? $"your panel \"{Short(e.SurfaceId, 120)}\"" : $"\"{Short(post.Title ?? post.Summary ?? "your notice", 120)}\" ({post.Id})";
@@ -80,8 +81,10 @@ internal static class AnswerMail
                 else if (choices.Count == 0) b.Append(" without choosing or writing anything");
                 break;
             case "action":
-                var label = post?.Answer?.Label ?? (post is null ? null : AnswerDelivery.LabelOf(post, e.ActionId));
-                b.Append($"The user answered {asked}{Ago(e.At, now)}: {(label is null ? $"action {e.ActionId}" : $"\"{Short(label, 80)}\" ({e.ActionId})")}.");
+                var press = shown?.Chosen is { } kept && kept.EventId == e.EventId ? kept : null;
+                var label = post?.Answer?.Label ?? (post is null ? press?.Label : AnswerDelivery.LabelOf(post, e.ActionId));
+                var before = press?.Before is { } was && was != e.ActionId ? was : null;
+                b.Append($"The user {(before is null ? "answered" : "changed their answer on")} {asked}{Ago(e.At, now)}: {(label is null ? $"action {e.ActionId}" : $"\"{Short(label, 80)}\" ({e.ActionId})")}{(before is null ? "" : $", not {(press?.BeforeLabel is { } words ? $"\"{Short(words, 80)}\" ({before})" : before)} any more")}.");
                 if (e.Values is { ValueKind: JsonValueKind.Object } v && v.EnumerateObject().Any())
                     b.Append($" It carries values: read them with {wait}.");
                 break;

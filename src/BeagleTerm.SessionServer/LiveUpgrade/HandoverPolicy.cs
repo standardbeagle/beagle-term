@@ -82,13 +82,13 @@ internal static class HandoverPolicy
         // An agent chat's queue and place, the review rules (files, read at start).
         "acp.queue", "acp.place", "acp.reviewRule", "acp.removeReviewRule",
         // The vault, what it was asked to lend, and its backup settings (files and memory). A lease is recorded, not asked for:
-        // the window asked the user before. Where there is no vault a restore asks the user (SecretRpcHandler says so).
-        "secret.put", "secret.update", "secret.delete", "secret.lease", "secret.revoke", "secret.restore",
+        // the window asked the user before. Where there is no vault a store, a delivery change and a restore ask the user (SecretRpcHandler says so).
+        "secret.put", "secret.update", "secret.delete", "secret.store", "secret.setDelivery", "secret.lease", "secret.revoke", "secret.restore",
         "secret.recovery.create", "secret.recovery.confirm", "secret.recovery.cancel",
         "secret.backup.hook.set", "secret.backup.hook.clear",
         // The other stores of a host.
         "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.retry",
-        "backlog.clear", "backlog.addSource", "backlog.removeSource",
+        "backlog.clear", "backlog.choseHost", "backlog.addSource", "backlog.removeSource",
         "project.pin", "project.forget", "check.report", "status.set", "status.clear", "turn.report", "events.emit",
         // UI actions: an installed one is a file, written before the answer; a terminal's lives in memory, like a status item.
         "action.register", "action.remove",
@@ -109,8 +109,8 @@ internal static class HandoverPolicy
 
     private static readonly HashSet<string> AskedAgain = new(StringComparer.Ordinal)
     {
-        // A message is offered to a connection; a store request waits for the user and is answered on the one that asked.
-        "msg.recv", "secret.store",
+        // A message is offered to a connection.
+        "msg.recv",
     };
 
     private static readonly HashSet<string> HungUp = new(StringComparer.Ordinal)
@@ -168,7 +168,7 @@ internal static class HandoverPolicy
         "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "ai.list", "copilot.transcript",
         "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
         "action.list", "action.get",
-        "notice.list", "notice.get", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
+        "notice.list", "notice.get", "notice.owner", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
         "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.sources",
         "project.identify", "project.list", "project.config", "project.summary", "project.work", "project.attention", "machines.outlook", "accounts.outlook",
         "provenance.of", "provenance.describe", "provenance.bySocket", "smartcd.lookup",

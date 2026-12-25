@@ -35,7 +35,8 @@ internal sealed record SurfaceRecord(
     DateTime UpdatedAt,
     int Bytes,
     SurfaceReview? Review = null,
-    bool Published = false)
+    bool Published = false,
+    SurfaceChoice? Chosen = null)
 {
     public string Key => SurfaceStore.KeyOf(OwnerProcessId, Id);
 
@@ -77,6 +78,17 @@ internal sealed record SurfaceReview(string State, DateTime Since, string? Cwd, 
     internal const string Pending = "pending";
     internal const string Submitted = "submitted";
 }
+
+/// <summary>
+/// The button the user pressed on a surface (one of its declared <c>event</c> actions), kept with it so every window shows the
+/// answer was given, also after a reload. While it stands, another press is refused (<c>answer-given</c>) unless the user
+/// says it is a change of mind (<c>surface.action {change: true}</c>). It goes when the surface asks something else, and when its emitter
+/// has heard the press and posts the surface again, or waits on it anew.
+/// </summary>
+/// <param name="EventId">The act that told the emitter.</param>
+/// <param name="Before">The button this one replaced, when the user changed their mind.</param>
+/// <param name="Label">Its words when it was pressed; <paramref name="BeforeLabel"/> those of the one it replaced.</param>
+internal sealed record SurfaceChoice(string ActionId, DateTime At, string EventId, string? Label = null, string? Before = null, string? BeforeLabel = null);
 
 /// <summary>
 /// A user act on a surface, queued for its owner (<c>surface.waitEvent</c>). Its id is random and never changes: it is
@@ -205,15 +217,16 @@ internal sealed class SurfaceStore
 
     /// <summary>
     /// Stores <paramref name="record"/> as <see cref="Put"/> does and returns what was stored: a
-    /// replacement keeps the prior record's review state, which the emitter does not send.
+    /// replacement keeps the prior record's review state, which the emitter does not send. <paramref name="update"/>: the emitter
+    /// changed part of what is up (<c>surface.update</c>), so what still asks the same is not asked anew.
     /// </summary>
-    public (PutResult Result, SurfaceRecord Stored) PutAndGet(SurfaceRecord record, bool byUser = false)
+    public (PutResult Result, SurfaceRecord Stored) PutAndGet(SurfaceRecord record, bool byUser = false, bool update = false)
     {
         var limit = record.Kind == "frame" ? MaxFrameBytes : record.Published ? MaxPublishedBytes : MaxPayloadBytes;
         if (record.Bytes > limit) return (PutResult.TooLarge, record);
         List<SurfaceRecord> expired = [];
         PutResult result;
-        lock (_lock) result = PutLocked(ref record, byUser, expired);
+        lock (_lock) result = PutLocked(ref record, byUser, update, expired);
         Expired(expired, "store full or aged out");
         if (result == PutResult.Ok) Changed?.Invoke(record);
         return (result, record);
@@ -224,7 +237,12 @@ internal sealed class SurfaceStore
     /// record before and after, or null when there is no such surface or nothing changed.
     /// </summary>
     public (SurfaceRecord Before, SurfaceRecord After)? SetReview(string ownerProcessId, string id,
-        Func<SurfaceRecord, SurfaceReview?> change, bool announce = true)
+        Func<SurfaceRecord, SurfaceReview?> change, bool announce = true) =>
+        Change(ownerProcessId, id, r => r with { Review = change(r) }, announce);
+
+    /// <summary>Changes what the user's side of one surface says (<see cref="SurfaceRecord.Review"/>, <see cref="SurfaceRecord.Chosen"/>); as <see cref="SetReview"/>.</summary>
+    internal (SurfaceRecord Before, SurfaceRecord After)? Change(string ownerProcessId, string id,
+        Func<SurfaceRecord, SurfaceRecord> change, bool announce = true)
     {
         SurfaceRecord before, after;
         lock (_lock)
@@ -232,8 +250,8 @@ internal sealed class SurfaceStore
             if (!_owners.TryGetValue(ownerProcessId, out var owner) || !owner.Surfaces.TryGetValue(id, out before!))
                 return null;
             var next = change(before);
-            if (Equals(next, before.Review)) return null;
-            after = before with { Review = next, Seq = NextSeq() };
+            if (Equals(next.Review, before.Review) && Equals(next.Chosen, before.Chosen)) return null;
+            after = before with { Review = next.Review, Chosen = next.Chosen, Seq = NextSeq() };
             owner.Surfaces[id] = after;
         }
         if (announce) Announce(after);
@@ -243,7 +261,7 @@ internal sealed class SurfaceStore
     /// <summary>Tells the windows a surface changed. Never under a lock: it sends.</summary>
     internal void Announce(SurfaceRecord changed) => Changed?.Invoke(changed);
 
-    private PutResult PutLocked(ref SurfaceRecord record, bool byUser, List<SurfaceRecord> expired)
+    private PutResult PutLocked(ref SurfaceRecord record, bool byUser, bool update, List<SurfaceRecord> expired)
     {
         PruneEndedLocked(expired);
         if (!_owners.TryGetValue(record.OwnerProcessId, out var owner))
@@ -273,10 +291,34 @@ internal sealed class SurfaceStore
         // interview under To review as "waiting for your answer".
         if (record.Review is null && prior?.Review is { State: SurfaceReview.Pending } review && !record.Finished)
             record = record with { Review = review };
+        // A redraw of the same page before its emitter heard the press keeps the answer on it, and so does an update that asks the
+        // same. One that asks something else is a new question, and so is one posted after the press was heard, or answered on its review.
+        if (record.Chosen is null && prior is { Chosen: { } chosen, Review: not { State: SurfaceReview.Submitted } } && record.StillAsks(prior)
+            && (update || UnheardLocked(owner, chosen.EventId)))
+            record = record with { Chosen = chosen };
         owner.Surfaces[record.Id] = record;
         _totalBytes += record.Bytes - (prior?.Bytes ?? 0);
         return PutResult.Ok;
     }
+
+    /// <summary>The act being saved now: it is on its surface already, and joins its owner's queue next (<c>Raise</c>).</summary>
+    private string? _joining;
+
+    private bool UnheardLocked(Owner owner, string eventId) => _joining == eventId || owner.Events.Exists(e => e.EventId == eventId);
+
+    /// <summary>Whether this act has not been heard yet; asked under the lock that queues acts, or for one surface's change.</summary>
+    internal bool IsUnheard(string ownerProcessId, string eventId)
+    {
+        lock (_lock) return _owners.TryGetValue(ownerProcessId, out var owner) && UnheardLocked(owner, eventId);
+    }
+
+    /// <summary>
+    /// Its emitter waits on a surface: it asks the user now. A press it has not heard answers that wait, so that one is left as it
+    /// stands, also when it came after the wait looked for one.
+    /// </summary>
+    internal void Asks(string ownerProcessId, string id, Func<SurfaceReview> review) =>
+        Change(ownerProcessId, id, r => r.Review is { State: SurfaceReview.Pending } || (r.Chosen is { } c && IsUnheard(ownerProcessId, c.EventId))
+            ? r : r with { Review = review(), Chosen = null });
 
     /// <summary>Whether <paramref name="ownerProcessId"/> has gone and left surfaces behind.</summary>
     public bool IsOwnerGone(string ownerProcessId)
@@ -454,12 +496,24 @@ internal sealed class SurfaceStore
             }
             if (save is not null)
             {
-                var saved = save(e);
+                Posts.UnheardAnswers.AddResult saved;
+                lock (_lock) _joining = e.EventId;
+                try { saved = save(e); }
+                catch
+                {
+                    lock (_lock) _joining = null;
+                    throw;
+                }
                 if (saved == Posts.UnheardAnswers.AddResult.Added) e = e with { Saved = Unheard.IsDurable, Masked = masked?.Invoke() };
-                else if (mustSave) return AfterSave(saved);
+                else if (mustSave)
+                {
+                    lock (_lock) _joining = null;
+                    return AfterSave(saved);
+                }
             }
             lock (_lock)
             {
+                _joining = null;
                 // An owner that went while it was written cannot hear it; what was saved stays on disk.
                 if (_owners.TryGetValue(ownerProcessId, out var owner) && !owner.Gone) owner.Events.Add(e);
             }
@@ -467,6 +521,9 @@ internal sealed class SurfaceStore
         if (wake) Wake(ownerProcessId);
         return RaiseResult.Queued;
     }
+
+    /// <summary>Reads once no act is being saved: one that began before this is recorded in all it changes.</summary>
+    internal T WithAnswersSaved<T>(Func<T> read) { lock (_unheardGate) return read(); }
 
     private static RaiseResult AfterSave(Posts.UnheardAnswers.AddResult saved) => saved switch
     {
@@ -959,7 +1016,7 @@ internal sealed class SurfaceStore
                 if (r is null || r.OwnerProcessId != handed.OwnerProcessId) continue;
                 var limit = r.Kind == "frame" ? MaxFrameBytes : r.Published ? MaxPublishedBytes : MaxPayloadBytes;
                 var record = r with { Seq = NextSeq() };
-                if (record.Bytes > limit || PutLocked(ref record, byUser: true, expired) != PutResult.Ok)
+                if (record.Bytes > limit || PutLocked(ref record, byUser: true, update: false, expired) != PutResult.Ok)
                 {
                     ServerLog.Log($"live-upgrade: surface {r.Id} of {handed.OwnerProcessId} did not fit; not carried");
                     continue;

@@ -31,7 +31,13 @@ public class PaneRpcTests
 #pragma warning restore CS0067
         public bool Killed => _killed.Task.IsCompleted;
         public bool WaitForExit(int ms) => Killed;
-        public void Kill() => _killed.TrySetResult();
+        /// <summary>What happens elsewhere while this one is being ended.</summary>
+        public Action? OnKill { get; set; }
+        public void Kill()
+        {
+            OnKill?.Invoke();
+            _killed.TrySetResult();
+        }
         public void Resize(int c, int r) { }
         public void Dispose() => _killed.TrySetResult();
 
@@ -285,6 +291,152 @@ public class PaneRpcTests
         Assert.Equal("t2", pane.GetProperty("processId").GetString());
         Assert.Equal(mate, pane.GetProperty("paneId").GetString());
         Assert.Equal("tester", pane.GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task Respawn_OfAPaneThatEndsWhileTheNewProgramStarts_LeavesNothingRunningWithoutAPane()
+    {
+        var rig = NewRig();
+        var mate = await SplitAsync(rig); // t1
+        GiveTile(rig, "t1");
+        var spawn = rig.Handler.SpawnPaneOverride!;
+        rig.Handler.SpawnPaneOverride = (s, ct) =>
+        {
+            rig.Handler.OnProcessExited("sm-7", "t1", 0);
+            return spawn(s, ct);
+        };
+
+        var reply = await CallAsync(rig, "pane.respawn", new { target = mate, kill = true, caller = LeaderId(rig) });
+
+        Assert.Equal("no-pane", Reason(reply));
+        Assert.True(rig.Ptys["t2"].Killed);
+        Assert.Null(rig.Handler.Panes.ResolveProcess(mate));
+        // A restart of the tile names t1: told of t2, which was ended, it would start nothing.
+        Assert.Equal(("t1", false), rig.Handler.TileStarts.Of("tile"));
+    }
+
+    [Fact]
+    public async Task Respawn_OfAPaneAnotherOneRespawnsFirst_LeavesTheOthersProgramInIt()
+    {
+        var rig = NewRig();
+        var mate = await SplitAsync(rig); // t1
+        GiveTile(rig, "t1");
+        var spawn = rig.Handler.SpawnPaneOverride!;
+        var other = NewPeer(rig.Clients); // each tmux command is a connection of its own, so the two run side by side
+        Task<TileStarts.Outcome>? waits = null;
+        bool? underWay = null;
+        rig.Handler.SpawnPaneOverride = async (s, ct) =>
+        {
+            rig.Handler.SpawnPaneOverride = spawn;
+            waits = WaitForTile(rig, "t1");
+            var second = JsonSerializer.SerializeToNode(new { target = mate, kill = true, caller = LeaderId(rig) })!.AsObject();
+            second[ProcessTokens.Param] = ProcessTokens.Issue("p1");
+            await rig.Handler.HandleAsync("pane.respawn", other.Client,
+                JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(8, "pane.respawn", second))!, ct);
+            var mine = await spawn(s, ct);
+            rig.Ptys["t3"].OnKill = () => underWay ??= rig.Handler.TileStarts.Of("tile").UnderWay;
+            return mine;
+        };
+
+        var reply = await CallAsync(rig, "pane.respawn", new { target = mate, kill = true, caller = LeaderId(rig) });
+
+        Assert.Equal("t2", rig.Handler.Panes.ResolveProcess(mate));
+        Assert.False(rig.Ptys["t2"].Killed);
+        Assert.Equal("no-pane", Reason(reply));
+        Assert.True(rig.Ptys["t3"].Killed);
+        // What a shutdown of the desktop ends for the tile: the program that has the pane. It waits until the other has ended.
+        Assert.Equal(("t2", false), rig.Handler.TileStarts.Of("tile"));
+        Assert.True(underWay);
+        // A window that waited to start the tile looks again, and is given t2.
+        Assert.Equal(TileStarts.Outcome.Abandoned, await waits!.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal("t2", rig.Handler.TileStarts.Take([new("tile:tile", "t1")], "a").Current?.ProcessId);
+    }
+
+    [Fact]
+    public async Task Respawn_ThatCannotStart_DoesNotRefuseAWindowThatWaitedToStartTheTile()
+    {
+        var rig = NewRig();
+        var mate = await SplitAsync(rig); // t1
+        GiveTile(rig, "t1");
+        Task<TileStarts.Outcome>? waits = null;
+        rig.Handler.SpawnPaneOverride = (_, _) =>
+        {
+            waits = WaitForTile(rig, "t1");
+            throw new InvalidOperationException("no such program");
+        };
+
+        var reply = await CallAsync(rig, "pane.respawn", new { target = mate, kill = true, caller = LeaderId(rig) });
+
+        Assert.True(reply.TryGetProperty("error", out _));
+        Assert.Equal(TileStarts.Outcome.Abandoned, await waits!.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal(("t1", false), rig.Handler.TileStarts.Of("tile"));
+    }
+
+    /// <summary>Another window asks to start the pane's tile in the place of <paramref name="replaces"/>, and waits for the respawn.</summary>
+    private static Task<TileStarts.Outcome> WaitForTile(Rig rig, string replaces) =>
+        rig.Handler.TileStarts.WaitAsync(rig.Handler.TileStarts.Take([new("tile:tile", replaces)], "a").Other!, CancellationToken.None);
+
+    /// <summary>The window made the pane's tile, and its row names the pane's first program: nothing has written it since.</summary>
+    private static void GiveTile(Rig rig, string processId)
+    {
+        rig.Handler.TileStarts.RowTile = id => id == processId ? "tile" : null;
+        rig.Handler.TileStarts.RowProcess = tile => tile == "tile" ? (processId, null) : null;
+    }
+
+    [Fact]
+    public async Task Respawn_OfTheActivePane_LeavesItActive()
+    {
+        var rig = NewRig();
+        var mate = await SplitAsync(rig); // t1
+        Assert.True(rig.Handler.Panes.TryGet("t1", out var pane));
+        rig.Handler.Panes.SetActive(pane.Window, "t1");
+
+        await CallAsync(rig, "pane.respawn", new { target = mate, kill = true, caller = LeaderId(rig) });
+
+        Assert.Equal("t2", rig.Handler.Panes.ActiveOf(pane.Window));
+    }
+
+    [Fact]
+    public async Task Respawn_OfAPaneThatIsJoinedToAnotherWindowMeanwhile_TellsThatWindow()
+    {
+        var rig = NewRig();
+        var mate = await SplitAsync(rig); // t1
+        var elsewhere = NewPeer(rig.Clients);
+        var window = rig.Handler.Panes.Allocate();
+        rig.Handler.SeedProcessForTest(NewProcess("p2", "bash", new KillablePty()));
+        rig.Handler.SeedOwnerForTest("p2", elsewhere.Client.Id);
+        rig.Handler.Panes.Bind("p2", window, window, cwd: AppContext.BaseDirectory);
+        var spawn = rig.Handler.SpawnPaneOverride!;
+        rig.Handler.SpawnPaneOverride = (s, ct) =>
+        {
+            rig.Handler.Panes.Move("t1", window);
+            return spawn(s, ct);
+        };
+
+        await CallAsync(rig, "pane.respawn", new { target = mate, kill = true, caller = LeaderId(rig) });
+
+        var told = await NotificationAsync(elsewhere, "process.paneRespawned");
+        Assert.Equal(PaneRegistry.WindowId(window), told.GetProperty("pane").GetProperty("windowId").GetString());
+    }
+
+    [Fact]
+    public async Task Split_OfAPaneThatIsMovedWhileTheNewProgramStarts_LandsBesideIt()
+    {
+        var rig = NewRig();
+        var mate = await SplitAsync(rig); // t1
+        var window = rig.Handler.Panes.Allocate();
+        var spawn = rig.Handler.SpawnPaneOverride!;
+        rig.Handler.SpawnPaneOverride = (s, ct) =>
+        {
+            rig.Handler.Panes.Move("t1", window);
+            return spawn(s, ct);
+        };
+
+        var reply = await CallAsync(rig, "pane.split", new { target = mate, caller = LeaderId(rig) });
+
+        Assert.Equal(PaneRegistry.WindowId(window), reply.GetProperty("result").GetProperty("windowId").GetString());
+        Assert.True(rig.Handler.Panes.TryGet("t2", out var pane));
+        Assert.Equal(window, pane.Window);
     }
 
     [Fact]
@@ -943,6 +1095,29 @@ public class PaneRpcTests
         Assert.False(rig.Ptys["t2"].Killed);
         Assert.False(rig.LeaderPty.Killed);
         Assert.False(strangerPty.Killed);
+    }
+
+    [Fact]
+    public async Task KillOthers_SparesAPaneThatWasMovedOutMeanwhile()
+    {
+        var rig = NewRig();
+        await SplitAsync(rig); // t1
+        await SplitAsync(rig); // t2
+        // As pane.break does: the new window belongs to the same session, so the caller may still end what is in it.
+        rig.Ptys["t1"].OnKill = () =>
+        {
+            Assert.True(rig.Handler.Panes.TryGet("t2", out var was));
+            var window = rig.Handler.Panes.Allocate();
+            rig.Handler.Panes.Move("t2", window);
+            rig.Handler.Panes.SetOpener(window, was.Window);
+        };
+
+        var result = (await CallAsync(rig, "pane.kill", new { target = LeaderId(rig), others = true, caller = LeaderId(rig) }))
+            .GetProperty("result");
+
+        Assert.True(rig.Ptys["t1"].Killed);
+        Assert.False(rig.Ptys["t2"].Killed);
+        Assert.Single(result.GetProperty("killed").EnumerateArray());
     }
 
     [Fact]

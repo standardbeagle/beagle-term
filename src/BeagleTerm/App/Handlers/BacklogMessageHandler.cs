@@ -46,6 +46,8 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         register("backlog:pause", p => RelayAsync("backlog:pause", "backlog.pause", p, PauseArgs));
         register("backlog:resume", p => RelayAsync("backlog:resume", "backlog.resume", p, PauseArgs));
         register("backlog:clear", p => RelayAsync("backlog:clear", "backlog.clear", p, PauseArgs));
+        register("backlog:choseHost", p => RelayAsync("backlog:choseHost", "backlog.choseHost", p,
+            args => Str(args, "host", 512) is { } host ? new() { ["host"] = host } : null));
         register("backlog:listSources", p => RelayAsync("backlog:listSources", "backlog.sources", p, _ => new()));
         register("backlog:addSource", p => RelayAsync("backlog:addSource", "backlog.addSource", p, AddSourceArgs));
         register("backlog:removeSource", p => RelayAsync("backlog:removeSource", "backlog.removeSource", p, IdArgs));

@@ -54,8 +54,8 @@ export function sectionOf(state: ActivityState): SectionId {
 }
 
 /**
- * When it last did anything: its last output or its turn's end, as the daemon says; only when it says neither, when
- * this page saw its state begin (a listing's terminals all "began" when the page loaded, so that is a last resort).
+ * When it last did anything: its last output or its turn's end, as the daemon says; only when it says neither, when its
+ * state began (a daemon that does not know that leaves when this page saw it, so that is a last resort).
  */
 export function lastActivityOf(card: TerminalCard): number {
   const a = card.activity;

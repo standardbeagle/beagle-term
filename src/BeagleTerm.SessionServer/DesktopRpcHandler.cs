@@ -235,7 +235,16 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         return v is { Length: > 0 and <= MaxIdChars } && !v.Any(char.IsControl) ? v : null;
     }
 
+    /// <summary>Called between a write and its announcement (tests).</summary>
+    internal Action<string>? AnnouncingForTest { get; set; }
+
     private long Publish(string op, string originClientId, string? originRequestId, Change change)
+    {
+        AnnouncingForTest?.Invoke(op);
+        return _feed.Publish(op, originClientId, originRequestId, () => FieldsOf(change));
+    }
+
+    private Dictionary<string, object?> FieldsOf(Change change)
     {
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal);
         var rows = new List<DesktopSnapshot>(change.DesktopIds.Count);
@@ -255,7 +264,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         fields["desktops"] = rows;
         if (change.Removed is { Count: > 0 } removed) fields["removed"] = removed;
         if (change.Extra is { } extra) foreach (var (k, v) in extra) fields[k] = v;
-        return _feed.Publish(op, originClientId, originRequestId, fields);
+        return fields;
     }
 
     /// <summary>

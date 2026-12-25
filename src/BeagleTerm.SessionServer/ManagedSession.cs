@@ -304,6 +304,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
     internal IPtyConnection Connection => _connection;
     internal (int Cols, int Rows) Geometry => (Volatile.Read(ref _cols), Volatile.Read(ref _rows));
     internal int? CollectedExitCode => PendingExitCode;
+    internal bool IsFrozen => Volatile.Read(ref _frozen) == 1;
 
     internal async Task<bool> FreezeAsync(TimeSpan timeout)
     {
