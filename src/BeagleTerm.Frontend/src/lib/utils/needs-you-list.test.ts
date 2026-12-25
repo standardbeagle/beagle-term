@@ -47,7 +47,8 @@ const dialog: QuestionItem = {
   entry: { key: 'auth:r1', since: AT - 900, item: { kind: 'request' } } as unknown as InboxEntry
 };
 
-const from = (o: Partial<NeedsYouSources>) => needsYouFrom({ hosts: [], seen: NOTHING_SEEN, posts: [], held: [], hostOf: () => null, holds: () => false, ...o });
+const none: Parameters<typeof idsOf>[0] = { prompts: [], posts: [], surfaces: [], held: [], turns: [] };
+const from = (o: Partial<NeedsYouSources>) => needsYouFrom({ hosts: [], seen: NOTHING_SEEN, posts: [], held: [], hostOf: () => null, holds: () => null, ...o });
 const cameUp = (key: string, asks: number): Seen => ({ since: new Map([[key, asks]]), ended: new Map() });
 const keys = (o: Partial<NeedsYouSources>) => from(o).waits.map((w) => w.question.key);
 
@@ -106,7 +107,12 @@ describe('needsYouFrom: what the window adds', () => {
   });
 
   it('a terminal that waits for a secret\'s consent, which its daemon does not know of', () => {
-    expect(keys({ hosts: [at('local', [])], held: [thread('t1')], holds: (id) => id === 't1' })).toEqual(['thread:t1']);
+    expect(keys({ hosts: [at('local', [])], held: [thread('t1')], holds: (id) => (id === 't1' ? 'q1' : null) })).toEqual(['thread:t1']);
+  });
+
+  it('one question about a host once, however many of its terminals wait for the answer', () => {
+    const held = [thread('t1'), thread('t2'), thread('t3')];
+    expect(keys({ hosts: [at('local', [])], held, holds: (id) => (id === 't3' ? 'q2' : 'q1') })).toEqual(['thread:t1', 'thread:t3']);
   });
 
   it('counts a terminal once that another window holds and that is at a prompt', () => {
@@ -120,7 +126,6 @@ describe('needsYouFrom: what the window adds', () => {
     const held = [heldPost(p), thread('t1', { since: AT - 1 })];
     expect(keys({ hosts: [at('local', []), tooOld('cellar')], posts: [p], held })).toEqual(['post:cellar:a']);
     expect(keys({ posts: [p], held })).toHaveLength(2);
-    expect(from({ held }).decided).toBe(false);
   });
 
   it('asks the window where a surface\'s terminal runs', () => {
@@ -147,10 +152,10 @@ describe('needsYouFrom: a question that is over', () => {
 
   // A dismissed notice, an answered prompt, an allowed consent and a read turn leave the window's stores without a trace.
   it.each<[string, AttentionItem, string[]]>([
-    ['a notice', item({ kind: 'outage', noticeId: 'a' }), idsOf({ posts: [post('a')], surfaces: [], held: [], turns: [] })],
-    ['a prompt', item({ kind: 'permission', owner: { processId: 't1', name: 'x', agent: null } }), idsOf({ posts: [], surfaces: [], held: [thread('t1')], turns: [] })],
-    ['a consent', item({ kind: 'decision', surfaceId: 's1', owner: { processId: 't1', name: 'x', agent: null } }), idsOf({ posts: [], surfaces: [{ id: 's1', ownerProcessId: 't1' }], held: [], turns: [] })],
-    ['a turn that ended on a question', item({ owner: { processId: 't1', name: 'x', agent: null } }), idsOf({ posts: [], surfaces: [], held: [], turns: [{ daemonProcessId: 't1' }] })]
+    ['a notice', item({ kind: 'outage', noticeId: 'a' }), idsOf({ ...none, posts: [post('a')] })],
+    ['a prompt', item({ kind: 'permission', owner: { processId: 't1', name: 'x', agent: null } }), idsOf({ ...none, prompts: ['t1'], held: [thread('t1')] })],
+    ['a consent', item({ kind: 'decision', surfaceId: 's1', owner: { processId: 't1', name: 'x', agent: null } }), idsOf({ ...none, surfaces: [{ id: 's1', ownerProcessId: 't1' }] })],
+    ['a turn that ended on a question', item({ owner: { processId: 't1', name: 'x', agent: null } }), idsOf({ ...none, turns: [{ daemonProcessId: 't1' }] })]
   ])('%s that was held and is gone does not come back as another entry', (_, entry, ids) => {
     const shown = (seen: Seen) => from({ hosts: [at('local', [entry])], seen }).total;
     const there = look(NOTHING_SEEN, ids, 1);
@@ -160,6 +165,23 @@ describe('needsYouFrom: a question that is over', () => {
     expect(shown(look(there, [], ASK - 1))).toBe(1);
     // It came back.
     expect(shown(look(look(there, [], ASK), ids, ASK))).toBe(1);
+  });
+});
+
+describe('needsYouFrom: a prompt the window stops showing is not over', () => {
+  const prompt = item({ kind: 'permission', owner: { processId: 't1', name: 'x', agent: null } });
+  const before = look(NOTHING_SEEN, idsOf({ ...none, prompts: ['t1'], held: [thread('t1')] }), 1);
+
+  it('when its host goes silent: the last word stands', () => {
+    const seen = look(before, idsOf({ ...none, prompts: ['t1'] }), ASK + 3);
+    const { waits } = from({ hosts: [at('cellar', [prompt], { error: 'no answer' })], seen });
+    expect(waits.map((w) => [w.item.owner?.processId, w.item.old])).toEqual([['t1', true]]);
+  });
+
+  it('when a card of the same terminal takes its row: both count', () => {
+    const p = post('a', { from: { processId: 't1', name: 'x', agent: null } });
+    const seen = look(before, idsOf({ ...none, prompts: ['t1'], posts: [p], held: [heldPost(p)] }), ASK);
+    expect(from({ hosts: [at('local', [prompt])], posts: [p], held: [heldPost(p)], seen }).total).toBe(2);
   });
 });
 
@@ -188,13 +210,13 @@ describe('withNeedsYou', () => {
     expect(page.projects.find((x) => x.key === p.key)!.counts.needsYou).toBe(1);
   });
 
-  it('leaves the page\'s own read alone until a host has answered', () => {
-    expect(withNeedsYou(read, listOf([]))).toBe(read);
+  it('gives the page the bar\'s number before any host has answered too', () => {
+    expect(withNeedsYou(read, listOf([], [dialog])).needsYouTotal).toBe(1);
   });
 });
 
 describe('heldSignature', () => {
-  const sign = (posts: Post[], held: QuestionItem[] = []) => heldSignature(idsOf({ posts, surfaces: [], held, turns: [] }), posts);
+  const sign = (posts: Post[], held: QuestionItem[] = []) => heldSignature(idsOf({ ...none, posts, held }), posts);
 
   it('changes with an answer, a read and a new prompt, and not with the order', () => {
     const [a, b] = [post('a'), post('b')];

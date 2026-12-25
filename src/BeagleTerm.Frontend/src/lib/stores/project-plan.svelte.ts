@@ -150,7 +150,7 @@ function createProjectPlanStore() {
     /** The user's own "read again": the daemons read their sources anew. */
     async refresh(): Promise<void> {
       await Promise.all([
-        overview.refresh({ reread: true }), machines.refresh({ anew: true }), accounts.refresh({ anew: true }), backlog.refresh({ anew: true }),
+        overview.refresh({ reread: true }), machines.refresh({ anew: true }), accounts.refresh({ anew: true }), backlog.refresh({ anew: true }), needsYou.refresh(),
         work?.source.watched ? work.source.refresh({ reread: true }) : undefined
       ]);
     },
