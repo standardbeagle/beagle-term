@@ -1,9 +1,9 @@
 // e2e: linux
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { randomUUID } from 'node:crypto';
-import { chmodSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { closeAllSessions, textarea, waitForSession } from '../fixtures';
+import { testTempDir } from '../fixtures/temp';
 
 /**
  * A working mark that is scrolled out of view stands still (lib/utils/turn-in-view.ts) and costs no frames. What it
@@ -46,7 +46,8 @@ test('a mark out of view stands still, and is right in the first frame it is see
   await closeAllSessions();
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 420 } });
   const page = await ctx.newPage();
-  const base = `/tmp/bt-marks-${randomUUID().slice(0, 8)}`;
+  const tmp = testTempDir('marks');
+  const base = tmp.file('mark');
   try {
     await waitForSession(page, '/?auto-session');
     await setMotion(page, 'always');
@@ -80,7 +81,7 @@ test('a mark out of view stands still, and is right in the first frame it is see
     try {
       await expect.poll(async () => (await cards(page)).find((c) => c.id === last.id)?.state, { timeout: 15_000 }).toBe('needs-input');
     } catch (e) {
-      const said = readdirSync('/tmp').filter((f) => `/tmp/${f}`.startsWith(`${base}.`)).map((f) => `${f}: ${readFileSync(`/tmp/${f}`, 'utf8')}`);
+      const said = readdirSync(tmp.path).filter((f) => f.startsWith('mark.')).map((f) => `${f}: ${readFileSync(tmp.file(f), 'utf8')}`);
       const names = await page.locator('aside.dock-sidebar .dock-card').evaluateAll((all) => all.map((c) => `${(c as HTMLElement).dataset.processId} ${c.getAttribute('aria-label')}`));
       throw new Error(`${(e as Error).message}\nlast ${last.id}\nprograms ${JSON.stringify([...programs])}\n${said.join('\n')}\n${names.join('\n')}`);
     }
@@ -109,6 +110,6 @@ test('a mark out of view stands still, and is right in the first frame it is see
     await setMotion(page, 'auto').catch(() => {});
     await ctx.close();
     await closeAllSessions();
-    for (const f of [base, ...Array.from({ length: CARDS }, (_, i) => `${base}.${i + 1}`)]) rmSync(f, { force: true });
+    tmp.dispose();
   }
 });
