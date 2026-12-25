@@ -11,6 +11,7 @@
 //                               queue tests need a turn that is still running), then "Slow: done"
 //   - "/stream <n> <ms>"     -> streams n chunks <ms> apart (a long, scrolling reply)
 //   - prompt "/die"          -> the agent ends in the middle of the turn, without an answer
+//   - prompt "/die-on-cancel" -> the same, once it is asked to cancel
 //   - prompt probes: /cwd, /tool, /permission, /env (identity + mcpServers, digests only), /printtoken
 //
 // Signed-out mode (D9), for the sign-in card:
@@ -58,6 +59,7 @@ function refuseAuth(id) {
 let sessionCounter = 0;
 // The `/slow` turn in flight, if any: { cancel() }.
 let slowTurn = null;
+let dieOnCancel = false;
 // What the client said it can do at initialize; `/question` asks only a client that can answer.
 let clientCaps = null;
 let fastMode = false;
@@ -280,6 +282,7 @@ function handle(msg) {
   // Notifications (no id) — e.g. session/cancel from Abort(). Nothing to reply; a `/slow` turn
   // in flight ends now, the way ACP says a cancelled prompt must: stopReason "cancelled".
   if (id === undefined || id === null) {
+    if (method === 'session/cancel' && dieOnCancel) process.exit(3);
     if (method === 'session/cancel' && slowTurn) slowTurn.cancel();
     return;
   }
@@ -611,6 +614,7 @@ function handle(msg) {
       }
 
       if (text.trim() === '/die') process.exit(3);
+      if (text.trim() === '/die-on-cancel') { dieOnCancel = true; break; }
 
       if (text.trim() === '/permission') {
         request('session/request_permission', {

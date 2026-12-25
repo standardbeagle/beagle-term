@@ -685,15 +685,14 @@ public sealed class AcpService : IAsyncDisposable
         // How the turn ended. ACP's stopReason says "cancelled" for a turn the client's session/cancel ended,
         // and an agent may instead fail the prompt it was asked to abandon: after Abort that is the cancel
         // too. The prompt queue sends an Interrupt & send only on an ending it can trust (ChatQueueService).
-        var outcome = stopReason == "cancelled" || (failure is not null && Volatile.Read(ref s.CancelRequested) == 1)
-            ? AgentTurnOutcomes.Cancelled
-            : failure switch
-            {
-                null => AgentTurnOutcomes.Done,
-                // The connection is gone, and the agent with it: nothing went wrong in the turn, so the queue goes on once the agent is back.
-                IOException or ObjectDisposedException => AgentTurnOutcomes.Exited,
-                _ => AgentTurnOutcomes.Failed,
-            };
+        var outcome = failure switch
+        {
+            null => stopReason == "cancelled" ? AgentTurnOutcomes.Cancelled : AgentTurnOutcomes.Done,
+            // Nothing went wrong in the turn, so the queue goes on once the agent is back. Looked at before the cancel, which is also
+            // asked for by "Send now": that prompt waits for the next agent. The user's own Stop is told to the queue by itself.
+            AcpAgentGoneException => AgentTurnOutcomes.Exited,
+            _ => Volatile.Read(ref s.CancelRequested) == 1 ? AgentTurnOutcomes.Cancelled : AgentTurnOutcomes.Failed,
+        };
 
         // The turn is over, and that is true BEFORE anyone is told. Clearing it after the events
         // (a finally) meant whoever heard idle found the session still busy: a prompt sent on idle
