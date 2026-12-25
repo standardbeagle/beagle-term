@@ -242,6 +242,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `secret-store-race` | `a-host-asks-to-store-a-secret` (`Secrets/SecretStoreDriver`) | `secret.store.declining` |
 | `secret-lend-race` | `a-secret-held-here` (`Secrets/SecretLendDriver`) | `secret.lending` |
 | `project-trust-race` | `one-project-answered-twice` (`Projects/ProjectTrustDriver`) | `trust.saving` |
+| `project-registry-race` | `one-project-in-three-hands` (`Projects/ProjectRegistryDriver`) | `registry.saving` |
 | `powershell-load-race` | `no-session-yet` (`PowerShell/LoadDriver`) | the driver's own load: `load.halfway` |
 | `db-limit-race` | `an-endless-db-query` (`Database/DbLimitDrivers`) | `db.query.stepping` |
 | `db-limit-thread-race` | `no-db-limit-set` (`Database/DbLimitDrivers`) | `db.limits.leaving` |

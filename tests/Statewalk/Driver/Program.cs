@@ -139,6 +139,7 @@ static class Program
                                 UserConsentDriver.Fixture => new UserConsentDriver(),
                                 SecretStoreDriver.Fixture => new SecretStoreDriver(),
                                 SecretLendDriver.Fixture => new SecretLendDriver(Path.Combine(scratch, "sl" + Guid.NewGuid().ToString("N")[..8])),
+                                ProjectRegistryDriver.Fixture => new ProjectRegistryDriver(Path.Combine(scratch, "pr" + Guid.NewGuid().ToString("N")[..8])),
                                 ProjectTrustDriver.Fixture => new ProjectTrustDriver(Path.Combine(scratch, "pt" + Guid.NewGuid().ToString("N")[..8])),
                                 LoadDriver.Fixture => new LoadDriver(),
                                 SaveDownloadDriver.Fixture => new SaveDownloadDriver(Path.Combine(scratch, "sd" + Guid.NewGuid().ToString("N")[..8])),

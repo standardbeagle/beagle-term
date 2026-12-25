@@ -8,7 +8,7 @@
 // Safety: when nobody has anything left to say, the windows show the surface exactly when there is one (`what-is-there-is-shown`,
 // `what-is-gone-is-not-shown`).
 //
-// The feeds of the projects and the backlog's items keep the same rule with the same class; ProjectRegistryTests and
+// The feeds of the projects and the backlog's items keep the same rule with the same class; project-registry-race.kdl and
 // BacklogRpcTests hold each of them to it.
 //
 // Driven with no pause point: the store's own words Changed and Removed wait in the driver until the step that says them.
