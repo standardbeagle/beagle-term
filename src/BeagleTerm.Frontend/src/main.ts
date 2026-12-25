@@ -3,7 +3,7 @@ import AppRoot from './AppRoot.svelte';
 import { installClientDiagnostics, setDiagnosticSink } from '$lib/utils/client-diagnostics';
 import { themeStore } from '$lib/theme/theme.svelte';
 import { pageUse } from '$lib/stores/page-use';
-import { pageVisibility } from '$lib/stores/page-visibility.svelte';
+import { pageVisibility, type HostWindowState } from '$lib/stores/page-visibility.svelte';
 import { startAnimationBudget } from '$lib/utils/animation-budget';
 import { applyMotionEngine } from '$lib/utils/motion-engine';
 import { motion } from '$lib/stores/motion.svelte';
@@ -22,12 +22,12 @@ motion.start();
 // How the user reads dates and times: the page formats by it, and each host is told for the text it writes itself.
 viewerFormatsStore.start();
 // Periodic work and animations pause while nobody can see the page. The host reports minimize and
-// restore itself: WebView2 does not mark the document hidden when its window is minimized.
+// restore, and the screen being locked: WebView2 marks the document hidden for neither.
 pageVisibility.start();
 pageUse.start();
 // No CSS loop runs forever (animation-budget.ts); in the full motion tier the working ring and orb are exempt.
 startAnimationBudget(() => motion.tier);
-on<{ minimized?: boolean }>('window:state', (payload) => pageVisibility.setMinimized(payload?.minimized === true));
+on<HostWindowState>('window:state', (payload) => pageVisibility.hostSays(payload));
 
 const app = mount(AppRoot, {
   target: document.getElementById('app')!
