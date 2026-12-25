@@ -5,7 +5,7 @@
   /**
    * The first-run question (docs/privacy/telemetry.md). Shown while the backend says `ask`: once,
    * and again only after a major version that changed what is collected. It does not block the
-   * window — it sits in a corner until answered — and it shows a real payload, built by the same
+   * window — it sits in a corner until answered or closed (the X: no answer, and not asked again) — and it shows a real payload, built by the same
    * code that sends, before anyone says yes.
    */
   let preview = $state<string | null>(null);
@@ -28,7 +28,11 @@
 </script>
 
 <section class="consent" role="dialog" aria-modal="false" aria-labelledby="telemetry-consent-title" data-testid="telemetry-consent">
-  <h2 id="telemetry-consent-title">Help improve BeagleTerm?</h2>
+  <header>
+    <h2 id="telemetry-consent-title">Help improve BeagleTerm?</h2>
+    <button data-panel-close type="button" class="x" aria-label="Close" title="Close" onclick={() => void telemetryStore.close()}
+      data-testid="telemetry-close">&#x2715;</button>
+  </header>
   <!-- The text scrolls; the question's answers never leave the screen, however short the window. -->
   <div class="body">
   <p class="lead">
@@ -78,7 +82,8 @@
     border-radius: 8px;
     box-shadow: 0 8px 32px var(--scrim-overlay);
   }
-  h2 { margin: 0 0 6px; font-size: 1.05em; font-weight: 600; flex: none; }
+  header { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+  h2 { margin: 0; font-size: 1.05em; font-weight: 600; }
   .body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   .lead { margin: 0 0 10px; }
   .small { margin: 10px 0; font-size: 0.85em; color: var(--text-muted); }
@@ -105,5 +110,7 @@
   }
   button.primary { background: var(--accent); color: var(--text-on-accent); border-color: transparent; }
   button.link { border: none; background: none; padding: 0; color: var(--accent); text-decoration: underline; }
+  button.x { flex: none; padding: 0 4px; border: none; background: none; color: var(--text-muted); }
+  button.x:hover { color: var(--text-primary); }
   button:disabled { opacity: 0.6; cursor: default; }
 </style>

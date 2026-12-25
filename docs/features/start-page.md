@@ -61,7 +61,9 @@ it. After `clear`, the page stays hidden.
 The first task has happened once a command the person started has finished without an error, or a terminal they started
 has ended, with any exit code. Output alone is not enough. Work started by an agent, a template, or a relay does not
 count. The local session server records that fact (`first-task` in its data folder) and uses it to decide whether the
-usage-statistics question can be shown (`firstTask.get` with `unanswered`).
+usage-statistics question can be shown (`firstTask.get` with `open`: the question was neither
+answered nor closed). Closing the card with its X is not an answer. Statistics stay off, and the question does not come
+back, in any window or after a restart. The choice stays available in Settings.
 
 The session server that ran the task tells only the window that started it (`firstTask.happened`), so other people on a
 shared host are not told. That window records it with the session server on its own computer (`firstTask.note`), which

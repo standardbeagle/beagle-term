@@ -66,6 +66,16 @@ describe('telemetry store', () => {
     expect(telemetryStore.status?.mode).toBe('off');
   });
 
+  it('closes the card at once, and gives no answer', async () => {
+    telemetryStore._setStatus({ ...status('ask'), askNow: true });
+    tryRequest.mockResolvedValue({ ok: false, error: { message: 'no' } });
+    const closing = telemetryStore.close();
+    expect(telemetryStore.askNow).toBe(false);
+    await closing;
+    expect(telemetryStore.askNow).toBe(false);
+    expect(tryRequest.mock.calls).toEqual([['telemetry:close', {}]]);
+  });
+
   it("never sends a widget kind's own name unless it is on the schema's list", () => {
     expect(widgetKey('gitStatus', false)).toBe('widget.gitStatus');
     expect(widgetKey('AcmeCorpInternalDeploys', true)).toBe('widget.plugin');

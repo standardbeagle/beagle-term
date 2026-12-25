@@ -748,7 +748,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
     private async Task<bool> MayAskAfterFirstTaskAsync(Telemetry.FirstTaskQuestion question, CancellationToken ct) =>
         await AskFirstTaskAsync("firstTask.get", WindowDeclaration.Local.Into(new(StringComparer.Ordinal)
         {
-            ["unanswered"] = question.Unanswered,
+            ["open"] = question.Open,
             ["forget"] = question.StartOver,
         }), ct).ConfigureAwait(false)
             is { } answer && answer.TryGetProperty("mayAsk", out var may) && may.ValueKind == JsonValueKind.True;

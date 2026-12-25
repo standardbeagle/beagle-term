@@ -1,16 +1,19 @@
 // When the usage-statistics question may show (firstTask.get, docs/features/start-page.md; FirstTask/FirstTaskRecord): after the first task, and only
-// while the question has no answer. The first task has happened when a command the person started has finished without an error, or a terminal they
-// started has ended, with any exit code. The session server keeps the one record of it; the window brings whether the question is answered, and shows
-// what the server says.
+// while it is open: neither answered nor closed. The first task has happened when a command the person started has finished without an error, or a terminal they
+// started has ended, with any exit code. The session server keeps the one record of it; the window brings whether the question is open, and shows
+// what the server says. The answer is the window's, in one file (App/Telemetry/TelemetryStore).
 //
 // Safety: the question never shows before the person's own first task (`only-after-the-first-task`): starting something is not enough, nor is its
 // output (a shell prints its prompt before anything was done), nor a command that failed or was stopped, nor what an agent runs. It never shows once
-// it is answered (`never-after-an-answer`). Afterwards it is not lost: with the first task done and no answer it shows, also after the session server
+// it is answered or closed (`never-after-an-answer-or-an-x`). Afterwards it is not lost: with the first task done and no answer it shows, also after the session server
 // started again (`asked-when-due`).
-// The unprotected variant (unprotected/first-task-question.kdl) counts output, and whoever it is: statewalk check finds the question over work that
-// is still going on.
+// Closing the question (its X) is no answer: it goes for good, on every window and after a restart, and closed never becomes consent. Statistics
+// are on only after a yes (`only-after-a-yes`). Settings still takes either answer.
+// Two unprotected variants: unprotected/first-task-question.kdl counts output, and whoever it is, so the question shows over work that is still
+// going on; unprotected/first-task-question-closed-is-a-yes.kdl takes the X for a yes.
 //
-// Driven: FirstTaskRpcHandler over its file, asked by SmRpcHandler for commands on a real runspace and by terminals that end when the scenario says so.
+// Driven: FirstTaskRpcHandler over its file, asked by SmRpcHandler for commands on a real runspace and by terminals that end when the scenario says so;
+// and the window's TelemetryMessageHandler and TelemetryService over theirs.
 model "first-task-question"
 fixture "first-task-question"
 
@@ -19,21 +22,46 @@ actor "agent" role="agent"
 actor "computer" role="computer"
 
 machine "Question" {
-    state "Hidden" initial=#true terminal=#true observe="firstTask.get {unanswered} says mayAsk false" description="The question does not show."
-    state "Shown" terminal=#true observe="firstTask.get {unanswered} says mayAsk true" description="The question shows."
+    state "Hidden" initial=#true terminal=#true observe="telemetry:status says askNow false (firstTask.get {open} decides)" description="The question does not show."
+    state "Shown" terminal=#true observe="telemetry:status says askNow true (firstTask.get {open} decides)" description="The question shows."
     instance "question"
 }
 
 machine "Answer" {
-    state "None" initial=#true terminal=#true observe="(the window has no answer)" description="The person has not answered."
-    state "Given" terminal=#true observe="(yes or no; the window keeps it)" description="The person has answered, on the card or in Settings."
+    state "None" initial=#true terminal=#true observe="(state.json holds no decision)" description="The person has neither answered the question nor closed it."
+    state "Closed" terminal=#true observe="state.json: decision closed" description="The person closed the question without an answer."
+    state "Allowed" terminal=#true observe="state.json: decision allowed" description="The person said yes, on the card or in Settings."
+    state "Declined" terminal=#true observe="state.json: decision declined" description="The person said no, on the card or in Settings."
     instance "answer"
 
-    action "answers" environment=#true description="yes or no, on the card or in Settings" {
-        move from="None" to="Given"
+    action "closes" environment=#true description="the card's X: not now, which is neither a yes nor a no" {
+        move from="None" to="Closed"
         roles "person"
+        requires "question is Shown" bound=#true
         effect instance="question" from="Shown" to="Hidden"
     }
+    action "allows" environment=#true description="yes, on the card or in Settings, where it can still be said after an X or a no" {
+        move from="None" to="Allowed"
+        move from="Closed" to="Allowed"
+        move from="Declined" to="Allowed"
+        roles "person"
+        effect instance="question" from="Shown" to="Hidden"
+        effect instance="statistics" from="Off" to="On"
+    }
+    action "declines" environment=#true description="no, on the card or in Settings, where it can still be said after an X or a yes" {
+        move from="None" to="Declined"
+        move from="Closed" to="Declined"
+        move from="Allowed" to="Declined"
+        roles "person"
+        effect instance="question" from="Shown" to="Hidden"
+        effect instance="statistics" from="On" to="Off"
+    }
+}
+
+machine "Statistics" {
+    state "Off" initial=#true terminal=#true observe="telemetry:status mode is not on" description="Nothing is kept to send, and nothing is sent."
+    state "On" terminal=#true observe="telemetry:status mode is on" description="Usage statistics are kept and sent."
+    instance "statistics"
 }
 
 machine "PersonsTask" {
@@ -73,10 +101,10 @@ machine "PersonsTask" {
         requires "answer is None" bound=#true
         effect instance="question" from="Hidden" to="Shown"
     }
-    action "commandFinishesAnswered" environment=#true description="it ends without an error, and the question was answered before" {
+    action "commandFinishesNotAsked" environment=#true description="it ends without an error, and the question was answered or closed before" {
         move from="CommandRuns" to="Done"
         roles "computer"
-        requires "answer is Given" bound=#true
+        requires "answer is Closed or answer is Allowed or answer is Declined" bound=#true
     }
     action "terminalEnds" environment=#true description="it ends, with any exit code, and the question has no answer" {
         move from="TerminalRuns" to="Done"
@@ -84,10 +112,10 @@ machine "PersonsTask" {
         requires "answer is None" bound=#true
         effect instance="question" from="Hidden" to="Shown"
     }
-    action "terminalEndsAnswered" environment=#true description="it ends, with any exit code, and the question was answered before" {
+    action "terminalEndsNotAsked" environment=#true description="it ends, with any exit code, and the question was answered or closed before" {
         move from="TerminalRuns" to="Done"
         roles "computer"
-        requires "answer is Given" bound=#true
+        requires "answer is Closed or answer is Allowed or answer is Declined" bound=#true
     }
 }
 
@@ -120,6 +148,17 @@ machine "Server" {
     }
 }
 
+machine "Window" {
+    state "Up" initial=#true terminal=#true observe="(the window answers)" description="The window runs."
+    instance "window"
+
+    action "windowRestarts" environment=#true description="the window's app starts again, or a second one opens: an answer and an X both stand" {
+        move from="Up" to="Up"
+        roles "person"
+    }
+}
+
 invariant "only-after-the-first-task" "question is Shown => task is Done"
-invariant "never-after-an-answer" "question is Shown => answer is None"
+invariant "never-after-an-answer-or-an-x" "question is Shown => answer is None"
+invariant "only-after-a-yes" "statistics is On => answer is Allowed"
 invariant "asked-when-due" "(task is Done and answer is None) => question is Shown"

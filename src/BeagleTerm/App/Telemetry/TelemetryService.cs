@@ -230,6 +230,32 @@ internal sealed class TelemetryService : IDisposable
     }
 
     /// <summary>
+    /// The card was closed without an answer. Kept beside a yes and a no, and neither: nothing is kept to send, no install id
+    /// is made, and the question is not asked again. An answer already given, here or in another window's process, stands.
+    /// </summary>
+    public void Close()
+    {
+        lock (_lock)
+        {
+            RereadLocked();
+            if (_decision.Mode != TelemetryMode.Ask || _decision.Closed) return;
+            _state = _state with { Decision = TelemetryState.Closed, DecidedAt = null, DecidedVersion = null, DecidedMajor = 0, DecidedFingerprint = null };
+            _store.SaveState(_state);
+            Recompute();
+        }
+        StatusChanged?.Invoke();
+    }
+
+    /// <summary>While the question is open, another window's process may have been given the answer, or the X: the file says.</summary>
+    private void RereadLocked()
+    {
+        if (_decision.Mode != TelemetryMode.Ask || _decision.Closed) return;
+        _state = _store.LoadState();
+        Recompute();
+        if (_decision.Mode == TelemetryMode.Off) _tally.Drain();
+    }
+
+    /// <summary>
     /// Today's batch exactly as it would be sent, built by the same code that sends — the first-run
     /// card's "See exactly what would be sent" and Settings show this.
     /// </summary>
@@ -257,6 +283,7 @@ internal sealed class TelemetryService : IDisposable
     {
         lock (_lock)
         {
+            RereadLocked();
             var collector = _env.Withheld || _decision.DryRun ? null : TelemetryPolicy.CollectorBase(_env);
             return new Dictionary<string, object?>
             {
@@ -267,6 +294,7 @@ internal sealed class TelemetryService : IDisposable
                     TelemetryMode.Off => "off",
                     _ => "disabled",
                 },
+                ["closed"] = _decision.Closed,
                 ["reason"] = _decision.DisabledReason,
                 ["dryRun"] = _decision.DryRun,
                 ["collectorLive"] = collector is not null,

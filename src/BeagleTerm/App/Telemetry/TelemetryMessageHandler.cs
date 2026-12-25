@@ -15,6 +15,7 @@ namespace BeagleTerm.App.Telemetry;
 /// <list type="bullet">
 ///   <item><c>telemetry:status</c> — the mode (ask / on / off / disabled) and what the card and Settings show.</item>
 ///   <item><c>telemetry:decide {allow}</c> — the first-run card's or Settings' answer.</item>
+///   <item><c>telemetry:close</c> — the card's X: no answer, and not asked again.</item>
 ///   <item><c>telemetry:preview</c> — today's batch exactly as it would be sent.</item>
 ///   <item><c>telemetry:log</c> — the local log of what was sent.</item>
 ///   <item><c>telemetry:delete</c> — "Delete my data". <c>telemetry:resetId</c> — a new install id.</item>
@@ -25,7 +26,7 @@ namespace BeagleTerm.App.Telemetry;
 /// <c>telemetry:changed</c> is broadcast with the status whenever it changes.
 ///
 /// <para>
-/// A status carries <c>askNow</c>: whether the card shows. This side knows whether the question is unanswered; whether it may
+/// A status carries <c>askNow</c>: whether the card shows. This side knows whether the question is open; whether it may
 /// be asked yet is the session server's (<c>firstTask.get</c>). Until that server has said yes, nothing is asked; its yes
 /// is for good, since a first task cannot stop having happened.
 /// </para>
@@ -63,6 +64,7 @@ internal sealed class TelemetryMessageHandler : IMessageHandler, IDisposable
         // Disk and network work runs off the transport's read thread.
         register("telemetry:status", StatusAsync);
         Offered("telemetry:decide", p => { Decide(p); return Task.CompletedTask; });
+        Offered("telemetry:close", p => { Close(p); return Task.CompletedTask; });
         Offered("telemetry:preview", PreviewAsync);
         Offered("telemetry:log", p => { Log(p); return Task.CompletedTask; });
         Offered("telemetry:delete", DeleteAsync);
@@ -115,17 +117,17 @@ internal sealed class TelemetryMessageHandler : IMessageHandler, IDisposable
         var service = Service();
         int forgotten;
         lock (_statusGate) forgotten = _forgotten;
-        var may = Unanswered(service.Status()) && _mayAsk is not null
-            && await _mayAsk(new FirstTaskQuestion(Unanswered: true), CancellationToken.None).ConfigureAwait(false);
+        var may = Open(service.Status()) && _mayAsk is not null
+            && await _mayAsk(new FirstTaskQuestion(Open: true), CancellationToken.None).ConfigureAwait(false);
         lock (_statusGate)
         {
             if (forgotten == _forgotten) _mayBeAsked |= may;
             var status = service.Status();
-            status["askNow"] = _mayBeAsked && Unanswered(status);
+            status["askNow"] = _mayBeAsked && Open(status);
             say(status);
         }
 
-        static bool Unanswered(Dictionary<string, object?> status) => status["mode"] as string == "ask";
+        static bool Open(Dictionary<string, object?> status) => status["mode"] as string == "ask" && status["closed"] is not true;
     }
 
     private async Task StatusAsync(JsonElement payload)
@@ -153,6 +155,17 @@ internal sealed class TelemetryMessageHandler : IMessageHandler, IDisposable
         {
             service.Decide(a.GetBoolean());
             _sender.Reply("telemetry:decide", ids, service.Status());
+        }
+    }
+
+    private void Close(JsonElement payload)
+    {
+        var service = Service();
+        // As for an answer: a status read before this is not said after it.
+        lock (_statusGate)
+        {
+            service.Close();
+            _sender.Reply("telemetry:close", RequestIds.From(payload), service.Status());
         }
     }
 
@@ -222,7 +235,7 @@ internal sealed class TelemetryMessageHandler : IMessageHandler, IDisposable
         var ids = RequestIds.From(payload);
         var service = Service();
         // The first task is forgotten before the answer is: the reset announces a status, which must find it gone.
-        if (_mayAsk is not null) await _mayAsk(new FirstTaskQuestion(Unanswered: false, StartOver: true), CancellationToken.None).ConfigureAwait(false);
+        if (_mayAsk is not null) await _mayAsk(new FirstTaskQuestion(Open: false, StartOver: true), CancellationToken.None).ConfigureAwait(false);
         lock (_statusGate) { _forgotten++; _mayBeAsked = false; }
         if (!service.ResetForE2e())
         {
@@ -313,5 +326,5 @@ internal sealed class TelemetryMessageHandler : IMessageHandler, IDisposable
     public void Dispose() => _tracker.Dispose();
 }
 
-/// <summary>What the session server is asked before the question shows: is it unanswered, and (E2E only) forget the first task.</summary>
-internal sealed record FirstTaskQuestion(bool Unanswered, bool StartOver = false);
+/// <summary>What the session server is asked before the question shows: is it open (neither answered nor closed), and (E2E only) forget the first task.</summary>
+internal sealed record FirstTaskQuestion(bool Open, bool StartOver = false);

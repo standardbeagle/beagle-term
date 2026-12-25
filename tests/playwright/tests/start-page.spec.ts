@@ -8,17 +8,16 @@
  */
 import type { Page } from '@playwright/test';
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { hostname, userInfo } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test, expect } from '../fixtures/shared';
 import { ensureOwnedPrivateDir, startPageFolder } from '../fixtures/temp';
+import { shoot } from '../fixtures/pictures';
 import { addDesktop, isWindows, resetAppState, textarea } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
 const active = '.desktop-content:not(.hidden)';
 const FOLDER = startPageFolder();
-const SHOTS = resolve(__dirname, '../../../test-results/start-page');
 const LXSS = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss';
 
 const startPage = (page: Page) => page.locator(`${active} [data-testid="start-page"]`);
@@ -48,18 +47,6 @@ function computer(answers: Record<string, number | 'fail'> = {}, registry: objec
 
 function answering(answers: Record<string, number | 'fail'>): void {
   writeFileSync(join(FOLDER, 'answers.json'), JSON.stringify(answers));
-}
-
-/** Swaps the machine's and the user's names out of the picture, then takes it. */
-async function shoot(page: Page, name: string): Promise<void> {
-  mkdirSync(SHOTS, { recursive: true });
-  const names = [[hostname().split('.')[0], 'devbox'], [userInfo().username, 'user']];
-  await page.evaluate((names) => {
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null)
-      for (const [from, to] of names) if (from && n.data.includes(from)) n.data = n.data.split(from).join(to);
-  }, names);
-  await page.screenshot({ path: join(SHOTS, `${name}.png`) });
 }
 
 type Recorded = { __beagleBackendSocket?: WebSocket; __startFrames?: string[]; __startStop?: () => void };
@@ -177,6 +164,7 @@ test('works from the keyboard alone, and starts the row it is on', async ({ loca
   await expect(textarea(page)).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(rows(page).nth(0)).toBeFocused();
+  await shoot(page, 'tab-start-page');
   await page.keyboard.press('ArrowDown');
   await expect(rows(page).nth(1)).toBeFocused();
   await page.keyboard.press('Escape');
@@ -190,7 +178,7 @@ test('works from the keyboard alone, and starts the row it is on', async ({ loca
   await expect(startPage(page)).toHaveCount(0);
 });
 
-test('Tab alone reaches every control of the page and of the bar, with the page and without it', async ({ localPage: page }) => {
+test('Tab alone reaches every control of the page and of the bar, with the page and without it', async ({ localPage: page }, testInfo) => {
   computer({ wsl: 'fail' });
   await addDesktop(page);
   await expect(note(page, 'wsl').getByRole('button', { name: 'Retry' })).toBeVisible();
@@ -204,6 +192,18 @@ test('Tab alone reaches every control of the page and of the bar, with the page 
   await page.keyboard.press('Enter');
   await expect(page.locator(`${active} .execution-block`).first()).toContainText('walked', { timeout: 15_000 });
   await expect(startPage(page)).toHaveCount(0);
+  await expect(textarea(page)).toBeFocused();
+  // One Tab from the empty bar goes to the next control, and Shift+Tab back.
+  await page.keyboard.press('Tab');
+  await expect(textarea(page)).not.toBeFocused();
+  const next = await page.evaluate(() => {
+    const e = document.activeElement as HTMLElement;
+    return `${e.tagName.toLowerCase()} "${e.getAttribute('aria-label') ?? e.textContent?.trim()}" (${e.className}; ${e.dataset.testid ?? 'no test id'})`;
+  });
+  testInfo.annotations.push({ type: 'tab from an empty bar', description: next });
+  console.log(`##== tab from an empty bar goes to: ${next}`);
+  await shoot(page, 'tab-ordinary-desktop');
+  await page.keyboard.press('Shift+Tab');
   await expect(textarea(page)).toBeFocused();
   expect(await neverReachedByTab(page, `${active} .command-input`)).toEqual([]);
 });

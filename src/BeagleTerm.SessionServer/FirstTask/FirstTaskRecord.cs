@@ -28,10 +28,10 @@ internal sealed class FirstTaskRecord
     public bool Happened => Volatile.Read(ref _happened) == 1;
 
     /// <summary>
-    /// Whether the question may be shown: it has not been answered (the asker's fact), and the first task has happened. The
+    /// Whether the question may be shown: it is open, neither answered nor closed (the asker's fact), and the first task has happened. The
     /// one place that decides it.
     /// </summary>
-    public bool MayAsk(bool unanswered) => unanswered && Happened;
+    public bool MayAsk(bool open) => open && Happened;
 
     /// <summary>A task of the person's is done. Cheap when it is not the first: called under the report lock of a command.</summary>
     public void Note()

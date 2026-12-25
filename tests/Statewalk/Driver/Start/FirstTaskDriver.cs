@@ -1,8 +1,12 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.App.Telemetry;
 using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.FirstTask;
+using BeagleTerm.Telemetry;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.Statewalk;
@@ -18,9 +22,10 @@ namespace BeagleTerm.Statewalk;
 ///   commandPrints, terminalPrints    each prints
 ///   commandFails, commandFinishes*   the command reports an error, or not, and its sm.complete is recorded
 ///   terminalEnds*, agentsEnds        the terminal's program ends, and its exit is reported
-///   answers                          the window has its answer, and says so from then on
+///   closes, allows, declines         telemetry:close, telemetry:decide, as the card and Settings send them
+///   windowRestarts                   another <see cref="TelemetryService"/> and handler read the same files
 ///   restarts                         what runs is let go of, and another handler reads the same file
-/// Observed: firstTask.get {window, unanswered}, as the window asks it.
+/// Observed: telemetry:status, whose askNow is firstTask.get's word; the decision in state.json; and firstTask.get's happened.
 /// </summary>
 sealed class FirstTaskDriver : IScenarioDriver
 {
@@ -41,14 +46,18 @@ sealed class FirstTaskDriver : IScenarioDriver
     private Terminal? _persons, _agents;
     private string? _command;
     private int _commandsRun;
-    private bool _agentEnded, _answered;
+    private bool _agentEnded;
+    private readonly string _answers;
+    private AppWindow _app;
 
     public FirstTaskDriver(string directory)
     {
         Directory.CreateDirectory(_directory = directory);
         _file = Path.Combine(directory, "first-task");
+        _answers = Path.Combine(directory, "telemetry");
         _agentsToken = ProcessTokens.Issue(_agentsTerminal);
         (_handler, _window) = Daemon();
+        _app = new AppWindow(_answers, MayAskAsync);
         var registry = new SessionManagerRegistry();
         registry.TryPublish(_manager, SessionManagerRegistry.IndexKeyFor("first-task", null), "statewalk");
         _commands = new SmRpcHandler(registry) { PersonsTask = (client, request) => _handler.WatchFor(client, request) };
@@ -59,6 +68,7 @@ sealed class FirstTaskDriver : IScenarioDriver
     public void Dispose()
     {
         ProcessTokens.Revoke(_agentsTerminal);
+        _app.Dispose();
         EndAsync().Wait(TimeSpan.FromSeconds(10));
     }
 
@@ -89,22 +99,27 @@ sealed class FirstTaskDriver : IScenarioDriver
                     .Any(e => e.ExecutionId == _command && e.Kind == HistoryEntryKind.Output));
             case "commandFails":
                 return await TellCommandAsync("fail", Completed, ends: true);
-            case "commandFinishes" or "commandFinishesAnswered":
+            case "commandFinishes" or "commandFinishesNotAsked":
                 return await TellCommandAsync("finish", Completed, ends: true) is { Result: not "done" } fault ? fault : await SavedAsync();
             case "stopsCommand":
                 return await StopCommandAsync() ? Reply.Done() : Reply.Fault("the command did not stop");
             case "terminalPrints":
                 _persons!.Pty.Feed("$ ");
                 return await Waits.UntilAsync(() => _persons.Process.LastOutputAt is not null) ? Reply.Done() : Reply.Fault("the terminal printed nothing");
-            case "terminalEnds" or "terminalEndsAnswered":
+            case "terminalEnds" or "terminalEndsNotAsked":
                 await EndAsync(_persons!);
                 return await SavedAsync();
             case "agentsEnds":
                 await EndAsync(_agents!);
                 _agentEnded = true;
                 return Reply.Done();
-            case "answers":
-                _answered = true;
+            case "closes":
+                return await _app.AskAsync("telemetry:close") is null ? Reply.Fault("the X was refused") : Reply.Done();
+            case "allows" or "declines":
+                return await _app.AskAsync("telemetry:decide", new { allow = r.Action == "allows" }) is null ? Reply.Fault("the answer was refused") : Reply.Done();
+            case "windowRestarts":
+                _app.Dispose();
+                _app = new AppWindow(_answers, MayAskAsync);
                 return Reply.Done();
             case "restarts":
                 await EndAsync();
@@ -174,21 +189,90 @@ sealed class FirstTaskDriver : IScenarioDriver
         await terminal.Process.ExitSettled.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
-    private async Task<JsonElement> AskAsync() => (await Rpc.CallAsync(_handler, _window, FirstTaskRpcHandler.Get,
-        new JsonObject { ["window"] = true, ["unanswered"] = !_answered })).GetProperty("result");
+    private async Task<JsonElement> AskAsync(bool open = false) => (await Rpc.CallAsync(_handler, _window, FirstTaskRpcHandler.Get,
+        new JsonObject { ["window"] = true, ["open"] = open })).GetProperty("result");
+
+    /// <summary>What the window's router does with the question.</summary>
+    private async Task<bool> MayAskAsync(FirstTaskQuestion question, CancellationToken ct) => (await AskAsync(question.Open)).GetProperty("mayAsk").GetBoolean();
+
+    private async Task<JsonElement> StatusAsync() => await _app.AskAsync("telemetry:status") ?? throw new InvalidOperationException("the window has no status");
 
     public async Task<Reply> ObserveAsync(string machine, string instance)
     {
         switch (machine)
         {
-            case "Question": return Reply.Ok((await AskAsync()).GetProperty("mayAsk").GetBoolean() ? "Shown" : "Hidden");
+            case "Question": return Reply.Ok((await StatusAsync()).GetProperty("askNow").GetBoolean() ? "Shown" : "Hidden");
             case "PersonsTask":
                 return Reply.Ok((await AskAsync()).GetProperty("happened").GetBoolean() ? "Done"
                     : _command is not null ? "CommandRuns" : _persons is not null ? "TerminalRuns" : "NotStarted");
             case "AgentsTask": return Reply.Ok(_agentEnded ? "Ended" : _agents is null ? "NotStarted" : "Running");
-            case "Answer": return Reply.Ok(_answered ? "Given" : "None");
-            case "Server": return Reply.Ok("Up");
+            case "Answer":
+                return Reply.Ok(new TelemetryStore(_answers).LoadState().Decision switch
+                {
+                    null => "None",
+                    TelemetryState.Closed => "Closed",
+                    TelemetryState.Allowed => "Allowed",
+                    TelemetryState.Declined => "Declined",
+                    var other => $"Other({other})",
+                });
+            case "Statistics": return Reply.Ok((await StatusAsync()).GetProperty("mode").GetString() == "on" ? "On" : "Off");
+            case "Server" or "Window": return Reply.Ok("Up");
             default: return Reply.Unsupported($"no observation for {machine}");
+        }
+    }
+
+    /// <summary>The window's half: its handler and service over the files they keep the answer in, and a page that hears the replies.</summary>
+    private sealed class AppWindow : IMessageTransport, IDisposable
+    {
+        private readonly Dictionary<string, Func<JsonElement, Task>> _requests = new(StringComparer.Ordinal);
+        private readonly TelemetryService _service;
+        private readonly TelemetryMessageHandler _handler;
+        private readonly Dictionary<string, JsonElement> _replies = [];
+        private int _asked;
+
+        public AppWindow(string directory, Func<FirstTaskQuestion, CancellationToken, Task<bool>> mayAsk)
+        {
+            // As an installed release would have it; nothing here ticks, so nothing is ever sent.
+            _service = new TelemetryService(new TelemetryEnvironment { Available = true, VersionStamped = true },
+                new AppFacts("1.4.2", "stable", "installer", "windows", "windows-11", "x64"), new TelemetryStore(directory), new NoNetwork());
+            _service.Initialize();
+            _handler = new TelemetryMessageHandler(new MessageSender(this, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+                () => _service, null, null, mayAsk);
+            _handler.Register(_requests.Add);
+        }
+
+        /// <summary>What the request is answered; null when it is refused.</summary>
+        public async Task<JsonElement?> AskAsync(string type, object? payload = null)
+        {
+            var id = $"c{++_asked}";
+            var request = payload is null ? new JsonObject() : JsonSerializer.SerializeToNode(payload)!.AsObject();
+            request["correlationId"] = id;
+            await _requests[type](JsonSerializer.SerializeToElement(request)).WaitAsync(TimeSpan.FromSeconds(10));
+            lock (_replies) return _replies.Remove(id, out var reply) ? reply : null;
+        }
+
+        public event Action<string>? MessageReceived { add { } remove { } }
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+
+        public void Send(string message)
+        {
+            var said = JsonDocument.Parse(message).RootElement;
+            if (!said.GetProperty("type").GetString()!.EndsWith(":result", StringComparison.Ordinal)) return;
+            var payload = said.GetProperty("payload");
+            lock (_replies) _replies[payload.GetProperty("correlationId").GetString()!] = payload;
+        }
+
+        public void Dispose()
+        {
+            _handler.Dispose();
+            _service.Dispose();
+        }
+
+        private sealed class NoNetwork : ITelemetryTransport
+        {
+            public Task<int?> PostAsync(Uri url, string json, CancellationToken ct) => throw new InvalidOperationException("statistics were sent");
+            public Task<int?> DeleteAsync(Uri url, CancellationToken ct) => throw new InvalidOperationException("statistics were sent");
         }
     }
 }

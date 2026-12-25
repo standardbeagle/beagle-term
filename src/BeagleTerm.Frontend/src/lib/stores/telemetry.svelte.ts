@@ -24,7 +24,9 @@ export interface TelemetryStatus {
   decidedAt: string | null;
   queued: number;
   schemaVersion: number;
-  /** Whether the question shows now: unanswered, and the person's first task has happened (the session server says). */
+  /** The question was closed without an answer: `mode` stays `ask`, and it is not shown again. */
+  closed?: boolean;
+  /** Whether the question shows now: neither answered nor closed, and the person's first task has happened (the session server says). */
   askNow?: boolean;
 }
 
@@ -96,6 +98,14 @@ export const telemetryStore = {
 
   async decide(allow: boolean): Promise<RpcOutcome<TelemetryStatus>> {
     const out = await tryRequest<TelemetryStatus>('telemetry:decide', { allow });
+    if (out.ok) apply(out.value);
+    return out;
+  },
+
+  /** The card's X. It goes at once, whatever becomes of the request; the backend keeps that it was closed. */
+  async close(): Promise<RpcOutcome<TelemetryStatus>> {
+    if (status) status = { ...status, askNow: false };
+    const out = await tryRequest<TelemetryStatus>('telemetry:close', {});
     if (out.ok) apply(out.value);
     return out;
   },

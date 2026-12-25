@@ -5,7 +5,7 @@ using BeagleTerm.Utilities;
 namespace BeagleTerm.SessionServer.FirstTask;
 
 /// <summary>
-/// <c>firstTask.get {window, unanswered}</c> → <c>{happened, mayAsk}</c>: whether the window may ask its question now
+/// <c>firstTask.get {window, open}</c> → <c>{happened, mayAsk}</c>: whether the window may ask its question now
 /// (<see cref="FirstTaskRecord.MayAsk"/>). <c>firstTask.note {window}</c>: a task the window was told of, here or
 /// on another host, and this computer's daemon keeps the record. Windows on this computer only.
 ///
@@ -68,7 +68,7 @@ internal sealed class FirstTaskRpcHandler : RpcHandlerBase
         await client.ReplyAsync(request, new
         {
             happened = Record.Happened,
-            mayAsk = Record.MayAsk(request.GetParam("unanswered") is { ValueKind: JsonValueKind.True }),
+            mayAsk = Record.MayAsk(request.GetParam("open") is { ValueKind: JsonValueKind.True }),
         }, ct);
     }
 

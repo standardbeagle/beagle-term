@@ -10,7 +10,7 @@ using Xunit;
 namespace BeagleTerm.Tests.TelemetryData;
 
 /// <summary>
-/// <c>askNow</c>: whether the question shows is the session server's word, asked only while it is unanswered. When that
+/// <c>askNow</c>: whether the question shows is the session server's word, asked only while it is open. When that
 /// server says yes is tests/Statewalk/models/first-task-question.kdl.
 /// </summary>
 public sealed class TelemetryAskNowTests : IDisposable
@@ -63,9 +63,9 @@ public sealed class TelemetryAskNowTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task WhileUnanswered_TheSessionServerDecides(bool may)
+    public async Task WhileOpen_TheSessionServerDecides(bool may)
     {
-        Start((q, _) => Task.FromResult(q.Unanswered && may));
+        Start((q, _) => Task.FromResult(q.Open && may));
         var status = await Ask("telemetry:status");
         Assert.Equal("ask", status.GetProperty("mode").GetString());
         Assert.Equal(may, status.GetProperty("askNow").GetBoolean());
@@ -88,6 +88,19 @@ public sealed class TelemetryAskNowTests : IDisposable
         _service.Decide(allow);
         Assert.False((await Ask("telemetry:status")).GetProperty("askNow").GetBoolean());
         Assert.Equal(0, asked);
+    }
+
+    [Fact]
+    public async Task OnceClosed_ItIsNotAskedAgain_AndThatIsNoAnswer()
+    {
+        Start((_, _) => Task.FromResult(true));
+        Assert.True((await Ask("telemetry:status")).GetProperty("askNow").GetBoolean());
+        await Ask("telemetry:close");
+        var status = await Ask("telemetry:status");
+        Assert.False(status.GetProperty("askNow").GetBoolean());
+        Assert.Equal("ask", status.GetProperty("mode").GetString());
+        Assert.True(status.GetProperty("closed").GetBoolean());
+        Assert.Equal("on", (await Ask("telemetry:decide", """{ "allow": true }""")).GetProperty("mode").GetString());
     }
 
     /// <summary>One status is asked for before the first task and one after it; the server's words arrive in either order.</summary>

@@ -2,7 +2,7 @@
 /**
  * Usage statistics consent (docs/privacy/telemetry.md): the card appears after the first task, shows the exact
  * payload, and a "No thanks" is remembered across a reload — the card does not come back, and
- * Settings › Privacy says the statistics are off.
+ * Settings › Privacy says the statistics are off. Its X closes it for good and is no answer.
  *
  * The E2E backend is a development build, so statistics are off and the card never shows on its own.
  * The spec asks the backend's E2E hook (`telemetry:e2eReset`, BEAGLE_E2E_TELEMETRY_HOOK) to forget the
@@ -11,6 +11,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { addDesktop, openSettings, resetAppState } from '../fixtures';
+import { shoot } from '../fixtures/pictures';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -97,6 +98,48 @@ test('the card appears once, after the first command has finished, previews the 
   const row = page.getByRole('switch', { name: 'Send usage statistics' });
   await expect(row).toHaveAttribute('aria-checked', 'false');
   await page.screenshot({ path: testInfo.outputPath('telemetry-settings.png') });
+  await page.getByRole('button', { name: 'Close settings' }).click();
+});
+
+test('the X closes the card in one press, is no answer, and Settings still takes a yes', async ({ localPage: page }) => {
+  const reset = await rpc(page, 'telemetry:e2eReset');
+  test.skip(!reset.ok, `this backend has no telemetry E2E hook: ${reset.error}`);
+  const card = page.getByTestId('telemetry-consent');
+  await addDesktop(page);
+  const input = page.locator('.desktop-content:not(.hidden) .command-input textarea').first();
+  await input.fill('Write-Output first-task');
+  await input.press('Enter');
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  await shoot(page, 'statistics-card');
+  const x = card.getByRole('button', { name: 'Close', exact: true });
+  await expect(x).toHaveAttribute('data-panel-close', '');
+  await x.click();
+  await expect(card).toHaveCount(0);
+
+  // Neither a yes nor a no, and nothing was sent or made to send with.
+  const closed = await rpc(page, 'telemetry:status');
+  expect(closed.value).toMatchObject({ mode: 'ask', closed: true, askNow: false, installId: null, decidedAt: null, queued: 0 });
+  expect((await rpc(page, 'telemetry:log')).value.entries).toEqual([]);
+
+  // It does not come back: not after another task, and not after a reload.
+  await input.fill('Write-Output second-task');
+  await input.press('Enter');
+  await expect(page.locator('.desktop-content:not(.hidden) .output-block').getByText('second-task', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await page.reload();
+  await expect(page.locator('textarea').first()).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+  await page.waitForTimeout(1_000);
+  await expect(card).toHaveCount(0);
+
+  // Settings shows it off, and takes a yes and then a no.
+  await openSettings(page);
+  await page.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: /Privacy/ }).click();
+  const row = page.getByRole('switch', { name: 'Send usage statistics' });
+  await expect(row).toHaveAttribute('aria-checked', 'false');
+  for (const [checked, mode] of [['true', 'on'], ['false', 'off']]) {
+    await row.click();
+    await expect(row).toHaveAttribute('aria-checked', checked);
+    expect((await rpc(page, 'telemetry:status')).value.mode).toBe(mode);
+  }
   await page.getByRole('button', { name: 'Close settings' }).click();
 });
 

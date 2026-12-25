@@ -201,6 +201,61 @@ public sealed class TelemetryServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task NothingIsSentAfterAnX_AndItIsNoAnswer_AlsoAfterARestart()
+    {
+        var s = Make();
+        s.Count("session.local");
+        s.Close();
+        foreach (var now in new[] { s, Make() })
+        {
+            Assert.Equal(new TelemetryDecision(TelemetryMode.Ask, null, false, Closed: true), now.Decision);
+            Assert.Null(now.Status()["installId"]);
+            Assert.Null(now.Status()["decidedAt"]);
+            now.Count("session.local");
+            await NextDayAndTick(now, 2);
+        }
+        Assert.Empty(_net.Calls);
+        Assert.False(Directory.Exists(Path.Combine(_dir, "queue")));
+        Assert.False(File.Exists(Path.Combine(_dir, "current.json")));
+        // Nor asked again when what is collected changes, which a "no" would be.
+        Assert.True(TelemetryPolicy.Decide(Release, new TelemetryStore(_dir).LoadState(), 99, "other-fields").Closed);
+    }
+
+    [Theory]
+    [InlineData(true, TelemetryMode.On)]
+    [InlineData(false, TelemetryMode.Off)]
+    public async Task AfterAnX_SettingsStillTakesEitherAnswer(bool allow, TelemetryMode mode)
+    {
+        Make().Close();
+        var s = Make();
+        s.Decide(allow);
+        Assert.Equal(mode, s.Decision.Mode);
+        s.Count("session.wsl");
+        await NextDayAndTick(s);
+        Assert.Equal(allow ? 1 : 0, Batches().Count);
+        Assert.Equal(mode, Make().Decision.Mode);
+    }
+
+    /// <summary>Two windows' processes ask at once.</summary>
+    [Fact]
+    public void AnXInOneWindow_StandsInTheOther()
+    {
+        var (one, other) = (Make(), Make());
+        one.Close();
+        Assert.Equal(true, other.Status()["closed"]);
+    }
+
+    [Fact]
+    public void AnXInAWindowThatStillAsks_DoesNotUndoAnAnswerGivenInAnother()
+    {
+        var (one, other) = (Make(), Make());
+        one.Decide(true);
+        other.Close();
+        Assert.Equal(TelemetryState.Allowed, new TelemetryStore(_dir).LoadState().Decision);
+        Assert.Equal(TelemetryMode.On, other.Decision.Mode);
+    }
+
+    [Fact]
     public async Task NothingIsSentWhenTheEnvironmentSaysNo_EvenAfterAYes()
     {
         Make().Decide(true);

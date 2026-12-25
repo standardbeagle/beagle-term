@@ -36,7 +36,7 @@ public sealed class FirstTaskRpcHandlerTests
     [InlineData(FirstTaskRpcHandler.NoteMethod)]
     public async Task OnlyAWindowOnThisComputer_IsAnswered(string method)
     {
-        foreach (var args in new object[] { new { unanswered = true }, new { window = true, remote = true, unanswered = true } })
+        foreach (var args in new object[] { new { open = true }, new { window = true, remote = true, open = true } })
             Assert.Equal("not-window", (await Ask(Handler(), method, args)).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
         Assert.False(_record.Happened);
     }
@@ -45,9 +45,9 @@ public sealed class FirstTaskRpcHandlerTests
     public async Task ATaskOnAnotherHost_IsNotedByTheWindow()
     {
         await Ask(Handler(), FirstTaskRpcHandler.NoteMethod, new { window = true });
-        var said = (await Ask(Handler(), FirstTaskRpcHandler.Get, new { window = true, unanswered = true })).GetProperty("result");
+        var said = (await Ask(Handler(), FirstTaskRpcHandler.Get, new { window = true, open = true })).GetProperty("result");
         Assert.True(said.GetProperty("mayAsk").GetBoolean());
-        // Not said to be unanswered: not asked.
+        // Not said to be open: not asked.
         Assert.False((await Ask(Handler(), FirstTaskRpcHandler.Get, new { window = true })).GetProperty("result").GetProperty("mayAsk").GetBoolean());
     }
 
@@ -57,7 +57,7 @@ public sealed class FirstTaskRpcHandlerTests
     public async Task StartingOver_IsForTestsOnly(bool mayForget, bool stillHappened)
     {
         _record.Note();
-        var said = (await Ask(Handler(mayForget), FirstTaskRpcHandler.Get, new { window = true, unanswered = true, forget = true })).GetProperty("result");
+        var said = (await Ask(Handler(mayForget), FirstTaskRpcHandler.Get, new { window = true, open = true, forget = true })).GetProperty("result");
         Assert.Equal(stillHappened, said.GetProperty("happened").GetBoolean());
     }
 
