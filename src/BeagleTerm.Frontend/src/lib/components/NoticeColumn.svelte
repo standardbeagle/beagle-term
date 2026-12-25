@@ -288,7 +288,7 @@
   function markReadAndNext() {
     const p = live;
     if (!p) return;
-    if (!p.readAt) void posts.markRead([p]).then(report);
+    if (!p.cleared) void posts.clear([p]).then(report);
     hold.replaced(true);
     const rest = panels.filter((n) => !(n.hostKey === p.hostKey && n.id === p.id));
     if (!rest.length) {
