@@ -147,6 +147,9 @@ internal sealed class StatusCommandRunner : IDisposable
                 _entries[spec.Id] = entry;
                 start.Add(entry);
             }
+#if STATEWALK_SEAMS
+            StatewalkSeams.At("status.configured");
+#endif
             foreach (var (e, remove) in stop) if (remove) TakeOff(e);
             foreach (var e in start) PutOn(e);
             foreach (var e in moved) _store.MoveConfigured(StatusItemStore.ConfiguredId(e.Spec.Id), e.Order);
@@ -253,12 +256,18 @@ internal sealed class StatusCommandRunner : IDisposable
                 // Free before the result shows, so a click on the item it shows is never answered "running".
                 Volatile.Write(ref entry.Running, 0);
                 released = true;
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("status.landing");
+#endif
                 _store.PutConfigured(item with { Order = entry.Order });
             }
         }
         finally
         {
             if (!released) Volatile.Write(ref entry.Running, 0);
+#if STATEWALK_SEAMS
+            StatewalkSeams.At("status.run.over");
+#endif
         }
     }
 
