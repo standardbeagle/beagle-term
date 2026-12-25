@@ -53,6 +53,7 @@ public sealed class AgentStartGateTests
 
     [Theory]
     [InlineData("plan:overview")]
+    [InlineData("plan:attention")]
     [InlineData("plan:work")]
     [InlineData("plan:machines")]
     [InlineData("plan:accounts")]

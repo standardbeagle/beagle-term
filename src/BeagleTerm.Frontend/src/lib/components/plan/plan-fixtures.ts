@@ -678,6 +678,7 @@ export function answerPlan(scene: PlanScene, type: string, payload: Record<strin
   const only = <T>(hosts: PlanHost<T>[]) => ({ hosts: typeof payload.hostKey === 'string' ? hosts.filter((h) => h.hostKey === payload.hostKey) : hosts });
   switch (type) {
     case 'plan:overview': return asSent(only(scene.overview));
+    case 'plan:attention': return asSent(only(scene.overview.map((h) => ({ ...h, result: h.result && h.result.attention }))));
     case 'plan:machines': return asSent(only(scene.machines));
     case 'plan:accounts': return asSent(only(scene.accounts));
     case 'plan:backlog': {

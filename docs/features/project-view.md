@@ -168,6 +168,11 @@ terminal that has it in hand. Without one, nobody on this host has.
   `readAt` on a pull request is how old the statement is, and `projectsNotRead` counts the projects that were never read
   or whose last read failed.
 - Longest waiting first, at most 200 in each list; the totals count all.
+- **One count in the window.** The bar's "need you" and the planning pages show the same list (`utils/needs-you-list.ts`):
+  each host's `needsYou`, asked as `plan:attention` every 15 seconds and a second after a card, an answer or a prompt is
+  pushed. The window adds its own dialogs, a chat panel's question, a terminal another window holds, a question that came up
+  since the host was last asked, and what it sees itself of a host without this method. A question it saw answered goes at once.
+  The phone's pages go by `project.overview`.
 - **Missing:** a permission question inside a chat panel (`/acp`, `/copilot`) is known only to the window that shows it.
 
 ## Prompts: `turn.report`

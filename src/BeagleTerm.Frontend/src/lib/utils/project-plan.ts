@@ -50,6 +50,8 @@ export interface PlanProject {
 export interface PlanAttentionItem extends AttentionItem, FromHost {
   /** The window's key of its project; null for one in no project. */
   projectKey: string | null;
+  /** Seen by this window only (needs-you-list.ts): its key in the questions queue. */
+  heldKey?: string;
 }
 
 export interface PlanOverview {
@@ -236,7 +238,7 @@ function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOver
   };
 }
 
-function attentionFrom(items: AttentionItem[], h: FromHost): PlanAttentionItem[] {
+export function attentionFrom(items: AttentionItem[], h: FromHost): PlanAttentionItem[] {
   return items.map((i) => ({ ...i, ...h, projectKey: i.key === null ? null : windowKeyOf(i.key, h.hostKey) }));
 }
 

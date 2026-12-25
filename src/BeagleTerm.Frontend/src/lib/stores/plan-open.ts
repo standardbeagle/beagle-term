@@ -11,6 +11,7 @@ import { openPage } from './browser-open';
 import { desktopStore } from './desktop.svelte';
 import { planView } from './plan-view.svelte';
 import { posts, type Post } from './posts.svelte';
+import { questionsStore } from './questions.svelte';
 import { pressShowTerminal, showTerminal } from './show-terminal';
 
 /** Leaves the page for the desktop; the keyboard goes to what is opened there. */
@@ -41,6 +42,10 @@ export async function openAttention(i: PlanAttentionItem): Promise<string | null
   const act: AttentionAct = attentionAct(i).act;
   if (act === 'page') return openWebPage(i.url!);
   if (act === 'terminal') return openTerminalOf(i.owner!.processId);
+  if (act === 'held') {
+    questionsStore().show(i.heldKey);
+    return null;
+  }
   const post = postOf(i);
   if (!post) return i.owner ? openTerminalOf(i.owner.processId) : 'This window does not have it any more. It may have been answered already.';
   if (!desktopStore.activeDesktopId) return 'There is no open desktop to show it on. Open a new tab, then press again.';
