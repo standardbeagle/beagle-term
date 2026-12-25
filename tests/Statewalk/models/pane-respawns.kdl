@@ -1,0 +1,63 @@
+// Two respawns of one pane at once (ProcessRpcHandler.HandlePaneRespawn, TileStarts.Replacing). A pane's tile counts as being
+// started for as long as a new program for it is starting. A shutdown of its desktop is refused meanwhile, and a window that
+// wants to start the tile waits: the new program is on no row yet, and nothing else would point at it.
+//
+// The protection: each respawn holds the tile for itself, and the tile is let go with the last of them. Before, only the first
+// held it. When that one came to nothing, the tile was free while the second one's program was still starting.
+//
+// Safety: `a-start-is-known`. Without the protection statewalk check finds it (unprotected/pane-respawns.kdl): respawn a,
+// respawn b, comesToNothingFirst a.
+//
+// Not in here: a desktop's shutdown (desktop-shutdown-race), and a window that asks for the tile (tile-start-race;
+// TileStartsTests has one that waits for both).
+model "pane-respawns"
+fixture "a-pane-respawned-twice"
+
+actor "daemon" role="daemon"
+
+machine "Respawn" {
+    state "NotAsked" initial=#true terminal=#true observe="nobody asked for it"
+    state "Starting" observe="its program is being started"
+    state "Pane" terminal=#true observe="its program has the pane"
+    state "Nothing" terminal=#true observe="it did not start, or the pane was another's by then"
+    instance "a"
+    instance "b"
+
+    action "respawn" environment=#true description="pane.respawn is asked for" {
+        move from="NotAsked" to="Starting"
+        roles "daemon"
+        requires "count(Respawn, Pane) == 0" bound=#true
+        effect instance="tile" from="Settled" to="UnderWay"
+    }
+    action "takesPane" environment=#true description="its program runs, and nothing else is starting" {
+        move from="Starting" to="Pane"
+        roles "daemon"
+        requires "count(Respawn, Pane) == 0 and count(Respawn, Starting) == 1" bound=#true
+        effect instance="tile" from="UnderWay" to="Settled"
+    }
+    action "takesPaneFirst" environment=#true description="its program runs while the other respawn is still starting" {
+        move from="Starting" to="Pane"
+        roles "daemon"
+        requires "count(Respawn, Pane) == 0 and count(Respawn, Starting) == 2" bound=#true
+    }
+    action "comesToNothing" environment=#true description="it is over without the pane, and nothing else is starting" {
+        move from="Starting" to="Nothing"
+        roles "daemon"
+        requires "count(Respawn, Starting) == 1" bound=#true
+        effect instance="tile" from="UnderWay" to="Settled"
+    }
+    action "comesToNothingFirst" environment=#true description="it is over without the pane while the other respawn is still starting" {
+        move from="Starting" to="Nothing"
+        roles "daemon"
+        requires "count(Respawn, Starting) == 2" bound=#true
+    }
+}
+
+machine "Tile" {
+    state "Settled" initial=#true terminal=#true observe="nothing of the tile is being started"
+    state "UnderWay" observe="a start of the tile is under way: its desktop is not shut down, and a window that asks waits"
+    instance "tile"
+}
+
+invariant "a-start-is-known" "count(Respawn, Starting) > 0 => tile is UnderWay"
+invariant "a-tile-is-let-go" "count(Respawn, Starting) == 0 => tile is Settled"
