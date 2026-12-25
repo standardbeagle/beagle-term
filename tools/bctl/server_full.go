@@ -100,7 +100,7 @@ func withLessWait(params any, taken time.Duration) (any, bool) {
 				return params, false
 			}
 			less := maps.Clone(params.(map[string]any))
-			less[key] = int((wait - taken) / time.Millisecond)
+			less[key] = max(1, int((wait-taken)/time.Millisecond)) // 0 would be "not given" to some daemons
 			return less, true
 		}
 	}

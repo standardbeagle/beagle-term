@@ -259,3 +259,10 @@ func TestWithLessWait_OnlyLookingAsksOnce(t *testing.T) {
 		t.Fatal("a wait of 0 was asked again")
 	}
 }
+
+func TestWithLessWait_ItsLastMillisecondIsNotZero(t *testing.T) {
+	less, inTime := withLessWait(map[string]any{"timeoutMs": 1000}, time.Second-time.Microsecond)
+	if !inTime || less.(map[string]any)["timeoutMs"] != 1 {
+		t.Fatalf("less = %v, inTime = %v", less, inTime)
+	}
+}
