@@ -86,6 +86,8 @@ internal sealed partial class ConversationFollow : IDisposable
         };
         posts.Delivery.AwaitsResume = follow.AwaitsResume;
         posts.Delivery.Ended = follow.KeepAsked;
+        // Its mail is looked at first when a process ends: what the user sent it is kept only once it is known that it asked.
+        messages.Ending = follow.KeepAsked;
         // An answer for an agent nobody has resumed yet: what the Inbox says waits has changed.
         var answered = posts.Delivery.Answered;
         posts.Delivery.Answered = pid =>
@@ -356,7 +358,7 @@ internal sealed partial class ConversationFollow : IDisposable
                 else LookAgain(RetryAfter);
             }
             else if (IsLive(from.Process)) continue; // its shell still runs: the mail is in its mailbox
-            else if (_posts.WaitingOf(from.Process) is { Any: false } && _mail.LetGo(from.Process, () => Forget(from))) LetGo?.Invoke(from.Process);
+            else if (_posts.WaitingOf(from.Process) is { Any: false } && !(from.Known && _posts.WasReplaced(from.Process)) && _mail.LetGo(from.Process, () => Forget(from))) LetGo?.Invoke(from.Process);
             else if (from.SeenAt < Now - MaxAge)
             {
                 ServerLog.Log($"conversation follow: nobody resumed {from.Process}'s conversation in {MaxAge.TotalDays:0} days; what waited for it is let go");
@@ -439,6 +441,10 @@ internal sealed partial class ConversationFollow : IDisposable
         return [.. waiting.Answers.Where(e => !mailed.Contains(e.SurfaceId) && !_mail.HoldsAnswer(e.EventId))];
     }
 
+    /// <summary>The messages that wait for an ended process, without those that only say the user dismissed something: nobody resumes an agent for that.</summary>
+    private int? MailToRead(string process, PostStore.Waiting waiting) =>
+        _mail.WaitingFor(process) - waiting.Answers.Count(e => e.Type == Dismissed && _mail.HoldsAnswer(e.EventId));
+
     /// <summary>What an act is when the user closed the question without an answer: an outcome to tell, not something to read.</summary>
     private const string Dismissed = "dismissed";
 
@@ -488,7 +494,8 @@ internal sealed partial class ConversationFollow : IDisposable
         else if (holder is null)
         {
             var ended = rows.Where(r => !IsLive(r.Process)).ToList();
-            var counts = ended.Select(r => (Mail: _mail.WaitingFor(r.Process), Answers: _posts.WaitingOf(r.Process) is { } w ? Unmailed(r.Process, w).Count(e => e.Type != Dismissed) : (int?)null)).ToList();
+            var counts = ended.Select(r => _posts.WaitingOf(r.Process) is { } w
+                ? (Mail: MailToRead(r.Process, w), Answers: Unmailed(r.Process, w).Count(e => e.Type != Dismissed)) : (Mail: (int?)null, Answers: (int?)null)).ToList();
             if (counts.Any(c => c.Mail is null || c.Answers is null)) { LookAgain(RetryAfter); return; }
             var mail = counts.Sum(c => c.Mail!.Value);
             var answers = counts.Sum(c => c.Answers!.Value);

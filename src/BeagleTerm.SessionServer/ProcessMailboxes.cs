@@ -239,7 +239,11 @@ internal sealed class ProcessMailboxes
     /// </summary>
     internal Func<string, bool> KeepsUsers { get; set; } = _ => false;
 
-    private bool IsKept(Message m) => MailboxStore.KeyOf(m) is var process && (Keeps(process) || (m.From?.ProcessId is null && KeepsUsers(process)));
+    private bool IsKept(Message m) => MailboxStore.KeyOf(m) is var process && (Keeps(process) || (IsUsers(m) && KeepsUsers(process)));
+
+    /// <summary>The user said it: no process sent it, and it is no note of BeagleTerm's own (a shutdown, a machine in overuse).</summary>
+    private static bool IsUsers(Message m) => m.From is { ProcessId: null } from
+        && (from.ClientId != MessageRpcHandler.DaemonClientId || from.Name == Posts.PostRpcHandler.ReplySenderName || AnswerOf(m) is not null);
 
     /// <summary>
     /// Raised, outside the lock, with the processes that ended with mail whose sender can be told: that mail is held until it

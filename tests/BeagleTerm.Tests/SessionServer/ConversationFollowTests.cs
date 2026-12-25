@@ -358,20 +358,25 @@ public sealed partial class ConversationFollowTests : IDisposable
         Assert.Equal("answered", Reason(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, text = "again" })));
     }
 
-    [Fact]
-    public async Task AQuestionDismissedWhileItsAgentIsGone_IsToldAsDismissed_AndIsNoAnswerToComeBackFor()
+    /// <param name="mailed">The dismissal is also a message to its agent, as in the running daemon.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AQuestionDismissedWhileItsAgentIsGone_IsToldAsDismissed_AndIsNoAnswerToComeBackFor(bool mailed)
     {
         var rig = Daemon();
+        if (mailed) rig.Messages.WireAnswers(rig.Posts.Delivery, id => rig.Processes.TryGetLiveProcess(id, out _));
         await StartAsync(rig, "old", "--session-id", Uuid);
         var post = await AskAsync(rig, "old", "First?");
         await rig.EndAsync(P("old"));
         Result(await rig.CallAsync(rig.Posts, null, "post.dismiss", new { ids = new[] { post } }));
         await rig.PassAsync();
+        Assert.Equal(mailed ? 1 : 0, rig.Messages.Mailboxes.WaitingFor(P("old")));
         Assert.Null(Notice(rig));
 
         await StartAsync(rig, "new", "--resume", Uuid);
         var told = Assert.Single(await ReadAllAsync(rig, "new"));
-        Assert.Contains("the user dismissed \"First?\" without an answer", told);
+        Assert.Contains(mailed ? $"The user dismissed \"First?\" ({post}) without answering it" : "the user dismissed \"First?\" without an answer", told);
         Assert.DoesNotContain("the user answered", told);
         Assert.Equal("dismissed", Reason(await rig.CallAsync(rig.Posts, P("new"), "notice.waitAction", new { id = post, timeoutMs = 1 })));
         Assert.Empty(await HearAsync(rig, "new"));
@@ -422,6 +427,24 @@ public sealed partial class ConversationFollowTests : IDisposable
         }
         Result(await AnswerAsync(rig, post));
         Assert.NotNull(rig.Posts.Store.Get(post)!.Answer);
+    }
+
+    /// <summary>Nobody can resume it, but it asked something: what the user sent it while it ran is kept, BeagleTerm's own notes are not.</summary>
+    [Fact]
+    public async Task WhatTheUserSentAnAgentWithNoKnownConversation_IsKept_AndBeagleTermsOwnNotesAreNot()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old");
+        await AskAsync(rig, "old");
+        foreach (var sender in new[] { PostRpcHandler.ReplySenderName, "BeagleTerm" })
+            Assert.True((await rig.Messages.SendFromDaemonAsync(P("old"), sender, "while it ran", typed: false, CancellationToken.None)).Delivered);
+        await rig.EndAsync(P("old"));
+
+        Assert.Equal(1, rig.Messages.Mailboxes.WaitingFor(P("old")));
+        Assert.StartsWith("1 message waits", Notice(rig)!.Title);
+        Assert.False((await rig.Messages.SendFromDaemonAsync(P("old"), "BeagleTerm", "after it ended", typed: false, CancellationToken.None)).Delivered);
+        Assert.True((await rig.Messages.SendFromDaemonAsync(P("old"), PostRpcHandler.ReplySenderName, "after it ended", typed: false, CancellationToken.None)).Delivered);
+        Assert.Equal(2, rig.Messages.Mailboxes.WaitingFor(P("old")));
     }
 
     /// <summary>
@@ -967,9 +990,11 @@ public sealed partial class ConversationFollowTests : IDisposable
         Assert.True(rig.Posts.Store.Get(post)!.Answer!.NeverHeard);
     }
 
-    /// <summary>Another terminal asked again under the same key while the agent was gone: its return is told that, not "not yours".</summary>
-    [Fact]
-    public async Task AQuestionReplacedWhileItsAgentWasGone_IsToldAsReplaced_ToTheOneThatResumesIt()
+    /// <summary>Another terminal asked again under the same key, before or after the agent ended: its return is told that, not "not yours".</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AQuestionReplacedByAnotherTerminal_IsToldAsReplaced_ToTheOneThatResumesIt(bool whileItRuns)
     {
         var rig = Daemon();
         async Task<string> AskByKeyAsync(string name) => Result(await rig.CallAsync(rig.Posts, P(name), "notice.post", new
@@ -977,10 +1002,12 @@ public sealed partial class ConversationFollowTests : IDisposable
             kind = "action", key = "ship", title = "Ship it?", scope = "host", question = new { freeText = true },
         })).GetProperty("post").GetProperty("id").GetString()!;
         await StartAsync(rig, "old", "--session-id", Uuid);
-        await AskAsync(rig, "old", "Another one?"); // keeps its conversation
         var id = await AskByKeyAsync("old");
+        if (whileItRuns) Assert.Equal(id, await AskByKeyAsync("peer"));
         await rig.EndAsync(P("old"));
-        Assert.Equal(id, await AskByKeyAsync("peer"));
+        if (!whileItRuns) Assert.Equal(id, await AskByKeyAsync("peer"));
+        await rig.PassAsync(); // nothing waits for it any more, only the word that it was replaced
+        Assert.Null(Notice(rig));
 
         await StartAsync(rig, "new", "--resume", Uuid);
 

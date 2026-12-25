@@ -231,7 +231,7 @@ internal sealed partial class ConversationFollow
     private (string Title, string Summary, string Body, string? Asked)? Describe(AgentConversations.Row ended, string to)
     {
         if (_posts.WaitingOf(ended.Process) is not { } waiting) return null;
-        var mail = _mail.WaitingFor(ended.Process) ?? 0;
+        var mail = MailToRead(ended.Process, waiting) ?? 0;
         var answers = Unmailed(ended.Process, waiting).Count(e => e.Type != Dismissed);
         var open = waiting.Open.Where(AsksSomething).ToList();
         if (open.Count + answers + mail == 0) return null;

@@ -805,6 +805,12 @@ internal sealed class PostStore
         return answers is null ? null : new Waiting(answers, [.. OpenFrom(processId).Where(p => p.OfAgent)]);
     }
 
+    /// <summary>Whether another process asked again, under its key, what <paramref name="processId"/> had asked: whoever resumes that agent is told so.</summary>
+    internal bool WasReplaced(string processId)
+    {
+        lock (_lock) return _posts.Exists(p => p.From.ProcessId != processId && p.AskedBefore?.Contains(processId) == true);
+    }
+
     /// <summary>
     /// What <paramref name="from"/> has in the queue, or asked and has not heard the end of, is posted by <paramref name="to"/>,
     /// the process that resumed its agent, together with the acts it has not heard, in one transaction. A question whose thread
