@@ -190,8 +190,15 @@ test('the card covers no part of the command bar, at any width, and takes no roo
     }
     // It lies over the page and is no row between the output and the bar: the bar stays where it is without it.
     await page.setViewportSize({ width: 1280, height: 720 });
+    // The left column widens again over a moment, and the bar moves with it: measured once it has come to rest.
+    let withCard = await bar.boundingBox();
+    await expect.poll(async () => {
+      const earlier = withCard;
+      await page.waitForTimeout(300);
+      withCard = await bar.boundingBox();
+      return JSON.stringify(withCard) === JSON.stringify(earlier);
+    }, { message: 'the bar comes to rest at 1280 px' }).toBe(true);
     await expectClear('back at 1280 px');
-    const withCard = await bar.boundingBox();
     await card.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(card).toHaveCount(0);
     expect(await bar.boundingBox()).toEqual(withCard);
