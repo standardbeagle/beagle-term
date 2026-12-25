@@ -59,7 +59,6 @@ machine "Apply" {
     action "moveRefusedTidied" environment=#true description="our refs were tidied away: git refuses the transaction" {
         move from="Saved" to="Refused"
         roles "daemon"
-        requires "branch is AtOld" bound=#true
         requires "restore is None" bound=#true
     }
     action "dies" environment=#true description="the session server is killed" {

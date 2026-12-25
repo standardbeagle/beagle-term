@@ -190,6 +190,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `powershell-load-race` | `no-session-yet` (`PowerShell/LoadDriver`) | the driver's own load: `load.halfway` |
 | `db-limit-race` | `an-endless-db-query` (`Database/DbLimitDrivers`) | `db.query.stepping` |
 | `db-limit-thread-race` | `no-db-limit-set` (`Database/DbLimitDrivers`) | `db.limits.leaving` |
+| `history-apply-race` | `a-draft-with-the-same-files` (`Git/HistoryApplyRaceDriver`) | `GitHistoryApplyService.After`: `stored`, `held`, `saved` |
 
 ## Not covered
 

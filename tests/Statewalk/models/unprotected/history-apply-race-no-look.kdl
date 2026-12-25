@@ -49,15 +49,17 @@ machine "Apply" {
         requires "restore is Kept" bound=#true
         effect instance="branch" from="AtOld" to="AtNew"
     }
-    action "moveRefusedBranch" environment=#true description="the branch moved: git refuses the transaction" {
+    action "moveRefusedBranch" environment=#true description="the branch moved: git refuses the transaction, and both our refs go" {
         move from="Saved" to="Refused"
         roles "daemon"
         requires "branch is OtherOnTop" bound=#true
+        requires "restore is Kept" bound=#true
+        effect instance="restore" from="Kept" to="None"
+        effect instance="commits" from="Named" to="Loose"
     }
     action "moveRefusedTidied" environment=#true description="our refs were tidied away: git refuses the transaction" {
         move from="Saved" to="Refused"
         roles "daemon"
-        requires "branch is AtOld" bound=#true
         requires "restore is None" bound=#true
     }
     action "dies" environment=#true description="the session server is killed" {

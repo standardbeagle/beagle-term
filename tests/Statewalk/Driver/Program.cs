@@ -116,6 +116,7 @@ static class Program
                                 LoadDriver.Fixture => new LoadDriver(),
                                 DbLimitDriver.Fixture => new DbLimitDriver(Path.Combine(scratch, "db" + Guid.NewGuid().ToString("N")[..8])),
                                 DbLimitThreadDriver.Fixture => new DbLimitThreadDriver(),
+                                HistoryApplyRaceDriver.Fixture => new HistoryApplyRaceDriver(Path.Combine(scratch, "ha" + Guid.NewGuid().ToString("N")[..8])),
                                 _ => null,
                             };
                             reply = driver is null ? Reply.Unsupported($"no fixture '{request.Fixture}'")
