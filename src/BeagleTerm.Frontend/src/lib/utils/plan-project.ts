@@ -198,7 +198,7 @@ type HostTrend = ProjectView['checks']['trends'][number];
 export function checksHere(trends: HostTrend[], manyHosts: boolean): Array<CheckWords & { id: string }> {
   return trends.map((t) => {
     const w = trendWords(t);
-    return { ...w, id: `${t.hostKey} ${t.kind} ${t.tool ?? ''}`, text: manyHosts ? `${w.text}, ${onHost([t.hostLabel])}` : w.text };
+    return { ...w, id: `${t.hostKey} ${t.kind} ${t.tool ?? ''}`, text: manyHosts ? `${w.text}, ${onHost([hostLabelOf(t.hostKey, t.hostLabel)])}` : w.text };
   });
 }
 
@@ -224,7 +224,7 @@ export function terminalsHere(view: Pick<ProjectView, 'terminals'> | null, piece
     const s = STATES[t.state] ?? { text: 'State not known', tone: 'quiet' as PlanTone };
     return {
       rank: rank(t.state) + (t.agent ? 0 : 3), processId: t.processId, name: t.name,
-      what: [pieceOf(t.processId)?.title ?? t.branch, t.agent && t.agent !== t.name ? t.agent : t.agent ? null : 'terminal', manyHosts ? `on ${hostInText(t.hostLabel)}` : null].filter(Boolean).join(', '),
+      what: [pieceOf(t.processId)?.title ?? t.branch, t.agent && t.agent !== t.name ? t.agent : t.agent ? null : 'terminal', manyHosts ? onHost([hostLabelOf(t.hostKey, t.hostLabel)]) : null].filter(Boolean).join(', '),
       state: { text: t.since !== null && now - t.since >= 60_000 ? `${s.text}, ${spanText(now - t.since)}` : s.text, tone: s.tone }
     };
   }).sort((a, b) => a.rank - b.rank).map(({ rank: _rank, ...t }) => t);
