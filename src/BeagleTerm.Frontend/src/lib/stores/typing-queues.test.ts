@@ -7,7 +7,7 @@ vi.mock('$lib/stores/process.svelte', () => ({ processStore: {} }));
 vi.mock('$lib/stores/unread-typing.svelte', () => ({ TYPIST: 'page', unreadTyping: {} }));
 
 import { createTypingQueues, type InputRefusal } from './typing-queues.svelte';
-import type { LeftOver, TypedNumber, TypingStand } from '$lib/terminal/typing-queue';
+import { MAX_SENT, type LeftOver, type TypedNumber, type TypingStand } from '$lib/terminal/typing-queue';
 
 /** Claude Code's terminal: the session server takes each key at once, the program shows it when the test says so. */
 function rig() {
@@ -208,6 +208,46 @@ describe('the typing queues of the window', () => {
       expect(t.queues.viewOf('p1')?.visible).toBe(true);
       t.queues.reset();
     }
+  });
+
+  it('a line typed right after a question was answered on its card is meant for the program that goes on', async () => {
+    const t = rig();
+    t.queues.bind('p1', t.block);
+    t.queues.asks('p1', '1');
+    await t.answer(t.stand({ place: '7.asks1f' }));
+    await t.answer(t.stand({ place: '7.asks1f' }));
+    t.queues.asks('p1', null);
+    await t.answer(t.stand({ place: '7.runs' }));
+    const line = 'x'.repeat(MAX_SENT + 156);
+    for (const key of line) t.queues.type('p1', key);
+    expect(t.sent).toHaveLength(MAX_SENT);
+    for (let i = 0; i < t.sent.length; i++) t.take(i);
+    expect(t.sent.map((s) => s.data).join('')).toBe(line);
+    expect(new Set(t.sent.slice(MAX_SENT).map((s) => s.typed.place))).toEqual(new Set(['7.runs']));
+    t.queues.reset();
+  });
+
+  it('asks how the terminal stands once for each question that begins or ends, and once more when an ask was out', async () => {
+    const t = rig();
+    t.queues.bind('p1', t.block);
+    t.queues.asks('p1', '1');
+    t.queues.asks('p1', null);
+    expect(t.asked).toHaveLength(1);
+    await t.answer(t.stand());
+    expect(t.asked).toHaveLength(1);
+    await t.answer(t.stand());
+    expect(t.asked).toHaveLength(0);
+    t.queues.asks('p1', null);
+    expect(t.asked).toHaveLength(0);
+    for (const question of ['2', '3', null]) {
+      t.queues.asks('p1', question);
+      expect(t.asked).toHaveLength(1);
+      await t.answer(t.stand());
+      expect(t.asked).toHaveLength(0);
+    }
+    t.queues.asks('p2', '1');
+    expect(t.asked).toHaveLength(0);
+    t.queues.reset();
   });
 
   it('never asks again and again once all is quiet', async () => {
