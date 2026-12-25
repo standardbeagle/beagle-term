@@ -161,11 +161,11 @@ export function attentionAct(i: PlanAttentionItem): { act: AttentionAct; label: 
 
 /**
  * One of a list, for `{#each}` and for what is said about a press. What a terminal itself waits for is that terminal's one
- * entry: its next question keeps the row, and with it what came of the last press.
+ * entry: its next question keeps the row, and with it what came of the last press. What only this window sees may have no time of its own.
  */
 export function attentionId(i: PlanAttentionItem): string {
   const ofTerminal = i.owner !== null && i.surfaceId === null && i.noticeId === null && i.number === null;
-  return [i.hostKey, i.kind, i.projectKey, i.surfaceId, i.noticeId, i.itemId, i.number, i.owner?.processId, i.heldKey, ofTerminal ? null : i.since].join(' ');
+  return [i.hostKey, i.kind, i.projectKey, i.surfaceId, i.noticeId, i.itemId, i.number, i.owner?.processId, i.heldKey, ofTerminal || i.heldKey ? null : i.since].join(' ');
 }
 
 /** What waits on this piece of work: its own pull requests, backlog items and terminals. */
