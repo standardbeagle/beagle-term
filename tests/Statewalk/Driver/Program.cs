@@ -73,6 +73,9 @@ static class Program
                                 ActivityWaitDriver.Fixture => new ActivityWaitDriver(),
                                 PromptAnswerDriver.Fixture => new PromptAnswerDriver(),
                                 PromptAskedAgainDriver.Fixture => new PromptAskedAgainDriver(),
+                                BacklogSourcesToldDriver.Fixture => new BacklogSourcesToldDriver(),
+                                CheckAnnounceDriver.Fixture => new CheckAnnounceDriver(),
+                                SurfaceFeedDriver.Fixture => new SurfaceFeedDriver(Path.Combine(scratch, "sf" + Guid.NewGuid().ToString("N")[..8])),
                                 BacklogSlotDriver.Fixture => new BacklogSlotDriver(),
                                 BacklogFolderDriver.Fixture => new BacklogFolderDriver(),
                                 HookOrderDriver.Fixture => new HookOrderDriver(),
@@ -195,6 +198,9 @@ sealed class Peer
 
     public JsonElement? Reply(int id) => _sink.Reply(id);
 
+    /// <summary>The notifications it was sent, in order.</summary>
+    public IReadOnlyList<JsonElement> Notices => _sink.Notices;
+
     /// <summary>Completes when the daemon has written another whole frame. Take it before looking for a reply, so one
     /// written in between is not waited for.</summary>
     public Task NextFrame => _sink.NextFrame;
@@ -205,9 +211,11 @@ sealed class Peer
         private readonly object _gate = new();
         private readonly List<byte> _partial = [];
         private readonly Dictionary<int, JsonElement> _replies = [];
+        private readonly List<JsonElement> _notices = [];
         private TaskCompletionSource _next = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task NextFrame { get { lock (_gate) return _next.Task; } }
+        public IReadOnlyList<JsonElement> Notices { get { lock (_gate) return [.. _notices]; } }
         public JsonElement? Reply(int id) { lock (_gate) return _replies.TryGetValue(id, out var frame) ? frame : null; }
 
         private void Take(ReadOnlySpan<byte> bytes)
@@ -222,6 +230,7 @@ sealed class Peer
                     {
                         var frame = JsonSerializer.Deserialize<JsonElement>(_partial.ToArray());
                         if (frame.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.Number) _replies.TryAdd(i.GetInt32(), frame);
+                        else if (frame.TryGetProperty("method", out _)) _notices.Add(frame);
                         framed = true;
                     }
                     _partial.Clear();

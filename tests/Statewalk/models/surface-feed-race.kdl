@@ -1,0 +1,82 @@
+// A surface that its program redraws as the user closes it, and what the windows are told (SurfaceRpcHandler over Announcements). Each
+// changes the store first and tells the windows a moment later. A window keeps what it heard last: told of the older change last,
+// it shows a surface that is gone, or misses one that is there.
+//
+// The protection: whoever comes to announce says how the surface stands then. A change to one that is gone, or the end of one that
+// is there again, is not said.
+//
+// Safety: when nobody has anything left to say, the windows show the surface exactly when there is one (`what-is-there-is-shown`,
+// `what-is-gone-is-not-shown`).
+//
+// The feeds of the projects and the backlog's items keep the same rule with the same class; ProjectRegistryTests and
+// BacklogRpcTests hold each of them to it.
+//
+// Driven with no pause point: the store's own words Changed and Removed wait in the driver until the step that says them.
+model "surface-feed-race"
+fixture "a-surface-in-two-hands"
+
+actor "daemon" role="daemon"
+
+machine "Surface" {
+    state "There" initial=#true terminal=#true observe="the daemon has the surface"
+    state "Gone" terminal=#true observe="the daemon does not have it"
+    instance "surface"
+}
+
+machine "Window" {
+    state "Shows" initial=#true terminal=#true observe="the last a window heard: there is the surface"
+    state "ShowsNot" terminal=#true observe="the last a window heard: it is gone"
+    instance "window"
+}
+
+machine "Drawing" {
+    state "Idle" initial=#true terminal=#true observe="the program has not drawn it again"
+    state "Made" observe="it is stored, and nobody was told"
+    state "Said" terminal=#true observe="that is through"
+    instance "drawing"
+
+    action "draws" environment=#true description="the program posts the surface again; one that was closed is there again" {
+        move from="Idle" to="Made"
+        roles "daemon"
+        effect instance="surface" from="Gone" to="There"
+    }
+    action "drawingSaid" environment=#true description="the windows are told what the surface shows now" {
+        move from="Made" to="Said"
+        roles "daemon"
+        requires "surface is There" bound=#true
+        effect instance="window" from="ShowsNot" to="Shows"
+    }
+    action "drawingUnsaid" environment=#true description="the surface was closed meanwhile: nothing is said about it" {
+        move from="Made" to="Said"
+        roles "daemon"
+        requires "surface is Gone" bound=#true
+    }
+}
+
+machine "Close" {
+    state "Idle" initial=#true terminal=#true observe="the user has not closed it"
+    state "Made" observe="it is out of the store, and nobody was told"
+    state "Said" terminal=#true observe="that is through"
+    instance "close"
+
+    action "closes" environment=#true description="the user closes the surface" {
+        move from="Idle" to="Made"
+        roles "daemon"
+        requires "surface is There" bound=#true
+        effect instance="surface" from="There" to="Gone"
+    }
+    action "closeSaid" environment=#true description="the windows are told that it is gone" {
+        move from="Made" to="Said"
+        roles "daemon"
+        requires "surface is Gone" bound=#true
+        effect instance="window" from="Shows" to="ShowsNot"
+    }
+    action "closeUnsaid" environment=#true description="the program has posted it again meanwhile: nothing is said about its end" {
+        move from="Made" to="Said"
+        roles "daemon"
+        requires "surface is There" bound=#true
+    }
+}
+
+invariant "what-is-there-is-shown" "(surface is There and not (drawing is Made) and not (close is Made)) => window is Shows"
+invariant "what-is-gone-is-not-shown" "(surface is Gone and not (drawing is Made) and not (close is Made)) => window is ShowsNot"

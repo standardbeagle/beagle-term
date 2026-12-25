@@ -192,9 +192,12 @@ the poll inside `FleetMachinePoller.Run`.
 | `prompt-asked-again` | `an-answered-prompt-still-up` (`Activity/PromptAskedAgainDriver`) | none (the test clock is its order) |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
 | `backlog-folder-race` | `two-items-in-one-project` (`Backlog/BacklogFolderDriver`) | the driver's own source: `Claim` answers when the step says so |
+| `backlog-sources-told` | `a-backlog-nobody-watches` (`Backlog/BacklogSourcesToldDriver`) | none: the sources' own word `Changed` waits in the driver until the step that says it |
 | `chat-thread-race` | `chat-with-a-waiting-message` (`Chat/ChatThreadDriver`) | `chat.thread.saved` |
 | `chat-auto-move-race` | `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`) | `chat.judge.answered` |
 | `chat-judge-race` | `chat-being-judged` (`Chat/ChatJudgeDriver`) | `chat.judge.answered` |
+| `check-announce-race` | `a-check-under-way` (`Checks/CheckAnnounceDriver`) | `checks.announcing` |
+| `surface-feed-race` | `a-surface-in-two-hands` (`Surfaces/SurfaceFeedDriver`) | none: the store's own words `Changed` and `Removed` wait in the driver until the step that says them |
 | `tile-start-race` | `one-tile-in-two-windows` (`Durable/TileStartRaceDriver`) | `process.spawn.claimed`, `process.spawn.recorded` |
 | `secret-store-race` | `a-host-asks-to-store-a-secret` (`Secrets/SecretStoreDriver`) | `secret.store.declining` |
 | `powershell-load-race` | `no-session-yet` (`PowerShell/LoadDriver`) | the driver's own load: `load.halfway` |

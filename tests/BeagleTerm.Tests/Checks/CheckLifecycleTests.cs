@@ -151,26 +151,6 @@ public sealed class CheckStoreTests : IDisposable
         Assert.NotNull(done.DurationMs);
     }
 
-    /// <summary>A run's findings are published off the thread that ends it: it ends between the two halves of an update.</summary>
-    [Fact]
-    public void ARunThatEndsWhileItsFindingsArePublished_IsAnnouncedAsEndedLast()
-    {
-        var store = new CheckStore();
-        var said = new List<string>();
-        store.Changed = (r, _) => said.Add(r.State);
-        var run = store.Begin(NewRun());
-        store.AnnouncingForTest = phase =>
-        {
-            if (phase != CheckStore.Phase.Updated) return;
-            store.AnnouncingForTest = null;
-            Assert.True(store.Finish(run.Id, CheckStates.Passed, 0));
-        };
-
-        Assert.True(store.Update(run.Id, new CheckCounts(0, 1, 0, 0, 0), [], [], false));
-
-        Assert.Equal([CheckStates.Running, CheckStates.Running, CheckStates.Passed], said);
-    }
-
     [Fact]
     public void List_IsTheLatestPerToolInARepo_PlusWhatIsRunning()
     {
