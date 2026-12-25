@@ -126,6 +126,7 @@ jobs:
             > "$RUNNER_TEMP/specs.txt" 2> >(tee "$RUNNER_TEMP/why.txt" >&2)
 
       - name: Run them
+        id: tests
         # The wait for the machine (5), then build, setup and tests (10); past that something hangs.
         timeout-minutes: 17
         env:
@@ -149,13 +150,14 @@ jobs:
             for f in ssh docker; do bash "tests/playwright/fixtures/$f/teardown.sh"; done
           done
 
+      # Only this run's own: dotnet-tests.yml, test-shard.
       - name: Report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         run: pwsh -NoProfile -File scripts/ci/batch-browser-report.ps1 "$RUNNER_TEMP/why.txt" >> "$GITHUB_STEP_SUMMARY"
 
       # The week's numbers are read from these, and a failure's trace is in it.
       - name: Keep the run
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           name: batch-browser
