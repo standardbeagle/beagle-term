@@ -4,7 +4,7 @@ import type { Surface } from '$lib/stores/surfaces.svelte';
 import type { AttentionItem, PlanHost } from '$lib/types/project-plan';
 import { scenes } from '$lib/components/plan/plan-fixtures';
 import type { InboxEntry } from './inbox-items';
-import { heldSignature, idsOf, look, needsYouFrom, NOTHING_SEEN, withNeedsYou, type AskedAttention, type NeedsYouSources, type Seen } from './needs-you-list';
+import { heldSignature, idsOf, look, needsYouFrom, NOTHING_SEEN, ownOrRead, withNeedsYou, type AskedAttention, type NeedsYouSources, type Seen } from './needs-you-list';
 import { mergeOverviews } from './project-plan';
 import type { QuestionItem } from './questions';
 
@@ -19,7 +19,7 @@ const item = (over: Partial<AttentionItem>): AttentionItem => ({
 });
 const at = (hostKey: string, needsYou: AttentionItem[], o: { total?: number; error?: string } = {}): PlanHost<AskedAttention> => ({
   hostKey, label: hostKey, kind: 'ssh', error: o.error ?? null, unsupported: false,
-  result: { ask: ASK, at: AT, needsYou, needsYouTotal: o.total ?? needsYou.length, forAgents: [], forAgentsTotal: 0, forAgentsAtLeast: false, terminalsNotPlaced: 0, projectsNotRead: 0 }
+  result: { ask: ASK, at: AT, daemonInstanceId: `daemon-${hostKey}`, needsYou, needsYouTotal: o.total ?? needsYou.length, forAgents: [], forAgentsTotal: 0, forAgentsAtLeast: false, terminalsNotPlaced: 0, projectsNotRead: 0 }
 });
 const tooOld = (hostKey: string): PlanHost<AskedAttention> => ({ hostKey, label: hostKey, kind: 'ssh', result: null, error: 'too old', unsupported: true });
 
@@ -47,7 +47,7 @@ const dialog: QuestionItem = {
 };
 
 const none: Parameters<typeof idsOf>[0] = { prompts: [], posts: [], surfaces: [], held: [], turns: [] };
-const from = (o: Partial<NeedsYouSources>) => needsYouFrom({ hosts: [], seen: NOTHING_SEEN, posts: [], held: [], hostOf: () => null, holds: () => null, ...o });
+const from = (o: Partial<NeedsYouSources>) => needsYouFrom({ hosts: [], stopped: new Set(), seen: NOTHING_SEEN, posts: [], held: [], hostOf: () => null, holds: () => null, ...o });
 const cameUp = (key: string, asks: number): Seen => ({ since: new Map([[key, asks]]), ended: new Map() });
 const keys = (o: Partial<NeedsYouSources>) => from(o).waits.map((w) => w.question.key);
 
@@ -107,6 +107,11 @@ describe('needsYouFrom: what the window adds', () => {
 
   it('a terminal that waits for a secret\'s consent, which its daemon does not know of', () => {
     expect(keys({ hosts: [at('local', [])], held: [thread('t1')], holds: (id) => (id === 't1' ? 'q1' : null) })).toEqual(['thread:t1']);
+  });
+
+  it('a prompt beside the consent its terminal waits for', () => {
+    const hosts = [at('local', [item({ kind: 'permission', owner: { processId: 't1', name: 'x', agent: null } })])];
+    expect(keys({ hosts, held: [thread('t1')], holds: () => 'q1' }).sort()).toEqual(['listed:local:t1', 'thread:t1']);
   });
 
   it('one question about a host once, however many of its terminals wait for the answer', () => {
@@ -186,6 +191,32 @@ describe('needsYouFrom: a prompt the window stops showing is not over', () => {
     const p = post('a', { from: { processId: 't1', name: 'x', agent: null } });
     const seen = look(before, idsOf({ ...none, prompts: ['t1'], posts: [p], held: [heldPost(p)] }), ASK);
     expect(from({ hosts: [at('local', [prompt])], posts: [p], held: [heldPost(p)], seen }).total).toBe(2);
+  });
+});
+
+describe('needsYouFrom: a daemon that was stopped', () => {
+  const said = [item({ kind: 'permission', owner: { processId: 't1', name: 'x', agent: null } }), item({ kind: 'outage', noticeId: 'n1' })];
+
+  it('has no terminals any more, but its notices stay', () => {
+    const { waits } = from({ hosts: [at('cellar', said, { error: 'no answer' })], stopped: new Set(['daemon-cellar']) });
+    expect(waits.map((w) => w.item.noticeId)).toEqual(['n1']);
+  });
+
+  it('says nothing of the one that came after it on the same host', () => {
+    expect(from({ hosts: [at('cellar', said)], stopped: new Set(['the one before']) }).total).toBe(2);
+  });
+});
+
+describe('ownOrRead', () => {
+  const silent: PlanHost<AskedAttention> = { ...at('cellar', []), result: null, error: 'no answer' };
+  const read = [at('local', [item({ noticeId: 'old' })]), at('cellar', [item({ kind: 'outage', noticeId: 'n1' })])];
+  const shown = (own: PlanHost<AskedAttention>[]) => from({ hosts: ownOrRead(own, read) }).waits.map((w) => w.item.noticeId);
+
+  it('goes by the pages\' read for a host that has not answered yet, and only for that one', () => {
+    expect(shown([])).toEqual(['n1', 'old']);
+    expect(shown([at('local', []), silent])).toEqual(['n1']);
+    expect(shown([at('local', []), at('cellar', [])])).toEqual([]);
+    expect(shown([at('local', []), tooOld('cellar')])).toEqual([]);
   });
 });
 

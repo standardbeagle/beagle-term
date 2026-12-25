@@ -29,7 +29,7 @@ import { unplacedStore } from './unplaced.svelte';
 import { processActivity } from './process-activity.svelte';
 import { surfaces } from './surfaces.svelte';
 import { turnOutcomes } from './turn-outcomes.svelte';
-import { heldSignature, idsOf, look, needsYouFrom, NOTHING_SEEN, type AskedAttention, type Seen } from '$lib/utils/needs-you-list';
+import { heldSignature, idsOf, look, needsYouFrom, NOTHING_SEEN, ownOrRead, type AskedAttention, type Seen } from '$lib/utils/needs-you-list';
 import { parseAttention, parseHosts } from '$lib/utils/project-plan-parse';
 import { questionsFrom, type QuestionItem } from '$lib/utils/questions';
 import { nextActiveQuestion, roundOrder, skippedCount, withSkipped } from '$lib/utils/question-round';
@@ -60,13 +60,13 @@ function createQuestions() {
     if (!r.ok) throw r.error;
     return parseHosts(r.value, (v) => ({ ...parseAttention(v), ask }));
   }, ATTENTION_POLL_MS, { changedBy: ['backlog:changed', 'backlog:removed', 'backlog:state'] });
+  const stopped = $derived(new Set(interruptions.interruptions.flatMap((i) => (i.reason === 'daemon-stopped' && i.daemonInstanceId ? [i.daemonInstanceId] : []))));
   /**
    * Every terminal at a prompt, on a desktop or not. The record keeps what a host said last while it is away, where the Inbox
-   * stops listing its terminals. Those of a daemon that was stopped are gone.
+   * stops listing its terminals.
    */
-  const stopped = $derived(new Set(interruptions.interruptions.filter((i) => i.reason === 'daemon-stopped').map((i) => hostKeyOfRoute(i.sessionManagerId))));
   const prompts = $derived([
-    ...processActivity.all().flatMap(([id, a]) => (a.state === 'needs-input' && !stopped.has(hostOfTerminal(id) ?? '') ? [id] : [])),
+    ...processActivity.all().flatMap(([id, a]) => (a.state === 'needs-input' ? [id] : [])),
     ...waitingUnplaced().map((p) => p.daemonProcessId)
   ]);
   const ids = $derived(idsOf({ prompts, posts: everyPost(), surfaces: surfaces.all, held, turns: turnOutcomes.all }));
@@ -74,7 +74,7 @@ function createQuestions() {
   let lastSeen: Seen = NOTHING_SEEN;
   const seen = $derived((lastSeen = look(lastSeen, ids, asks)));
   const list = $derived(needsYouFrom({
-    hosts: attention.hosts.length > 0 ? attention.hosts : needsYou.read.map((h) => ({ ...h, result: h.result && { ...h.result, ask: 0 } })), seen, posts: everyPost(), held, hostOf: hostOfTerminal, holds: (id) => processActivity.holds(id)
+    hosts: ownOrRead(attention.hosts, needsYou.read), stopped, seen, posts: everyPost(), held, hostOf: hostOfTerminal, holds: (id) => processActivity.holds(id)
   }));
   const items = $derived(list.waits.map((w) => w.question));
   const keys = $derived(items.map((q) => q.key));

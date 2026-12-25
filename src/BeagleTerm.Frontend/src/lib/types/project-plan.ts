@@ -137,6 +137,8 @@ export interface AttentionItem {
 
 export interface Attention {
   at: number;
+  /** The daemon that says so. */
+  daemonInstanceId: string;
   needsYouTotal: number;
   forAgentsTotal: number;
   /** More pull requests are open than were read, so there may be more for agents. */
