@@ -145,7 +145,7 @@ the notices, surfaces, terminals and GitHub's last answer say now.
 
 | `kind` | What |
 |---|---|
-| `question` | An open question, or an agent's turn that ended on one and was not read yet |
+| `question` | An open question, an agent's turn that ended on one and was not read yet, or a question in a backlog item's plan (`itemId`) |
 | `decision` | A notice or card with a choice to make: a review, a consent, trusting a project's settings, a sign-in |
 | `permission` | A program stopped at a prompt that could be read from its screen |
 | `waiting` | A terminal that waits for the user. With `guess`, a model read that off the screen |
@@ -158,6 +158,8 @@ terminal that has it in hand. Without one, nobody on this host has.
 
 - **One wait is one entry.** A card and the notice that announces it are one; so are an agent's card and its terminal's
   waiting. A prompt on the screen counts beside a card, because answering the card does not answer the prompt.
+- **A plan's questions are one wait**, answered together in their item. An item the user put back, or whose plan is being
+  written again, asks nothing. Nor does any on a host that starts items without a plan.
 - **What the user put away stays away**: a dismissed notice, a cleared wait, an ignored terminal.
 - **Empty is an answer.** Drafts, running checks and pull requests in the merge queue are in neither list.
 - **An agent's notice is the user's only when it asks**: a question, a title, summary or last line that ends on a question

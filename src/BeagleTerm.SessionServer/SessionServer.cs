@@ -1562,7 +1562,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             return new Capabilities.ProjectWork.NeedsYou.Terminal(t.Terminal, t.Project, _activityPublisher?.OutcomeOf(id),
                 processes.GetValueOrDefault(id)?.CurrentSurface().Inferred,
                 _processHandler.AttentionOf?.Invoke(id) is { } a && (a.Cleared || a.Ignored));
-        })]);
+        })], _backlogHandler.Service.AskingUser());
     }
 
     /// <summary>Whether a question or a review a terminal posted still waits for the user.</summary>
