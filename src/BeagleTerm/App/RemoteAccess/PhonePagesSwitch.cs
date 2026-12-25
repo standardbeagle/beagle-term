@@ -117,40 +117,43 @@ internal sealed class PhonePagesSwitch
         {
             if (_running() is not { } host) return "Start the web host first.";
             var port = Port(host);
-            var share = await _tailscale.ShareAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
+            var address = AddressOf(dnsName);
+            var before = PhonePagesChoice.Read(_choicePath);
+            // One made under another name is still there when tailscale has that name again. It stays on record unless this succeeds.
+            var elsewhere = before is { Shared: true } && !before.Host.Equals(address, StringComparison.OrdinalIgnoreCase) ? before : null;
+            var share = await LookAsync(_tailscale, address, port, ct).ConfigureAwait(false);
             if (share == TailscaleShare.Taken) return Taken;
             if (share == TailscaleShare.Unknown) return Unknown;
 
             if (!Serves(host, dnsName, port))
             {
-                var ours = share == TailscaleShare.Ours && PhonePagesChoice.Read(_choicePath) is { Shared: true } made && made.Port == port;
-                new PhonePagesChoice(AddressOf(dnsName), port, Shared: ours).Write(_choicePath);
+                new PhonePagesChoice(address, port, Shared: before is { Shared: true } && elsewhere is null && before.Port == port).Write(_choicePath);
                 var (started, error) = await _restart(ct).ConfigureAwait(false);
                 if (!Serves(started, dnsName, port))
                 {
                     var why = error ?? $"The web host could not use port {port} on this computer. Another program may have it.";
                     // A share from before would now reach whatever has the port.
                     var gone = share != TailscaleShare.Ours
-                        || await EndOursAsync(_tailscale, _choicePath, port, ct).ConfigureAwait(false) is TailscaleShare.Free or TailscaleShare.Taken;
+                        || await EndOursAsync(_tailscale, address, port, ct).ConfigureAwait(false) is TailscaleShare.Free or TailscaleShare.Taken;
                     if (!gone) why += " The port is still shared: press Turn off.";
-                    return why + await UndoAsync(started is null, ct, forget: gone).ConfigureAwait(false);
+                    return why + await UndoAsync(started is null, ct, elsewhere, forget: gone).ConfigureAwait(false);
                 }
                 // The web host that ended may have taken the share back just before (TakeBackAsync).
-                share = await _tailscale.ShareAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
-                if (share == TailscaleShare.Taken) return Taken + await UndoAsync(restart: true, ct).ConfigureAwait(false);
+                share = await LookAsync(_tailscale, address, port, ct).ConfigureAwait(false);
+                if (share == TailscaleShare.Taken) return Taken + await UndoAsync(restart: true, ct, elsewhere).ConfigureAwait(false);
                 if (share == TailscaleShare.Unknown) return Unsaid;
             }
 
             if (share == TailscaleShare.Ours && PhonePagesChoice.Read(_choicePath) is { Shared: true }) return null;
             // On record before it is there: a share nobody knows to be ours would stay for good. One made by hand is made again by this click.
-            new PhonePagesChoice(AddressOf(dnsName), port, Shared: true).Write(_choicePath);
+            new PhonePagesChoice(address, port, Shared: true).Write(_choicePath);
             await _tailscale.ServeAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
             // What tailscale says now, not the exit code: a command that was cut off may have shared the port.
-            share = await _tailscale.ShareAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
+            share = await LookAsync(_tailscale, address, port, ct).ConfigureAwait(false);
             if (share == TailscaleShare.Ours) return null;
             // Not known to be free: the pages stay, so that the port is never shared without them.
             if (share == TailscaleShare.Unknown) return Unsaid;
-            return "tailscale serve did not succeed. Check that HTTPS is enabled for your tailnet." + await UndoAsync(restart: true, ct).ConfigureAwait(false);
+            return "tailscale serve did not succeed. Check that HTTPS is enabled for your tailnet." + await UndoAsync(restart: true, ct, elsewhere).ConfigureAwait(false);
         }
         finally
         {
@@ -166,9 +169,18 @@ internal sealed class PhonePagesSwitch
         {
             var host = _running();
             var port = Port(host);
-            var share = await EndOursAsync(_tailscale, _choicePath, port, ct).ConfigureAwait(false);
+            var made = PhonePagesChoice.Read(_choicePath);
+            // With nothing on record there is nothing to lose sight of: whatever tailscale says counts.
+            var share = made is { Shared: true } ? await EndOursAsync(_tailscale, made.Host, port, ct).ConfigureAwait(false)
+                : await _tailscale.ShareAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
+            if (share == TailscaleShare.Ours && made is not { Shared: true })
+            {
+                await _tailscale.StopServingAsync(TailscaleCli.PagesPort, ct).ConfigureAwait(false);
+                share = await _tailscale.ShareAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
+            }
             if (share == TailscaleShare.Ours) return "Tailscale still shares the pages, so nothing was changed. Try again.";
-            if (share == TailscaleShare.Unknown) return Unknown;
+            if (share == TailscaleShare.Unknown)
+                return made is { Shared: true } ? $"Tailscale is not connected as {made.Host}, where the pages were shared, or did not answer. If this computer has another name now, turn the pages on and off once." : Unknown;
 
             File.Delete(_choicePath);
             if (host?.PagesPort is null) return null;
@@ -183,26 +195,28 @@ internal sealed class PhonePagesSwitch
     }
 
     /// <summary>
-    /// Ends the share of the pages' port when it leads to <paramref name="port"/>, and says what is there afterwards.
+    /// What the pages' port is shared for, asked of the tailscale that is connected as <paramref name="host"/> (<c>name:port</c>).
     /// <para>
-    /// A tailscale that is not connected, or is signed in as somebody else, says that it shares nothing, and shares it again later. So
-    /// while a share is on record, <c>Free</c> counts only from a tailscale that has the name the share was made for.
+    /// One that is not connected, or is signed in as somebody else, knows nothing of our share, and has it again later. So its
+    /// <c>Free</c> or <c>Taken</c> is <c>Unknown</c>.
     /// </para>
     /// </summary>
-    private static async Task<TailscaleShare> EndOursAsync(TailscaleCli tailscale, string choicePath, int port, CancellationToken ct)
+    private static async Task<TailscaleShare> LookAsync(TailscaleCli tailscale, string host, int port, CancellationToken ct)
     {
-        var made = PhonePagesChoice.Read(choicePath);
         // Before the share is read: it may connect in between.
-        var there = made is not { Shared: true }
-            || await tailscale.StatusAsync(ct).ConfigureAwait(false) is { State: "running", DnsName: { } name }
-                && made.Host.Equals(AddressOf(name), StringComparison.OrdinalIgnoreCase);
+        var there = await tailscale.StatusAsync(ct).ConfigureAwait(false) is { State: "running", DnsName: { } name }
+            && host.Equals(AddressOf(name), StringComparison.OrdinalIgnoreCase);
         var share = await tailscale.ShareAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
-        if (share == TailscaleShare.Ours)
-        {
-            await tailscale.StopServingAsync(TailscaleCli.PagesPort, ct).ConfigureAwait(false);
-            share = await tailscale.ShareAsync(TailscaleCli.PagesPort, port, ct).ConfigureAwait(false);
-        }
-        return share == TailscaleShare.Free && !there ? TailscaleShare.Unknown : share;
+        return there || share == TailscaleShare.Ours ? share : TailscaleShare.Unknown;
+    }
+
+    /// <summary>Ends the share of the pages' port when it leads to <paramref name="port"/>, and says what is there afterwards.</summary>
+    private static async Task<TailscaleShare> EndOursAsync(TailscaleCli tailscale, string host, int port, CancellationToken ct)
+    {
+        var share = await LookAsync(tailscale, host, port, ct).ConfigureAwait(false);
+        if (share != TailscaleShare.Ours) return share;
+        await tailscale.StopServingAsync(TailscaleCli.PagesPort, ct).ConfigureAwait(false);
+        return await LookAsync(tailscale, host, port, ct).ConfigureAwait(false);
     }
 
     internal static readonly TimeSpan LookAgain = TimeSpan.FromMinutes(1);
@@ -226,7 +240,7 @@ internal sealed class PhonePagesSwitch
                 if (made is { Shared: false } || (made is null && !File.Exists(choicePath))) return;
                 if (made is not null)
                 {
-                    var share = await EndOursAsync(tailscale, choicePath, made.Port, ct).ConfigureAwait(false);
+                    var share = await EndOursAsync(tailscale, made.Host, made.Port, ct).ConfigureAwait(false);
                     if (share == TailscaleShare.Taken) return;
                     if (share == TailscaleShare.Free)
                     {
@@ -237,7 +251,7 @@ internal sealed class PhonePagesSwitch
                     }
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
             {
                 DiagnosticLog.Log($"[RemoteAccess] taking the share of the pages back: {ex.GetType().Name}");
             }
@@ -251,9 +265,11 @@ internal sealed class PhonePagesSwitch
 
     /// <summary>The web host as it was before, and what to add to the answer when it did not come back.</summary>
     /// <param name="forget">Nothing of ours is shared. Else the record stays, and with it the web host's own tries to end the share.</param>
-    private async Task<string> UndoAsync(bool restart, CancellationToken ct, bool forget = true)
+    /// <param name="elsewhere">A share on record under another name, which goes back on record.</param>
+    private async Task<string> UndoAsync(bool restart, CancellationToken ct, PhonePagesChoice? elsewhere, bool forget = true)
     {
-        if (forget) File.Delete(_choicePath);
+        if (forget && elsewhere is not null) elsewhere.Write(_choicePath);
+        else if (forget) File.Delete(_choicePath);
         if (!restart) return "";
         var (host, _) = await _restart(ct).ConfigureAwait(false);
         return host is null ? " The web host is not running now: press Start the web host." : "";

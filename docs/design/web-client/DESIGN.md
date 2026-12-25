@@ -484,7 +484,8 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
 - **When another program has the port** as the web host starts, the web host takes the share back by itself, because that only closes
   something. It does so for the share on record in `web.pages.json` alone, when port and target are still exactly that. While tailscale
   does not say, or is not connected under the name the share was made for, it is asked again every minute. Settings then says why the pages are off, and turning them on
-  again takes the user's click. Not covered: the time in which no web host runs, and a share made by hand that the user never turned on in Settings.
+  again takes the user's click. Not covered: the time in which no web host runs, a share made by hand that the user never turned on in
+  Settings, and one made under an earlier tailnet name once the pages are turned on under a new one: one share is on record.
 - **Where the choice is kept**: `web.pages.json` beside `web.json`, read by every start of the web host, so it holds after a log-in or
   an update. For a web host on another computer there is no button yet: it needs `--pages-host` and the command run by hand.
 - States: `docs/states/phone-page.md`. The page is listed before the access is looked at, so an access that ends in between

@@ -26,6 +26,7 @@ public sealed class PhonePagesSwitchTests : IDisposable
     private WebHostInfo? _host = new(1, 5290, "http://127.0.0.1:5290/");
     private bool _serveFails, _offFails, _statusFails, _notConnected, _portIsTaken, _ruleAtRest = true;
     private int _failedStarts;
+    private Action? _onRestart;
     private string _name = Dns;
 
     public PhonePagesSwitchTests()
@@ -79,6 +80,7 @@ public sealed class PhonePagesSwitchTests : IDisposable
 
     private Task<(WebHostInfo?, string?)> RestartAsync(CancellationToken ct)
     {
+        _onRestart?.Invoke();
         if (_failedStarts > 0)
         {
             _failedStarts--;
@@ -263,14 +265,15 @@ public sealed class PhonePagesSwitchTests : IDisposable
 
     /// <summary>Such a tailscale says that it shares nothing, and has the share again later.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ATailscaleThatIsNotConnected_OrIsSomebodyElses_DoesNotCountAsNotShared(bool notConnected)
+    [InlineData(true, null)]
+    [InlineData(false, null)]
+    [InlineData(false, "http://127.0.0.1:3000")]
+    public async Task ATailscaleThatIsNotConnected_OrIsSomebodyElses_DoesNotCountAsNotShared(bool notConnected, string? theirs)
     {
         await SharedAndThePortTakenAsync();
         var serve = _serve;
         if (notConnected) _notConnected = true;
-        else (_serve, _name) = (null, "box.other.ts.net");
+        else (_serve, _name) = (theirs is null ? null : Share(theirs), "box.other.ts.net");
         var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
         var done = TakeBackAsync(time);
         Assert.NotNull(await _switch.TurnOffAsync(default));
@@ -295,6 +298,27 @@ public sealed class PhonePagesSwitchTests : IDisposable
         _offFails = false;
         await TakeBackAsync();
         Assert.False(SharedByUs);
+    }
+
+    [Fact]
+    public async Task TurningOn_WhileTailscaleGoesAway_KeepsTheRecord()
+    {
+        await SharedAndThePortTakenAsync();
+        _portIsTaken = false;
+        _onRestart = () => _notConnected = true;
+        Assert.Contains("did not say", await _switch.TurnOnAsync(Dns, default));
+        Assert.True(PhonePagesChoice.Read(Choice)!.Shared);
+        Assert.Equal(Port, _host!.PagesPort);
+    }
+
+    [Fact]
+    public async Task TurningOn_UnderAnotherName_KeepsTheRecordOfTheFirstWhenItFails()
+    {
+        await SharedAndThePortTakenAsync();
+        var made = PhonePagesChoice.Read(Choice);
+        (_serve, _name) = (null, "box.other.ts.net");
+        Assert.NotNull(await _switch.TurnOnAsync(_name, default));
+        Assert.Equal(made, PhonePagesChoice.Read(Choice));
     }
 
     [Fact]
