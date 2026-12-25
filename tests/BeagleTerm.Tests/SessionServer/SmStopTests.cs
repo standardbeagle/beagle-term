@@ -34,10 +34,16 @@ public sealed class SmStopTests : IAsyncLifetime
         _handler = new SmRpcHandler(_registry);
     }
 
-    private async Task<JsonElement> Call(string method, object payload, SmRpcHandler? handler = null)
+    private Task<JsonElement> Call(string method, object payload, SmRpcHandler? handler = null) => CallAs(_client, method, payload, handler);
+
+    /// <summary>Another client of this daemon. Its replies go where the first one's go: one asks at a time.</summary>
+    private ServerClient NewClient() => new(new StreamReader(new MemoryStream()),
+        new StreamWriter(_output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true });
+
+    private async Task<JsonElement> CallAs(ServerClient caller, string method, object payload, SmRpcHandler? handler = null)
     {
         _output.SetLength(0);
-        await (handler ?? _handler).HandleAsync(method, _client,
+        await (handler ?? _handler).HandleAsync(method, caller,
             new JsonRpcRequest(1L, method, JsonSerializer.SerializeToElement(payload)), CancellationToken.None);
         // The reply is the frame carrying `result`/`error`. A call can also emit notifications on
         // the same client (a stop that gives up a stuck pipeline settles its execution with an
@@ -588,6 +594,141 @@ public sealed class SmStopTests : IAsyncLifetime
         var ok = await Call("sm.disconnect", new { sessionManagerId = id, processIds = new[] { id } });
         Assert.True(ok.GetProperty("result").GetProperty("disconnected").GetBoolean());
         Assert.False(_managers.ContainsKey(id));
+    }
+
+    /// <summary>
+    /// A manager is rebuilt detached after a live upgrade, and a terminal in it can still be the user's: the window that held it is on
+    /// its way back (tests/Statewalk/models/checked/hold-through-upgrade.kdl). An agent does not end it through the manager either.
+    /// </summary>
+    [Theory]
+    [InlineData("sm.disconnect")]
+    [InlineData("sm.stop")]
+    [Trait("Category", "Integration")]
+    public async Task ADetachedManager_WithATerminalKeptForTheWindow_IsNotEndedByAnAgent(string method)
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "handed-over" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+        manager.MarkDisconnected();
+        var pty = new RecordingPty();
+        var kept = new ManagedProcess(new ProcessModel { Id = "kept", SessionManagerId = id, Kind = ProcessKind.Pty,
+            Command = "x", Name = "x", StartedAt = DateTime.UtcNow }, pty, onExited: null, hasScreen: false);
+        kept.Pump.KeepForWindow();
+        Assert.True(manager.AdoptHandedOver(kept));
+        _client.Callers = new CallerDirectory(new ConcurrentDictionary<string, ServerClient> { [_client.Id] = _client });
+
+        var stop = new { sessionManagerId = id, processIds = new[] { "kept", id } };
+        var refused = (await Call(method, stop)).GetProperty("error").GetProperty("data");
+        Assert.Equal("user-held", refused.GetProperty("reason").GetString());
+        Assert.False(pty.Killed);
+        Assert.False(manager.IsStopping);
+
+        Assert.True(_client.TryDeclareWindow()); // the user's own window ends it
+        Assert.True((await Call(method, stop)).TryGetProperty("result", out _));
+        Assert.True(pty.Killed);
+    }
+
+    /// <summary>
+    /// The window comes back in steps, and an agent's stop can land between any two: its terminal attached while the session is
+    /// still held by nobody, or the session claimed by the agent itself. Whoever holds the session, the terminal is the user's.
+    /// </summary>
+    [Theory]
+    [InlineData("sm.disconnect", false, false)]
+    [InlineData("sm.disconnect", true, false)]
+    [InlineData("sm.disconnect", true, true)]
+    [InlineData("sm.stop", false, false)]
+    [InlineData("sm.stop", true, false)]
+    [InlineData("sm.stop", true, true)]
+    [Trait("Category", "Integration")]
+    public async Task ATerminalTheWindowHolds_IsNotEndedByAnAgent_WhoeverHoldsItsSession(string method, bool agentHolds, bool windowAttached)
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "half-back" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+        if (!agentHolds) manager.MarkDisconnected();
+        var pty = new RecordingPty();
+        var users = new ManagedProcess(new ProcessModel { Id = "users", SessionManagerId = id, Kind = ProcessKind.Pty,
+            Command = "x", Name = "x", StartedAt = DateTime.UtcNow }, pty, onExited: null, hasScreen: false);
+        await using var window = NewClient();
+        Assert.True(window.TryDeclareWindow());
+        if (agentHolds && !windowAttached) users.Pump.KeepForWindow();
+        else Assert.True(users.Pump.TryClaim(window, takeover: null, holdForPaint: false, admit: null, out _));
+        Assert.True(manager.AdoptHandedOver(users));
+        _client.Callers = new CallerDirectory(new ConcurrentDictionary<string, ServerClient>
+        {
+            [_client.Id] = _client, [window.Id] = window,
+        });
+
+        var refused = (await Call(method, new { sessionManagerId = id, processIds = new[] { "users", id } })).GetProperty("error").GetProperty("data");
+        Assert.Equal("user-held", refused.GetProperty("reason").GetString());
+        Assert.False(pty.Killed);
+        Assert.False(manager.IsStopping);
+        Assert.False(manager.ReleaseWhenIdle);
+    }
+
+    /// <summary>
+    /// A session the window held is kept for it too: an agent neither claims it nor ends its shell, and the window, which connects
+    /// before it has said what it is, gets it. After a minute it is anyone's.
+    /// </summary>
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ASessionKeptForTheWindow_IsNotClaimedOrEndedByAnAgent()
+    {
+        var connect = new { connectionKind = "local", sessionKey = "kept-session" };
+        var id = (await Call("sm.connect", connect)).GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        manager.ReturnClock = clock;
+        manager.MarkDisconnected();
+        manager.KeepForWindow();
+        await using var agent = NewClient();
+        agent.Callers = new CallerDirectory(new ConcurrentDictionary<string, ServerClient> { [agent.Id] = agent });
+        var token = ProcessTokens.Issue("an-agents-terminal");
+        try
+        {
+            async Task Refused(string method, object payload)
+            {
+                var error = (await CallAs(agent, method, payload)).GetProperty("error").GetProperty("data");
+                Assert.Equal("user-held", error.GetProperty("reason").GetString());
+                Assert.NotNull(manager.DisconnectedAt);
+                Assert.False(manager.IsStopping);
+                Assert.False(manager.ReleaseWhenIdle);
+            }
+            await Refused("sm.connect", new { connectionKind = "local", sessionKey = "kept-session", callerToken = token });
+            await Refused("sm.attach", new { sessionManagerId = id, callerToken = token });
+            await Refused("sm.stop", new { sessionManagerId = id, processIds = new[] { id } });
+            await Refused("sm.disconnect", new { sessionManagerId = id, processIds = new[] { id } });
+            await Refused("sm.cancel", new { sessionId = id });
+            await Refused("sm.clearOutput", new { sessionId = id, processIds = new[] { id } });
+
+            // The window has the session and has not said yet that it is a window; one of its terminals is still kept for it.
+            Assert.Equal(id, (await Call("sm.connect", connect)).GetProperty("result").GetProperty("sessionManagerId").GetString());
+            Assert.Equal(_client.Id, manager.GuardedBy);
+            Assert.False(_client.IsWindow);
+            _client.Callers = agent.Callers = new CallerDirectory(new ConcurrentDictionary<string, ServerClient> { [agent.Id] = agent, [_client.Id] = _client });
+            var pty = new RecordingPty();
+            var kept = new ManagedProcess(new ProcessModel { Id = "kept", SessionManagerId = id, Kind = ProcessKind.Pty,
+                Command = "x", Name = "x", StartedAt = DateTime.UtcNow }, pty, onExited: null, hasScreen: false);
+            kept.Pump.KeepForWindow();
+            Assert.True(manager.AdoptHandedOver(kept));
+            foreach (var force in new[] { null, _client.Id })
+            {
+                var data = (await CallAs(agent, "sm.stop", new { sessionManagerId = id, processIds = new[] { id, "kept" }, force })).GetProperty("error").GetProperty("data");
+                Assert.Equal("user-held", data.GetProperty("reason").GetString());
+                Assert.DoesNotContain(_client.Id, data.GetRawText());
+            }
+            Assert.False(pty.Killed);
+            Assert.True((await Call("sm.stop", new { sessionManagerId = id, processIds = new[] { "kept" } })).TryGetProperty("result", out _));
+            Assert.True(pty.Killed); // its own close is never refused
+
+            manager.MarkDisconnected();
+            Assert.Null(manager.GuardedBy); // detached, like any other
+            manager.KeepForWindow();
+            clock.Advance(PtyOutputPump.WindowReturnLimit);
+            Assert.Null(manager.GuardedBy);
+            Assert.True((await CallAs(agent, "sm.stop", new { sessionManagerId = id, processIds = new[] { id } })).TryGetProperty("result", out _));
+        }
+        finally { ProcessTokens.Revoke("an-agents-terminal"); }
     }
 
     [Theory]

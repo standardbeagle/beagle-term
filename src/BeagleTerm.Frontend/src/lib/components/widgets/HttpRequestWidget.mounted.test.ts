@@ -213,7 +213,7 @@ describe('HttpRequestWidget', () => {
   });
 
   it('saving to a collection says which typed credentials were not kept', async () => {
-    const { client } = fakeClient((m) => (m === 'http:saveCollection'
+    const { client } = fakeClient((m) => (m === 'http:saveRequest'
       ? { saved: true, redacted: ['get: Authorization header'] }
       : { items: [] }));
     render({ data: { request: { url: 'http://h/', headers: [{ name: 'Authorization', value: 'Bearer t', enabled: true }] } }, client });
@@ -225,5 +225,24 @@ describe('HttpRequestWidget', () => {
     q('http-save').click();
     await until(() => text().includes('without typed credentials'), 'save notice');
     expect(text()).toContain('get: Authorization header');
+  });
+
+  it('saves one request by name, and never sends its own copy of the collection', async () => {
+    const { client, calls } = fakeClient(() => ({ saved: true }));
+    // The listing has not arrived: this window does not know what the collection holds.
+    const call = client.call.bind(client);
+    client.call = ((m: string, p?: Record<string, unknown>) =>
+      m === 'http:listCollections' ? new Promise(() => {}) : call(m, p)) as typeof client.call;
+    render({ data: { request: { url: 'http://h/' } }, client });
+    q('http-collections').click();
+    await until(() => !!host!.querySelector('[data-testid="http-save"]'), 'save row');
+    type(q<HTMLInputElement>('http-save-name'), 'get');
+    type(q<HTMLInputElement>('http-save-collection'), 'api');
+    q('http-save').click();
+    await until(() => calls.some((c) => c.method.startsWith('http:save')), 'the save');
+    expect(calls.find((c) => c.method.startsWith('http:save'))).toMatchObject({
+      method: 'http:saveRequest',
+      params: { collection: 'api', item: { name: 'get', request: { url: 'http://h/' } } }
+    });
   });
 });

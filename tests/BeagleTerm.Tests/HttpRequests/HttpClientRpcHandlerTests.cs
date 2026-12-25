@@ -198,6 +198,23 @@ public sealed class HttpClientRpcHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task SaveRequest_AddsToTheCollection_AndNeedsBothFields()
+    {
+        foreach (var name in new[] { "one", "two" })
+        {
+            var saved = await Dispatch(HttpCapabilityMethods.CollectionsSaveRequest,
+                new { collection = "api", item = new { name, request = new { url = "https://x.test/" + name } } });
+            Assert.True(saved.GetProperty("result").GetProperty("saved").GetBoolean());
+        }
+        var listed = await Dispatch(HttpCapabilityMethods.CollectionsList, new { });
+        Assert.Equal(2, listed.GetProperty("result").GetProperty("items")[0].GetProperty("items").GetArrayLength());
+
+        Assert.True((await Dispatch(HttpCapabilityMethods.CollectionsSaveRequest, new { collection = "api" })).TryGetProperty("error", out _));
+        Assert.True((await Dispatch(HttpCapabilityMethods.CollectionsSaveRequest,
+            new { item = new { name = "x", request = new { url = "https://x.test" } } })).TryGetProperty("error", out _));
+    }
+
+    [Fact]
     public async Task CollectionSave_BlanksTypedCredentials_AndSaysWhich()
     {
         var reply = await Dispatch(HttpCapabilityMethods.CollectionsSave, new

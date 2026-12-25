@@ -219,7 +219,7 @@ internal sealed partial class ProcessRpcHandler
                 return;
             }
             // What is sent into a conversation is the holding window's to decide, as process.input is.
-            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.AttachedClientId, ct, SubjectOf(managed)))
+            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.GuardedBy, ct, SubjectOf(managed)))
                 return;
         }
         // A chat in a terminal (D8) has no process, and its queue still takes prompts for when it is back.
