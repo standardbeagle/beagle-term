@@ -115,7 +115,7 @@ public sealed class ShutdownNegotiationTests
     [InlineData("window", ShutdownNegotiation.AutomaticReason, false, false)]
     public async Task AnAutomaticUpgradesPlan_IsEndedByTheNextWindowToo(string by, string reason, bool live, bool ended)
     {
-        var d = new Daemon(Ok($$"""{"pending":false,"proceeding":true,"plan":{"id":"sd-1","action":"replace","requestedBy":"{{by}}","reason":"{{reason}}","liveUpgrade":{{(live ? "true" : "false")}}}}"""),
+        var d = new Daemon(Ok($$$"""{"pending":false,"proceeding":true,"plan":{"id":"sd-1","action":"replace","requestedBy":"{{{by}}}","reason":"{{{reason}}}","liveUpgrade":{{{(live ? "true" : "false")}}}}}"""),
             Ok("""{"cancelled":true}"""));
         await ShutdownNegotiation.GiveUpAsync(d.Send, null, "not now", CancellationToken.None);
         Assert.Equal(ended ? "server.shutdownStatus,server.cancelShutdown" : "server.shutdownStatus", string.Join(",", d.Methods));

@@ -269,13 +269,13 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     private readonly ConcurrentDictionary<string, byte> _autoUpgrades = new();
 
     /// <summary>
-    /// The builds an automatic upgrade ran between without coming through, by key. A swap that takes the connection with it leaves the
-    /// host on the old build, so the reconnect that follows would start the same upgrade again, and again after that one. It is
-    /// offered instead, until the user asks for it or either build is another.
+    /// The builds an upgrade ran between without coming through, by key, whoever asked for it. A swap that takes the connection with
+    /// it leaves the host on the old build, so the reconnect that follows would start the same upgrade again, and again after that
+    /// one. It is offered instead, until the user asks for it or either build is another.
     /// </summary>
     private readonly ConcurrentDictionary<string, (string? Server, string? Build)> _triedUpgrades = new();
 
-    internal const string TriedAlready = "the connection was lost during the upgrade and the host still runs the older version";
+    internal const string TriedAlready = "the upgrade was tried, and the host still runs the older version";
 
     private bool UpgradeWasTried(string key, Utilities.OlderServerNotice notice)
         => _triedUpgrades.TryGetValue(key, out var tried) && tried == (notice.RemoteVersion, notice.LocalVersion);
@@ -306,7 +306,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         var gone = false;
         var decided = false; // upgraded, replaced or left for later: what the run was for is settled
         var failed = false; // tried, and the host is still on the old build
-        var followed = attached; // the connection this looked at last
+        var followed = attached; // the connection the last wait for chats began on
         var steps = new AutoLiveUpgradeSteps(
             key, attached.HostLabel, notice.RemoteVersion, notice.LocalVersion,
             Preview: (live, ct) => PreviewReplaceAsync(key, ct, live),
@@ -369,7 +369,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             {
                 decided = false; // a refusal before this settled nothing: it waits again
                 if (Connections.TryGetValue(key, out var current)) followed = current;
-                return WaitForChatsAsync(key, askAfter, ct);
+                return WaitForChatsAsync(key, askAfter, () => decided = true, ct);
             },
             CancelPlan = async ct =>
             {
@@ -406,7 +406,8 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// the daemon to proceed and the window's Cancel ends it — the same controls as a when-idle replace the user chose.
     /// It replaces nothing itself: the automatic upgrade does, after checking again what it would cut.
     /// </summary>
-    private async Task<ShutdownNegotiation.IdleWaitOutcome> WaitForChatsAsync(string key, TimeSpan askAfter, CancellationToken ct)
+    /// <param name="cancelled">Called when the window's Cancel ended the wait.</param>
+    private async Task<ShutdownNegotiation.IdleWaitOutcome> WaitForChatsAsync(string key, TimeSpan askAfter, Action cancelled, CancellationToken ct)
     {
         if (!Connections.TryGetValue(key, out var attached)) return ShutdownNegotiation.IdleWaitOutcome.Abandoned;
         var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
@@ -421,6 +422,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         }
         finally
         {
+            if (cts.IsCancellationRequested && !ct.IsCancellationRequested && !_disposeCts.IsCancellationRequested) cancelled();
             _idleWaits.TryRemove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
             // A Cancel that took it out of the map first cancels a disposed source, which it tolerates.
             cts.Dispose();
@@ -594,10 +596,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     ReportOlderServer(connectionKey, attached, actOnAnswer: false);
                     return;
                 }
-                Flows.Replace(connectionKey);
-                RaiseReplacing(connectionKey, attached);
-                await ReplaceBridgeAsync(config).ConfigureAwait(false);
-                Flows.Continue(connectionKey);
+                await ReplaceAsAskedAsync(connectionKey, attached, config).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -658,11 +657,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 _upgrading[connectionKey] = 0;
                 try
                 {
-                    Flows.Replace(connectionKey);
-                    RaiseReplacing(connectionKey, attached);
-                    await ReplaceBridgeAsync(config).ConfigureAwait(false);
-                    // The new daemon is up: what the drain held starts on it.
-                    Flows.Continue(connectionKey);
+                    await ReplaceAsAskedAsync(connectionKey, attached, config).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -685,6 +680,18 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 // Never a go-ahead. The daemon still holds the plan; the next connection resumes it.
                 break;
         }
+    }
+
+    /// <summary>The replace the user asked for. One that loses the connection is not followed by an automatic one (<see cref="_triedUpgrades"/>).</summary>
+    private async Task ReplaceAsAskedAsync(string key, TConn attached, TConfig config)
+    {
+        Flows.Replace(key);
+        RaiseReplacing(key, attached);
+        if (attached.OlderServer is { } older) _triedUpgrades[key] = (older.RemoteVersion, older.LocalVersion);
+        var made = (TConn)await ReplaceBridgeAsync(config).ConfigureAwait(false);
+        if (made.OlderServer is null or { LiveUpgradeRefused: true }) _triedUpgrades.TryRemove(key, out _);
+        // The new daemon is up: what the drain held starts on it.
+        Flows.Continue(key);
     }
 
     private void RaiseReplacing(string key, TConn connection)
