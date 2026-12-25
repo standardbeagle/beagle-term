@@ -52,7 +52,7 @@
     <ul class="runs">
       {#each c.recent as r (r.id)}
         <li class="run state-{r.state}" data-testid="project-run" data-run-id={r.id}>
-          <span class="status">{r.state}</span>
+          <span class="status">{r.state === 'cut-off' ? 'cut off' : r.state}</span>
           <span>{runText(r)}</span>
           <span class="muted"><When at={r.startedAtMs}>{agoText(r.startedAtMs, now)}</When></span>
         </li>

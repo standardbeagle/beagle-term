@@ -9,6 +9,7 @@
 import { resolveActivityState, type ActivityState } from './activity-state';
 import { readWhy } from './activity-why';
 import { readPrompt } from './prompt-answer';
+import { checkStateWords } from './checks';
 import { windowKeyOf } from './rail-projects';
 import type {
   CheckState, DaemonProjectState, ProjectCheckRun, ProjectCheckTrend, ProjectChecks, ProjectCounts, ProjectFeature,
@@ -24,7 +25,7 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
 const DAEMON_STATES = new Set<string>(['needs-input', 'working', 'idle', 'unknown']);
 const state = (v: unknown): DaemonProjectState => (typeof v === 'string' && DAEMON_STATES.has(v) ? (v as DaemonProjectState) : 'unknown');
-const CHECK_STATES = new Set<string>(['running', 'passed', 'failed', 'cancelled']);
+const CHECK_STATES = new Set<string>(['running', 'passed', 'failed', 'cancelled', 'cut-off']);
 const checkState = (v: unknown): CheckState => (typeof v === 'string' && CHECK_STATES.has(v) ? (v as CheckState) : 'cancelled');
 const ports = (v: unknown): number[] => arr(v).filter((p): p is number => typeof p === 'number' && Number.isInteger(p));
 const strings = (v: unknown): string[] => arr(v).filter((s): s is string => typeof s === 'string');
@@ -336,7 +337,7 @@ export function runText(r: ProjectCheckRun): string {
   const what = `${r.kind}${r.tool ? ` (${r.tool})` : ''}`;
   if (r.state === 'running') return `${what} running`;
   const counted = r.passed + r.failed > 0 ? ` ${r.passed}/${r.passed + r.failed}` : r.errors > 0 ? ` ${r.errors} error${r.errors === 1 ? '' : 's'}` : '';
-  return `${what} ${r.state}${counted}${r.durationMs !== null ? ` · ${durationText(r.durationMs)}` : ''}`;
+  return `${what} ${checkStateWords(r.state)}${counted}${r.durationMs !== null ? ` · ${durationText(r.durationMs)}` : ''}`;
 }
 
 export const TREND_WORD: Record<ProjectCheckTrend['direction'], string> = {

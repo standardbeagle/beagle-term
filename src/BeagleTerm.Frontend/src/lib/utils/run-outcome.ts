@@ -55,7 +55,17 @@ export function outcomeTone(o: RunOutcome | undefined | null): OutcomeTone {
   return 'muted';
 }
 
+/** What every list, panel and notice says of a run the session server took with it: ended, not a failure, not run again. */
+export const CUT_OFF_WORDS = 'cut off, not run again';
+const CUT_OFF_CAUSE = 'cut-off-not-run-again';
+
+/** Whether the session server went while it ran, so it has no result and was not run again. */
+export function wasCutOff(o: RunOutcome | undefined | null): boolean {
+  return o?.cause === CUT_OFF_CAUSE;
+}
+
 const CAUSE_WORDS: Record<string, string> = {
+  [CUT_OFF_CAUSE]: CUT_OFF_WORDS,
   'tests-failed': 'tests failed',
   vacuous: 'no tests ran',
   errors: 'errors found',
@@ -100,6 +110,7 @@ export function causeWords(o: RunOutcome | undefined | null): string | null {
  */
 export function exitWords(exitCode: number | null | undefined, o?: RunOutcome | null): string {
   if (outcomeAlerts(o)) return typeof exitCode === 'number' ? `failed · exit ${exitCode}` : `failed · ${causeWords(o) ?? 'unknown'}`;
+  if (wasCutOff(o)) return CUT_OFF_WORDS;
   if (exitCode === 0) return 'done';
   if (typeof exitCode !== 'number' || exitCode < 0) return 'ended';
   return o?.outcome === 'failed-verdict' ? causeWords(o) ?? `exit ${exitCode}` : `exit ${exitCode}`;

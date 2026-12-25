@@ -85,7 +85,7 @@ export interface ProjectTerminal {
   prompt?: ProjectPrompt;
 }
 
-export type CheckState = 'running' | 'passed' | 'failed' | 'cancelled';
+export type CheckState = 'running' | 'passed' | 'failed' | 'cancelled' | 'cut-off';
 
 export interface ProjectCheckRun {
   id: string;

@@ -9,7 +9,7 @@
 import type { ActivityState } from './activity-state';
 import type { RichTerminalOutput } from '$lib/types';
 import { AGE_NOW, formatAge } from './activity-why';
-import { exitWords, outcomeAlerts, parseRunOutcome, type RunOutcome } from './run-outcome';
+import { exitWords, outcomeAlerts, parseRunOutcome, wasCutOff, type RunOutcome } from './run-outcome';
 import { stripAnsi } from './claude-pty';
 import { programOf } from './dock-identity';
 import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
@@ -86,6 +86,8 @@ export function describeEnd(f: EndFacts): { words: string; failed: boolean; alar
   const alarm = outcomeAlerts(outcome);
   // Stopped by whoever owns it is not a failure; stopped by the machine is one, and alerts.
   if ((f.cancelled || outcome?.outcome === 'cancelled') && !alarm) return { words: 'stopped', failed: false, alarm: false };
+  // The session server went while it ran: it has no result, and none is held against it.
+  if (wasCutOff(outcome) && !alarm) return { words: exitWords(f.exitCode, outcome), failed: false, alarm: false };
   return { words: exitWords(f.exitCode, outcome), failed: alarm || f.exitCode !== 0, alarm };
 }
 
