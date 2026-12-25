@@ -118,6 +118,63 @@ describe('command form', () => {
     expect(onInsert).toHaveBeenCalledWith('Stop-Service -Name spooler');
   });
 
+  it.each(['click', 'Ctrl+Enter'])('%s right after an edit runs the edited values, not the line built before', async (how) => {
+    const { onRun } = setup({ Name: ['bits'] });
+    await until(() => expect(host!.querySelector('[data-testid="form-line"]')?.textContent).toBe("Stop-Service -Name 'bits'"));
+
+    const name = host!.querySelector('#cf-Name') as HTMLInputElement;
+    name.value = 'spooler';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    if (how === 'click') (host!.querySelector('[data-testid="form-run"]') as HTMLButtonElement).click();
+    else name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+
+    await until(() => expect(onRun).toHaveBeenCalled());
+    expect(onRun.mock.calls).toEqual([["Stop-Service -Name 'spooler'"]]);
+  });
+
+  it('Run takes a press right after the last mandatory value is filled in', async () => {
+    const { onRun } = setup();
+    const run = () => host!.querySelector('[data-testid="form-run"]') as HTMLButtonElement;
+    await until(() => expect(host!.querySelector('[data-testid="form-missing"]')).not.toBeNull());
+    expect(run().disabled).toBe(true);
+    const name = host!.querySelector('#cf-Name') as HTMLInputElement;
+    name.value = 'spooler';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    run().click();
+    await until(() => expect(onRun).toHaveBeenCalled());
+    expect(onRun.mock.calls).toEqual([["Stop-Service -Name 'spooler'"]]);
+  });
+
+  it('runs nothing when the edited line could not be built, and a further edit takes the press back', async () => {
+    const { onRun } = setup({ Name: ['bits'] });
+    await until(() => expect(host!.querySelector('[data-testid="form-line"]')?.textContent).toBe("Stop-Service -Name 'bits'"));
+    const run = host!.querySelector('[data-testid="form-run"]') as HTMLButtonElement;
+    const name = host!.querySelector('#cf-Name') as HTMLInputElement;
+    const type = async (text: string) => {
+      name.value = text;
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+      await tick();
+    };
+    const answers: Array<(v: unknown) => void> = [];
+    tryRequest.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+
+    await type('spooler');
+    run.click();
+    expect(answers).toHaveLength(1);
+    answers[0]({ ok: false, error: { code: 'disconnected', message: 'The link dropped.' } });
+    await until(() => expect(host!.textContent).toContain('The link dropped.'));
+    expect(onRun).not.toHaveBeenCalled();
+
+    run.click();
+    expect(answers).toHaveLength(2);
+    await type('spooler2');
+    answers[1]({ ok: true, value: { commandLine: 'older', missing: [], problems: [], usesSelection: false, ready: true } });
+    await settle();
+    expect(onRun).not.toHaveBeenCalled();
+  });
+
   it('opens prefilled from a typed line', async () => {
     setup({ Name: ['bits'] });
     await until(() => expect((host!.querySelector('#cf-Name') as HTMLInputElement | null)?.value).toBe('bits'));
