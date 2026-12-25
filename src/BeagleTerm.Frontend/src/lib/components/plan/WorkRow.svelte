@@ -72,6 +72,7 @@
   small { display: block; font-size: 0.86em; line-height: 1.35; overflow-wrap: anywhere; }
   .acts { grid-area: acts; display: flex; justify-content: flex-end; gap: 5px; }
   .acts .plan-btn { padding-inline: 8px; font-size: 0.9em; }
+  :global([data-input-mode='touch']) .row.timed .acts .wide, :global([data-input-mode='touch']) .row.timed .acts [data-testid='work-start'] { min-width: 44px; padding-inline: 9px; }
   .acts .asks { border-color: var(--plan-need); }
   .narrow { display: none; }
   .lane { grid-area: lane; }
