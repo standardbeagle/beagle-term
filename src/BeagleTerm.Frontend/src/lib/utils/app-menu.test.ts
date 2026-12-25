@@ -62,7 +62,10 @@ describe('updateItem', () => {
     expect(updateItem({ ...idle, phase: 'checking' })?.disabled).toBe(true);
     expect(updateItem({ ...idle, phase: 'available', availableVersion: '1.4.2' })?.label).toBe('Update to 1.4.2');
     expect(updateItem({ ...idle, phase: 'downloading', progress: 40 })).toMatchObject({ label: 'Downloading 40%', disabled: true });
-    const ready = updateItem({ ...idle, phase: 'ready', availableVersion: '1.4.2' })!;
+    const kept = updateItem({ ...idle, phase: 'ready', availableVersion: '1.4.2' })!;
+    expect(kept).toMatchObject({ label: 'Restart to update', detail: 'BeagleTerm 1.4.2 is downloaded; your terminals keep running' });
+    expect(kept.confirm).toBeUndefined();
+    const ready = updateItem({ ...idle, phase: 'ready', availableVersion: '1.4.2', endsSessions: true })!;
     expect(ready.label).toBe('Restart to update');
     expect(ready.confirm).toMatch(/Local sessions will end/);
   });

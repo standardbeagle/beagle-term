@@ -36,6 +36,7 @@ internal static class AppUpdates
         // raced the window for the daemon.
         var webHost = RemoteAccess.WebHostControl.ForThisInstance();
         var webResume = RemoteAccess.WebHostResume.PathFor(BeagleTerm.Utilities.PathSettings.Current);
+        var attempt = UpdateAttempt.PathFor(BeagleTerm.Utilities.PathSettings.Current);
         void Log(string m) => DiagnosticLog.Log($"[AppUpdates] {m}");
 
         // Windows installs are Velopack packages and update themselves. The Linux and macOS archives are not: their
@@ -45,12 +46,15 @@ internal static class AppUpdates
             : ReleaseListUpdateEngine.ForThisProcess();
         var service = new UpdateService(
             engine,
-            () =>
+            () => InstallHolders.LocalServerHolds(AppContext.BaseDirectory, Log),
+            (version, endSessions) =>
             {
+                UpdateAttempt.Record(attempt, version, Log);
                 RemoteAccess.WebHostResume.RecordAndStop(webHost, webResume, TimeSpan.FromSeconds(10), Log);
-                AppControl.StopLocalDaemon("applying an update");
+                if (endSessions) AppControl.StopLocalDaemon("applying an update");
             },
-            enabled: enabled);
+            enabled: enabled,
+            notInstalled: UpdateAttempt.Take(attempt, engine.CurrentVersion, Log));
         service.Start();
         return service;
     }

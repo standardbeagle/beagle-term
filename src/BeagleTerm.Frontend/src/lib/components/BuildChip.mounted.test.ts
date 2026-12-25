@@ -136,8 +136,16 @@ describe('BuildChip', () => {
     expect(panel()!.querySelector('[data-testid="build-mismatch"]')?.textContent).toContain('ea1e9f3');
   });
 
-  it('offers the update act of the moment; a restart takes two clicks', async () => {
+  it('restarts to update at once when nothing ends by it', async () => {
     h.update = { phase: 'ready', currentVersion: '1.4.1', availableVersion: '1.5.0' };
+    const chip = await render();
+    chip.click(); flushSync(); await tick();
+    (panel()!.querySelector('[data-testid="build-update"] .act') as HTMLButtonElement).click(); flushSync();
+    expect(h.apply).toHaveBeenCalledOnce();
+  });
+
+  it('offers the update act of the moment; a restart that ends local sessions takes two clicks', async () => {
+    h.update = { phase: 'ready', currentVersion: '1.4.1', availableVersion: '1.5.0', endsSessions: true };
     const chip = await render();
     expect(chip.textContent?.trim()).toBe('217f0a2 · restart to update');
     chip.click(); flushSync(); await tick();

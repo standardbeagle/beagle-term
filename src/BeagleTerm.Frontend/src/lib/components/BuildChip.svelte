@@ -66,7 +66,8 @@
     }
     if (update.phase === 'available') updateStore.download();
     else if (update.phase === 'ready') {
-      if (!confirming) { confirming = true; return; }
+      // Asked again only when something is lost.
+      if (update.endsSessions && !confirming) { confirming = true; return; }
       updateStore.apply();
     } else if (update.phase === 'idle' || update.phase === 'error') updateStore.check();
   }
