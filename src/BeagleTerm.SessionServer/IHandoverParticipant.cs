@@ -13,6 +13,12 @@ internal interface IHandoverParticipant
     /// </summary>
     string? HoldWrites();
 
+    /// <summary>
+    /// What it could not save so far, in words for the user, or null: an upgrade is not started over it. With a
+    /// <paramref name="tryFor"/>, tried once more first; the terminals still run then.
+    /// </summary>
+    string? NotSaved(TimeSpan tryFor) => null;
+
     /// <summary>The upgrade failed and this daemon carries on, writing again. Called whether or not its writes were held.</summary>
     void ResumeWrites();
 

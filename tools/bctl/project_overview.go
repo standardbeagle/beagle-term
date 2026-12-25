@@ -24,6 +24,7 @@ type overviewReply struct {
 		ForAgentsTotal     int  `json:"forAgentsTotal"`
 		ForAgentsAtLeast   bool `json:"forAgentsAtLeast"`
 		TerminalsNotPlaced int  `json:"terminalsNotPlaced"`
+		ProjectsNotRead    int  `json:"projectsNotRead"`
 	} `json:"attention"`
 }
 
@@ -133,6 +134,9 @@ func printProjectOverview(out io.Writer, r overviewReply) {
 	fmt.Fprintf(out, "%s; %s for an agent to pick up (bctl project attention lists them)\n", waitingText(r.Attention.NeedsYouTotal), agents)
 	if text := notPlacedText(r.Attention.TerminalsNotPlaced); text != "" {
 		fmt.Fprintln(out, text)
+	}
+	if n := r.Attention.ProjectsNotRead; n > 0 {
+		fmt.Fprintln(out, notReadText(n)+", so there may be more than is counted here.")
 	}
 	for _, p := range r.Projects {
 		if counts := p.countsText(); counts != "" {

@@ -424,17 +424,21 @@ internal static class TmanJson
 
     /// <summary>
     /// A run's repository for the window: its <c>repo</c> label (fleet-run and CI set one), else the last
-    /// segment of its project root or working directory — a name, never the path.
+    /// segment of its project root or working directory — a name, never the path, and only a folder's
+    /// (<see cref="NamesRepo"/>). None for an agent's place on a machine, whose folder is where BeagleTerm runs.
     /// </summary>
     internal static string? RepoOf(IReadOnlyDictionary<string, string> labels, string? projectRoot)
     {
-        if (labels.TryGetValue("repo", out var repo) && repo.Length > 0) return Bound(repo, 128);
-        if (string.IsNullOrWhiteSpace(projectRoot)) return null;
+        if (NamesRepo(labels)) return Bound(labels["repo"], 128);
+        if (string.IsNullOrWhiteSpace(projectRoot) || labels.ContainsKey("agentkind") || labels.GetValueOrDefault("kind") is "agent" or "subagent") return null;
         var trimmed = projectRoot.TrimEnd('/', '\\');
         var cut = trimmed.LastIndexOfAny(['/', '\\']);
         var name = cut >= 0 ? trimmed[(cut + 1)..] : trimmed;
         return name.Length > 0 ? Bound(name, 128) : null;
     }
+
+    /// <summary>Whether a run says which project it is: what tman's <c>prio --label repo=</c> finds it by.</summary>
+    internal static bool NamesRepo(IReadOnlyDictionary<string, string> labels) => labels.TryGetValue("repo", out var repo) && repo.Length > 0;
 
     /// <summary>The executable a command line starts with, without directory or extension.</summary>
     internal static string? ProgramOf(string? command) => Bound(ActivityClassifier.ProgramName(command), 64);

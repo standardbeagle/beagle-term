@@ -135,7 +135,8 @@ jobs:
   # full suite. It is the only E2E that runs on a pull request. Both legs block.
   #
   # Runners: macOS is always GitHub-hosted (free for a public repository). Windows runs on
-  # the self-hosted runner, except for a pull request from a fork, which gets GitHub-hosted Windows: no fork
+  # the self-hosted runner, except for a merge batch (dotnet-tests.yml, `test-build`, has the way back) and a
+  # pull request from a fork, which get GitHub-hosted Windows: no fork
   # ever reaches a self-hosted runner (see "Runners" in CONTRIBUTING.md). The smoke specs need
   # nothing a hosted runner lacks.
   smoke:
@@ -143,7 +144,7 @@ jobs:
     needs: changes
     # A targeted dispatch (inputs.specs) is a diagnosis of the full job; the gate adds nothing to it.
     if: ${{ !inputs.specs && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.matrix != '[]' }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && matrix.os || fromJSON(matrix.self_hosted) }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && matrix.os || matrix.os == 'windows-latest' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/merge-batch/') && vars.MERGE_BATCH_WINDOWS != 'own' && 'windows-2025' || fromJSON(matrix.self_hosted) }}
     # Measured on win-basebox, the only successful Windows smoke before this change (job
     # 143590581130, 10.5m): setup and installs 3.7m; the smoke step 8.5m = backend build 2.3m +
     # linux-x64 SC/FD payload publish 2.4m (unused: these specs are local) + tests 3.0m + two
@@ -166,6 +167,10 @@ jobs:
       # Built by the changes job: empty on a pull request, else Windows, and macOS while the repository is public.
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.matrix) }}
+    # A step with no shell: runs pwsh on Windows, and GitHub's own pwsh template loads the runner account's profile.
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
 
     steps:
       - uses: actions/checkout@v4
@@ -213,8 +218,9 @@ jobs:
       # Not on a self-hosted Windows runner: actions/cache cannot save there (no gzip for its tar), so every
       # restore missed. Those runners keep NUGET_PACKAGES and the pnpm store in persistent folders instead
       # (the fleet's runner setup), and the hosted and Linux legs keep this cache.
+      # Nor on a merge batch's Windows: each batch is a new branch, so nobody could restore what it saves (0.8 GB each time).
       - name: Cache NuGet packages
-        if: runner.environment == 'github-hosted' || runner.os != 'Windows'
+        if: (runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/merge-batch/')) || runner.os != 'Windows'
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
@@ -228,18 +234,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: ${{ (runner.environment == 'github-hosted' || runner.os != 'Windows') && 'pnpm' || '' }}
+          cache: ${{ ((runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/merge-batch/')) || runner.os != 'Windows') && 'pnpm' || '' }}
           cache-dependency-path: |
             src/BeagleTerm.Frontend/pnpm-lock.yaml
             tests/playwright/pnpm-lock.yaml
 
       - name: Install frontend dependencies
-        run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
+        run: |
+          pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
+          exit $LASTEXITCODE
 
       - name: Install Playwright dependencies
         run: |
           pnpm --dir tests/playwright install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm --dir tests/playwright exec playwright install chromium
+          exit $LASTEXITCODE
 
       - name: Set PowerShell SDK home
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"

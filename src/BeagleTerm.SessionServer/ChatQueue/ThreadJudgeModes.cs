@@ -21,16 +21,15 @@ internal sealed class ThreadJudgeModes(string? path, Action<string>? log = null)
     internal const int MaxKeyChars = 4096;
 
     private readonly object _lock = new();
-    private Dictionary<string, string>? _modes;
+    /// <summary>Never changed, only replaced: a chat's output reads it, and must not wait for the file being written.</summary>
+    private volatile Dictionary<string, string>? _modes;
 
     public static bool IsMode(string? mode) => mode is Ask or Auto or Off;
 
     /// <summary>The project's own choice, else <paramref name="fallback"/>, else <see cref="Ask"/>.</summary>
     public string Get(string? projectKey, string? fallback)
     {
-        if (projectKey is not null)
-            lock (_lock)
-                if (Load().TryGetValue(projectKey, out var mode) && IsMode(mode)) return mode;
+        if (projectKey is not null && (_modes ?? LoadOnce()).TryGetValue(projectKey, out var mode) && IsMode(mode)) return mode;
         return IsMode(fallback) ? fallback! : Ask;
     }
 
@@ -40,20 +39,26 @@ internal sealed class ThreadJudgeModes(string? path, Action<string>? log = null)
         if (string.IsNullOrEmpty(projectKey) || projectKey.Length > MaxKeyChars || !IsMode(mode)) return false;
         lock (_lock)
         {
-            var modes = Load();
+            var modes = new Dictionary<string, string>(Load());
             if (modes.Count >= MaxProjects && !modes.ContainsKey(projectKey)) return false;
             modes[projectKey] = mode;
+            _modes = modes;
             if (path is null) return true;
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var next = path + ".tmp";
                 File.WriteAllText(next, JsonSerializer.Serialize(modes));
-                File.Move(next, path, overwrite: true);
+                SharedFile.Replace(next, path);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log?.Invoke($"thread judge: choice not saved ({ex.GetType().Name})"); }
             return true;
         }
+    }
+
+    private Dictionary<string, string> LoadOnce()
+    {
+        lock (_lock) return Load();
     }
 
     private Dictionary<string, string> Load()

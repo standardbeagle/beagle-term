@@ -47,6 +47,18 @@ internal sealed class FleetMachinePoller : IDisposable
     /// <summary>How often the machine's free disk is read (<see cref="FleetDisk"/>): a disk fills over minutes, not seconds.</summary>
     internal static readonly TimeSpan DiskEvery = TimeSpan.FromMinutes(2);
 
+    /// <summary>The same on a Windows machine over ssh, where each read starts a PowerShell beside whatever is tested there.</summary>
+    internal static readonly TimeSpan WindowsDiskEvery = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// How long this machine's reading is good for; a read that failed is tried again after <see cref="DiskEvery"/>, then after twice
+    /// that and so on up to this, so one that can never work does not run more often than one that does.
+    /// </summary>
+    internal TimeSpan DiskGoodFor { get; init; } = DiskEvery;
+
+    /// <summary>The read may be slow (a PowerShell on a loaded machine): it is made after the poll is out, and shown by the next one.</summary>
+    internal bool DiskAfterPoll { get; init; }
+
     private readonly ITmanTransport _transport;
     private readonly TimeProvider _time;
     private readonly TimeSpan _interval;
@@ -67,6 +79,7 @@ internal sealed class FleetMachinePoller : IDisposable
     private DateTimeOffset _capsAt = DateTimeOffset.MinValue;
     private DateTimeOffset _diskAt = DateTimeOffset.MinValue;
     private FleetDiskReading? _disk;
+    private int _diskFails;   // in a row
 
     /// <summary>Test seam: the next poll asks tman what it supports again.</summary>
     internal void ResetCapsForTests() => _capsAt = DateTimeOffset.MinValue;
@@ -297,7 +310,7 @@ internal sealed class FleetMachinePoller : IDisposable
                     report = report.Shifted(-ahead);
                     runs = runs?.Select(r => r.Shifted(-ahead)).ToList();
                 }
-                var disk = await DiskAsync(now, ct).ConfigureAwait(false);
+                var disk = DiskAfterPoll ? _disk : await DiskAsync(now, ct).ConfigureAwait(false);
                 got = new MachinePoll("ok", unread, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait, _holdRunning, _holdTransfer, _runService, _runSize), disk, ClockAhead: ahead);
             }
         }
@@ -326,6 +339,7 @@ internal sealed class FleetMachinePoller : IDisposable
         Polled?.Invoke(next);
         if (changed) Changed?.Invoke();
         if (unread.Count > 0) await ReadNewChainsAsync(unread, ct).ConfigureAwait(false);
+        if (DiskAfterPoll && next.State == "ok") await DiskAsync(now, ct).ConfigureAwait(false);
         return next;
     }
 
@@ -372,10 +386,12 @@ internal sealed class FleetMachinePoller : IDisposable
     private async Task<FleetDiskReading?> DiskAsync(DateTimeOffset now, CancellationToken ct)
     {
         if (ReadDisk is not { } read) return null;
-        if (now - _diskAt <= DiskEvery) return _disk;
+        var again = TimeSpan.FromTicks(Math.Min(DiskEvery.Ticks << Math.Clamp(_diskFails - 1, 0, 10), DiskGoodFor.Ticks));
+        if (now - _diskAt <= (_disk is null ? again : DiskGoodFor)) return _disk;
         _diskAt = now;
         try { _disk = await read(ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) { _disk = null; }
+        _diskFails = _disk is null ? _diskFails + 1 : 0;
         return _disk;
     }
 
