@@ -220,7 +220,7 @@
           value={argumentsText} oninput={(e) => set_(ARGUMENTS_KEY, (e.currentTarget as HTMLInputElement).value)} />
         <div class="cf-help" data-testid="form-arguments-note">
           {#if form.arguments === 'native'}
-            {form.name} is a native program{#if form.path} ({form.path}){/if}: PowerShell does not know its options, so type them as you would on the command line.
+            {form.name} is a native program{#if form.path}{' '}({form.path}){/if}: PowerShell does not know its options, so type them as you would on the command line.
           {:else}
             {form.name} declares no named parameters; it reads whatever follows its name.
           {/if}
@@ -239,7 +239,7 @@
         <div class="cf-tabs" role="tablist" aria-label="Parameter sets">
           {#each form.parameterSets as s (s.name)}
             <button type="button" role="tab" aria-selected={s.name === set?.name} class:active={s.name === set?.name}
-              onclick={() => (setName = s.name)}>{s.name === '__AllParameterSets' ? 'All' : s.name}{#if s.isDefault} ★{/if}</button>
+              onclick={() => (setName = s.name)}>{s.name === '__AllParameterSets' ? 'All' : s.name}{#if s.isDefault}{' '}★{/if}</button>
           {/each}
         </div>
       {/if}

@@ -75,8 +75,8 @@ internal static class FleetDisk
     {
         if (transport is LocalTmanTransport) return _ => Task.FromResult(Local(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
         if (string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase)) return null;
-        if (transport.ShellFor(["-s"]) is not { } cmd) return null;
-        return async ct => Parse(await ProcChain.RunShAsync(cmd.File, cmd.Args, Script, Timeout, ct).ConfigureAwait(false));
+        if (transport.ShellFor(["-s"]) is null) return null;
+        return async ct => Parse(await TmanExec.RunScriptAsync(transport, ["-s"], Script, Timeout, ct).ConfigureAwait(false));
     }
 
     /// <summary>This host's filesystem holding <paramref name="path"/>: the drive whose root is the longest prefix of it.</summary>

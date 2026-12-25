@@ -108,7 +108,7 @@
                 aria-expanded={viewing?.archiveId === a.archiveId} onclick={() => void openArchived(a)}>
                 <span class="badge" data-outcome={a.outcome}>{OUTCOME_LABEL[a.outcome]}</span>
                 <span class="title">{a.title ?? a.id}</span>
-                <span class="meta"><When at={a.closedAt}>{ago(a.closedAt, railClock.now)}</When>{#if !a.saved} · not saved{/if}</span>
+                <span class="meta"><When at={a.closedAt}>{ago(a.closedAt, railClock.now)}</When>{#if !a.saved}{' '}· not saved{/if}</span>
               </button>
               {#if viewing?.archiveId === a.archiveId}
                 {@const lines = answerLines(viewing)}

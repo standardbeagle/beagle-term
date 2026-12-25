@@ -10,6 +10,7 @@ internal sealed partial class MessageRpcHandler
     private static readonly HashSet<string> TurnHooks = new(StringComparer.Ordinal) { "session-start", "user-prompt-submit", "post-tool-use", "stop" };
 
     private Func<string, bool> _answerOwnerLive = _ => true;
+    private Func<string, string, SurfaceRecord?> _answerSurface = (_, _) => null;
 
     /// <summary>
     /// The asker hears every answer (<see cref="AnswerMail"/>): each act <paramref name="delivery"/> queues is also a message in
@@ -20,6 +21,7 @@ internal sealed partial class MessageRpcHandler
     {
         var surfaces = delivery.Surfaces;
         _answerOwnerLive = isLive;
+        _answerSurface = surfaces.Get;
         delivery.Mail = (owner, e, post) => MailAnswer(owner, e, post, () => !isLive(owner) || surfaces.Holds(owner, e.EventId));
         surfaces.HeardActs = (_, ids) => Mailboxes.Withdraw(ids);
         surfaces.HoldMail = Mailboxes.HoldAnswers;
@@ -43,7 +45,7 @@ internal sealed partial class MessageRpcHandler
             if (store.Answers.Read(owner) is not { } acts) continue;
             foreach (var e in acts)
             {
-                var post = delivery.PostOf(owner, e.SurfaceId);
+                var post = delivery.PostOf(owner, e);
                 if (!AnswerMail.Mails(post)) continue;
                 try { MailAnswer(owner, e, post, () => !_answerOwnerLive(owner) || delivery.Surfaces.Holds(owner, e.EventId)); }
                 catch (Exception ex) { ServerLog.Log($"answer mail: {e.EventId} for {owner} not mailed ({ex.GetType().Name})"); }
@@ -60,7 +62,7 @@ internal sealed partial class MessageRpcHandler
     {
         var sender = new ProcessMailboxes.Sender("beagleterm", null, null, AnswerMail.SenderName, DaemonClientId, Verified: true);
         var id = AnswerMail.IdOf(e.EventId);
-        var text = AnswerMail.Text(post, e, Mailboxes.Time.GetUtcNow().UtcDateTime);
+        var text = AnswerMail.Text(post, e, Mailboxes.Time.GetUtcNow().UtcDateTime, _answerSurface(processId, e.SurfaceId));
         if (text.Length > ProcessMailboxes.MaxTextChars) text = text[..ProcessMailboxes.MaxTextChars];
         var answer = new ProcessMailboxes.AnswerRef(e.EventId, post?.Id, Masked: e.Withheld is { Count: > 0 });
         var now = Mailboxes.Time.GetUtcNow().UtcDateTime;
@@ -90,14 +92,15 @@ internal sealed partial class MessageRpcHandler
     }
 
     /// <summary>
-    /// A hook of an agent that says when its turns end, before it reads its mail: answers it was shown in a turn that did not
-    /// end (an interrupt, a crash, a compaction) are unread again at the next prompt or session start, and heard when a turn ends.
+    /// A hook of an agent that says when its turns end, before it reads its mail. An answer is shown once in a conversation: a
+    /// prompt does not show it again, since Claude Code sends that hook for every prompt queued in a running turn, and an interrupted
+    /// turn keeps what it was shown. A session start does (a crash, a resume, a compaction): what was shown may be gone. Heard when a turn ends.
     /// </summary>
     private void TurnHook(string address, string? hook)
     {
         if (hook is null || !TurnHooks.Contains(hook)) return;
         Mailboxes.SaysTurnEnds(address);
-        if (hook is "session-start" or "user-prompt-submit") Mailboxes.ShowAgain(address);
+        if (hook is "session-start") Mailboxes.ShowAgain(address);
         else if (hook == "stop") Mailboxes.TurnEnded(address);
     }
 }
