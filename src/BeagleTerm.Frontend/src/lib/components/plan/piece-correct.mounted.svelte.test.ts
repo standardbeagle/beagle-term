@@ -98,7 +98,15 @@ afterEach(async () => {
 
 const part = (name: string) => all(id('piece-part')).find((e) => words(e).startsWith(name))!;
 const pressIn = (e: HTMLElement, name: string) => press([...e.querySelectorAll<HTMLElement>('button')].find((b) => words(b) === name)!);
-const choose = (e: HTMLElement, value: string) => { (e as HTMLSelectElement).value = value; e.dispatchEvent(new Event('change', { bubbles: true })); flushSync(); };
+/** `bind:value` reads the choice through `:checked`, which happy-dom knows for inputs only: without this it is always the first option. */
+const choose = (e: HTMLElement, value: string) => {
+  const select = e as HTMLSelectElement;
+  const find = HTMLElement.prototype.querySelector.bind(select);
+  select.querySelector = ((q: string) => (q === ':checked' ? select.options[select.selectedIndex] ?? null : find(q))) as typeof select.querySelector;
+  select.value = value;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  flushSync();
+};
 const submit = async (name: string) => { at(name).dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true })); await settle(); };
 
 describe('what belongs to a piece, corrected', () => {
