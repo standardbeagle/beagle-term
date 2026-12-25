@@ -61,7 +61,7 @@ internal sealed class ProjectPlanMessageHandler : IMessageHandler
         }
         try
         {
-            var hosts = await _hosts.AskAsync(onlyHost, (bridge, ct) => ask(new PlanProxy(bridge), ct)).ConfigureAwait(false);
+            var hosts = await _hosts.AskAsync(onlyHost, (bridge, ct) => ask(new PlanProxy(bridge), ct), nameAway: true).ConfigureAwait(false);
             scope.Result(new Dictionary<string, object?> { ["hosts"] = hosts });
         }
         catch (Exception ex)
