@@ -12,7 +12,12 @@
 // that a wait takes the last place and the window is refused.
 //
 // One place of each kind stands for the real numbers (32 windows, 32 calls, 64 waits, 32 arriving).
-// Not covered: a connection that says nothing. It is counted as a program after ten seconds, so the arriving room empties.
+// Not covered:
+//   - a connection that says nothing. It is counted as a program after ten seconds, so the arriving room empties.
+//   - one that only asks how the server is, or tells it to stop or upgrade. It has places of its own (32), so that a full
+//     server can still be stopped with its state saved. A window from before this rule starts as one of those, and is
+//     counted as a window once it says so.
+//   - a second window: windows are refused by windows only, and the model has one of each.
 // Checked only: ClientPlacesTests and ClientCapacityTests drive the server, server_full_test.go drives bctl.
 model "client-places"
 
@@ -81,6 +86,8 @@ machine "Call" {
     state "Away" initial=#true terminal=#true observe="(no connection)"
     state "Arriving" observe="(connected; its first request is on its way)"
     state "Served" observe="its answer"
+    state "Waits" terminal=#true observe="(no answer yet; $/progress every two seconds)" description="It has begun to wait on the same connection."
+    state "WaitRefused" observe="error server-full, kind wait; the connection stays" description="No place to wait. It keeps the one it has."
     state "Refused" terminal=#true observe="error server-full, kind call; bctl exits 75"
     instance "c"
 
@@ -105,8 +112,26 @@ machine "Call" {
     }
     action "callGoes" environment=#true {
         move from="Served" to="Away"
+        move from="WaitRefused" to="Away"
         roles "agent"
         effect instance="calls" from="Taken" to="Free"
+    }
+    action "callBeginsToWait" environment=#true description="its next request waits: it gives its place back for a waiter's" {
+        move from="Served" to="Waits"
+        roles "server"
+        requires "waits is Free"
+        effect instance="waits" from="Free" to="Taken"
+        effect instance="calls" from="Taken" to="Free"
+    }
+    action "callMayNotWait" environment=#true {
+        move from="Served" to="WaitRefused"
+        roles "server"
+        requires "not (waits is Free)"
+    }
+    action "callWaitEnds" environment=#true {
+        move from="Waits" to="Away"
+        roles "agent"
+        effect instance="waits" from="Taken" to="Free"
     }
 }
 
@@ -147,4 +172,5 @@ machine "Wait" {
 
 invariant "the-window-gets-in" "not (w is Refused)"
 invariant "a-call-gets-in" "not (c is Refused)"
-invariant "waits-are-bounded" "not (x is Waiting and y is Waiting)"
+invariant "waits-are-bounded" "not (x is Waiting and y is Waiting) and not (c is Waits and (x is Waiting or y is Waiting))"
+invariant "who-is-served-holds-a-place" "not (calls is Free and (c is Served or c is WaitRefused))"

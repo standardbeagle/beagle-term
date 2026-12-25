@@ -8,11 +8,16 @@ internal enum PlaceKind
 {
     /// <summary>Connected, and has not said yet what it is.</summary>
     Arriving,
+    /// <summary>
+    /// Has only asked how the server is, or told it to stop, to upgrade or to end an earlier connection. That works on a
+    /// full server too: a stop that is refused is followed by a kill, and the state is not saved.
+    /// </summary>
+    Upkeep,
     /// <summary>A window of the user's.</summary>
     Window,
     /// <summary>A program that asks for something and goes (<c>bctl</c>, its MCP server).</summary>
     Call,
-    /// <summary>A program that waits for something to happen (<c>bctl op wait</c>, <c>events watch</c>, a question).</summary>
+    /// <summary>A program that stays: it waits for something, watches a terminal, feeds one, or holds a machine.</summary>
     Wait,
     /// <summary>Gone: it holds nothing.</summary>
     Left,
@@ -28,6 +33,7 @@ internal sealed record NoPlace(PlaceKind Kind, int Limit)
     {
         PlaceKind.Window => $"The session server is full: {Limit} windows are connected, the most it takes. Nothing was done.",
         PlaceKind.Wait => $"The session server is full: {Limit} programs are already waiting on it, the most it takes. Nothing was done; what you wait for goes on.",
+        PlaceKind.Upkeep => $"The session server is full: {Limit} connections are asking about its state, the most it takes. Nothing was done; try again in a moment.",
         _ => $"The session server is full: {Limit} programs are connected, the most it takes (BEAGLE_MAX_CLIENTS). Nothing was done; try again in a moment.",
     };
 
@@ -57,6 +63,7 @@ internal sealed class ClientPlaces
     internal const int MaxWaits = 64;
     internal const int DefaultMaxCalls = 32;
     internal const int MaxArriving = 32;
+    internal const int MaxUpkeep = 32;
 
     /// <summary>How long a connection may be silent before it is counted as a program.</summary>
     internal static readonly TimeSpan ArrivingFor = TimeSpan.FromSeconds(10);
@@ -64,11 +71,18 @@ internal sealed class ClientPlaces
     /// <summary>The parameter a window's backend adds to its first request: <c>place: "window"</c>.</summary>
     internal const string Param = "place";
 
-    // Requests that are answered when something happens. Any other request that says how long it may wait (waitMs) is one too.
+    // Requests that are answered when something happens, or that keep the connection for as long as something lasts. Any
+    // other request that says how long it may wait (waitMs), or that lasts as long as its connection (whileConnected), is one too.
     private static readonly HashSet<string> Waits = new(StringComparer.Ordinal)
     {
         "operation.wait", "operation.subscribe", "events.subscribe", "surface.waitEvent", "process.waitActivity",
-        "notice.waitAction", "post.wait", "msg.waitFor", "browser.watch",
+        "notice.waitAction", "post.wait", "msg.waitFor", "msg.lock", "browser.watch", "process.watch",
+        "process.createReadonly", "serve.waitListening",
+    };
+
+    private static readonly HashSet<string> UpkeepMethods = new(StringComparer.Ordinal)
+    {
+        "health", ServerCapabilities.Method, "server.shutdown", SessionServer.UpgradeMethod, SessionServer.ClientSupersedeMethod,
     };
 
     private readonly Lock _gate = new();
@@ -90,6 +104,7 @@ internal sealed class ClientPlaces
     {
         PlaceKind.Window => MaxWindows,
         PlaceKind.Wait => MaxWaits,
+        PlaceKind.Upkeep => MaxUpkeep,
         _ => MaxCalls,
     };
 
@@ -118,7 +133,7 @@ internal sealed class ClientPlaces
                 windows = _held[(int)PlaceKind.Window], maxWindows = MaxWindows,
                 calls = _held[(int)PlaceKind.Call], maxCalls = MaxCalls,
                 waits = _held[(int)PlaceKind.Wait], maxWaits = MaxWaits,
-                arriving = _held[(int)PlaceKind.Arriving],
+                arriving = _held[(int)PlaceKind.Arriving], upkeep = _held[(int)PlaceKind.Upkeep],
             };
     }
 
@@ -129,6 +144,7 @@ internal sealed class ClientPlaces
 
     internal static bool IsWait(JsonRpcRequest request) =>
         Waits.Contains(request.Method)
+        || request.GetParam("whileConnected") is { ValueKind: JsonValueKind.True }
         || request.GetParam("waitMs") is { ValueKind: JsonValueKind.Number } ms && ms.TryGetDouble(out var wait) && wait > 0;
 
     private static bool SaysWindow(JsonRpcRequest request) =>
@@ -156,7 +172,7 @@ internal sealed class ClientPlaces
 
         /// <summary>
         /// Gives the connection the place <paramref name="request"/> needs. Null: it has one, serve the request.
-        /// Otherwise the request is not to be served; a connection that still has no place (<see cref="PlaceKind.Arriving"/>)
+        /// Otherwise the request is not to be served; a connection that has no place yet (<see cref="PlaceKind.Arriving"/>)
         /// is to be closed, one that has keeps it.
         /// </summary>
         public NoPlace? For(JsonRpcRequest request, bool authenticated)
@@ -165,18 +181,19 @@ internal sealed class ClientPlaces
             {
                 if (_kind is PlaceKind.Window or PlaceKind.Left) return null;
                 if (!_window) _window = SaysWindow(request);
-                // Who it is counts from the key on. Until then only `auth` and `health` are served.
+                // Which place it gets is settled from the key on. Until then only `auth` and `health` are served.
                 if (!authenticated || request.Method == "auth") return null;
                 if (_window)
                 {
                     // A program's place it already has will do for a window that says so late.
                     var none = Move(PlaceKind.Window);
-                    return _kind == PlaceKind.Arriving ? none : null;
+                    return _kind is PlaceKind.Arriving or PlaceKind.Upkeep ? none : null;
                 }
+                if (UpkeepMethods.Contains(request.Method)) return _kind == PlaceKind.Arriving ? Move(PlaceKind.Upkeep) : null;
                 // Once a waiter, always one: between two waits it asks little, and going back could find its place taken.
                 if (_kind == PlaceKind.Wait) return null;
                 if (IsWait(request)) return Move(PlaceKind.Wait);
-                return _kind == PlaceKind.Arriving ? Move(PlaceKind.Call) : null;
+                return _kind == PlaceKind.Call ? null : Move(PlaceKind.Call);
             }
         }
 

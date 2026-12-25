@@ -44,25 +44,29 @@ public class ClientCapacityTests : IAsyncLifetime
         throw new IOException("the connection ended before the answer");
     }
 
-    private static void AssertHealthy(JsonElement answer) =>
-        Assert.Equal("ok", answer.GetProperty("result").GetProperty("status").GetString());
+    // `health` would not do: it is answered on a full server too.
+    private static async Task AssertServedAsync(System.Net.Sockets.NetworkStream stream) =>
+        Assert.True((await AskAsync(stream, "operation.list")).TryGetProperty("result", out _));
 
     [Fact]
     public async Task WithEveryProgramPlaceTaken_AProgramIsToldWhy_AndTheWindowGetsIn()
     {
         await using var first = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
-        AssertHealthy(await AskAsync(first, "health"));
+        await AssertServedAsync(first);
         await using var second = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
-        AssertHealthy(await AskAsync(second, "health"));
+        await AssertServedAsync(second);
 
         await using var third = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
-        var refused = (await AskAsync(third, "health")).GetProperty("error");
+        var refused = (await AskAsync(third, "operation.list")).GetProperty("error");
         Assert.Contains("session server is full", refused.GetProperty("message").GetString());
         Assert.Equal("server-full", refused.GetProperty("data").GetProperty("reason").GetString());
         Assert.Equal(2, refused.GetProperty("data").GetProperty("limit").GetInt32());
         // Then it is closed: a clean end, not a hang and not a reset that loses the answer.
         using (var rest = new StreamReader(third, leaveOpen: true))
             Assert.Null(await rest.ReadLineAsync().WaitAsync(TestTimeouts.Hang));
+
+        await using var probe = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
+        Assert.Equal("ok", (await AskAsync(probe, "health")).GetProperty("result").GetProperty("status").GetString());
 
         await using var window = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
         var places = (await AskAsync(window, "health", new { place = "window" })).GetProperty("result").GetProperty("places");
@@ -72,20 +76,20 @@ public class ClientCapacityTests : IAsyncLifetime
         await using var waiter = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
         Assert.False((await AskAsync(waiter, "events.subscribe")).TryGetProperty("error", out _));
 
-        AssertHealthy(await AskAsync(first, "health"));
+        await AssertServedAsync(first);
     }
 
     [Fact]
     public async Task AProgramThatLeaves_GivesItsPlaceBack()
     {
         await using var stays = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
-        AssertHealthy(await AskAsync(stays, "health"));
+        await AssertServedAsync(stays);
         await using (var leaves = await UdsTestClient.ConnectAsync(_server.LocalSocketPath))
-            AssertHealthy(await AskAsync(leaves, "health"));
+            await AssertServedAsync(leaves);
 
         using (var bound = new CancellationTokenSource(TestTimeouts.Hang))
             while (_server.PlacesForTest.Held(SessionServer.PlaceKind.Call) != 1) await Task.Delay(20, bound.Token);
         await using var next = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
-        AssertHealthy(await AskAsync(next, "health"));
+        await AssertServedAsync(next);
     }
 }

@@ -195,8 +195,7 @@ func parseAddonAdd(args []string) (map[string]any, error) {
 
 func runAddon(c caller, sub string, args []string, asJSON bool, out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	var method string
 	var params map[string]any

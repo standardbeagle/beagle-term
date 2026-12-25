@@ -1,5 +1,6 @@
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -97,9 +98,50 @@ public sealed class ClientPlacesTests
     [InlineData("msg.recv", 5000, true)]
     [InlineData("msg.recv", 0, false)]
     [InlineData("events.subscribe", null, true)]
+    [InlineData("process.watch", null, true)]
+    [InlineData("process.createReadonly", null, true)]
     [InlineData("operation.get", null, false)]
     public void WhatCountsAsWaiting(string method, int? waitMs, bool waits) =>
         Assert.Equal(waits, ClientPlaces.IsWait(waitMs is { } ms ? Ask(method, new { waitMs = ms }) : Ask(method)));
+
+    [Fact]
+    public void AMachineHeldForAsLongAsTheConnectionLasts_CountsAsWaiting()
+    {
+        Assert.True(ClientPlaces.IsWait(Ask("fleet.lease", new { target = "m", whileConnected = true })));
+        Assert.False(ClientPlaces.IsWait(Ask("fleet.lease", new { target = "m" })));
+    }
+
+    /// <summary>A refused stop is followed by a kill, and a refused probe reads as no server at all.</summary>
+    [Theory]
+    [InlineData("health")]
+    [InlineData("server.capabilities")]
+    [InlineData("server.shutdown")]
+    [InlineData("server.upgrade")]
+    [InlineData("client.supersede")]
+    public void AFullServer_StillAnswersHowItIs_AndCanBeToldToStop(string method)
+    {
+        FillWithPrograms();
+
+        var (place, none) = Connect(method);
+
+        Assert.Null(none);
+        Assert.Equal(PlaceKind.Upkeep, place.Kind);
+        _time.Advance(ClientPlaces.ArrivingFor); // an upgrade takes longer than that
+        Assert.Empty(_refused);
+    }
+
+    [Fact]
+    public void AfterUpkeep_AConnectionNeedsThePlaceOfWhatItIs()
+    {
+        FillWithPrograms();
+        var (place, _) = Connect("health");
+
+        Assert.Equal(PlaceKind.Call, place.For(Ask("process.list"), authenticated: true)?.Kind);
+        Assert.Equal(PlaceKind.Upkeep, place.Kind); // it keeps the connection, and can ask again
+        Assert.Null(place.For(Ask("surface.list", new { window = true }), authenticated: true));
+        Assert.Equal(PlaceKind.Window, place.Kind);
+        Assert.Equal(0, _places.Held(PlaceKind.Upkeep));
+    }
 
     [Fact]
     public void WindowsAreCountedToo()

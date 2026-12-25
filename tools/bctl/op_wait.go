@@ -41,8 +41,8 @@ func waitAcrossReplace(c opCaller, connect func() (opCaller, error), params map[
 func callAcrossReplace(c opCaller, connect func() (opCaller, error), method string, params map[string]any,
 	budgetKey string, sleep func(time.Duration)) (json.RawMessage, opCaller, error) {
 	var deadline time.Time
-	if ms, ok := params[budgetKey].(int); ok && ms >= 0 {
-		deadline = time.Now().Add(time.Duration(ms) * time.Millisecond)
+	if wait, ok := waitLeft(params, budgetKey); ok && wait >= 0 {
+		deadline = time.Now().Add(wait)
 	}
 	said := false
 	for follows := 0; ; follows++ {
@@ -83,8 +83,13 @@ func callAcrossReplace(c opCaller, connect func() (opCaller, error), method stri
 	}
 }
 
-// followingCaller is a client whose waits on the user (surface.waitEvent: surface wait, surface_ask, interviews)
-// follow the daemon across a server replace, as op waits do. A live upgrade hands the question over — the surface,
+// followedWaits are the waits a followingCaller follows, and the parameter that says how long each may take.
+var followedWaits = map[string]string{
+	"surface.waitEvent": "waitMs", "notice.waitAction": "timeoutMs", "msg.recv": "waitMs", "msg.waitFor": "waitMs",
+}
+
+// followingCaller is a client whose waits (surface.waitEvent: surface wait, surface_ask, interviews; a notice's answer,
+// a message, a channel) follow the daemon across a server replace, as op waits do. A live upgrade hands the question over — the surface,
 // its queued answers, and the terminal's needs-input — so the next daemon can answer the same wait; a wait that
 // failed on the broken pipe instead lost the answer the user was about to give. Every other call goes to the
 // current client unchanged. Close closes the clients it reconnected, never the one it was given.
@@ -107,14 +112,18 @@ func followReplace(c *Client, connect func() (*Client, error)) *followingCaller 
 
 func (f *followingCaller) Call(method string, params any) (json.RawMessage, error) {
 	p, ok := params.(map[string]any)
-	if method != "surface.waitEvent" || !ok || f.c == nil {
+	budgetKey, follows := followedWaits[method]
+	if wait, said := waitLeft(p, budgetKey); method == "msg.recv" && (!said || wait <= 0) {
+		follows = false // it only looks
+	}
+	if !follows || !ok || f.c == nil {
 		if f.c == nil {
 			return nil, errors.New("the session server went away and did not come back")
 		}
 		return f.c.Call(method, params)
 	}
 	// callAcrossReplace closes whatever client it leaves behind.
-	res, last, err := callAcrossReplace(f.c, f.connect, method, p, "waitMs", f.sleep)
+	res, last, err := callAcrossReplace(f.c, f.connect, method, p, budgetKey, f.sleep)
 	f.c = last
 	return res, err
 }

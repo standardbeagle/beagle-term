@@ -251,9 +251,7 @@ func cmdEvents(args []string) {
 // runEvents is cmdEvents once connected, returning the exit status; the tests drive it.
 func runEvents(c eventsConn, sub string, args []string, out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		msg := fmt.Sprintf(format, a...)
-		fmt.Fprintf(errOut, "bctl: %s\n", msg)
-		return exitStatusFor(msg)
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	asJSON := hasFlag(args, "--json")
 	args = dropFlag(args, "--json")

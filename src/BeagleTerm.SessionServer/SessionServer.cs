@@ -2384,7 +2384,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                             : DispatchAsync(client, request, handlerToken, progress),
                         disconnect.Token, cleanup, line.Length,
                         onBusy: () => ReplyBusyAsync(client, request, disconnect.Token),
-                        bypassExecutionSlot: DispatchOrdering.IsByteStreamInput(request.Method));
+                        bypassExecutionSlot: DispatchOrdering.IsByteStreamInput(request.Method),
+                        serverSlots: _dispatchCapacity.SlotsFor(client.Place?.Kind));
                 }
                 catch
                 {

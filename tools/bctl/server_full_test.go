@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"net"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -122,5 +125,107 @@ func TestCall_AsksAFullServerAgain(t *testing.T) {
 	res, err := client.Call("operation.list", nil)
 	if err != nil || !strings.Contains(string(res), "ok") {
 		t.Fatalf("res = %s, err = %v", res, err)
+	}
+}
+
+// The old server can be gone before the request is written: the reason is still there to be read.
+func TestCall_ReadsTheOldServersRefusalWhenItHasAlreadyClosed(t *testing.T) {
+	socketPath := filepath.Join(shortTempDir(t), "control.sock")
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte(`{"jsonrpc":"2.0","method":"` + clientLimitNotice + `","params":{"maxClients":16}}` + "\n"))
+		_ = conn.Close()
+	}()
+	client, err := Connect(socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	<-closed
+	if _, err := client.Call("operation.list", nil); !serverFull(err) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Asking for a place counts as part of the wait: one of 50 ms is over before the second try.
+func TestCall_AsksForAPlaceNoLongerThanTheWaitItself(t *testing.T) {
+	calls := 0
+	socketPath, cleanup := mockServer(t, func(req map[string]any) map[string]any {
+		calls++
+		return map[string]any{"jsonrpc": "2.0", "id": req["id"], "error": map[string]any{"code": -32603,
+			"message": "The session server is full.", "data": map[string]any{"reason": serverFullReason}}}
+	})
+	client, err := Connect(socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.redial = func() (*Client, error) { t.Fatal("asked again"); return nil, nil }
+	_, err = client.Call("operation.wait", map[string]any{"timeoutMs": 50})
+	client.Close()
+	cleanup()
+	if !serverFull(err) || calls != 1 {
+		t.Fatalf("err = %v, calls = %d", err, calls)
+	}
+	less, inTime := withLessWait(map[string]any{"waitMs": 5000, "as": "me"}, 2*time.Second)
+	if p := less.(map[string]any); !inTime || p["waitMs"] != 3000 || p["as"] != "me" {
+		t.Fatalf("less = %v, inTime = %v", less, inTime)
+	}
+}
+
+// Every command that prints its own failures says a full server with the same exit status.
+func TestCommands_OnAFullServerExitWithItsStatus(t *testing.T) {
+	calls := 0
+	full := func() caller {
+		return &fakeOpCaller{calls: &calls, answers: []func() (json.RawMessage, error){fullAnswer, fullAnswer, fullAnswer}}
+	}
+	var out, errOut bytes.Buffer
+	noStdin := func() (string, error) { return "", nil }
+	for name, code := range map[string]int{
+		"msg":      runMsg(full(), "recv", nil, false, noStdin, &out, &errOut),
+		"notice":   runNotice(full(), "wait", []string{"n-1"}, false, noticeEnv{getwd: noStdin, now: time.Now}, &out, &errOut),
+		"shutdown": runShutdown(full(), "status", nil, false, &out, &errOut),
+		"procs":    runProcs(full(), "leftover", nil, false, &out, &errOut),
+		"secret":   runSecret(full(), "run", []string{"A_KEY", "--", "true"}, nil, &out, &errOut),
+	} {
+		if code != exitServerFull {
+			t.Errorf("%s: exit status %d, want %d", name, code, exitServerFull)
+		}
+	}
+	if t.Failed() {
+		t.Log(errOut.String())
+	}
+}
+
+// The waits on a person or another program ask a full server again, like op wait. A look at the mailbox does not wait.
+func TestFollowingCaller_AsksAFullServerAgain(t *testing.T) {
+	quietPlaceNote(t)
+	for method, params := range map[string]map[string]any{
+		"notice.waitAction": {"timeoutMs": int64(600000)}, "msg.recv": {"waitMs": 600000}, "msg.waitFor": {},
+	} {
+		calls := 0
+		answer := func(a func() (json.RawMessage, error)) *fakeOpCaller {
+			return &fakeOpCaller{calls: &calls, answers: []func() (json.RawMessage, error){a}}
+		}
+		f := &followingCaller{c: answer(fullAnswer), sleep: func(time.Duration) {}, connect: func() (opCaller, error) {
+			return answer(func() (json.RawMessage, error) { return json.RawMessage(`{}`), nil }), nil
+		}}
+		if _, err := f.Call(method, params); err != nil || calls != 2 {
+			t.Errorf("%s: err = %v, calls = %d", method, err, calls)
+		}
+	}
+	calls := 0
+	look := &followingCaller{c: &fakeOpCaller{calls: &calls, answers: []func() (json.RawMessage, error){fullAnswer}}}
+	if _, err := look.Call("msg.recv", map[string]any{}); !serverFull(err) {
+		t.Errorf("a look: err = %v", err)
 	}
 }

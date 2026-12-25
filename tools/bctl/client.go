@@ -146,7 +146,7 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 	if c.redial == nil || !notDone(err) {
 		return res, err
 	}
-	start := time.Now()
+	start, asked := time.Now(), params
 	// Which of the two it is can change on the way: the newer server can be full.
 	window := func() time.Duration {
 		if serverFull(err) {
@@ -155,6 +155,13 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 		return upgradeWindow
 	}
 	for pause := 100 * time.Millisecond; notDone(err) && time.Since(start) < window(); pause = min(2*pause, 2*time.Second) {
+		if serverFull(err) {
+			less, inTime := withLessWait(params, time.Since(start)+pause)
+			if !inTime {
+				break
+			}
+			asked = less
+		}
 		time.Sleep(pause)
 		next, dialErr := c.redial()
 		if dialErr != nil {
@@ -162,7 +169,7 @@ func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 		}
 		_ = c.closer.Close()
 		c.closer, c.reader, c.writer, c.hint, c.token = next.closer, next.reader, next.writer, next.hint, next.token
-		res, err = c.callOnce(method, params)
+		res, err = c.callOnce(method, asked)
 	}
 	return res, err
 }
@@ -209,14 +216,14 @@ func (c *Client) callOnce(method string, params any) (json.RawMessage, error) {
 
 	_, err = c.writer.Write(data)
 	if err != nil {
-		return nil, fmt.Errorf("write request: %w", err)
+		return nil, c.refusalBeforeWrite(fmt.Errorf("write request: %w", err))
 	}
 	_, err = c.writer.WriteString("\n")
 	if err != nil {
-		return nil, fmt.Errorf("write newline: %w", err)
+		return nil, c.refusalBeforeWrite(fmt.Errorf("write newline: %w", err))
 	}
 	if err := c.writer.Flush(); err != nil {
-		return nil, fmt.Errorf("flush: %w", err)
+		return nil, c.refusalBeforeWrite(fmt.Errorf("flush: %w", err))
 	}
 
 	// Read until the response to THIS request. The daemon heartbeats "$/progress" notifications for

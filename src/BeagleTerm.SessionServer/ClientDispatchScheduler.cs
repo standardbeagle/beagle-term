@@ -105,10 +105,15 @@ internal sealed class ClientDispatchScheduler
     /// slot wait: it can never be answered busy, because there is no reply channel for the
     /// answer and dropping it loses the user's keystrokes.
     /// </param>
+    /// <param name="serverSlots">
+    /// The server's slots it draws from; null: <see cref="DispatchCapacity.Slots"/>. A window has its own, so that programs
+    /// cannot use up the ones its requests need.
+    /// </param>
     public async Task<bool> RunAsync(string? orderingKey, Func<Task> work, CancellationToken ct,
         Func<ValueTask>? cleanup = null, int retainedChars = 0, Func<Task>? onBusy = null,
-        bool bypassExecutionSlot = false)
+        bool bypassExecutionSlot = false, SemaphoreSlim? serverSlots = null)
     {
+        serverSlots ??= _capacity.Slots;
         if (!TryAdmit(orderingKey, retainedChars, out var reason))
         {
             _log($"dispatch admission refused ({reason}) key={orderingKey ?? "<none>"}");
@@ -143,7 +148,7 @@ internal sealed class ClientDispatchScheduler
                         {
                             await _slots.WaitAsync(deadline.Token).ConfigureAwait(false);
                             held = 1;
-                            await _capacity.Slots.WaitAsync(deadline.Token).ConfigureAwait(false);
+                            await serverSlots.WaitAsync(deadline.Token).ConfigureAwait(false);
                             held = 2;
                         }
                         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -160,7 +165,7 @@ internal sealed class ClientDispatchScheduler
             }
             finally
             {
-                if (held >= 2) _capacity.Slots.Release();
+                if (held >= 2) serverSlots.Release();
                 if (held >= 1) _slots.Release();
                 try { if (cleanup is not null) await cleanup().ConfigureAwait(false); }
                 finally { Release(orderingKey, retainedChars); }
@@ -331,10 +336,28 @@ internal sealed class DispatchCapacity
         long maxRetainedChars = DefaultMaxRetainedChars)
     {
         Slots = new SemaphoreSlim(maxExecuting, maxExecuting);
+        WindowSlots = new SemaphoreSlim(maxExecuting, maxExecuting);
+        WaitSlots = new SemaphoreSlim(maxExecuting, maxExecuting);
         MaxRetainedChars = maxRetainedChars;
     }
 
+    /// <summary>For programs that ask for something and go.</summary>
     public SemaphoreSlim Slots { get; }
+
+    /// <summary>For the user's windows, and for a stop or an upgrade. A program that waits keeps its slot for as long as it waits, so with one pool for
+    /// all, enough of them left a window's requests without one.</summary>
+    public SemaphoreSlim WindowSlots { get; }
+
+    /// <summary>For programs that wait.</summary>
+    public SemaphoreSlim WaitSlots { get; }
+
+    public SemaphoreSlim SlotsFor(PlaceKind? kind) => kind switch
+    {
+        PlaceKind.Window or PlaceKind.Upkeep => WindowSlots,
+        PlaceKind.Wait => WaitSlots,
+        _ => Slots,
+    };
+
     public long MaxRetainedChars { get; }
     public long RetainedChars => Interlocked.Read(ref _retainedChars);
 

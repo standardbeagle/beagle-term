@@ -13,8 +13,7 @@ import (
 // the call waits for the user's answer in the BeagleTerm window, one question for all of the names.
 func runSecretDelivery(c caller, args []string, out, errOut io.Writer) int {
 	fail := func(code int, format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return code
+		return failSaidWith(code, errOut, "bctl: ", format, a...)
 	}
 	if len(args) < 2 || (args[0] != "auto" && args[0] != "on-request") {
 		return fail(1, "usage: bctl secret delivery auto|on-request <name>...")

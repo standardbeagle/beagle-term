@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"strings"
 	"time"
@@ -51,6 +53,69 @@ func exitStatusFor(msg string) int {
 		return exitServerFull
 	}
 	return 1
+}
+
+// failSaid prints a failure and returns its exit status.
+func failSaid(errOut io.Writer, prefix, format string, a ...any) int {
+	msg := fmt.Sprintf(format, a...)
+	fmt.Fprintf(errOut, "%s%s\n", prefix, msg)
+	return exitStatusFor(msg)
+}
+
+// failSaidWith is failSaid for a command with exit statuses of its own: code, unless it is the general 1.
+func failSaidWith(code int, errOut io.Writer, prefix, format string, a ...any) int {
+	if said := failSaid(errOut, prefix, format, a...); code == 1 {
+		return said
+	}
+	return code
+}
+
+// waitKeys are the parameters that say how long a request may wait, in milliseconds.
+var waitKeys = []string{"waitMs", "timeoutMs"}
+
+// waitLeft is how long params lets its request wait. False: it does not say.
+func waitLeft(params any, key string) (time.Duration, bool) {
+	p, _ := params.(map[string]any)
+	switch ms := p[key].(type) {
+	case int:
+		return time.Duration(ms) * time.Millisecond, true
+	case int64:
+		return time.Duration(ms) * time.Millisecond, true
+	}
+	return 0, false
+}
+
+// withLessWait is params with the time that asking for a place has taken off its wait. False: the wait is over.
+func withLessWait(params any, taken time.Duration) (any, bool) {
+	for _, key := range waitKeys {
+		if wait, ok := waitLeft(params, key); ok && wait > 0 {
+			if wait <= taken {
+				return params, false
+			}
+			less := maps.Clone(params.(map[string]any))
+			less[key] = int((wait - taken) / time.Millisecond)
+			return less, true
+		}
+	}
+	return params, true
+}
+
+// refusalBeforeWrite is the answer to a request that could not be sent. A session server from before the kinds of
+// place says that it is full and closes the connection at once, so the request can fail with a broken pipe while the
+// reason is there to be read.
+func (c *Client) refusalBeforeWrite(sendErr error) error {
+	for {
+		line, err := c.readLine()
+		if err != nil {
+			return sendErr
+		}
+		var n struct {
+			Method string `json:"method"`
+		}
+		if json.Unmarshal(line, &n) == nil && n.Method == clientLimitNotice {
+			return clientLimitError(line)
+		}
+	}
 }
 
 // saysWaitingForPlace tells whoever runs a wait that it is waiting for a place first.
