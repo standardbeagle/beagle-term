@@ -18,6 +18,8 @@
   import { unsent } from '../unsent';
   import { ctrlChar, ctrlMenu, layoutKeyBar, loadCtrlUsage, loadKeyUsage, orderByUsage, recordCtrlUse, recordKeyUse, type BarKey } from '../key-bar';
   import WatchScreen from './WatchScreen.svelte';
+  import TypingPanel from '$lib/components/TypingPanel.svelte';
+  import { typingWords } from '$lib/terminal/typing-queue-words';
   import PathSheet from './PathSheet.svelte';
   import type { ScreenLink } from '../screen-layout';
   import { fitVisualViewport } from '../visual-viewport';
@@ -298,7 +300,27 @@
     }
   }
 
-  const sending = $derived(view.status?.kind === 'sending');
+  const sending = $derived(view.busy);
+
+  // Keys that have not arrived: a line under the title, and what can be done with them behind it.
+  const late = $derived(view.typing.view);
+  const lateWords = $derived.by(() => {
+    if (!late) return null;
+    const words = typingWords(late, target.agent ?? name, view.typing.now);
+    return late.why === 'refused' && view.typing.refusal ? { ...words, detail: `${view.typing.refusal} ${words.detail}` } : words;
+  });
+  let lateOpen = $state(false);
+  const ask = $derived(late?.why ?? null);
+  $effect(() => { lateOpen = !!ask; });
+  /** Heard when it means something else, not every second. */
+  let lateHeard = $state('');
+  const lateMeaning = $derived(lateWords ? `${lateWords.title}|${lateWords.tone}` : '');
+  $effect(() => { void lateMeaning; lateHeard = untrack(() => lateWords?.said ?? ''); });
+  function onQueue<T>(act: () => T): T {
+    const result = act();
+    view.typing.changed();
+    return result;
+  }
   /** The refused line, for the Files sheet that covers it. */
   const refusedNow = $derived(view.status?.kind === 'refused'
     ? { text: view.status.text, words: view.status.held?.request.words, accept: view.status.held ? () => void typeAnyway() : undefined }
@@ -334,6 +356,29 @@
       <button type="button" class="files" onclick={() => openFiles()} data-testid="terminal-files" aria-label="Files">Files</button>
     {/if}
   </header>
+
+  <span class="heard" role="status" aria-live="polite">{lateHeard}</span>
+  {#if late && lateWords}
+    <div class="late mobile-typing" data-tone={lateWords.tone}>
+      <div class="late-line">
+        <button type="button" class="late-note" aria-expanded={lateOpen} onclick={() => (lateOpen = !lateOpen)} data-testid="typing-note" data-state={late.state}
+          ><span aria-hidden="true">{lateWords.mark}</span> {lateWords.said}{lateWords.age}</button>
+        {#if late.thrown}
+          <button type="button" class="link" data-testid="typing-undo" onclick={() => onQueue(() => view.typing.queue.bringBack())}>Undo</button>
+          {#if late.state === 'idle'}
+            <button type="button" class="link" data-panel-close data-testid="typing-forget" aria-label="Close" onclick={() => onQueue(() => view.typing.queue.forgetThrown())}>✕</button>
+          {/if}
+        {/if}
+      </div>
+      {#if lateOpen}
+        <TypingPanel view={late} words={lateWords} onclose={() => (lateOpen = false)}
+          letters={(show) => onQueue(() => view.typing.queue.ask(show))} edit={() => onQueue(() => view.typing.queue.edit())}
+          drafted={(t) => onQueue(() => view.typing.queue.drafted(t))} edited={(t) => onQueue(() => view.typing.queue.edited(t))}
+          send={() => onQueue(() => view.typing.queue.sendAnyway())} discard={() => onQueue(() => view.typing.queue.discard())}
+          bringBack={() => onQueue(() => view.typing.queue.bringBack())} />
+      {/if}
+    </div>
+  {/if}
 
   {#if view.watchError}
     <p class="banner" role="alert" data-testid="terminal-watch-error">{view.watchError}</p>
@@ -528,6 +573,25 @@
     gap: 8px;
     flex: none;
   }
+
+  .heard { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .late { flex: none; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+  .late-line { display: flex; align-items: center; gap: 8px; }
+  .late-note {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: start;
+    font-variant-numeric: tabular-nums;
+  }
+  .late[data-tone='ask'] .late-note { border-color: var(--state-needs); font-weight: 600; }
+  .late > :global(.typing-panel) { font-size: 14px; }
 
   .back {
     min-width: 44px;

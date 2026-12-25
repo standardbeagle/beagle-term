@@ -311,6 +311,47 @@ public class StateSummaryTests
         Assert.Equal(0, model.Count);
     }
 
+    // Every tick (once a second) observes every terminal: a refusal that read the screen first cost the daemon most of its CPU.
+    [Fact]
+    public async Task ASpentHourlyBudget_ReadsNoScreen_UntilACallIsFreeAgain()
+    {
+        var model = new FakeModel("{\"state\":\"idle\",\"title\":\"At its prompt\"}");
+        var summarizer = new ScreenStateSummarizer(model);
+        var spent = DateTime.UtcNow;
+        for (var i = 0; i < ScreenStateSummarizer.PerHour; i++)
+        {
+            var (proc, later) = await Asking();
+            summarizer.Observe(proc, IdleVerdict, spent = later);
+        }
+        Assert.Equal(ScreenStateSummarizer.PerHour, model.Count);
+
+        var (due, at) = await Asking();
+        for (var tick = 0; tick < 20; tick++) summarizer.Observe(due, IdleVerdict, at + TimeSpan.FromSeconds(tick));
+        Assert.Equal((ScreenStateSummarizer.PerHour, (long)ScreenStateSummarizer.PerHour), (model.Count, summarizer.ScreensRead));
+
+        summarizer.Observe(due, IdleVerdict, spent + TimeSpan.FromMinutes(61));
+        Assert.Equal((ScreenStateSummarizer.PerHour + 1, ScreenStateSummarizer.PerHour + 1L), (model.Count, summarizer.ScreensRead));
+    }
+
+    [Fact]
+    public async Task WhileACallIsRunning_NoOtherScreenIsRead()
+    {
+        var model = new SlowModel();
+        var summarizer = new ScreenStateSummarizer(model);
+        var (asked, first) = await Asking();
+        summarizer.Observe(asked, IdleVerdict, first);
+        var (due, at) = await Asking();
+        for (var tick = 0; tick < 20; tick++) summarizer.Observe(due, IdleVerdict, at + TimeSpan.FromSeconds(tick));
+        Assert.Equal(1, summarizer.ScreensRead);
+
+        model.Answer.SetResult("{\"state\":\"idle\",\"title\":\"At its prompt\"}");
+        await Until(() =>
+        {
+            summarizer.Observe(due, IdleVerdict, at);
+            return summarizer.ScreensRead == 2;
+        });
+    }
+
     [Fact]
     public async Task OneTerminal_IsAskedAboutAtMostOncePerInterval()
     {

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /**
  * Restore must hand the backend the session-manager id for LOCAL sessions too.
@@ -69,6 +69,9 @@ function sent(type: string) {
 }
 
 import { desktopStore } from './desktop.svelte';
+
+// Ends the requests a test leaves open, which would otherwise run out during a later test or file.
+afterEach(() => desktopStore.cleanup());
 
 /** Restores one desktop holding a single local PowerShell process. */
 function restoreLocalDesktop() {

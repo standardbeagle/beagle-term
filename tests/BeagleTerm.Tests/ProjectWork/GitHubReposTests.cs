@@ -2,6 +2,7 @@ using System.Text;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
 using BeagleTerm.SessionServer.Backlog;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Capabilities.ProjectWork;
@@ -23,7 +24,7 @@ public sealed class GitHubReposTests
         {"number":12,"title":"Fix login","url":"https://github.com/acme/web/pull/12","isDraft":false,"createdAt":"2026-12-01T10:00:00Z",
          "updatedAt":"2026-12-02T10:00:00Z","headRefName":"fix/login","headRefOid":"abc","isCrossRepository":false,"mergeable":"{{{{mergeable}}}}",
          "reviewDecision":"APPROVED","author":null,"labels":{"nodes":[{"name":"bug"}]},"mergeQueueEntry":null,
-         "closingIssuesReferences":{"totalCount":30,"nodes":[{"number":4,"title":"Login fails","url":"u"},null]},{{{{extra}}}}
+         "closingIssuesReferences":{"totalCount":30,"nodes":[{"number":4,"title":"Login fails","url":"u","closed":false,"milestone":{"title":"1.0","dueOn":"2027-01-01T00:00:00Z"}},null,{"number":5,"title":"Done","url":"v","closed":true,"milestone":{"title":"0.9","dueOn":"2026-01-01T00:00:00Z"}}]},{{{{extra}}}}
          "first":{"nodes":[{"commit":{"committedDate":"2026-12-01T08:00:00Z"}}]},
          "commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{{{{contexts}}}}}}}]}}
         """;
@@ -79,7 +80,9 @@ public sealed class GitHubReposTests
         var pr = Assert.Single(work.PullRequests);
         Assert.Equal((12, null, "yes", "approved", "fix/login"), (pr.Number, pr.Author, pr.Mergeable, pr.Review, pr.Branch));
         Assert.Equal(("passed", 3, 1), (pr.Checks.State, pr.Checks.Passed, pr.Checks.Skipped));
-        Assert.Equal(4, Assert.Single(pr.Closes).Number);
+        // The date of an issue that is closed is gone with it.
+        Assert.Equal([(4, "1.0", new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds()), (5, null, null)],
+            pr.Closes.Select(i => (i.Number, i.Milestone, i.DueAt)));
         Assert.Equal(30, pr.ClosesTotal);
         Assert.Equal("main", work.DefaultBranch);
         Assert.True(work.Merged[0].FromFork);
@@ -126,6 +129,62 @@ public sealed class GitHubReposTests
         _time.Advance(GitHubRepos.FullEvery);
         await Get();
         Assert.Equal(2, _gh.Reads);
+    }
+
+    private const string OpenCommit = "\"committedDate\":\"2026-12-01T08:00:00Z\"";
+    private const string MergedCommit = "\"committedDate\":\"2026-11-30T23:00:00Z\"";
+    private static string Dates(string? authored, string committed) => (authored is null ? "" : $"\"authoredDate\":\"{authored}\",") + $"\"committedDate\":\"{committed}\"";
+    private static long Ms(string at) => DateTimeOffset.Parse(at, System.Globalization.CultureInfo.InvariantCulture).ToUnixTimeMilliseconds();
+
+    [Theory]
+    [InlineData("2026-11-20T08:00:00Z", "2026-11-30T08:00:00Z", "2026-11-20T08:00:00Z")]
+    [InlineData(null, "2026-11-30T08:00:00Z", "2026-11-30T08:00:00Z")]
+    [InlineData("2026-12-05T08:00:00Z", "2026-11-30T08:00:00Z", "2026-11-30T08:00:00Z")]
+    public async Task AFirstCommit_CountsFromItsAuthorDate_InOpenAndMergedAlike(string? authored, string committed, string start)
+    {
+        _gh.Body = Work(Pr()).Replace(OpenCommit, Dates(authored, committed)).Replace(MergedCommit, Dates(authored, committed));
+        var work = await Get();
+        Assert.Equal((Ms(start), Ms(start)), (work.PullRequests[0].FirstCommitAt, work.Merged[0].FirstCommitAt));
+        Assert.Equal(3, Regex.Count(GitHubAnswer.Query + GitHubAnswer.FurtherQuery, "commit{authoredDate committedDate}"));
+    }
+
+    [Fact]
+    public async Task ARebasedBranch_BeganWhenItDid_BeforeAndAfterItsPullRequestIsOpened()
+    {
+        const string made = "2026-12-01T08:00:00Z", rebased = "2026-12-20T08:00:00Z";
+        var branch = BranchStarts.First($"{Ms(made) / 1000} {Ms(rebased) / 1000}");
+        _gh.Body = Work(Pr()).Replace(OpenCommit, Dates(made, rebased)).Replace("\"createdAt\":\"2026-12-01T10:00:00Z\"", "\"createdAt\":\"2026-12-21T10:00:00Z\"");
+        var work = await Get();
+        var piece = new WorkPiece("pr:12", "Fix login", "pull-request", null, null) { PullRequests = [new WorkPullRequest(12, "itself")] };
+        Assert.Equal(Ms(made), branch);
+        Assert.Equal(branch, FinishTimes.With([piece], work, LateWork.MergedBranches(work), Ms("2026-12-22T00:00:00Z"))[0].Finish!.StartedAt);
+    }
+
+    /// <summary>What a query asks of each open pull request, by path. The fake answers whatever is asked, so only the text shows what is missing.</summary>
+    private static HashSet<string> AskedOfEach(string query)
+    {
+        var stack = new List<string>();
+        var asked = new HashSet<string>();
+        var last = "";
+        foreach (Match token in Regex.Matches(Regex.Replace(query, @"\([^)]*\)", ""), @"\.\.\. on \w+|[\w:]+|[{}]"))
+        {
+            if (token.Value == "}") stack.RemoveAt(stack.Count - 1);
+            else if (token.Value == "{") stack.Add(last);
+            else asked.Add(string.Concat(stack.Select(s => s + "/")) + (last = token.Value));
+        }
+        const string each = "query/repository/open:pullRequests/nodes/";
+        return [.. asked.Where(a => a.StartsWith(each, StringComparison.Ordinal)).Select(a => a[each.Length..])];
+    }
+
+    [Fact]
+    public void FurtherPages_AreAskedForAllThatStageAndLatenessUse()
+    {
+        var (first, further) = (AskedOfEach(GitHubAnswer.Query), AskedOfEach(GitHubAnswer.FurtherQuery));
+        Assert.Contains("closingIssuesReferences/nodes/milestone/dueOn", first);
+        Assert.Empty(further.Except(first));
+        // In brief means without the labels and without the checks' names.
+        Assert.All(first.Except(further), a => Assert.True(a.StartsWith("labels", StringComparison.Ordinal) || a.Contains("/contexts/nodes", StringComparison.Ordinal), a));
+        Assert.NotEmpty(first.Except(further));
     }
 
     [Fact]

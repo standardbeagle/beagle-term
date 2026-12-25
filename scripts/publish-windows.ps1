@@ -165,6 +165,11 @@ if (-not $env:BEAGLE_COMMIT_DATE) {
     $commitDate = git -C $repo log -1 --format=%cI 2>$null
     if ($LASTEXITCODE -eq 0 -and $commitDate) { $env:BEAGLE_COMMIT_DATE = "$commitDate".Trim() }
 }
+# The commit the package names in `build-commit`, as scripts/build.sh writes it (scripts/push-windows-commit.sh reads it).
+# Read before anything is built. Outside a git checkout the package names none.
+$buildCommit = git -C $repo rev-parse --verify --quiet HEAD 2>$null
+if ($LASTEXITCODE -ne 0) { $buildCommit = $null }
+elseif (git -C $repo status --porcelain) { $buildCommit = "$buildCommit changed" }
 # The app and its local server load the same copies of the shared files, so both publishes precompile them
 # (Precompile.targets). The payload publishes the app runs through Exec do not get the property.
 # BEAGLE_PRECOMPILE=off builds a package without it.
@@ -281,6 +286,12 @@ foreach ($f in Get-ChildItem $serverStage -File -Recurse) {
 Remove-Item -Recurse -Force $serverStage
 Write-Host "    $copied file(s) added for the local daemon" -ForegroundColor Gray
 
+# ps-bash's module as files of the package, signed with it. Without them every session unpacks it to %TEMP%, which a
+# company's AppLocker or App Control rules commonly block (docs/design/windows-local-persistence.md 7.1).
+Write-Host "==> Writing the ps-bash module" -ForegroundColor Cyan
+& dotnet (Join-Path $publishDir 'BeagleTerm.SessionServer.dll') --write-psbash $publishDir
+if ($LASTEXITCODE -ne 0) { throw "writing the ps-bash module failed ($LASTEXITCODE)" }
+
 # --- the web host add-on (beagle-web), beside the app -------------------------------
 # Its own executable because it alone needs the ASP.NET Core runtime: the app must launch without it.
 # Same copy rule as the local server — its own files always, shared ones only if absent — so the app's
@@ -318,6 +329,7 @@ Copy-Item -Force (Join-Path $publishDir 'bctl.exe') (Join-Path $publishDir 'tmux
 Copy-Item -Force (Join-Path $publishDir 'bctl.exe') (Join-Path $publishDir 'program-ask.exe')
 Copy-AgentPlugin -Destination $publishDir
 Copy-Notice -Destination $publishDir
+if ($buildCommit) { [System.IO.File]::WriteAllText((Join-Path $publishDir 'build-commit'), "$buildCommit`n") }
 
 # --- package verification ----------------------------------------------------------
 # Delegated to scripts/verify-package.ps1 so the "is this shippable" rules live in one

@@ -335,6 +335,11 @@ export function refusalText(code: string | null | undefined, message?: string): 
       return 'This phone is not allowed to do that.';
     case 'too-old':
       return 'BeagleTerm on that computer is too old to take typing from a phone. Update it to type here.';
+    case 'link-down':
+    case 'disconnected':
+      return 'Not sent: the link to your computer is away. Your text is still here; send it when the link is back.';
+    case 'timeout':
+      return 'No answer came. It may have arrived: look at the screen before you send it again.';
     case 'limit':
       return 'Too many terminals are open on this phone. Close one and try again.';
     default:
