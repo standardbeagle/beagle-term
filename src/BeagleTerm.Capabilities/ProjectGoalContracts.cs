@@ -3,6 +3,25 @@ using System.Text.Json.Serialization;
 
 namespace BeagleTerm.Capabilities;
 
+/// <summary>The one rule for which projects' links can go from host to host.</summary>
+public static class GoalProjects
+{
+    /// <summary>
+    /// Whether a project's key means the same repository on every host. A repository without an origin and a folder are keyed by their
+    /// path, and so is one whose origin is a path or this very computer: two hosts can have different ones there.
+    /// </summary>
+    public static bool IsEverywhere(string project)
+    {
+        const string origin = "origin:";
+        if (!project.StartsWith(origin, StringComparison.Ordinal)) return false;
+        var address = project[origin.Length..];
+        var host = address.Split('/')[0];
+        if (host.Length == 0 || host[0] is '.' or '~' || host[^1] == ':' || address.Contains('\\')) return false;
+        var name = host.StartsWith('[') ? host[..(host.IndexOf(']') + 1)] : host.Split(':')[0];
+        return !(name is "localhost" or "[::1]" || name.StartsWith("127.", StringComparison.Ordinal));
+    }
+}
+
 /// <summary>
 /// JSON-RPC methods of the user's goals. Only a window, which is the user, changes one; an agent's terminal may suggest
 /// what a piece of work serves and no more. A host keeps its own copy and never speaks to another: the window carries what

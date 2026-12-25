@@ -99,7 +99,7 @@ public sealed class GoalRulesTests
     [InlineData("origin:[::1]:3000/acme/web", false)]
     [InlineData("repo:/work/web", false)]
     [InlineData("folder:/work/notes", false)]
-    public void AProjectNamedByAPath_IsNotTheSameOnEveryHost(string project, bool everywhere) => Assert.Equal(everywhere, GoalRules.IsEverywhere(project));
+    public void AProjectNamedByAPath_IsNotTheSameOnEveryHost(string project, bool everywhere) => Assert.Equal(everywhere, GoalProjects.IsEverywhere(project));
 
     [Fact]
     public void ACopyThatOthersWereMadeFrom_IsNotLost()

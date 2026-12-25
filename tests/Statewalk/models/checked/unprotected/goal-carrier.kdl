@@ -25,6 +25,7 @@ machine "Host" {
 
 machine "Change" {
     state "None" initial=#true terminal=#true observe="the user has changed nothing"
+    state "Asked" observe="this computer gave no answer in time; it may write the change yet"
     state "Made" terminal=#true observe="written on this computer"
     instance "change"
 
@@ -45,6 +46,20 @@ machine "Change" {
         move from="None" to="Made"
         roles "user"
         requires "host is Away" bound=#true
+    }
+    action "noAnswer" environment=#true description="the user changes a goal and no answer comes: whatever was read does not count" {
+        move from="None" to="Asked"
+        roles "user"
+        effect instance="comparison" from="ReadBefore" to="NotCompared"
+        effect instance="comparison" from="Compared" to="NotCompared"
+    }
+    action "writeLate" environment=#true description="this computer writes the change after all" {
+        move from="Asked" to="Made"
+        roles "window"
+    }
+    action "writeNever" environment=#true description="it comes to nothing" {
+        move from="Asked" to="None"
+        roles "window"
     }
 }
 

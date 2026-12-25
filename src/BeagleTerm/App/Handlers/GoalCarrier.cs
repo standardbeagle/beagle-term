@@ -14,6 +14,9 @@ internal sealed record GoalRecord(string Key, bool IsGoal, string Raw, JsonEleme
 {
     private static readonly string[] SaysTheSame = ["revision", "changedAt", "now", "nowAt"];
 
+    /// <summary>It can be kept on every host. A link of a project that is only one host's is refused by all others, so none of them lacks it.</summary>
+    public bool IsForEveryHost => IsGoal || (Text(Body, "project") is { } project && GoalProjects.IsEverywhere(project));
+
     public static IReadOnlyList<JsonElement> ListIn(JsonElement? answer, string name) =>
         answer is { ValueKind: JsonValueKind.Object } a && a.TryGetProperty(name, out var list) && list.ValueKind == JsonValueKind.Array
             ? [.. list.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.Object).Select(e => e.Clone())] : [];
@@ -76,6 +79,10 @@ internal sealed class GoalCarrier : IDisposable
         public EventSubscriptionTracker? Heard;
         /// <summary>It was compared with a host that is level with the rest, or is the first one here. What came after that is in its line.</summary>
         public bool Level;
+        /// <summary>Counts what no line of it can tell: a change without an answer, and a line given up. A comparison that began before the last one leaves the host not level.</summary>
+        public int Doubts;
+        /// <summary>The doubts of before its last <see cref="SettleAsync">empty merge</see>: what it was asked until then is written or never will be.</summary>
+        public int Settled;
         public bool Running;
         public bool Pausing;
         /// <summary>Its session server knows no goals, or keeps them in a newer file: left alone until it connects again.</summary>
@@ -152,7 +159,7 @@ internal sealed class GoalCarrier : IDisposable
     /// <summary>What was on its way may have arrived or not: the next comparison tells.</summary>
     private static void End(Lane lane)
     {
-        lane.Behind |= lane.Line.Count > 0 || lane.OnTheWay.Count > 0;
+        lane.Behind |= lane.Line.Values.Concat(lane.OnTheWay).Any(r => r.IsForEveryHost);
         lane.Connection?.Cancel();
         lane.Heard?.Dispose();
         (lane.Bridge, lane.Connection, lane.Heard, lane.Level, lane.Running, lane.Pausing) = (null, null, null, false, false, false);
@@ -167,8 +174,9 @@ internal sealed class GoalCarrier : IDisposable
         {
             var records = GoalRecord.Of(goals, links).ToList();
             if (records.Count == 0) return;
-            foreach (var away in _lanes.Values)
-                if (away.Bridge is null && !away.Unable && away.HostKey != hostKey) away.Behind = true;
+            if (records.Exists(r => r.IsForEveryHost))
+                foreach (var away in _lanes.Values)
+                    if (away.Bridge is null && !away.Unable && away.HostKey != hostKey) away.Behind = true;
             ToAllBut(hostKey, records);
         }
     }
@@ -179,7 +187,7 @@ internal sealed class GoalCarrier : IDisposable
         lock (_gate)
         {
             if (!_lanes.TryGetValue(hostKey, out var lane) || lane.Bridge is null) return;
-            lane.Level = false;
+            Doubt(lane);
             Start(lane);
         }
     }
@@ -188,7 +196,7 @@ internal sealed class GoalCarrier : IDisposable
     public IReadOnlyList<GoalHostBehind> Behind()
     {
         lock (_gate)
-            return [.. _lanes.Values.Where(l => !l.Unable && (l.Bridge is null ? l.Behind : l.Pausing && l.Line.Count > 0))
+            return [.. _lanes.Values.Where(l => !l.Unable && (l.Bridge is null ? l.Behind : l.Pausing && l.Line.Values.Any(r => r.IsForEveryHost)))
                 .OrderBy(l => l.HostKey, StringComparer.Ordinal).Select(l => new GoalHostBehind(l.HostKey, l.Label, l.Bridge is not null))];
     }
 
@@ -207,9 +215,16 @@ internal sealed class GoalCarrier : IDisposable
         if (lane.Line.Count > LongestLine)
         {
             lane.Line.Clear();
-            lane.Level = false;
+            Doubt(lane);
         }
         Start(lane);
+    }
+
+    /// <summary>It has to be compared again, also when a comparison is under way: that one may have read it before.</summary>
+    private static void Doubt(Lane lane)
+    {
+        lane.Doubts++;
+        lane.Level = false;
     }
 
     private void Start(Lane lane)
@@ -332,6 +347,7 @@ internal sealed class GoalCarrier : IDisposable
                 Lane? other;
                 ISessionBridge otherBridge;
                 CancellationToken otherGone;
+                int doubts, otherDoubts;
                 lock (_gate)
                 {
                     if (gone.IsCancellationRequested || lane.Level) return;
@@ -351,13 +367,16 @@ internal sealed class GoalCarrier : IDisposable
                     foreach (var one in _lanes.Values)
                         if (one != lane) foreach (var record in one.Line.Values.Concat(one.OnTheWay)) lane.Line.TryAdd((record.Key, record.Raw), record);
                     (otherBridge, otherGone) = (other.Bridge!, other.Connection!.Token);
+                    (doubts, otherDoubts) = (lane.Doubts, other.Doubts);
                 }
+                await SettleAsync(lane, bridge, doubts, gone).ConfigureAwait(false);
                 var here = await ReadAsync(bridge, gone).ConfigureAwait(false);
                 Dictionary<string, GoalRecord> there;
                 using (var both = CancellationTokenSource.CreateLinkedTokenSource(gone, otherGone))
                 {
                     try
                     {
+                        await SettleAsync(other, otherBridge, otherDoubts, both.Token).ConfigureAwait(false);
                         there = await ReadAsync(otherBridge, both.Token).ConfigureAwait(false);
                     }
                     catch (UnableException ex)
@@ -381,8 +400,10 @@ internal sealed class GoalCarrier : IDisposable
                     if (!ReferenceEquals(other.Bridge, otherBridge) || other.Unable) continue;
                     ToLine(lane, Differing(there, here));
                     ToAllBut(lane.HostKey, Differing(here, there));
-                    // Where the other was not level no one was: these two are now, and the rest are compared with them.
-                    lane.Level = other.Level = true;
+                    // Where the other was not level no one was: these two are now, and the rest are compared with them. One that came into doubt
+                    // since is compared again: its worker finds it not level.
+                    lane.Level = lane.Doubts == doubts;
+                    other.Level = other.Doubts == otherDoubts;
                     return;
                 }
             }
@@ -391,6 +412,17 @@ internal sealed class GoalCarrier : IDisposable
         {
             _comparing.Release();
         }
+    }
+
+    /// <summary>
+    /// A change that gave no answer in time may still wait there for git or GitHub and be written later, and a reading does not wait for it.
+    /// A merge does: a host makes the changes of one connection in the order they came. So an empty one is asked before the host is read.
+    /// </summary>
+    private async Task SettleAsync(Lane lane, ISessionBridge bridge, int doubts, CancellationToken gone)
+    {
+        lock (_gate) if (lane.Settled >= doubts) return;
+        await AskAsync(bridge, ProjectGoalCapabilityMethods.Merge, new() { ["goals"] = Array.Empty<object>(), ["links"] = Array.Empty<object>() }, gone).ConfigureAwait(false);
+        lock (_gate) lane.Settled = Math.Max(lane.Settled, doubts);
     }
 
     private static List<GoalRecord> Differing(Dictionary<string, GoalRecord> of, Dictionary<string, GoalRecord> from) =>

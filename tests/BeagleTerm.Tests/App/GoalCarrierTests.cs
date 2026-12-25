@@ -247,6 +247,69 @@ public sealed class GoalCarrierTests : IDisposable
         await Alike(_here, _cellar);
     }
 
+    /// <summary>Made without a word after both hosts were read: this comparison has not seen it, so it must not end the doubt.</summary>
+    [Fact]
+    public async Task AHostThatGaveNoWordDuringAComparison_IsComparedOnceMore()
+    {
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var goOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var here = Connect(_here);
+        here.OnDone = method =>
+        {
+            if (method != "goal.records") return Task.CompletedTask;
+            read.TrySetResult();
+            return goOn.Task;
+        };
+        Connect(_cellar);
+        await read.Task.WaitAsync(TestTimeouts.Hang);
+
+        _here.Goals.Create("Made without a word", null);
+        _carrier.Unsure(_here.Key);
+        goOn.SetResult();
+
+        await Until(() => Titles(_cellar).Length == 1, "the goal on the other host");
+        await Alike(_here, _cellar);
+    }
+
+    /// <summary>The window gave up on a change that still waits for git on its host, and is written after the window asks again.</summary>
+    [Fact]
+    public async Task AChangeWrittenAfterTheWindowGaveUpOnIt_IsWaitedFor_BeforeItsHostIsRead()
+    {
+        var here = Connect(_here);
+        var cellar = Connect(_cellar);
+        await Until(() => cellar.Count("goal.records") > 0, "the comparison");
+        var reads = here.Count("goal.records");
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // As the session server does: a merge waits for the changes that were asked before it, a reading does not.
+        here.OnAsked = method =>
+        {
+            if (method != "goal.merge") return Task.CompletedTask;
+            asked.TrySetResult();
+            return written.Task;
+        };
+        _carrier.Unsure(_here.Key);
+        await asked.Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(reads, here.Count("goal.records"));
+
+        _here.Goals.Create("Written late", null);
+        written.SetResult();
+        await Until(() => Titles(_cellar).Length == 1, "the goal on the other host");
+    }
+
+    [Fact]
+    public void ALinkThatOnlyMeansSomethingOnItsHost_LeavesNoHostBehind()
+    {
+        Connect(_here);
+        // Gone before there was anything to bring it.
+        Connect(_cellar).Drop();
+        var goal = _here.Goals.Create("Autumn harvest", null).Goals[0];
+        _carrier.Changed(_here, _here.Goals.Link(goal.Id, "repo:/w/orchard", "branch:pears") with { Goals = [] });
+        Assert.Empty(_carrier.Behind());
+        _carrier.Changed(_here, _here.Goals.Link(goal.Id, Shared, "branch:pears") with { Goals = [] });
+        Assert.Equal(_cellar.Key, Assert.Single(_carrier.Behind()).HostKey);
+    }
+
     [Fact]
     public async Task ACopyThatDoesNotHold_IsAnsweredWithTheOneThatDoes_AndThatGoesToTheOthers()
     {

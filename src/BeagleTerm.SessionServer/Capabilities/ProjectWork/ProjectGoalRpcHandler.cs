@@ -176,8 +176,8 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
         List<GoalNotMerged> unread = [];
         var goals = Records<Goal>(sentGoals, "id");
         var links = Records<GoalLink>(sentLinks, "project", "piece");
-        var here = links.Where(l => GoalRules.IsSound(l) && !GoalRules.IsEverywhere(l.Project)).ToList();
-        var merged = Store.Merge([.. goals.Where(GoalRules.IsSound)], [.. links.Where(l => GoalRules.IsSound(l) && GoalRules.IsEverywhere(l.Project))]);
+        var here = links.Where(l => GoalRules.IsSound(l) && !GoalProjects.IsEverywhere(l.Project)).ToList();
+        var merged = Store.Merge([.. goals.Where(GoalRules.IsSound)], [.. links.Where(l => GoalRules.IsSound(l) && GoalProjects.IsEverywhere(l.Project))]);
         return merged with
         {
             Refused = [.. merged.Refused,

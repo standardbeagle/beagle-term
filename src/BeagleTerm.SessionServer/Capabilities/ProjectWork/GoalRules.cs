@@ -102,21 +102,6 @@ internal static class GoalRules
         && IsNamed(l.Version, l.Past) && IsSound(l.More);
 
     /// <summary>
-    /// Whether a project's key means the same repository on every host. A repository without an origin and a folder are keyed by their
-    /// path, and so is one whose origin is a path or this very computer: two hosts can have different ones there.
-    /// </summary>
-    public static bool IsEverywhere(string project)
-    {
-        const string origin = "origin:";
-        if (!project.StartsWith(origin, StringComparison.Ordinal)) return false;
-        var address = project[origin.Length..];
-        var host = address.Split('/')[0];
-        if (host.Length == 0 || host[0] is '.' or '~' || host[^1] == ':' || address.Contains('\\')) return false;
-        var name = host.StartsWith('[') ? host[..(host.IndexOf(']') + 1)] : host.Split(':')[0];
-        return !(name is "localhost" or "[::1]" || name.StartsWith("127.", StringComparison.Ordinal));
-    }
-
-    /// <summary>
     /// Whether a record's time is further ahead of this host's clock than clocks that are merely off. The user's next choice for a piece
     /// is made later than all there are, so one at the end of time would let none follow.
     /// </summary>
