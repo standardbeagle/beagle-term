@@ -41,7 +41,9 @@
   let reading = $state(false);
   let destroyed = false;
 
+  /** Not `disabled` while it reads: that would take the keyboard off the button, back to the start of the window. */
   async function readAgain() {
+    if (reading) return;
     reading = true;
     try { await onRefresh?.(); } finally { if (!destroyed) reading = false; }
   }
@@ -68,7 +70,7 @@
       {#each sources as s (s.id)}
         <li data-state={s.state}><i class="mark" aria-hidden="true"></i><span><span class="plan-sr">{SOURCE_STATE[s.state]}</span>{s.label}{colonBefore(s.text)} {s.text}</span></li>
       {/each}
-      {#if onRefresh}<li><button type="button" class="plan-link" disabled={reading} onclick={readAgain}>{reading ? 'Reading' : 'Read again'}</button></li>{/if}
+      {#if onRefresh}<li><button type="button" class="plan-link" aria-disabled={reading} onclick={readAgain}>{reading ? 'Reading' : 'Read again'}</button></li>{/if}
     </ul>
   {/if}
 {/snippet}

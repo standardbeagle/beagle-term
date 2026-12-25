@@ -68,14 +68,32 @@ public sealed class ProjectPlanMessageHandlerTests
     }
 
     [Fact]
-    public async Task AHostThatIsNotUp_IsLeftOut_AndOneThatFails_SaysNothingOfWhy()
+    public async Task AHostThatIsNotConnected_IsNamed_AndOneThatFails_SaysNothingOfWhy()
     {
         var rig = new Rig(remoteIsUp: false);
         rig.Local.Throws = new InvalidOperationException("secret detail");
         var (_, payload) = await rig.SendAsync("plan:overview", "{}");
+        var hosts = payload.GetProperty("hosts");
+        Assert.Equal(2, hosts.GetArrayLength());
+        Assert.Equal("The host could not be asked", hosts[0].GetProperty("error").GetString());
+        Assert.False(hosts[0].GetProperty("unsupported").GetBoolean());
+        Assert.False(hosts[0].GetProperty("away").GetBoolean());
+        // Left out, its projects would vanish from the page as if they were finished.
+        Assert.Equal(rig.RemoteKey, hosts[1].GetProperty("hostKey").GetString());
+        Assert.Equal("The host is not connected", hosts[1].GetProperty("error").GetString());
+        Assert.True(hosts[1].GetProperty("away").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, hosts[1].GetProperty("result").ValueKind);
+        Assert.Empty(rig.Remote.Requests);
+    }
+
+    [Fact]
+    public async Task AQuestionToOneHostThatIsNotConnected_SaysThat()
+    {
+        var rig = new Rig(remoteIsUp: false);
+        var (_, payload) = await rig.SendAsync("plan:backlog", $$"""{"hostKey":"{{rig.RemoteKey}}","move":{"id":"a","position":"top"}}""");
         var host = Assert.Single(payload.GetProperty("hosts").EnumerateArray());
-        Assert.Equal("The host could not be asked", host.GetProperty("error").GetString());
-        Assert.False(host.GetProperty("unsupported").GetBoolean());
+        Assert.True(host.GetProperty("away").GetBoolean());
+        Assert.Empty(rig.Local.Requests);
     }
 
     [Fact]

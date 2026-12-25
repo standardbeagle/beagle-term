@@ -143,6 +143,7 @@ describe('an account', () => {
   const [claude, spare, codex, gemini] = mergeAccounts(scenes.busyLine().accounts);
   it('says what is left and when it ends, with the refill of the limit that ends it', () => {
     expect(accountNote(claude, NOW)).toBe('23% left');
+    expect(accountNote(claude, NOW, true)).toBe('This PC: 23% left');
     expect(accountWhen(claude, NOW)).toEqual({ main: 'Empty 15:50 to 18:20', basis: "at today's pace, refills tomorrow 07:20", tone: 'trouble' });
     expect(accountWhen(spare, NOW).basis).toBe("at today's pace, refills Sat 15:20");
     expect(accountWhen(codex, NOW).main).toBe('Refills Fri 15:20');

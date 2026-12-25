@@ -7,7 +7,7 @@ import { count, dateText } from './formats.svelte';
 import { onHost } from './plan-overview';
 import { capitalized, joined, plural } from './plan-words';
 import {
-  ageText, bestRead, mergePieces, OLD_AFTER_MS, piecesFrom, plannedWords, resumesWords, spanText, whenText, type FromHost, type PlanAttentionItem, type PlanLine, type PlanMachine, type PlanPiece,
+  ageText, bestRead, distinctTotal, from, mergePieces, OLD_AFTER_MS, piecesFrom, plannedWords, resumesWords, spanText, whenText, type FromHost, type PlanAttentionItem, type PlanLine, type PlanMachine, type PlanPiece,
   type PlanProject, type PlanTone, type WhenWords
 } from './project-plan';
 import { windowKeyOf } from './rail-projects';
@@ -16,18 +16,19 @@ import type { ProjectCheckTrend, ProjectCounts, ProjectTerminal, ProjectView } f
 
 // ---- several hosts, one project ---------------------------------------------------------------------------------------------
 
-export interface ProjectWork { github: GitHubWork; tasks: TrackedTasks; usual: WorkResult['usual']; pieces: PlanPiece[]; piecesTotal: number; terminalsNotPlaced: number }
+export interface ProjectWork { github: GitHubWork; tasks: TrackedTasks; usual: WorkResult['usual']; pieces: PlanPiece[]; piecesTotal: number; /** `piecesTotal` is only the least there is. */ piecesLeast: boolean; terminalsNotPlaced: number }
 
 /** Null until a host has answered. GitHub and the tracker are one for all hosts, so the best read of them is shown. */
 export function mergeWork(hosts: PlanHost<WorkResult>[]): ProjectWork | null {
   const ok = hosts.filter((h): h is PlanHost<WorkResult> & { result: WorkResult } => h.result !== null);
   if (ok.length === 0) return null;
-  const lists = ok.map((h) => piecesFrom(h.result.pieces, { hostKey: h.hostKey, hostLabel: hostLabelOf(h.hostKey, h.label) }));
+  const lists = ok.map((h) => piecesFrom(h.result.pieces, from(h)));
   const pieces = mergePieces(lists);
   const github = bestRead(ok, (h) => h.result.github).result;
+  const total = distinctTotal(ok.map((h) => h.result), pieces.length);
   return {
     github: github.github, tasks: bestRead(ok, (h) => h.result.tasks).result.tasks, usual: github.usual ?? ok.find((h) => h.result.usual)?.result.usual ?? null, pieces,
-    piecesTotal: ok.reduce((n, h) => n + h.result.piecesTotal, 0) - (lists.flat().length - pieces.length),
+    piecesTotal: total.n, piecesLeast: total.least,
     terminalsNotPlaced: ok.reduce((n, h) => n + h.result.terminalsNotPlaced, 0)
   };
 }
