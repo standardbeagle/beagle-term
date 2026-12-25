@@ -49,8 +49,9 @@ internal static class SharedFile
     }
 
     /// <summary>An append handle that lets readers in (and does not mind one already there).</summary>
+    /// <remarks>Unbuffered: a buffer keeps what the disk refused, and <c>SetLength</c> writes it again before it cuts, so the refused part could not be taken back.</remarks>
     public static FileStream OpenAppend(string path) =>
-        Retry(() => new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read | FileShare.Delete));
+        Retry(() => new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read | FileShare.Delete, bufferSize: 0));
 
     /// <summary><c>File.Move(source, dest, overwrite: true)</c>, outlasting a handle briefly open on either.</summary>
     /// <remarks>

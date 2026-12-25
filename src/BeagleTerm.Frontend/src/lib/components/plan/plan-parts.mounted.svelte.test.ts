@@ -33,7 +33,7 @@ import { PLAN_PAGES, type PlanPageProps } from './pages';
 import { PLAN_PAGES_HERE, planView } from '$lib/stores/plan-view.svelte';
 import type { WorkStage } from '$lib/types/project-plan';
 
-const overviewPage = PLAN_PAGES.overview;
+const { overview: overviewPage, days: daysPage } = PLAN_PAGES;
 let host: HTMLElement;
 let mounted: Array<Record<string, unknown>> = [];
 const text = (html: string) => createRawSnippet(() => ({ render: () => html }));
@@ -52,6 +52,7 @@ afterEach(async () => {
   mounted = [];
   planView.close();
   PLAN_PAGES.overview = overviewPage;
+  PLAN_PAGES.days = daysPage;
   host.remove();
 });
 
@@ -150,6 +151,7 @@ describe('the host', () => {
   });
 
   it('gives it to the desktop when what had it is gone', async () => {
+    delete PLAN_PAGES.days;
     const opener = document.body.appendChild(document.createElement('button'));
     opener.focus();
     show(PlanHost, {});
