@@ -47,9 +47,14 @@ internal static partial class SavedLines
         return string.Join("\r\n", lines);
     }
 
+    /// <summary>What stands where a lent value was (<see cref="Secrets.SecretRedactor.RedactRows"/>): the value is gone, and a name is no credential.</summary>
+    [GeneratedRegex("\u2039secret:[^\u203a\\s]{1,128}\u203a", RegexOptions.CultureInvariant)]
+    private static partial Regex TakenOut();
+
     /// <summary>Whether a line, or a command, may not be kept.</summary>
     internal static bool HoldsCredential(string line)
     {
+        line = TakenOut().Replace(line, " ");
         try { return ScreenRedactor.HoldsCredential(line) || AnsweredPrompt().IsMatch(line); }
         // Nobody knows, so it is not kept.
         catch (RegexMatchTimeoutException) { return true; }

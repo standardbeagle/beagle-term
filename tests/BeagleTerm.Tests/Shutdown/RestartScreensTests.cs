@@ -502,6 +502,14 @@ public sealed class RestartScreensTests : IDisposable
         Assert.Equal("key=\u2039secret:API_KEY\u203a end", kept);
     }
 
+    [Theory]
+    [InlineData("curl -H key=\u2039secret:API_KEY\u203a host", false)]
+    [InlineData("password=\u2039secret:API_KEY\u203a", false)]
+    [InlineData("password=\u2039secret:API_KEY\u203a token=another-value-1", true)]
+    [InlineData("password=\u2039secret:API_KEY\u203aanother-value-1", true)]
+    public void TheMarkOfAValueTakenOut_IsNoCredential_AndHidesNone(string line, bool holds) =>
+        Assert.Equal(holds, SavedLines.HoldsCredential(line));
+
     [Fact]
     public void WithoutRoomForTheRecord_FilesNothingLeadsTo_AreStillDeleted()
     {
