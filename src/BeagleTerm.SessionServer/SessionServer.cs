@@ -2488,8 +2488,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("operation", () => _operationHandler.CleanupClient(client.Id));
         RunCleanupStep("check", () => _checkHandler.CleanupClient(client.Id));
         RunCleanupStep("events", () => _eventHandler.CleanupClient(client.Id));
-        RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));
         RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
+        // After "desktop", which takes a window off the list of those that can be asked: what this gives back goes to another.
+        RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));
         RunCleanupStep("msg", () => _messageHandler.CleanupClient(client.Id));
         RunCleanupStep("provenance", () => _provenanceHandler.CleanupClient(client.Id));
         RunCleanupStep("smartcd", () => _smartCdHandler.CleanupClient(client.Id));
