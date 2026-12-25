@@ -57,6 +57,70 @@ public sealed record WorkPiece(
     [JsonPropertyName("finish"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WorkFinish? Finish { get; init; }
     /// <summary>How far it is, and what it is doing there.</summary>
     [JsonPropertyName("stage"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WorkStage? Stage { get; init; }
+    /// <summary>Whether it is late; null for work that has not begun, and for work that is merged.</summary>
+    [JsonPropertyName("late"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WorkLate? Late { get; init; }
+    /// <summary>The goal the user put it under.</summary>
+    [JsonPropertyName("goal"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WorkGoal? Goal { get; init; }
+    /// <summary>
+    /// The last choice of a goal for it, by its version, which <c>goal.link</c> and <c>goal.unlink</c> take back as <c>seen</c>. There
+    /// too where the choice was to have none, or where its goal is deleted or not here yet; null where nobody chose.
+    /// </summary>
+    [JsonPropertyName("goalChoice"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? GoalChoice { get; init; }
+    /// <summary>The goals agents suggested for it, which the user has not answered.</summary>
+    [JsonPropertyName("suggestions")] public IReadOnlyList<GoalSuggestion> Suggestions { get; init; } = [];
+}
+
+public static class WorkLateStates
+{
+    public const string Late = "late";
+    public const string InTime = "in-time";
+    /// <summary>It has no date, and <see cref="WorkLate.Missing"/> is not there to measure it by.</summary>
+    public const string NoBasis = "no-basis";
+}
+
+/// <summary>What a piece without a basis lacks. Where it lacks both, the merged ones are named.</summary>
+public static class WorkLateGaps
+{
+    /// <summary>Fewer than 3 merged pull requests can say what is usual here.</summary>
+    public const string TooFewMerged = "too-few-merged";
+    /// <summary>Its first commit is not known: it has none yet, it is on no branch of its own, or it could not be read.</summary>
+    public const string StartUnknown = "start-unknown";
+    /// <summary>Its first commit is read behind the answer, so a later ask knows more.</summary>
+    public const string StartNotRead = "start-not-read";
+}
+
+/// <summary>What a piece is measured by.</summary>
+public static class WorkLateBases
+{
+    /// <summary>The day of its open goal, else the earliest date of the milestones of the open issues it closes.</summary>
+    public const string Date = "date";
+    /// <summary>The time in which 8 in 10 of the repository's merged pull requests were done.</summary>
+    public const string Usual = "usual";
+}
+
+/// <summary>Whether a piece is late, decided by the daemon for every view. It alone never makes a piece the user's.</summary>
+/// <param name="By">Null without a basis.</param>
+/// <param name="LimitAt">It is late from here on, epoch ms: the end of its date's day for the reader, or its start plus the usual time.</param>
+/// <param name="Samples">By <c>usual</c>: how many merged pull requests it rests on.</param>
+/// <param name="Milestone">By <c>date</c>: whose date it is, where that is not its goal's.</param>
+/// <param name="Missing">Without a basis: what is missing (<see cref="WorkLateGaps"/>).</param>
+/// <param name="WaitedMs">
+/// How long, at least, an agent on it has waited for the user while it was on this branch. It is part of the time it has been open and is not taken off,
+/// since the merged ones waited too. Null where that is not known: no agent of this host is on it, or it waited before anybody saw which branch it was on.
+/// </param>
+/// <param name="Goal">By <c>date</c>: the goal whose day it is.</param>
+public sealed record WorkLate(
+    [property: JsonPropertyName("state")] string State,
+    [property: JsonPropertyName("by"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? By = null,
+    [property: JsonPropertyName("limitAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? LimitAt = null,
+    [property: JsonPropertyName("samples"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Samples = null,
+    [property: JsonPropertyName("milestone"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Milestone = null,
+    [property: JsonPropertyName("missing"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Missing = null,
+    [property: JsonPropertyName("waitedMs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? WaitedMs = null,
+    [property: JsonPropertyName("goal"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Goal = null)
+{
+    /// <summary>It closes more issues than were read (<see cref="WorkPiece.IssuesMore"/>): one of the others may have an earlier date.</summary>
+    [JsonPropertyName("ofThoseRead"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool OfThoseRead { get; init; }
 }
 
 public static class WorkFinishStates

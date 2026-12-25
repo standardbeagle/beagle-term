@@ -72,16 +72,20 @@ project's open pull requests, open issues and recently merged pull requests on G
   has a login for that host.
 - **One read per repository, shared.** An answer up to 60 seconds old is given as it is. After that a conditional
   request asks whether any pull request or issue changed, which costs nothing when none did. The lists are read again
-  when one did, while a check or the merge queue is under way or a pull request just changed has no checks yet, and at
-  least every 5 minutes. A finished check that is run again changes no pull request, so it can show its old result for
+  when one did, while a check or the merge queue is under way (unless it is `stalled`) or a pull request just changed has
+  no checks yet, and at least every 5 minutes. A finished check that is run again changes no pull request, so it can show its old result for
   up to 5 minutes: `readAt` is the age of the checks.
 - **`refresh`** is answered by a read that started after it was asked, so a push made just before it is in the answer
   ([model](../states/shared-read-refresh.md)).
-- **Your hourly GitHub allowance stays yours.** One read costs 4 of its 5000 points; the question whether anything
+- **Your hourly GitHub allowance stays yours.** One read costs about 4 of its 5000 points, and 4 more for each further 100
+  open pull requests; the question whether anything
   changed has an allowance of its own. Below 1000 left of either, reading pauses until GitHub fills it up
   (`rate-limited`, with `resumesAt`), for `refresh` too.
-- **Limits:** the 50 pull requests and 50 issues changed last, and the 50 merged pull requests changed last, in the
-  order they were merged. The totals count all of them. A fork's project shows the fork's own pull requests, not the ones it opened in the original repository.
+- **Limits:** the 350 open pull requests changed last, the 50 issues changed last, and the 50 merged pull requests changed
+  last, in the order they were merged. Open pull requests past the first 50 are marked `brief`: their labels and the names
+  of their checks are not read. They are read at most every 10 minutes, for `refresh` too, so one that was closed can be
+  listed that much longer. Where some of them could not be read, the next read comes within 3 minutes. A pull request that
+  was read before `github.readAt` has a `readAt` of its own, in `project.attention` too. The totals count all of them. A fork's project shows the fork's own pull requests, not the ones it opened in the original repository.
 
 `github.state` is `ok`, `not-github`, `not-installed`, `not-signed-in`, `not-found`, `rate-limited` or `error`, and
 `github.text` says what to do about it. A read that fails keeps the lists of the last good one: `readAt` is when they
@@ -127,11 +131,39 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
   `work.db` for the 5,000 last seen. An agent that changes branch and back within one turn is not noticed.
 - `finish` says when a piece's pull request is likely to merge. It is measured, on the repository's last 50 merged pull
   requests: of those that took longer to merge than this one has been open (from the first commit, or from the opening
-  where a rebase dated the commit later), half had merged by `halfBy`
+  where that was earlier), half had merged by `halfBy`
   and 8 in 10 by `mostBy`. That includes the time they waited for people, and assumes this one merges at all. `state` is
   `estimated`, `longer-than-usual` (fewer than 3 took longer than this one already has) or `no-basis` (fewer than 3 merged,
   or its first commit is not known). Work without a pull request has no `finish`. `usual` is the repository's own measure.
+- `late` says whether a piece is late, decided in `Capabilities/ProjectWork/LateWork.cs` for every view. `state` is
+  `late`, `in-time` or `no-basis`; `limitAt` is the moment from which it is late. Its own date comes first (`by` is
+  `date`): the day of the open goal it is under (`goal` names it), else the earliest milestone date of the open issues it
+  closes, late once that day is over for the reader. Without
+  one (`usual`) it is late when it has been open longer than 8 in 10 of the merged ones took, on `samples` of them; it
+  is measured from its first commit, without a pull request too: there it is the branch's first commit that is not on
+  `origin`'s default branch, read from the repository on the host and not fetched. A branch made from another unmerged
+  one is measured from that one's first commit until it has a pull request. A commit counts from its author date, or from its
+  commit date where that is earlier or the only one: a rebase commits everything anew and leaves the author date. So it is
+  for branches, pull requests and the merged ones they are compared with. One that was picked from old work brings its old
+  date with it. `no-basis` names what is `missing`:
+  `too-few-merged` (fewer than 3), `start-unknown` (no commit yet, no branch of its own, or it could not be read) or
+  `start-not-read` (it is read behind the answer, so a later ask knows). `ofThoseRead` says that it closes more issues than
+  the 20 that are read, so an earlier date may be missing.
+  Only work that has not begun and work that is merged have no `late`; a merge is known from the last 50, and
+  after that from `work.db`, which keeps when each branch was last merged for the last 5,000 branches this host read. A
+  branch name used again after its merge is measured from its first commit that came after it, and a pull request opened
+  from it from that merge at the earliest, for `finish` too: after a squash merge the branch still has its old commits.
+  `waitedMs` is
+  how long, at least, an agent on it has waited for the user. It is said beside the verdict and not taken off, because
+  the merged ones waited too. Only waiting that was seen on this branch counts: where a terminal stands is noted when its
+  agent takes a prompt, when a turn ends and when an answer lists it. It is left out where nothing is known: no agent of
+  this host is on the piece, it waited before anybody saw where, or its folder is slow and only said earlier where it
+  stood. A thread that rested goes on from what it had waited. Being late alone does not put anything in `needsYou`.
 - `issuesMore` marks a piece whose pull request closes more issues than the 20 that are read.
+- `terminalsNotPlaced` counts the terminals whose folder did not answer within 2 seconds (a network drive that hangs). They
+  are in no piece, and one of them may be at work here. Only the first answer waits for such a folder; the next ones do
+  not, until it has answered. What it says late places its terminals for 2 minutes, on a branch they may have left since, so
+  that is not kept as a sighting.
 - Terminals and backlog items are those of the host that answers, so a piece without a terminal may have one elsewhere.
   At most 200 pieces are listed; `piecesTotal` counts them all.
 
@@ -166,8 +198,118 @@ terminal that has it in hand. Without one, nobody on this host has.
 - For one project GitHub is read as for `project.work`. For the whole host the answer holds what was read before.
   `readAt` on a pull request is how old the statement is, and `projectsNotRead` counts the projects that were never read
   or whose last read failed.
-- Longest waiting first, at most 200 in each list; the totals count all.
+- Longest waiting first, at most 200 in each list; the totals count all. `forAgentsAtLeast` says that more pull requests are
+  open than were read, so there may be more. `terminalsNotPlaced` is as in `project.work`.
+- For one project, `needsYou` holds what stands in it and what waits in a terminal that is on one of its pieces, even
+  after that terminal moved elsewhere. Such a wait is counted in both projects, and once for the host.
 - **Missing:** a permission question inside a chat panel (`/acp`, `/copilot`) is known only to the window that shows it.
+
+## What the user works towards: goals
+
+A goal is a title and, if the user wants, a day (`dueOn`). It is not tied to a project: any piece of work of any project
+can be under it, and a piece is under one goal at most. `project.work` and `project.overview` name it on the piece
+(`goal`), beside what agents suggested (`suggestions`). `project.goals {project?, deleted?}` lists them with their pieces.
+
+**The user sets goals, agents suggest.** `goal.create`, `edit`, `delete`, `restore`, `link`, `unlink`, `take`, `refuse` and
+`merge` are for the window on the user's own computer, which is that window to every host it is connected to. A phone and a
+connection that ever showed a terminal's token are refused with `window-only`, whatever they claim. `goal.suggest` needs that token, and the suggestion carries the terminal it proves. `bctl project goals` and
+`bctl project suggest-goal`, and the MCP tools `project_goals` and `project_goal_suggest`, are all an agent has.
+
+- **A suggestion interrupts nobody.** It is shown with its piece and is not in `needsYou`. One the user refused is not taken
+  again for that piece. 200 can wait, 20 of one terminal; the next is refused and says so. One for work that
+  is gone or merged is not shown and does not count, and putting the piece under the goal by hand answers it.
+- **A host keeps 5000 suggestions**, the refused ones among them. The one that was refused longest ago makes room for a new one,
+  and after the refused ones an open one that is older than 30 days and for work that is gone or merged, where all of its project
+  could be read. Work can look gone for a while, as during a rebase. One that waits for the user never makes room.
+- **A piece keeps its goal** where something proves it is the same work: a branch that gets a pull request, a backlog item
+  that starts on a branch, also after the item is cleared. A goal put on a terminal without a branch of its own stays with
+  that terminal, and does not follow when the terminal goes to a branch: whether it made that branch for this work or went to
+  one that was there is not known. The user puts the branch under the goal then.
+- **Nothing is changed that the user did not see.** `goal.edit`, `delete` and `restore` take the `revision` that was shown;
+  `link` and `unlink` take `seen`, the choice that was shown for the piece (`goalChoice` in `project.work`, `choice` in
+  `project.goals`), null where there was none.
+  `take` puts the suggestion's piece under a goal, so it takes `seen` too. When it is another by now the answer is `changed`,
+  with the `goal` or `link` as it is.
+- **`goal.edit` always takes `dueOn`**, null for no day, and refuses without it: many writers leave out what is null, and the
+  old day would stay. A `title` or `state` that is left out stays.
+- **A day is over when it is over for the reader**, in the time zone the window passed on, and in the host's own only when
+  none ever was. `overdue` and `late` both follow from that one decision. A goal that is done holds no work to its day.
+- **Kept in `goals.db`** in the daemon's data directory. No goal and no choice goes by age or size. A change is saved or refused with a
+  `reason` (`not-saved`, `full`, `changed`, `deleted`, `newer`), and a file that cannot be read is said (`store` and `text` in a
+  list, `not-read` elsewhere), never shown as no goals. A host keeps 1000 goals, 10,000 with the deleted ones, and the goals of
+  20,000 pieces. No room is made for these by itself: at the limit a deleted goal can be restored under a new title, and pieces that have or
+  had a goal can still be changed. A deleted goal can be restored, and has its pieces again.
+
+**On several hosts** each keeps a copy, and the window carries changes with `goal.merge`: goals and links, 200 records in a
+call. A host that was away catches up with `goal.records`, whose `next` says that there is more and is passed back as
+`after`. What holds then ([model](../states/goal-copies.md)):
+
+- **The higher `revision` wins**, which counts the changes, then the later `changedAt`. So the last change in time need not hold: a
+  goal renamed twice on one host while it was deleted once on another comes back.
+- **What the user chose and a merge replaced is kept** in `goal.history` on the host that held it: a goal's by `id`, a piece's links by
+  `project` (its key) and `piece`, the last 20 of each (`kept`). A copy that was only older is not in there: every change has a
+  `version` and names the 20 before it (`past`). One that is further behind is kept once more than needed.
+- A deleted goal and a piece taken off its goal stay as records, so an old copy brings neither back. A link whose goal has not arrived
+  is kept and shown once it has.
+- **Links of a project without a shared address stay on their host** (`one-host` in `refused`). A repository without an origin, one whose
+  origin is a path or this very computer, and a folder are known by their path, and another host can have other work there. An origin
+  through a name of the user's own SSH configuration cannot be told from a shared one.
+- **What a newer BeagleTerm wrote in a record** and this one does not know is kept and sent on, up to 4000 characters; a record with
+  more is refused. One this build cannot read at all is named in `refused`, and the others in the call are taken.
+- **A time far in the future is refused**: more than 30 days ahead of the host's clock. The next choice for a piece is made later than
+  all before it, so one at the end of time would let none follow. A goal that was made while this host's clock was that far ahead
+  gets a true time with the user's next change to it, and goes to the other hosts then. An earlier choice for a piece goes with the next one
+  for it. When it was made is not known, so it counts as older than any other: its `changedAt` is on the first day of 1970, which a view
+  shows as not known.
+
+## Every project at once: `project.overview`
+
+`project.overview {refresh?}` answers for every project of the host: its counts, its pieces of work with their stage, and
+the piece likely to merge next. `bctl project overview` and the `project_overview` MCP tool show it. It holds
+`project.attention`'s answer for the same moment, and each project's "needs you" is counted from that.
+
+- **It never waits.** It answers from the reads `project.work` holds, and reads what is old behind the answer: after a
+  minute where something is under way, after five elsewhere, two repositories at a time, those under way first and then the
+  longest unread. `refresh` has it look at all of them again. A repository read within the last minute is then only asked
+  whether anything changed, and a check that was run again is no change. When nobody asks, nothing is read.
+- **It leaves GitHub's allowance to those who wait.** Behind an answer, a repository that did not change is read again after
+  an hour, or after 3 minutes while a check or the merge queue is under way. Where nothing moves there, that becomes 10
+  minutes, and an hour once it is `stalled`. All of it may cost 1000 points an hour, and nothing once fewer than 2000 are
+  left. A repository that was read within the hour leaves a quarter of the 1000 to the others, and one in which nothing
+  changed for up to 6 hours leaves half, so the busy ones do not take it all. What is held back stays as it was,
+  `rate-limited` with its `readAt` and `resumesAt`, and `project.work` still reads it.
+- **`reading`** counts the projects a later ask knows more about. That includes the first commits of branches
+  without a pull request, which git on the host names: four are read at a time behind the answer, one for each working tree,
+  each again after a minute, and a folder that hangs is given up after 10 seconds. A view asks again until it is 0
+  ([model](../states/project-overview-reads.md)).
+- **Unknown is not zero.** A count whose source was never read is null, and `github` and `tasks` say why, or how old it is.
+  `counts.atLeast` names the counts that are only the least there is, because the project has more than one read goes
+  through. It can name `piecesTotal` too.
+- **`late`** in the counts is null where none of the pieces could be judged.
+- **`next`** is the first piece in the merge queue, whether or not a time can be measured for it, else the one with the
+  earliest measured estimate that nothing holds up.
+- At most 200 projects with 12 pieces each, and about 1 MB of pieces; the totals count all, and `attention` and `reading` are
+  about all of them.
+
+**The stage of a piece** (`stage`, in `project.work` too) is decided in `Capabilities/ProjectWork/WorkStages.cs`. `at` is the
+step it stands at: `task`, `branch`, `pull-request`, `checks` or `merge`. `done` holds the earlier steps something proves.
+`state` is the first of these that is true:
+
+| `state` | When |
+|---|---|
+| `waits-for-user` | One of its terminals is in `needsYou` |
+| `in-merge-queue` | Its pull request is in the merge queue, by a read less than 15 minutes old |
+| `working` | An agent works on it, or the backlog is starting one |
+| `checks-failed`, `changes-requested`, `conflicts`, `passed` | What its pull request is stuck on, as in `forAgents` |
+| `checks-running`, `draft` | What its pull request says; checks run only by a read less than 15 minutes old |
+| `stalled` | Its checks or the merge queue were under way, and each read found them the same for an hour while all of them waited for their start, or for six hours where one had started or it is in the merge queue: GitHub ends a job on its own machines after six. `since` is the first of those reads. Reads 15 minutes or more apart do not count as one stretch |
+| `idle` | Its agent is there and does nothing |
+| `open` | A pull request without checks or a verdict |
+| `queued` | In the backlog, not started |
+| `resting` | Nothing says that anybody is at it |
+
+`since` is there only where something says since when. `unattended` marks a piece nobody is on, for which nothing runs, and
+which has not changed for a day; one that waits in the backlog is not.
 
 ## Prompts: `turn.report`
 

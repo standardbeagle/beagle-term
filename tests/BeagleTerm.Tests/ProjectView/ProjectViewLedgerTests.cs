@@ -43,6 +43,26 @@ public sealed class ProjectViewLedgerTests
     }
 
     [Fact]
+    public void ActivityLedger_NumbersEachTimeItsTotalsBeginAtZero()
+    {
+        var ledger = new ActivityLedger();
+        ledger.Observe("p", ActivityClassifier.NeedsInput, null, T0);
+        ledger.Observe("p", ActivityClassifier.NeedsInput, null, T0.AddSeconds(10));
+        var before = ledger.Get("p")!;
+
+        ledger.Retain(new HashSet<string>());
+        ledger.Observe("p", ActivityClassifier.NeedsInput, null, T0.AddSeconds(20));
+        var woken = ledger.Get("p")!;
+        Assert.Equal((10_000, 0), (before.NeedsInputMs, woken.NeedsInputMs));
+        Assert.True(woken.Start > before.Start);
+        ledger.Observe("p", ActivityClassifier.Idle, null, T0.AddSeconds(21));
+        Assert.Equal(woken.Start, ledger.Get("p")!.Start);
+
+        ledger.Restore("p", ActivityClassifier.Idle, T0, null, T0.AddSeconds(22));
+        Assert.True(ledger.Get("p")!.Start > woken.Start);
+    }
+
+    [Fact]
     public void TurnLedger_PromptFilesStop_AndANewPromptSupersedesAnOpenTurn()
     {
         var turns = new TurnLedger();

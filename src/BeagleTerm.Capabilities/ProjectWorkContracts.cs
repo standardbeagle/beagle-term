@@ -46,6 +46,10 @@ public sealed record ProjectWorkResponse(
     [JsonPropertyName("pieces")] public IReadOnlyList<WorkPiece> Pieces { get; init; } = [];
     /// <summary>Null where too few merged pull requests were read to measure one.</summary>
     [JsonPropertyName("usual"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public UsualTime? Usual { get; init; }
+    /// <summary>Why the pieces are shown without their goals; null when these could be read.</summary>
+    [JsonPropertyName("goalsText"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? GoalsText { get; init; }
+    /// <summary>Live terminals of this host whose folder did not answer in time: one of them may be at work here.</summary>
+    [JsonPropertyName("terminalsNotPlaced"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int TerminalsNotPlaced { get; init; }
 }
 
 /// <summary>How long the repository's last merged pull requests took from first commit (or opening, where that was earlier) to merge, waiting for people included.</summary>
@@ -77,12 +81,13 @@ public static class GitHubWorkStates
 /// <summary>
 /// A repository's work. <see cref="State"/> is the last attempt; the lists are the last read that succeeded, from
 /// <see cref="ReadAt"/>, so a state other than <c>ok</c> with a <see cref="ReadAt"/> is old work shown as such, and
-/// without one there is nothing to show. Lists are the most recently updated first, empty and never null, and hold at
-/// most 50; the totals say how many there are. <see cref="Merged"/> holds the 50 merged ones changed last, the last merged first.
+/// without one there is nothing to show. Lists are the most recently updated first and never null. <see cref="PullRequests"/>
+/// holds at most 350, those past the 50 most recently updated in brief (<see cref="GitHubPullRequest.Brief"/>) and up to 10 minutes older, and
+/// <see cref="Issues"/> at most 50; the totals say how many there are. <see cref="Merged"/> holds the 50 merged ones changed last, the last merged first.
 /// </summary>
 /// <param name="Text">What the state means in plain words; null when <c>ok</c>.</param>
 /// <param name="Repo"><c>owner/name</c>, on <paramref name="Host"/>; null without a GitHub repository.</param>
-/// <param name="ReadAt">When the lists were read (epoch ms): the time to show for checks.</param>
+/// <param name="ReadAt">When the lists were read (epoch ms): the time to show for checks, except those of a pull request with a <see cref="GitHubPullRequest.ReadAt"/> of its own.</param>
 /// <param name="CheckedAt">When GitHub last said no pull request or issue had changed since; never before <paramref name="ReadAt"/>.</param>
 /// <param name="Partial">GitHub left out something it would not show this login.</param>
 public sealed record GitHubWork(
@@ -111,7 +116,8 @@ public sealed record GitHubWork(
 /// <param name="Review"><c>approved</c>, <c>changes-requested</c>, <c>required</c>, or null where no review is asked for.</param>
 /// <param name="Closes">The issues GitHub closes when it merges, some of them in other repositories; at most 20.</param>
 /// <param name="ClosesTotal">How many it closes in all.</param>
-/// <param name="FirstCommitAt">When its first commit was made; null where GitHub did not say.</param>
+/// <param name="FirstCommitAt">When its first commit was made, by its author date, or by its commit date where that is earlier; null where GitHub did not say.</param>
+/// <param name="Brief">Its labels and the names of its checks were not read.</param>
 public sealed record GitHubPullRequest(
     [property: JsonPropertyName("number")] int Number,
     [property: JsonPropertyName("title")] string Title,
@@ -130,7 +136,14 @@ public sealed record GitHubPullRequest(
     [property: JsonPropertyName("mergeQueue"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GitHubMergeQueuePlace? MergeQueue,
     [property: JsonPropertyName("closes")] IReadOnlyList<GitHubIssueRef> Closes,
     [property: JsonPropertyName("closesTotal")] int ClosesTotal = 0,
-    [property: JsonPropertyName("firstCommitAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? FirstCommitAt = null);
+    [property: JsonPropertyName("firstCommitAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? FirstCommitAt = null,
+    [property: JsonPropertyName("brief"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Brief = false)
+{
+    /// <summary>When it was read (epoch ms), where that is earlier than <see cref="GitHubWork.ReadAt"/>: those past the first 50 are read less often, and one that could not be read again keeps its age.</summary>
+    [JsonPropertyName("readAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? ReadAt { get; init; }
+    /// <summary>Since when every read found its checks and its place in the merge queue the same, while they were under way; the daemon's own, not in an answer.</summary>
+    [JsonIgnore] public long? StillSince { get; init; }
+}
 
 /// <summary>
 /// The checks of a pull request's last commit. <see cref="State"/>: <c>none</c>, <c>failed</c>, <c>running</c> (none failed,
@@ -147,6 +160,9 @@ public sealed record GitHubChecks(
     [property: JsonPropertyName("failedNames")] IReadOnlyList<string> FailedNames,
     [property: JsonPropertyName("runningNames")] IReadOnlyList<string> RunningNames)
 {
+    /// <summary>How many of <see cref="Running"/> have started, as far as GitHub says; the daemon's own, not in an answer.</summary>
+    [JsonIgnore] public int InProgress { get; init; }
+
     public static GitHubChecks None { get; } = new("none", 0, 0, 0, 0, 0, [], []);
 }
 
@@ -157,10 +173,13 @@ public sealed record GitHubMergeQueuePlace(
     [property: JsonPropertyName("since")] long Since,
     [property: JsonPropertyName("estimatedMs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? EstimatedMs);
 
+/// <summary>An issue a pull request closes. <see cref="Milestone"/> and <see cref="DueAt"/> are its milestone's, null once the issue is closed.</summary>
 public sealed record GitHubIssueRef(
     [property: JsonPropertyName("number")] int Number,
     [property: JsonPropertyName("title")] string Title,
-    [property: JsonPropertyName("url")] string Url);
+    [property: JsonPropertyName("url")] string Url,
+    [property: JsonPropertyName("milestone"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Milestone = null,
+    [property: JsonPropertyName("dueAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? DueAt = null);
 
 /// <summary>An open issue. <see cref="Milestone"/> and <see cref="DueAt"/> are its milestone's.</summary>
 public sealed record GitHubIssue(

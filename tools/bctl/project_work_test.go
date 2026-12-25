@@ -138,3 +138,15 @@ func TestProjectWorkMCPToolIsListedAndRequiresAProject(t *testing.T) {
 	}
 	t.Fatal("bctl mcp does not list project_work")
 }
+
+func TestProjectWork_SaysWhichPullRequestsWereReadBefore(t *testing.T) {
+	reply := strings.Replace(projectWorkOK, `"number":12,`, `"number":12,"readAt":1000,`, 1)
+	if reply == projectWorkOK {
+		t.Fatal("the reply has no pull request 12")
+	}
+	c := &fakeCaller{answers: map[string][]string{"project.work": {reply}}}
+	_, out, _ := runProjectTest(t, c, false, "work", "web")
+	if strings.Count(out, ", read ") != 1 || !strings.Contains(out, "those that say when they were read only 10 minutes after that") {
+		t.Errorf("one pull request is older than the others:\n%s", out)
+	}
+}

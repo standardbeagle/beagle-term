@@ -29,6 +29,9 @@ internal sealed partial class ProcessRpcHandler
 
     internal ClaudeThreadRests ThreadRestsForTest => _rests;
 
+    /// <summary>The threads that rest, or are on their way into it or out: each runs again under the same id.</summary>
+    internal IReadOnlyCollection<string> RestingThreads() => _rests.ChatIds();
+
     /// <summary>Runs where a thread's CLI is about to be started again; what it throws is that start's failure.</summary>
     internal Action? BeforeWakeSpawnForTest { get; set; }
 
