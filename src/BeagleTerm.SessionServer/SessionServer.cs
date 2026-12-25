@@ -1078,7 +1078,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             // Not terminals, cut off all the same: PowerShell commands still running, and agent chats.
             () => [.. _smHandler.RunningWork(), .. _acpHandler.LiveChats()],
             // What a live upgrade would hand over: the plan waits for nothing that keeps running (LiveUpgradeReadiness).
-            ReadinessForLiveUpgrade, _hostNotices.Shutdown), ledger: ledger);
+            ReadinessForLiveUpgrade, _hostNotices.Shutdown, () => KeepWhatIsCutOff()), ledger: ledger);
         // A plan lives only in its daemon's memory: a shutdown notice an earlier daemon left behind is about one that is over.
         _hostNotices.ClearStale();
         _shutdownHandler = new Shutdown.ShutdownRpcHandler(_shutdown);
@@ -1779,6 +1779,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             catch (Exception ex) { ServerLog.Log($"signal: ledger not recorded: {ex.GetType().Name}"); }
         }
         SaveState();
+        // Last: it is the largest, and the sender may not wait.
+        KeepWhatIsCutOff();
     }
 
     /// <summary>
@@ -2135,6 +2137,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         SaveState();
         // Whatever is still running is cut off by this stop: recorded so the next daemon brings it back.
         _shutdown.RecordAtFinalStop();
+        // After what a stop must save, and after the answer: the caller waits only so long for that.
+        KeepWhatIsCutOff();
 
         var notification = JsonRpcProtocol.SerializeNotification("server.shuttingDown", new
         {
@@ -2965,6 +2969,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
         // Save state for crash recovery before tearing down
         RunDisposeStep("save-state", SaveState);
+        RunDisposeStep("screens", () => KeepWhatIsCutOff());
 
         // Dispose all sessions (kills PTY processes)
         RunDisposeStep("sessions", _sessionHandler.DisposeAll);

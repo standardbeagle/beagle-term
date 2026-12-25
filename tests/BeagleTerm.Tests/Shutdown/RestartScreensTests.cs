@@ -376,6 +376,86 @@ public sealed class RestartScreensTests : IDisposable
         Assert.Equal(PolicyAnswer.Unreadable, OrganizationPolicy.Read("x", () => "0", () => 1));
     }
 
+    /// <summary>SIMULATED: the test's folder is called memory; <see cref="WhetherAFolderIsInMemory_IsReadOffItsMount"/> has the real rule.</summary>
+    [SkippableFact]
+    public void AKeyInMemory_OpensTheLinesForTheNextServer_AndGoesWhenTheyAreTurnedOff()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Windows has a key of its own");
+        var runtime = Directory.CreateDirectory(_temp.File("runtime")).FullName;
+        RestartScreens Linux() => new(Dir, _temp.File("l.json"), new MemoryKeyProtector(runtime, _ => true), () => PolicyAnswer.None, _time);
+        string[] Keys() => Directory.GetFiles(Path.Combine(runtime, MemoryKeyProtector.FolderName));
+        var screens = Linux();
+        Assert.True(screens.Begin());
+        Assert.True(screens.State.UntilRestart);
+        screens.Save("p-1", Marker, 1);
+        Assert.Equal(Marker, Linux().Load("p-1"));
+        if (!OperatingSystem.IsWindows()) Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Assert.Single(Keys())));
+        Assert.All(Directory.GetFiles(Dir), f => Assert.EndsWith(RestartScreens.Extension, f));
+
+        File.Delete(Assert.Single(Keys()));
+        Assert.Null(Linux().Load("p-1"));
+
+        Linux().Set(false);
+        Assert.Empty(Keys());
+
+        // A server that can save nothing still deletes what one before it saved, once that is turned off.
+        Linux().Set(true);
+        Assert.True(screens.Begin());
+        screens.Save("p-2", Marker, 1);
+        Assert.NotEmpty(Files);
+        File.WriteAllText(_temp.File("l.json"), """{"On":false}""");
+        Assert.False(new RestartScreens(Dir, _temp.File("l.json"), null, () => PolicyAnswer.None, _time).Begin());
+        Assert.Empty(Files);
+        Assert.False(new RestartScreens(Dir, _temp.File("l.json"), new MemoryKeyProtector(runtime, _ => false), () => PolicyAnswer.None, _time).State.Supported);
+        Assert.False(new MemoryKeyProtector(null, _ => true).IsOsProtected);
+    }
+
+    [Theory]
+    [InlineData("/run/user/1000", true)]
+    [InlineData("/run/user/1000/beagle-term-keys", true)]
+    [InlineData("/run/user/10001", false)]
+    [InlineData("/home/me", false)]
+    [InlineData("/tmp/over", false)]
+    [InlineData("/with space/x", true)]
+    public void WhetherAFolderIsInMemory_IsReadOffItsMount(string path, bool expected) =>
+        Assert.Equal(expected, MemoryKeyProtector.IsInMemory(path, """
+            22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+            30 22 0:25 / /tmp rw shared:5 - tmpfs tmpfs rw
+            31 30 0:26 / /tmp/over rw - tmpfs tmpfs rw
+            32 30 8:2 / /tmp/over rw - ext4 /dev/sdb rw
+            40 22 0:30 / /run/user/1000 rw,nosuid shared:9 master:2 - tmpfs tmpfs rw,size=1k
+            41 22 0:31 / /with\040space rw - tmpfs tmpfs rw
+            """));
+
+    [Fact]
+    public void TheLastCommand_IsKeptWithTheLines_AlsoWhenItsOutputPushedItOut_AndNotOnceTheyAreCleared()
+    {
+        var screens = Saved(text: "bash-5.2$ make all\nbuilding");
+        Assert.Equal("make all", Server().Read("p-1")!.Command);
+        var output = string.Join('\n', Enumerable.Range(0, 600).Select(i => $"line {i}"));
+        screens.Save("p-1", output, 2, running: true);
+        Assert.Equal("make all", Server().Read("p-1")!.Command);
+        screens.Save("p-1", "bash-5.2$ ", 1);
+        Assert.Contains("line 599", Server().Load("p-1"), StringComparison.Ordinal);
+        screens.Save("p-1", "bash-5.2$ ", 3);
+        Assert.Null(Server().Read("p-1")!.Command);
+    }
+
+    [Fact]
+    public void ATerminalOnlyTheLedgerNames_KeepsItsLines()
+    {
+        Saved();
+        File.SetLastWriteTimeUtc(Assert.Single(Files), DateTime.UtcNow.AddHours(-1));
+        new ShutdownLedger(_temp.File(ShutdownLedger.FileName), "old").Record(ShutdownPlanner.ActionReplace,
+            [new LedgerTerminal("p-1", "idle", null, "bash") { PlainShell = true }, new LedgerTerminal("p-2", "working", null, "make")]);
+        var named = new ShutdownLedger(_temp.File(ShutdownLedger.FileName), "new").ShellsToOpenAgain();
+        Assert.Equal(["p-1"], named);
+        Server().Sweep(named.ToHashSet(), []);
+        Assert.Single(Files);
+        Server().Sweep(new HashSet<string>(), []);
+        Assert.Empty(Files);
+    }
+
     [SkippableFact]
     public void OnWindows_TheKeyIsProtectedForThisUser()
     {

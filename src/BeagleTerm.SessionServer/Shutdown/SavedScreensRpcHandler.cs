@@ -41,6 +41,6 @@ internal sealed class SavedScreensRpcHandler : RpcHandlerBase
     private object Wire(bool kept)
     {
         var state = _screens().State;
-        return new { supported = state.Supported, on = state.On, why = state.Why, kept };
+        return new { supported = state.Supported, on = state.On, why = state.Why, untilRestart = state.UntilRestart, kept };
     }
 }

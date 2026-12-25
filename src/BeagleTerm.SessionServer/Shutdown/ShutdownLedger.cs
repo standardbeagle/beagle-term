@@ -963,6 +963,13 @@ internal sealed class ShutdownLedger
                 .OrderBy(e => e.Value.RecordedAt).Select(e => Decide(e.Key, e.Value)).ToList();
     }
 
+    /// <summary>The terminals an earlier server cut off that open again as a shell: what they showed is still wanted (<see cref="RestartScreens"/>).</summary>
+    public IReadOnlyCollection<string> ShellsToOpenAgain()
+    {
+        lock (_gate)
+            return [.. Load().Where(e => e.Value.Cut != _instanceId && Decide(e.Key, e.Value).Back == ComesBack.Shell).Select(e => e.Key)];
+    }
+
     /// <summary>These operations were announced as cut off; a later server says so when asked, without announcing it again.</summary>
     public void Told(IEnumerable<string> processIds)
     {

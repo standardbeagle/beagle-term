@@ -9,7 +9,7 @@
   import SettingRow from './kit/SettingRow.svelte';
   import Switch from './kit/Switch.svelte';
 
-  type Answer = { supported?: boolean; on?: boolean; why?: string | null; kept?: boolean };
+  type Answer = { supported?: boolean; on?: boolean; why?: string | null; untilRestart?: boolean; kept?: boolean };
   let answer = $state<Answer | null>(null);
   let notice = $state<string | null>(null);
 
@@ -17,7 +17,7 @@
     !answer?.why ? null
       : answer.why === 'organization' ? 'Turned off by your organization.'
       : answer.why === 'policy-unreadable' ? "Off: your organization's setting can't be read."
-      : answer.why === 'no-key' ? "Off: Windows can't open the key that protects the saved lines."
+      : answer.why === 'no-key' ? "Off: this computer can't open the key that protects the saved lines."
       : "Off: the saved choice can't be read. Set it again."
   );
   /** Only a choice of the user's own can be changed here. */
@@ -38,8 +38,8 @@
 </script>
 
 {#snippet desc()}
-  Shows them again above a terminal that is reopened after your computer restarts. The last 500 lines are kept on this
-  computer, encrypted for your Windows account, and deleted when you close the terminal, or a few minutes after you type
+  Shows them again above a terminal that is reopened after an update{answer?.untilRestart ? '' : ' or a restart of your computer'}.
+  The last 500 lines are kept on this computer, encrypted{answer?.untilRestart ? ' with a key that is gone when the computer restarts' : ' for your account'}, and deleted when you close the terminal, or a few minutes after you type
   "exit". Turning this off deletes them all. An older BeagleTerm version doesn't delete them, so turn this off before you go
   back to one.
   {#if why}<strong>{why}</strong>{/if}

@@ -46,6 +46,12 @@ describe('saving the last lines of each terminal', () => {
     expect(theSwitch()).toBeNull();
   });
 
+  it('says how long the lines can be read', async () => {
+    await show({ supported: true, on: true, why: null, untilRestart: true });
+    expect(document.body.textContent).toContain('a key that is gone when the computer restarts');
+    expect(document.body.textContent).not.toContain('or a restart of your computer');
+  });
+
   it('is not shown where nothing is saved', async () => {
     await show({ supported: false, on: false, why: null });
     expect(document.body.textContent?.trim()).toBe('');

@@ -14,7 +14,11 @@ public sealed partial class SessionServer
     /// <summary>What the timer uses. Test seam (<see cref="OnlyWhenSomethingChangesForTests"/>).</summary>
     private TimeSpan _restartRecordInterval = RestartRecordInterval;
 
+    /// <summary>What a stop spends on the screens, at most: whoever stops this server waits only so long. The passes saved the rest within the last minute.</summary>
+    internal static readonly TimeSpan ScreensAtStop = TimeSpan.FromSeconds(1);
+
     private RestartRecord _restartRecord = null!;
+    private ShutdownLedger? _restartLedger;
     private RestartScreens _restartScreens = null!;
     private SavedScreensRpcHandler _savedScreensHandler = null!;
     private Timer? _restartRecordTimer;
@@ -31,12 +35,13 @@ public sealed partial class SessionServer
 
     private void WireRestartRecord(ShutdownLedger ledger)
     {
+        _restartLedger = ledger;
         _restartRecord = RestartRecord.In(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, ledgerHas: id => ledger.Peek(id) is { ComputerRestarted: false },
             isLive: id => _processHandler.TryGetLiveProcess(id, out _),
             mayRun: id => LeftRunning is var left && (left.Unnamed || left.StillRunning.Contains(id)));
         _processHandler.RestartRecord = _smHandler.RestartRecord = _restartRecord;
         SetRestartScreens(RestartScreens.In(_isolatedStateRoot is { } root ? Path.Combine(root, "screens") : BeagleTermPaths.ScreensDirectory,
-            _isolatedStateRoot ?? BeagleTermPaths.DataDirectory));
+            _isolatedStateRoot ?? BeagleTermPaths.DataDirectory, forTests: _isolatedStateRoot is not null));
         _savedScreensHandler = new(() => _restartScreens);
         _processHandler.RestartFactsChanged = RestartFactsChanged;
         _processHandler.ClosedByUser = ForgetForRestart;
@@ -85,6 +90,8 @@ public sealed partial class SessionServer
     {
         if (RestartRecordStands || _processHandler.TileStarts.IsContinuing(id)) return;
         foreach (var gone in _restartRecord.ForgetLost(id)) _restartScreens.Delete(gone);
+        // One that an update ended may be in the ledger alone.
+        if (!_processHandler.TryGetLiveProcess(id, out _) && _restartLedger?.Peek(id) is not null) _restartScreens.Delete(id);
     }
 
     /// <summary>One pass over what runs here. Never throws, and never logs what it read.</summary>
@@ -124,7 +131,8 @@ public sealed partial class SessionServer
             // The record first: it is small, and the screens can take long. Then again if a terminal now has a screen of its own.
             var leadsTo = _restartRecord.Write(running, _restartScreens.Has);
             if (SaveScreens(changed) && !RestartRecordStands) leadsTo = _restartRecord.Write(running, _restartScreens.Has);
-            if (leadsTo is not null && !RestartRecordStands) _restartScreens.Sweep(leadsTo, running.Keys);
+            if (leadsTo is not null && !RestartRecordStands)
+                _restartScreens.Sweep(leadsTo.Concat(_restartLedger?.ShellsToOpenAgain() ?? []).ToHashSet(StringComparer.Ordinal), running.Keys);
         }
         catch (Exception ex) { ServerLog.Log($"restart-record: the pass failed ({ex.GetType().Name})"); }
         finally { Monitor.Exit(_restartRecordPass); }
@@ -141,7 +149,7 @@ public sealed partial class SessionServer
             {
                 var had = _restartScreens.Has(p.Id);
                 // Its lock is held while the lines are read, and not while they are encrypted and written.
-                if (p.Pump.TryPastRows(PastText.MaxLines) is { } past) _restartScreens.Save(p.Id, past.Rows, past.Revision);
+                if (p.Pump.TryPastRows(PastText.MaxLines) is { } past) _restartScreens.Save(p.Id, past.Rows, past.Revision, p.ProgramInFront() is not null);
                 first |= !had && _restartScreens.Has(p.Id);
             }
             catch (Exception ex) { ServerLog.Log($"restart-record: the screen of {Short(p.Id)} was not read ({ex.GetType().Name})"); }
@@ -149,10 +157,46 @@ public sealed partial class SessionServer
         return first;
     }
 
+    /// <summary>
+    /// This server is about to end its terminals (a stop, an update): what each plain shell shows now is saved for the one that
+    /// opens in its place. After the ledger, which says what comes back at all. Bounded, and never throws.
+    /// </summary>
+    /// <param name="moved">Terminals a live upgrade hands on: nothing ends them.</param>
+    private void KeepWhatIsCutOff(IReadOnlySet<string>? moved = null)
+    {
+        if (HandedOver) return;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        // Beside a pass, that pass could forget that the user closed a terminal whose screen is in hand here. One that is stuck is not waited for.
+        var alone = Monitor.TryEnter(_restartRecordPass, ScreensAtStop / 4);
+        try
+        {
+            if (!_restartScreens.Begin()) return;
+            var late = 0;
+            foreach (var p in _processHandler.LiveProcesses())
+            {
+                if (p.IsReadOnly || !p.HasScreen || moved?.Contains(p.Id) == true || !PlainShell.Is(p.Model.Command, p.Model.Args) || IsOnAnotherComputer(p)) continue;
+                // A stop comes by here more than once.
+                if (_restartScreens.IsSaved(p.Id, p.Pump.ScreenRevision)) continue;
+                if (sw.Elapsed > ScreensAtStop) { late++; continue; }
+                try
+                {
+                    if (p.Pump.TryPastRows(PastText.MaxLines) is { } past) _restartScreens.Save(p.Id, past.Rows, past.Revision, p.ProgramInFront() is not null);
+                }
+                catch (Exception ex) { ServerLog.Log($"restart-screens: the screen of {Short(p.Id)} was not read ({ex.GetType().Name})"); }
+            }
+            if (late > 0) ServerLog.Log($"restart-screens: no time for {late} terminal(s) at the stop; what the last pass saved of them stands");
+        }
+        catch (Exception ex) { ServerLog.Log($"restart-screens: not saved at the stop ({ex.GetType().Name})"); }
+        finally { if (alone) Monitor.Exit(_restartRecordPass); }
+    }
+
+    /// <summary>Its shell is on another computer, which this one's restart does not end; and its folder is not one of ours.</summary>
+    private bool IsOnAnotherComputer(ManagedProcess p) =>
+        ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault()?.ConnectionKind == nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote);
+
     private RestartEntry? RestartEntryOf(ManagedProcess p)
     {
-        // Its shell is on another computer, which this one's restart does not end; and its folder is not one of ours.
-        if (ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault()?.ConnectionKind == nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote)) return null;
+        if (IsOnAnotherComputer(p)) return null;
         var (conversation, resume) = ConversationIn(p);
         var front = p.ProgramInFront();
         // Run again as it was typed, an agent starts another conversation: what is offered is the one it had.

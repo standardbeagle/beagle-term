@@ -1,5 +1,5 @@
 // The last lines of a terminal, encrypted in one file (RestartScreens), and shown above the terminal that is opened in its
-// place after a restart. The user may close that terminal at any time, and the power may go again at any time.
+// place after a restart or an update. The user may close that terminal at any time, and the power may go again at any time.
 //
 // Safety: until the user closes it, the old file or the new one is there (`never-neither`): the old one goes only after the new
 // terminal has its own file and the record on disk leads to that. When the user closes it both are gone, and a pass that had
@@ -9,6 +9,8 @@
 // The unprotected variants: unprotected/restart-screen.kdl deletes the old file when it is shown, and loses the lines in a
 // power cut; unprotected/restart-screen-closed.kdl writes without looking, and leaves lines of a closed terminal on disk;
 // unprotected/restart-screen-dismissed.kdl deletes the old file on a late dismissal, and leaves the new terminal without any.
+// An update of BeagleTerm ends a plain shell too. Then the shutdown ledger names it, at times alone, and its file stays for that.
+// unprotected/restart-screen-ledger.kdl asks only the record, and the next server deletes the lines before the shell is opened.
 // Checked only: RestartScreensTests drives the files and the record, RestartRecordServerTests a server that reopens a shell.
 model "restart-screen"
 fixture "one-terminal-across-restarts"
@@ -17,7 +19,7 @@ actor "daemon" role="daemon"
 actor "user" role="user"
 
 machine "Terminal" {
-    state "Lost" initial=#true terminal=#true observe="no server runs it; the restart record leads to its saved lines" description="The computer restarted."
+    state "Lost" initial=#true terminal=#true observe="no server runs it; the restart record or the shutdown ledger leads to its saved lines" description="The computer restarted, or an update of BeagleTerm ended it."
     state "Shown" observe="the old lines are on the new terminal's screen; the record still names the lost one" description="Between showing them and writing the record."
     state "Open" terminal=#true observe="the record names the new terminal" description="The user has the terminal back, with its old lines above."
     state "Closed" terminal=#true observe="the user closed it" description="Nothing of it is kept."
@@ -31,20 +33,37 @@ machine "Terminal" {
         move from="Shown" to="Open"
         roles "daemon"
         effect instance="r" from="Lost" to="NewShowsOld"
+        effect instance="r" from="Nothing" to="NewShowsOld"
+        effect instance="l" from="Names" to="Silent"
+    }
+    action "endByUpdate" description="a stop or an update ends the shell; the ledger names it first, then its screen is saved if there is time (KeepWhatIsCutOff)" {
+        move from="Open" to="Lost"
+        roles "daemon"
+        effect instance="l" from="Silent" to="Names"
+        effect instance="new" from="Saved" to="None"
+        effect instance="old" from="Deleted" to="Kept"
+        effect instance="r" from="New" to="Lost"
+        effect instance="r" from="NewShowsOld" to="Lost"
+        effect instance="p" from="Holding" to="Idle"
     }
     action "restartWhileShown" environment=#true description="a power cut before the record was written" {
         move from="Shown" to="Lost"
         roles "daemon"
         effect instance="p" from="Holding" to="Idle"
     }
-    action "restartWhileOpen" environment=#true description="a power cut later" {
+    action "restartWhileOpen" environment=#true description="a power cut later: the terminal is now the lost one, and the file that shows it is the old one" {
         move from="Open" to="Lost"
         roles "daemon"
+        effect instance="new" from="Saved" to="None"
+        effect instance="old" from="Deleted" to="Kept"
+        effect instance="r" from="New" to="Lost"
+        effect instance="r" from="NewShowsOld" to="Lost"
         effect instance="p" from="Holding" to="Idle"
     }
     action "dismiss" description="the user dismisses the lost terminal (ForgetLostForRestart). Only while the record names it as lost and nobody is opening it again" {
         move from="Lost" to="Closed"
         roles "user"
+        effect instance="l" from="Names" to="Silent"
         effect instance="r" from="Lost" to="Nothing"
         effect instance="r" from="NewShowsOld" to="Nothing"
         effect instance="r" from="New" to="Nothing"
@@ -74,6 +93,17 @@ machine "Record" {
         requires "t is Open" bound=#true
         requires "new is Saved" bound=#true
     }
+    action "neverNamed" description="the update came before a pass had written the terminal down, or its server's part of the file went: the ledger alone names it" {
+        move from="Lost" to="Nothing"
+        roles "daemon"
+        requires "l is Names" bound=#true
+    }
+}
+
+machine "Ledger" {
+    state "Silent" initial=#true terminal=#true observe="shutdown-ledger.json does not name the terminal" description="No update ended it, or it was opened again."
+    state "Names" terminal=#true observe="shutdown-ledger.json names it, to be opened as a shell" description="An update ended it and nobody has opened it again."
+    instance "l"
 }
 
 machine "OldFile" {
@@ -85,6 +115,12 @@ machine "OldFile" {
         move from="Kept" to="Deleted"
         roles "daemon"
         requires "r is New" bound=#true
+    }
+    action "sweepUnnamed" description="the next server deletes a file that neither the record nor the ledger leads to (ShutdownLedger.ShellsToOpenAgain)" {
+        move from="Kept" to="Deleted"
+        roles "daemon"
+        requires "r is Nothing" bound=#true
+        requires "not (l is Names)" bound=#true
     }
 }
 

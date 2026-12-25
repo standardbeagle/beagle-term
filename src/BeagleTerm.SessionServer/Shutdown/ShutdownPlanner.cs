@@ -97,6 +97,9 @@ internal interface IShutdownHost
     /// </summary>
     Task FinalStopAsync(string reason, CancellationToken ct);
 
+    /// <summary>The terminals are about to be ended: what they show is saved for the ones opened in their place. Bounded, never throws.</summary>
+    void KeepScreens() { }
+
     /// <summary>
     /// The plan's notice for the user, in the host's own queue (<see cref="Posts.HostNotices"/>): said when the plan begins
     /// and when it changes, taken back when it ends. The daemon decides what the notice is; the window only renders it.
@@ -946,6 +949,9 @@ internal sealed class ShutdownPlanner : IDisposable
             }
         }
         catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: ledger not settled: {ex.GetType().Name}"); }
+        // Before anyone is told: a replacer ends this server on that word. A stop saves them in its final step, and a live upgrade
+        // those of what it does not hand over.
+        if (plan is { Action: ActionReplace, Live: false }) _host.KeepScreens();
         var data = new { id = plan.Id, action = plan.Action, reason = plan.Reason, trigger, instanceId = SessionServer.InstanceId };
         _host.Emit(ProceedingEvent, data);
         _host.NotifyClients(ProceedingEvent, data);

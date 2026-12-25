@@ -736,6 +736,7 @@ public sealed partial class SessionServer
                     if (IsEnding) throw new OperationCanceledException(Stopping);
                     _shutdown.RecordForHandover(moved);
                 }
+                KeepWhatIsCutOff(moved);
 
                 // The successor reads the file next and writes it from here on, unless this fails.
                 notSaved = BacklogNotSaved;

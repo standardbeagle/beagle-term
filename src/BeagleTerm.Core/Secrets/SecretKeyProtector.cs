@@ -18,6 +18,9 @@ internal interface ISecretKeyProtector
 
     /// <summary>Loads the vault key, creating and storing a new one the first time.</summary>
     byte[] LoadOrCreateKey(string vaultDirectory);
+
+    /// <summary>Deletes a key that is kept outside <paramref name="directory"/>: who empties the folder does not find it there.</summary>
+    void DeleteKey(string directory) { }
 }
 
 internal static class SecretKeyProtectors

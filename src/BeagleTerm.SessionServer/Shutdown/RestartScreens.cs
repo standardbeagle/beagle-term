@@ -9,12 +9,16 @@ namespace BeagleTerm.SessionServer.Shutdown;
 
 /// <summary>What Settings shows of the switch. <paramref name="Why"/> it is off although the user left it on, or null.</summary>
 /// <param name="Supported">False where the operating system does not protect the key: nothing is ever saved here.</param>
-internal sealed record SavedScreensState(bool Supported, bool On, string? Why);
+/// <param name="UntilRestart">The key is only in memory: a restart of the computer makes what was saved unreadable.</param>
+internal sealed record SavedScreensState(bool Supported, bool On, string? Why, bool UntilRestart = false);
+
+/// <summary>What a terminal showed, and the command its shell was given last, when it could be told (<see cref="LastCommand"/>).</summary>
+internal sealed record SavedScreen(string Rows, string? Command);
 
 /// <summary>
 /// The last lines of each terminal, encrypted, for the one that is reopened in its place after a restart
 /// (docs/design/windows-local-persistence.md §6.1). One file a terminal, under a key of its own that Windows protects for this
-/// user (DPAPI). Where the operating system does not protect the key, or it cannot be opened, nothing is saved: a terminal's
+/// user (DPAPI), or that Linux keeps in memory only (<see cref="MemoryKeyProtector"/>). Where the operating system does not protect the key, or it cannot be opened, nothing is saved: a terminal's
 /// screen can hold anything that was ever printed, so there is no plain form of it.
 /// <para>
 /// A file lives as long as the <see cref="RestartRecord"/> leads to it (<see cref="Sweep"/>), and goes at once when the user
@@ -43,6 +47,9 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
 
     private static readonly byte[] Magic = "BTS1"u8.ToArray();
     private const int NonceBytes = 12, TagBytes = 16;
+    /// <summary>Between the last command and the lines: <see cref="PastText.Clean"/> leaves none in either.</summary>
+    private const char CommandEnd = '\0';
+    private const int MaxCommandBytes = 4 * (LastCommand.MaxChars + 2);
 
     private readonly object _gate = new();
     private readonly TimeProvider _time = time ?? TimeProvider.System;
@@ -53,6 +60,8 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     private readonly Dictionary<string, (long Revision, long At, byte[]? Lines)> _saved = new(StringComparer.Ordinal);
     /// <summary>Closed by the user while a pass had their screen in hand.</summary>
     private readonly HashSet<string> _closed = new(StringComparer.Ordinal);
+    /// <summary>The last command read off each terminal, for when its output has pushed it out of the lines that are kept.</summary>
+    private readonly Dictionary<string, string?> _commands = new(StringComparer.Ordinal);
     private readonly HashSet<string> _said = new(StringComparer.Ordinal);
     private byte[]? _key;
     /// <summary>Which key <see cref="_saved"/> was written under.</summary>
@@ -67,9 +76,10 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
 
     private sealed record Setting(bool On);
 
-    /// <summary>For this server: Windows' protection, or none.</summary>
-    internal static RestartScreens In(string directory, string dataDirectory) => new(directory, Path.Combine(dataDirectory, SettingsFileName),
-        OperatingSystem.IsWindows() ? new DpapiKeyProtector(KeyFileName) : null, () => OrganizationPolicy.Read(PolicyValue));
+    /// <summary>For this server: Windows' protection, Linux' memory, or none.</summary>
+    /// <param name="forTests">A test's server leaves no key in the user's runtime folder.</param>
+    internal static RestartScreens In(string directory, string dataDirectory, bool forTests = false) => new(directory, Path.Combine(dataDirectory, SettingsFileName),
+        OperatingSystem.IsWindows() ? new DpapiKeyProtector(KeyFileName) : OperatingSystem.IsLinux() && !forTests ? MemoryKeyProtector.ForThisUser() : null, () => OrganizationPolicy.Read(PolicyValue));
 
     public SavedScreensState State
     {
@@ -87,7 +97,7 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
                     PolicyAnswer.Unreadable => PolicyUnreadable,
                     _ => _settingUnreadable ? SettingUnreadable : on && _keyFailed ? NoKey : null,
                 };
-                return new(true, on && why is null, why);
+                return new(true, on && why is null, why, UntilRestart: _protector is MemoryKeyProtector);
             }
         }
     }
@@ -120,10 +130,10 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     {
         lock (_gate)
         {
-            if (_protector is null) return false;
             AskPolicyLocked();
             AskAgainLocked();
             var on = OnLocked();
+            // Also where this server could save nothing: one before it may have.
             if (_policy == PolicyAnswer.Off || !on && !_settingUnreadable) DeleteAllLocked();
             if (!MaySaveLocked()) return false;
             ForgetWhatIsGoneLocked();
@@ -139,19 +149,31 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
                 || was.Revision != revision && _time.GetElapsedTime(was.At) >= Interval);
     }
 
+    /// <summary>What the terminal shows now is what was saved.</summary>
+    public bool IsSaved(string id, long revision) { lock (_gate) return _saved.TryGetValue(id, out var was) && was.Revision == revision; }
+
     /// <summary>This server wrote the terminal's own file, so no earlier one stands for it any more.</summary>
     public bool Has(string id) { lock (_gate) return _saved.ContainsKey(id); }
 
-    public void Save(string id, string rows, long revision)
+    /// <param name="running">A program runs in front of the terminal's shell (<see cref="LastCommand.In"/>).</param>
+    public void Save(string id, string rows, long revision, bool running = false)
     {
         // Values lent to this server: what the stream's redaction could not see whole, because a colour or a line's end split it.
         var set = _secrets();
         var text = PastText.Clean(rows, kept => SecretRedactor.RedactRows(set, kept));
-        var lines = text.Length == 0 ? null : SHA256.HashData(Encoding.UTF8.GetBytes(text));
+        var (found, command) = LastCommand.In(text, running);
         lock (_gate)
         {
             if (!MaySaveLocked() || _closed.Contains(id)) return;
-            if (lines is not null && _saved.TryGetValue(id, out var was) && was.Lines is { } same && same.AsSpan().SequenceEqual(lines))
+            // A stop reads the screens beside a pass that is under way: the older reading does not replace the newer one.
+            if (_saved.TryGetValue(id, out var was) && was.Revision > revision) return;
+            if (found) _commands[id] = command;
+            // Lines are missing because there were too many, not because the user cleared them.
+            else if (PastText.IsFull(text)) command = _commands.GetValueOrDefault(id);
+            else _commands.Remove(id);
+            var plain = text.Length == 0 ? "" : command + CommandEnd + text;
+            var lines = text.Length == 0 ? null : SHA256.HashData(Encoding.UTF8.GetBytes(plain));
+            if (lines is not null && was.Lines is { } same && same.AsSpan().SequenceEqual(lines))
             {
                 // A full-screen program draws above them, and they stay as they were.
                 _saved[id] = (revision, _time.GetTimestamp(), lines);
@@ -176,7 +198,7 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
                         Say("full", $"{MaxFiles} terminals are saved; more are not");
                         return;
                     }
-                    var bytes = Seal(key, id, text);
+                    var bytes = Seal(key, id, plain);
                     WriteThrough(tmp, bytes);
                     if (!File.ReadAllBytes(tmp).AsSpan().SequenceEqual(bytes)) throw new IOException("the staged file does not read back");
                     File.Move(tmp, path, overwrite: true);
@@ -192,8 +214,11 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
         }
     }
 
+    /// <summary>The lines of <see cref="Read"/> alone.</summary>
+    public string? Load(string id) => Read(id)?.Rows;
+
     /// <summary>What a terminal showed; null when there is nothing to show, or nothing may be shown.</summary>
-    public string? Load(string id)
+    public SavedScreen? Read(string id)
     {
         lock (_gate)
         {
@@ -205,8 +230,10 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
             try
             {
                 var file = new FileInfo(PathOf(id));
-                if (!file.Exists || file.Length > Magic.Length + NonceBytes + TagBytes + PastText.MaxBytes || KeyLocked() is not { } key) return null;
-                return Open(key, id, File.ReadAllBytes(file.FullName));
+                if (!file.Exists || file.Length > Magic.Length + NonceBytes + TagBytes + PastText.MaxBytes + MaxCommandBytes || KeyLocked() is not { } key) return null;
+                var plain = Open(key, id, File.ReadAllBytes(file.FullName));
+                var end = plain.IndexOf(CommandEnd);
+                return new(plain[(end + 1)..], end > 0 ? plain[..end] : null);
             }
             catch (Exception ex)
             {
@@ -223,6 +250,7 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
         {
             _closed.Add(id);
             _saved.Remove(id);
+            _commands.Remove(id);
             TryDelete(PathOf(id));
         }
     }
@@ -238,6 +266,7 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
             var live = running.ToHashSet(StringComparer.Ordinal);
             _closed.RemoveWhere(id => !live.Contains(id));
             foreach (var gone in _saved.Keys.Where(id => !live.Contains(id)).ToList()) _saved.Remove(gone);
+            foreach (var gone in _commands.Keys.Where(id => !live.Contains(id)).ToList()) _commands.Remove(gone);
             try
             {
                 if (!Directory.Exists(directory)) return;
@@ -346,9 +375,12 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     private void DeleteAllLocked()
     {
         _saved.Clear();
+        _commands.Clear();
         if (_key is not null) CryptographicOperations.ZeroMemory(_key);
         _key = null;
         _keyFailed = false;
+        try { _protector?.DeleteKey(directory); }
+        catch (Exception ex) { Say("clear", $"the key was not deleted ({ex.GetType().Name})"); }
         try
         {
             if (!Directory.Exists(directory)) return;
