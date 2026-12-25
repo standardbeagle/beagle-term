@@ -34,6 +34,13 @@ internal sealed class FakeHostConnection(string host) : RemoteConnectionBase
     /// <summary>Its server refuses the live upgrade this connect came for, and answers each request with <paramref name="answer"/>.</summary>
     public void RefusesTheUpgrade(Func<string, object> answer)
     {
+        Answers(answer);
+        RecordFailedUpgrade("new-build", "the session server could not be upgraded live", liveRefused: true);
+    }
+
+    /// <summary>Its server answers each request with <paramref name="answer"/>.</summary>
+    public void Answers(Func<string, object> answer)
+    {
         var replies = Channel.CreateUnbounded<string>();
         _bridge = new SessionBridge(async ct => await replies.Reader.ReadAsync(ct), (line, _) =>
         {
@@ -42,7 +49,6 @@ internal sealed class FakeHostConnection(string host) : RemoteConnectionBase
             return Task.CompletedTask;
         }, host);
         _bridge.StartReading();
-        RecordFailedUpgrade("new-build", "the session server could not be upgraded live", liveRefused: true);
     }
 
     public void Drop() => OnBridgeDisconnected(this, new TransportDisconnectedEventArgs("asleep"));

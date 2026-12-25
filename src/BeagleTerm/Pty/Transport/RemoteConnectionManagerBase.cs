@@ -277,11 +277,13 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         var config = GetConfig(attached);
         void Log(string m) => Console.Error.WriteLine($"[{LogPrefix}] {m}");
         var gone = false;
+        var decided = false; // upgraded, replaced or left for later: what the run was for is settled
         var steps = new AutoLiveUpgradeSteps(
             key, attached.HostLabel, notice.RemoteVersion, notice.LocalVersion,
             Preview: (live, ct) => PreviewReplaceAsync(key, ct, live),
             UpgradeLiveOnly: async ct =>
             {
+                decided = true;
                 _liveOnly[key] = 0;
                 _replaceApproved[key] = 0;
                 try { await ReplaceBridgeAsync(config, ct).ConfigureAwait(false); }
@@ -300,10 +302,11 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 return new LiveUpgradeAttempt(now.LiveUpgradeRefused ? LiveUpgradeAttemptOutcome.Refused : LiveUpgradeAttemptOutcome.Failed,
                     now.UpgradeFailure);
             },
-            Replace: (mode, liveOnly) =>
+            Replace: (mode, liveOnly) => (decided = true) &&
                 Connections.TryGetValue(key, out var current) && StartReplace(key, current, mode, liveOnly),
             Later: () =>
             {
+                decided = true;
                 // Kept, as a decline or an unanswered question always was: the tab and the header offer the replace.
                 if (Connections.TryGetValue(key, out var current) && current.OlderServer is { } kept)
                 {
@@ -341,7 +344,8 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             catch (Exception ex) { Log($"{key}: the automatic upgrade failed: {ex.Message}"); }
             finally { _autoUpgrades.TryRemove(key, out _); }
             // Reconnected just as this ended: that connect found this one still registered and left the upgrade to it.
-            if (gone && Connections.TryGetValue(key, out var now)
+            // The same when it lost the connection while it waited for the chats: the server still holds their queues for it.
+            if (Connections.TryGetValue(key, out var now) && (gone || (!decided && !ReferenceEquals(now, attached)))
                 && now.OlderServer is { Answer: Utilities.ServerReplacementAnswer.UpgradeLiveIfNoImpact } older)
                 StartAutoUpgrade(key, now, older);
         });
