@@ -185,6 +185,27 @@ internal static class ShutdownNegotiation
         if (planId is not null) await send("server.cancelShutdown", new { id = planId, reason, notComing = true }, ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// The user keeps the older server: the daemon's plan ends, whoever started it. One that proceeds already is ended only by the window
+    /// that announced it, by its id (<see cref="GiveUpAsync"/>); it would hold the chats' queues for a replacement that does not come.
+    /// </summary>
+    /// <param name="ownPlan">The plan this window started there, if it did.</param>
+    /// <param name="onlyAReplace">Leave a plan that is not a replace alone.</param>
+    internal static async Task KeepServerAsync(Func<string, object?, CancellationToken, Task<JsonRpcResponse>> send, string? ownPlan, bool onlyAReplace, CancellationToken ct)
+    {
+        const string reason = "kept the older server";
+        string? id = null;
+        if (onlyAReplace)
+        {
+            var status = await send("server.shutdownStatus", null, ct).ConfigureAwait(false);
+            if (status.IsError || status.Result is not { ValueKind: JsonValueKind.Object } s
+                || !s.TryGetProperty("plan", out var plan) || plan.ValueKind != JsonValueKind.Object || Text(plan, "action") != "replace") return;
+            id = Text(plan, "id");
+        }
+        await send("server.cancelShutdown", new { id, reason }, ct).ConfigureAwait(false);
+        if (ownPlan is not null) await GiveUpAsync(send, ownPlan, reason, ct).ConfigureAwait(false);
+    }
+
     /// <summary>What an automatic upgrade says it waits for, on every host. A plan keeps the reason it was started with.</summary>
     internal const string AutomaticReason = "upgrading to a newer build when its agent chats finish their turns";
 

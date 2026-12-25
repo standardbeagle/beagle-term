@@ -1,0 +1,112 @@
+// Checked only: OlderServerNoticeTests drives the cases (AServerKeptWhileItsHostIsAway_StaysAfterTheReconnect,
+// AServerKeptRightAfterTheGoAhead_IsNotUpgraded, AWhenIdleReplace_GoesOnAfterAQuickReconnect), and ShutdownNegotiationTests what is sent.
+//
+// An upgrade of a host's older session server waits there until its work is done: the server holds a plan and says when it may go. The
+// user can say "Keep older server" at any moment, also while the host is reconnecting, when there is no server to tell. The window
+// remembers the choice (KeptServers) until the user asks for the upgrade. No upgrade begins meanwhile, and the next connection ends the
+// plan that the server still holds, which would otherwise hold the chats' queues.
+//
+// Left out: why an upgrade waits or fails (upgrade-waits-for-save.kdl), another window's plan, and a swap that has begun: a choice made
+// then is too late.
+// The unprotected variant: unprotected/kept-older-server.kdl forgets a choice made while the host is away.
+model "kept-older-server"
+fixture "an-older-server-with-a-waiting-upgrade"
+
+actor "user" role="user"
+actor "window" role="window"
+
+machine "Link" {
+    state "Up" initial=#true terminal=#true observe="the window is connected to the host"
+    state "Down" terminal=#true observe="the host is away, and the window reconnects"
+    instance "link"
+
+    action "drops" environment=#true description="the connection is lost" {
+        move from="Up" to="Down"
+    }
+    action "returns" environment=#true description="the host answers again" {
+        move from="Down" to="Up"
+    }
+}
+
+machine "Server" {
+    state "Older" initial=#true terminal=#true observe="the older server serves"
+    state "Newer" terminal=#true observe="the new server serves"
+    instance "server"
+
+    action "upgrade" description="the server said that it may go, and the window replaces it" {
+        move from="Older" to="Newer"
+        roles "window"
+        requires "link is Up" bound=#true
+        requires "note is Nothing" bound=#true
+        effect instance="plan" from="GoesAhead" to="None"
+    }
+}
+
+machine "Plan" {
+    state "None" initial=#true terminal=#true observe="the server knows of no upgrade"
+    state "Waits" observe="the server holds the plan of an upgrade until its work is done"
+    state "GoesAhead" observe="the server has said that the upgrade may go, and holds the chats' queues for it"
+    instance "plan"
+
+    action "announce" description="the window wants the upgrade, by itself or because the user asked" {
+        move from="None" to="Waits"
+        roles "window"
+        requires "link is Up" bound=#true
+        requires "server is Older" bound=#true
+        requires "note is Nothing" bound=#true
+    }
+    action "work-is-done" environment=#true description="the last chat has ended its turn" {
+        move from="Waits" to="GoesAhead"
+    }
+    action "end-the-plan" description="the user keeps the server: the window tells it so" {
+        move from="Waits" to="None"
+        roles "window"
+        requires "link is Up" bound=#true
+        requires "note is Kept" bound=#true
+    }
+    action "end-the-plan-that-goes-ahead" description="the same after the go-ahead: the window names its own plan" {
+        move from="GoesAhead" to="None"
+        roles "window"
+        requires "link is Up" bound=#true
+        requires "note is Kept" bound=#true
+    }
+    action "runs-out" environment=#true description="nobody came for two minutes" {
+        move from="GoesAhead" to="None"
+    }
+}
+
+machine "Wish" {
+    state "Open" initial=#true terminal=#true observe="the user has not said that the older server stays"
+    state "Keep" terminal=#true observe="the user has pressed Keep older server"
+    instance "wish"
+
+    action "keep" description="Keep older server" {
+        move from="Open" to="Keep"
+        roles "user"
+        requires "server is Older" bound=#true
+        requires "link is Up" bound=#true
+        effect instance="note" from="Nothing" to="Kept"
+    }
+    action "keep-while-away" description="Keep older server, while the host is reconnecting" {
+        move from="Open" to="Keep"
+        roles "user"
+        requires "server is Older" bound=#true
+        requires "link is Down" bound=#true
+        effect instance="note" from="Nothing" to="Kept"
+    }
+    action "ask-for-it" description="Upgrade" {
+        move from="Keep" to="Open"
+        roles "user"
+        requires "server is Older" bound=#true
+        requires "link is Up" bound=#true
+        effect instance="note" from="Kept" to="Nothing"
+    }
+}
+
+machine "Note" {
+    state "Nothing" initial=#true terminal=#true observe="the window may upgrade the server"
+    state "Kept" terminal=#true observe="the window has noted that the server stays"
+    instance "note"
+}
+
+invariant "a-kept-server-stays" "wish is Keep => server is Older"
