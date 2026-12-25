@@ -337,6 +337,26 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.Null(handler.TrackedReconnect("sm-q"));
     }
 
+    /// <summary>
+    /// The local daemon holds a PowerShell remoting session's link, and no bridge manager here knows it: the press used to be
+    /// answered "reconnecting" and to do nothing. The daemon's answer is the reply, and its own states follow.
+    /// </summary>
+    [Fact]
+    public async Task Reconnect_OfASessionTheLocalDaemonHolds_AsksTheDaemon()
+    {
+        _registry.Register("sm-ps", TransportConfig.Parse("psremote://ops@srv01?transport=wsman")!);
+        _bridge.NextResult = """{ "sessionManagerId": "sm-ps", "state": "failed", "error": "refused" }""";
+
+        await Dispatch("sm:reconnect", """{ "sessionManagerId": "sm-ps", "correlationId": "c1" }""");
+
+        Assert.Equal("sm.reconnect", Assert.Single(_bridge.Sent));
+        Assert.Equal("sm-ps", _bridge.SentParams[0].GetProperty("sessionManagerId").GetString());
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:reconnect:result", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("failed", payload.GetProperty("state").GetString());
+    }
+
     [Fact]
     public async Task GetHistory_ResultWithoutEntries_AnswersWithAnEmptyTranscript()
     {

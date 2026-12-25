@@ -74,9 +74,9 @@ internal static class ProcFile
 
 /// <summary>
 /// The fields of one <c>/proc/&lt;pid&gt;/stat</c> line the daemon uses. <paramref name="OwnTicks"/> is utime + stime,
-/// <paramref name="ReapedTicks"/> cutime + cstime.
+/// <paramref name="ReapedTicks"/> cutime + cstime, <paramref name="Flags"/> the kernel's PF_* bits.
 /// </summary>
-internal readonly record struct ProcStat(char State, int ParentPid, int Group, ulong OwnTicks, ulong ReapedTicks, long Start, long RssPages)
+internal readonly record struct ProcStat(char State, int ParentPid, int Group, ulong OwnTicks, ulong ReapedTicks, long Start, long RssPages, uint Flags = 0)
 {
     /// <summary>The stat of <paramref name="pid"/> on this host, or null when it cannot be read.</summary>
     internal static ProcStat? Of(int pid, string root = "/proc")
@@ -98,6 +98,7 @@ internal readonly record struct ProcStat(char State, int ParentPid, int Group, u
         int parent = 0, group = 0;
         ulong own = 0, reaped = 0;
         long start = 0, rss = 0;
+        uint flags = 0;
         var field = 3;
         foreach (var part in line[(close + 1)..].Split((byte)' '))
         {
@@ -109,11 +110,12 @@ internal readonly record struct ProcStat(char State, int ParentPid, int Group, u
                 case 3: ok = token.Length == 1; state = (char)token[0]; break;
                 case 4: ok = Whole(token, out parent); break;
                 case 5: ok = Whole(token, out group); break;
+                case 9: ok = Utf8Parser.TryParse(token, out flags, out var cf) && cf == token.Length; break;
                 case 14 or 15: ok = Utf8Parser.TryParse(token, out ulong t, out var ct) && ct == token.Length; own += t; break;
                 // Signed in the kernel's own format.
                 case 16 or 17: ok = Utf8Parser.TryParse(token, out long r, out var cr) && cr == token.Length; reaped += (ulong)Math.Max(0, r); break;
                 case 22: ok = Utf8Parser.TryParse(token, out start, out var cs) && cs == token.Length; break;
-                case 24: return Utf8Parser.TryParse(token.TrimEnd((byte)'\n'), out rss, out _) ? new ProcStat(state, parent, group, own, reaped, start, rss) : null;
+                case 24: return Utf8Parser.TryParse(token.TrimEnd((byte)'\n'), out rss, out _) ? new ProcStat(state, parent, group, own, reaped, start, rss, flags) : null;
             }
             if (!ok) return null;
             field++;

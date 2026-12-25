@@ -558,6 +558,29 @@ describe('mobile inbox, several hosts (W3-contract.md §3.3)', () => {
     store.stop();
   });
 
+  it('counts a terminal’s state from when it began, also after its host went away and came back', async () => {
+    const since = NOW - 3 * 3600_000;
+    const t = fakeTransport({
+      'hosts:list': () => ok({ hosts: [host('online')] }),
+      'post:list': () => ok({ posts: [] }),
+      'process:listActivity': (p) =>
+        ok({ processes: p.sessionManagerId === BOX ? [{ processId: 'p-box', sessionManagerId: 'sm-daemon-on-box', state: 'idle', agent: 'claude', stateSince: since }] : [] })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+    const seen = () => store.terminals.flatMap((g) => g.projects).flatMap((p) => p.cards).find((c) => c.activity.processId === 'p-box')?.since;
+    expect(seen()).toBe(since);
+
+    t.emit('hosts:changed', { hosts: [host('offline', 'not-running')] });
+    t.emit('hosts:changed', { hosts: [host('online')] });
+    await settle();
+    await settle();
+    expect(seen()).toBe(since);
+    store.stop();
+  });
+
   it('keeps an answer to a question of an offline host on the computer, once, and says when it cannot', async () => {
     const t = twoHosts(host('online'));
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
