@@ -322,6 +322,25 @@ describe('MobileApp', () => {
     expect(sent).toEqual([]);
   });
 
+  it('says so when a part of the page did not load, and Try again starts it', async () => {
+    const t = transport({ kind: 'ready' }, []);
+    let tries = 0;
+    const start = async (): Promise<SessionState> => {
+      if (++tries === 1) throw new Error('Failed to fetch dynamically imported module');
+      return { kind: 'ready' };
+    };
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const host = await render({ ...t, start });
+    quiet.mockRestore();
+    const gate = host.querySelector('[data-testid="mobile-gate"]')!;
+    expect(gate.textContent).toContain('did not load completely');
+    gate.querySelector('button')!.click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-surface-id="rv-1"]')).not.toBeNull();
+    });
+  });
+
   it('Refresh (the header button) re-lists every host', async () => {
     const sent: Array<[string, Record<string, unknown>]> = [];
     const host = await render(transport({ kind: 'ready' }, sent));

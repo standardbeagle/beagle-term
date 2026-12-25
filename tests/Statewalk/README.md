@@ -72,6 +72,9 @@ daemon process has no test clock a client can move. The model's fixture picks th
   process, message, surface and post handlers over one `posts.db` (`ResumableDaemon`), with `ConversationFollow` wired as the
   daemon wires it. The next daemon is another of these over the same files. Only a spawn's own rule writes the evidence of
   which conversation a terminal runs; that a daemon has settled who runs is set by the driver.
+- `two-downloads-of-one-name` (`Transfers/SaveDownloadDriver`): the window's `LocalFileSaver` saving two files into one folder of
+  the run's temp directory. The driver stands in for the rename and the wait (`FinishedDownload.Steps`): it decides when each
+  happens and whether another program refuses it, and a rename that goes ahead is the real one.
 - `daemon-no-desktops` (`Desktops/DesktopsDriver`): `DesktopRpcHandler` over a `LayoutService` built as the
   daemon builds it, on a `desktops.db` in the run's temp directory.
 - `claude-quiet` (`Activity/ActivityQuietDriver`): one claude terminal that prints nothing (silence is the test

@@ -201,6 +201,8 @@ public sealed class FleetHostReadTests : IDisposable
         Assert.True(_alloc.Subscribe("window", _ => Task.CompletedTask, steps: true));
         Assert.Equal(FleetAttention.Nobody, _alloc.Attention);
         Assert.Equal(TimeSpan.FromMinutes(2), _poller.WaitNow!());
+        Assert.IsType<FleetSnapshotWire>(_alloc.SnapshotSince(null, null, watching: false, looking: false));   // a window nobody touches
+        Assert.Equal(FleetAttention.Nobody, _alloc.Attention);
 
         _alloc.SnapshotSince(null, null, watching: false);
         Assert.Equal(TimeSpan.FromSeconds(60), _poller.WaitNow());
