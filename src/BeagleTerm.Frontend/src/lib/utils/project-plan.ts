@@ -10,7 +10,7 @@ import { joined } from './plan-words';
 import { windowKeyOf } from './rail-projects';
 import type {
   Account, AccountsResult, AttentionItem, BacklogPlan, LikelyRange, Machine, MachinesResult, OverviewCounts, OverviewResult, PlanHost, PlannedItem,
-  ProjectOverview, SourceRead, StepId, WorkFinish, WorkLate, WorkPiece, WorkStage
+  PieceTerminal, ProjectOverview, SourceRead, StepId, WorkFinish, WorkLate, WorkPiece, WorkStage
 } from '$lib/types/project-plan';
 
 const MIN = 60_000;
@@ -27,7 +27,11 @@ export interface FromHost {
 }
 
 /** A piece, and every host that knows it. `hostKey` is the one whose word about it is shown, and the one to act on. */
-export interface PlanPiece extends WorkPiece, FromHost { onHosts: FromHost[] }
+export interface PlanPiece extends Omit<WorkPiece, 'terminals'>, FromHost {
+  onHosts: FromHost[];
+  /** Each with the host it runs on: a piece may have terminals on several. */
+  terminals: Array<PieceTerminal & Pick<FromHost, 'hostKey' | 'hostLabel'>>;
+}
 
 export interface PlanProject {
   /** The window's key (`windowKeyOf`), the one the sidebar groups by. */
@@ -124,7 +128,7 @@ export function mergePieces(lists: PlanPiece[][]): PlanPiece[] {
 
 export const piecesFrom = (pieces: WorkPiece[], h: FromHost): PlanPiece[] => {
   const tag: FromHost = { hostKey: h.hostKey, hostLabel: h.hostLabel, ...(h.old ? { old: true } : {}) };
-  return pieces.map((p) => ({ ...p, ...tag, onHosts: [tag] }));
+  return pieces.map((p) => ({ ...p, ...tag, onHosts: [tag], terminals: p.terminals.map((t) => ({ ...t, hostKey: h.hostKey, hostLabel: h.hostLabel })) }));
 };
 
 /**
