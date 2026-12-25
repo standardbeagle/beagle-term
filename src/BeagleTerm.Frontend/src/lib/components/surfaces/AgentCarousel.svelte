@@ -326,7 +326,7 @@
   }
   .icon {
     flex: none;
-    min-width: 22px;
+    min-width: max(22px, var(--tap));
     height: 20px;
     padding: 0 4px;
     border: 1px solid transparent;
@@ -347,6 +347,8 @@
     gap: 4px;
     flex: none;
   }
+  /* Twelve of them with room for a finger are wider than a pane. By touch: a swipe, the arrows and the count. */
+  :global(:root[data-input-mode='touch']) .dots { display: none; }
   .dot {
     width: 8px;
     height: 8px;
