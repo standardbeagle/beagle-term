@@ -348,7 +348,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
             // Another caller was waiting for it too and has it: it serves by now, so it is found as any running one is.
             if (!mine) return await ConnectToIncumbentAsync(ct);
             process = starting.Process;
-            var socketPath = SocketPathOf(process, line);
+            var socketPath = SocketPathOf(process, line, starting.Said.Problem);
             // Cold .NET start of the daemon lives here. Measured at ~150ms on Windows, which is
             // NOT the dominant local stage — this comment used to claim it was, and optimising
             // here would have bought nothing. The real cost is the PowerShell SDK coming up
@@ -823,7 +823,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
     }
 
     /// <summary>The socket path a started server printed, or why there is none.</summary>
-    private static string SocketPathOf(DetachedProcess process, string? line)
+    internal static string SocketPathOf(DetachedProcess process, string? line, string? problem)
     {
         if (string.IsNullOrWhiteSpace(line))
         {
@@ -836,6 +836,7 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
 
             if (process.HasExited && process.ExitCode == SpawnRaceLostExitCode)
                 throw new SpawnRaceLostException();
+            if (problem is not null) throw LocalServerUnavailableException.Because(problem);
 
             var exitInfo = process.HasExited ? $" (exited with code {process.ExitCode})" : "";
             throw new InvalidOperationException(

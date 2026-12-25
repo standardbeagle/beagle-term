@@ -214,7 +214,7 @@ export function answerLines(entry: Pick<ArchivedReview, 'actionLabel' | 'actionI
       const q = questions.find((x) => x?.id === qid);
       const options = Array.isArray(q?.options) ? (q!.options as Array<Record<string, unknown>>) : [];
       const labelOf = (s: string) => str(options.find((o) => o?.id === s)?.label) ?? s;
-      const value = obj(a)?.skipped ? '(skipped)' : obj(a)?.delegated ? '(left to the agent)' : flatten(a, labelOf);
+      const value = obj(a)?.leftEmpty ? '(left empty)' : obj(a)?.skipped ? '(skipped)' : obj(a)?.delegated ? '(left to the agent)' : flatten(a, labelOf);
       if (value) lines.push({ label: str(q?.title) ?? qid, value });
     }
     for (const [k, v] of Object.entries(values)) {

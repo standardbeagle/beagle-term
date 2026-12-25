@@ -57,10 +57,15 @@ internal sealed class PostFeed
     /// Mints the next revision and queues <paramref name="method"/> with <c>{daemonInstanceId, rev, …fields}</c> to every
     /// subscriber. The revision is minted even with nobody listening, so a client's gap check is against every change.
     /// </summary>
-    public long Publish(string method, IReadOnlyDictionary<string, object?> fields)
+    public long Publish(string method, IReadOnlyDictionary<string, object?> fields) => Publish(method, () => fields);
+
+    /// <summary><see cref="Publish(string, IReadOnlyDictionary{string, object?})"/>, with the fields read once it is this one's turn,
+    /// so a later revision never says something older. Null: there is nothing to say, and no revision.</summary>
+    public long Publish(string method, Func<IReadOnlyDictionary<string, object?>?> read)
     {
         lock (_publish)
         {
+            if (read() is not { } fields) return _rev;
             var rev = ++_rev;
             if (_subscribers.IsEmpty) return rev;
             var payload = new Dictionary<string, object?>(StringComparer.Ordinal)

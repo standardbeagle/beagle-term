@@ -155,14 +155,14 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>Whether a backlog item could be started now: a live session manager to start it in.</summary>
-    internal bool CanStartBacklogItem => !_sessionManagers.IsEmpty || SpawnBacklogOverride is not null;
+    internal bool CanStartBacklogItem => AnyLocalManager is not null || SpawnBacklogOverride is not null;
 
     /// <summary>Starts <paramref name="item"/>'s terminal in <paramref name="cwd"/>, which the backlog decided (its checkout or worktree).</summary>
     internal async Task<BacklogStartResult> StartBacklogItemAsync(BacklogItem item, string title, string cwd, CancellationToken ct)
     {
         if (!Directory.Exists(cwd))
             return BacklogStartResult.Failed("no-folder: the project has no folder on this host", final: true);
-        var sm = _sessionManagers.Values.OrderBy(m => m.Id, StringComparer.Ordinal).FirstOrDefault();
+        var sm = AnyLocalManager;
         if (sm is null && SpawnBacklogOverride is null)
             return BacklogStartResult.Waiting(BacklogWaits.NoSession, BacklogService.NoSessionText);
 
@@ -183,6 +183,10 @@ internal sealed partial class ProcessRpcHandler
         catch (AgentStandInMissingException ex)
         {
             return BacklogStartResult.Failed($"{ex.Reason}: {ex.Message}", final: true);
+        }
+        catch (ProgramBlockedException ex)
+        {
+            return BacklogStartResult.Failed($"agent-blocked: {ex.Message}", final: true);
         }
         catch (ExecutableNotFoundException)
         {
