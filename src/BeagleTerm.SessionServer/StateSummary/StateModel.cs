@@ -106,6 +106,7 @@ internal sealed class ClaudeCliStateModel : IStateModel
             UseShellExecute = false,
             CreateNoWindow = true,
             WorkingDirectory = dir,
+            StandardInputEncoding = BeagleTerm.Utilities.ProcessRunner.StdinEncoding,
             StandardOutputEncoding = Encoding.UTF8,
         };
         foreach (var a in Leading) psi.ArgumentList.Add(a);
