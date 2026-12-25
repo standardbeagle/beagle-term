@@ -340,17 +340,14 @@ public class UpdateServiceTests
     [Fact]
     public void AnUpdateThatDidNotGoInIsSaidOnce_AndOneThatDidIsNot()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"bt-{Guid.NewGuid():N}", UpdateAttempt.FileName);
-        try
-        {
-            Assert.Null(UpdateAttempt.Take(path, "1.0.0", _ => { }));
-            UpdateAttempt.Record(path, "2.0.0", _ => { });
-            Assert.Equal("2.0.0", UpdateAttempt.Take(path, "1.0.0", _ => { }));
-            Assert.Null(UpdateAttempt.Take(path, "1.0.0", _ => { }));
-            UpdateAttempt.Record(path, "2.0.0", _ => { });
-            Assert.Null(UpdateAttempt.Take(path, "2.0.0", _ => { }));
-        }
-        finally { Directory.Delete(Path.GetDirectoryName(path)!, recursive: true); }
+        using var dir = TestTempDir.Create("update-attempt");
+        var path = Path.Combine(dir.Path, "state", UpdateAttempt.FileName);
+        Assert.Null(UpdateAttempt.Take(path, "1.0.0", _ => { }));
+        UpdateAttempt.Record(path, "2.0.0", _ => { });
+        Assert.Equal("2.0.0", UpdateAttempt.Take(path, "1.0.0", _ => { }));
+        Assert.Null(UpdateAttempt.Take(path, "1.0.0", _ => { }));
+        UpdateAttempt.Record(path, "2.0.0", _ => { });
+        Assert.Null(UpdateAttempt.Take(path, "2.0.0", _ => { }));
         Assert.Equal("2.0.0", new UpdateService(new FakeEngine(), () => false, (_, _) => { }, notInstalled: "2.0.0").State.NotInstalled);
     }
 
