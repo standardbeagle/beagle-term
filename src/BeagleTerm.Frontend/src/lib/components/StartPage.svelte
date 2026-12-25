@@ -61,9 +61,10 @@
     to?.focus();
   }
 
-  function retry(source: string) {
-    look.retry(source);
-    // The button goes with the note it was in.
+  /** One source, or all of it after an error. The button goes with the line it was in, so the keyboard goes back. */
+  function retry(source?: string) {
+    if (source) look.retry(source);
+    else look.restart();
     onLeave();
   }
 </script>
@@ -93,7 +94,7 @@
         {#if note.retry}<button type="button" class="again" onclick={() => retry(note.source)}>Retry</button>{/if}</p>
     {/each}
     {#if look.error}
-      <p data-testid="start-error">{look.error} <button type="button" class="again" onclick={() => look.restart()}>Retry</button></p>
+      <p data-testid="start-error">{look.error} <button type="button" class="again" onclick={() => retry()}>Retry</button></p>
     {/if}
   </div>
 </section>

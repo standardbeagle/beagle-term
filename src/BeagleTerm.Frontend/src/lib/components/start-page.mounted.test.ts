@@ -122,7 +122,8 @@ describe('the start page', () => {
   });
 
   it('asks again while the session server starts, then says why there is no list, with a Retry', async () => {
-    show(StartPage, { onTake: vi.fn(), onLeave: vi.fn() });
+    const onLeave = vi.fn();
+    show(StartPage, { onTake: vi.fn(), onLeave });
     await settle();
     for (let i = 0; i < 5; i++) {
       await answer({ error: 'not running yet' }, 'start:found:error');
@@ -135,6 +136,7 @@ describe('the start page', () => {
     (error.querySelector('button') as HTMLButtonElement).click();
     await settle();
     expect(asked()).toHaveLength(6);
+    expect(onLeave).toHaveBeenCalledOnce();
     expect(host.querySelector('[data-testid="start-error"]')).toBeNull();
   });
 
