@@ -112,9 +112,9 @@ default distro — a developer's working one — and four of them reset the host
 session daemon in it (`wsl-bootstrap`, the WSL half of `stale-binary-upgrade`, one test each in
 `connections` and `wsl-pty`), so they were held back by hand and the cold-bootstrap and redeploy
 paths went unexercised on most runs. `tman e2e-distro` (`scripts/setup-e2e-wsl-distro.ps1`)
-builds the distro from `docker export ubuntu:24.04`, provisions pwsh and the .NET **SDK** (the
-deploy probe is `dotnet --version`, which a runtime-only install cannot answer, so without the
-SDK every connect silently takes the SC path), and proves its daemon socket directory is not
+builds the distro from `docker export ubuntu:24.04`, provisions pwsh and the .NET 10
+**SDK** (the deploy probe asks `dotnet --list-runtimes` for `Microsoft.NETCore.App 10.x`, never
+`dotnet --version`; without that runtime every connect silently takes the SC path), and proves its daemon socket directory is not
 visible from any other running distro. `run-e2e.ps1` sets `BEAGLE_E2E_WSL_DISTRO` when the
 distro exists; `getDefaultWslDistro()` and every `wsl` probe honour it (`wslCommand()` — a bare
 `wsl <cmd>` runs in the default distro no matter what the spec connects to). The four are

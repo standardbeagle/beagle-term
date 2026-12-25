@@ -8,8 +8,11 @@ namespace BeagleTerm.SessionServer.Posts;
 /// <summary>A button on a post. <see cref="Effect"/>: <c>event</c>, <c>open-panel:&lt;id&gt;</c>, <c>open-file:&lt;path&gt;[:&lt;line&gt;]</c>, <c>command:&lt;line&gt;</c>.</summary>
 internal sealed record PostAction(string Id, string Label, string Effect);
 
-/// <summary>Who posted: the terminal its token proved, by name, the agent running in it, and its pane.</summary>
-internal sealed record PostFrom(string? ProcessId, string? Name, string? Agent, string? PaneId = null);
+/// <summary>
+/// Who posted: the terminal its token proved, by name, the agent running in it, and its pane; and the owner it proved by a
+/// secret, for a program that is another process next time.
+/// </summary>
+internal sealed record PostFrom(string? ProcessId, string? Name, string? Agent, string? PaneId = null, NoticeOwner? Owner = null);
 
 /// <summary>The user pressed one of a post's actions.</summary>
 internal sealed record PostPressed(string ActionId, DateTime At);
@@ -77,7 +80,7 @@ internal sealed record PostAnswer(string? ActionId, IReadOnlyList<string> Choice
 /// <item>Asking: <see cref="Actions"/> (buttons), a simple <see cref="Ask"/> (options and/or free text), or the
 /// surface's own actions and fields.</item>
 /// <item>Lifecycle: <see cref="State"/> <c>open</c> → <c>answered</c> | <c>dismissed</c> | <c>withdrawn</c>;
-/// <see cref="ReadAt"/>; <see cref="Resolved"/> (<see cref="InboxRule"/>); the <see cref="Answer"/>;
+/// <see cref="ReadAt"/>; <see cref="ClearedAt"/>; <see cref="Resolved"/> (<see cref="InboxRule"/>); the <see cref="Answer"/>;
 /// <see cref="DismissedAt"/> — out of the queue, kept as a record (a post that asked).</item>
 /// <item>Where: its project (<see cref="ProjectKey"/>), its poster (<see cref="From"/>), its
 /// <see cref="Thread"/> — the id its answer is queued under, shared by every round of one interview.</item>
@@ -117,6 +120,13 @@ internal sealed record Post(
     string? Demand = null,
     DateTime? PostedAt = null)
 {
+    /// <summary>
+    /// When the user took it off their lists without answering ("Mark read", "Clear"). Unlike <see cref="ReadAt"/>, which opening it
+    /// sets too: a question that was opened is still to be answered (<see cref="PostStore.Cleared"/>). Null in a file from before it
+    /// was kept, so a question that was open then is listed again.
+    /// </summary>
+    public DateTime? ClearedAt { get; init; }
+
     /// <summary>
     /// When what it says now was posted: a post replaced under its <see cref="Key"/> keeps its id and <see cref="CreatedAt"/>, and what the
     /// user was writing was for the one before. Unlike <see cref="UpdatedAt"/> it stands when the post is read or settled. Null in a file
@@ -175,7 +185,7 @@ internal sealed record Post(
 
         string Said(Post p) => JsonSerializer.Serialize(p with
         {
-            From = asked.From, ReadAt = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null, DismissedAt = null,
+            From = asked.From, ReadAt = null, ClearedAt = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null, DismissedAt = null,
             Answer = null, Cwd = null, Repo = null, Routing = null,
             Surface = p.Surface is null ? null : p.Surface with { Placement = "" },
             Round = p.Round is null ? null : p.Round with

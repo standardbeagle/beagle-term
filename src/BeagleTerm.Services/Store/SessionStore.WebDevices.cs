@@ -118,6 +118,27 @@ public sealed partial class SessionStore
         }
     }
 
+    /// <summary>
+    /// Adds one scope to an active device that has <paramref name="ifItHas"/>, leaving its others as they are at that
+    /// moment. False when it has not, is unknown or is revoked; true when it already had <paramref name="scope"/>.
+    /// </summary>
+    public bool AddWebDeviceScope(string id, string scope, string ifItHas)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = """
+                UPDATE web_devices
+                SET scopes = CASE WHEN instr(',' || scopes || ',', ',' || @scope || ',') > 0 THEN scopes ELSE scopes || ',' || @scope END
+                WHERE id = @id AND revoked_at IS NULL AND instr(',' || scopes || ',', ',' || @has || ',') > 0
+                """;
+            cmd.Parameters.AddWithValue("@id", id);
+            cmd.Parameters.AddWithValue("@scope", scope);
+            cmd.Parameters.AddWithValue("@has", ifItHas);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
     /// <summary>Revokes an active device. False when it is unknown or already revoked.</summary>
     /// <remarks>Its push subscription goes in the same transaction: a revoked device is never pushed to.</remarks>
     public bool RevokeWebDevice(string id, DateTime now, string reason = "revoked")

@@ -565,11 +565,15 @@ export function calculateDimensions(
     : { cols, rows, cellWidth: 0, cellHeight: 0, measured };
 }
 
-/** The rows on screen now, a wrapped line joined to the row it continues (so a long address is whole). */
-export function visibleRows(terminal: { rows: number; buffer: { active: { viewportY: number; getLine(i: number): { isWrapped: boolean; translateToString(trim?: boolean): string } | undefined } } }): string[] {
+/**
+ * The rows on screen now, a wrapped line joined to the row it continues (so a long address is whole). `all`: every row
+ * the terminal holds, for a finished block whose whole output is what is on screen.
+ */
+export function visibleRows(terminal: { rows: number; buffer: { active: { viewportY: number; length: number; getLine(i: number): { isWrapped: boolean; translateToString(trim?: boolean): string } | undefined } } }, all = false): string[] {
   const buffer = terminal.buffer.active;
   const rows: string[] = [];
-  for (let i = buffer.viewportY; i < buffer.viewportY + terminal.rows; i++) {
+  const end = all ? buffer.length : buffer.viewportY + terminal.rows;
+  for (let i = all ? 0 : buffer.viewportY; i < end; i++) {
     const line = buffer.getLine(i);
     if (!line) break;
     const text = line.translateToString(true);

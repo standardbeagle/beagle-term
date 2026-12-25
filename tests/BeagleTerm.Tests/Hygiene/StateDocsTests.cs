@@ -6,7 +6,7 @@ using Xunit;
 namespace BeagleTerm.Tests.Hygiene;
 
 /// <summary>
-/// docs/states/ is generated from the state models in tests/Statewalk/models and models/checked (scripts/state-docs.ps1,
+/// docs/states/ is generated from the state models in tests/Statewalk/models, models/window and models/checked (scripts/state-docs.ps1,
 /// <c>tman state-docs</c>). Each page records the hash of its model, with the variants in its directory's <c>unprotected/</c>, and of its own text, so this can tell without
 /// statewalk that a model changed and its page did not, that a page was edited by hand, and that a model has no page or
 /// a page no model. The index lists no model, so that branches that each add one merge. <c>tman state-docs -Check</c>,
@@ -24,7 +24,7 @@ public partial class StateDocsTests
 
     private static readonly string s_root = RepoRoot();
     // The model directories as the repository spells them (the page's stamp names its model this way).
-    private static readonly string[] s_modelDirs = ["tests/Statewalk/models", "tests/Statewalk/models/checked"];
+    private static readonly string[] s_modelDirs = ["tests/Statewalk/models", "tests/Statewalk/models/window", "tests/Statewalk/models/checked"];
     private static readonly string s_pages = Path.Combine(s_root, "docs", "states");
 
     [Fact]

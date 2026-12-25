@@ -54,7 +54,7 @@ internal sealed class ProjectMessageHandler : IMessageHandler
             _ => Window.Into(new Dictionary<string, object?> { ["subscribe"] = true })));
         register("notice:get", p => RelayAsync("notice:get", "notice.get", p,
             q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null));
-        register("notice:read", p => RelayAsync("notice:read", "notice.read", p, NoticeSetArgs));
+        register("notice:read", p => RelayAsync("notice:read", "notice.read", p, ReadArgs));
         register("notice:dismiss", p => RelayAsync("notice:dismiss", "notice.dismiss", p, NoticeSetArgs));
         register("notice:action", p => RelayAsync("notice:action", "notice.action", p,
             q => Str(q, "id", MaxIdChars) is { } id && Str(q, "actionId", MaxIdChars) is { } action
@@ -67,7 +67,7 @@ internal sealed class ProjectMessageHandler : IMessageHandler
             _ => Window.Into(new Dictionary<string, object?> { ["subscribe"] = true })));
         register("post:get", p => RelayAsync("post:get", "post.get", p,
             q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null));
-        register("post:read", p => RelayAsync("post:read", "post.read", p, NoticeSetArgs));
+        register("post:read", p => RelayAsync("post:read", "post.read", p, ReadArgs));
         register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, NoticeSetArgs));
         register("post:action", p => RelayAsync("post:action", "post.action", p,
             q => Str(q, "id", MaxIdChars) is { } id && Str(q, "actionId", MaxIdChars) is { } action
@@ -135,6 +135,14 @@ internal sealed class ProjectMessageHandler : IMessageHandler
     private const int MaxNoticeIds = 500;
 
     /// <summary>Notices by id, or every one in a project (its daemon key).</summary>
+    /// <summary>Which posts were read, and whether the user took them off their lists (<c>clear</c>) or only opened them.</summary>
+    internal static Dictionary<string, object?>? ReadArgs(JsonElement p)
+    {
+        var args = NoticeSetArgs(p);
+        if (args is not null && p.TryGetProperty("clear", out var c) && c.ValueKind == JsonValueKind.True) args["clear"] = true;
+        return args;
+    }
+
     private static Dictionary<string, object?>? NoticeSetArgs(JsonElement p)
     {
         if (p.TryGetProperty("ids", out var arr) && arr.ValueKind == JsonValueKind.Array)
@@ -193,7 +201,10 @@ internal sealed class ProjectMessageHandler : IMessageHandler
             scope.Error("Invalid request", "bad-request");
             return;
         }
-        var reply = await _pipeline.SendAsync(sessionManagerId, rpcMethod, args, scope);
+        // A path is the session's host's; a key, and the list itself, are the daemon's own records.
+        var reply = args.ContainsKey("path") || args.ContainsKey("paths")
+            ? await _pipeline.SendHostWorkAsync(sessionManagerId, rpcMethod, args, scope)
+            : await _pipeline.SendAsync(sessionManagerId, rpcMethod, args, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {

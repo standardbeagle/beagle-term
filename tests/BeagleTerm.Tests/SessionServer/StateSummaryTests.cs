@@ -29,6 +29,10 @@ public class StateSummaryTests
     [InlineData("id eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "eyJhbGci")]
     [InlineData("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXktdjEAAAAA")]
     [InlineData("hash 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 ok", "9f86d081884c7d659a2feaa0c55ad015")]
+    [InlineData("deploy --password hunter2 --now", "hunter2")]
+    [InlineData("cli --api-key 'a b c' run", "a b c")]
+    [InlineData("sshpass -p letmein ssh host", "letmein")]
+    [InlineData("curl -u me:letmein https://example.com", "letmein")]
     public void TheScreen_IsRedactedBeforeItLeaves(string screen, string secret)
     {
         var sent = ScreenRedactor.Redact(screen);
@@ -229,6 +233,56 @@ public class StateSummaryTests
         pty.Feed("\u001b]7501;state=working:app=codex\u001b\\");
         await Until(() => proc.ProgramStatus.Count > 0);
         Assert.Null(proc.CurrentSurface().Inferred);
+    }
+
+    /// <summary>A terminal whose screen asks something, and the moment it may be read.</summary>
+    private static async Task<(ManagedProcess Proc, DateTime Later)> Asking()
+    {
+        var (proc, pty) = Terminal("codex");
+        pty.Feed("Deploy to production? (y/n) ");
+        await Until(() => proc.ScreenTextForSummary(10)?.Contains("Deploy to production") == true);
+        return (proc, DateTime.UtcNow + ScreenStateSummarizer.Quiet + TimeSpan.FromSeconds(1));
+    }
+
+    private static readonly ActivityClassifier.Verdict IdleVerdict = new(ActivityClassifier.Idle);
+
+    [Fact]
+    public async Task TheWhyLine_SaysAGuessedQuestion_UnlessTheUserIgnoresTheTerminal_AndNotOnceItIsAnswered()
+    {
+        var (proc, later) = await Asking();
+        var handler = new ProcessRpcHandler(new(), new());
+        new ScreenStateSummarizer(new FakeModel()).Observe(proc, IdleVerdict, later);
+        await Until(() => proc.CurrentSurface().Inferred is not null);
+
+        const string Asks = "may be waiting on you, by its screen: Asks to proceed with the deploy";
+        Assert.Equal(Asks, handler.WhyOf(proc, IdleVerdict, null, later)!.Detail);
+        handler.AttentionOf = _ => new WaitAttention.View(null, false, Ignored: true);
+        Assert.Null(handler.WhyOf(proc, IdleVerdict, null, later)!.Detail);
+        handler.AttentionOf = null;
+        Assert.Equal(Asks, handler.WhyOf(proc, IdleVerdict, null, later)!.Detail);
+
+        proc.WriteInput(Convert.ToBase64String("y\r"u8.ToArray()), fromUser: true);
+        Assert.Null(handler.WhyOf(proc, IdleVerdict, null, later)!.Detail);
+        Assert.Null(proc.CurrentSurface().Inferred);
+    }
+
+    [Fact]
+    public async Task AQuestionAnsweredWhileTheModelReadsIt_IsNotShown()
+    {
+        var (proc, later) = await Asking();
+        var model = new SlowModel();
+        new ScreenStateSummarizer(model).Observe(proc, IdleVerdict, later);
+        proc.WriteInput(Convert.ToBase64String("y\r"u8.ToArray()), fromUser: true);
+        // On a thread without a synchronization context the guess has landed when SetResult returns.
+        await Task.Run(() => model.Answer.SetResult("{\"state\":\"needs-input\",\"title\":\"Asks to proceed with the deploy\"}")).WaitAsync(TestTimeouts.Hang);
+        Assert.Null(proc.CurrentSurface().Inferred);
+    }
+
+    private sealed class SlowModel : IStateModel
+    {
+        public string Model => "claude-haiku-5-5";
+        public TaskCompletionSource<string?> Answer { get; } = new();
+        public Task<string?> AskAsync(string system, string prompt, CancellationToken ct) => Answer.Task;
     }
 
     [Fact]

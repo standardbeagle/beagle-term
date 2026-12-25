@@ -32,6 +32,9 @@
 // Not modelled: an agent that leaves the conversation while its terminal goes on (/clear, or quitting to the shell), surfaces,
 // agents whose conversation id the daemon cannot prove (they behave as in `answers` and `mailbox-durable`), the 90 days after which
 // what nobody resumed is let go.
+//
+// Unprotected (unprotected/follow-resumed-agent.kdl), what waits stays with the process that ended: statewalk check finds send,
+// coldRestart, resume.
 model "follow-resumed-agent"
 fixture "one-conversation-three-agents"
 
