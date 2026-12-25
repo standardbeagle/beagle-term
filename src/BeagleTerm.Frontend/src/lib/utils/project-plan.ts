@@ -19,7 +19,12 @@ const DAY = 24 * HOUR;
 
 // ---- several hosts, one window ------------------------------------------------------------------------------------
 
-export interface FromHost { hostKey: string; hostLabel: string }
+export interface FromHost {
+  hostKey: string;
+  hostLabel: string;
+  /** It gave no answer now: this is what it said earlier. */
+  old?: true;
+}
 
 /** A piece, and every host that knows it. `hostKey` is the one whose word about it is shown, and the one to act on. */
 export interface PlanPiece extends WorkPiece, FromHost { onHosts: FromHost[] }
@@ -61,8 +66,11 @@ export interface PlanOverview {
   projectsNotRead: number;
 }
 
-const from = (h: PlanHost<unknown>): FromHost => ({ hostKey: h.hostKey, hostLabel: hostLabelOf(h.hostKey, h.label) });
+export const from = (h: PlanHost<unknown>): FromHost => ({ hostKey: h.hostKey, hostLabel: hostLabelOf(h.hostKey, h.label), ...(h.error !== null ? { old: true as const } : {}) });
 const answered = <T>(hosts: PlanHost<T>[]) => hosts.filter((h): h is PlanHost<T> & { result: T } => h.result !== null);
+
+/** Those that answered this time; all of them when none did. */
+const heardNow = <T>(ok: Array<PlanHost<T> & { result: T }>) => (ok.some((h) => h.error === null) ? ok.filter((h) => h.error === null) : ok);
 
 const UNDER_WAY = new Set(['working', 'checks-running', 'in-merge-queue']);
 const isRunning = (p: WorkPiece) => UNDER_WAY.has(p.stage?.state ?? '');
@@ -77,10 +85,10 @@ function pieceRank(p: WorkPiece): number {
 
 const byId = <T, K>(lists: T[][], id: (t: T) => K): T[] => [...new Map(lists.flat().reverse().map((t) => [id(t), t])).values()].reverse();
 
-/** The same piece from several hosts: the word of the host where most happens to it, and the terminals of all of them. */
+/** The same piece from several hosts: the word of a host that answers now, of those the one where most happens to it, and the terminals of all of them. */
 function mergePiece(same: PlanPiece[]): PlanPiece {
   if (same.length === 1) return same[0];
-  const best = same.reduce((a, b) => (pieceRank(b) < pieceRank(a) ? b : a));
+  const best = same.reduce((a, b) => ((Number(b.old ?? false) - Number(a.old ?? false) || pieceRank(b) - pieceRank(a)) < 0 ? b : a));
   const rest = [best, ...same.filter((p) => p !== best)];
   const attended = rest.some((p) => p.stage && !p.stage.unattended);
   // The goal and the choice it came from belong together: both from one host, one where the user chose.
@@ -115,9 +123,20 @@ export function mergePieces(lists: PlanPiece[][]): PlanPiece[] {
 }
 
 export const piecesFrom = (pieces: WorkPiece[], h: FromHost): PlanPiece[] => {
-  const tag = { hostKey: h.hostKey, hostLabel: h.hostLabel };
+  const tag: FromHost = { hostKey: h.hostKey, hostLabel: h.hostLabel, ...(h.old ? { old: true } : {}) };
   return pieces.map((p) => ({ ...p, ...tag, onHosts: [tag] }));
 };
+
+/**
+ * How many pieces there are of what several hosts sent in part: `least` when one of them did not list all of its own, as the
+ * rest may be what another host has too. Then only what is listed, or what one host alone has, is sure.
+ */
+export function distinctTotal(parts: Array<{ pieces: WorkPiece[]; piecesTotal: number }>, listed: number): { n: number; least: boolean } {
+  if (parts.length === 1) return { n: parts[0].piecesTotal, least: false };
+  const cut = parts.some((p) => p.pieces.length < p.piecesTotal) && parts.filter((p) => p.piecesTotal > 0).length > 1;
+  if (cut) return { n: Math.max(listed, ...parts.map((p) => p.piecesTotal)), least: true };
+  return { n: parts.reduce((n, p) => n + p.piecesTotal - p.pieces.length, listed), least: false };
+}
 
 /** The read to show of several hosts': one that worked before one that did not, then the newest. */
 export function bestRead<T>(list: T[], of: (t: T) => Pick<SourceRead, 'state' | 'readAt'>): T {
@@ -132,13 +151,30 @@ function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOver
   // A host counts what it knows, listed or not. What two of them list is one piece, so it is taken out and counted once.
   const twice = pieces.filter((p) => p.onHosts.length > 1);
   const ids = new Set(twice.map((p) => p.id));
-  const once = (n: (c: OverviewCounts) => number, is: (p: WorkPiece) => boolean) =>
-    parts.reduce((s, x) => s + n(x.p.counts), 0) - all.filter((p) => ids.has(p.id) && is(p)).length + twice.filter(is).length;
+  const total = distinctTotal(parts.map((x) => x.p), pieces.length);
+  const onlyLeast: string[] = total.least ? ['piecesTotal'] : [];
+  /** How many of another host's pieces may be among those this one has and did not list: all it does not list itself. */
+  const mayBeSame = (own: Set<string>, other: ProjectOverview) => other.piecesTotal - other.pieces.filter((p) => own.has(p.id)).length;
+  // `elsewhere`: how many of a host's pieces would keep the same piece of another host from counting here.
+  const once = (name: string, n: (c: OverviewCounts) => number, is: (p: WorkPiece) => boolean, elsewhere: (p: ProjectOverview) => number) => {
+    const notListed = (p: ProjectOverview) => (p.pieces.length < p.piecesTotal ? Math.max(0, n(p.counts) - p.pieces.filter(is).length) : 0);
+    if (!total.least || parts.every((x) => notListed(x.p) === 0)) return sum(n) - all.filter((p) => ids.has(p.id) && is(p)).length + twice.filter(is).length;
+    onlyLeast.push(name);
+    return Math.max(pieces.filter(is).length, ...parts.map((x) => {
+      const own = new Set(x.p.pieces.map((p) => p.id));
+      const same = parts.reduce((s, o) => (o === x ? s : s + Math.min(elsewhere(o.p), mayBeSame(own, o.p))), 0);
+      return pieces.filter((p) => own.has(p.id) && is(p)).length + Math.max(0, notListed(x.p) - same);
+    }));
+  };
   const sum = (n: (c: OverviewCounts) => number) => parts.reduce((s, x) => s + n(x.p.counts), 0);
   const github = bestRead(parts, (x) => x.p.github).p;
   const tasks = bestRead(parts, (x) => x.p.tasks).p;
   // A sum is only the least there is as soon as one part of it is.
   const least = (names: string[], of: OverviewCounts[]) => names.filter((n) => of.some((c) => c.atLeast.includes(n)));
+  const running = once('running', (c) => c.running, isRunning, (p) => p.counts.needsYou);
+  const queued = once('queued', (c) => c.queued, isQueued, (p) => p.counts.needsYou + p.counts.running);
+  const unattended = once('unattended', (c) => c.unattended, isUnattended, (p) => p.piecesTotal - p.counts.unattended);
+  const late = parts.some((x) => x.p.counts.late !== null) ? once('late', (c) => c.late ?? 0, isLate, () => 0) : null;
   // The merge queue says what is next whether or not a time is known.
   const inQueue = (id: string) => (pieces.find((p) => p.id === id)?.stage?.state === 'in-merge-queue' ? 0 : 1);
   const next = parts
@@ -149,18 +185,15 @@ function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOver
     counts: {
       needsYou: sum((c) => c.needsYou),
       forAgents: sum((c) => c.forAgents) - twiceForAgents,
-      running: once((c) => c.running, isRunning),
-      queued: once((c) => c.queued, isQueued),
-      unattended: once((c) => c.unattended, isUnattended),
-      late: parts.some((x) => x.p.counts.late !== null) ? once((c) => c.late ?? 0, isLate) : null,
+      running, queued, unattended, late,
       pullRequests: github.counts.pullRequests, drafts: github.counts.drafts, issues: github.counts.issues, tasks: tasks.counts.tasks,
       atLeast: [
-        ...least(['needsYou', 'forAgents', 'running', 'queued', 'unattended', 'late', 'piecesTotal'], parts.map((x) => x.p.counts)),
+        ...['needsYou', 'forAgents', 'running', 'queued', 'unattended', 'late', 'piecesTotal'].filter((n) => onlyLeast.includes(n) || parts.some((x) => x.p.counts.atLeast.includes(n))),
         ...least(['pullRequests', 'drafts', 'issues'], [github.counts]), ...least(['tasks'], [tasks.counts])
       ]
     },
     next, pieces,
-    piecesTotal: parts.reduce((n, x) => n + x.p.piecesTotal, 0) - (all.length - pieces.length),
+    piecesTotal: total.n,
     parts: parts.map((x) => ({ ...x.host, key: x.p.key }))
   };
 }
@@ -173,6 +206,8 @@ function attentionFrom(items: AttentionItem[], h: FromHost): PlanAttentionItem[]
 export function mergeOverviews(hosts: PlanHost<OverviewResult>[]): PlanOverview | null {
   const ok = answered(hosts);
   if (ok.length === 0) return null;
+  // A silent host says for itself how old its answer is (sourcesOf); it makes neither the page old nor a read last for ever.
+  const heard = heardNow(ok);
   const longestFirst = (l: PlanAttentionItem[]) => (ok.length > 1 ? l.sort((a, b) => a.since - b.since) : l);
 
   const needsYou = longestFirst(ok.flatMap((h) => attentionFrom(h.result.attention.needsYou, from(h))));
@@ -198,8 +233,8 @@ export function mergeOverviews(hosts: PlanHost<OverviewResult>[]): PlanOverview 
   const listed = ok.reduce((n, h) => n + h.result.projects.length, 0);
   const total = (n: (o: OverviewResult) => number) => ok.reduce((s, h) => s + n(h.result), 0);
   return {
-    at: Math.min(...ok.map((h) => h.result.at)),
-    reading: total((o) => o.reading),
+    at: Math.min(...heard.map((h) => h.result.at)),
+    reading: heard.reduce((s, h) => s + (h.error === null ? h.result.reading : 0), 0),
     projects, projectsTotal: total((o) => o.projectsTotal) - (listed - projects.length),
     needsYou, needsYouTotal: total((o) => o.attention.needsYouTotal),
     forAgents, forAgentsTotal: total((o) => o.attention.forAgentsTotal) - [...twice.values()].reduce((a, b) => a + b, 0),
@@ -232,7 +267,10 @@ export function mergeMachines(hosts: PlanHost<MachinesResult>[]): PlanMachine[] 
 
 export interface PlanAccount extends Account, FromHost {}
 
-/** Each account once, as it was read last. */
+/**
+ * Each account a host reports once, as it was read last. One that is signed in on two hosts comes twice: the id is made
+ * anew by every daemon (AccountOutlookRules.IdKey), and an equal name proves nothing. So the page names the host.
+ */
 export function mergeAccounts(hosts: PlanHost<AccountsResult>[]): PlanAccount[] {
   const best = new Map<string, PlanAccount>();
   for (const h of answered(hosts)) {
@@ -253,10 +291,10 @@ export function backlogLines(hosts: PlanHost<BacklogPlan>[]): PlanLine[] {
 }
 
 /** The hosts a question got no answer from now, and why: `text` to follow the host's name, `why` a sentence of its own. One may still have an earlier `result`. */
-export function silentHosts(hosts: PlanHost<unknown>[]): Array<FromHost & { text: string; why: string; older: boolean }> {
+export function silentHosts(hosts: PlanHost<unknown>[]): Array<FromHost & { text: string; why: string; older: boolean; away: boolean }> {
   return hosts.filter((h) => h.result === null || h.error !== null).map((h) => {
     const text = h.unsupported ? 'needs a newer BeagleTerm to show this' : (h.error ?? 'gave no answer');
-    return { ...from(h), older: h.unsupported, text, why: !h.unsupported && h.error ? `${h.error.replace(/\.$/, '')}.` : `It ${text}.` };
+    return { ...from(h), older: h.unsupported, away: h.away === true, text, why: !h.unsupported && h.error ? `${h.error.replace(/\.$/, '')}.` : `It ${text}.` };
   });
 }
 
@@ -275,22 +313,32 @@ export function ageText(at: number, now: number): string {
   return now - at < MIN ? 'just now' : `${spanText(now - at)} ago`;
 }
 
+/** The day after, by the calendar: where the clock changes, a day is 23 or 25 hours long. */
+function dayAfter(now: number): string {
+  let t = now + HOUR;
+  while (day(t) === day(now)) t += HOUR;
+  return day(t);
+}
+
 /** "13:10", "tomorrow 09:00", "Fri 09:00". */
 export function whenText(at: number, now: number): string {
-  if (day(at) !== day(now) && at > now && day(at - DAY) === day(now)) return `tomorrow ${time(at)}`;
+  if (at > now && day(at) !== day(now) && day(at) === dayAfter(now)) return `tomorrow ${time(at)}`;
   return clock(at, now);
 }
 
 /** When the limit that runs out first (`emptyLimit`) refills; null when that is not known. */
 export const emptyRefillsAt = (a: Account): number | null => a.limits.find((l) => l.name === a.emptyLimit)?.refillsAt ?? null;
 
-/** An estimate is not known to the minute, and is not written as if it were. */
-const about = (at: number) => Math.round(at / (10 * MIN)) * 10 * MIN;
+/** An estimate is not known to the minute, and is not written as if it were; one still ahead is not rounded into the past. */
+function about(at: number, now: number): number {
+  const near = Math.round(at / (10 * MIN)) * 10 * MIN;
+  return near <= now && at > now ? near + 10 * MIN : near;
+}
 
 /** "13:10 to 14:30", "tomorrow 09:00 to 11:00"; one moment when both are the same. */
 export function rangeText(halfBy: number, mostBy: number, now: number): string {
-  const a = about(halfBy);
-  const b = about(Math.max(halfBy, mostBy));
+  const a = about(halfBy, now);
+  const b = about(Math.max(halfBy, mostBy), now);
   if (a === b) return whenText(a, now);
   return `${whenText(a, now)} to ${day(a) === day(b) ? time(b) : whenText(b, now)}`;
 }
@@ -299,9 +347,9 @@ export function rangeText(halfBy: number, mostBy: number, now: number): string {
 export function likelyText(r: LikelyRange | null, now: number): string | null {
   const { halfBy, mostBy } = r ?? { halfBy: null, mostBy: null };
   if (mostBy !== null && mostBy <= now) return 'by now';
-  if (halfBy !== null && halfBy <= now) return mostBy === null ? null : `by ${whenText(about(mostBy), now)}`;
-  if (halfBy !== null) return mostBy === null ? `not before ${whenText(about(halfBy), now)}` : rangeText(halfBy, mostBy, now);
-  return mostBy === null ? null : `by ${whenText(about(mostBy), now)}`;
+  if (halfBy !== null && halfBy <= now) return mostBy === null ? null : `by ${whenText(about(mostBy, now), now)}`;
+  if (halfBy !== null) return mostBy === null ? `not before ${whenText(about(halfBy, now), now)}` : rangeText(halfBy, mostBy, now);
+  return mostBy === null ? null : `by ${whenText(about(mostBy, now), now)}`;
 }
 
 // ---- the stage ------------------------------------------------------------------------------------------------------
@@ -525,14 +573,14 @@ export function sourcesOf(a: PlanAnswers, now: number, project?: PlanProject | n
   }
   const readers = answered(a.accounts);
   if (readers.length > 0) {
-    const times = mergeAccounts(a.accounts).flatMap((x) => (x.asOf === null ? [] : [x.asOf]));
+    const times = mergeAccounts(heardNow(readers)).flatMap((x) => (x.asOf === null ? [] : [x.asOf]));
     out.push(readers.some((h) => h.result.available)
       ? { id: 'accounts', label: 'AI accounts', ...(times.length > 0 ? readAgo(Math.min(...times), now) : { state: 'off' as const, text: 'no limits known' }) }
       : { id: 'accounts', label: 'AI accounts', state: 'off', text: readers.find((h) => h.result.text)?.result.text ?? 'limits cannot be read here' });
   }
   for (const h of silentHosts(a.overview)) {
     const kept = a.overview.find((x) => x.hostKey === h.hostKey)?.result?.at;
-    out.push({ id: `host ${h.hostKey}`, label: h.hostLabel, state: h.older ? 'off' : 'error', text: kept === undefined ? h.text : `${h.text}, shown as it was ${ageText(kept, now)}` });
+    out.push({ id: `host ${h.hostKey}`, label: h.hostLabel, state: h.older ? 'off' : !h.away ? 'error' : kept === undefined ? 'off' : 'old', text: kept === undefined ? h.text : `${h.text}, shown as it was ${ageText(kept, now)}` });
   }
   return out;
 }

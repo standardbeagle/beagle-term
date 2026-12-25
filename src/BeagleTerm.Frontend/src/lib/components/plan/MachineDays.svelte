@@ -33,7 +33,7 @@
         <li class="row" data-testid="plan-run">
           <span class="what"><span class="title">{r.label}</span><small>{runNote(r, now)}</small></span>
           <span class="lane"><TimeLane lane={runLane(r, axis)} {axis} /></span>
-          <span class="when"><WhenDone words={runWhen(r, now)} /></span>
+          <span class="when"><WhenDone words={runWhen(r, now)} keepBasis /></span>
         </li>
       {/each}
     </ul>

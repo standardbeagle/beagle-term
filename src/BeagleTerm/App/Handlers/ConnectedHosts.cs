@@ -5,26 +5,32 @@ namespace BeagleTerm.App.Handlers;
 
 /// <summary>One host's answer to a question asked of several: its result, or why there is none.</summary>
 /// <param name="Unsupported">Its session server is too old for the question. That is no fault.</param>
-internal sealed record HostAnswer<T>(string HostKey, string Label, string Kind, T? Result, string? Error, bool Unsupported = false) where T : class;
+/// <param name="Away">It is not connected now, so it was not asked. That is no fault either.</param>
+internal sealed record HostAnswer<T>(string HostKey, string Label, string Kind, T? Result, string? Error, bool Unsupported = false, bool Away = false) where T : class;
 
 /// <summary>
 /// The hosts this window is connected to: this computer's daemon, and each WSL/SSH daemon with a live bridge. One question can
-/// be asked of them all, each within its own time. A host with no live bridge is left out: asking never starts a connect.
+/// be asked of them all, each within its own time. A host with no live bridge is not asked: asking never starts a connect.
 /// </summary>
 internal sealed class ConnectedHosts(Func<CancellationToken, Task<ISessionBridge>> local, SessionManagerBridgeResolver routes, string logName)
 {
     internal static readonly TimeSpan PerHostBudget = TimeSpan.FromSeconds(15);
     internal const int MaxHostKeyChars = 512;
+    internal const string NotConnected = "The host is not connected";
 
     /// <summary>What <paramref name="ask"/> brings from every host, or from <paramref name="onlyHost"/> alone (none when it is not connected).</summary>
+    /// <param name="nameAway">Also list the hosts this window has sessions on that are not connected, as <see cref="HostAnswer{T}.Away"/>.</param>
     public async Task<IReadOnlyList<HostAnswer<T>>> AskAsync<T>(string? onlyHost,
-        Func<ISessionBridge, CancellationToken, Task<(T? Result, string? Error, bool Unsupported)>> ask) where T : class
+        Func<ISessionBridge, CancellationToken, Task<(T? Result, string? Error, bool Unsupported)>> ask, bool nameAway = false) where T : class
     {
         var asks = new List<Task<HostAnswer<T>>>();
         if (onlyHost is null or TransportConfig.LocalConnectionKey)
             asks.Add(AskOneAsync(TransportConfig.LocalConnectionKey, "this computer", "local", local, ask));
         foreach (var (hostKey, config, bridge) in Others(onlyHost))
-            asks.Add(AskOneAsync(hostKey, config.HostLabel, config.Kind, _ => Task.FromResult(bridge), ask));
+        {
+            if (bridge is not null) asks.Add(AskOneAsync(hostKey, config.HostLabel, config.Kind, _ => Task.FromResult(bridge), ask));
+            else if (nameAway) asks.Add(Task.FromResult(new HostAnswer<T>(hostKey, config.HostLabel, config.Kind, null, NotConnected, Away: true)));
+        }
         return await Task.WhenAll(asks).ConfigureAwait(false);
     }
 
@@ -32,8 +38,8 @@ internal sealed class ConnectedHosts(Func<CancellationToken, Task<ISessionBridge
     public async Task<ISessionBridge?> BridgeOfAsync(string hostKey, CancellationToken ct) =>
         hostKey == TransportConfig.LocalConnectionKey ? await local(ct).ConfigureAwait(false) : Others(hostKey).Select(h => h.Bridge).FirstOrDefault();
 
-    /// <summary>The other hosts, one bridge per connection, and only those already up.</summary>
-    private IEnumerable<(string HostKey, TransportConfig Config, ISessionBridge Bridge)> Others(string? onlyHost)
+    /// <summary>The other hosts, once per connection. No bridge: it is not connected now.</summary>
+    private IEnumerable<(string HostKey, TransportConfig Config, ISessionBridge? Bridge)> Others(string? onlyHost)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal) { TransportConfig.LocalConnectionKey };
         foreach (var id in routes.AllManagerIds())
@@ -42,8 +48,7 @@ internal sealed class ConnectedHosts(Func<CancellationToken, Task<ISessionBridge
             if (!route.IsKnown || !route.HasBridgeManager || route.Config.ServedByLocalDaemon) continue;
             if (route.Config.ConnectionKey is not { } hostKey || !seen.Add(hostKey)) continue;
             if (onlyHost is not null && onlyHost != hostKey) continue;
-            var bridge = route.Manager.CanReportConnectedBridge ? route.Manager.TryGetConnectedBridge(route.Config) : null;
-            if (bridge is not null) yield return (hostKey, route.Config, bridge);
+            yield return (hostKey, route.Config, route.Manager.CanReportConnectedBridge ? route.Manager.TryGetConnectedBridge(route.Config) : null);
         }
     }
 

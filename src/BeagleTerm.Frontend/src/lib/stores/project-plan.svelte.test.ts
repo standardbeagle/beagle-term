@@ -151,6 +151,40 @@ describe('asking', () => {
     expect(store.sources(NOW + 5 * MIN).at(-1)!.text).toBe('The host did not answer in time, shown as it was 5 min ago');
   });
 
+  it('keeps what a host said that is not connected any more, and says so', async () => {
+    store.start('overview');
+    await settle();
+    scene.overview[1] = { ...scene.overview[1], result: null, error: 'The host is not connected', away: true };
+    await store.refresh();
+    expect(store.overview!.projects[0].parts.map((p) => p.hostKey)).toEqual([LOCAL, SECOND]);
+    expect(store.silent('overview')).toMatchObject([{ hostKey: SECOND, away: true }]);
+    // A computer that is off is no fault.
+    expect(store.sources(NOW).at(-1)).toMatchObject({ state: 'old', text: expect.stringContaining('not connected') });
+  });
+
+  it('reads the sources anew after an ask that was out when the user asked for it', async () => {
+    let answer!: (o: Outcome) => void;
+    instead = (type) => (type === 'plan:overview' && times(type) === 1 ? new Promise((r) => { answer = r; }) : undefined);
+    store.start('overview');
+    const again = store.refresh();
+    expect(times('plan:overview')).toBe(1);
+    answer({ ok: true, value: answerPlan(scene, 'plan:overview', {}) });
+    await again;
+    expect(asked.filter((a) => a.type === 'plan:overview').map((a) => a.payload)).toEqual([{}, { refresh: true }]);
+    // Once: the next ordinary ask is ordinary again.
+    await vi.advanceTimersByTimeAsync(PLAN_POLL_MS.overview);
+    expect(asked.filter((a) => a.type === 'plan:overview').at(-1)!.payload).toEqual({});
+  });
+
+  it('does not read a project anew that nobody looks at', async () => {
+    const stop = store.startWork(ORCHARD);
+    await settle();
+    stop();
+    const before = times('plan:work');
+    await store.refresh();
+    expect(times('plan:work')).toBe(before);
+  });
+
   it('reads one project from each of its hosts, by the key each knows it by', async () => {
     const stop = store.startWork(ORCHARD);
     await settle();
@@ -207,6 +241,15 @@ describe('moving an item', () => {
     await look();
     store.cancelMove();
     expect(titles()).toEqual(['b-passkeys', 'b-load', 'b-digest', 'b-guide']);
+  });
+
+  it('says that the host is not connected where nobody could show the move', async () => {
+    await look();
+    store.cancelMove();
+    instead = (type, payload) => (type === 'plan:backlog' && payload.move ? Promise.resolve({ ok: true, value: { hosts: [] } }) : undefined);
+    store.previewMove(LOCAL, { id: 'b-digest', beforeId: 'b-load' });
+    await settle();
+    expect(store.move.told).toBe('The host is not connected');
   });
 
   it('says why it was refused and reads the line again', async () => {

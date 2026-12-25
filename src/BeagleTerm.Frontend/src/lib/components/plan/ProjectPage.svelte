@@ -249,7 +249,7 @@
           {#if list.hidden.length > 0 || all}
             <button type="button" class="plan-link" aria-expanded={all} onclick={() => { all = !all; }}>{all ? 'Show fewer' : `Show ${count(list.hidden.length)} more`}</button>
           {/if}
-          {#if piecesTotal > pieces.length && list.hidden.length === 0}<p class="caution cut">{notListed(piecesTotal - pieces.length, project ? morePieces(project) : false)}</p>{/if}
+          {#if piecesTotal > pieces.length && list.hidden.length === 0}<p class="caution cut">{notListed(piecesTotal - pieces.length, (work?.piecesLeast ?? false) || (project ? morePieces(project) : false))}</p>{/if}
         {:else}
           <h3>Pieces of work</h3>
           <p class="caution cut">{piecesTotal > 0 ? 'Its pieces of work are not read yet.' : 'Nothing is open in this project.'}</p>
