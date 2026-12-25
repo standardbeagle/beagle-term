@@ -2221,7 +2221,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         // Before the lookup that decides: the terminal can end, or a resting one start again, while this waits.
         if (_processIndex.TryGetValue(processId, out var managed))
-            await ServerClient.SettleIfClosedAsync(_clients, managed.LiveHolderId, client, cancellationToken);
+            await ServerClient.SettleIfClosedAsync(_clients, managed.LiveHolderId, client, request, cancellationToken);
         if (!_processIndex.TryGetValue(processId, out managed))
         {
             if (await RefuseRestingAttachAsync(client, request, processId, cancellationToken)) return;
@@ -2338,7 +2338,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     {
         if (_endedScreens.Find(processId) is not { } ended) return false;
         // "Not found", which false leads to, is proof to the window that it is gone.
-        await ServerClient.SettleIfClosedAsync(_clients, ended.HolderId, client, cancellationToken);
+        await ServerClient.SettleIfClosedAsync(_clients, ended.HolderId, client, request, cancellationToken);
         if (ended.HolderId is { } holder && holder != client.Id && ServerClient.IsLiveHolderId(_clients, holder)) return false;
         if (!request.IsNotification)
         {

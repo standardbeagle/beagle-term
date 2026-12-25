@@ -12,7 +12,8 @@
 // itself (unprotected/closed-holder-unread.kdl) it finds: send, close, ask.
 // Checked only: ClosedHolderTests stops the daemon in that moment and asks, for a shell (connect, attach, command), a terminal,
 // one that has ended, a plain session and an agent chat; the unread message with the chat.
-// Not in the model: the 10 s after which a request is judged as things stand.
+// Not in the model: the 10 s after which a request is judged as things stand; that a waiting request looks again every 50 ms and
+// not in the step in which the message is read; and a request that names the holder to take over from, which never waits.
 model "closed-holder"
 fixture "a-window-holding-its-shell"
 

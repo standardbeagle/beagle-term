@@ -340,7 +340,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             return;
         }
 
-        await ServerClient.SettleIfClosedAsync(_clients, session.AttachedClientId, client, cancellationToken);
+        await ServerClient.SettleIfClosedAsync(_clients, session.AttachedClientId, client, request, cancellationToken);
         // `takeover` names the holder the caller expects to displace — the owner reconnecting
         // after a bridge loss names its own dead bridge's client id, which sshd has not yet
         // faulted. Absent (or the legacy `true`, which is ignored): a live foreign holder refuses.

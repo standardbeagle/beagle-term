@@ -79,3 +79,5 @@ machine "Request" {
 invariant "not-refused-for-one-that-went" "not (ask is Wronged)"
 invariant "a-window-keeps-its-own" "not (first is Open and ask is Given)"
 invariant "a-window-that-just-sent-keeps-its-own" "not (first is Sent and ask is Given)"
+invariant "nobody-waits-for-nothing" "not (first is Open and ask is Waiting)"
+invariant "nobody-waits-for-one-that-went" "not (first is Noticed and ask is Waiting)"

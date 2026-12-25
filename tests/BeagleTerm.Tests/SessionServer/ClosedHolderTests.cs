@@ -33,6 +33,7 @@ public sealed class ClosedHolderTests : IAsyncLifetime
         var clients = (ConcurrentDictionary<string, ServerClient>)typeof(Daemon)
             .GetField("_clients", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_server)!;
         _holder = Assert.Single(clients.Values);
+        _holder.ClosedNoticeBound = TestTimeouts.Hang; // a busy machine is no reason to judge early here
         _next = await DaemonWireClient.ConnectSocketAsync(_server.LocalSocketPath);
     }
 
@@ -168,30 +169,66 @@ public sealed class ClosedHolderTests : IAsyncLifetime
         Assert.NotEqual(next, owner);
     }
 
+    /// <summary>A window that never stops sending looks like one that has gone for as long as anyone looks: that ends.</summary>
+    [Fact]
+    public async Task AWindowWithAlwaysSomethingUnread_KeepsItsChat_AndTheOtherIsToldInTheEnd()
+    {
+        var (owner, next) = await AskForAChatAsync(theirs => theirs.Send("{}\n"u8), (_, _) => { }, limit: TimeSpan.FromMilliseconds(100));
+
+        Assert.NotEqual(next, owner);
+    }
+
+    [Fact]
+    public async Task ARequestThatNamesTheHolder_TakesTheChatOver_WithoutWaiting()
+    {
+        var (owner, next) = await AskForAChatAsync(theirs => theirs.Send("{}\n"u8), (_, _) => Assert.Fail("waited"), takeover: true);
+
+        Assert.Equal(next, owner);
+    }
+
+    [Fact]
+    public async Task AWindowThatIsSilent_KeepsItsChat_AndTheOtherIsToldAtOnce()
+    {
+        var (owner, next) = await AskForAChatAsync(_ => { }, (_, _) => Assert.Fail("waited"), silent: true);
+
+        Assert.NotEqual(next, owner);
+    }
+
+    /// <summary>Its disconnect has been cleaned up already: a chat given to it now would stay with a window that is not there.</summary>
+    [Fact]
+    public async Task AWindowThatLeavesWhileItWaits_GetsNothing()
+    {
+        ServerClient? asking = null;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => AskForAChatAsync(theirs => theirs.Dispose(),
+            (holder, _) => { asking!.MarkDisconnectCleanupStarted(); holder.MarkReadLoopEnded(); }, asks: c => asking = c));
+    }
+
     /// <summary>
     /// Who holds the chat after another window has asked for it. Nobody reads the holder's socket here: <paramref name="readLoop"/>
     /// stands for that, and runs when the request waits for it.
     /// </summary>
-    private static async Task<(string? Owner, string Next)> AskForAChatAsync(Action<Socket> before, Action<ServerClient, Socket> readLoop)
+    private static async Task<(string? Owner, string Next)> AskForAChatAsync(Action<Socket> before, Action<ServerClient, Socket> readLoop,
+        TimeSpan? limit = null, bool takeover = false, bool silent = false, Action<ServerClient>? asks = null)
     {
         var (theirs, ours) = await SocketPairAsync();
         using var peer = theirs;
         using var _ = ours;
-        await using var holder = new ServerClient(ours);
+        await using var holder = new ServerClient(ours) { ClosedNoticeBound = limit ?? TestTimeouts.Hang };
         await using var next = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(new MemoryStream()));
         var clients = new ConcurrentDictionary<string, ServerClient> { [holder.Id] = holder, [next.Id] = next };
         var journal = new AgentSessionJournal("acp");
         journal.Register("chat", holder.Id, null, null);
         var waited = false;
         holder.WaitsForItsEndForTest = () => { if (!waited) readLoop(holder, ours); waited = true; };
+        asks?.Invoke(next);
         before(theirs);
-        Assert.True(ours.Poll(TestTimeouts.Hang, SelectMode.SelectRead));
+        Assert.Equal(!silent, ours.Poll(silent ? TimeSpan.Zero : TestTimeouts.Hang, SelectMode.SelectRead));
 
         var claim = await AgentSessionAttach.ClaimAsync(journal, clients, next,
-            new JsonRpcRequest(1L, "acp.attach", JsonSerializer.SerializeToElement(new { sessionId = "chat" })), "chat", "acp",
+            new JsonRpcRequest(1L, "acp.attach", JsonSerializer.SerializeToElement(new { sessionId = "chat", takeover = takeover ? holder.Id : null })), "chat", "acp",
             CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
-        Assert.True(waited);
+        Assert.Equal(!silent && !takeover, waited);
         Assert.Equal(journal.OwnerOf("chat") == next.Id, claim.HeldBy is null);
         return (journal.OwnerOf("chat"), next.Id);
     }

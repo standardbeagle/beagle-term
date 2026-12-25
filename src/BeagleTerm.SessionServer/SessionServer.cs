@@ -3230,22 +3230,28 @@ internal sealed class ServerClient : IAsyncDisposable
     private readonly TaskCompletionSource _readLoopOver = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>How long a request waits for a holder's read loop to catch up; then the holder is judged as it stands.</summary>
-    private static readonly TimeSpan ClosedNoticeBound = TimeSpan.FromSeconds(10);
+    internal TimeSpan ClosedNoticeBound { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>
     /// Before a request is refused for what <paramref name="holderId"/> holds: when that connection has something its read loop
     /// has not taken yet, its end or a last message before it, waits until it has. A window that is started again connects within
     /// milliseconds of the end of the last one, and was refused its own shell for a holder that had gone. Returns at once for a
-    /// connection that is open and silent, for <paramref name="caller"/>'s own, and for one that has left.
+    /// connection that is open and silent, for <paramref name="caller"/>'s own, for one that has left, and when
+    /// <paramref name="request"/> names the holder to take over from: that is answered yes whether it is there or not.
     /// </summary>
+    /// <exception cref="OperationCanceledException">The caller left while it waited: it must not come to hold anything.</exception>
     internal static Task SettleIfClosedAsync(
         System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>? clients, string? holderId,
-        ServerClient caller, CancellationToken ct)
+        ServerClient caller, JsonRpcRequest request, CancellationToken ct)
         => holderId is not null && holderId != caller.Id && clients is not null && clients.TryGetValue(holderId, out var holder)
-            ? holder.SettleIfClosedAsync(ct)
+           && !(Names(request, holderId) && !OwnershipGuard.IsUserHeld(holderId, caller))
+            ? holder.SettleIfClosedAsync(caller, ct)
             : Task.CompletedTask;
 
-    private async Task SettleIfClosedAsync(CancellationToken ct)
+    private static bool Names(JsonRpcRequest request, string holderId) =>
+        AttachTakeover.Parse(request) == holderId || OwnershipGuard.ParseForce(request) == holderId;
+
+    private async Task SettleIfClosedAsync(ServerClient caller, CancellationToken ct)
     {
         var waited = System.Diagnostics.Stopwatch.StartNew();
         // The socket only decides whether to wait: a message from a window that is there looks the same as the end of one that
@@ -3255,6 +3261,7 @@ internal sealed class ServerClient : IAsyncDisposable
             WaitsForItsEndForTest?.Invoke();
             await Task.WhenAny(_readLoopOver.Task, Task.Delay(50, ct)).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
+            if (caller.DisconnectCleanupStarted) throw new OperationCanceledException("the client left while it waited");
         }
     }
 
