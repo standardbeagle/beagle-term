@@ -68,6 +68,17 @@ internal sealed partial class BacklogService
         item.State != BacklogStates.Entered ? null : Weigh(item, (all ?? _store.List()).Select(AsPlanned));
 
     /// <summary>
+    /// The items that wait for the user to answer their plan's question. Not one the user put back, nor one that is planned
+    /// again: that plan may ask something else, or nothing.
+    /// </summary>
+    public IReadOnlyList<BacklogItem> AskingUser()
+    {
+        if (!PlansFirst) return [];
+        var all = _store.List();
+        return [.. all.Where(i => i.Plan is { Questions.Count: > 0 } && i.PlanAskedAt is null && NotReadyBecause(i, all)?.Why == NotReady.Question)];
+    }
+
+    /// <summary>
     /// Brings every item's status in line with the rule: a ready one that no longer fits is Entered again, and entered ones
     /// become ready in the order they would start, each against those made ready before it. One that is ready keeps its
     /// place over one that would like to be, except over an urgent one.

@@ -172,6 +172,40 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Fact]
+    public void A_plans_question_waits_for_the_user_until_it_is_answered_put_back_or_planned_again()
+    {
+        var store = new BacklogStore(null);
+        var s = NewService(store);
+        string Asking(BacklogService of) => string.Join(' ', of.AskingUser().Select(i => i.Id));
+        var id = Add(s);
+        Give(s, Add(s), Plan("lib"));
+        Assert.Equal("", Asking(s));
+        Give(s, id, Plan("src") with { Questions = ["which?"] });
+        Assert.Equal(id, Asking(s));
+
+        s.SetHeld(id, true);
+        Assert.Equal("", Asking(s));
+        s.SetHeld(id, false);
+        Assert.Equal(id, Asking(s));
+
+        // The answer goes to the planner, whose next plan can ask again.
+        s.AnswerPlan(id, 1, [new PlanReply("which?", "this one")]);
+        Assert.Equal("", Asking(s));
+        Give(s, id, Plan("src") with { Questions = ["and where?"] }, revision: 2);
+        Assert.Equal(id, Asking(s));
+        s.AskForPlan(id);
+        Assert.Equal("", Asking(s));
+        Give(s, id, Plan("src"), revision: 3);
+        Assert.Equal((BacklogStates.Ready, ""), (State(s, id), Asking(s)));
+
+        // Without plans nothing reads them, so nobody is asked.
+        var two = Add(s);
+        Give(s, two, Plan("doc") with { Questions = ["who?"] });
+        Assert.Equal(two, Asking(s));
+        Assert.Equal("", Asking(NewService(store, plansFirst: false)));
+    }
+
+    [Fact]
     public async Task An_item_waits_only_for_what_can_come_and_goes_on_when_the_landed_one_is_cleared()
     {
         var s = NewService();
