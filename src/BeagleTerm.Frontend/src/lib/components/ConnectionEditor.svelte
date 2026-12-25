@@ -135,7 +135,11 @@
     creatableKinds.includes(formKind) ? creatableKinds : [...creatableKinds, formKind]
   );
 
+  /** Which filling of the form this is: a save's answer is about the one it was sent from. */
+  let filled = 0;
+
   function loadFormFromProfile(profile: ConnectionProfile) {
+    filled++;
     formName = profile.name;
     formKind = profile.transportKind;
     formHostname = profile.hostname ?? '';
@@ -161,6 +165,7 @@
   }
 
   function resetForm() {
+    filled++;
     formName = '';
     formKind = 'ssh';
     formHostname = '';
@@ -279,6 +284,7 @@
     }
     const data = buildProfileData();
     const editingId = selectedId;
+    const from = filled;
     saving = true;
     testResult = null;
     try {
@@ -288,7 +294,21 @@
       if (!outcome.ok) {
         // Aborted: the editor closed under its own save. Nothing is left to show it on.
         if (outcome.error.code !== 'aborted') {
-          testResult = { ok: false, message: `Not saved: ${outcome.error.message}` };
+          testResult = {
+            ok: false,
+            message: from === filled ? `Not saved: ${outcome.error.message}` : `${data.name} was not saved: ${outcome.error.message}`
+          };
+        }
+        return;
+      }
+      // The user chose another connection meanwhile. Its form is not the saved one's: naming the saved profile here
+      // would write that form over it at the next Save.
+      if (from !== filled) {
+        // Away and back to the one being saved: it was filled in from what was stored before, which the next Save would
+        // write back over this one.
+        if (editingId && selectedId === editingId && !formDirty) {
+          loadFormFromProfile(outcome.value);
+          testResult = { ok: true, message: 'Saved' };
         }
         return;
       }
@@ -309,6 +329,7 @@
       return;
     }
     const id = selectedId;
+    const name = formName;
     deleting = true;
     testResult = null;
     try {
@@ -316,7 +337,7 @@
       if (!outcome.ok) {
         if (outcome.error.code !== 'aborted') {
           deleteConfirmId = null;
-          testResult = { ok: false, message: `Not deleted: ${outcome.error.message}` };
+          testResult = { ok: false, message: selectedId === id ? `Not deleted: ${outcome.error.message}` : `${name} was not deleted: ${outcome.error.message}` };
         }
         return;
       }

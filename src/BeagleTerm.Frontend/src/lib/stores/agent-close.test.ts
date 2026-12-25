@@ -21,7 +21,7 @@ vi.mock('$lib/stores/process.svelte', () => ({
   processStore: { killProcess: vi.fn(async () => killOutcome) }
 }));
 
-import { closeAgentSession, closeClaudeProcess } from './agent-close';
+import { closeAgentSession, closeClaudeProcess, closeInlineTerminal } from './agent-close';
 import { tryRequest } from '$lib/stores/rpc';
 import { processStore } from '$lib/stores/process.svelte';
 
@@ -102,5 +102,36 @@ describe('closeClaudeProcess', () => {
     expect(await closeClaudeProcess('proc-dead', 'sm-1', { recovered: true })).toBe(false);
     expect(sent).toHaveLength(0);
     expect(toasts).toHaveLength(1);
+  });
+});
+
+// The block of an inline terminal used to send process:kill and forget the record in the same breath, as the chats did.
+describe('closeInlineTerminal', () => {
+  beforeEach(() => {
+    sent.length = 0;
+    toasts.length = 0;
+  });
+
+  it('forgets the record only once the host confirmed the end', async () => {
+    let confirm!: (outcome: { ok: true }) => void;
+    vi.mocked(processStore.killProcess).mockImplementationOnce(() => new Promise((resolve) => { confirm = resolve; }));
+
+    const closed = closeInlineTerminal('proc-1', 'sm-wsl');
+    expect(sent).toEqual([]);
+
+    confirm({ ok: true });
+    expect(await closed).toBe(true);
+    expect(sent).toEqual([{ type: 'desktop:forgetAttachment', payload: { id: 'proc-1' } }]);
+    expect(toasts).toEqual([]);
+  });
+
+  it('keeps the record of a terminal its host could not end, and says so', async () => {
+    killOutcome = { ok: false, reason: 'backend', message: 'The host is not connected.' };
+
+    expect(await closeInlineTerminal('proc-1', 'sm-wsl')).toBe(false);
+
+    expect(sent).toEqual([]);
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0][1]).toContain('bring the terminal back');
   });
 });

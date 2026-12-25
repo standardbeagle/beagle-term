@@ -96,7 +96,9 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   let commandsError = $state<string | null>(null);
   let commandsLoading = $state(false);
   /** The last send, kept so "type anyway" can repeat it with the holder named. */
-  let lastSend: ((force: string) => Promise<void>) | null = null;
+  let lastSend: ((force: string) => Promise<boolean>) | null = null;
+  /** The line it was, when it was one (`compose`). */
+  let lastLine: string | null = null;
 
   const routing = (): Record<string, unknown> =>
     target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {};
@@ -151,7 +153,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
 
   /** Types `bytes` at the terminal; resolves to whether the server took them (else `status` says why not). */
   async function keys(bytes: string, force?: string): Promise<boolean> {
-    lastSend = async (f) => void (await keys(bytes, f));
+    lastSend = (f) => keys(bytes, f);
+    lastLine = null;
     setStatus({ kind: 'sending', text: 'Sending…' });
     const outcome = await transport.request<SendReply>(inputType(), {
       processId: target.processId,
@@ -193,7 +196,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
         });
         if (!outcome.ok) {
           scrollPending = [];
-          lastSend = async (f) => void (await keys(batch, f));
+          lastSend = (f) => keys(batch, f);
+          lastLine = null;
           refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
           return;
         }
@@ -217,7 +221,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   async function compose(text: string, force?: string): Promise<boolean> {
     const line = text.trim();
     if (!line) return false;
-    lastSend = async (f) => void (await compose(text, f));
+    lastSend = (f) => compose(text, f);
+    lastLine = text;
     setStatus({ kind: 'sending', text: 'Sending…' });
     // A plain shell (Full terminal only) has no agent prompt to wait for: the line and Enter, as keys.
     if (!target.agent) {
@@ -225,8 +230,11 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
         refused('not-an-agent', undefined);
         return false;
       }
-      await keys(line + '\r', force);
-      return status?.kind === 'sent';
+      // Its own answer, not `status`: a drag refused meanwhile would say the line was not taken, and it would be typed twice.
+      const typed = keys(line + '\r', force);
+      lastSend = (f) => compose(text, f);
+      lastLine = text;
+      return typed;
     }
     const outcome = await transport.request<SendReply>(
       'msg:send',
@@ -373,11 +381,16 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
         });
     },
 
-    /** "Type anyway": repeat the refused send, naming the window that holds the terminal. */
-    async typeAnyway(): Promise<void> {
+    /** The line "Type anyway" would repeat; null when it repeats keys or a drag. */
+    get repeats(): string | null {
+      return lastLine;
+    },
+
+    /** "Type anyway": repeat the refused send, naming the window that holds the terminal. Resolves to whether it was taken. */
+    async typeAnyway(): Promise<boolean> {
       const holder = status?.holderClientId;
-      if (!holder || !lastSend) return;
-      await lastSend(holder);
+      if (!holder || !lastSend) return false;
+      return lastSend(holder);
     },
 
     dismissStatus(): void {

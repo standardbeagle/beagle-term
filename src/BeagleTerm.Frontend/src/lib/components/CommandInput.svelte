@@ -87,7 +87,9 @@
   // The desktop's CLI (docs/features/cli.md). When it is in front, the entry runs the next command on its target
   // machine, in that machine's shell; an extra shell in front keeps its own minimal entry (its own shell, the old
   // PS / bash toggle).
-  const cli = $derived(cliOf(desktopStore.activeDesktop));
+  // THIS bar's desktop, not the one in front: every desktop keeps its bar mounted, and a line that waited for its host
+  // still belongs to the console it was typed in.
+  const cli = $derived(cliOf(desktopId ? desktopStore.desktops.find((d) => d.id === desktopId) : desktopStore.activeDesktop));
   const isCli = $derived(!!cli && promptProcess?.id === cli.id);
   const cliMachines = $derived(isCli ? consoleStore.machinesOf(cli) : []);
   // `@buildhost3 cmd` names one command's machine; read only at the very start of the line.
@@ -279,6 +281,11 @@
 
   const overlayManager = getOverlayManager();
 
+  /** This desktop's own bash toggle; the desktop in front can be another one by the time a waiting line is sent. */
+  function ownBashMode(): boolean {
+    return (desktopId ? overlayManager.getOrCreateOverlay(desktopId) : overlayManager.activeOverlay)?.bashMode ?? false;
+  }
+
   /** The page's own link to the backend. Down, a command cannot run anywhere, so none is taken. */
   const linkDown = $derived(connectionStore.bridgeStatus !== 'connected');
   /** The line that was submitted while the link was down. It stays in the entry; only the user runs it. */
@@ -314,6 +321,8 @@
    * its `@machine` included: without it a second try would run somewhere else.
    */
   function commandNotTaken(typed: string, processId: string | undefined, refusal: ConsoleRefusal): void {
+    // Said where it was typed, whatever is in front by now.
+    const at = desktopId && processId ? { desktopId, processId } : undefined;
     if (refusal.reason === LINK_DOWN) {
       keepLine(typed, processId);
       heldLine = typed;
@@ -321,10 +330,10 @@
     }
     if (refusal.reason === NO_ANSWER) {
       keepLine(typed, processId);
-      desktopStore.addSystemError(typed, 'BeagleTerm lost its link while sending this, so it may or may not have run. Check before you run it again.');
+      desktopStore.addSystemError(typed, 'BeagleTerm lost its link while sending this, so it may or may not have run. Check before you run it again.', at);
       return;
     }
-    desktopStore.addSystemError(typed, refusal.message);
+    desktopStore.addSystemError(typed, refusal.message, at);
   }
 
   /**
@@ -354,9 +363,11 @@
    *
    * `enhance` is the key that sent the line, for its host to pick between the enhanced view and the standard
    * command (docs/features/enhanced-commands.md); null always runs the standard command.
-   * `from` is a target captured at an earlier keypress, whose line is already out of the input.
+   * `from` is a target captured at an earlier keypress, whose line is already out of the input; `onMachine` is the
+   * CLI's machine at that keypress.
    */
-  async function handleExecute(command: string, enhance: EnhanceKey | null = 'enter', from?: ExecutionTarget | null) {
+  async function handleExecute(command: string, enhance: EnhanceKey | null = 'enter', from?: ExecutionTarget | null,
+    onMachine: ConsoleMachine | undefined = consoleStore.targetOf(cli)) {
     if (holdWhileLinkDown(command, from?.processId)) return;
     // WHERE this command runs is decided now, at the keypress, and carried through the await
     // below and into the PTY route. The backend's routing can wait up to 30s behind a running
@@ -368,7 +379,7 @@
     // Bash mode preference from this desktop's overlay, read at the same moment for the same
     // reason. If no overlay exists (no active desktop), default to false (pure PowerShell)
     // rather than silently enabling bash transpilation.
-    const bashMode = overlayManager.activeOverlay?.bashMode ?? false;
+    const bashMode = ownBashMode();
 
     // Clear input immediately for instant feedback — don't wait for async resolution
     if (!from) desktopStore.setInput('');
@@ -390,7 +401,7 @@
     // The CLI: the command runs on its target machine (or the line's `@machine`), in that machine's shell, in
     // the order the desktop's daemon hands out.
     if (target && cli && target.processId === cli.id && !consoleStore.isUnsupported(cli.id) && consoleStore.settingsOf(cli.id)) {
-      await runOnCliMachine(target, command, submittedAt, enhance);
+      await runOnCliMachine(target, command, submittedAt, enhance, onMachine);
       return;
     }
 
@@ -410,6 +421,7 @@
     // Before the entry is emptied: a line that cannot be sent stays in it.
     if (holdWhileLinkDown(line)) return;
     const cliRow = isCli ? cli : undefined;
+    const onMachine = consoleStore.targetOf(cliRow);
     const known = previewed?.line === line ? previewed.match : undefined;
     const ask = enhanceQuestion(line);
     const hostKey = effectiveMachine && !effectiveMachine.home ? effectiveMachine.hostKey : undefined;
@@ -429,8 +441,8 @@
       }
       if (unsent?.withdrawn) return;
     }
-    if (match && target) await handleExecute(line, 'other', target);
-    else if (cliRow) await runInPane(line, cliRow, target?.submittedAt);
+    if (match && target) await handleExecute(line, 'other', target, onMachine);
+    else if (cliRow) await runInPane(line, cliRow, target?.submittedAt, onMachine);
   }
 
   /** The line as its host will read it: an `@machine` in front names the host and is not part of the command. */
@@ -473,12 +485,12 @@
    * The CLI's Ctrl+Enter: the line runs as a terminal in a new pane to the right, on the effective target (the force-PTY path
    * with a pane placement), accepted in the CLI's order like any command.
    */
-  async function runInPane(line: string, cliRow: NonNullable<typeof cli>, submittedAt: number | undefined) {
+  async function runInPane(line: string, cliRow: NonNullable<typeof cli>, submittedAt: number | undefined, onMachine: ConsoleMachine | undefined) {
     if (!line.trim() || !desktopId) return;
     if (holdWhileLinkDown(line, cliRow.id)) return;
     const token = parseOneShot(line);
     const hit = token.kind === 'token' ? matchMachine(token, consoleStore.machinesOf(cliRow)) : null;
-    const machine = hit?.kind === 'one' ? hit.machine : consoleStore.targetOf(cliRow);
+    const machine = hit?.kind === 'one' ? hit.machine : onMachine;
     const command = hit?.kind === 'one' && token.kind === 'token' ? token.rest : line;
     if (!machine) return;
     const target: ExecutionTarget = { desktopId, processId: cliRow.id, submittedAt };
@@ -515,9 +527,10 @@
       addMachine: (c, other) => addMachineTo(c, other),
       profileIdFor: (hostKey) => sessionStore.profiles.find((p) => p.connectionKey === hostKey)?.id
     });
-    if ('message' in outcome) { desktopStore.addSystemError(line, outcome.message); return; }
-    const target = desktopStore.captureExecutionTarget();
-    if (!target) return;
+    if (!desktopId) return;
+    // On the console that asked: adding a machine takes a moment, and the user may be on another desktop by now.
+    const target: ExecutionTarget = { desktopId, processId: cliRow.id };
+    if ('message' in outcome) { desktopStore.addSystemError(line, outcome.message, target); return; }
     await dispatch(target, outcome.machine, line, performance.now(), null);
   }
   $effect(() => onSmartCdJump((processId, jump) => { void performSmartCdJump(processId, jump); }));
@@ -525,10 +538,10 @@
   /** What the entry asks before sending anything (an unknown `@word`, a disconnected target). Never silent. */
   let entryQuestion = $state<{ text: string; actions: { label: string; run: () => void }[] } | null>(null);
 
-  async function runOnCliMachine(target: ExecutionTarget, line: string, submittedAt: number, enhance: EnhanceKey | null) {
+  async function runOnCliMachine(target: ExecutionTarget, line: string, submittedAt: number, enhance: EnhanceKey | null, onMachine: ConsoleMachine | undefined) {
     const cliRow = cli!;
     const token = parseOneShot(line);
-    let machine = consoleStore.targetOf(cliRow);
+    let machine = onMachine;
     let command = line;
     if (token.kind === 'token') {
       const hit = matchMachine(token, consoleStore.machinesOf(cliRow));
@@ -536,7 +549,7 @@
         machine = hit.machine;
         command = token.rest;
       } else {
-        const home = consoleStore.targetOf(cliRow);
+        const home = onMachine;
         entryQuestion = {
           text: hit.kind === 'ambiguous' ? `More than one machine is named ${token.name}. Pick it from the machine list.`
             : `No machine named ${token.name}.`,
@@ -581,6 +594,7 @@
   async function dispatch(target: ExecutionTarget, machine: ConsoleMachine | undefined, command: string, submittedAt: number, enhance: EnhanceKey | null, asPwsh = false, typed = command) {
     const cliRow = cli;
     if (!cliRow || !machine) return;
+    const bash = consoleStore.shellOf(cliRow, ownBashMode()) === 'ps-bash';
     const status = consoleStore.statusOf(machine, cliRow);
     if (status === 'failed') {
       // Runs nothing, and never re-routes it: the user picks.
@@ -602,7 +616,7 @@
     });
     try {
       // ps-bash where PsBash did not load on that machine: nothing runs under the other syntax silently.
-      if (consoleStore.shellOf(cliRow, overlayManager.activeOverlay?.bashMode ?? false) === 'ps-bash' && !machine.home && !asPwsh) {
+      if (bash && !machine.home && !asPwsh) {
         const smId = consoleStore.sessionManagerOf(machine, cliRow);
         const st = smId ? await queryBashModeStatus(smId) : null;
         if (unsent.withdrawn) return;
@@ -622,7 +636,7 @@
         if (!unsent.withdrawn) commandNotTaken(typed, target.processId, accepted);
         return;
       }
-      const shellBash = !asPwsh && consoleStore.shellOf(cliRow, overlayManager.activeOverlay?.bashMode ?? false) === 'ps-bash';
+      const shellBash = !asPwsh && bash;
       const run = async (sessionManagerId: string | undefined) => {
         // Claimed before it runs, so a second window dispatching the same row runs it once.
         if (accepted ? !(await claimed(cliRow, accepted.acceptId, typed, target, unsent)) : unsent.withdrawn) return;
