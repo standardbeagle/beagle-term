@@ -104,6 +104,9 @@ public sealed class FleetProvenOwnerTests : IAsyncLifetime
     private Task<JsonElement> ReplyAsync(string incident, string? token, string action = "finishing") =>
         Call(_fleet, NewPeer(), "fleet.overuseReply", new { incident, action, callerToken = token });
 
+    private Task<JsonElement> CancelAsync(string token) =>
+        Call(_fleet, NewPeer(), "fleet.cancel", new { machine = _alloc.LocalMachine, allocationId = "r1", callerToken = token });
+
     [Fact]
     public async Task ALanesTerminal_AnswersForTheRunItsOperationStarted_AndNoOtherTerminalDoes()
     {
@@ -157,7 +160,7 @@ public sealed class FleetProvenOwnerTests : IAsyncLifetime
         Assert.Equal("s-lane", _alloc.Snapshot().Allocations.Single(a => a.Id == "r1").AgentSession);
 
         Assert.Equal("not-yours", Reason(await ReplyAsync(incident, other.Token)));
-        Assert.Equal("not-yours", Reason(await Call(_fleet, NewPeer(), "fleet.cancel", new { allocationId = "r1", callerToken = other.Token })));
+        Assert.Equal("not-yours", Reason(await CancelAsync(other.Token)));
         Assert.DoesNotContain(_killed, k => k.StartsWith("kill r1", StringComparison.Ordinal));
         Assert.True((await ReplyAsync(incident, lane.Token)).TryGetProperty("result", out _));
     }
@@ -191,10 +194,10 @@ public sealed class FleetProvenOwnerTests : IAsyncLifetime
         var other = await StartAsync();
         await IncidentAsync(By(run.Id));
 
-        Assert.Equal("not-yours", Reason(await Call(_fleet, NewPeer(), "fleet.cancel", new { allocationId = "r1", callerToken = other.Token })));
+        Assert.Equal("not-yours", Reason(await CancelAsync(other.Token)));
         Assert.Empty(_killed);
         // The fake tman notes the kill and runs nothing, so the cancel itself comes to nothing; it was let through.
-        await Call(_fleet, NewPeer(), "fleet.cancel", new { allocationId = "r1", callerToken = lane.Token });
+        await CancelAsync(lane.Token);
         Assert.Contains(_killed, k => k.StartsWith("kill r1", StringComparison.Ordinal));
     }
 
