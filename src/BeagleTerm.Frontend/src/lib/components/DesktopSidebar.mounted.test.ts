@@ -161,3 +161,34 @@ describe('the tab over the desktops', () => {
     expect(host.querySelector('[data-testid="rail-lenses"]')!.innerHTML).not.toMatch(/Sessions/);
   });
 });
+
+describe('opened over the work in a narrow window', () => {
+  const desktop = (id: string, sortOrder: number, isActive: boolean) => ({ id, name: id, sortOrder, isActive, foregroundProcessId: null, processes: [], attachments: [] });
+
+  it('stays open as the desktops arrive at start, and goes when another desktop is chosen', async () => {
+    const width = window.innerWidth;
+    window.innerWidth = 390;
+    try {
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      mounted = mount(DesktopSidebar, { target: host, props: {} } as never) as Record<string, unknown>;
+      await settle();
+      const fold = () => host!.querySelector<HTMLElement>('[data-testid="rail-collapse"]')!;
+      expect(fold().getAttribute('aria-label')).toBe('Expand sidebar');
+      fold().click();
+      await settle();
+      expect(fold().getAttribute('aria-label')).not.toBe('Expand sidebar');
+
+      emit('desktop:restored', { desktops: [desktop('dA', 0, true), desktop('dB', 1, false)] });
+      await settle();
+      expect(desktopStore.activeDesktopId).toBe('dA');
+      expect(fold().getAttribute('aria-label')).not.toBe('Expand sidebar');
+
+      desktopStore.setActiveDesktop('dB');
+      await settle();
+      expect(fold().getAttribute('aria-label')).toBe('Expand sidebar');
+    } finally {
+      window.innerWidth = width;
+    }
+  });
+});

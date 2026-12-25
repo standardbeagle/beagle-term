@@ -241,9 +241,12 @@
     untrack(() => { openOver = false; });
   });
   // Opened over the work, it goes when the user goes back to the work: another desktop chosen, a press outside it.
+  // The first desktop to arrive at start is nobody's choice: a rail opened while they loaded stays open.
+  let desktopBefore: string | null = null;
   $effect(() => {
-    void desktopStore.activeDesktopId;
-    untrack(() => { openOver = false; });
+    const now = desktopStore.activeDesktopId;
+    if (desktopBefore !== null && now !== desktopBefore) untrack(() => { openOver = false; });
+    desktopBefore = now;
   });
   let navEl: HTMLElement | undefined = $state();
   function closeOverOnOutsidePress(e: PointerEvent) {
