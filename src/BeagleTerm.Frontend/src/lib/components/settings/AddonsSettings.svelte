@@ -86,14 +86,15 @@
       const id = item ? item.id.slice('status:'.length) : newStatusCommandId(statusCommands.list);
       const next = statusSettingOf(d, id);
       const all = item ? statusCommands.list.map((c) => (c.id === id ? next : c)) : [...statusCommands.list, next];
-      if (!statusCommands.save(all)) return 'The list is too long to save.';
+      const refused = statusCommands.save(all);
+      if (refused) return refused;
       statusItemsStore.configureAll();
       void hooked.refresh();
       return null;
     }
     const server = serverOf(d);
     const all = item ? acpMcpServers.list.map((s) => (`mcp:user:${s.name}` === item.id ? { ...server, off: s.off } : s)) : [...acpMcpServers.list, server];
-    return acpMcpServers.save(all) ? null : 'The list is too long to save.';
+    return acpMcpServers.save(all);
   }
 
   /** A status-bar command's neighbours on its host's bar: the bar shows them in the order of the user's list. */

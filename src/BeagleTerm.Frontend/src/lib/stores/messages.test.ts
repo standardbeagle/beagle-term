@@ -387,15 +387,17 @@ describe('MessageBridge on Photino', () => {
     ['both', 'reads from its own origin and the window', 'ab12']
   ])('says once which half never came (%s), without its value', async (missing, named, unnamed) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // The bridge's own: the worker is shared, and a timer the file before left pending may warn in here.
+    const warned = () => warn.mock.calls.map(String).filter((said) => said.startsWith('[MessageBridge]'));
     if (missing !== 'top') route.mockRejectedValue(new Error('no'));
     const { bridge, hear } = webkit();
     if (missing === 'origin') hear(KEY_REPLY);
     await vi.advanceTimersByTimeAsync(3_000);
-    expect(warn).not.toHaveBeenCalled();
+    expect(warned()).toEqual([]);
     await vi.advanceTimersByTimeAsync(120_000);
     expect(bridge.getConnectionStatus()).not.toBe('connected');
-    expect(warn).toHaveBeenCalledTimes(1);
-    const said = String(warn.mock.calls[0]);
+    expect(warned()).toHaveLength(1);
+    const [said] = warned();
     expect(said).toContain(named);
     expect(said).not.toContain(unnamed);
     for (const half of [ORIGIN_HALF, TOP_HALF]) expect(said).not.toContain(half);

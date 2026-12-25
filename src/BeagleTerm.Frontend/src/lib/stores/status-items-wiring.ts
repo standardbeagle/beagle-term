@@ -22,19 +22,18 @@ export const statusItemsDeps: StatusItemsDeps = {
     return { key, label: hostLabelOf(key, hostLinks.get(key)?.hostLabel ?? sessionManagerStore.getSessionManager(sessionManagerId)?.hostLabel) };
   },
   connectedHosts: () => hostLinks.all.map((l) => l.sessionManagerId),
-  // Nothing is configured until the stored list has answered: a reload must not tell a host "none" for a moment.
-  configured: () => (statusCommands.loaded ? statusCommands.list : []),
+  // Not known until the stored list has answered: a reload must not tell a host "none" for a moment.
+  configured: () => (statusCommands.loaded ? statusCommands.list : null),
 };
 
 /** Wires the store; returns the undo. Called once by the status bar. */
 export function wireStatusItems(): () => void {
   statusItemsStore.setDeps(statusItemsDeps);
   let live = true;
-  // The hosts already connected when the bar mounted, once Settings have answered.
+  // The hosts already connected when the bar mounted: what they show now, and what Settings say once these answered.
+  for (const sm of statusItemsDeps.connectedHosts()) void statusItemsStore.refresh(sm);
   void statusCommands.whenLoaded().then(() => {
-    if (!live) return;
-    for (const sm of statusItemsDeps.connectedHosts()) void statusItemsStore.refresh(sm);
-    statusItemsStore.configureAll();
+    if (live) statusItemsStore.configureAll();
   });
   return () => {
     live = false;
