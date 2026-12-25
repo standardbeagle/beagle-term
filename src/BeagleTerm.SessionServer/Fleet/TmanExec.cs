@@ -439,13 +439,12 @@ internal sealed class SshTmanTransport : ITmanTransport
     }
 
     /// <summary>
-    /// The output of one fixed read-only line, over the held connection when there is one; null when it could not be run. The line goes
-    /// to the remote shell as it is: a constant of ours, never anything a caller or a machine said.
+    /// The output of one fixed read-only line, over a connection of its own; null when it could not be run. Not over the held one:
+    /// a line that does not answer in time would cost the polls theirs. The line goes to the remote shell as it is: a constant of
+    /// ours, never anything a caller or a machine said.
     /// </summary>
     internal async Task<string?> RunLineAsync(string line, TimeSpan timeout, CancellationToken ct)
     {
-        if (Shell is { } shell && await shell.RunAsync(line, null, timeout, ct).ConfigureAwait(false) is { } read)
-            return read.TimedOut || read.StartFailed || read.TooLarge || read.ExitCode != 0 ? null : read.Stdout;
         var args = TmanExec.SshOptions();
         args.AddRange(["--", _target, line]);
         return await Provenance.ProcChain.RunShAsync(TmanExec.SshClient, args, "", timeout, ct).ConfigureAwait(false);

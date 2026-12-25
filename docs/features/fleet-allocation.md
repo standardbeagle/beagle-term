@@ -160,7 +160,9 @@ against capacity). `program` is a program NAME, never its arguments (they can ca
 so the poller reads the filesystem holding the machine's home (where builds and worktrees live) itself, every
 2 minutes (`FleetMachinePoller.DiskEvery`): this host through `DriveInfo`, a POSIX machine (ssh, a WSL distro)
 with one bounded `df -Pk "$HOME"` through its tman transport's shell, and a Windows machine reached over ssh
-with one PowerShell line for the drive of the user's profile, every 10 minutes (`WindowsDiskEvery`). `volumes`
+with one PowerShell line for the drive of the user's profile, every 10 minutes (`WindowsDiskEvery`),
+over a connection of its own and after the poll is out, so a slow PowerShell costs the polls nothing (the next one shows it).
+A read that keeps failing is tried after 2, 4 and 8 minutes, then as often as a good one. `volumes`
 is that one `{mount, totalMb, freeMb, level}` and `alerts` the `disk` alert under the floor — the same
 `HostHealth` verdict and bars as a host BeagleTerm measures itself (low under 10% or 20 GB, an error under 3%
 or 5 GB, `BEAGLE_DISK_*` on the aggregating daemon). Unknown is absent, never an ok volume: a failed read (the
