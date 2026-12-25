@@ -155,6 +155,14 @@
   /* The meta line on the row in front (its background is --surface-hover): --text-subtle there is under AA. */
   --rail-meta-front: color-mix(in srgb, var(--text-primary) 60%, var(--text-subtle));
 /* === end left rail === */
+  /* The planning screens (components/plan). Orange is a finding for an agent, never a broken terminal. */
+  --plan-work: color-mix(in srgb, var(--intent-info) 78%, var(--text-primary));
+  --plan-need: var(--state-needs);
+  --plan-trouble: color-mix(in srgb, var(--intent-error) 55%, var(--intent-warning));
+  --plan-reserved: color-mix(in srgb, var(--category-accent) 75%, var(--text-primary));
+  --plan-off: var(--text-subtle);
+  --tx-trouble: color-mix(in srgb, var(--plan-trouble) 60%, var(--text-primary));
+  --tx-reserved: color-mix(in srgb, var(--plan-reserved) 60%, var(--text-primary));
 
   /* === Non-color tokens (unchanged, not theme-dependent) === */
   --font-mono: 'Cascadia Code', 'Consolas', 'Monaco', 'Courier New', monospace;

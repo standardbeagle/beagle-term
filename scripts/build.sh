@@ -96,29 +96,31 @@ fi
 # every remote host kept running the old server. Fixing the shell one first proved the point the
 # hard way: the PowerShell reimplementation silently disagreed with it on the very next run. A
 # hash with more than one producer is a hash waiting to drift.
-payload_hash() {
-    local dir="$1"
+payload_hash() { server_tool --hash-dir "$1"; }
+
+# Runs one of the session server's own build-time commands.
+server_tool() {
     # On a Linux x64 machine the framework-dependent linux-x64 payload just published is that
     # implementation, so no second build of the server is needed to ask it.
     local fd_dll="$PUBLISH_DIR/session-server/linux-x64-fd/BeagleTerm.SessionServer.dll"
     if [ "$(uname -sm)" = "Linux x86_64" ] && [[ " ${SERVER_RIDS[*]} " == *" linux-x64 "* ]] && [ -f "$fd_dll" ]; then
-        dotnet "$fd_dll" --hash-dir "$dir"
+        dotnet "$fd_dll" "$@"
         return
     fi
     local server_dll="$REPO_ROOT/src/BeagleTerm.SessionServer/bin/$CONFIGURATION/net10.0/BeagleTerm.SessionServer.dll"
     if [ ! -f "$server_dll" ]; then
         # The app publish no longer builds it as a side effect (-p:SkipSessionServer=true, below),
-        # so build the hashing tool itself: RID-less, into its own bin/<cfg>/net10.0/, which no
+        # so build the tool itself: RID-less, into its own bin/<cfg>/net10.0/, which no
         # payload or app publish copies from.
         dotnet build "$REPO_ROOT/src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj" \
             -c "$CONFIGURATION" -p:SkipFrontend=true --nologo -v:q \
             ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"} >&2 || exit 1
     fi
     if [ ! -f "$server_dll" ]; then
-        echo "ERROR: $server_dll not built — cannot compute the deploy hash, and shipping a wrong one silently defeats redeploy-on-change." >&2
+        echo "ERROR: $server_dll not built — cannot run $1. (A wrong deploy hash would silently defeat redeploy-on-change.)" >&2
         exit 1
     fi
-    dotnet "$server_dll" --hash-dir "$dir"
+    dotnet "$server_dll" "$@"
 }
 
 # Writes payload_hash for $1 into $2. A payload with no server DLL is a broken build for the FD
@@ -532,6 +534,12 @@ for server_rid in "${SERVER_RIDS[@]}"; do
             done
         fi
     done
+done
+
+# ps-bash's module as files of the Windows package, signed with it. Without them every session unpacks it to %TEMP%,
+# which a company's AppLocker or App Control rules commonly block (docs/design/windows-local-persistence.md 7.1).
+for rid in "${RIDS[@]}"; do
+    case "$rid" in win-*) server_tool --write-psbash "$PUBLISH_DIR/$rid" ;; esac
 done
 
 # ---- package verification -------------------------------------------------------

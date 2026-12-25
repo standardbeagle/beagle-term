@@ -31,15 +31,15 @@ internal static class GitHubAnswer
               number title url isDraft createdAt updatedAt headRefName headRefOid isCrossRepository mergeable reviewDecision
               author{login} labels(first:10){nodes{name}}
               mergeQueueEntry{position state enqueuedAt estimatedTimeToMerge}
-              closingIssuesReferences(first:20){totalCount nodes{number title url}}
-              first:commits(first:1){nodes{commit{committedDate}}}
+              closingIssuesReferences(first:20){totalCount nodes{number title url closed milestone{title dueOn}}}
+              first:commits(first:1){nodes{commit{authoredDate committedDate}}}
               commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){
                 checkRunCountsByState{state count} statusContextCountsByState{state count}
                 nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}
               }}}}}
             }}
             merged:pullRequests(states:MERGED,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
-              number title headRefName isCrossRepository createdAt mergedAt commits(first:1){nodes{commit{committedDate}}}
+              number title headRefName isCrossRepository createdAt mergedAt commits(first:1){nodes{commit{authoredDate committedDate}}}
             }}
             issues(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{
               number title url createdAt updatedAt author{login} labels(first:10){nodes{name}} assignees(first:5){nodes{login}}
@@ -60,8 +60,8 @@ internal static class GitHubAnswer
             open:pullRequests(states:OPEN,first:100,after:$after,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount pageInfo{hasNextPage endCursor} nodes{
               number title url isDraft createdAt updatedAt headRefName headRefOid isCrossRepository mergeable reviewDecision author{login}
               mergeQueueEntry{position state enqueuedAt estimatedTimeToMerge}
-              closingIssuesReferences(first:20){totalCount nodes{number title url}}
-              first:commits(first:1){nodes{commit{committedDate}}}
+              closingIssuesReferences(first:20){totalCount nodes{number title url closed milestone{title dueOn}}}
+              first:commits(first:1){nodes{commit{authoredDate committedDate}}}
               commits(last:1){nodes{commit{statusCheckRollup{contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}
             }}
           }
@@ -129,8 +129,16 @@ internal static class GitHubAnswer
         },
         Labels(p), Checks(p), QueuePlace(p),
         Nodes(Get(p, "closingIssuesReferences"))
-            .Select(i => new GitHubIssueRef(Int(i, "number"), Text(i, "title") ?? "", Text(i, "url") ?? "")).ToList(),
-        Total(Get(p, "closingIssuesReferences")), Commit(p, "first") is { } first ? Time(first, "committedDate") : null);
+            .Select(ClosedBy).ToList(),
+        Total(Get(p, "closingIssuesReferences")), MadeAt(Commit(p, "first")));
+
+    /// <summary>The date of an issue that is closed already is nobody's any more.</summary>
+    private static GitHubIssueRef ClosedBy(JsonElement i)
+    {
+        var milestone = Get(i, "closed") is not { ValueKind: JsonValueKind.True } && Get(i, "milestone") is { ValueKind: JsonValueKind.Object } m ? m : (JsonElement?)null;
+        return new GitHubIssueRef(Int(i, "number"), Text(i, "title") ?? "", Text(i, "url") ?? "",
+            milestone is { } t ? Text(t, "title") : null, milestone is { } u ? Time(u, "dueOn") : null);
+    }
 
     private static GitHubIssue Issue(JsonElement i)
     {
@@ -143,7 +151,7 @@ internal static class GitHubAnswer
 
     private static GitHubMergedPullRequest? Merged(JsonElement p) => Time(p, "mergedAt") is not { } mergedAt ? null
         : new(Int(p, "number"), Text(p, "title") ?? "", Text(p, "headRefName") ?? "",
-            Commit(p, "commits") is { } c ? Time(c, "committedDate") : null, Time(p, "createdAt") ?? 0, mergedAt, Bool(p, "isCrossRepository"));
+            MadeAt(Commit(p, "commits")), Time(p, "createdAt") ?? 0, mergedAt, Bool(p, "isCrossRepository"));
 
     private static GitHubMergeQueuePlace? QueuePlace(JsonElement p) =>
         Get(p, "mergeQueueEntry") is not { ValueKind: JsonValueKind.Object } q ? null
@@ -199,6 +207,13 @@ internal static class GitHubAnswer
         return new GitHubChecks(stateOf, Of(Outcome.Passed), Of(Outcome.Failed), Of(Outcome.Cancelled), Of(Outcome.Skipped),
             Of(Outcome.Running), failed, running) { InProgress = Of(Outcome.Running) - waiting };
     }
+
+    /// <summary>
+    /// When a commit was made. A rebase commits it anew and leaves the author's date, so that one counts, as it does for a branch
+    /// without a pull request (<see cref="BranchStarts.First"/>); where it is missing or later, when it was committed.
+    /// </summary>
+    private static long? MadeAt(JsonElement? commit) =>
+        commit is { } c && Time(c, "committedDate") is { } committed ? Math.Min(Time(c, "authoredDate") ?? committed, committed) : null;
 
     /// <summary>The one commit a list was asked for.</summary>
     private static JsonElement? Commit(JsonElement p, string list) =>

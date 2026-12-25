@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  agoText, countBadges, durationText, mergeProjects, parseSummaryHosts, projectActivityState, promptHeadline, runBars,
+  agoText, countBadges, durationText, mergeProjects, parseSummaryHosts, projectActivityState, promptHeadline, runBars, runText,
   terminalActivityState, timeShares, waitingReason, waitingTerminals, worstState
 } from './project-summary';
 import { fixtureReply, NOW } from '$lib/components/project/project-fixtures';
@@ -144,5 +144,15 @@ describe('project summary: what waits on the user', () => {
     const p = { terminals: [at('none', null), at('new', NOW - 1_000), at('old', NOW - 9_000)] };
     expect(waitingTerminals(p).map((t) => t.processId)).toEqual(['old', 'new', 'none']);
     expect(waitingReason(p)).toBe('Trust this folder? (and 2 more)');
+  });
+});
+
+describe('project summary: a run that was cut off', () => {
+  it('keeps its state off the wire, and says it in words', () => {
+    const reply = fixtureReply();
+    reply.hosts[0].summary!.projects[0].checks.recent[0].state = 'cut-off';
+    const [r] = parseSummaryHosts(reply)[0].summary!.projects[0].checks.recent;
+    expect(r.state).toBe('cut-off');
+    expect(runText(r)).toContain('cut off, not run again');
   });
 });

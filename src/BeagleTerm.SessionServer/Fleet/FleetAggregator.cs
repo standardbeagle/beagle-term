@@ -131,7 +131,10 @@ internal sealed record FleetStuckWire(long Since, bool Measured, string Stage, s
 internal sealed record FleetOriginWire(string Method, string? Host = null, string? ProcessId = null, string? Pane = null,
     string? Agent = null, string? Project = null, string? Name = null, string? HostKey = null, string? Desktop = null,
     // Which session server that is, however its host is addressed: for the daemon's own rules, not the panel's.
-    [property: System.Text.Json.Serialization.JsonIgnore] string? HostId = null);
+    [property: System.Text.Json.Serialization.JsonIgnore] string? HostId = null,
+    // Who provably started that terminal on its own host, and the agent among them to tell (TerminalInfo): likewise.
+    [property: System.Text.Json.Serialization.JsonIgnore] IReadOnlyList<string>? StartedBy = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] string? AgentOver = null);
 
 /// <summary>
 /// A run using well over what it booked (<see cref="FleetOveruse"/>): since when, booked vs measured cores,

@@ -268,6 +268,7 @@ func fleetMCPTools() []mcpTool {
 		{
 			Name: "fleet_overuse_reply",
 			Description: "Answer BeagleTerm's message that a run you started uses more cores or memory than it booked, or that a lease you hold looks stuck. " +
+				"Only the terminal that started the run (itself or through an operation it started) or holds the lease may answer. " +
 				"incident is the id in the message. action: killed (you ended it), finishing (let it end), fixed-future " +
 				"(future runs book what they need), restarting (killed and re-run fixed), needs-user (the user should decide). " +
 				"needs-user asks the user now; the others stand the question down unless the machine is running out of memory.",
