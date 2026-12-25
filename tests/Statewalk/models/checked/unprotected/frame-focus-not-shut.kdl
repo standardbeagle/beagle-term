@@ -46,7 +46,7 @@ machine "Focus" {
     state "Entered" terminal=#true observe="the user went into the page"
     state "Taken" observe="the page took the focus"
     state "Believed" observe="the window says the terminal has the focus, and the keys go to the page"
-    state "Shut" terminal=#true observe="the terminal has the focus, and the page cannot take it"
+    state "Shut" terminal=#true observe="the terminal has the focus, and the page is shut: it can ask again, and is sent back at once"
     instance "focus"
 
     action "goIn" environment=#true description="the user presses in the page, reaches it by Tab or F6 while it is open, or presses its button" {
@@ -65,6 +65,7 @@ machine "Focus" {
     }
     action "take" environment=#true description="the page focuses itself" {
         move from="Elsewhere" to="Taken"
+        move from="Shut" to="Taken"
         roles "page"
     }
     action "takeUnseen" environment=#true description="the page focuses itself while the focus is still moving" {
