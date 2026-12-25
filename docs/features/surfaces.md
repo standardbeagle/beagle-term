@@ -261,7 +261,8 @@ The window shows "not saved" for it rather than losing it silently.
 - From an agent: `bctl surface list --archived` and `bctl surface archived <id>`.
 
 **In the window.**
-- The **Inbox** lists each pending review under "To review": the title, "waiting for your answer", who asked, the desktop and project, and since when.
+- Pressing the way to a terminal (its rail row, its Inbox card, its dock card) opens its oldest question beside it.
+- The **Inbox** lists each pending review under "Needs you": the title, "waiting for your answer", who asked, the desktop and project, and since when.
 - The **Projects** lens ends with **Reviews**, grouped by project key (else by folder). Each group shows its pending reviews and an "Archive" fold, newest first.
 - A pending row brings the asking desktop forward and focuses the panel. The panel expands, scrolls into view and flashes. The focus request is held in the surfaces store, so a card that mounts later still answers it.
 - An archived row opens an inline read-only view. It shows the question (a closed card with no actions; a frame page is not re-run, and an interview shows its question list) and the answer, relabelled by field label, question title and option label.

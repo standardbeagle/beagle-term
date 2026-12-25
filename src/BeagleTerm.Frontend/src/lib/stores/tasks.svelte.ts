@@ -382,25 +382,32 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     }
   }
 
-  /** Re-read the task's state from the host. A vanished worktree is `missing`, not an error. */
-  async function refresh(taskId: string): Promise<void> {
+  /** What removing the worktree would lose, in the words the daemon refuses with (`GitWorktreeOps.RemoveAsync`). */
+  function wouldLose(status: TaskStatus): string[] {
+    return [
+      ...(status.dirty > 0 ? ['dirty'] : []),
+      ...(status.untracked > 0 ? ['untracked'] : []),
+      ...(status.inProgress ? ['inProgress'] : [])
+    ];
+  }
+
+  /** Re-read the task's state from the host. A vanished worktree is `missing`, not an error. Null: not asked, or no answer. */
+  async function refresh(taskId: string): Promise<TaskStatus | null> {
     const hit = find(taskId);
-    if (!hit || !isBound(hit.task)) return;
+    if (!hit || !isBound(hit.task)) return null;
     const reply = await call(hit.task.target, 'git:worktree:status', { path: hit.task.worktreePath });
-    if (!reply) return; // unreachable host: keep what was last known
-    mutate(taskId, (t) => {
-      if (reply.missing === true) {
-        t.status = { ...UNKNOWN, state: 'missing' };
-        return;
-      }
-      t.status = {
+    if (!reply) return null; // unreachable host: keep what was last known
+    const status: TaskStatus = reply.missing === true
+      ? { ...UNKNOWN, state: 'missing' }
+      : {
         state: reply.clean === true ? 'clean' : 'dirty',
         dirty: Number(reply.dirty ?? 0),
         untracked: Number(reply.untracked ?? 0),
         unpushed: Number(reply.unpushed ?? 0),
         inProgress: (reply.inProgress as string | null) ?? null
       };
-    });
+    mutate(taskId, (t) => (t.status = status));
+    return status;
   }
 
   /**
@@ -459,10 +466,20 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     // On Windows a worker holding the directory makes `git worktree remove` fail AFTER git has
     // dropped the registration, so no retry can succeed ("not a working tree", directory left).
     // The worker must be gone before the first attempt. Only when the finish is going ahead anyway
-    // (nothing to lose, or the user acknowledged it): a refusal must leave the worker running.
-    if (workerId && stopWorker && (options.acknowledgeLoss || task.status.state === 'clean')) {
-      stopWorker(workerId);
-      await new Promise((r) => setTimeout(r, WORKER_EXIT_MS));
+    // (nothing to lose, or the user acknowledged exactly that): a refusal must leave the worker running.
+    // Looked at now, not taken from the card: the card's state is from the last read, and the worker
+    // has been writing since. Docs: docs/states/task-finish.md.
+    let agreed = true;
+    if (workerId && stopWorker) {
+      const now = await refresh(taskId);
+      if (!now) return { done: false };
+      const loses = wouldLose(now);
+      const acknowledged = new Set(options.acknowledgeLoss ?? []);
+      agreed = loses.length === acknowledged.size && loses.every((kind) => acknowledged.has(kind));
+      if (agreed) {
+        stopWorker(workerId);
+        await new Promise((r) => setTimeout(r, WORKER_EXIT_MS));
+      }
     }
     let removed = await remove();
     // A refusal leaves the worker alone: stopping an agent for a finish that did not happen would
@@ -470,6 +487,8 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     // so stop it and try again.
     if (removed?.refused === true) return asRefusal(removed);
     if (removed?.success !== true) {
+      // Failed is no verdict either way: with work nobody agreed to lose, the worker is not stopped to try again.
+      if (!agreed) return { done: false };
       if (workerId && stopWorker) stopWorker(workerId);
       // Stopping is a request, and a worker that was already ending is not ours to stop: either way
       // the process lets go of the directory a moment later, so one immediate retry loses that race

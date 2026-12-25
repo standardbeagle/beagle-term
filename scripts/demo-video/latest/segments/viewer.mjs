@@ -25,7 +25,7 @@ export default async (d) => {
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
   d.mark('go');
   await showDesktop(page, desk);
-  await runCommand(page, 'beaglectl viewer open badge.png');
+  await runCommand(page, 'bctl viewer open badge.png');
   await page.waitForTimeout(1500);
   d.mark('small');
   const zoomUi = page.locator('[data-testid="image-zoom-toggle"], [data-testid="image-zoom-in"]');
@@ -34,7 +34,7 @@ export default async (d) => {
   await clickButton(page, 'Close');
   await page.waitForTimeout(800);
   await showDesktop(page, desk);
-  await runCommand(page, 'beaglectl viewer open architecture.png');
+  await runCommand(page, 'bctl viewer open architecture.png');
   await page.waitForTimeout(1500);
   d.mark('large');
   console.log(`  viewer: large image zoom controls = ${await zoomUi.count()}`);
