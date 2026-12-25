@@ -326,7 +326,7 @@ internal sealed partial class FleetAllocations : IDisposable
         poller = new FleetMachinePoller(transport, interval, _time)
         {
             // Free disk is read by a real daemon only: a test that drives its own polls sets its own reader.
-            ReadDisk = readDisk is null || held is null ? readDisk : async ct => await held.DiskAsync(ct).ConfigureAwait(false) ?? await readDisk(ct).ConfigureAwait(false),
+            ReadDisk = readDisk is null || held is null ? readDisk : ct => FleetDisk.HeldOrDirectAsync(held.DiskAsync, readDisk, FleetDisk.IsWindows(spec), ct),
             DiskGoodFor = windowsOverSsh ? FleetMachinePoller.WindowsDiskEvery : FleetMachinePoller.DiskEvery,
             DiskAfterPoll = windowsOverSsh,
             Held = held,

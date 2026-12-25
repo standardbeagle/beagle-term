@@ -1,4 +1,4 @@
-using System.Globalization;
+using BeagleTerm.Formatting;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.Provenance;
 
@@ -10,25 +10,29 @@ internal interface IFleetDiskNoticesHost
     /// <summary>Every machine of the fleet, with its disk as read now; null while the machine does not answer or its disk cannot be read.</summary>
     IReadOnlyList<(string Machine, FleetDiskReading? Disk)> Disks();
 
-    /// <summary>The largest folders in the place that is short, with their size (1K blocks, or files); empty when that is not known.</summary>
-    Task<IReadOnlyList<(string Folder, long Size)>> LargestAsync(string machine, DiskShortage shortage, CancellationToken ct);
+    /// <summary>The largest files and folders in the place that is short, with their size (1K blocks, or files); empty when that is not known.</summary>
+    Task<IReadOnlyList<(string Path, long Size)>> LargestAsync(string machine, DiskShortage shortage, CancellationToken ct);
 
     bool Ask(OveruseQuestion question);
     void Withdraw(string ownerProcessId, string questionId);
 }
 
 /// <summary>
-/// Tells the user, once per machine, that a disk of the fleet is so full that work there will soon fail (docs/features/fleet-allocation.md,
-/// "A disk that is almost full"): the level is <see cref="FleetDisk.Shortages"/>', on the aggregating daemon, which sees every machine.
-/// The notice goes by itself once there is room to spare again (<see cref="RoomToSpare"/>, so a disk at the bar does not make it come
-/// and go). A machine that does not answer says nothing about its disk: nothing is raised for it, and nothing taken down.
+/// Tells the user that a disk of the fleet is so full that work there will soon fail (docs/features/fleet-allocation.md, "A disk that is
+/// almost full"): one notice per machine, about everything that is short there (<see cref="FleetDisk.Shortages"/>), on the aggregating
+/// daemon, which sees every machine. What it says goes by itself once there is room to spare again (<see cref="RoomToSpare"/>, so a disk at
+/// the bar does not make it come and go). A machine that does not answer, and a part that could not be read, say nothing: nothing is raised
+/// for it, and nothing taken down. What the user has read stays unsaid until there was room again; something else that runs short is said.
 /// Nothing is ever deleted here. Model: tests/Statewalk/models/disk-notice.kdl.
 /// </summary>
 internal sealed class FleetDiskNotices : IDisposable
 {
     internal static readonly TimeSpan TickEvery = TimeSpan.FromSeconds(30);
 
-    /// <summary>A disk is this long almost full before anything is said: longer than one reading is kept, so a file written and deleted again is no notice.</summary>
+    /// <summary>
+    /// A disk is this long almost full before anything is said, and in two readings at least (one is kept for minutes, and over a computer's
+    /// sleep): a file written and deleted again is no notice.
+    /// </summary>
     internal static readonly TimeSpan StandsFor = TimeSpan.FromMinutes(3);
 
     /// <summary>There is room again when it would not be short with this part of what is free.</summary>
@@ -40,26 +44,40 @@ internal sealed class FleetDiskNotices : IDisposable
     private readonly IFleetDiskNoticesHost _host;
     private readonly HostHealthThresholds _bars;
     private readonly TimeProvider _time;
+    private readonly Func<ViewerFormats> _formats;
     private readonly object _gate = new();
     private readonly SemaphoreSlim _ticking = new(1, 1);
     private readonly ITimer? _timer;
     private readonly Dictionary<string, Watch> _watches = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Something a machine runs short of. Mutable only under <see cref="_gate"/>.</summary>
+    private sealed class Low(DiskShortage what, DateTimeOffset since, FleetDiskReading first)
+    {
+        public DiskShortage What { get; set; } = what;
+        public DateTimeOffset Since { get; } = since;
+        public FleetDiskReading First { get; } = first;
+        /// <summary>A second reading said so too.</summary>
+        public bool Again { get; set; }
+        /// <summary>The user has read it.</summary>
+        public bool Left { get; set; }
+        public IReadOnlyList<(string Path, long Size)>? Largest { get; set; }
+    }
+
     /// <summary>One machine. Mutable only under <see cref="_gate"/>.</summary>
     private sealed class Watch
     {
-        public DiskShortage? Short { get; set; }
-        public DateTimeOffset Since { get; set; }
-        public bool Up { get; set; }
-        public bool Left { get; set; }
-        public IReadOnlyList<(string Folder, long Size)>? Largest { get; set; }
-        /// <summary>Whether a notice the daemon before this one left behind has been looked for: a live upgrade carries the cards on.</summary>
-        public bool Cleared { get; set; }
+        public List<Low> Lows { get; } = [];
+        /// <summary>What the notice that is up says; empty when none is.</summary>
+        public IReadOnlyList<Low> Said { get; set; } = [];
+
+        /// <summary>What the notice should say now, the home and room for data first.</summary>
+        public IReadOnlyList<Low> ToSay(DateTimeOffset now) =>
+            Lows.Where(l => l is { Again: true, Left: false } && now - l.Since >= StandsFor).OrderBy(l => l.What.Temp).ThenBy(l => l.What.Files).ToList();
     }
 
-    public FleetDiskNotices(IFleetDiskNoticesHost host, HostHealthThresholds bars, TimeProvider? time = null, bool startTimer = true)
+    public FleetDiskNotices(IFleetDiskNoticesHost host, HostHealthThresholds bars, TimeProvider? time = null, bool startTimer = true, Func<ViewerFormats>? formats = null)
     {
-        (_host, _bars, _time) = (host, bars, time ?? TimeProvider.System);
+        (_host, _bars, _time, _formats) = (host, bars, time ?? TimeProvider.System, formats ?? (() => ViewerFormatsBook.Here));
         if (startTimer) _timer = _time.CreateTimer(BeagleTerm.Utilities.CallbackGuard.ForTimer("disk notices", m => ServerLog.Log(m), () => _ = SafeTickAsync()), null, TickEvery, TickEvery);
     }
 
@@ -69,7 +87,7 @@ internal sealed class FleetDiskNotices : IDisposable
         catch (Exception ex) { ServerLog.Log($"fleet.disk: tick failed: {ex.GetType().Name}"); }
     }
 
-    /// <summary>The notice of a machine: always the same one, so there are never two, whichever daemon put it up.</summary>
+    /// <summary>The notice of a machine: always the same one, so there are never two.</summary>
     internal static string QuestionId(string machine) =>
         QuestionIdPrefix + new string(machine.ToLowerInvariant().Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.' or '_' ? c : '-').ToArray());
 
@@ -79,76 +97,85 @@ internal sealed class FleetDiskNotices : IDisposable
         try
         {
             var disks = _host.Disks();
-            var due = new List<(string Machine, DiskShortage Short, bool Known)>();
+            var due = new List<(string Machine, Low Lead)>();
             var withdraw = new List<string>();
             lock (_gate)
             {
                 var now = _time.GetUtcNow();
                 foreach (var gone in _watches.Keys.Where(m => !disks.Any(d => string.Equals(d.Machine, m, StringComparison.OrdinalIgnoreCase))).ToList())
                 {
-                    withdraw.Add(gone);
+                    if (_watches[gone].Said.Count > 0) withdraw.Add(gone);
                     _watches.Remove(gone);
                 }
                 foreach (var (machine, disk) in disks)
                 {
                     if (disk is null) continue;
                     if (!_watches.TryGetValue(machine, out var w)) _watches[machine] = w = new Watch();
-                    var shortages = FleetDisk.Shortages(disk, _bars).ToList();
-                    if (w.Short is { } was)
+                    Take(w, disk, now);
+                    var say = w.ToSay(now);
+                    if (say.SequenceEqual(w.Said)) continue;
+                    if (say.Count > 0) due.Add((machine, say[0]));
+                    else
                     {
-                        // What was said stays true until there is room to spare; only then does the next one, if any, count.
-                        if (FleetDisk.Shortages(disk, _bars, RoomToSpare).FirstOrDefault(was.SameAs) is { } still) w.Short = still;
-                        else
-                        {
-                            if (w.Up) withdraw.Add(machine);
-                            (w.Short, w.Up, w.Left, w.Largest) = (null, false, false, null);
-                        }
+                        withdraw.Add(machine);
+                        w.Said = [];
                     }
-                    if (w.Short is null)
-                    {
-                        if (shortages.Count > 0) (w.Short, w.Since) = (shortages[0], now);
-                        else if (!w.Cleared) { withdraw.Add(machine); w.Cleared = true; }
-                    }
-                    if (w is { Short: { } low, Up: false, Left: false } && now - w.Since >= StandsFor) due.Add((machine, low, w.Largest is not null));
                 }
             }
             foreach (var machine in withdraw) _host.Withdraw(FleetOveruse.WindowOwner, QuestionId(machine));
-            await Task.WhenAll(due.Select(d => TellAsync(d.Machine, d.Short, d.Known, ct))).ConfigureAwait(false);
+            await Task.WhenAll(due.Select(d => TellAsync(d.Machine, d.Lead, ct))).ConfigureAwait(false);
         }
         finally { _ticking.Release(); }
     }
 
-    private async Task TellAsync(string machine, DiskShortage low, bool known, CancellationToken ct)
+    /// <summary>What a reading changes: what is short stays so until there is room to spare, or for as long as the reading does not tell.</summary>
+    private void Take(Watch w, FleetDiskReading disk, DateTimeOffset now)
     {
-        if (!known)
+        var spare = FleetDisk.Shortages(disk, _bars, RoomToSpare).ToList();
+        foreach (var low in w.Lows.Where(l => FleetDisk.Tells(disk, l.What)).ToList())
+        {
+            if (spare.FirstOrDefault(low.What.SameAs) is not { } still) { w.Lows.Remove(low); continue; }
+            low.What = still;
+            low.Again |= !ReferenceEquals(disk, low.First);
+        }
+        w.Lows.AddRange(FleetDisk.Shortages(disk, _bars).Where(s => !w.Lows.Any(l => s.SameAs(l.What))).Select(s => new Low(s, now, disk)).ToList());
+    }
+
+    private async Task TellAsync(string machine, Low lead, CancellationToken ct)
+    {
+        if (lead.Largest is null)
         {
             IReadOnlyList<(string, long)> largest;
-            try { largest = await _host.LargestAsync(machine, low, ct).ConfigureAwait(false); }
+            try { largest = await _host.LargestAsync(machine, lead.What, ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) { largest = []; }
-            lock (_gate) if (_watches.TryGetValue(machine, out var w)) w.Largest = largest;
+            lock (_gate) lead.Largest = largest;
         }
         OveruseQuestion question;
+        IReadOnlyList<Low> before;
         lock (_gate)
         {
-            if (!_watches.TryGetValue(machine, out var w)) return;
+            // The user may have read the notice that was up while the folders were read.
+            if (!_watches.TryGetValue(machine, out var w) || w.ToSay(_time.GetUtcNow()) is not { Count: > 0 } say || say[0].Largest is null) return;
+            before = w.Said;
             // Answerable before it is visible.
-            w.Up = true;
-            question = new OveruseQuestion(QuestionId(machine), FleetOveruse.WindowOwner, Title(machine, low), Text(low, w.Largest ?? []),
-                [new OveruseChoice(LeaveChoice, "OK", "default")]);
+            w.Said = say;
+            question = new OveruseQuestion(QuestionId(machine), FleetOveruse.WindowOwner, Title(machine, say[0].What),
+                Text(say.Select(l => l.What).ToList(), say[0].Largest ?? [], _formats()), [new OveruseChoice(LeaveChoice, "OK", "default")]);
         }
         if (_host.Ask(question)) { ServerLog.Log($"fleet.disk: told the user about {machine}"); return; }
         ServerLog.Log($"fleet.disk: could not tell the user about {machine} (surface refused)");
-        lock (_gate) if (_watches.TryGetValue(machine, out var w)) w.Up = false;
+        lock (_gate) if (_watches.TryGetValue(machine, out var w)) w.Said = before;
     }
 
-    /// <summary>The user has read or dismissed it: it does not come back before there was room again.</summary>
+    /// <summary>The user has read or dismissed it: what it said is not said again before there was room again.</summary>
     public bool TryAnswer(string ownerProcessId, string questionId, string? choice)
     {
         if (ownerProcessId != FleetOveruse.WindowOwner || choice is not (null or LeaveChoice)) return false;
         lock (_gate)
         {
-            if (_watches.FirstOrDefault(w => w.Value is { Short: not null, Left: false } && QuestionId(w.Key) == questionId).Value is not { } w) return false;
-            (w.Up, w.Left) = (false, true);
+            if (_watches.FirstOrDefault(w => w.Value.Said.Count > 0 && QuestionId(w.Key) == questionId).Value is not { } w) return false;
+            foreach (var low in w.Said) low.Left = true;
+            w.Said = [];
         }
         _host.Withdraw(ownerProcessId, questionId);
         return true;
@@ -163,25 +190,32 @@ internal sealed class FleetDiskNotices : IDisposable
         return clean.Length > 0 ? clean : "?";
     }
 
-    internal static string Title(string machine, DiskShortage s) =>
-        $"{machine}: almost no {(s.Files ? "room for new files" : "space left")} in {Plain(s.Mount)}";
+    internal static string Title(string machine, DiskShortage s) => $"{machine}: {Almost(s)}";
 
-    internal static string Text(DiskShortage s, IReadOnlyList<(string Folder, long Size)> largest)
+    private static string Almost(DiskShortage s) => $"almost no {(s.Files ? "room for new files" : "space left")} in {Plain(s.Mount)}";
+
+    /// <summary>What the notice says: the first of <paramref name="all"/> in full, with what uses the most there, then the others in a line.</summary>
+    internal static string Text(IReadOnlyList<DiskShortage> all, IReadOnlyList<(string Path, long Size)> largest, ViewerFormats formats)
     {
+        var s = all[0];
         var place = s.Temp ? "the temporary folder" : "the home folder";
-        return "Work there will soon fail. "
-            + (s.Files ? $"Less than {Math.Max(1, (int)Math.Floor(100.0 * s.Free / s.Total) + 1)}% of the files it can hold can still be created."
-                : $"{Size(s.Free)} of {Size(s.Total)} left.")
+        return "Work there will soon fail. " + Left(s, formats)
             + (s.InMemory ? " This folder is kept in memory." : "") + "\n\n"
             + (largest.Count == 0 ? $"What uses the most in {place} is not known."
                 : $"Uses the most in {place}: " + string.Join(", ", largest.Select(l =>
-                    $"`{Plain(l.Folder)}` ({(s.Files ? l.Size.ToString(CultureInfo.InvariantCulture) + " files" : Size(l.Size / 1024))})")) + ".")
+                    $"`{Plain(l.Path)}` ({(s.Files ? formats.Number(l.Size) + (l.Size == 1 ? " file" : " files") : Size(l.Size / 1024, formats))})")) + ".")
+            + string.Concat(all.Skip(1).Select(o => $"\n\nAlso {Almost(o)}: {Left(o, formats)}"))
             + "\n\nWhat you can do: "
             + (s.Temp ? "delete what no running work needs in the temporary folder." : "delete old build results, caches or downloads there, the largest first.")
             + " This message goes away by itself when there is room again.";
     }
 
-    private static string Size(long mb) => mb < 1024 ? $"{mb} MB" : $"{(mb / 1024.0).ToString(mb < 10 * 1024 ? "0.#" : "0", CultureInfo.InvariantCulture)} GB";
+    private static string Left(DiskShortage s, ViewerFormats formats) => s.Files
+        ? $"{formats.Number(s.Free)} of {formats.Number(s.Total)} files can still be created."
+        : $"{Size(s.Free, formats)} of {Size(s.Total, formats)} left.";
+
+    private static string Size(long mb, ViewerFormats formats) =>
+        mb < 1024 ? $"{formats.Number(mb)} MB" : $"{formats.Number(mb / 1024.0, mb < 10 * 1024 ? 1 : 0)} GB";
 
     public void Dispose() => _timer?.Dispose();
 }
@@ -192,7 +226,7 @@ internal sealed class FleetDiskNoticesHost(FleetAllocations allocations, IFleetO
     public IReadOnlyList<(string Machine, FleetDiskReading? Disk)> Disks() =>
         allocations.Pollers.Select(p => (p.Transport.Machine, p.Last is { State: "ok", Disk: { } disk } ? disk : null)).ToList();
 
-    public async Task<IReadOnlyList<(string Folder, long Size)>> LargestAsync(string machine, DiskShortage shortage, CancellationToken ct)
+    public async Task<IReadOnlyList<(string Path, long Size)>> LargestAsync(string machine, DiskShortage shortage, CancellationToken ct)
     {
         // A connection of its own: the machine's polls must not wait for it.
         if (allocations.Poller(machine)?.Transport.ShellFor(["-s", "--", shortage.Temp ? "temp" : "home", shortage.Files ? "files" : "space"]) is not { } cmd) return [];

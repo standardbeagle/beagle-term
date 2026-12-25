@@ -9,9 +9,10 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// The filesystem holding a fleet machine's home (where builds and worktrees live), as last read: its mount, size and free space, and how
 /// many files it can hold and how many of those can still be made (null where it has no such limit, or that is not known).
 /// <see cref="Temp"/> is the one of the temporary folder, where that is another; <see cref="InMemory"/> says it is kept in memory.
+/// <see cref="TempRead"/>: the temporary folder was read too, so no <see cref="Temp"/> means it is on the home's; without it, nothing is known of it.
 /// </summary>
 internal sealed record FleetDiskReading(string Mount, long TotalMb, long FreeMb, long? Files = null, long? FilesFree = null,
-    bool InMemory = false, FleetDiskReading? Temp = null);
+    bool InMemory = false, FleetDiskReading? Temp = null, bool TempRead = false);
 
 /// <summary>What a machine is about to run out of: room or files, on which filesystem, and whether that is the temporary folder's.</summary>
 internal sealed record DiskShortage(string Mount, bool Files, bool Temp, bool InMemory, long Free, long Total)
@@ -37,7 +38,7 @@ internal static class FleetDisk
 
     /// <summary>
     /// <c>sh -s</c>: the home filesystem in POSIX units (1K blocks, one line per filesystem), its files, then the same two of the
-    /// temporary folder, one part each. Exits 0 whatever happens.
+    /// temporary folder, one part each, and the kind of the temporary folder's filesystem, whose name need not say it. Exits 0 whatever happens.
     /// </summary>
     internal const string Script = """
         t=${TMPDIR:-/tmp}
@@ -48,6 +49,8 @@ internal static class FleetDisk
         LC_ALL=C df -Pk "$t" 2>/dev/null
         echo ==
         LC_ALL=C df -Pi "$t" 2>/dev/null
+        echo ==
+        LC_ALL=C stat -f -c %T "$t" 2>/dev/null
         exit 0
         """;
 
@@ -55,41 +58,58 @@ internal static class FleetDisk
     internal static FleetDiskReading? ParseAll(string? output)
     {
         if (output is null) return null;
-        var parts = output.ReplaceLineEndings("\n").Split("\n==\n");
+        // By line: a part that printed nothing leaves two marks with no line between them.
+        var parts = new List<string> { "" };
+        foreach (var line in output.ReplaceLineEndings("\n").Split('\n'))
+            if (line == "==") parts.Add("");
+            else parts[^1] += line + "\n";
         FleetDiskReading? Part(int i)
         {
-            if (parts.Length <= i || Parse(parts[i]) is not { } d) return null;
+            if (parts.Count <= i || Parse(parts[i]) is not { } d) return null;
             // The same columns, counting files. A system that prints others (macOS) puts something else where the mount is.
-            return parts.Length > i + 1 && Row(parts[i + 1]) is { } f && f.Mount == d.Mount
+            return parts.Count > i + 1 && Row(parts[i + 1]) is { } f && f.Mount == d.Mount
                 ? d with { Files = f.Total, FilesFree = Math.Min(f.Free, f.Total) } : d;
         }
         if (Part(0) is not { } home) return null;
-        return Part(2) is { } temp && temp.Mount != home.Mount ? home with { Temp = temp } : home;
+        if (Part(2) is not { } temp) return home;
+        if (parts.Count > 4 && parts[4].Trim() is "tmpfs" or "ramfs") temp = temp with { InMemory = true };
+        return home with { Temp = temp.Mount != home.Mount ? temp : null, TempRead = true };
     }
 
     /// <summary>
-    /// <c>sh -s -- home|temp space|files</c>: the largest folders directly in the home or the temporary folder, largest first, after the
-    /// folder itself. Reads only, at the lowest priority, and says nothing when it is not done within a minute.
+    /// <c>sh -s -- home|temp space|files</c>: the home or the temporary folder on the first line, then what is directly in it, files as
+    /// well as folders, largest first, with the folder itself among them. Reads only, at the lowest priority; a read that is not done
+    /// within a minute says so in place of the largest, since what it had counted by then may leave the largest out.
     /// </summary>
     internal const string LargestScript = """
         LC_ALL=C; export LC_ALL
         d=$HOME
         [ "$1" = temp ] && d=${TMPDIR:-/tmp}
         command -v timeout >/dev/null 2>&1 || exit 0
-        if [ "$2" = files ]; then out=$(timeout 60 nice -n 19 du -x --inodes --max-depth=1 "$d" 2>/dev/null)
-        else out=$(timeout 60 nice -n 19 du -xk --max-depth=1 "$d" 2>/dev/null); fi
-        [ $? = 124 ] && exit 0
-        printf '%s\n' "$out" | sort -rn | head -n 4
+        unit=-k
+        [ "$2" = files ] && unit=--inodes
+        printf '%s\n' "$d"
+        { timeout 60 nice -n 19 du -xa "$unit" -d 1 "$d" 2>/dev/null
+          [ $? = 124 ] && printf '999999999999999999\t\n'; } | sort -rn | head -n 5
         exit 0
         """;
 
     internal static readonly TimeSpan LargestTimeout = TimeSpan.FromSeconds(TmanExec.ConnectTimeoutSeconds + 65);
 
-    /// <summary>The folders <see cref="LargestScript"/> printed and their size (1K blocks, or files), without the first line: the folder they are in.</summary>
-    internal static IReadOnlyList<(string Folder, long Size)> ParseLargest(string? output) =>
-        (output ?? "").Split('\n').Skip(1).Select(line => line.TrimEnd('\r').Split('\t', 2))
-            .Where(f => f.Length == 2 && f[1].Length > 0 && long.TryParse(f[0], NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0)
-            .Select(f => (f[1], long.Parse(f[0], CultureInfo.InvariantCulture))).Take(3).ToList();
+    /// <summary>What <see cref="LargestScript"/> found and its size (1K blocks, or files), without the folder all of it is in.</summary>
+    internal static IReadOnlyList<(string Path, long Size)> ParseLargest(string? output)
+    {
+        var lines = (output ?? "").ReplaceLineEndings("\n").Split('\n');
+        var found = new List<(string, long)>();
+        foreach (var line in lines.Skip(1))
+        {
+            var f = line.Split('\t', 2);
+            if (f.Length != 2 || !long.TryParse(f[0], NumberStyles.None, CultureInfo.InvariantCulture, out var size)) continue;
+            if (f[1].Length == 0) return [];   // not done in time
+            if (size > 0 && f[1] != lines[0]) found.Add((f[1], size));
+        }
+        return found.Take(3).ToList();
+    }
 
     /// <summary>
     /// The same for a Windows machine, in the same form: the drive that holds the user's profile. Encoded, since what a remote cmd or
@@ -168,6 +188,28 @@ internal static class FleetDisk
             if (SpaceShort(v, t, left)) yield return new(v.Mount, false, temp, v.InMemory, v.FreeMb, v.TotalMb);
             if (FilesShort(v, t, left)) yield return new(v.Mount, true, temp, v.InMemory, v.FilesFree!.Value, v.Files!.Value);
         }
+    }
+
+    /// <summary>
+    /// Whether a reading says anything about <paramref name="s"/>: not when the temporary folder, or the number of files, was not read. Then
+    /// it is no word of there being room again.
+    /// </summary>
+    internal static bool Tells(FleetDiskReading d, DiskShortage s)
+    {
+        if (s.Temp && d.Temp is null) return d.TempRead;
+        var v = s.Temp ? d.Temp! : d;
+        return v.Mount != s.Mount || !s.Files || v.Files is not null;
+    }
+
+    /// <summary>
+    /// The machine's own daemon's answer (<paramref name="held"/>), when it has the temporary folder too, or on Windows, where nobody reads
+    /// that. An older daemon's has not: then the machine is read directly, and its answer is used only when that fails.
+    /// </summary>
+    internal static async Task<FleetDiskReading?> HeldOrDirectAsync(Func<CancellationToken, Task<FleetDiskReading?>> held,
+        Func<CancellationToken, Task<FleetDiskReading?>> direct, bool windows, CancellationToken ct)
+    {
+        var answer = await held(ct).ConfigureAwait(false);
+        return answer is not null && (windows || answer.TempRead) ? answer : await direct(ct).ConfigureAwait(false) ?? answer;
     }
 
     /// <summary>The disk alert for a volume under the floor (<c>kind: disk</c>, warning or error), else none.</summary>

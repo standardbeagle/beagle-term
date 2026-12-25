@@ -1,5 +1,8 @@
+using BeagleTerm.Formatting;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.SessionServer.Provenance;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -20,13 +23,15 @@ public sealed class FleetDiskNoticesTests
         public IReadOnlyList<(string, long)> Largest { get; set; } = [];
         public int LargestReads { get; private set; }
         public bool Refuses { get; set; }
-        public IReadOnlyList<(string Machine, FleetDiskReading? Disk)> Disks() => Now.Select(d => (d.Key, d.Value)).ToList();
-        public Task<IReadOnlyList<(string Folder, long Size)>> LargestAsync(string machine, DiskShortage shortage, CancellationToken ct)
+        /// <summary>The machine is polled again, but its disk is not read again.</summary>
+        public bool SameReading { get; set; }
+        public IReadOnlyList<(string Machine, FleetDiskReading? Disk)> Disks() => Now.Select(d => (d.Key, SameReading || d.Value is null ? d.Value : d.Value with { })).ToList();
+        public Task<IReadOnlyList<(string Path, long Size)>> LargestAsync(string machine, DiskShortage shortage, CancellationToken ct)
         {
             LargestReads++;
             return Task.FromResult(Largest);
         }
-        public bool Ask(OveruseQuestion question) { if (!Refuses) Open.Add(question); return !Refuses; }
+        public bool Ask(OveruseQuestion question) { if (Refuses) return false; Withdraw("", question.Id); Open.Add(question); return true; }
         public void Withdraw(string ownerProcessId, string questionId) => Open.RemoveAll(q => q.Id == questionId);
     }
 
@@ -42,7 +47,12 @@ public sealed class FleetDiskNoticesTests
         }
     }
 
-    private FleetDiskNotices Check() => new(_host, HostHealthThresholds.Default, _time, startTimer: false);
+    private FleetDiskNotices Check(string locale = "en-US") =>
+        new(_host, HostHealthThresholds.Default, _time, startTimer: false, formats: () => new ViewerFormats(locale, "UTC", "h12", 7));
+
+    /// <summary>A home with room, and a temporary folder that is full.</summary>
+    private static FleetDiskReading TempFull(long homeFreeGb = 300) =>
+        new("/", 500 * Gb, homeFreeGb * Gb, 1_000_000, 900_000, Temp: new FleetDiskReading("/tmp", 16 * Gb, 10, InMemory: true), TempRead: true);
 
     [Fact]
     public void TheScriptsOutput_HasBothFilesystemsWithTheirFiles()
@@ -59,9 +69,13 @@ public sealed class FleetDiskNoticesTests
             ==
             Filesystem      Inodes   IUsed  IFree IUse% Mounted on
             tmpfs          1048576 1038576  10000  100% /tmp
+            ==
+            tmpfs
             """;
         Assert.Equal(new FleetDiskReading("/", 100 * Gb, 50 * Gb, 1_000_000, 100_000,
-            Temp: new FleetDiskReading("/tmp", 16 * Gb, 15 * Gb, 1_048_576, 10_000, InMemory: true)), FleetDisk.ParseAll(output));
+            Temp: new FleetDiskReading("/tmp", 16 * Gb, 15 * Gb, 1_048_576, 10_000, InMemory: true), TempRead: true), FleetDisk.ParseAll(output));
+        // The name of the filesystem need not say that it is in memory.
+        Assert.True(FleetDisk.ParseAll(output.Replace("tmpfs    ", "none     ", StringComparison.Ordinal))!.Temp!.InMemory);
     }
 
     [Theory]
@@ -70,15 +84,17 @@ public sealed class FleetDiskNoticesTests
     [InlineData("")]
     public void FilesNobodyCounts_AreNotKnown_AndNeverShort(string files)
     {
-        var disk = FleetDisk.ParseAll("/dev/sda1 104857600 52428800 52428800 50% /\n==\n" + files + "\n==\n/dev/sda1 104857600 52428800 52428800 50% /\n==\n" + files + "\n");
-        Assert.Equal(new FleetDiskReading("/", 100 * Gb, 50 * Gb), disk);
+        // As df prints it: a call that fails prints no line at all.
+        if (files.Length > 0) files += "\n";
+        var disk = FleetDisk.ParseAll("/dev/sda1 104857600 52428800 52428800 50% /\n==\n" + files + "==\n/dev/sda1 104857600 52428800 52428800 50% /\n==\n" + files + "==\n");
+        Assert.Equal(new FleetDiskReading("/", 100 * Gb, 50 * Gb, TempRead: true), disk);
         Assert.Empty(FleetDisk.Shortages(disk!, HostHealthThresholds.Default));
     }
 
     [Fact]
     public void AnotherDaemonsAnswer_CarriesAllOfIt_AndAnOlderOnesIsReadAsBefore()
     {
-        var disk = new FleetDiskReading("/", 100 * Gb, 50 * Gb, 1000, 500, Temp: new FleetDiskReading("/tmp", Gb, 5, InMemory: true));
+        var disk = new FleetDiskReading("/", 100 * Gb, 50 * Gb, 1000, 500, Temp: new FleetDiskReading("/tmp", Gb, 5, InMemory: true), TempRead: true);
         Assert.Equal(disk, FleetHostRead.DiskOf(System.Text.Json.JsonSerializer.SerializeToElement(FleetHostRead.DiskWire(disk))));
         Assert.Equal(new FleetDiskReading("/", 10, 5),
             FleetHostRead.DiskOf(System.Text.Json.JsonSerializer.SerializeToElement(new { mount = "/", totalMb = 10, freeMb = 5 })));
@@ -89,14 +105,14 @@ public sealed class FleetDiskNoticesTests
     {
         _host.Now["runner-a"] = new FleetDiskReading("/", 500 * Gb, 300 * Gb, 1_000_000, 900_000,
             Temp: new FleetDiskReading("/tmp", 16 * Gb, 15 * Gb, 1_000_000, 9_000, InMemory: true));
-        _host.Largest = FleetDisk.ParseLargest("990000\t/tmp\n700000\t/tmp/old `builds`\n5\t/tmp/x\n");
+        _host.Largest = FleetDisk.ParseLargest("/tmp\n990000\t/tmp\n700000\t/tmp/old `builds`\n1\t/tmp/x\n");
         using var check = Check();
         await RunAsync(check);
 
         var said = Assert.Single(_host.Open);
         Assert.Equal("runner-a: almost no room for new files in /tmp", said.Title);
-        Assert.Contains("Less than 1% of the files it can hold can still be created. This folder is kept in memory.", said.Markdown);
-        Assert.Contains("Uses the most in the temporary folder: `/tmp/old builds` (700000 files), `/tmp/x` (5 files).", said.Markdown);
+        Assert.Contains("9,000 of 1,000,000 files can still be created. This folder is kept in memory.", said.Markdown);
+        Assert.Contains("Uses the most in the temporary folder: `/tmp/old builds` (700,000 files), `/tmp/x` (1 file).", said.Markdown);
         Assert.Equal(1, _host.LargestReads);
 
         // The fleet view says the same.
@@ -117,10 +133,10 @@ public sealed class FleetDiskNoticesTests
     }
 
     [Fact]
-    public async Task OneNoticePerMachine_AboutTheHomeFirst_AndTheNextOneOnlyWhenThatIsOver()
+    public async Task OneNoticePerMachine_AboutTheHomeFirst_ThenAboutWhatIsLeft()
     {
         var full = new FleetDiskReading("/tmp", 16 * Gb, 10, InMemory: true);
-        _host.Now["runner-a"] = new FleetDiskReading("/", 500 * Gb, 3 * Gb, Temp: full);
+        _host.Now["runner-a"] = new FleetDiskReading("/", 500 * Gb, 3 * Gb, Temp: full, TempRead: true);
         _host.Now["runner-b"] = new FleetDiskReading("/home", 500 * Gb, 300 * Gb);
         using var check = Check();
         await RunAsync(check, 10);
@@ -128,8 +144,9 @@ public sealed class FleetDiskNoticesTests
         Assert.Equal("runner-a: almost no space left in /", said.Title);
         Assert.Contains("3 GB of 500 GB left.", said.Markdown);
         Assert.Contains("What uses the most in the home folder is not known.", said.Markdown);
+        Assert.Contains("Also almost no space left in /tmp: 10 MB of 16 GB left.", said.Markdown);
 
-        _host.Now["runner-a"] = new FleetDiskReading("/", 500 * Gb, 300 * Gb, Temp: full);
+        _host.Now["runner-a"] = new FleetDiskReading("/", 500 * Gb, 300 * Gb, Temp: full, TempRead: true);
         await RunAsync(check);
         Assert.Equal("runner-a: almost no space left in /tmp", Assert.Single(_host.Open).Title);
 
@@ -151,6 +168,156 @@ public sealed class FleetDiskNoticesTests
         await RunAsync(check, 1);
         Assert.Single(_host.Open);
         Assert.Equal(1, _host.LargestReads);
+    }
+
+    [Fact]
+    public async Task WhatTheUserHasRead_HidesNothingElse()
+    {
+        _host.Now["runner-a"] = TempFull();
+        using var check = Check();
+        await RunAsync(check);
+        Assert.True(check.TryAnswer(FleetOveruse.WindowOwner, Assert.Single(_host.Open).Id, null));
+        await RunAsync(check, 10);
+        Assert.Empty(_host.Open);
+
+        _host.Now["runner-a"] = TempFull(homeFreeGb: 1);
+        await RunAsync(check);
+        var said = Assert.Single(_host.Open);
+        Assert.Equal("runner-a: almost no space left in /", said.Title);
+        Assert.DoesNotContain("/tmp", said.Markdown);
+        Assert.True(check.TryAnswer(FleetOveruse.WindowOwner, said.Id, FleetDiskNotices.LeaveChoice));
+
+        // The home has room again and runs short once more: said again. The temporary folder never had room: still read.
+        _host.Now["runner-a"] = TempFull();
+        await RunAsync(check);
+        Assert.Empty(_host.Open);
+        _host.Now["runner-a"] = TempFull(homeFreeGb: 1);
+        await RunAsync(check);
+        Assert.DoesNotContain("/tmp", Assert.Single(_host.Open).Markdown);
+    }
+
+    [Fact]
+    public async Task ANoticeThatIsUp_AlsoSaysWhatRunsShortLater()
+    {
+        _host.Now["runner-a"] = TempFull();
+        using var check = Check();
+        await RunAsync(check);
+        Assert.Equal("runner-a: almost no space left in /tmp", Assert.Single(_host.Open).Title);
+        _host.Now["runner-a"] = TempFull(homeFreeGb: 1);
+        _host.Refuses = true;
+        await RunAsync(check);
+        Assert.Equal("runner-a: almost no space left in /tmp", Assert.Single(_host.Open).Title);
+        _host.Refuses = false;
+        await RunAsync(check, 1);
+        var said = Assert.Single(_host.Open);
+        Assert.Equal("runner-a: almost no space left in /", said.Title);
+        Assert.Contains("Also almost no space left in /tmp", said.Markdown);
+    }
+
+    [Fact]
+    public async Task NothingIsSaidBeforeThreeMinutes_NorFromOneReadingAlone()
+    {
+        _host.Now["runner-a"] = new FleetDiskReading("/", 500 * Gb, Gb);
+        using var check = Check();
+        await RunAsync(check, 3);
+        Assert.Empty(_host.Open);
+        await RunAsync(check, 1);
+        Assert.Single(_host.Open);
+
+        _host.Now["runner-b"] = new FleetDiskReading("/", 500 * Gb, Gb);
+        _host.SameReading = true;
+        await RunAsync(check, 9);
+        Assert.Single(_host.Open);
+        _host.SameReading = false;
+        await RunAsync(check, 1);
+        Assert.Equal(2, _host.Open.Count);
+    }
+
+    [Fact]
+    public async Task APartThatWasNotRead_IsNoRoomAgain()
+    {
+        var noFiles = TempFull() with { Temp = new FleetDiskReading("/tmp", 16 * Gb, 15 * Gb, 1_000_000, 9_000, InMemory: true) };
+        _host.Now["runner-a"] = noFiles;
+        using var check = Check();
+        await RunAsync(check);
+        // The number of files was not read; the temporary folder was not read.
+        foreach (var part in new[] { noFiles with { Temp = noFiles.Temp! with { Files = null, FilesFree = null } }, noFiles with { Temp = null, TempRead = false } })
+        {
+            _host.Now["runner-a"] = part;
+            await RunAsync(check);
+            Assert.Equal("runner-a: almost no room for new files in /tmp", Assert.Single(_host.Open).Title);
+        }
+        // It was read, and is on the home's filesystem now.
+        _host.Now["runner-a"] = noFiles with { Temp = null };
+        await RunAsync(check, 1);
+        Assert.Empty(_host.Open);
+    }
+
+    [Fact]
+    public async Task Numbers_AreWrittenAsTheReaderWritesThem()
+    {
+        _host.Now["runner-a"] = new FleetDiskReading("/", 500 * Gb, 3 * Gb + 200, 1_000_000, 9_000);
+        using var check = Check("de-DE");
+        await RunAsync(check);
+        var said = Assert.Single(_host.Open).Markdown;
+        Assert.Contains("3,2 GB of 500 GB left.", said);
+        Assert.Contains("Also almost no room for new files in /: 9.000 of 1.000.000 files can still be created.", said);
+    }
+
+    [Fact]
+    public async Task AnOlderDaemonsAnswer_IsUsedOnlyWhenTheMachineCannotBeReadDirectly()
+    {
+        FleetDiskReading old = new("/", 10, 5), full = new("/", 10, 5, TempRead: true);
+        static Func<CancellationToken, Task<FleetDiskReading?>> Says(FleetDiskReading? d) => _ => Task.FromResult(d);
+        static Func<CancellationToken, Task<FleetDiskReading?>> Never() => _ => throw new InvalidOperationException("read twice");
+        Assert.Same(full, await FleetDisk.HeldOrDirectAsync(Says(old), Says(full), windows: false, CancellationToken.None));
+        Assert.Same(old, await FleetDisk.HeldOrDirectAsync(Says(old), Says(null), windows: false, CancellationToken.None));
+        Assert.Same(full, await FleetDisk.HeldOrDirectAsync(Says(null), Says(full), windows: false, CancellationToken.None));
+        Assert.Same(full, await FleetDisk.HeldOrDirectAsync(Says(full), Never(), windows: false, CancellationToken.None));
+        Assert.Same(old, await FleetDisk.HeldOrDirectAsync(Says(old), Never(), windows: true, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task OnlyAMachineThatAnswersNow_HasADisk()
+    {
+        using var alloc = new FleetAllocations(aggregates: true, inventoryPath: null, new FleetAllocationRpcTests.FakeLauncher(), time: _time,
+            transportOf: s => new FleetAllocationRpcTests.FakeTransport(s.Name), startPolling: false, localName: "testbox");
+        var poller = alloc.Poller(alloc.LocalMachine)!;
+        var answers = true;
+        poller.ReadDisk = _ => Task.FromResult<FleetDiskReading?>(new FleetDiskReading("/", 10, 5));
+        poller.Run = (_, args, _, _) => Task.FromResult(!answers ? new TmanResult(-1, "", "", TimedOut: true, StartFailed: false)
+            : new TmanResult(0, args[0] == "ls" ? "{\"runs\":[],\"holds\":[]}" : """{"queues":[{"name":"default","budget":{"cores":8,"memMb":16384},"booked":{"cores":0,"memMb":0},"free":{"cores":8,"memMb":16384}}]}""", "", false, false));
+        var host = new FleetDiskNoticesHost(alloc, null!);
+        Assert.Null(Assert.Single(host.Disks()).Disk);
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal("ok", poller.Last!.State);
+        Assert.NotNull(Assert.Single(host.Disks()).Disk);
+        answers = false;
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Null(Assert.Single(host.Disks()).Disk);
+    }
+
+    [SkippableFact]
+    public async Task TheScripts_ReadThisMachine()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "the scripts are for a POSIX shell; du and timeout as on Linux");
+        using var dir = TestTempDir.Create("disk-largest");
+        await File.WriteAllBytesAsync(dir.File("dump.log"), new byte[3 << 20]);
+        Directory.CreateDirectory(dir.File("sub"));
+        await File.WriteAllBytesAsync(Path.Combine(dir.File("sub"), "a"), new byte[1 << 20]);
+        await File.WriteAllBytesAsync(Path.Combine(dir.File("sub"), "b"), new byte[1]);
+        var env = new Dictionary<string, string> { ["TMPDIR"] = dir.Path };
+
+        var disk = FleetDisk.ParseAll(await ProcChain.RunShAsync("sh", ["-s"], FleetDisk.Script, TestTimeouts.Hang, CancellationToken.None, env));
+        Assert.True(disk is { TempRead: true, TotalMb: > 0 });
+
+        async Task<IReadOnlyList<(string Path, long Size)>> LargestAsync(string what) => FleetDisk.ParseLargest(
+            await ProcChain.RunShAsync("sh", ["-s", "--", "temp", what], FleetDisk.LargestScript, TestTimeouts.Hang, CancellationToken.None, env));
+        // A file that lies there itself counts, and the folder all of it is in does not.
+        Assert.Equal(new[] { dir.File("dump.log"), dir.File("sub") }, (await LargestAsync("space")).Select(l => l.Path));
+        Assert.Equal(new[] { (dir.File("sub"), 3L), (dir.File("dump.log"), 1L) }, await LargestAsync("files"));
+        Assert.Empty(FleetDisk.ParseLargest("/tmp\n999999999999999999\t\n5\t/tmp/x\n"));
     }
 
     [Fact]

@@ -88,7 +88,7 @@ internal static class FleetHostRead
         await FleetDisk.HereAsync(CancellationToken.None).ConfigureAwait(false) is { } d ? DiskWire(d) : new { mount = (string?)null, totalMb = 0L, freeMb = 0L };
 
     internal static object DiskWire(FleetDiskReading d) =>
-        new { mount = d.Mount, totalMb = d.TotalMb, freeMb = d.FreeMb, files = d.Files, filesFree = d.FilesFree, inMemory = d.InMemory, temp = d.Temp is { } t ? DiskWire(t) : null };
+        new { mount = d.Mount, totalMb = d.TotalMb, freeMb = d.FreeMb, files = d.Files, filesFree = d.FilesFree, inMemory = d.InMemory, temp = d.Temp is { } t ? DiskWire(t) : null, tempRead = d.TempRead };
 
     /// <summary>What <see cref="HereAsync"/> answered on the other host, as the result the same command gives over ssh; null when it is not one.</summary>
     public static TmanResult? TmanResultOf(JsonElement r) =>
@@ -107,7 +107,8 @@ internal static class FleetHostRead
         && r.TryGetProperty("freeMb", out var free) && free.ValueKind == JsonValueKind.Number && free.TryGetInt64(out var freeMb)
             ? new FleetDiskReading(mount.GetString()!, totalMb, freeMb, CountOf(r, "files"), CountOf(r, "filesFree"),
                 r.TryGetProperty("inMemory", out var memory) && memory.ValueKind == JsonValueKind.True,
-                r.TryGetProperty("temp", out var temp) ? DiskOf(temp) : null)
+                r.TryGetProperty("temp", out var temp) ? DiskOf(temp) : null,
+                r.TryGetProperty("tempRead", out var tempRead) && tempRead.ValueKind == JsonValueKind.True)
             : null;
 
     private static long? CountOf(JsonElement r, string name) =>

@@ -177,12 +177,13 @@ the daemon's warnings.
 
 **A disk that is almost full** (`Fleet/FleetDiskNotices.cs`). When the filesystem of a machine's home or of its temporary folder
 is at the error level (under 3% or 5 GB; for a folder kept in memory, and for the number of files, under 3% alone) and
-stays there for 3 minutes, the aggregating daemon tells the user, in the Inbox: what is short, how much is left, the largest folders
-there (`du`, read once, at the lowest priority, at most a minute; else "not known") and what can be done. One notice per machine,
-about the home first. It goes by itself when there is room to spare: when the disk would not be short with two thirds of
-what is free. Read or dismissed, it does not come back before that, except after a live upgrade, which does not hand over that it was
-read. A machine that does not answer says nothing about its disk, so its notice stays as it is and none is
-raised. Files a filesystem does not count (btrfs), and macOS's, are not judged. Nothing is ever deleted. States: [disk-notice](../states/disk-notice.md).
+stays there for 3 minutes and two readings (a Windows machine over ssh is read every 10 minutes), the aggregating daemon tells the user, in the Inbox: what is short, how much is left, the largest files
+and folders there (`du`, read once, at the lowest priority, at most a minute; else "not known") and what can be done. One notice per
+machine, about everything that is short there, the home first. What it says goes by itself when there is room to spare: when the disk would
+not be short with two thirds of what is free. Read or dismissed, that does not come back before then; something else that runs short
+is said. A live upgrade or a restart does not hand the notice over, nor that it was read: what is still short is said again after 3 minutes.
+A machine that does not answer says nothing about its disk, nor does a reading that lacks the temporary folder or the number of files about
+those, so what was said stays as it is and nothing is raised. Files a filesystem does not count (btrfs), and macOS's, are not judged. Nothing is ever deleted. States: [disk-notice](../states/disk-notice.md).
 
 `actions` (`cancel`, `unreserve`) is what the asker may do, from the daemon's rules: the window may
 cancel anything; a terminal may act on what it owns (owner process, or its Claude session). A lease's
