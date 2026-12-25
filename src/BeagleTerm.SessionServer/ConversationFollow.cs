@@ -236,10 +236,21 @@ internal sealed class ConversationFollow : IDisposable
         Schedule();
     }
 
-    /// <summary>Processes arrived from another daemon: what it knew about them is read again.</summary>
-    internal void OnProcessesAdopted()
+    /// <summary>
+    /// Processes arrived from another daemon: what it knew about them is read again. One it knew no conversation of is looked up in
+    /// its resume record (<paramref name="recorded"/>). A record is told of only when it is written (<see cref="Seen"/>), so a terminal
+    /// that has run since before a daemon kept conversations never had one here, through every upgrade: when it ended, its open
+    /// questions were closed instead of waiting for the agent that resumed it.
+    /// </summary>
+    internal void OnProcessesAdopted(IEnumerable<string>? processes = null, Func<string, ResumeCommand?>? recorded = null)
     {
         lock (_run) _rows.Load();
+        foreach (var process in processes ?? [])
+        {
+            if (_rows.Get(process) is not null || recorded?.Invoke(process) is not { } command || ConversationOf(command) is not { } conversation) continue;
+            _rows.Take(process, conversation, NameOf(process), command.Cwd, Now, starting: false);
+            ServerLog.Log($"conversation follow: {process} came without its conversation; read from its resume record");
+        }
         Schedule();
     }
 

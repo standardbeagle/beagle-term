@@ -126,8 +126,8 @@ sealed class ResumableDaemon : IDisposable
     {
         Posts.Store.Reload();
         Messages.OnProcessesAdopted();
+        Follow.OnProcessesAdopted([.. _terminals.Keys], id => ProgramResumeStore.LoadAsync(_records, id, CancellationToken.None).GetAwaiter().GetResult());
         _settled = true;
-        Follow.OnProcessesAdopted();
         await Follow.Schedule();
         Questions.Sweep();
     }
@@ -234,6 +234,18 @@ sealed class ResumableDaemon : IDisposable
 
     /// <summary>It stops serving: nothing it does after this reaches the files.</summary>
     public void Stop() => Follow.Freeze();
+
+    /// <summary>The resume records are on disk, where the next daemon reads them.</summary>
+    public Task FlushRecordsAsync() => _records.FlushAsync();
+
+    /// <summary>Leaves the files as a daemon that kept no record of conversations does.</summary>
+    public void ForgetConversations()
+    {
+        using var db = Posts.Store.OpenFile!();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "DELETE FROM agent_conversations";
+        cmd.ExecuteNonQuery();
+    }
 
     /// <summary>For the end of the scenario only: ending a terminal here revokes its token, which outlives a daemon that dies.</summary>
     public void Dispose()

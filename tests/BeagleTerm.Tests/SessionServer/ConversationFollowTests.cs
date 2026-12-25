@@ -420,6 +420,34 @@ public sealed class ConversationFollowTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// A terminal older than the record of conversations: no daemon it was handed to ever saw its resume record written. When it
+    /// ended, its questions were closed ("poster-gone") and the agent resumed a moment later never heard of them.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATerminalTakenOverWithoutItsConversation_KeepsItsQuestion_WhenItsResumeRecordNamesOne(bool recorded)
+    {
+        var older = Daemon();
+        older.Run(P("old"), "old", "claude");
+        var post = await AskAsync(older, "old");
+        older.Follow.Freeze();
+
+        var next = Daemon();
+        next.Run(P("old"), "old", "claude");
+        next.Follow.OnProcessesAdopted([P("old")], id => recorded && id == P("old") ? ClaudeResumeArgv.ForNamedSession(["claude", "--session-id", Uuid], "/src") : null);
+        await next.PassAsync();
+        await next.EndAsync(P("old"));
+        Assert.Equal(recorded ? null : InboxRule.PosterGoneReason, next.Posts.Store.Get(post)!.Resolved?.Reason);
+        if (!recorded) return;
+
+        await StartAsync(next, "new", "--resume", Uuid);
+        Assert.Equal(P("new"), next.Posts.Store.Get(post)!.From.ProcessId);
+        Result(await AnswerAsync(next, post));
+        Assert.Single(await HearAsync(next, "new"));
+    }
+
     [Fact]
     public async Task ALinkMadeAfterARestart_IsAsGoodAsOneMadeBefore()
     {
