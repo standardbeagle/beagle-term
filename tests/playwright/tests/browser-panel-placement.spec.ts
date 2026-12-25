@@ -84,6 +84,25 @@ test.describe('a browser panel is placed like a terminal tile', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
+  test('a command the page took with it when it reloaded is told so, and the new page answers', async ({ page }) => {
+    try {
+      await closeAllSessions();
+      await page.goto('/?auto-session');
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      const id = await openPanel(page, `http://127.0.0.1:${port}/`);
+      await expect.poll(() => drive(page, id, 'text', { selector: 'h1' }).catch(() => null), { timeout: 15_000 }).toMatchObject({ text: 'placed page' });
+      await mark(page, id);
+
+      // Never answers; the page's own limit is far off, so only the reload can end it.
+      const lost = drive(page, id, 'eval', { expression: 'new Promise(() => {})', timeoutMs: 200_000 }).then(() => 'answered', (e: Error) => e.message);
+      await drive(page, id, 'reload');
+      expect(await lost).toContain('The page was replaced before it answered');
+      expect(await markOf(page, id)).toBe(0);
+    } finally {
+      await closeAllSessions();
+    }
+  });
+
   test('pane, dock, modal and another desktop, each surviving a reload, drivable throughout', async ({ page }) => {
     const url = `http://127.0.0.1:${port}/`;
     try {

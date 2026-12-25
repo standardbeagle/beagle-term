@@ -3,7 +3,12 @@
  *
  * Commands go to the page as `{ __bt: 1, id, cmd, args }` and are answered with `{ __bt: 1, id, ok,
  * result | error }`. A reply settles the call whose id it carries and no other; unsolicited events
- * (`ready`, `url`, `navigate`) carry no id and go to the event handler. Nothing here touches the DOM —
+ * (`ready`, `url`, `navigate`) carry no id and go to the event handler.
+ *
+ * A command goes with its document: one the old page had, or that arrived between two pages, is never
+ * answered. Each page says which commands it has (`got`). When a new page starts, `hello` is sent after
+ * everything sent so far; once the page has `hello`, a command it does not have will not come, and that
+ * call fails at once. It is not sent again: the old page may have done it. Nothing here touches the DOM —
  * the panel supplies `post` (the iframe's `contentWindow.postMessage`) and feeds `handleMessage`
  * only messages whose `source` is its own iframe.
  */
@@ -26,6 +31,8 @@ export interface BridgeClient {
   dispose(reason: string): void;
 }
 
+export const PAGE_REPLACED = 'The page was replaced before it answered. Look at the page before you repeat the command.';
+
 export const DEFAULT_BRIDGE_TIMEOUT_MS = 15_000;
 
 export function createBridgeClient(
@@ -35,8 +42,33 @@ export function createBridgeClient(
   let nextId = 1;
   const pending = new Map<
     number,
-    { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
+    { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout>; doc?: string }
   >();
+  /** The newest page and the `hello` sent to it, until it says it has it. */
+  let started: { doc: string; hello: number } | null = null;
+
+  /** The page `doc` has the command `id`. */
+  function received(id: number, doc: string): void {
+    const entry = pending.get(id);
+    if (entry) entry.doc = doc;
+    if (started?.hello !== id || started.doc !== doc) return;
+    started = null;
+    for (const [sent, waiting] of pending) {
+      if (sent > id || waiting.doc === doc) continue;
+      clearTimeout(waiting.timer);
+      pending.delete(sent);
+      waiting.reject(new Error(PAGE_REPLACED));
+    }
+  }
+
+  function pageStarted(doc: string): void {
+    started = { doc, hello: nextId++ };
+    try {
+      post({ __bt: 1, id: started.hello, cmd: 'hello', args: {} });
+    } catch {
+      started = null; // no page to ask: the calls end by their own time
+    }
+  }
 
   return {
     call(cmd, args, timeoutMs = DEFAULT_BRIDGE_TIMEOUT_MS) {
@@ -61,6 +93,14 @@ export function createBridgeClient(
       if (!data || typeof data !== 'object') return false;
       const m = data as Record<string, unknown>;
       if (m.__bt !== 1) return false;
+      if (typeof m.got === 'number' && typeof m.doc === 'string') {
+        received(m.got, m.doc);
+        return true;
+      }
+      if (m.event === 'start' && typeof m.doc === 'string') {
+        pageStarted(m.doc);
+        return true;
+      }
       if (typeof m.id === 'number') {
         const entry = pending.get(m.id);
         if (!entry) return true; // late reply to a call that already timed out
