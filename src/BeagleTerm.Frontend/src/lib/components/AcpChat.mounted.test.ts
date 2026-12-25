@@ -130,6 +130,41 @@ describe('AcpChat permission prompt', () => {
     expect(session.blockedOnUser).toBe(true);
   });
 
+  const asks = (requestId: string, title: string) => deliver('acp:permissionRequest', {
+    sessionId: 'acp-1',
+    request: JSON.stringify({ requestId, toolCall: { title }, options: [{ optionId: 'allow', name: 'Allow' }] })
+  });
+  const refusesFirst = () => deliver('acp:error', { sessionId: 'acp-1', requestId: 'req-1', error: 'no longer waiting for an answer' });
+
+  it('does not put back a question another window answered first', async () => {
+    const { el } = await prompted();
+    button(el, 'Allow')!.click();
+    await settle();
+
+    deliver('acp:permissionResolved', { sessionId: 'acp-1', requestId: 'req-1', optionId: 'allow' });
+    refusesFirst();
+    await settle();
+
+    expect(el.querySelector('.acp-permission')).toBeNull();
+  });
+
+  it('a refused answer never covers the question asked since', async () => {
+    const { el, session } = await prompted();
+    button(el, 'Allow')!.click();
+    await settle();
+    asks('req-2', 'Run the tests');
+    await settle();
+
+    refusesFirst();
+    await settle();
+
+    expect(el.querySelector('.acp-permission')?.textContent).toContain('Run the tests');
+    expect(session.blockedOnUser).toBe(true);
+    button(el, 'Allow')!.click();
+    await settle();
+    expect(sent('acp:permissionResponse').at(-1)).toMatchObject({ requestId: 'req-2' });
+  });
+
   it('a permission prompt whose computer is away is not answered and not kept for later: it says so, and is answered again once it is back', async () => {
     let state = 'disconnected';
     const manager = vi.spyOn(sessionManagerStore, 'getSessionManager').mockImplementation(() => ({ id: 'sm-1', connectionKey: 'u@box:22', state }) as never);
@@ -326,9 +361,13 @@ describe('AcpChat compaction and turn usage', () => {
     await settle();
     const button = el.querySelector<HTMLButtonElement>('[data-testid="chat-compact"]');
     expect(button).not.toBeNull();
+    session.inputValue = 'half a thou';
+    await settle();
     button!.click();
     await settle();
     expect(sent('acp:input').at(-1)).toMatchObject({ sessionId: 'acp-1', content: '/compact' });
+    // What was being typed is still there.
+    expect(session.inputValue).toBe('half a thou');
     expect(session.messages.at(-1)?.content).toBe('/compact');
   });
 });
@@ -452,6 +491,25 @@ describe('AcpChat turn work fold', () => {
 });
 
 describe('AcpChat queued prompt', () => {
+  it('refused after the user typed on: goes back above what was typed since', async () => {
+    const { el, session } = await liveChat();
+    deliver('acp:queue', { sessionId: 'acp-1', queue: { items: [] } });
+    session.isProcessing = true;
+    session.inputValue = 'also check the tests';
+    await settle();
+    el.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await settle();
+    const [asked] = sent('acp:queue');
+    expect(asked).toMatchObject({ op: 'add', text: 'also check the tests' });
+    expect(session.inputValue).toBe('');
+
+    session.inputValue = 'and then';
+    deliver('acp:queue:error', { correlationId: asked.correlationId, error: 'The queue is full.' });
+    await settle();
+    await settle();
+    expect(session.inputValue).toBe('also check the tests\n\nand then');
+  });
+
   const words = (el: HTMLElement) => el.textContent!.split('from the queue').length - 1;
 
   it('is shown once, whether the queue names it first or it went out before the attach', async () => {

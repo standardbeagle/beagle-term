@@ -13,7 +13,6 @@
   import { connectionStore, LOCAL_CONNECTION_KEY } from '$lib/stores/connection.svelte';
   import { localHolder } from '$lib/stores/local-holder.svelte';
   import { localServer } from '$lib/stores/local-server.svelte';
-  import { tryRequest } from '$lib/stores/rpc';
 
   /** Shorter than this and the user has seen nothing. */
   const SAY_AFTER_MS = 4_000;
@@ -44,7 +43,7 @@
     if (asking) return;
     asking = true;
     // The outcome arrives as connection state, which is what this bar shows.
-    await tryRequest('connection:reconnect', { connectionKey: LOCAL_CONNECTION_KEY });
+    await connectionStore.reconnect(LOCAL_CONNECTION_KEY);
     asking = false;
   }
 </script>

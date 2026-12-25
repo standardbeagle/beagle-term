@@ -15,6 +15,7 @@ import { on } from '$lib/stores/messages';
 import { fileTreeStore } from '$lib/stores/filetree.svelte';
 import type { GitClient, GitTarget } from '$lib/stores/git';
 import type { WidgetKind } from '$lib/types';
+import { nextRead, type OnPanelData } from '$lib/utils/read-order';
 import { panelArgs, refillRequest, normalizeRefill } from '$lib/stores/widget-refill';
 
 /** Names under `.git` whose churn says nothing about what a panel shows. */
@@ -180,13 +181,14 @@ export function refillOnChange(
   kind: WidgetKind,
   client: GitClient,
   getData: () => Record<string, unknown>,
-  onData: (data: Record<string, unknown>) => void,
+  onData: OnPanelData,
 ): () => void {
   return watchGitRepo(client.target, async () => {
     const args = panelArgs(kind, getData());
     const request = refillRequest(kind, args);
     if (!request) return;
+    const asked = nextRead();
     const outcome = await client.call<Record<string, unknown>>(request.method, request.params);
-    if (outcome.ok) onData(normalizeRefill(kind, outcome.value, args));
+    if (outcome.ok) onData(normalizeRefill(kind, outcome.value, args), { asked, automatic: true });
   });
 }
