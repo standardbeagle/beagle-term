@@ -29,7 +29,7 @@ export interface FromHost {
 export interface PlanPiece extends Omit<WorkPiece, 'terminals'>, FromHost {
   onHosts: FromHost[];
   /** Each with the host it runs on: a piece may have terminals on several. */
-  terminals: Array<PieceTerminal & { hostKey: string }>;
+  terminals: Array<PieceTerminal & Pick<FromHost, 'hostKey' | 'hostLabel'>>;
 }
 
 export interface PlanProject {
@@ -124,7 +124,7 @@ export function mergePieces(lists: PlanPiece[][]): PlanPiece[] {
 
 export const piecesFrom = (pieces: WorkPiece[], h: FromHost): PlanPiece[] => {
   const tag: FromHost = { hostKey: h.hostKey, hostLabel: h.hostLabel, ...(h.old ? { old: true } : {}) };
-  return pieces.map((p) => ({ ...p, ...tag, onHosts: [tag], terminals: p.terminals.map((t) => ({ ...t, hostKey: h.hostKey })) }));
+  return pieces.map((p) => ({ ...p, ...tag, onHosts: [tag], terminals: p.terminals.map((t) => ({ ...t, hostKey: h.hostKey, hostLabel: h.hostLabel })) }));
 };
 
 /**
