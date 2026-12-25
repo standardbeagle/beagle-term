@@ -947,11 +947,6 @@
   }
 
   .body:hover,
-  .row.clearable {
-    position: relative;
-    padding-right: 30px;
-  }
-
   .row:hover {
     background: var(--rail-hover);
   }
@@ -1043,6 +1038,19 @@
     border-radius: 4px;
     cursor: pointer;
     outline: none;
+  }
+
+  /* Its X stands in the corner, as on a card. */
+  .row.clearable {
+    position: relative;
+    padding-right: 30px;
+  }
+
+  @media (pointer: coarse) {
+    .row.clearable {
+      min-height: 44px;
+      padding-right: 46px;
+    }
   }
 
   /* A kind tile with the state orb as its corner badge: what it is, then how it is. */

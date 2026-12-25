@@ -69,6 +69,14 @@ for (const colorScheme of ['dark', 'light'] as const) {
       await expect(rows(page).nth(1).getByTestId('inbox-act')).toHaveText('Open the terminal');
       // It asks nothing: listed to be read, and in no count.
       await expect(page.getByTestId('inbox-review')).toContainText('The nightly run stopped at the import step');
+      // Pointing at a card lights it up and moves nothing in it.
+      const body = rows(page).first().locator('.body');
+      const look = () => body.evaluate((el) => { const c = getComputedStyle(el); return { padding: c.paddingRight, back: c.backgroundColor }; });
+      const before = await look();
+      await body.hover();
+      await expect.poll(async () => (await look()).back).not.toBe(before.back);
+      expect((await look()).padding).toBe(before.padding);
+      await page.mouse.move(1000, 500);
       if (OUT) {
         await page.screenshot({ path: `${OUT}/inbox-window-${colorScheme}.png` });
         await page.locator('nav.sidebar').screenshot({ path: `${OUT}/inbox-${colorScheme}.png` });
