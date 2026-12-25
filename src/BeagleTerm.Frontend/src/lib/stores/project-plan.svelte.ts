@@ -13,7 +13,7 @@ import { NO_MOVE, isBusy, isFromBefore, step, type MoveEvent, type MoveRequest, 
 import { CALM, nextPace, readingOf, type Pace } from '$lib/utils/plan-pace';
 import { parseAccounts, parseBacklogPlan, parseHosts, parseMachines, parseOverview, parseUndo, parseWork } from '$lib/utils/project-plan-parse';
 import {
-  backlogLines, mergeAccounts, mergeMachines, mergeOverviews, silentHosts, sourcesOf, type PlanAccount, type PlanLine, type PlanMachine, type PlanOverview,
+  backlogLines, mergeAccounts, mergeMachines, mergeOverviews, silentHosts, sourcesOf, type FromHost, type PlanAccount, type PlanLine, type PlanMachine, type PlanOverview,
   type PlanProject, type PlanSource
 } from '$lib/utils/project-plan';
 import type { AccountsResult, BacklogMove, BacklogPlan, MachinesResult, OverviewResult, PlanHost, WorkResult } from '$lib/types/project-plan';
@@ -35,8 +35,13 @@ interface Source<T> {
   readonly hosts: PlanHost<T>[];
   readonly loaded: boolean;
   readonly error: string | null;
+  /** Something on screen shows it. */
+  readonly watched: boolean;
   start(): () => void;
-  /** Asks now, or joins the ask that is out. `anew`: that one may be from before a change, so ask once more after it. */
+  /**
+   * Asks now, or joins the ask that is out. `anew`: that one may be from before a change, so ask once more after it.
+   * `reread`: the daemons read their sources anew, in the ask after the one that is out if there is one.
+   */
   refresh(o?: { anew?: boolean; reread?: boolean }): Promise<void>;
   reset(): void;
 }
@@ -56,6 +61,7 @@ function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollM
   let pace: Pace = CALM;
   let out: Promise<void> | null = null;
   let again = false;
+  let rereadNext = false;
   let turn = 0;
 
   async function read(reread: boolean) {
@@ -89,18 +95,18 @@ function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollM
   }
 
   function refresh(how: { anew?: boolean; reread?: boolean } = {}): Promise<void> {
+    if (how.reread) rereadNext = true;
     if (out) {
       if (how.anew || how.reread) again = true;
       return out;
     }
     let mine: Promise<void> | null = null;
     mine = (async () => {
-      let reread = how.reread === true;
       try {
         do {
-          again = false;
+          const reread = rereadNext;
+          again = rereadNext = false;
           await read(reread);
-          reread = false;
         } while (again);
       } finally {
         // In the same turn as the last look at `again`: one asked for between the two would be lost.
@@ -115,6 +121,7 @@ function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollM
     get hosts() { return hosts; },
     get loaded() { return loaded; },
     get error() { return error; },
+    get watched() { return viewers > 0; },
     start() {
       // Called from an effect: what an ask reads must not start it again.
       untrack(() => {
@@ -137,7 +144,7 @@ function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollM
       stopPoll = undefined;
       clearTimeout(soon);
       viewers = 0;
-      hosts = []; loaded = false; error = null; raw = ''; again = false; out = null; pace = CALM;
+      hosts = []; loaded = false; error = null; raw = ''; again = rereadNext = false; out = null; pace = CALM;
     }
   };
 }
@@ -147,6 +154,8 @@ const answerOf = async <T>(type: string, payload: Record<string, unknown>, parse
   if (!r.ok) throw r.error;
   return parseHosts(r.value, parse);
 };
+const NOT_CONNECTED = 'The host is not connected';
+const noAnswer = (h: FromHost, error: string): PlanHost<never> => ({ hostKey: h.hostKey, label: h.hostLabel, kind: '', result: null, error, unsupported: false });
 const asked = (reread: boolean) => (reread ? { refresh: true } : {});
 
 function createProjectPlanStore() {
@@ -154,7 +163,7 @@ function createProjectPlanStore() {
 
   const overview = createSource<OverviewResult>((re) => answerOf('plan:overview', asked(re), parseOverview), PLAN_POLL_MS.overview, {
     reading: readingOf,
-    taken: () => { if (work && work.source.hosts.length === 0) void work.source.refresh({ anew: true }); }
+    taken: () => { if (work?.source.watched && work.source.hosts.length === 0) void work.source.refresh({ anew: true }); }
   });
   const machines = createSource<MachinesResult>(() => answerOf('plan:machines', {}, parseMachines), PLAN_POLL_MS.machines);
   const accounts = createSource<AccountsResult>(() => answerOf('plan:accounts', {}, parseAccounts), PLAN_POLL_MS.accounts);
@@ -179,9 +188,9 @@ function createProjectPlanStore() {
       const parts = projectOf(key)?.parts ?? [];
       const answers = await Promise.all(parts.map((p) =>
         answerOf('plan:work', { hostKey: p.hostKey, project: p.key, ...asked(re) }, parseWork)
-          .then((h) => h[0])
-          .catch((e: RpcError) => ({ hostKey: p.hostKey, label: p.hostLabel, kind: '', result: null, error: e.message, unsupported: false }))));
-      return answers.filter((h) => h !== undefined);
+          .then((h) => h[0] ?? noAnswer(p, NOT_CONNECTED))
+          .catch((e: RpcError) => noAnswer(p, e.message))));
+      return answers;
     }, PLAN_POLL_MS.work);
   }
 
@@ -219,7 +228,7 @@ function createProjectPlanStore() {
       case 'preview':
         try {
           const [h] = await answerOf('plan:backlog', { hostKey: r.hostKey, move: r.move }, parseBacklogPlan);
-          tell(h?.result ? { is: 'answered', asked: r.asked, plan: h.result } : { is: 'unanswered', asked: r.asked, text: h?.error ?? 'This host cannot show what a move does yet' });
+          tell(h?.result ? { is: 'answered', asked: r.asked, plan: h.result } : { is: 'unanswered', asked: r.asked, text: h ? (h.error ?? 'This host cannot show what a move does yet') : NOT_CONNECTED });
         } catch (e) {
           tell({ is: 'unanswered', asked: r.asked, text: (e as RpcError).message });
         }
@@ -266,7 +275,8 @@ function createProjectPlanStore() {
     /** The user's own "read again": the daemons read their sources anew. */
     async refresh(): Promise<void> {
       await Promise.all([
-        overview.refresh({ reread: true }), machines.refresh({ anew: true }), accounts.refresh({ anew: true }), backlog.refresh({ anew: true }), work?.source.refresh({ reread: true })
+        overview.refresh({ reread: true }), machines.refresh({ anew: true }), accounts.refresh({ anew: true }), backlog.refresh({ anew: true }),
+        work?.source.watched ? work.source.refresh({ reread: true }) : undefined
       ]);
     },
 

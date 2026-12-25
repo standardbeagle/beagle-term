@@ -122,6 +122,7 @@ export function accountLane(a: Account, axis: PlanAxis): Lane {
   const { now } = axis;
   if (a.leftPct === null) return { bars: [], note: { text: 'limit not known', at: now } };
   if (a.refillsAt === null) return { bars: [], note: { text: 'no refill time known', at: now } };
+  if (a.emptyFrom === null && a.refillsAt <= now) return { bars: [], note: { text: 'was to refill, not read since', at: now } };
   if (a.emptyFrom === null) return { bars: [{ kind: 'running', from: now, to: a.refillsAt, label: 'Has room until it refills' }], note: null };
   const until = Math.max(a.emptyFrom, a.emptyUntil ?? a.emptyFrom);
   return {
