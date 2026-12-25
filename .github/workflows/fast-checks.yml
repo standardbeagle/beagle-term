@@ -188,6 +188,8 @@ jobs:
         run: bash scripts/tests/deploy-cache.test.sh
       - name: verify-package.ps1 reads a package to the end
         run: bash scripts/tests/verify-package.test.sh
+      - name: A failed .NET test that passes when run again is said, and nothing else turns green
+        run: pwsh -NoProfile -NonInteractive -File scripts/tests/rerun-failed-tests.test.ps1
       - name: Install links in the docs
         run: bash scripts/check-install-links.sh
       # Every Playwright spec's first line says where it runs (linux, or windows: <why>), and no linux one drives
