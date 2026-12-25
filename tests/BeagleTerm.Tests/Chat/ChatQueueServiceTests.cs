@@ -360,6 +360,38 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         Assert.False(_store.Exists(ChatQueueStore.Kind, Chat));
     }
 
+    /// <summary>
+    /// The user stopped the queue; neither a live upgrade nor a restart that resumes the conversation makes it go on. A queue that was
+    /// running goes on, as nobody stopped it.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task AfterTheNextDaemon_OnlyAQueueNobodyStopped_GoesOnByItself(bool stopped, bool liveUpgrade)
+    {
+        using (var svc = NewService(persistent: true))
+        {
+            _agent.Running = true;
+            await svc.ApplyAsync(Chat, "add", "next", null);
+            if (stopped) await svc.OnUserStopAsync(Chat);
+            svc.SaveBeforeStop(TestTimeouts.Hang);
+            // The daemon ends its agents as it goes down: nobody stopped anything by that.
+            await EndTurn(svc, AgentTurnOutcomes.Exited);
+            await svc.OnAgentExitedAsync(Chat);
+        }
+
+        using var next = NewService(persistent: true);
+        next.LoadRecovered();
+        var chat = liveUpgrade ? Chat : "new-chat";
+        if (liveUpgrade) await next.ContinueAfterHandoverAsync(Chat);
+        else await next.AdoptAsync(chat, Chat, contextRestored: true);
+
+        Assert.Equal(stopped ? "" : "next", string.Join(",", _agent.Sent));
+        Assert.Equal(stopped ? ChatQueuePauses.Stopped : null, next.Snapshot(chat).Paused);
+    }
+
     [Fact]
     public async Task AnItemFoundDispatching_IsUncertain_WithResendAndDiscard()
     {
