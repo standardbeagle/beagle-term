@@ -59,6 +59,12 @@ internal static class NeedsYou
         foreach (var n in facts.Posts)
         {
             if (Of(n) is not { } kind) continue;
+            // Put away with its X: off every list. Its terminal's waiting is still this question's, and does not take its place.
+            if (n.ClearedAt is not null)
+            {
+                if (kind != AttentionKinds.Notice && n.From.ProcessId is { } quiet) asking.Add(quiet);
+                continue;
+            }
             var poster = n.From.ProcessId is { } id ? terminals.GetValueOrDefault(id) : null;
             var ours = n.ProjectKey == Post.HostProjectKey;
             var item = new AttentionItem(kind, Short(n.Title ?? n.Summary) ?? "A notice", Ms(n.CreatedAt), ours ? null : n.ProjectKey,

@@ -160,6 +160,17 @@ public sealed class NeedsYouTests
     }
 
     [Fact]
+    public void ANotice_TheUserPutAway_WaitsNoLonger_NorDoesItsTerminalInItsPlace()
+    {
+        foreach (var n in new[] { Note(ask: Choice), Note(kind: "action", title: "Deploy it now?", actions: [Button]), Note(kind: "action", title: "The nightly crashed") })
+            Assert.Equal(("", ""), Decide([n with { ReadAt = Now, ClearedAt = Now }]));
+        Assert.Equal(("", ""), Decide([Note(ask: Choice) with { ReadAt = Now, ClearedAt = Now }], [At(state: "needs-input")]));
+        // A prompt on its screen is another wait.
+        var prompt = new PromptView("p", "Do you want to proceed?", [], []);
+        Assert.Equal(("permission", ""), Decide([Note(ask: Choice) with { ReadAt = Now, ClearedAt = Now }], [At(state: "needs-input", prompt: prompt)]));
+    }
+
+    [Fact]
     public void AQuietAgent_IsAnAgentsJob_UnlessItAsked()
     {
         var stuck = new ActivityWhy.Why(ActivityWhy.Stuck, "Said nothing for 11 h", null, null, Now, null);
