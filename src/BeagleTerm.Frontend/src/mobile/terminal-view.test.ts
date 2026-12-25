@@ -141,6 +141,19 @@ describe('terminal view', () => {
     expect(view.status).toEqual({ kind: 'sent', text: 'Sent.' });
   });
 
+  it('a shell line that went in is taken, though a drag was refused meanwhile', async () => {
+    let answer!: (r: RpcOutcome<unknown>) => void;
+    let calls = 0;
+    const t = fakeTransport({
+      'screen:inputAny': () => (++calls === 1 ? new Promise<RpcOutcome<unknown>>((r) => { answer = r; }) : refusal('screen:inputAny', 'held', { holderClientId: 'win-1' }))
+    });
+    const view = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
+    const typed = view.compose('make');
+    answer({ ok: true, value: {} });
+    void view.scroll('x');
+    expect(await typed).toBe(true);
+  });
+
   it('a refusal is said in the phone’s words; held offers Type anyway, which names the holder', async () => {
     let calls = 0;
     const t = fakeTransport({

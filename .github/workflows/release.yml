@@ -20,14 +20,15 @@ name: Release
 #
 # Code signing (docs/release/signing.md) is off until the repository variable RELEASE_SIGNING is `on`. Then, on a
 # tag, the macOS job and the `windows` job enter the `release` environment too, which is the only way they can read
-# its secrets: Azure Trusted Signing (AZURE_*) signs every Windows executable and the Setup.exe; an Apple Developer
+# its settings: Microsoft Artifact Signing (variables AZURE_*, no stored secret: the job signs in with GitHub's own
+# token) signs every Windows executable and the Setup.exe; an Apple Developer
 # ID (APPLE_*) signs and notarizes the macOS archives. While it is off the release builds unsigned and every job says
 # so in a warning.
 #
 # Secrets (environment `release`, which requires a reviewer's approval before the job starts):
 #   BEAGLE_UPDATE_SIGNING_KEY  PKCS#8 base64 from scripts/new-update-key.ps1 (private key)
 #   RELEASES_REPO_TOKEN        fine-grained PAT, contents:write on standardbeagle/beagle-term-releases
-#   optional: AZURE_* and APPLE_* (signing), WINGET_TOKEN, SCOOP_BUCKET_TOKEN, HOMEBREW_TAP_TOKEN
+#   optional: APPLE_* (signing), WINGET_TOKEN, SCOOP_BUCKET_TOKEN, HOMEBREW_TAP_TOKEN
 #   (docs/release/signing.md, docs/release/package-managers.md)
 #
 # Approvals on a tag: one, for `publish`, after every build and the smoke test are green (stable tags: then winget
@@ -268,14 +269,16 @@ jobs:
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
     # 60m for the work, 95m for the queue: the runner waits for room on the machine inside the job (dotnet-tests.yml).
     timeout-minutes: 155
+    permissions:
+      contents: read
+      id-token: write   # signs in to Artifact Signing; Azure accepts it only from the `release` environment
     env:
-      # Authenticode through Azure Trusted Signing (scripts/azure-signing.ps1); all unset = an unsigned build that says so.
-      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
-      AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+      # Authenticode through Artifact Signing (scripts/azure-signing.ps1); all unset = an unsigned build that says so.
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -332,7 +335,7 @@ jobs:
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           $signing = & scripts/azure-signing.ps1
-          if (-not $signing) { '::warning title=Windows signing::bctl-windows-amd64.exe is unsigned (no Azure Trusted Signing secrets)'; exit 0 }
+          if (-not $signing) { '::warning title=Windows signing::bctl-windows-amd64.exe is unsigned (Artifact Signing is not set up)'; exit 0 }
           & $signing.Sign 'releases/bctl-windows-amd64.exe'
           $sig = Get-AuthenticodeSignature releases/bctl-windows-amd64.exe
           if ($sig.Status -ne 'Valid') { throw "bctl-windows-amd64.exe signature: $($sig.Status)" }

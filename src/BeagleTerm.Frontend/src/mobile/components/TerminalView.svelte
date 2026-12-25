@@ -14,6 +14,7 @@
   import type { MobileTransport } from '../transport';
   import { createTerminalView, type TerminalTarget } from '../terminal-view.svelte';
   import { KEYS } from '../screen-model';
+  import { unsent } from '../unsent';
   import { ctrlChar, ctrlMenu, layoutKeyBar, loadCtrlUsage, loadKeyUsage, orderByUsage, recordCtrlUse, recordKeyUse, type BarKey } from '../key-bar';
   import WatchScreen from './WatchScreen.svelte';
   import TypingPanel from '$lib/components/TypingPanel.svelte';
@@ -214,7 +215,32 @@
 
   let text = $state('');
   async function send() {
-    if (await view.compose(text)) text = '';
+    // Enter does not go through the Send button, so a second one must not type the same line twice.
+    if (sending || composing) return;
+    const sent = text;
+    refusedLine = sent;
+    if (await take(sent, () => view.compose(sent))) refusedLine = null;
+  }
+  /** A line of the box is on its way. Not `view.status`: a drag or an attachment meanwhile has its own word there. */
+  let composing = $state(false);
+  /** The box's line as it was refused: "Type anyway" repeats it, and it goes from the box once it is taken. */
+  let refusedLine: string | null = null;
+  async function take(line: string, request: () => Promise<boolean>): Promise<boolean> {
+    composing = true;
+    try {
+      const taken = await request();
+      if (taken) text = unsent(text, line);
+      return taken;
+    } finally {
+      composing = false;
+    }
+  }
+  async function typeAnyway() {
+    if (composing) return;
+    const line = refusedLine;
+    // A key, a quick reply or a drag refused since is what it repeats then, and the box keeps its line.
+    if (line === null || view.repeats !== line) await view.typeAnyway();
+    else if (await take(line, () => view.typeAnyway())) refusedLine = null;
   }
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -328,7 +354,7 @@
       <div class="status" data-kind={view.status.kind} role="status" data-testid="terminal-status">
         <span>{view.status.text}</span>
         {#if view.status.holderClientId}
-          <button type="button" class="link" onclick={() => void view.typeAnyway()} data-testid="terminal-type-anyway">Type anyway</button>
+          <button type="button" class="link" disabled={composing} onclick={() => void typeAnyway()} data-testid="terminal-type-anyway">Type anyway</button>
         {/if}
         <button type="button" class="link" onclick={() => view.dismissStatus()} aria-label="Dismiss">✕</button>
       </div>
@@ -417,8 +443,8 @@
       <textarea bind:this={compose} bind:value={text} rows="1" maxlength="4096" placeholder={target.agent ? 'Message the agent' : 'Type a command'}
         enterkeyhint="send" onkeydown={onKeydown} onpaste={(e) => attachFrom(pastedFiles(e.clipboardData), e)}
         data-testid="terminal-compose" aria-label="Compose"></textarea>
-      <MicButton value={text} onvalue={(v) => (text = v)} disabled={sending} />
-      <button type="submit" class="send" disabled={sending || !text.trim()} data-testid="terminal-send">Send</button>
+      <MicButton value={text} onvalue={(v) => (text = v)} disabled={sending || composing} />
+      <button type="submit" class="send" disabled={sending || composing || !text.trim()} data-testid="terminal-send">Send</button>
     </form>
   {:else}
     <p class="muted readonly" data-testid="terminal-readonly">

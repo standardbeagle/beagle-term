@@ -37,7 +37,6 @@ public sealed class FleetRelayedOwnerTests : IDisposable
     }
 
     [Theory]
-    [InlineData("fleet.startNow", "start-now")]
     [InlineData("fleet.prio", "prio")]
     [InlineData("fleet.cancel", "kill")]
     public async Task ATerminalOnAnotherHost_ControlsTheRunItStarted_AndNoOther(string method, string command)
@@ -86,6 +85,26 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         // A terminal of the aggregating host that also calls itself a window.
         Assert.Equal("no-identity", Reason(await Call(net.Fleet, NewPeer(), "fleet.prio",
             new { allocationId = "w-mine", priority = 3, window = true, callerToken = forger, onBehalfOf = claim })));
+        Assert.Empty(net.Sent("prio"));
+    }
+
+    [Fact]
+    public async Task ATerminalOnAnotherHost_CannotStartItsOwnRunNow()
+    {
+        var (mine, token) = Terminal();
+        await using var net = await Net.New(mine);
+        net.Hub.Terminals.Add(mine);
+        Assert.Equal("start-is-the-users", Reason(await net.Hub.Ask("fleet.startNow", "w-mine", token)));
+        Assert.Empty(net.Sent("start-now"));
+    }
+
+    [Fact]
+    public async Task ATerminalOnAnotherHost_CannotRaiseItsOwnRun()
+    {
+        var (mine, token) = Terminal();
+        await using var net = await Net.New(mine);
+        net.Hub.Terminals.Add(mine);
+        Assert.Equal("not-lower", Reason(await net.Hub.Ask("fleet.prio", "w-mine", token, priority: 3)));
         Assert.Empty(net.Sent("prio"));
     }
 
@@ -223,7 +242,7 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         }
 
         public Task<JsonElement> Aggregator(Peer peer, string method, string run, object onBehalfOf) =>
-            Call(Fleet, peer, method, new { machine = "testbox", allocationId = run, priority = 3, onBehalfOf });
+            Call(Fleet, peer, method, new { machine = "testbox", allocationId = run, priority = -3, onBehalfOf });
 
         public ValueTask DisposeAsync()
         {
@@ -285,8 +304,8 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         }
 
         /// <summary>A terminal here asks its own daemon, as <c>bctl</c> does.</summary>
-        public Task<JsonElement> Ask(string method, string run, string token, object? onBehalfOf = null) =>
-            Call(Fleet, NewPeer(), method, new { machine = "testbox", allocationId = run, priority = 3, callerToken = token, onBehalfOf, hostId = HubId });
+        public Task<JsonElement> Ask(string method, string run, string token, object? onBehalfOf = null, int priority = -3) =>
+            Call(Fleet, NewPeer(), method, new { machine = "testbox", allocationId = run, priority, callerToken = token, onBehalfOf, hostId = HubId });
 
         /// <summary>As <see cref="ProvenanceRpcHandler"/> traces a run by its label: every host is asked, through the window.</summary>
         public async Task<ProvenanceAnswer?> TraceAsync(string machine, string runId, CancellationToken ct)

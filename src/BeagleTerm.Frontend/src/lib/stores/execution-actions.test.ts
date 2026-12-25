@@ -2685,6 +2685,52 @@ describe('sm:exec with PTY routing', () => {
     });
   });
 
+  describe('answered only after the link had dropped and come back', () => {
+    function dropped() {
+      const env = setup();
+      env.actions.executeOn(target, 'htop', false, undefined, env.routeFor('htop'));
+      const pendingId = sentExec()[0].executionId;
+      env.actions.settleUnanswered();
+      expect(state(env.ctx).executions[0].endTime).toBeDefined();
+      return { ...env, pendingId };
+    }
+
+    it('a command that needs a terminal gets it, in its block\'s place', () => {
+      const { ctx, actions, spawned, pendingId } = dropped();
+      emit('sm:exec:routed', { sessionId: 'sm-1', route: 'pty', resolvedCommand: null, clientExecutionId: pendingId });
+      expect(spawned).toEqual([null]);
+      expect(state(ctx).executions).toHaveLength(1);
+      expect(state(ctx).executions[0].outputs).toEqual([expect.objectContaining({ type: 'pty', command: 'htop' })]);
+      expect(actions.pendingExecRequestCountForTest()).toBe(0);
+      expect(actions.ptyRouteHandlerCountForTest()).toBe(0);
+    });
+
+    it.each(['start', 'cancel'] as const)('a launch asked about first is still asked about (%s)', (how) => {
+      const { ctx, actions, spawned, pendingId } = dropped();
+      emit('sm:exec:confirm', { sessionId: 'sm-1', route: 'confirm', reason: 'after-failed-cd', verb: 'cd', cwd: '/home/dev', clientExecutionId: pendingId });
+      expect(launchConfirms.of('sm-1')).toMatchObject({ executionId: pendingId });
+      if (how === 'cancel') {
+        actions.cancelLaunch(pendingId);
+        expect(state(ctx).executions).toEqual([]);
+      } else {
+        expect(actions.confirmLaunch(pendingId)).toBe(true);
+        emit('sm:exec:routed', { sessionId: 'sm-1', route: 'pty', resolvedCommand: null, clientExecutionId: pendingId });
+        expect(spawned).toEqual([null]);
+        expect(state(ctx).executions).toHaveLength(1);
+      }
+      expect(actions.pendingExecRequestCountForTest()).toBe(0);
+    });
+
+    it('a second drop says it once, and clearing the block forgets the request', () => {
+      const { ctx, actions } = dropped();
+      const said = state(ctx).executions[0].outputs.length;
+      actions.settleUnanswered();
+      expect(state(ctx).executions[0].outputs).toHaveLength(said);
+      actions.clear();
+      expect(actions.pendingExecRequestCountForTest()).toBe(0);
+    });
+  });
+
   it('a routed command replaces its pending block with the terminal the handler spawns', () => {
     const { ctx, actions, routeFor, spawned } = setup();
     const onRoute = routeFor('htop');

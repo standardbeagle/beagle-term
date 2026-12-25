@@ -605,10 +605,16 @@
       cellHeight = dims.height;
     }
     const buf = pty.terminal.buffer.active;
-    const { usedLines } = computeShrinkHeight(buf, cellHeight, 0, maxCursorY);
+    let { usedLines } = computeShrinkHeight(buf, cellHeight, 0, maxCursorY);
+    // The alternate screen has no scrollback: made shorter than its cursor's row, it drops rows from the top for good.
+    if (buf.type === 'alternate') usedLines = Math.max(usedLines, buf.cursorY + 1);
     // Behind the text the terminal is not seen, so it keeps its own rows: given all of them it drew the whole output
     // a second time, unseen. drawEveryRow gives them when it is what is looked at.
     const behindText = exited && !isFullscreen && !pty.hasImages();
+    if (usedLines < pty.terminal.rows) {
+      // Fewer rows hold fewer lines, and xterm would drop the oldest: the rows given up become scrollback.
+      pty.terminal.options.scrollback = (pty.terminal.options.scrollback ?? 1000) + pty.terminal.rows - usedLines;
+    }
     if (!behindText || usedLines < pty.terminal.rows) pty.terminal.resize(pty.terminal.cols, usedLines);
     pty.terminal.scrollToTop();
     const dims = (pty.terminal as any)?._core?._renderService?.dimensions;
@@ -621,7 +627,9 @@
     wrapperRef.style.height = h;
     wrapperRef.style.minHeight = 'auto';
     // Persist to store so height AND contents survive component destroy/recreate
-    const screen = captureScreen();
+    // Only the rows with output: where the cursor sat higher, fitting added blank rows below, and each remount would
+    // keep more of them until they pushed the output out.
+    const screen = captureScreen(buf.type === 'alternate' ? undefined : Math.min(usedLines, buf.length));
     desktopStore.updateExecutionRenderState(_executionId, screen ? { shrunkHeight: h, screen } : { shrunkHeight: h });
     if (screen) screenSaved = true;
     if (exited) {
@@ -641,12 +649,18 @@
     if (exited && isFullscreen && finalScreen > 0) untrack(drawEveryRow);
   });
 
-  /** The terminal's screen as replayable bytes (see ExecutionRenderState.screen). */
-  function captureScreen(): ExecutionRenderState['screen'] | undefined {
+  /** The terminal's screen as replayable bytes (see ExecutionRenderState.screen): its first `lines` rows, or all of it. */
+  function captureScreen(lines?: number): ExecutionRenderState['screen'] | undefined {
     if (!pty) return undefined;
     try {
       const marks = pty.promptMarks();
-      return { data: pty.serializeAddon.serialize(), cols: pty.terminal.cols, ...(marks.length ? { marks } : {}) };
+      const range = lines ? { start: 0, end: lines - 1 } : undefined;
+      return {
+        data: pty.serializeAddon.serialize({ range }),
+        cols: pty.terminal.cols,
+        ...(pty.terminal.buffer.active.type === 'alternate' ? { rows: pty.terminal.rows } : {}),
+        ...(marks.length ? { marks } : {})
+      };
     } catch (err) {
       console.warn('[pty] could not serialize the terminal screen', err);
       return undefined;
@@ -665,7 +679,10 @@
     pty = createPtyInstance(xterm, containerRef, undefined, linkContext(), false);
     pty.terminal.options.disableStdin = true;
     // The width it was drawn at, so nothing re-wraps; shrinkToContent sets the rows.
-    if (screen.cols > 1) pty.terminal.resize(screen.cols, pty.terminal.rows);
+    if (screen.cols > 1) pty.terminal.resize(screen.cols, Math.max(pty.terminal.rows, screen.rows ?? 0));
+    // What was kept is all the terminal held: its scrollback and the rows below it. This terminal can have fewer rows
+    // than that one had, and would drop the oldest lines to fit, for good: the screen is kept again after the replay.
+    pty.terminal.options.scrollback = (pty.terminal.options.scrollback ?? 1000) + 1000;
     pendingWrites++;
     pty.terminal.write(screen.data, () => {
       pendingWrites--;

@@ -99,7 +99,9 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   /** A message or a Resume is on its way: no key may overtake it. Keys themselves never lock the bar. */
   let composing = $state(false);
   /** The last send, kept so "type anyway" can repeat it with the holder named. */
-  let lastSend: ((force: string) => Promise<void>) | null = null;
+  let lastSend: ((force: string) => Promise<boolean>) | null = null;
+  /** The line it was, when it was one (`compose`). */
+  let lastLine: string | null = null;
 
   const routing = (): Record<string, unknown> =>
     target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {};
@@ -162,7 +164,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
 
   /** Types `bytes` at the terminal; resolves to whether the server took them (else `status` says why not). */
   async function keys(bytes: string): Promise<boolean> {
-    lastSend = async (holder) => void (await typed(typing.force(holder)));
+    lastSend = (holder) => typed(typing.force(holder));
+    lastLine = null;
     return typed(typing.type(bytes));
   }
 
@@ -204,7 +207,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
         });
         if (!outcome.ok) {
           scrollPending = [];
-          lastSend = async (holder) => void (await typed(typing.force(holder, batch)));
+          lastSend = (holder) => typed(typing.force(holder, batch));
+          lastLine = null;
           refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
           return;
         }
@@ -228,14 +232,18 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   async function compose(text: string, force?: string): Promise<boolean> {
     const line = text.trim();
     if (!line) return false;
-    lastSend = async (f) => void (await compose(text, f));
+    lastSend = (f) => compose(text, f);
+    lastLine = text;
     // A plain shell (Full terminal only) has no agent prompt to wait for: the line and Enter, as keys.
     if (!target.agent) {
       if (!scopes.includes('terminal')) {
         refused('not-an-agent', undefined);
         return false;
       }
-      return keys(line + '\r');
+      // Its own answer, not `status`: a drag refused meanwhile would say the line was not taken, and it would be typed twice.
+      const taken = keys(line + '\r');
+      lastLine = text;
+      return taken;
     }
     composing = true;
     setStatus({ kind: 'sending', text: 'Sending…' });
@@ -392,11 +400,16 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
         });
     },
 
-    /** "Type anyway": repeat the refused send, naming the window that holds the terminal. */
-    async typeAnyway(): Promise<void> {
+    /** The line "Type anyway" would repeat; null when it repeats keys or a drag. */
+    get repeats(): string | null {
+      return lastLine;
+    },
+
+    /** "Type anyway": repeat the refused send, naming the window that holds the terminal. Resolves to whether it was taken. */
+    async typeAnyway(): Promise<boolean> {
       const holder = status?.holderClientId;
-      if (!holder || !lastSend) return;
-      await lastSend(holder);
+      if (!holder || !lastSend) return false;
+      return lastSend(holder);
     },
 
     /** Keys that have not arrived (typed-keys.svelte.ts). */

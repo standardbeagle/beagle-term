@@ -83,8 +83,9 @@ internal sealed class BridgeRequestPipeline
     /// Sends one RPC on a bridge that may be dying. A throw is answered here
     /// (<see cref="BridgeReply.Answered"/>); a reply is handed back for the caller to read.
     /// </summary>
+    /// <param name="unansweredCode">The code of a request that went out and got no answer; by default as <see cref="NamesUnreachable"/> says.</param>
     public async Task<BridgeReply> CallAsync(ISessionBridge bridge, string rpcMethod, object? rpcParams,
-        ReplyScope scope, CancellationToken ct = default)
+        ReplyScope scope, CancellationToken ct = default, string? unansweredCode = null)
     {
         try
         {
@@ -99,7 +100,8 @@ internal sealed class BridgeRequestPipeline
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[{_logPrefix}] {rpcMethod} failed on the bridge: {ex}");
-            scope.Error($"The session server did not answer {rpcMethod}: {ErrorSanitizer.ForClient(ex)}", NamesUnreachable ? Unreachable : null);
+            scope.Error($"The session server did not answer {rpcMethod}: {ErrorSanitizer.ForClient(ex)}",
+                unansweredCode ?? (NamesUnreachable ? Unreachable : null));
             return BridgeReply.AnsweredReply;
         }
     }
@@ -111,6 +113,27 @@ internal sealed class BridgeRequestPipeline
         var bridge = await AcquireAsync(sessionManagerId, scope);
         return bridge is null ? BridgeReply.AnsweredReply : await CallAsync(bridge, rpcMethod, rpcParams, scope, ct);
     }
+
+    /// <summary>
+    /// <see cref="SendAsync"/> for an RPC that opens something by path on the session's host. Answered with the host's
+    /// refusal when its session server is on another computer (<see cref="TransportConfig.HostWorkRefusal"/>). The
+    /// request also names the session it was made through: the route of an id this backend does not know is the local
+    /// daemon, and only that daemon can then tell that the id is a session on another host.
+    /// </summary>
+    public Task<BridgeReply> SendHostWorkAsync(string? sessionManagerId, string rpcMethod,
+        Dictionary<string, object?> rpcParams, ReplyScope scope, CancellationToken ct = default)
+    {
+        if (_routes.RouteFor(sessionManagerId).Config.HostWorkRefusal is { } refusal)
+        {
+            scope.Error(refusal, HostWorkUnavailableException.Code);
+            return Task.FromResult(BridgeReply.AnsweredReply);
+        }
+        if (sessionManagerId is not null) rpcParams[ThroughParam] = sessionManagerId;
+        return SendAsync(sessionManagerId, rpcMethod, rpcParams, scope, ct);
+    }
+
+    /// <summary>The daemon's name for the session a request was made through (its <c>HostWorkGuard.ThroughParam</c>).</summary>
+    internal const string ThroughParam = "throughSessionManagerId";
 }
 
 /// <summary>

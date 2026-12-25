@@ -92,10 +92,10 @@ public sealed class BridgeSessionContext : ISessionContext
         _sessionId = sessionId ?? throw new ArgumentNullException(nameof(sessionId));
         _connectionKey = ComputeConnectionKey(config);
 
-        _fileContext = new BridgeFileContext(GetBridgeAsync,
+        _fileContext = new BridgeFileContext(GetHostBridgeAsync,
             () => string.IsNullOrEmpty(SessionManagerId) ? null : SessionManagerId);
         _aiContext = new BridgeAiContext(GetBridgeAsync,
-            () => string.IsNullOrEmpty(SessionManagerId) ? null : SessionManagerId);
+            () => string.IsNullOrEmpty(SessionManagerId) ? null : SessionManagerId, GetHostBridgeAsync);
         _envContext = new BridgeEnvContext(GetBridgeAsync, () => WireSessionId);
 
         // Through the tracker (.claude/rules/event-subscriptions.md): the manager is a singleton
@@ -133,10 +133,11 @@ public sealed class BridgeSessionContext : ISessionContext
         if (e.Params is not { } p) return;
         if (!p.TryGetProperty("cwd", out var cwdEl) || cwdEl.ValueKind != JsonValueKind.String) return;
 
-        // Scope to this session: one bridge carries every session on that host.
-        if (p.TryGetProperty("sessionId", out var sidEl)
-            && sidEl.GetString() is { } sid
-            && sid != WireSessionId)
+        // Scope to this session: one bridge carries every session on that host. One that names no session is about
+        // something else: process.activity says where a TERMINAL is, and moved every session of its host there.
+        if (!p.TryGetProperty("sessionId", out var sidEl)
+            || sidEl.ValueKind != JsonValueKind.String
+            || sidEl.GetString() != WireSessionId)
         {
             return;
         }
@@ -613,7 +614,7 @@ public sealed class BridgeSessionContext : ISessionContext
         IReadOnlyList<string> localPaths, string remoteDir,
         IProgress<Pty.Transport.TreeUploadProgress>? progress, CancellationToken ct = default)
     {
-        var bridge = await GetBridgeAsync(ct);
+        var bridge = await GetHostBridgeAsync(ct);
         if (bridge is not Pty.Transport.ITreeUploader uploader)
             throw new NotSupportedException($"The session on {Host ?? "this host"} cannot receive uploaded trees");
         return await uploader.UploadTreeAsync(localPaths, remoteDir, progress, ct);
@@ -627,7 +628,7 @@ public sealed class BridgeSessionContext : ISessionContext
         string remotePath, Pty.Transport.TreeDownloadTarget target,
         IProgress<Pty.Transport.TreeDownloadProgress>? progress, CancellationToken ct = default)
     {
-        var bridge = await GetBridgeAsync(ct);
+        var bridge = await GetHostBridgeAsync(ct);
         if (bridge is not Pty.Transport.ITreeDownloader downloader)
             throw new Pty.Transport.TreeDownloadException(Pty.Transport.TreeDownloadFailure.Unsupported);
         return await downloader.DownloadTreeAsync(remotePath, target, progress, ct);
@@ -639,7 +640,7 @@ public sealed class BridgeSessionContext : ISessionContext
     {
         try
         {
-            var bridge = await GetBridgeAsync(ct);
+            var bridge = await GetHostBridgeAsync(ct);
             var response = await bridge.SendRequestAsync("process.run",
                 new { command, arguments, cwd = workingDirectory ?? _location.Cwd }, ct);
 
@@ -879,10 +880,22 @@ public sealed class BridgeSessionContext : ISessionContext
     }
 
     /// <summary>
-    /// Resolves the underlying <see cref="ISessionBridge"/> for capability-plane forwarders
-    /// (e.g. <c>FileTreeProxy</c>) that send transport-agnostic <c>capabilities.*</c> /
-    /// <c>filetree.*</c> RPCs. Transport-agnostic: local, WSL, and SSH sessions all return
+    /// The bridge for work on the session's HOST: files, folders, repositories, databases, sockets, agents. This is the
+    /// one capability forwarders (<c>FileTreeProxy</c>, <c>GitProxy</c>) use. Local, WSL and SSH sessions all return
     /// their own bridge, so callers never branch on connection kind.
+    /// </summary>
+    /// <exception cref="HostWorkUnavailableException">The session's server is not on its host.</exception>
+    public Task<ISessionBridge> GetHostBridgeAsync(CancellationToken ct = default)
+    {
+        try { HostWorkUnavailableException.ThrowIfRefused(_config); }
+        catch (HostWorkUnavailableException refused) { return Task.FromException<ISessionBridge>(refused); }
+        return GetBridgeAsync(ct);
+    }
+
+    /// <summary>
+    /// The bridge to the session's RUNSPACE: jobs, variables, modules (<c>SessionRuntimeProxy</c>). The server behind it
+    /// may be on another computer than the session, so nothing that opens a path may use it
+    /// (<see cref="GetHostBridgeAsync"/>; <c>HostWorkRoutingTests</c> pins who does).
     /// </summary>
     public Task<ISessionBridge> GetSessionBridgeAsync(CancellationToken ct = default)
         => GetBridgeAsync(ct);
