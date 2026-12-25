@@ -2,7 +2,7 @@
  * One project's page, pure: what its hosts answered to `plan:work` made into one, and the words for its pull requests, issues,
  * tasks, runs, checks and links. The daemon says what each of them is and what proves a link; nothing is guessed here.
  */
-import { hostInText } from './host-name';
+import { hostInText, hostLabelOf } from './host-name';
 import { count, dateText } from './formats.svelte';
 import { onHost } from './plan-overview';
 import { capitalized, joined, plural } from './plan-words';
@@ -22,7 +22,7 @@ export interface ProjectWork { github: GitHubWork; tasks: TrackedTasks; usual: W
 export function mergeWork(hosts: PlanHost<WorkResult>[]): ProjectWork | null {
   const ok = hosts.filter((h): h is PlanHost<WorkResult> & { result: WorkResult } => h.result !== null);
   if (ok.length === 0) return null;
-  const lists = ok.map((h) => piecesFrom(h.result.pieces, { hostKey: h.hostKey, hostLabel: h.label }));
+  const lists = ok.map((h) => piecesFrom(h.result.pieces, { hostKey: h.hostKey, hostLabel: hostLabelOf(h.hostKey, h.label) }));
   const pieces = mergePieces(lists);
   const github = bestRead(ok, (h) => h.result.github).result;
   return {
