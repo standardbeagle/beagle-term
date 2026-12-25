@@ -107,7 +107,7 @@ export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNe
   const used = new Set<string>();
   const waiting = new Set<string>();
   /** Terminals with any row of their wait here: also one that stands as its card's. */
-  const listed = new Set(list.waits.flatMap(({ item }) => (item.owner ? [item.owner.processId] : [])));
+  const listed = new Set([...list.waits, ...list.hidden].flatMap(({ item }) => (item.owner ? [item.owner.processId] : [])));
   /** The rows that the window's own questions keep: a terminal's prompt beside its consent is a second one. */
   const taken = new Set(list.waits.flatMap(({ question: q }) => (q.kind === 'request' || q.kind === 'thread' ? [q.entry.key] : [])));
 
@@ -155,7 +155,10 @@ export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNe
     heldRows.push(heldBeside(e));
   }
 
-  const elsewhere = (e: InboxEntry) => !used.has(e.key) && !waiting.has(terminalOf(e) ?? '');
+  /** An agent's turn that ended on a question the user put away here: its row says only that question. */
+  const putAway = new Set(list.hidden.flatMap(({ item }) => waitingTerminal(item) ?? []));
+  const isPutAway = (e: InboxEntry) => e.item.kind === 'outcome' && e.item.outcome === 'asked' && putAway.has(e.item.daemonProcessId);
+  const elsewhere = (e: InboxEntry) => !isPutAway(e) && !used.has(e.key) && !waiting.has(terminalOf(e) ?? '');
   /** A host's card says how many wait there that have no row of their own. */
   const told = (e: InboxEntry): InboxEntry => {
     const here = e.foldedTerminals?.filter((id) => listed.has(id)).length ?? 0;

@@ -262,7 +262,7 @@ describe('what only a daemon lists', () => {
   it('is put away with its X without an answer, is told of, and comes back', async () => {
     needsYou.provide({ list: () => {
       const away = clearedAsks.has(waitKey(planned));
-      return { waits: away ? [] : [planned], total: away ? 0 : 1, hidden: away ? [waitKey(planned)] : [] };
+      return { waits: away ? [] : [planned], total: away ? 0 : 1, hidden: away ? [planned] : [] };
     }, refresh: async () => {} });
     await render();
     mockSend.mockClear();

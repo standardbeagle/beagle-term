@@ -509,7 +509,7 @@
       <span class="zero-mark"><RailIcon name="check" size={16} /></span>
       <span class="zero-title">Inbox zero</span>
       <span class="zero-sub">
-        {inbox.hidden.length > 0 ? 'Nothing else needs you.'
+        {inbox.hidden > 0 ? 'Nothing else needs you.'
           : closedCount > 0
           ? 'Nothing needs you. What ended on a closed desktop is not listed here.'
           : 'Nothing needs you, and nothing ended unseen.'}
@@ -604,8 +604,8 @@
     </section>
   {/if}
 
-  {#if inbox.hidden.length > 0}
-    <p class="not-listed" data-testid="inbox-hidden">{inbox.hidden.length} hidden here, still open.
+  {#if inbox.hidden > 0}
+    <p class="not-listed" data-testid="inbox-hidden">{inbox.hidden} hidden here, still open.
       <button type="button" class="show-hidden" data-testid="inbox-show-hidden" onclick={showHidden}>Show again</button></p>
   {/if}
 

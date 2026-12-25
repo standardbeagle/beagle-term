@@ -40,6 +40,7 @@ import { needsYou } from './needs-you.svelte';
 import { inboxNeeds } from '$lib/utils/inbox-needs';
 import { processRef } from '$lib/utils/needs-you';
 import { asksUser, postSection } from './post-model';
+import { waitKey } from '$lib/utils/needs-you-list';
 import { reviewPlaceName } from '$lib/utils/review-list';
 import { titleWorthShowing } from '$lib/utils/terminal-context';
 import {
@@ -319,12 +320,12 @@ function createInboxStore() {
     get notListed(): number {
       return shown.total - shown.counted.length;
     },
-    /** What was put away here and still waits. */
-    get hidden(): readonly string[] {
-      return needsYou.list?.hidden ?? [];
+    /** How many were put away here and still wait. */
+    get hidden(): number {
+      return needsYou.list?.hidden.length ?? 0;
     },
     showHidden(): void {
-      clearedAsks.restore(needsYou.list?.hidden ?? []);
+      clearedAsks.restore((needsYou.list?.hidden ?? []).map(waitKey));
     },
     get cursor(): string | null {
       return cursor;

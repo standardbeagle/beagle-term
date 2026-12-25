@@ -99,8 +99,8 @@ export interface NeedsYouList {
   waits: Wait[];
   /** All of them: a host lists only its longest waiting. */
   total: number;
-  /** What the user put away here and still waits, by its `waitKey`: in no count, and told of so that it can be brought back. */
-  hidden: string[];
+  /** What the user put away here and still waits: in no count, and told of so that it can be brought back. */
+  hidden: Wait[];
 }
 
 /**
@@ -237,8 +237,9 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
   }
 
   waits.sort((a, b) => a.question.since - b.question.since || (a.question.key < b.question.key ? -1 : a.question.key > b.question.key ? 1 : 0));
-  const hidden = waits.map(waitKey).filter((k) => src.isHidden?.(k) ?? false);
-  const shown = hidden.length === 0 ? waits : waits.filter((w) => !hidden.includes(waitKey(w)));
+  const isHidden = (w: Wait) => src.isHidden?.(waitKey(w)) ?? false;
+  const hidden = waits.filter(isHidden);
+  const shown = hidden.length === 0 ? waits : waits.filter((w) => !isHidden(w));
   return { waits: shown, total: shown.length + notListed, hidden };
 }
 
@@ -248,16 +249,17 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
  */
 export function withNeedsYou(o: PlanOverview, list: NeedsYouList): PlanOverview {
   const needsYou = list.waits.map((w) => w.item);
+  const hidden = list.hidden.map((w) => w.item);
   // As the daemon counts them: a project's own, and those in a terminal that works on one of its pieces.
-  const of = (p: PlanProject): number => {
+  const of = (p: PlanProject, items: readonly PlanAttentionItem[]): number => {
     const on = new Set(p.pieces.flatMap((x) => x.terminals.map((t) => t.processId)));
-    return needsYou.filter((i) => i.projectKey === p.key || (i.owner !== null && on.has(i.owner.processId))).length;
+    return items.filter((i) => i.projectKey === p.key || (i.owner !== null && on.has(i.owner.processId))).length;
   };
   // Where a host did not list them all, how many are of which project only its overview knows.
   const cut = list.total > needsYou.length;
   const projects = o.projects.map((p) => {
-    const n = of(p);
-    const count = cut ? Math.max(n, p.counts.needsYou) : n;
+    const n = of(p, needsYou);
+    const count = cut ? Math.max(n, p.counts.needsYou - of(p, hidden)) : n;
     return count === p.counts.needsYou ? p : { ...p, counts: { ...p.counts, needsYou: count } };
   });
   return { ...o, projects, needsYou, needsYouTotal: list.total };

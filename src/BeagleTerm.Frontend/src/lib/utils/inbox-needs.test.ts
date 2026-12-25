@@ -4,7 +4,7 @@ import type { Surface } from '$lib/stores/surfaces.svelte';
 import type { AttentionItem, PlanHost } from '$lib/types/project-plan';
 import { nextEligible, type InboxEntry, type InboxItem, type InboxLists, type InboxSection } from './inbox-items';
 import { inboxNeeds } from './inbox-needs';
-import { needsYouFrom, NOTHING_SEEN, type AskedAttention, type NeedsYouList, type NeedsYouSources } from './needs-you-list';
+import { needsYouFrom, NOTHING_SEEN, waitKey, type AskedAttention, type NeedsYouList, type NeedsYouSources } from './needs-you-list';
 import { questionsFrom } from './questions';
 
 /** The Inbox over the one list, made as the window makes it: from its own rows, its posts and the daemons' lists. */
@@ -156,12 +156,21 @@ describe('every row can be put away', () => {
     const away = before.lists.needs.flatMap((r) => (r.clear?.act === 'clear-local' ? [r.clear.askKey] : []));
     expect(away).toHaveLength(4);
     const list = listOf(lists(seen), hosts, { posts: [post('a')], isHidden: (k) => away.includes(k) });
-    expect([...list.hidden].sort()).toEqual([...away].sort());
+    expect(list.hidden.map(waitKey).sort()).toEqual([...away].sort());
     const now = inboxNeeds(lists(seen), list);
     expect(keys(now.lists.needs)).toEqual(['project-notice:a']);
     // The two that the host counts and does not list still count.
     expect(now.total).toBe(3);
     expect(keys(now.lists.working)).toEqual(['thread:t1']);
+  });
+
+  it('and is not told of a second time: not on the card of its silent host, not as a turn to review', () => {
+    const host = row('host:cellar', 'review', { kind: 'host', hostKey: 'cellar' }, { foldedNeeds: 1, foldedTerminals: ['t1'] });
+    const all = lists({ review: [host, ended('t2', 'asked'), ended('t3', 'finished')] });
+    const from = [at('cellar', [wait({ kind: 'waiting', owner: by('t1') })], { error: 'no answer' }), at('local', [wait({ owner: by('t2') })])];
+    const now = inboxNeeds(all, listOf(all, from, { isHidden: () => true }));
+    expect([now.total, keys(now.lists.review)]).toEqual([0, ['host:cellar', 'outcome:t3']]);
+    expect(now.lists.review[0].foldedNeeds).toBeUndefined();
   });
 
   it('asked anew it shows again', () => {
