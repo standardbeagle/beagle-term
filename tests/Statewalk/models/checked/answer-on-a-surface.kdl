@@ -1,0 +1,99 @@
+// An answer given on a surface itself (surface.action; AnswerDelivery.Deliver, Opened, Dismiss), and what may happen to the surface
+// around it. Another window dismisses it after this window's press was checked and before it is delivered. And the terminal's
+// wait, which makes the surface a post in the inbox, looks for an open post, asks which project it is in, and adds one a moment
+// later: an answer in between finds no post to close.
+//
+// The protection: a press is delivered only while the surface it was made on still stands and asks the same; and a wait that has
+// added its post looks once more, with no answer being saved, whether the surface was answered or left meanwhile, and takes
+// the post back.
+//
+// Safety: `a-dismissed-surface-is-not-answered`: a terminal told that its question was dismissed is not told an answer after it.
+// `an-answered-surface-is-not-asked-again`: once the wait has its post, none is open for a surface that has its answer or is
+// gone. Without the protection (unprotected/answer-on-a-surface.kdl) statewalk check finds press,
+// dismiss, deliverLate for the first, and look, dismiss, add, settleLate for the second.
+// Checked only: PostTests forces both orders.
+model "answer-on-a-surface"
+fixture "a-surface-its-terminal-waits-on"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+
+machine "Surface" {
+    state "Up" initial=#true terminal=#true observe="surface.list names it, and it has no answer"
+    state "Answered" terminal=#true observe="surface.list names it, and its review is submitted"
+    state "Dismissed" terminal=#true observe="surface.list does not name it, and its terminal heard the dismissal"
+    state "DismissedThenAnswered" terminal=#true observe="its terminal heard the dismissal, and then an answer"
+    instance "u"
+
+    action "dismiss" description="another window closes it: surface.close {by: user}; an open post closes with it" {
+        move from="Up" to="Dismissed"
+        roles "user"
+        effect instance="p" from="Open" to="Closed"
+    }
+}
+
+machine "Press" {
+    state "None" initial=#true terminal=#true observe="nobody has pressed"
+    state "Checked" observe="surface.action found the surface and its action; nothing is saved"
+    state "Delivered" terminal=#true observe="surface.action: delivered"
+    state "Refused" terminal=#true observe="surface.action: no-surface"
+    instance "a"
+
+    action "press" description="the user presses Approve, and the surface is there" {
+        move from="None" to="Checked"
+        roles "user"
+        requires "u is Up" bound=#true
+    }
+    action "deliver" description="saved and given to the terminal; an open post closes, answered" {
+        move from="Checked" to="Delivered"
+        roles "daemon"
+        requires "u is Up" bound=#true
+        effect instance="u" from="Up" to="Answered"
+        effect instance="p" from="Open" to="Closed"
+    }
+    action "deliverLate" description="the surface was dismissed since the press was checked" {
+        move from="Checked" to="Refused"
+        roles "daemon"
+        requires "u is Dismissed" bound=#true
+    }
+}
+
+machine "Wait" {
+    state "Begun" initial=#true terminal=#true observe="surface.waitEvent has made the surface a review"
+    state "Looked" observe="it found no open post for the surface"
+    state "Added" observe="its post is in the inbox"
+    state "Waiting" terminal=#true observe="surface.waitEvent waits for an act, or returns the one that is there"
+    instance "w"
+
+    action "look" description="no post is open for it: one is to be made" {
+        move from="Begun" to="Looked"
+        roles "daemon"
+        requires "u is Up" bound=#true
+    }
+    action "add" description="the post is added" {
+        move from="Looked" to="Added"
+        roles "daemon"
+        effect instance="p" from="None" to="Open"
+    }
+    action "settle" description="the surface still asks" {
+        move from="Added" to="Waiting"
+        roles "daemon"
+        requires "u is Up" bound=#true
+    }
+    action "settleLate" description="the surface was answered, or left, meanwhile" {
+        move from="Added" to="Waiting"
+        roles "daemon"
+        requires "u in (Answered, Dismissed, DismissedThenAnswered)" bound=#true
+        effect instance="p" from="Open" to="Closed"
+    }
+}
+
+machine "Post" {
+    state "None" initial=#true terminal=#true observe="post.list has nothing for the surface"
+    state "Open" terminal=#true observe="post.list shows the question, open"
+    state "Closed" terminal=#true observe="answered, dismissed or withdrawn"
+    instance "p"
+}
+
+invariant "a-dismissed-surface-is-not-answered" "not (u is DismissedThenAnswered)"
+invariant "an-answered-surface-is-not-asked-again" "w is Waiting and p is Open => u is Up"

@@ -405,6 +405,9 @@ internal sealed class ShutdownPlanner : IDisposable
     /// <summary>Whether anything is running that a stop would end, so there is someone to warn.</summary>
     public bool HasTerminals() => _host.Terminals().Count > 0;
 
+    /// <summary>Whether work that is not a terminal would be cut off (<see cref="IShutdownHost.OtherWork"/>); true when that cannot be read.</summary>
+    public bool HasOtherWork() => TryOtherWork() is not { Count: 0 };
+
     /// <summary>
     /// Whether the plan's idle test passes: an until-idle plan waits out working AND needs-input terminals; a when-idle
     /// plan (bounded by its deadline) waits out working ones only. A plan with neither never proceeds on idleness.
