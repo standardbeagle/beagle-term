@@ -483,6 +483,8 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
 - **Nobody has resumed it.** Everything stays on disk for 90 days. The Inbox says what waits and shows the command that
   resumes the conversation. An open question can still be answered (`awaitsResume` on the post), and a reply to a notice is
   kept. A message from another process to the ended one is refused (`exited`), as before.
+- **An agent whose conversation is not known** (it reported no id) leaves its open questions open too, for the same 90 days. The
+  user can answer them; the answer stands on the card, and no other process is given it.
 - **Who asked decides, not how.** A question with a summary is a notice, and one with only a title and options is a round of the
   open question protocol. Either way it is the agent's when the agent asked it, also through a shell it ran `bctl` in, and it
   waits for the conversation (`Post.OfAgent`).
@@ -491,7 +493,7 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
   resume an agent for a dismissal.
 - **A question never goes without a word.** No bound on the number of notices takes one that still waits; when a host is full
   of them, the next post is refused (`full`). It ends answered, dismissed, withdrawn, replaced under its key, or `poster-gone`
-  (its terminal ended and no agent could resume it). `bctl notice wait` then exits 3 and says which, also in a terminal that did
+  (its terminal ended and it was no agent's, or nobody took it up in 90 days). `bctl notice wait` then exits 3 and says which, also in a terminal that did
   not ask, and `bctl notice list --closed` lists the ones that ended.
 - **Not before the daemon knows who runs.** Nothing is given away while terminals may still arrive from another daemon: during a
   live upgrade, a crash recovery, or while a terminal's host does not answer.

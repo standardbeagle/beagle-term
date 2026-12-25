@@ -160,6 +160,8 @@ internal sealed partial class PostRpcHandler
         if (Store.Get(a.PostId) is not { } post) return (No("not-found", "No such notice"), false);
         if (Closed(post, a.Seen) is { } closed) return (new(null, null, closed.Message, closed.Data, closed.Reason), false);
         AnswerResult PosterGone() => NobodyHears(post, a.Starting);
+        // An end that was missed: what its agent asked is kept from now on.
+        if (post.From.ProcessId is { } ended && !a.Starting && Store.Settled() && !Store.Hears(post)) Delivery.Ended?.Invoke(ended);
         // Not heard by whoever posted it when this read it: it may be the resumed agent's since.
         if (post.From.ProcessId is not { } poster || (!Store.Hears(post) && Store.Get(post.Id)?.From.ProcessId == poster)) return (PosterGone(), false);
 #if STATEWALK_SEAMS

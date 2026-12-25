@@ -427,7 +427,7 @@ public sealed class ConversationFollowTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task ATerminalTakenOverWithoutItsConversation_KeepsItsQuestion_WhenItsResumeRecordNamesOne(bool recorded)
+    public async Task ATerminalTakenOverWithoutItsConversation_KeepsItsQuestion_AndTheResumedAgentGetsIt_WhenItsRecordNamesIt(bool recorded)
     {
         var older = Daemon();
         older.Run(P("old"), "old", "claude");
@@ -439,11 +439,21 @@ public sealed class ConversationFollowTests : IDisposable
         next.Follow.OnProcessesAdopted([P("old")], id => recorded && id == P("old") ? ClaudeResumeArgv.ForNamedSession(["claude", "--session-id", Uuid], "/src") : null);
         await next.PassAsync();
         await next.EndAsync(P("old"));
-        Assert.Equal(recorded ? null : InboxRule.PosterGoneReason, next.Posts.Store.Get(post)!.Resolved?.Reason);
-        if (!recorded) return;
+        Assert.Null(next.Posts.Store.Get(post)!.Resolved);
 
         await StartAsync(next, "new", "--resume", Uuid);
-        Assert.Equal(P("new"), next.Posts.Store.Get(post)!.From.ProcessId);
+        Assert.Equal(P(recorded ? "new" : "old"), next.Posts.Store.Get(post)!.From.ProcessId);
+        if (!recorded)
+        {
+            // Nobody can show that it is theirs: the user can still answer, the answer is kept, and nobody else is told it.
+            Result(await AnswerAsync(next, post));
+            await next.PassAsync();
+            Assert.Empty(await HearAsync(next, "new"));
+            Assert.NotNull(next.Posts.Store.Get(post)!.Answer);
+            Assert.Single(next.Posts.Store.Answers.Read(P("old"))!);
+            Assert.Contains("is not known", Notice(next)!.Body);
+            return;
+        }
         Result(await AnswerAsync(next, post));
         Assert.Single(await HearAsync(next, "new"));
     }
@@ -662,6 +672,47 @@ public sealed class ConversationFollowTests : IDisposable
         Assert.Empty(await ReadAllAsync(rig, "before"));
         await StartAsync(rig, "after", "--resume", OtherUuid);
         Assert.Equal(["after the clear"], await ReadAsync(rig, "after"));
+    }
+
+    /// <summary>What an agent asked before the user cleared its conversation is still open, and its terminal hears the answer.</summary>
+    [Fact]
+    public async Task AQuestionAskedBeforeAClear_StaysOpen_AndGoesOnWithTheTerminalsNextConversation()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "a", "--session-id", Uuid);
+        var first = await AskAsync(rig, "a", "First?");
+        var second = await AskAsync(rig, "a", "Second?");
+        rig.Follow.Seen(P("a"), null);
+        rig.Follow.Seen(P("a"), ClaudeResumeArgv.ForNamedSession(["claude", "--resume", OtherUuid], "/src"));
+        await rig.PassAsync();
+        Assert.All(new[] { first, second }, id => Assert.True(PostStore.StillWaits(rig.Posts.Store.Get(id)!)));
+        Result(await AnswerAsync(rig, first));
+        Assert.Single(await HearAsync(rig, "a"));
+
+        await rig.EndAsync(P("a"));
+        Assert.True(PostStore.StillWaits(rig.Posts.Store.Get(second)!));
+        await StartAsync(rig, "after", "--resume", OtherUuid);
+        Assert.Equal(P("after"), rig.Posts.Store.Get(second)!.From.ProcessId);
+        Result(await AnswerAsync(rig, second));
+        Assert.Single(await HearAsync(rig, "after"));
+    }
+
+    /// <summary>Kept, not for ever: after the time any conversation is kept, a question nobody can take up is closed and says so.</summary>
+    [Fact]
+    public async Task AQuestionOfAnAgentWithoutAConversation_IsClosedWhenNobodyTookItUpInTime()
+    {
+        var rig = Daemon();
+        rig.Run(P("old"), "old", "claude");
+        rig.Follow.LetGo = rig.Posts.Delivery.OwnerGone;
+        var post = await AskAsync(rig, "old");
+        await rig.EndAsync(P("old"));
+        Assert.True(PostStore.StillWaits(rig.Posts.Store.Get(post)!));
+
+        _time.Advance(ConversationFollow.MaxAge + TimeSpan.FromDays(1));
+        await rig.PassAsync();
+
+        Assert.Equal(InboxRule.PosterGoneReason, rig.Posts.Store.Get(post)!.Resolved?.Reason);
+        Assert.False(rig.Follow.Knows(P("old")));
     }
 
     [Fact]

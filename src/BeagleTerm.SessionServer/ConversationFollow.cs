@@ -37,6 +37,8 @@ internal sealed class ConversationFollow : IDisposable
     internal static readonly TimeSpan StartingFor = TimeSpan.FromMinutes(10);
     internal const string Category = "beagleterm.conversation";
     private const string ClaudePrefix = "claude:";
+    /// <summary>Stands for the conversation of an ended agent that is not known (<see cref="KeepAsked"/>).</summary>
+    private const string UnknownPrefix = "unknown:";
 
     private readonly AgentConversations _rows;
     private readonly ProcessMailboxes _mail;
@@ -83,6 +85,7 @@ internal sealed class ConversationFollow : IDisposable
             Resumed = messages.OnConversationResumed,
         };
         posts.Delivery.AwaitsResume = follow.AwaitsResume;
+        posts.Delivery.Ended = follow.KeepAsked;
         // An answer for an agent nobody has resumed yet: what the Inbox says waits has changed.
         var answered = posts.Delivery.Answered;
         posts.Delivery.Answered = pid =>
@@ -179,6 +182,22 @@ internal sealed class ConversationFollow : IDisposable
     /// that resumes it, and a question of its can still be answered.
     /// </summary>
     internal bool AwaitsResume(string processId) => _rows.Get(processId) is { Starting: false } && !IsLive(processId);
+
+    /// <summary>
+    /// A process has ended, before what it asked is closed: an agent whose conversation nobody ever told of leaves its open
+    /// questions too, under a name of their own. No process can resume that, but the user can still answer, and the answer is
+    /// kept as long as any other (<see cref="MaxAge"/>).
+    /// </summary>
+    internal void KeepAsked(string processId)
+    {
+        if (_rows.Get(processId) is not null || IsLive(processId)) return;
+        var asked = _posts.List(filter: p => p.From.ProcessId == processId && p.From.Agent is not null && p.OfAgent && PostStore.StillWaits(p)
+            && (p.PostedAt ?? p.CreatedAt) > Now - MaxAge);
+        if (asked.Count == 0) return;
+        _rows.Take(processId, UnknownPrefix + processId, asked[0].From.Name, asked[0].Cwd, Now, starting: false);
+        ServerLog.Log($"conversation follow: {processId} ended in a conversation that is not known; its {asked.Count} open question(s) stay open");
+        Schedule();
+    }
 
     /// <summary>
     /// Whether a conversation is known for the process, whether or not its agent still runs there: what that agent asked waits
@@ -442,9 +461,12 @@ internal sealed class ConversationFollow : IDisposable
                 var last = ended[^1];
                 var what = string.Join(" and ", new[] { Count(mail, "message"), Count(answers, "answer") }.OfType<string>());
                 title = $"{what} {(mail + answers == 1 ? "waits" : "wait")} for an agent that ended";
-                body = $"{Called(last)} ended before it read {(mail + answers == 1 ? "it" : "them")}. Resume its conversation and it gets what waits" +
-                    (conversation.StartsWith(ClaudePrefix, StringComparison.Ordinal)
-                        ? $":\n\n    claude --resume {conversation[ClaudePrefix.Length..]}" : ".") +
+                var how = conversation.StartsWith(UnknownPrefix, StringComparison.Ordinal)
+                        ? "Which conversation it ran is not known, so no agent gets it by itself. What you answered stands on the card."
+                    : conversation.StartsWith(ClaudePrefix, StringComparison.Ordinal)
+                        ? $"Resume its conversation and it gets what waits:\n\n    claude --resume {conversation[ClaudePrefix.Length..]}"
+                    : "Resume its conversation and it gets what waits.";
+                body = $"{Called(last)} ended before it read {(mail + answers == 1 ? "it" : "them")}. {how}" +
                     (last.Cwd is { } cwd ? $"\n\nIt ran in {cwd}." : "");
             }
         }

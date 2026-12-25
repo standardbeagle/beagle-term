@@ -10,7 +10,8 @@ namespace BeagleTerm.SessionServer;
 ///
 /// <para>
 /// A row is the daemon's own evidence: the conversation in the command it started the agent with, or one the agent reported
-/// over its terminal's secret (OSC 7577). Nothing a client merely says is ever written here. A row of an ended process stays
+/// over its terminal's secret (OSC 7577); of an agent that ended with open questions and neither, that it is not known.
+/// Nothing a client merely says is ever written here. A row of an ended process stays
 /// only while something waits for its agent.
 /// </para>
 /// <para>

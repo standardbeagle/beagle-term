@@ -84,6 +84,9 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// <summary>The user answered something a terminal asked: its id (<see cref="InboxFollow.Acted"/>).</summary>
     internal Action<string>? Answered { get; set; }
 
+    /// <summary>A terminal has ended, said before what it asked is closed: what is to be kept is taken note of here.</summary>
+    internal Action<string>? Ended { get; set; }
+
     /// <summary>A post was answered, pressed or closed: whoever waits on it hears (<c>notice.waitAction</c>).</summary>
     internal Action<Post>? Settled { get; set; }
 
@@ -278,11 +281,12 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// </summary>
     internal void OwnerGone(string ownerId)
     {
+        Ended?.Invoke(ownerId);
         var kept = AwaitsResume(ownerId);
         var asked = Posts.OpenFrom(ownerId).Where(p => p.Asks && p.Answer is null).ToLookup(p => kept && p.OfAgent);
         foreach (var p in Posts.Resolve([.. asked[false].Select(p => p.Id)], InboxRule.PosterGoneReason))
         {
-            ServerLog.Log($"answer delivery: question {p.Id} closed unanswered: {ownerId}, which asked it, has ended and no agent of it is known that could resume");
+            ServerLog.Log($"answer delivery: question {p.Id} closed unanswered: {ownerId}, which asked it, has ended, and it was no agent's or nobody took it up in time");
             Closed(p);
         }
         foreach (var p in asked[true]) Posts.Announce(p);

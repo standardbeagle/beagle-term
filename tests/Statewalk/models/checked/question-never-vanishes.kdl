@@ -5,8 +5,8 @@
 // its ten minutes. A question whose terminal had ended was closed without a word to the one who waited, too.
 //
 // A question now ends in one of six ways, and each is on record: answered, dismissed by the user, taken back by its asker,
-// replaced by another run that asked under the same key, closed because the terminal that asked has ended with no agent that
-// could resume it, or forgotten with its project by the user. A bound takes only what has ended. Whoever waits is woken by the
+// replaced by another run that asked under the same key, closed because the terminal that asked has ended (when it was no agent's,
+// or nobody took the agent's conversation up in 90 days), or forgotten with its project by the user. A bound takes only what has ended. Whoever waits is woken by the
 // end itself, before anything can drop the row.
 //
 // One question, one that waits for it, and a project that fills up. That an agent's question outlives its terminal is
