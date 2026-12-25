@@ -289,12 +289,15 @@
    * on or off at the computer).
    */
   let scopes = $state<readonly string[]>(['observe', 'respond']);
-  const readScopes = (): void => void transport?.scopes().then((s) => (scopes = s)).catch(() => {});
   const openedChat = $derived(chats?.opened ?? null);
   $effect(() => {
-    if ((!opened && !project && !openedChat && !addonsOpen && view !== 'chats') || !transport) return;
+    if ((!opened && !project && !openedChat && !addonsOpen && view !== 'chats' && view !== 'terminals') || !transport) return;
     readScopes();
   });
+  /** What the phone may do is known; until then nothing says that it may not. */
+  let scopesRead = $state(false);
+  const canRun = $derived(scopesRead ? scopes.includes('terminal') : null);
+  const readScopes = (): void => void transport?.scopes().then((s) => { scopes = s; scopesRead = true; }).catch(() => {});
   /** Chats that wait on the user, for the dock's count. */
   const chatsWaiting = $derived(chats ? chats.chats.filter((c) => !c.exited && c.waiting > 0).length : 0);
   /** A chat's project, for the open chat's title. */
@@ -364,7 +367,7 @@
       {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}
         <p class="banner" role="alert" data-testid="mobile-unreachable"><strong>{hostName(h)}</strong> {h.reason}</p>
       {/each}
-      <TerminalsView {store} onproject={(g) => (project = g)} />
+      <TerminalsView {store} {canRun} onscopes={readScopes} onproject={(g) => (project = g)} />
     {:else if store && inbox}
       {#each inbox.unreachable as h ((h.hostKey ?? '') + (h.sessionManagerId ?? ''))}
         <p class="banner" role="alert" data-testid="mobile-unreachable"><strong>{hostName(h)}</strong> {h.reason}</p>
@@ -447,7 +450,7 @@
   {#if store && project && !opened && !openedChat}
     {#key project.id}
       <ProjectScreen {store} transport={transport ?? undefined} {scopes} group={project} onclose={() => (project = null)}
-        chats={chats ?? undefined} {approvals} onscopes={readScopes} />
+        {canRun} chats={chats ?? undefined} {approvals} onscopes={readScopes} />
     {/key}
   {/if}
 
@@ -471,6 +474,7 @@
     {#key opened.processId}
       <TerminalView {transport} {scopes} name={terminalName(opened)} onclose={() => store?.close()}
         target={{ processId: opened.processId, sessionManagerId: opened.via, agent: opened.agent }}
+        takeLine={() => store?.run.takeLine(opened!.processId) ?? null} onunrun={(line) => store?.run.giveBack(line)}
         when={store.openedListed ? knownTime(opened) : null} now={store.now}
         unread={opened.unread ?? 0} onmessages={() => store?.showMessages(opened!.processId)} />
     {/key}

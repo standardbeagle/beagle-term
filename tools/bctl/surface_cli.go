@@ -78,8 +78,7 @@ func takeAllFlag(args []string, name string) ([]string, []string) {
 
 func runSurface(c caller, sub string, args []string, asJSON bool, stdin func() (string, error), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	// --as is a claim the daemon checks against the terminal's token; it is not needed and decides nothing.
 	self, args := takeStringFlag(args, "--as")

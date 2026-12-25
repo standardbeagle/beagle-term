@@ -40,6 +40,8 @@ internal static class ErrorSanitizer
     {
         // Message is "Session '<client-supplied id>' is not registered." — echoes the request.
         typeof(UnknownSessionException),
+        // One fixed sentence: the host no longer knows the session the request named.
+        typeof(SessionEndedException),
         // Message is "Connection to <connectionKey> timed out after Ns" — the key is the one the
         // client asked to connect to.
         typeof(ConnectionTimeoutException),

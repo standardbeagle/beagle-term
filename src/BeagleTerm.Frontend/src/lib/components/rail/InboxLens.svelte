@@ -11,6 +11,7 @@
       case 'answer-interview': return 'Answer';
       case 'answer-in-chat': return 'Answer in chat';
       case 'show-dialog': return 'Show dialog';
+      case 'ask-secret': return 'Answer';
       case 'reconnect': return 'Reconnect';
       case 'replace-now': return 'Replace…';
       case 'replace-all': return 'Replace all…';
@@ -353,7 +354,7 @@
       case 'unplaced':
         return 'agent';
       case 'request':
-        return it.request === 'credential' ? 'key' : 'server';
+        return it.request === 'credential' || it.request === 'secret' ? 'key' : 'server';
       case 'host':
       case 'notice':
         return 'server';
