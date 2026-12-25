@@ -172,7 +172,7 @@ public class OlderServerNoticeTests
 
     /// <summary>
     /// A live upgrade the server refused. Over a save, a restart is not offered: it would lose what is not saved, and the upgrade runs by
-    /// itself later. For any other reason the older server is offered, once.
+    /// itself later. For any other reason the older server is offered.
     /// </summary>
     [Theory]
     [InlineData(true)]

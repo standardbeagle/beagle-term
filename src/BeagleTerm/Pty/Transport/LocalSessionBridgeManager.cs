@@ -659,27 +659,24 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
         StartVersionCheck(bridge, () => CheckOlderDaemonAsync(bridge, confirmer, _disposeCts.Token));
     }
 
-    /// <param name="check">Answers true when it ended because the bridge was replaced under it.</param>
-    private void StartVersionCheck(ISessionBridge bridge, Func<Task<bool>> check)
+    private void StartVersionCheck(ISessionBridge bridge, Func<Task> check)
     {
         if (Interlocked.CompareExchange(ref _versionCheck, 1, 0) != 0) return;
         VersionCheck = Task.Run(async () =>
         {
-            var another = false;
-            try { another = await check().ConfigureAwait(false); }
+            try { await check().ConfigureAwait(false); }
             catch (OperationCanceledException) { }
             catch (Exception ex) { Log($"[LocalSessionBridgeManager] Checking the local session server's build failed: {ex.Message}"); }
             finally { Volatile.Write(ref _versionCheck, 0); }
-            // Its own check found this one still waiting on the bridge before it.
-            if (another && Volatile.Read(ref _bridge) is { } now && !ReferenceEquals(now, bridge)) CheckForOlderDaemon(now);
+            // Replaced meanwhile: the new bridge's own check found this one still at work, and left it to it.
+            if (Volatile.Read(ref _bridge) is { } now && !ReferenceEquals(now, bridge)) CheckForOlderDaemon(now);
         });
     }
 
-    /// <summary>True when it ended because the bridge was replaced under it, so the new one is still to be checked.</summary>
-    private async Task<bool> CheckOlderDaemonAsync(ISessionBridge bridge, Utilities.IServerReplacementConfirmer confirmer, CancellationToken ct)
+    private async Task CheckOlderDaemonAsync(ISessionBridge bridge, Utilities.IServerReplacementConfirmer confirmer, CancellationToken ct)
     {
         var expected = ExpectedServerVersion();
-        if (string.IsNullOrEmpty(expected)) return false;
+        if (string.IsNullOrEmpty(expected)) return;
         string? running;
         using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
@@ -689,7 +686,7 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
                 && r.TryGetProperty("version", out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? v.GetString() : null;
         }
         // A daemon that cannot say what it runs (one from before server.capabilities) proves nothing: left alone.
-        if (string.IsNullOrEmpty(running) || string.Equals(running, expected, StringComparison.Ordinal)) return false;
+        if (string.IsNullOrEmpty(running) || string.Equals(running, expected, StringComparison.Ordinal)) return;
         Log($"[LocalSessionBridgeManager] The local session server runs {running}; this app's build is {expected}");
 
         void Status(LiveUpgradePhase phase, string? detail)
@@ -708,11 +705,8 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
             Replace: (_mode, liveOnly) =>
             {
                 // The retry is a check like the first one, so that no second one runs beside it.
-                _ = Task.Run(() => ReplaceAsync(bridge, liveOnly, Status, id => plan = id, () => StartVersionCheck(bridge, async () =>
-                {
-                    await AutoLiveUpgrade.RetryAfterRefusalAsync(steps!, ct).ConfigureAwait(false);
-                    return replaced;
-                }), ct));
+                _ = Task.Run(() => ReplaceAsync(bridge, liveOnly, Status, id => plan = id, () => StartVersionCheck(bridge,
+                    () => AutoLiveUpgrade.RetryAfterRefusalAsync(steps!, ct)), ct));
                 return true;
             },
             Later: () => Log("[LocalSessionBridgeManager] Keeping the local session server on its older build for now"),
@@ -722,12 +716,16 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
             AlwaysAsk: !Utilities.LiveUpgradePolicy.AutoUpgradeEnabled)
         {
             WaitForChats = (askAfter, c) => WaitForChatsAsync(bridge, askAfter, id => plan = id, c),
-            CancelPlan = c => Interlocked.Exchange(ref plan, null) is { } id
-                ? ShutdownNegotiation.GiveUpAsync((m, a, t) => bridge.SendRequestAsync(m, a, t), id, "the upgrade does not come now", c) : Task.CompletedTask,
+            CancelPlan = async c =>
+            {
+                var id = Volatile.Read(ref plan);
+                await ShutdownNegotiation.GiveUpAsync((m, a, t) => bridge.SendRequestAsync(m, a, t), id, "the upgrade does not come now", c)
+                    .ConfigureAwait(false);
+                Interlocked.CompareExchange(ref plan, null, id); // only now: one that failed is told again
+            },
             StillOlder = () => !(replaced |= !ReferenceEquals(Volatile.Read(ref _bridge), bridge)),
         };
         await AutoLiveUpgrade.RunAsync(steps, ct).ConfigureAwait(false);
-        return replaced;
     }
 
     /// <summary>The bridge an automatic upgrade is waiting on for working chats, while it waits: what "Upgrade now" tells.</summary>
@@ -744,7 +742,7 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
         try
         {
             return await ShutdownNegotiation.WaitUntilIdleAsync((m, a, t) => bridge.SendRequestAsync(m, a, t),
-                "upgrading to a newer build when its agent chats finish their turns", null,
+                ShutdownNegotiation.AutomaticReason, null,
                 m => Log($"[LocalSessionBridgeManager] {m}"), ct,
                 liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled, askAfter: askAfter, onPlan: onPlan).ConfigureAwait(false);
         }

@@ -311,6 +311,8 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                         ? kept with { Answer = Utilities.ServerReplacementAnswer.Declined } : kept;
                     try { OlderServerAttached?.Invoke(this, new OlderServerAttachedEventArgs(key, shown)); }
                     catch (Exception ex) { Log($"OlderServerAttached handler failed for {key}: {ex.Message}"); }
+                    // A when-idle replace the user chose earlier and the daemon still holds goes on being waited for.
+                    if (!_idleWaits.ContainsKey(key)) ResumeIdleWait(key, current);
                 }
             },
             Confirmer: EffectiveReplacementConfirmer,
@@ -320,9 +322,11 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             WaitForChats = (askAfter, ct) => WaitForChatsAsync(key, askAfter, ct),
             CancelPlan = async ct =>
             {
-                if (_ownPlans.TryRemove(key, out var plan) && Connections.TryGetValue(key, out var current))
-                    await ShutdownNegotiation.GiveUpAsync((m, a, t) => current.SendRequestAsync(m, a, t), plan, "the upgrade does not come now", ct)
-                        .ConfigureAwait(false);
+                if (!Connections.TryGetValue(key, out var current)) return;
+                _ownPlans.TryGetValue(key, out var plan);
+                await ShutdownNegotiation.GiveUpAsync((m, a, t) => current.SendRequestAsync(m, a, t), plan, "the upgrade does not come now", ct)
+                    .ConfigureAwait(false);
+                if (plan is not null) _ownPlans.TryRemove(new KeyValuePair<string, string>(key, plan)); // only now: one that failed is told again
             },
             StillOlder = () => !(gone |= !Connections.TryGetValue(key, out var current) || current.OlderServer is null),
         };
@@ -358,7 +362,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         try
         {
             return await ShutdownNegotiation.WaitUntilIdleAsync((m, a, t) => attached.SendRequestAsync(m, a, t),
-                "upgrading to a newer build when its agent chats finish their turns", null,
+                ShutdownNegotiation.AutomaticReason, null,
                 m => Console.Error.WriteLine($"[{LogPrefix}] {key}: {m}"), cts.Token,
                 liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled, askAfter: askAfter, onPlan: id => _ownPlans[key] = id).ConfigureAwait(false);
         }

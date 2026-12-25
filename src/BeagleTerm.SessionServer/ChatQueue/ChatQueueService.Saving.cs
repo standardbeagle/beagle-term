@@ -50,6 +50,8 @@ internal sealed partial class ChatQueueService
     private async Task SendUnsavedAsync(ChatState st)
     {
         if (!CanSendUnsaved(st)) return; // saved meanwhile: it goes, or went, as any other
+        if (st.PausedBefore is not null && _agent.IsTurnRunning(st.ChatId)) // its turn end sends nothing from a paused queue
+            throw new ChatQueueRefusedException("A turn is running. Send it when that has ended, or press Send now to interrupt it.");
         st.SendUnsaved = true;
         st.SendWhenSaved = false;
         st.Paused = st.PausedBefore;
