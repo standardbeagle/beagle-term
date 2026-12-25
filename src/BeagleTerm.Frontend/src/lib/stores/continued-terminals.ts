@@ -9,7 +9,7 @@
 const continued = new Set<string>();
 const MAX = 512;
 
-export function noteContinued(processId: string): void {
+export function rememberContinued(processId: string): void {
   continued.add(processId);
   for (const oldest of continued) {
     if (continued.size <= MAX) break;
