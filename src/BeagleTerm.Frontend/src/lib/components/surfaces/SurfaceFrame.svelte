@@ -47,9 +47,18 @@
       end(e);
     };
     const pressed = (e) => { if (e.isTrusted) say({ beagle: 1, type: 'pressed', age: now() - madeAt(e) }); };
-    // A finger that comes down may be about to scroll, which leads nowhere: only its tap is a press.
-    const pointerOf = call(own(PointerEvent, 'pointerType').get);
-    const down = (e) => { if (e.isTrusted && pointerOf(e) !== 'touch') pressed(e); };
+    // A finger that comes down may be about to swipe, which leads nowhere: it has pressed when it is lifted where it came down.
+    const pointerOf = call(own(PointerEvent, 'pointerType').get), xOf = call(own(MouseEvent, 'clientX').get), yOf = call(own(MouseEvent, 'clientY').get);
+    const far = Math.hypot;
+    let finger = null;
+    const down = (e) => {
+      if (!e.isTrusted) return;
+      if (pointerOf(e) === 'touch') finger = { x: xOf(e), y: yOf(e) }; else pressed(e);
+    };
+    const up = (e) => {
+      if (!e.isTrusted) return;
+      if (pointerOf(e) !== 'touch' || (finger && far(xOf(e) - finger.x, yOf(e) - finger.y) < 10)) pressed(e);
+    };
     // Writing the document anew drops every listener and the root: ours are put back before the program goes on.
     const hear = addEventListener.bind(window), run = Reflect.apply, define = Object.defineProperty;
     const box = Function.prototype.call.bind(Element.prototype.getBoundingClientRect), ceil = Math.ceil;
@@ -134,8 +143,9 @@
       };
       send(Pointer, 'pointerdown', at, fromX, fromY);
       if (send(Mouse, 'mousedown', at, fromX, fromY)) {
-        const field = at.closest('input, textarea, select, button, a[href], summary, iframe, [tabindex], [contenteditable]');
-        if (field) field.focus({ preventScroll: true });
+        const field = from.find((el) => el.matches('input, textarea, select, button, a[href], summary, iframe, [tabindex], [contenteditable]'));
+        // On nothing that takes the keyboard, it leaves the field that had it.
+        if (field) field.focus({ preventScroll: true }); else if (document.activeElement) document.activeElement.blur();
       }
       send(Pointer, 'pointerup', end, x, y);
       send(Mouse, 'mouseup', end, x, y);
@@ -150,7 +160,7 @@
         report();
         measure();
       }, true],
-      ['pointerdown', down, true], ['pointerup', pressed, true], ['click', pressed, true],
+      ['pointerdown', down, true], ['pointerup', up, true], ['click', pressed, true],
       ['blur', (e) => { if (e.isTrusted && target(e) === window) keys = false; }, true],
       ['focus', (e) => { if (e.isTrusted && target(e) === window) say({ beagle: 1, type: 'focused' }); }, true],
       ...['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'paste', 'compositionstart', 'compositionupdate', 'compositionend'].map((type) => [type, block, true]),

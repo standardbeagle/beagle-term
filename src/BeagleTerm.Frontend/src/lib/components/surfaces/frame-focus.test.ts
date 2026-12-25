@@ -233,6 +233,14 @@ describe('FrameFocus', () => {
     expect(hand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fromX: 20, x: 40 }));
   });
 
+  it('a press began where the page was then, though the page has moved since', () => {
+    const { el, hand } = shutPage();
+    point('pointerdown', 30);
+    el.getBoundingClientRect = () => ({ left: 20, right: 120, top: 10, bottom: 110 }) as DOMRect;
+    point('click', 30);
+    expect(hand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fromX: 20, x: 10 }));
+  });
+
   it('hands on nothing where the page is not to be seen', () => {
     const { el, hand } = shutPage();
     document.elementFromPoint = () => document.body;

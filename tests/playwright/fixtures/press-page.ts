@@ -14,12 +14,14 @@ const EVERY_MS = 300;
 const HTML = `<h3>A page with a button</h3>
 <p><button id="add" style="padding:8px 20px">Add one</button> <b id="count">0</b> <label><input type="checkbox" id="box" style="width:24px;height:24px"> A box</label>
  <a id="link" href="ftp://example.com/x">A link the window does not open</a></p>
-<p><input id="field" aria-label="Field" style="padding:8px"></p><p>heard: <b id="heard"></b></p><p hidden id="took">0</p><p hidden id="how"></p>
+<p><input id="field" aria-label="Field" style="padding:8px"></p><p>heard: <b id="heard"></b></p><p hidden id="took">0</p><p hidden id="how"></p><p hidden id="touched">0</p>
+<style>html { touch-action: none }</style>
 <script>
   const at = (id) => document.getElementById(id);
   let took = 0;
   addEventListener('focus', () => { at('took').textContent = ++took; }, true);
   addEventListener('keydown', (e) => { at('heard').textContent += e.key; }, true);
+  addEventListener('pointerdown', (e) => { if (e.isTrusted && e.pointerType === 'touch') at('touched').textContent = Number(at('touched').textContent) + 1; }, true);
   at('add').addEventListener('click', (e) => { at('count').textContent = Number(at('count').textContent) + 1; at('how').textContent = e.isTrusted ? 'itself' : 'handed on'; });
   setInterval(() => { window.focus(); at('field').focus(); }, ${EVERY_MS});
 </script>`;
@@ -105,8 +107,13 @@ export async function firstPressLands(page: Page, poster: ReturnType<typeof pres
   // A hand that is not quite still presses all the same.
   await terminal.focus();
   await type('x'.repeat(30));
+  // Past the time in which a pointer that moves is not heeded, because the user types.
+  await page.waitForTimeout(EVERY_MS * 2);
+  const shut = () => frame.evaluate((el) => (el as HTMLIFrameElement).inert);
+  expect(await shut(), 'the page was not shut: this proves nothing').toBe(true);
   await page.mouse.down();
   await page.mouse.move(button.x + 1, button.y);
+  expect(await shut(), 'the page opened under the press').toBe(true);
   await page.mouse.up();
   await expect.poll(count, 'a press that moved a little did nothing').toBe(3);
 
@@ -120,16 +127,24 @@ export async function firstPressLands(page: Page, poster: ReturnType<typeof pres
   await page.mouse.up();
   await page.waitForTimeout(EVERY_MS * 2);
   expect(await count(), 'a drag that ended over the button pressed it').toBe(3);
+  expect(await inThePage(), 'the press did not reach the page at all').toBe(true);
 
   const client = await page.context().newCDPSession(page);
   // A finger that swipes over an open page leaves the keyboard where it is, though the page asks for it all the time.
   await backToTerminal();
+  // The page can be shut again between the look and the touch: the page itself says whether it got the finger.
+  const touched = async () => Number(await inPage.locator('#touched').textContent());
   let step = 0;
-  await expect.poll(async () => {
+  await expect(async () => {
+    const before = await touched();
     await page.mouse.move(title.x + (++step % 5), title.y);
-    return frame.evaluate((el) => (el as HTMLIFrameElement).inert);
-  }, { message: 'the pointer did not open the page', intervals: [20] }).toBe(false);
-  await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [title] });
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [title] });
+    await page.waitForTimeout(50);
+    if ((await touched()) === before) {
+      await client.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+      throw new Error('the page was shut when the finger came down');
+    }
+  }).toPass({ timeout: 20_000, intervals: [100] });
   for (let i = 1; i <= 8; i++) await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: title.x, y: title.y + i * 10 }] });
   await page.waitForTimeout(EVERY_MS * 2);
   expect(await inThePage(), 'a swipe led into the page').toBe(false);

@@ -39,7 +39,7 @@ export class FrameFocus {
   /** When the user last pressed outside every frame, on anything at all. */
   #pressedElsewhere = 0;
   /** The shut page the press now under way began on, and where: a drag that only ends there is not meant for it. */
-  #pressOn: { frame: HTMLIFrameElement; clientX: number; clientY: number } | undefined;
+  #pressOn: { frame: HTMLIFrameElement; x: number; y: number } | undefined;
   /** The page the user was in last: the app may put them back there. */
   #lastIn: HTMLIFrameElement | null = null;
   #sentBack: { frame: Element; at: number } | null = null;
@@ -184,13 +184,11 @@ export class FrameFocus {
     return seen;
   }
 
-  #pressFrom(from: { clientX: number; clientY: number }, e: MouseEvent, frame: HTMLIFrameElement): HandedPress {
+  /** Where an event is, at the page's own coordinates. */
+  #inside(e: MouseEvent, frame: HTMLIFrameElement): { x: number; y: number } {
     const box = frame.getBoundingClientRect();
     const scale = frame.offsetWidth / box.width || 1;
-    const x = (at: number) => (at - box.left) * scale - frame.clientLeft;
-    const y = (at: number) => (at - box.top) * scale - frame.clientTop;
-    const { shiftKey, ctrlKey, altKey, metaKey } = e;
-    return { fromX: x(from.clientX), fromY: y(from.clientY), x: x(e.clientX), y: y(e.clientY), shiftKey, ctrlKey, altKey, metaKey };
+    return { x: (e.clientX - box.left) * scale - frame.clientLeft, y: (e.clientY - box.top) * scale - frame.clientTop };
   }
 
   #listen(): () => void {
@@ -211,7 +209,7 @@ export class FrameFocus {
       this.#key = this.#press = null;
       this.#pressedElsewhere = Date.now() - Math.max(0, performance.now() - e.timeStamp);
       const frame = this.#under(e);
-      this.#pressOn = frame && { frame, clientX: e.clientX, clientY: e.clientY };
+      this.#pressOn = frame && { frame, ...this.#inside(e, frame) };
       // A swipe sends no wheel. What the finger does next is the page's.
       if (frame && e.pointerType === 'touch') frame.inert = false;
     }, on);
@@ -228,7 +226,8 @@ export class FrameFocus {
       if (!e.isTrusted || !from?.frame.isConnected || !this.#isOver(e, from.frame)) return;
       const frame = from.frame;
       // Before the focus moves: that can scroll what is around the page.
-      const press = this.#pressFrom(from, e, frame);
+      const { shiftKey, ctrlKey, altKey, metaKey } = e;
+      const press = { fromX: from.x, fromY: from.y, ...this.#inside(e, frame), shiftKey, ctrlKey, altKey, metaKey };
       // It was meant for the page: the pane around it would take the focus to its command line.
       e.stopPropagation();
       this.enter(frame);
