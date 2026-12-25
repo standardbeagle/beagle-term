@@ -149,7 +149,8 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
           })
           : undefined,
         // Whether it comes back by itself, and how, is the daemon's decision.
-        autoRestart: (sessionId) => returnsBy(continuable[sessionId])
+        autoRestart: (sessionId) => returnsBy(continuable[sessionId]),
+        gone: (sessionId) => continuable[sessionId]?.gone
       });
     }
     return byOwner.size > 0;
