@@ -15,7 +15,7 @@ import { needsUser, type Post } from '$lib/stores/post-model';
 import type { Attention, PlanHost } from '$lib/types/project-plan';
 import { hostLabelOf } from './host-name';
 import { attentionFrom, from, type PlanAttentionItem, type PlanOverview, type PlanProject } from './project-plan';
-import type { QuestionItem } from './questions';
+import { isHeldElsewhere as isHeldEntry, type QuestionItem } from './questions';
 
 /** A host's answer, with the number of the ask it came to. */
 export type AskedAttention = Attention & { ask: number };
@@ -121,9 +121,7 @@ function isOwn(q: QuestionItem, holds: NeedsYouSources['holds']): boolean {
 }
 
 function isHeldElsewhere(q: QuestionItem): boolean {
-  if (q.kind !== 'thread') return false;
-  const it = q.entry.item;
-  return it.kind === 'thread' ? it.node.facts.interruption === 'held-elsewhere' : it.kind === 'return' && it.reason === 'held-elsewhere';
+  return q.kind === 'thread' && isHeldEntry(q.entry);
 }
 
 /** The entry tells the window's own question (a secret's consent), not the prompt the terminal is at: those are two. */
@@ -184,20 +182,22 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
   /** Terminals whose own waiting is listed, by one of the entries the window may have for each. */
   const terminals = new Set<string>();
   let notListed = 0;
+  // Of two entries for one terminal the one that offers to take it over stands.
+  const held = [...src.held.filter(isHeldElsewhere), ...src.held.filter((q) => !isHeldElsewhere(q))];
 
   for (const h of answered) {
     notListed += Math.max(0, h.result.needsYouTotal - h.result.needsYou.length);
     const posts = src.posts.filter((p) => p.hostKey === h.hostKey);
-    const heldFor = (is: (q: QuestionItem) => boolean) => src.held.find((q) => !used.has(q.key) && is(q));
+    const heldFor = (is: (q: QuestionItem) => boolean) => held.find((q) => !used.has(q.key) && is(q));
     for (const item of attentionFrom(h.result.needsYou, from(h))) {
       const post = posts.find((p) => (item.noticeId !== null ? p.id === item.noticeId
         : item.surfaceId !== null && p.surface?.id === item.surfaceId && (item.owner === null || p.from.processId === item.owner.processId)));
       if (isOver(item, post, src.seen, h.result.ask, src.stopped.has(h.result.daemonInstanceId))) continue;
-      const held = post ? heldFor((q) => q.kind === 'post' && q.post.hostKey === post.hostKey && q.post.id === post.id)
+      const mine = post ? heldFor((q) => q.kind === 'post' && q.post.hostKey === post.hostKey && q.post.id === post.id)
         : item.surfaceId !== null ? heldFor((q) => q.kind === 'surface' && q.surface.id === item.surfaceId && (item.owner === null || q.surface.ownerProcessId === item.owner.processId))
         : item.itemId === null && item.noticeId === null && item.owner !== null ? heldFor((q) => q.kind === 'thread' && terminalOf(q) === item.owner!.processId && !asksItself(q, src.holds))
         : undefined;
-      const question = held ? { ...held, since: item.since } : asQuestion(item, post);
+      const question = mine ? { ...mine, since: item.since } : asQuestion(item, post);
       if (used.has(question.key)) continue;
       used.add(question.key);
       if (item.owner !== null && item.noticeId === null && item.surfaceId === null && item.itemId === null) terminals.add(item.owner.processId);
@@ -207,7 +207,7 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
 
   // A question about a host holds every terminal on it: that is one question.
   const asked = new Set<string>();
-  for (const q of src.held) {
+  for (const q of held) {
     if (used.has(q.key)) continue;
     const waiter = q.kind === 'thread' && !asksItself(q, src.holds) ? terminalOf(q) : null;
     if (waiter !== null && terminals.has(waiter)) continue;

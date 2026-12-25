@@ -81,12 +81,14 @@ function askersOf(e: InboxEntry): string[] {
   if (e.item.kind === 'return') return e.item.daemonProcessId ? [e.item.daemonProcessId] : [];
   if (e.item.kind !== 'thread') return [];
   const node: RailNode = e.item.node;
+  if (node.kind === 'task') return node.workerActivityId ? [node.workerActivityId] : [];
   return ['activityId' in node ? node.activityId : null, 'ownerProcessId' in node ? node.ownerProcessId : null].filter((id): id is string => !!id);
 }
 
-function isHeldElsewhere(e: InboxEntry): boolean {
+/** Another window holds its terminal: the row offers to take it over. */
+export function isHeldElsewhere(e: InboxEntry): boolean {
   if (e.item.kind === 'return') return e.item.reason === 'held-elsewhere';
-  return e.item.kind === 'thread' && e.item.node.facts?.interruption === 'held-elsewhere';
+  return e.item.kind === 'thread' && (e.item.node.interruption === 'held-elsewhere' || e.item.node.facts?.interruption === 'held-elsewhere');
 }
 
 /** It waits for something its own card does not say: a prompt on its screen. Not known: it is the card's. */

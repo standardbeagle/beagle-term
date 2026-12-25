@@ -109,6 +109,15 @@ describe('questionsFrom', () => {
     expect(items.map((q) => q.key).sort()).toEqual(['post:local:a', 'surface:dp-2:s2', 't3']);
   });
 
+  it('counts a task once whose worker asked', () => {
+    const task = (workerActivityId?: string) => entry({ key: 'task:1', item: { kind: 'thread', key: 'task:1', node: { kind: 'task', taskId: '1', workerActivityId } as never } });
+    const asked = post({ id: 'a', from: { processId: 'dp-1', name: 'claude', agent: 'claude' } });
+    const kinds = (e: InboxEntry) => questionsFrom({ posts: [asked], surfaces: [], needs: [e], now: 0 }).map((q) => q.kind).sort();
+    expect(kinds(task('dp-1'))).toEqual(['post']);
+    expect(kinds(task('dp-2'))).toEqual(['post', 'thread']);
+    expect(kinds(task())).toEqual(['post', 'thread']);
+  });
+
   it('leaves out Needs-you entries that do not ask: host outages, notices, threads not blocked', () => {
     expect(isQuestionEntry(entry({ key: 'h', item: { kind: 'host', key: 'h', hostKey: 'x' } }))).toBe(false);
     expect(isQuestionEntry(entry({ key: 'n', item: { kind: 'notice', key: 'n', notice: 'older-server', hostKey: 'x' } }))).toBe(false);

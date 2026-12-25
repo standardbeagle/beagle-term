@@ -135,8 +135,10 @@ describe('needsYouFrom: what the window adds', () => {
     const held: QuestionItem[] = [{ kind: 'thread', key: 'return:i1', since: AT, title: 'x', asker: null, where: null, group: null, entry }];
     const hosts = [at('local', [item({ kind: 'permission', owner: { processId: 't1', name: 'x', agent: null } })])];
     expect(keys({ hosts, held })).toEqual(['return:i1']);
-    // Nor twice when its host lists it among the terminals on no desktop as well, and that entry is the daemon's.
-    expect(keys({ hosts, held: [thread('t1', { since: AT - 1 }), ...held] })).toEqual(['thread:t1']);
+    // Nor twice when its host lists it among the terminals on no desktop as well.
+    // The one that stands is the one that offers to take it over, also when it waited before that.
+    expect(keys({ hosts, held: [thread('t1', { since: AT - 1 }), ...held] })).toEqual(['return:i1']);
+    expect(keys({ hosts: [tooOld('local')], held: [thread('t1', { since: AT - 1 }), ...held], hostOf: () => 'local' })).toEqual(['return:i1']);
     expect(keys({ hosts: [tooOld('local')], held: [...held, thread('t1', { since: AT + 1 })], hostOf: () => 'local' })).toEqual(['return:i1']);
     // Another window holds it whatever its daemon lists.
     expect(keys({ hosts: [at('local', [])], held })).toEqual(['return:i1']);

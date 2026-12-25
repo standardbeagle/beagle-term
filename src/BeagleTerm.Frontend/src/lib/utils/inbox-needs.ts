@@ -15,7 +15,7 @@ import { eligibleOf, type InboxAct, type InboxEntry, type InboxLists } from './i
 import type { NeedsYouList, Wait } from './needs-you-list';
 import { attentionAct, attentionKind, GUESSED, lastKnown } from './plan-overview';
 import type { PlanAttentionItem } from './project-plan';
-import type { QuestionItem } from './questions';
+import { isHeldElsewhere, type QuestionItem } from './questions';
 
 export interface InboxNeeds {
   lists: InboxLists;
@@ -103,7 +103,12 @@ export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNe
   const taken = new Set(list.waits.flatMap(({ question: q }) => (q.kind === 'request' || q.kind === 'thread' ? [q.entry.key] : [])));
 
   const rowOf = ({ item, question: q }: Wait): InboxEntry => {
-    if (q.kind === 'request' || q.kind === 'thread') return own.get(q.entry.key) ?? q.entry;
+    if (q.kind === 'request' || q.kind === 'thread') {
+      // That another window holds it says nothing of what the terminal does, so the window may have a row for that as well.
+      const held = isHeldElsewhere(q.entry) ? terminalOf(q.entry) : null;
+      if (held !== null) waiting.add(held);
+      return own.get(q.entry.key) ?? q.entry;
+    }
     if (q.kind === 'post') {
       const { surface, from, id } = q.post;
       const row = (surface && own.get(`surface:${from.processId}:${surface.id}`)) || own.get(`project-notice:${id}`);
@@ -118,7 +123,8 @@ export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNe
     if (id === null) return listedRow(q.key, q.item);
     waiting.add(id);
     // It has its row here, which the window had left to the terminal's card.
-    const mine = seen.needs.find((e) => terminalOf(e) === id && !taken.has(e.key) && !used.has(e.key));
+    const rows = seen.needs.filter((e) => terminalOf(e) === id && !taken.has(e.key) && !used.has(e.key));
+    const mine = rows.find(isHeldElsewhere) ?? rows[0];
     if (mine) return asNeeds(mine, q.since);
     const known = others.find((e) => terminalOf(e) === id);
     // An agent's turn that ended on a question: its row says the question already.

@@ -96,6 +96,15 @@ describe('what the Inbox lists under Needs you', () => {
     expect(now.total).toBe(2);
   });
 
+  it('keeps Take over for a terminal that was waiting before another window took it', () => {
+    const taken = row('return:i', 'needs', { kind: 'return', interruptionId: 'i', reason: 'held-elsewhere', daemonProcessId: 't1' });
+    const needs = [terminal('t1', 'needs', { since: AT - 5 }), taken];
+    const waits = wait({ kind: 'waiting', owner: by('t1'), since: AT - 5 });
+    expect(keys(shown({ needs }, [at('local', [waits])]).lists.needs)).toEqual(['return:i']);
+    const beside = shown({ needs }, [at('local', [wait({ noticeId: 'a', owner: by('t1'), since: AT - 9 }), waits])], { posts: [post('a', { from: by('t1') })] });
+    expect(keys(beside.lists.needs)).toEqual(['project-notice:a', 'return:i']);
+  });
+
   it('has a row for each of two questions on one card', () => {
     const surface = { id: 's1' } as Post['surface'];
     const own = row('surface:t1:s1', 'needs', { kind: 'surface', ownerProcessId: 't1', surfaceId: 's1' });
@@ -138,6 +147,13 @@ describe('a terminal stands in one section', () => {
     expect(now.needs).toHaveLength(1);
     expect(now.needs[0]).toMatchObject({ title: 'Ship the migration', where: ['Alpha'], open: { act: 'open' } });
     expect(now.needs[0].phrases[0]).toBe('Run it on staging?');
+  });
+
+  it('leaves the others when another window holds it, whatever it does there', () => {
+    const taken = row('return:i', 'needs', { kind: 'return', interruptionId: 'i', reason: 'held-elsewhere', daemonProcessId: 't1' });
+    const now = shown({ needs: [taken], working: [terminal('t1', 'working'), terminal('t2', 'working')], review: [ended('t1', 'finished')], noStatus: [terminal('t1', 'no-status')] },
+      [at('local', [])]).lists;
+    expect([now.needs, now.working, now.review, now.noStatus].map(keys)).toEqual([['return:i'], ['thread:t2'], [], []]);
   });
 
   it('leaves No status too', () => {
