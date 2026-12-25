@@ -6,8 +6,8 @@ namespace BeagleTerm.Statewalk;
 /// <summary>
 /// models/host-drop-race.kdl: a link that drops as the user presses Disconnect, in the real
 /// <see cref="RemoteConnectionManagerBase{TConn,TConfig}"/>. The drop parks where the manager calls out between taking
-/// the dead connection out and starting the reconnect loop (<c>drop.evicted</c>); Disconnect parks in the tab's handler
-/// of Disconnected (<c>user.telling</c>). The link that drops was brought back by a loop that is parked at the very end of
+/// the dead connection out and starting the reconnect loop (<c>drop.evicted</c>); Disconnect parks before its last
+/// step, telling the tab (<c>user.telling</c>). The link that drops was brought back by a loop that is parked at the very end of
 /// its own <c>finally</c> (<c>loop.ending</c>). From then on the host never answers, so a loop that runs goes on running.
 /// </summary>
 sealed class HostDropDriver : IScenarioDriver
@@ -39,9 +39,9 @@ sealed class HostDropDriver : IScenarioDriver
         _ = dropping;
         _manager.Host = _ => new TaskCompletionSource().Task;
         _manager.Evicted = () => _seams.Reach("drop.evicted");
+        _manager.Leaving = () => _seams.Reach("user.telling");
         _manager.ConnectionStateChanged += (_, e) =>
         {
-            if (e.State == ConnectionStateKind.Disconnected) _seams.Reach("user.telling");
             Volatile.Write(ref _tab, (int)e.State);
         };
         _seams.Arm(Drop, "drop.evicted");

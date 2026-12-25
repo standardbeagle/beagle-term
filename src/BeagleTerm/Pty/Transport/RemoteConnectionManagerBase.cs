@@ -738,7 +738,21 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     {
         ReleaseUserDetach(connectionKey);
         CancelConnect(connectionKey);
-        return AskedFor(connectionKey);
+        if (AskedFor(connectionKey)) return true;
+        SayConnectedIfSo(connectionKey);
+        return false;
+    }
+
+    /// <summary>
+    /// Says Connected again for a host that is. The caller's connect finds that connection and raises nothing, so a tab
+    /// that had missed the word kept showing "reconnecting" however often the user pressed Reconnect.
+    /// </summary>
+    private void SayConnectedIfSo(string key)
+    {
+        // Under the gate a drop's new loop and a Disconnect speak under: either comes after this, or is seen here.
+        lock (_sayGate)
+            if (!IsDisposed && !IsDetachedByUser(key) && Connections.TryGetValue(key, out var live) && IsUsable(live))
+                RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(key, ConnectionStateKind.Connected));
     }
 
     /// <summary>
@@ -836,6 +850,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         var heldBefore = _userDetached.ContainsKey(connectionKey);
         var id = string.IsNullOrEmpty(disconnectId) ? Guid.NewGuid().ToString("N") : disconnectId;
         _userDetached[connectionKey] = id;
+        HeldForTests?.Invoke();
         var served = _configs.ContainsKey(connectionKey);
         served |= CancelConnect(connectionKey);
         served |= CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
@@ -852,10 +867,27 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         // "reconnecting" forever with nothing reconnecting it.
         TraceDisconnect("connection_state",
             new { connectionKey, state = nameof(ConnectionStateKind.Disconnected), source = "disconnect" });
-        RaiseConnectionStateChanged(
-            new ConnectionStateChangedEventArgs(connectionKey, ConnectionStateKind.Disconnected, disconnectId: id));
+        // Not for a host that a Reconnect brought back while this was on its way here. One it is still bringing back is
+        // not connected, and how that ends may never be said (the cancel above can have ended it), so this is.
+        lock (_sayGate)
+        {
+            var overtaken = served && !(_userDetached.TryGetValue(connectionKey, out var held) && held == id);
+            if (!overtaken || !(Connections.TryGetValue(connectionKey, out var live) && IsUsable(live)))
+            {
+                if (overtaken) _saidOverConnect[connectionKey] = 0;
+                RaiseConnectionStateChanged(
+                    new ConnectionStateChangedEventArgs(connectionKey, ConnectionStateKind.Disconnected, disconnectId: id));
+            }
+        }
         Console.Error.WriteLine($"[{LogPrefix}] Intentionally disconnected {connectionKey}");
     }
+
+    /// <summary>Called by a Disconnect that holds the key and has not cancelled anything yet. Tests park it here.</summary>
+    internal Action? HeldForTests { get; set; }
+
+    // Hosts a Disconnect called disconnected although the user had come back. A connect says Connected before it is in the
+    // registry, so that word can have come first: the connect says it again once it is there. Written under _sayGate.
+    private readonly ConcurrentDictionary<string, byte> _saidOverConnect = new();
 
     private static void TraceDisconnect(string name, object fields)
     {
@@ -1413,6 +1445,8 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 {
                     case PublishOutcome.Published:
                         published = true;
+                        lock (_sayGate) // a Disconnect at its last step either sees this connection or has left its mark
+                            if (_saidOverConnect.TryRemove(key, out _)) SayConnectedIfSo(key);
                         OnConnectionEstablished(key, config, connection);
                         RaiseBridgeConnected(config, connection);
                         ReportOlderServer(key, connection); // after Connected: the tab shows it until the next state
@@ -2028,8 +2062,15 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 if (attempt > 1 || next is null)
                 {
                     SettleAttempt(null);
+                    var last = next;
                     next = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    _nextAttempt[key] = next;
+                    // Never over a successor's: whoever joined that one would find nothing to wait on when this loop
+                    // ends, and connect by itself, out of reach of "Stop trying".
+                    lock (_reconnectGate)
+                        if (_speaker.TryGetValue(key, out var speaking) && ReferenceEquals(speaking, cts)) _nextAttempt[key] = next;
+                        else if (last is not null)
+                            ((ICollection<KeyValuePair<string, TaskCompletionSource<Exception?>>>)_nextAttempt)
+                                .Remove(new KeyValuePair<string, TaskCompletionSource<Exception?>>(key, last)); // settled: nobody's next
                 }
 
                 OnReconnectAttemptStarting(key, attempt);
