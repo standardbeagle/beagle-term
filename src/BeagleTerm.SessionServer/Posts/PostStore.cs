@@ -574,7 +574,7 @@ internal sealed class PostStore
         // Closed and read first, then read, then the rest; the oldest of each first.
         static int Rank(Post n) => n.ReadAt is null ? 2 : n.State != Post.Open || n.Resolved is not null || !n.InQueue ? 0 : 1;
         Post? Oldest(Func<Post, bool> scope) =>
-            _posts.Where(n => n.Id != adding.Id && !StillWaits(n) && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
+            _posts.Where(n => n.Id != adding.Id && !StillWaits(n) && !ConversationFollow.IsUndecided(n) && scope(n)).OrderBy(Rank).ThenBy(n => n.UpdatedAt).FirstOrDefault();
 
         while (_posts.Count(n => n.ProjectKey == adding.ProjectKey) > _maxPerProject
                && Oldest(n => n.ProjectKey == adding.ProjectKey) is { } v)

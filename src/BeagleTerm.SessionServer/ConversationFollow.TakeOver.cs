@@ -25,6 +25,13 @@ internal sealed partial class ConversationFollow
     private const string Undecided = "decide";
     private const int NamedQuestions = 8;
 
+    /// <summary>A card still to be acted on: no bound on the number of notices takes it.</summary>
+    internal static bool IsUndecided(Post p) => IsTakeOver(p) && p.Demand == Undecided;
+    /// <summary>The user said yes, and the hand-over has begun: its buttons are gone.</summary>
+    private static bool IsGiving(Post p) => p is { Demand: Undecided, Pressed.ActionId: ActGive, Actions.Count: 0 };
+    /// <summary>It asks the user something; an update nobody has read only informs.</summary>
+    private static bool AsksSomething(Post p) => PostStore.StillWaits(p) || InboxRule.AsksToAct(p);
+
     /// <summary>The undecided cards as last seen, by key: one the user took off the list is no longer in the store.</summary>
     private readonly ConcurrentDictionary<string, Post> _cards = new(StringComparer.Ordinal);
     /// <summary>The pairs asked about since this daemon started: the user is asked once. Under <see cref="_run"/>.</summary>
@@ -59,6 +66,7 @@ internal sealed partial class ConversationFollow
             if ((_posts.Get(question) ?? _posts.List(filter: p => p.Round?.RoundId == question).FirstOrDefault())?.From.ProcessId is not { } from)
                 return No("not-found", "No such question on this host");
             if (from == to) return No("yours", "That question is yours already");
+            if (!IsLive(to)) return No("ended", "The terminal that asked for this has ended");
             if (IsLive(from)) return No("still-runs", "The terminal that asked it still runs. Write to its agent instead");
             if (_rows.Get(from) is not { } ended) return No("nothing-waits", "Nothing is kept for the agent that asked it");
             if (WasResumed(ended)) return No("resumed", "The agent that asked it was resumed. Write to it instead");
@@ -68,7 +76,7 @@ internal sealed partial class ConversationFollow
             if (Describe(ended, to) is not { } said) return No("nothing-waits", "Nothing waits for the agent that asked it");
             if (_posts.List(filter: p => IsTakeOver(p) && p.Key == key).Count > 0 || _offered.Contains(key))
                 return No("asked-before", "The user was asked this before. Do not ask again");
-            if (_posts.List(filter: p => IsTakeOver(p) && p.Demand == Undecided && PairOf(p.Key!).To == to).Count > 0)
+            if (_posts.List(filter: p => IsTakeOver(p) && p.Demand == Undecided && p.ClearedAt is null && PairOf(p.Key!).To == to).Count > 0)
                 return No("one-at-a-time", "The user has not answered your last request yet");
             var (project, name) = ProjectOf(ended.Cwd);
             var card = _posts.Add(new Post("", project, name, "action", "info", TakeOverCategory, key, said.Title, said.Body, null,
@@ -77,6 +85,8 @@ internal sealed partial class ConversationFollow
             _offered.Add(key);
             _cards[key] = card;
             ServerLog.Log($"conversation follow: {to} says it goes on with the work of {from}; the user is asked ({card.Id})");
+            // Either side may have ended while this waited for its turn.
+            Schedule();
             return new(card);
         }
     }
@@ -90,6 +100,12 @@ internal sealed partial class ConversationFollow
         return true;
     }
 
+    /// <summary>A notice changed or went: a card was put aside or cleared, or what one lists is no longer so.</summary>
+    private void NoticeChanged(Post post)
+    {
+        if (IsUndecided(post) ? post.ClearedAt is not null : post.From.ProcessId is { } asker && OnACard(asker)) Schedule();
+    }
+
     /// <summary>Whether <paramref name="processId"/> is on a card that waits: the card goes when it ends.</summary>
     private bool OnACard(string processId) => _cards.Keys.Any(k => PairOf(k) is var (from, to) && (from == processId || to == processId));
 
@@ -100,7 +116,7 @@ internal sealed partial class ConversationFollow
     {
         foreach (var p in _posts.List(filter: p => IsTakeOver(p) && p.Demand == Undecided)) _cards[p.Key!] = p;
         foreach (var seen in _cards.ToList())
-            if (Settle(seen.Value)) _cards.TryRemove(seen);
+            if (Settle(seen.Value)) _cards.TryRemove(seen.Key, out _);
     }
 
     /// <returns>True when nothing is left to do about the card.</returns>
@@ -109,45 +125,63 @@ internal sealed partial class ConversationFollow
         var (from, to) = PairOf(seen.Key!);
         var card = _posts.Get(seen.Id);
         var ended = _rows.Get(from);
-        var other = Plain(ended is null ? null : Called(ended));
+        var waits = ended is not null && !IsLive(from) && !WasResumed(ended);
+        var first = Named(ended is null ? null : Called(ended));
+        if (IsGiving(card ?? seen))
+        {
+            // Decided, and some of it may have moved: it is finished, whatever happens to either side. What could not move any more is
+            // where it was, kept for the agent that ended.
+            if (waits && IsLive(to) && !Give(ended!, to, first, seen.Id)) return Later();
+            if (card is not null) _posts.Update(card.Id, p => p with { Demand = "ambient" });
+            return true;
+        }
         switch ((card ?? seen).Pressed?.ActionId)
         {
+            case ActGive when waits && IsLive(to):
+                // On record before anything moves, and with no button left: from here on it is only finished, never decided again.
+                var given = Describe(ended!, to);
+                var giving = (card ?? seen) with { Kind = "update", Actions = [], Title = $"{Named(NameOf(to))} has what waited for {first}", Summary = null, Body = given?.Asked };
+                if (card is not null) _posts.Update(card.Id, p => p with { Kind = giving.Kind, Actions = giving.Actions, Title = giving.Title, Summary = null, Body = giving.Body });
+                // Kept here too: cleared while mail is still being read, the yes stands.
+                _cards[seen.Key!] = giving;
+                return Settle(giving);
+
             case ActGive:
-                // Given before this daemon came, and only the card was left open.
-                if (ended is null) { Close(card); return true; }
-                if (IsLive(from) || WasResumed(ended))
-                {
-                    if (!Word(to, seen.Id, $"{other} was resumed before what waited for it could be given to you, so it has it. Write to it instead.")) return Later();
-                    NotGiven(card, $"{other} was resumed first, so it has its questions and answers itself.");
-                    return true;
-                }
-                if (!IsLive(to))
-                {
-                    NotGiven(card, $"{Plain(NameOf(to) ?? "The agent that asked for them")} ended first. What waited for {other} is still kept for it, and you can still answer.");
-                    return true;
-                }
-                if (!Give(ended, to, other)) return Later();
-                Close(card);
+                var why = !IsLive(to) ? "The agent that asked for it ended first. It is still kept for the agent that had it, and you can still answer."
+                    : "The agent it waited for was resumed first, so it has its questions and answers itself.";
+                if (!Word(to, seen.Id, "The user gave you what waited for the agent you asked about, but that agent had been resumed by then, or nothing " +
+                    "waited any more. You have nothing of it. Write to that agent instead.")) return Later();
+                if (card is not null)
+                    _posts.Update(card.Id, p => p with
+                    {
+                        Kind = "update", Demand = "outcome", Title = "The questions were not given", Summary = null, Body = Escaped(why), Actions = [], Pressed = null,
+                        Resolved = null, ReadAt = null, ClearedAt = null,
+                    });
                 return true;
 
             case ActKeep:
             case null when card is null:
-                if (!Word(to, seen.Id, $"The user does not give you what waits for {other}. Do not ask again; go on without it, or ask the user yourself.")) return Later();
-                Close(card);
+                if (!Word(to, seen.Id, $"The user does not give you what waits for {first}. Do not ask again; go on without it, or ask the user yourself.")) return Later();
+                if (card is not null)
+                    _posts.Update(card.Id, p => p with { Kind = "update", Demand = "ambient", Actions = [], Title = $"What waits for {first} stays with it", Summary = null });
                 return true;
 
             default:
-                if (ended is not null && !IsLive(from) && !WasResumed(ended) && IsLive(to))
+                if (waits && IsLive(to))
                 {
-                    // What waits may have changed: the user answered one of them, or closed it.
+                    // Put aside is not decided: the card can still be pressed, and the agent does not wait for it.
+                    if (card!.ClearedAt is not null && !Word(to, seen.Id + "-aside",
+                        "The user put your request aside without an answer. You have nothing of it so far: go on without it. If they say yes later, a message tells you.")) return Later();
                     if (_posts.WaitingOf(from) is null) return Later();
-                    if (Describe(ended, to) is { } said)
+                    // What waits may have changed: the user answered one of them, or dismissed it.
+                    if (Describe(ended!, to) is { } said)
                     {
-                        if (card!.Title != said.Title || card.Body != said.Body) _posts.Update(card.Id, p => p with { Title = said.Title, Summary = said.Summary, Body = said.Body });
+                        if (card.Title != said.Title || card.Body != said.Body)
+                            _posts.Update(card.Id, p => p.Pressed is null ? p with { Title = said.Title, Summary = said.Summary, Body = said.Body } : null);
                         return false;
                     }
                 }
-                if (!Word(to, seen.Id, $"Nothing waits for {other} any more, or it was resumed. The user is no longer asked whether you get it.")) return Later();
+                if (!Word(to, seen.Id, $"Nothing waits for {first} any more, or it was resumed. The user is no longer asked whether you get it.")) return Later();
                 _posts.Dismiss([card!.Id], null, reason: "withdrawn");
                 return true;
         }
@@ -160,10 +194,12 @@ internal sealed partial class ConversationFollow
     }
 
     /// <summary>What waits for an ended agent is the other's now, by the user's word. False: not all of it could be moved; tried again.</summary>
-    private bool Give(AgentConversations.Row ended, string to, string other)
+    private bool Give(AgentConversations.Row ended, string to, string first, string card)
     {
         var taker = _rows.Get(to) ?? new AgentConversations.Row(to, "", 0, false, NameOf(to), null, Now);
-        if (!Move(ended, taker, $"The user gave you what waited for {other}, an agent that ended.")) return false;
+        if (!Move(ended, taker, new($"The user gave you what waited for {first}, an agent that ended.", "take-over-" + card))) return false;
+        // The Inbox no longer says that it waits for somebody to resume that conversation.
+        Say(ended.Conversation, null, null);
         Resumed?.Invoke(ended.Process, to);
         if (!_mail.LetGo(ended.Process, () => Forget(ended))) return false;
         LetGo?.Invoke(ended.Process);
@@ -171,54 +207,42 @@ internal sealed partial class ConversationFollow
         return true;
     }
 
-    /// <summary>The card stays in the queue as the record of what the user decided, and is no longer acted on.</summary>
-    private void Close(Post? card)
-    {
-        if (card is not null) _posts.Update(card.Id, p => p with { Demand = "ambient" });
-    }
-
-    /// <summary>The user said yes and it could not be done: the card says so, unread again.</summary>
-    private void NotGiven(Post? card, string why)
-    {
-        if (card is not null)
-            _posts.Update(card.Id, p => p with
-            {
-                Kind = "update", Demand = "outcome", Title = "The questions were not given", Summary = null, Body = Escaped(why), Actions = [], Pressed = null, Resolved = null,
-                ReadAt = null, ClearedAt = null,
-            });
-    }
-
     /// <summary>Tells the agent that asked. Once: the message's id is made from the card's. True when there is nobody to tell.</summary>
     private bool Word(string to, string card, string text) =>
         !IsLive(to) || AddressOf(to) is not { } address || Mail("take-over-" + card, to, address, text);
 
     /// <summary>The card's words, both sides by name; null when nothing waits for the one that ended.</summary>
-    private (string Title, string Summary, string Body)? Describe(AgentConversations.Row ended, string to)
+    private (string Title, string Summary, string Body, string? Asked)? Describe(AgentConversations.Row ended, string to)
     {
         if (_posts.WaitingOf(ended.Process) is not { } waiting) return null;
         var mail = _mail.WaitingFor(ended.Process) ?? 0;
         var answers = Unmailed(ended.Process, waiting).Count(e => e.Type != Dismissed);
-        if (!waiting.Any && mail == 0) return null;
-        string a = Plain(Called(ended)), b = Plain(NameOf(to) ?? "An agent");
-        // Two agents often have one name: then only the terminal tells them apart.
-        if (a == b) b = $"{b} in terminal {Plain(AddressOf(to) ?? to)}";
-        var open = waiting.Open.Count;
-        var title = open == 0 ? $"Give what waits for {a} to {b}?" : $"Give {Count(open, "open question")} of {a} to {b}?";
-        var body = new StringBuilder();
-        body.Append($"{Escaped(a)} has ended{(ended.Cwd is { } was ? $". It ran in {Escaped(Folder(was))}" : "")}. ");
-        body.Append($"{Escaped(b)} says it goes on with that work. It runs in terminal {Escaped(Plain(AddressOf(to) ?? to))}{((_rows.Get(to)?.Cwd ?? FolderOf(to)) is { } here ? $", in {Escaped(Folder(here))}" : "")}.");
-        if (open > 0)
+        var open = waiting.Open.Where(AsksSomething).ToList();
+        if (open.Count + answers + mail == 0) return null;
+        string a = Named(Called(ended)), b = Named(NameOf(to)), at = Plain(AddressOf(to) ?? to);
+        // The terminal always: two agents often have one name, and a program chooses its own.
+        var title = $"Give {(open.Count == 0 ? $"what waits for {a}" : $"{Count(open.Count, "open question")} of {a}")} to {b} (terminal {at})?";
+        string? asked = null;
+        if (open.Count > 0)
         {
-            body.Append($"\n\n{Escaped(a)} asked:\n");
-            foreach (var p in waiting.Open.Take(NamedQuestions)) body.Append($"\n- {Escaped(Plain(TitleOf(p), 200))}");
-            if (open > NamedQuestions) body.Append($"\n- and {open - NamedQuestions} more");
+            asked = string.Concat(open.Take(NamedQuestions).Select(p => $"\n- {Escaped(Plain(TitleOf(p), 200))}")).TrimStart('\n');
+            if (open.Count > NamedQuestions) asked += $"\n- and {open.Count - NamedQuestions} more";
         }
-        body.Append($"\n\nIf you give them, {Escaped(b)} gets your answers from then on");
+        string A = Escaped(a), B = Escaped(b);
+        var body = new StringBuilder();
+        body.Append($"{A} has ended{(ended.Cwd is { } was ? $". It ran in {Escaped(Folder(was))}" : "")}. ");
+        body.Append($"{B} is another agent, in a conversation of its own. It says that it goes on with that work. It runs in terminal {Escaped(at)}");
+        body.Append($"{((_rows.Get(to)?.Cwd ?? FolderOf(to)) is { } here ? $", in {Escaped(Folder(here))}" : "")}.");
+        if (asked is not null) body.Append($"\n\n{A} asked:\n\n{asked}");
+        body.Append($"\n\nIf you give them, {B} gets everything that waits for {A}: your answers from then on");
         if (string.Join(" and ", new[] { Count(answers, "answer"), Count(mail, "message") }.OfType<string>()) is { Length: > 0 } unread)
-            body.Append($", and {unread} that {Escaped(a)} had not read");
-        body.Append($". {Escaped(a)} no longer gets them, also when you resume it. If you do not, nothing changes: you can still answer, and {Escaped(a)} gets it when you resume it.");
-        return (title, $"{b} says it goes on with the work of {a}, which has ended.", body.ToString());
+            body.Append($", and {unread} that {A} had not read");
+        body.Append($". {A} no longer gets them, also when you resume it. If you do not, nothing changes: you can still answer, and {A} gets it when you resume it.");
+        return (title, $"{b} says it goes on with the work of {a}, which has ended.", body.ToString(), asked);
     }
+
+    /// <summary>A name as one is quoted: what a program calls itself cannot run on into the sentence.</summary>
+    private static string Named(string? name) => $"\u201C{Plain(name).Replace('\u201C', '\'').Replace('\u201D', '\'').Replace('"', '\'')}\u201D";
 
     private static string Folder(string path) => Plain(path.Length <= 200 ? path : "…" + path[^199..], 200);
 

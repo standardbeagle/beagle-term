@@ -49,6 +49,10 @@ machine "Card" {
         move from="Open" to="No"
         roles "user"
     }
+    action "changeMind" description="the user presses the other button after Give them" {
+        move from="Yes" to="No"
+        roles "user"
+    }
     action "takeBack" environment=#true description="a pass finds nothing left to decide" {
         move from="Open" to="Gone"
         roles "daemon"
@@ -59,6 +63,7 @@ machine "Card" {
 machine "Questions" {
     state "Waits" initial=#true terminal=#true observe="from is the ended process" description="Kept for the first agent; the user can answer."
     state "WithFirst" terminal=#true observe="from is the resumed process" description="The resumed agent has them."
+    state "HalfGiven" observe="from is the other process, and mail is still kept for the first" description="The questions have moved; some mail is on its way to a reader."
     state "WithOther" terminal=#true observe="from is the other process" description="The other agent has them."
     instance "q"
 
@@ -69,15 +74,21 @@ machine "Questions" {
     }
     action "give" environment=#true description="the agent said so: a pass gives them to it" {
         move from="Waits" to="WithOther"
+        move from="Waits" to="HalfGiven"
         roles "daemon"
         requires "not (c is None) and a is Ended"
         effect instance="g" from="No" to="InTime"
     }
     action "giveLate" environment=#true description="a pass gives them to it without a look at the first agent" {
         move from="Waits" to="WithOther"
+        move from="Waits" to="HalfGiven"
         roles "daemon"
         requires "not (c is None) and a is Resumed"
         effect instance="g" from="No" to="TooLate"
+    }
+    action "finish" environment=#true description="a later pass moves the rest, or leaves it where it is when either side is gone" {
+        move from="HalfGiven" to="WithOther"
+        roles "daemon"
     }
 }
 
@@ -88,5 +99,5 @@ machine "Given" {
     instance "g"
 }
 
-invariant "only-the-users-yes" "q is WithOther => c is Yes"
+invariant "only-the-users-yes" "(q is HalfGiven or q is WithOther) => c is Yes"
 invariant "a-resumed-agent-comes-first" "not (g is TooLate)"

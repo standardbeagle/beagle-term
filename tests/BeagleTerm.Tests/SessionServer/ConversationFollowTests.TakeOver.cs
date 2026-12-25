@@ -1,6 +1,9 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Posts;
+using BeagleTerm.Terminal;
 using Xunit;
 
 namespace BeagleTerm.Tests.Following;
@@ -47,7 +50,8 @@ public sealed partial class ConversationFollowTests
 
         Assert.Equal(Card(rig)!.Id, reply.GetProperty("noticeId").GetString());
         var card = Card(rig)!;
-        Assert.StartsWith("Give 1 open question of ", card.Title);
+        Assert.StartsWith("Give 1 open question of \u201C", card.Title);
+        Assert.Contains("(terminal ", card.Title);
         Assert.Contains("/src", card.Body);
         Assert.Contains("/other", card.Body);
         Assert.Contains("Which size?", card.Body);
@@ -80,9 +84,12 @@ public sealed partial class ConversationFollowTests
         Result(await AnswerAsync(rig, first));
         Result(await DeclareAsync(rig, "next", second));
 
+        Assert.NotNull(Notice(rig));
         await PressAsync(rig, ConversationFollow.ActGive);
         await rig.PassAsync();
 
+        Assert.Null(Notice(rig)); // nothing waits for the first to be resumed
+        Assert.Empty(Card(rig)!.Actions);
         var mail = await ReadAllAsync(rig, "next");
         Assert.Equal(2, mail.Length);
         Assert.Contains("from a peer", mail);
@@ -147,10 +154,11 @@ public sealed partial class ConversationFollowTests
         await PressAsync(rig, ConversationFollow.ActGive);
         rig.Follow.Thaw();
         await rig.PassAsync();
+        await rig.PassAsync();
 
         Assert.Equal(P("again"), rig.Posts.Store.Get(first)!.From.ProcessId);
         Assert.Equal("The questions were not given", Card(rig)!.Title);
-        Assert.Contains("was resumed before", Assert.Single(await ReadAllAsync(rig, "next")));
+        Assert.Contains("had been resumed by then", Assert.Single(await ReadAllAsync(rig, "next")));
     }
 
     [Fact]
@@ -178,8 +186,90 @@ public sealed partial class ConversationFollowTests
         var later = Daemon();
         later.Run(P("next"), "next", "claude");
         await later.PassAsync();
+        await later.PassAsync();
 
         Assert.Equal(P("next"), later.Posts.Store.Get(first)!.From.ProcessId);
+    }
+
+    /// <summary>"Mark read" takes the card off the list and decides nothing: it can still be pressed, and the agent goes on.</summary>
+    [Fact]
+    public async Task ACardPutAside_IsNotANo()
+    {
+        var (rig, first, _) = await EndedAskerAsync();
+        Result(await DeclareAsync(rig, "next", first));
+
+        Result(await rig.CallAsync(rig.Posts, null, "post.read", new { ids = new[] { Card(rig)!.Id }, clear = true }));
+        await rig.PassAsync();
+        await rig.PassAsync();
+        Assert.StartsWith("The user put your request aside", Assert.Single(await ReadAllAsync(rig, "next")));
+
+        await PressAsync(rig, ConversationFollow.ActGive);
+        await rig.PassAsync();
+        Assert.Equal(P("next"), rig.Posts.Store.Get(first)!.From.ProcessId);
+        Assert.Contains(await ReadAllAsync(rig, "next"), m => m.StartsWith("The user gave you", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(ConversationFollow.ActGive, ConversationFollow.ActKeep)]
+    [InlineData(ConversationFollow.ActKeep, ConversationFollow.ActGive)]
+    public async Task ADecidedCard_TakesNoOtherPress(string pressed, string later)
+    {
+        var (rig, first, _) = await EndedAskerAsync();
+        Result(await DeclareAsync(rig, "next", first));
+        await PressAsync(rig, pressed);
+        await rig.PassAsync();
+        var owner = rig.Posts.Store.Get(first)!.From.ProcessId;
+
+        Assert.Equal("not-found", Reason(await rig.CallAsync(rig.Posts, null, "notice.action", new { id = Card(rig)!.Id, actionId = later })));
+        await rig.PassAsync();
+
+        Assert.Equal(pressed, Card(rig)!.Pressed!.ActionId);
+        Assert.Equal(owner, rig.Posts.Store.Get(first)!.From.ProcessId);
+    }
+
+    /// <summary>Some mail is on its way to a reader, so the first try moves only the rest. Whatever happens then, the yes stands.</summary>
+    [Fact]
+    public async Task AHandOverThatWasHalfDone_IsFinished_AndNeverCalledOff()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var first = await AskAsync(rig, "old", "Which region?");
+        await SendAsync(rig, "old", "one");
+        var reader = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(new MemoryStream()) { AutoFlush = true });
+        var args = new JsonObject { ["willAck"] = true, [ProcessTokens.Param] = ProcessTokens.Issue(P("old")) };
+        await rig.Messages.HandleAsync("msg.recv", reader, JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, "msg.recv", args))!, CancellationToken.None);
+        await rig.EndAsync(P("old"));
+        await StartInAsync(rig, "next", "/other", "--session-id", OtherUuid);
+        Result(await DeclareAsync(rig, "next", first));
+
+        await PressAsync(rig, ConversationFollow.ActGive);
+        await rig.PassAsync();
+        Assert.Equal(P("next"), rig.Posts.Store.Get(first)!.From.ProcessId);
+        Assert.Equal("decide", Card(rig)!.Demand); // not finished
+        Assert.Equal("not-found", Reason(await rig.CallAsync(rig.Posts, null, "notice.action", new { id = Card(rig)!.Id, actionId = ConversationFollow.ActKeep })));
+
+        rig.Messages.CleanupClient(reader.Id);
+        await rig.PassAsync();
+        await rig.PassAsync();
+        Assert.Equal("ambient", Card(rig)!.Demand);
+        var mail = await ReadAllAsync(rig, "next");
+        Assert.Contains("one", mail);
+        Assert.Single(mail, m => m.StartsWith("The user gave you", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AnUpdateNobodyRead_IsNoQuestion()
+    {
+        var (rig, first, second) = await EndedAskerAsync();
+        await StartInAsync(rig, "teller", "/src", "--session-id", "11111111-2222-4333-8444-555555555555");
+        var update = Result(await rig.CallAsync(rig.Posts, P("teller"), "notice.post", new { title = "Build done", scope = "host" })).GetProperty("post").GetProperty("id").GetString()!;
+        await rig.EndAsync(P("teller"));
+
+        Assert.Equal("nothing-waits", Reason(await DeclareAsync(rig, "next", update)));
+        Result(await DeclareAsync(rig, "next", first));
+        Result(await rig.CallAsync(rig.Posts, null, "notice.dismiss", new { ids = new[] { second } }));
+        await rig.PassAsync();
+        Assert.StartsWith("Give 1 open question", Card(rig)!.Title); // the card follows what waits
     }
 
     [Fact]

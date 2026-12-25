@@ -103,7 +103,14 @@ internal sealed partial class ConversationFollow : IDisposable
         posts.Store.Removed = (gone, reason) =>
         {
             removed?.Invoke(gone, reason);
-            if (reason != Post.Withdrawn && gone.Any(IsTakeOver)) follow.Schedule();
+            if (reason != Post.Withdrawn && gone.Any(IsUndecided)) follow.Schedule();
+            foreach (var p in gone) follow.NoticeChanged(p);
+        };
+        var changed = posts.Store.Changed;
+        posts.Store.Changed = p =>
+        {
+            changed?.Invoke(p);
+            follow.NoticeChanged(p);
         };
         return follow;
     }
@@ -367,9 +374,12 @@ internal sealed partial class ConversationFollow : IDisposable
         return true;
     }
 
+    /// <summary>Why a process gets what waits for another when it did not resume its conversation: the words that begin the message, and its id.</summary>
+    private sealed record GivenBy(string Words, string MessageId);
+
     /// <summary>Gives what waits for <paramref name="from"/> to <paramref name="to"/>. False: not (all) of it could be; tried again.</summary>
     /// <param name="why">What the agent is told first; null: it resumed the conversation.</param>
-    private bool Move(AgentConversations.Row from, AgentConversations.Row to, string? why = null)
+    private bool Move(AgentConversations.Row from, AgentConversations.Row to, GivenBy? why = null)
     {
         if (AddressOf(to.Process) is not { } address) return false;
         var complete = _mail.Follow(from.Process, to.Process, address, AddressOf, out var mail);
@@ -377,7 +387,7 @@ internal sealed partial class ConversationFollow : IDisposable
         finally { if (mail > 0) MailArrived?.Invoke(to.Process); }
     }
 
-    private bool MoveAsked(AgentConversations.Row from, AgentConversations.Row to, string address, int mail, string? why)
+    private bool MoveAsked(AgentConversations.Row from, AgentConversations.Row to, string address, int mail, GivenBy? why)
     {
         var waiting = _posts.WaitingOf(from.Process);
         if (waiting is null) return false;
@@ -390,21 +400,23 @@ internal sealed partial class ConversationFollow : IDisposable
         return true;
     }
 
-    private bool Tell(AgentConversations.Row from, AgentConversations.Row to, string address, PostStore.Waiting waiting, string? why)
+    private bool Tell(AgentConversations.Row from, AgentConversations.Row to, string address, PostStore.Waiting waiting, GivenBy? why)
     {
         var answers = Unmailed(from.Process, waiting);
-        if (answers.Count + waiting.Open.Count == 0) return true;
-        var text = new StringBuilder(why ?? $"You resumed the conversation of a terminal that ended{(from.Name is { } n ? $" ({n})" : "")}. What waited for it is yours now.");
+        // An update nobody has read moves too, but waits for nothing.
+        var open = waiting.Open.Where(AsksSomething).ToList();
+        if (answers.Count + open.Count == 0 && why is null) return true;
+        var text = new StringBuilder(why?.Words ?? $"You resumed the conversation of a terminal that ended{(from.Name is { } n ? $" ({n})" : "")}. What waited for it is yours now.");
         foreach (var e in answers)
             text.Append(e.Type == Dismissed
                 ? $"\n- the user dismissed {Asked(e.SurfaceId)} without an answer. Do not wait for one."
                 : $"\n- the user answered: read it with {ReadWith(e.SurfaceId)}");
-        foreach (var p in waiting.Open)
+        foreach (var p in open)
             text.Append($"\n- still open: \"{TitleOf(p)}\" ({p.Id}). Its answer will come to you; wait for it with {ReadWith(p.AnswerThread)}. Do not ask it again.");
         var body = text.Length > ProcessMailboxes.MaxTextChars ? text.ToString(0, ProcessMailboxes.MaxTextChars) : text.ToString();
         var about = string.Join('\n', answers.Select(e => e.EventId).Concat(waiting.Open.Select(p => p.Id)).Prepend(from.Process));
         var id = "follow-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(about)))[..16].ToLowerInvariant();
-        return Mail(id, to.Process, address, body);
+        return Mail(why?.MessageId ?? id, to.Process, address, body);
     }
 
     /// <summary>A message from BeagleTerm itself, once per <paramref name="id"/>. False when it may be taken later.</summary>
