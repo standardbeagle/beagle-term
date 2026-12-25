@@ -16,3 +16,7 @@ export function pickerProjectsOf(hosts: ReadonlyArray<{ hostKey: string; choices
     offered: p.offered
   }));
 }
+
+/** Listed by its host, which does not offer it any more. One the registry has not heard of (its host is away) is kept. */
+export const notOffered = (hostKey: string, project: string): boolean =>
+  projectRegistry.all.some((p) => p.hostKey === hostKey && p.daemonKey === project && !p.offered);

@@ -19,6 +19,23 @@ const allocSnapshot = `{"rev":4,"at":1764590400000,"machines":[
  "allocations":[{"id":"fa-1","machine":"hub","queue":"agents","kind":"agent","state":"waiting","agentLabel":"lead","position":1,
    "owner":{"host":"hub","processId":"p1","name":"claude"},"slots":1,"queuedAt":1764590390000,"source":"beagleterm","actions":["unreserve","cancel"]}]}`
 
+func TestFleetTop_KeepsTheRunsOfASilentMachineAsLastSeen(t *testing.T) {
+	away := `"answeredAt":1764586620000,"away":{"lastSeenAt":1764586620000,"omitted":3,"runs":[
+	 {"id":"r1","state":"running","kind":"test","name":"unit-tests","repo":"shop"},{"id":"r2","state":"waiting","kind":"build"}]}`
+	f := &fakeFleet{replies: map[string][]string{"fleet.allocation": {strings.Replace(allocSnapshot, `"answeredAt":1764586620000`, away, 1)}}}
+	cli, out, errOut := newFleetCLI(f)
+	now := time.UnixMilli(1764590400000)
+	cli.now = func() time.Time { return now }
+	if code := cli.run([]string{"top"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	seen := userFormats().clock(time.UnixMilli(1764586620000), now)
+	want := "  unit-tests shop: was running on buildhost3, last seen " + seen + "\n  r2: waiting for buildhost3, last seen " + seen + "\n  and 3 more\n"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("top lacks %q:\n%s", want, out)
+	}
+}
+
 func TestFleetTop_ShowsMachinesQueuesAndAllocations(t *testing.T) {
 	f := &fakeFleet{replies: map[string][]string{"fleet.allocation": {allocSnapshot}}}
 	cli, out, errOut := newFleetCLI(f)

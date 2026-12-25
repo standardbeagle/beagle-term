@@ -48,14 +48,16 @@ type fleetMachineView struct {
 	PolledAt   int64 `json:"polledAt"`
 	// How far its clock is ahead of the daemon's (behind: negative); the daemon corrects its times.
 	// Why its queue has no cores to give: the machine's other surface has them.
-	NoCoresWhy        string           `json:"noCoresWhy"`
-	ClockAheadSeconds int64            `json:"clockAheadSeconds"`
-	Host              string           `json:"host"`
-	Os                string           `json:"os"`
-	Surface           string           `json:"surface"`
-	Capacity          *fleetCost       `json:"capacity"`
-	UserReserve       *fleetCost       `json:"userReserve"`
-	Queues            []fleetQueueView `json:"queues"`
+	NoCoresWhy        string `json:"noCoresWhy"`
+	ClockAheadSeconds int64  `json:"clockAheadSeconds"`
+	// While it does not answer: what was started from here and ran or waited there when it last did.
+	Away        *fleetAwayView   `json:"away"`
+	Host        string           `json:"host"`
+	Os          string           `json:"os"`
+	Surface     string           `json:"surface"`
+	Capacity    *fleetCost       `json:"capacity"`
+	UserReserve *fleetCost       `json:"userReserve"`
+	Queues      []fleetQueueView `json:"queues"`
 	// What the machine's other surface has booked for work that runs on this one.
 	FromPeer *fleetCost `json:"fromPeer"`
 	// The filesystem holding its home, with the daemon's level; absent when it could not be read (unknown).
@@ -77,6 +79,39 @@ func ageText(d time.Duration) string {
 		return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
 	}
 	return fmt.Sprintf("%dd%dh", int(d.Hours())/24, int(d.Hours())%24)
+}
+
+type fleetAwayView struct {
+	LastSeenAt int64 `json:"lastSeenAt"`
+	Omitted    int   `json:"omitted"`
+	Runs       []struct {
+		ID    string `json:"id"`
+		State string `json:"state"`
+		Name  string `json:"name"`
+		Repo  string `json:"repo"`
+	} `json:"runs"`
+}
+
+// renderAwayRuns gives each run of a machine that does not answer a line under it, as it was when the machine last did.
+func renderAwayRuns(w io.Writer, m fleetMachineView, now time.Time) {
+	if m.Away == nil {
+		return
+	}
+	seen := userFormats().clock(time.UnixMilli(m.Away.LastSeenAt), now)
+	for _, r := range m.Away.Runs {
+		what := firstNonEmpty(r.Name, r.ID)
+		if r.Repo != "" {
+			what += " " + r.Repo
+		}
+		was := "was running on"
+		if r.State == "waiting" {
+			was = "waiting for"
+		}
+		fmt.Fprintf(w, "  %s: %s %s, last seen %s\n", what, was, m.Name, seen)
+	}
+	if m.Away.Omitted > 0 {
+		fmt.Fprintf(w, "  and %d more\n", m.Away.Omitted)
+	}
 }
 
 // stateCell is a machine's state for a table's column: how long it has been gone where the daemon says.
@@ -124,6 +159,7 @@ func renderSilentMachines(w io.Writer, machines []fleetMachineView, now time.Tim
 			line += ": " + m.Error
 		}
 		fmt.Fprintln(w, line)
+		renderAwayRuns(w, m, now)
 	}
 }
 

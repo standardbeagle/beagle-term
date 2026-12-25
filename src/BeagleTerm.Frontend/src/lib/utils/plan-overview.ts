@@ -64,7 +64,7 @@ export function leadSentence(o: PlanOverview, silent: Array<{ hostLabel: string;
     : { text: 'Nothing needs you', strong: true });
   if (o.forAgentsTotal > 0) out.push({ text: ', ' }, { text: plural(o.forAgentsTotal, 'needs an agent', 'need an agent', o.forAgentsAtLeast), strong: true, tone: 'trouble' });
   const some = (name: 'running' | 'queued' | 'late') => o.projects.some((p) => isLeast(p, name));
-  out.push({ text: `, ${least(sum((p) => p.counts.running), some('running'))} running and ${least(sum((p) => p.counts.queued), some('queued'))} in line.` });
+  out.push({ text: `, ${least(sum((p) => p.counts.running), some('running'))} running and ${least(sum((p) => p.counts.queued), some('queued'))} in the backlog.` });
   const late = sum((p) => p.counts.late ?? 0);
   if (late > 0) out.push({ text: ' ' }, { text: `${capitalized(plural(late, 'piece is', 'pieces are', some('late')))} late.`, strong: true, tone: 'trouble' });
   const away = silent.filter((h) => !h.older).map((h) => h.hostLabel);
@@ -97,7 +97,7 @@ export function cautions(o: PlanOverview, sources: PlanSource[]): string[] {
 // ---- one thing that waits ------------------------------------------------------------------------------------------------
 
 /** What the button on it does. `null`: this window has nowhere to go with it. */
-export type AttentionAct = 'answer' | 'held' | 'read' | 'page' | 'terminal' | null;
+export type AttentionAct = 'answer' | 'held' | 'item' | 'read' | 'page' | 'terminal' | null;
 
 const KIND_WORDS: Record<string, string> = {
   question: 'Question', decision: 'Decision', permission: 'Permission', waiting: 'Waits for you', outage: 'Something is down',
@@ -120,7 +120,7 @@ export function attentionWords(i: PlanAttentionItem, now: number, manyHosts = fa
   const kind = KIND_WORDS[i.kind] ?? capitalized(i.kind.replace(/-/g, ' '));
   const long = now - i.since >= 60_000 ? spanText(now - i.since) : null;
   const why = [
-    i.owner ? `${kind} from ${i.owner.name}` : kind,
+    i.owner ? `${kind} from ${i.owner.name}` : i.itemId !== null ? `${kind} in a plan` : kind,
     ...(i.number !== null ? [`pull request #${i.number}`] : []),
     // Whether it still waits is not known of a silent host, so no time is counted on.
     i.old ? `since ${whenText(i.since, now)}` : long ? (ASKS.has(i.kind) ? `waiting ${long}` : `for ${long}`) : 'just now',
@@ -132,6 +132,7 @@ export function attentionWords(i: PlanAttentionItem, now: number, manyHosts = fa
 }
 
 export function attentionAct(i: PlanAttentionItem): { act: AttentionAct; label: string } {
+  if (i.itemId !== null) return { act: 'item', label: 'Answer' };
   if (i.surfaceId !== null || i.noticeId !== null) return ASKS.has(i.kind) ? { act: 'answer', label: 'Answer' } : { act: 'read', label: 'Read it' };
   if (i.url !== null) return { act: 'page', label: i.number !== null ? 'Open the pull request' : 'Open the page' };
   if (i.owner !== null) return { act: 'terminal', label: 'Open the terminal' };
@@ -140,12 +141,12 @@ export function attentionAct(i: PlanAttentionItem): { act: AttentionAct; label: 
 }
 
 /** One of a list, for `{#each}` and for what is said about a press. What only this window sees may have no time of its own. */
-export const attentionId = (i: PlanAttentionItem) => [i.hostKey, i.kind, i.projectKey, i.surfaceId, i.noticeId, i.number, i.owner?.processId, i.heldKey ?? i.since].join(' ');
+export const attentionId = (i: PlanAttentionItem) => [i.hostKey, i.kind, i.projectKey, i.surfaceId, i.noticeId, i.itemId, i.number, i.owner?.processId, i.heldKey ?? i.since].join(' ');
 
-/** What waits on this piece of work: its own pull requests and terminals. */
+/** What waits on this piece of work: its own pull requests, backlog items and terminals. */
 export function waitsOn(piece: PlanPiece, project: PlanProject, o: PlanOverview): PlanAttentionItem[] {
   const here = (i: PlanAttentionItem) => i.projectKey === project.key
-    && (i.number !== null ? piece.pullRequests.some((p) => p.number === i.number) : i.owner !== null && piece.terminals.some((t) => t.processId === i.owner!.processId));
+    && (i.number !== null ? piece.pullRequests.some((p) => p.number === i.number) : i.itemId !== null ? piece.backlog.some((b) => b.id === i.itemId) : i.owner !== null && piece.terminals.some((t) => t.processId === i.owner!.processId));
   return [...o.needsYou, ...o.forAgents].filter(here);
 }
 
@@ -233,7 +234,7 @@ export function railStatus(p: PlanProject, o: PlanOverview, silent: ReadonlySet<
   }
   if (p.counts.late) said.push(`${least(p.counts.late, isLeast(p, 'late'))} late`);
   if (running > 0) said.push(`${least(running, isLeast(p, 'running'))} running`);
-  if (queued > 0) said.push(`${least(queued, isLeast(p, 'queued'))} in line`);
+  if (queued > 0) said.push(`${least(queued, isLeast(p, 'queued'))} in the backlog`);
   const waiting = p.pieces.filter((x) => x.stage?.state === 'waits-for-user').length;
   const open = Math.max(0, p.piecesTotal - running - queued - waiting);
   if (open > 0) said.push(`${least(open, morePieces(p))} open`);

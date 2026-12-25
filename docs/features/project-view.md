@@ -176,7 +176,7 @@ the notices, surfaces, terminals and GitHub's last answer say now.
 
 | `kind` | What |
 |---|---|
-| `question` | An open question, or an agent's turn that ended on one and was not read yet |
+| `question` | An open question, an agent's turn that ended on one and was not read yet, or a question in a backlog item's plan (`itemId`) |
 | `decision` | A notice or card with a choice to make: a review, a consent, trusting a project's settings, a sign-in |
 | `permission` | A program stopped at a prompt that could be read from its screen |
 | `waiting` | A terminal that waits for the user. With `guess`, a model read that off the screen |
@@ -189,6 +189,8 @@ terminal that has it in hand. Without one, nobody on this host has.
 
 - **One wait is one entry.** A card and the notice that announces it are one; so are an agent's card and its terminal's
   waiting. A prompt on the screen counts beside a card, because answering the card does not answer the prompt.
+- **A plan's questions are one wait**, answered together in their item. An item the user put back, or whose plan is being
+  written again, asks nothing. Nor does any on a host that starts items without a plan.
 - **What the user put away stays away**: a dismissed notice, a cleared wait, an ignored terminal.
 - **Empty is an answer.** Drafts, running checks and pull requests in the merge queue are in neither list.
 - **An agent's notice is the user's only when it asks**: a question, a title, summary or last line that ends on a question
@@ -327,8 +329,14 @@ with nothing waiting they are shown. Once they were on screen, a question that a
 the pane that shows it, else its closed desktop brought back, else put on the desktop in front (an agent started from
 the backlog is on none). When the window cannot, `whyNotShown` says why beside the button (`ShowTerminalButton`).
 
-**Next days** (`lib/components/plan/NextDays.svelte`, sidebar, Projects) is BeagleTerm's own backlog in the order it
-starts, across projects and per host, with the machines' runs and the AI accounts beside it. A move has two steps:
+**Next days** (`lib/components/plan/NextDays.svelte`, sidebar, Projects) is BeagleTerm's own backlog across projects
+and hosts, with the machines' runs and the AI accounts beside it. A project's page has the same lists for that project.
+`WorkLists` draws both: what runs, what is ready to run in the order it starts, and what is entered with the reason it is
+not ready, in the daemon's words ([READY.md](../design/backlog/READY.md)). A row offers what applies now: Start now,
+Answer, Plan now, Terminal, Try again. The detail beside it has the plan, its questions, what planning used, the lease
+and the folder. `work-list.ts` turns items and plan into rows, `work-acts.svelte.ts` sends what is pressed and keeps
+what a host refused in sight, and `add-work.svelte.ts` holds the form "Add work", which opens over any page with the last
+chosen host, project, agent and priority. A move has two steps:
 `plan:backlog {hostKey, move}` asks that host's daemon what the move does and changes nothing, and `plan:move` makes it with
 the `order` of that answer, so it is refused (`changed`) when the line is no longer the one on screen. The answer holds the
 undo, which stays in sight until it is used or put away. The page works out no place and no time. An item can be placed

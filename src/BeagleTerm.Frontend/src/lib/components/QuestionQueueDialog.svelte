@@ -10,7 +10,7 @@
    *   - a surface from a host that predates posts: `SurfaceCard`;
    *   - a credential / replace question: its dialog ("Show dialog");
    *   - a terminal or agent at a prompt (a permission, an AskUserQuestion): where it is ("Go to");
-   *   - what only a daemon lists (an outage, a prompt the window does not show): one button to where it is dealt with.
+   *   - what only a daemon lists (a question in a plan, an outage): one button to where it is dealt with.
    * Answering or dismissing one takes it out of the list and the next active one opens in its place
    * (`questions.svelte.ts` → `nextActiveQuestion`), with focus on its first option. Skip (Alt+S) moves
    * the one on screen to the back of this round without answering it — nothing is sent, nothing is
@@ -27,6 +27,7 @@
   import { attentionAct, attentionWords } from '$lib/utils/plan-overview';
   import type { PlanAttentionItem } from '$lib/utils/project-plan';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
+  import { openPlanItem } from '$lib/stores/plan-item-open';
   import { openAttention } from '$lib/stores/plan-open';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
@@ -218,7 +219,7 @@
 
   /** Leaves the queue only once there is something to go to. */
   async function openListed(item: PlanAttentionItem) {
-    const why = await openAttention(item);
+    const why = attentionAct(item).act === 'item' ? openPlanItem(item) : await openAttention(item);
     if (why) error = why;
     else close();
   }

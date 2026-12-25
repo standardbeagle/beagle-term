@@ -1,0 +1,220 @@
+using System.Text.Json;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer.Backlog;
+
+/// <summary>What clients see and change of Entered and Ready to run (docs/design/backlog/READY.md). The rule itself is the service's.</summary>
+internal sealed partial class BacklogRpcHandler
+{
+    internal const int MaxSharedFiles = 100, MaxMergeChars = 500, MaxWirePaths = 100;
+
+    /// <summary>Null on a backlog that starts items without a plan: clients then show it as before.</summary>
+    private object? ReadyWire(BacklogItem i)
+    {
+        if (!Service.PlansFirst) return null;
+        var why = Service.NotReadyBecause(i);
+        var planning = Service.IsPlanning(i.Id);
+        return new
+        {
+            revision = i.PlanRevision,
+            now = planning,
+            since = planning && i.PlanLooks is [.., var began] ? Ms(began) : (long?)null,
+            asked = i.PlanAskedAt is not null,
+            answered = i.PlanAnswered,
+            waits = Service.WaitsForPlan(i),
+            problem = i.PlanProblem,
+            startAsked = i.StartAskedAt is not null,
+            why = why is { Why: { } code } ? new { code, itemId = why.ItemId, about = why.About, text = WhyText(why, i) } : null,
+            plan = i.Plan is { } p ? new
+            {
+                summary = p.Summary,
+                touches = p.Touches.Take(MaxWirePaths).ToArray(),
+                touchesTotal = p.Touches.Count,
+                reliesOn = p.ReliesOn.Take(MaxWirePaths).ToArray(),
+                reliesOnTotal = p.ReliesOn.Count,
+                changedSince = p.ChangedSince.Take(MaxWirePaths).ToArray(),
+                changedSinceTotal = p.ChangedSince.Count,
+                commit = p.CheckedCommit == BacklogMain.NoGit ? null : p.CheckedCommit,
+                checkedAt = Ms(p.CheckedAt),
+                testedBy = p.TestedBy,
+                needs = p.Needs is { } n ? new { cores = n.Cores, memMb = n.MemMb, kind = n.Kind } : null,
+                dependsOn = p.DependsOn,
+                questions = p.Questions,
+                writtenBy = p.WrittenBy,
+                writtenAt = Ms(p.WrittenAt),
+            } : null,
+            answers = i.PlanAnswers?.Select(a => new { question = a.Question, answer = a.Answer }).ToArray(),
+            used = i.PlanUse is { } u ? UseWire(u) : null,
+            landing = i.Landing,
+        };
+    }
+
+    private static object UseWire(PlanUse u) => new
+    {
+        tries = u.Tries, seconds = Math.Round(u.Seconds), inputTokens = u.InputTokens, cachedTokens = u.CachedTokens, outputTokens = u.OutputTokens, listCostUsd = u.ListCostUsd,
+    };
+
+    /// <summary>One sentence every client shows as it is.</summary>
+    private string WhyText(ReadyVerdict why, BacklogItem item)
+    {
+        var other = why.ItemId is { } id ? Service.Store.Get(id)?.Title is { } title ? $"“{title}”" : "another item" : "";
+        return why.Why switch
+        {
+            NotReady.NoPlan => "No plan yet",
+            NotReady.Held => "You put it back; it waits until you let it go on",
+            NotReady.PlannedAgain => "Its plan is written again",
+            NotReady.Question => Service.WaitsForPlan(item) ? "You answered; it waits for a new plan" : "The plan has a question for you",
+            NotReady.CodeChanged => $"The code it was planned for changed: {why.About}",
+            NotReady.KeepsChanging => $"The code it needs keeps changing: {why.About}. It is looked at again later",
+            NotReady.WaitsFor => $"Waits until the work of {other} is on main",
+            NotReady.NeedsMissing => Service.Store.Get(why.ItemId!) is null ? "It needs an item that is no longer in the backlog" : $"It needs the work of {other}, which was given up",
+            NotReady.UnplannedWork => $"{other} works in this project without a plan, so it may change the same files",
+            NotReady.Overlaps => why.About is { Length: > 0 } ? $"{other} changes the same files: {why.About}" : $"{other} may change any file of this project",
+            _ => "Not ready",
+        };
+    }
+
+    private object? PlansWire(string? project)
+    {
+        if (!Service.PlansFirst) return null;
+        var used = Service.List().Where(i => i.PlanUse is not null).Select(i => i.PlanUse!).ToList();
+        return new
+        {
+            onItsOwn = Service.PlanSettings.OnItsOwn,
+            writer = Service.PlanWriter is not null,
+            accountShort = Service.AccountShort,
+            // Of the items still listed: enough to see what a plan costs here.
+            used = used.Count == 0 ? null : UseWire(used.Aggregate((a, b) => a + b)),
+            usedItems = used.Count,
+            shared = project is null ? null : Service.SharedIn(project).All.Select(f => new { path = f.Path, merge = f.Merge }).ToArray(),
+        };
+    }
+
+    private async Task HandleSetPlan(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        if (GetIntParam(request, "revision") is not { } revision || request.GetParam("plan") is not { ValueKind: JsonValueKind.Object } told)
+        {
+            await RefuseAsync(client, request, "Give the plan, and the revision it replaces (0 for the first)", "bad-request", ct);
+            return;
+        }
+        var commit = told.TryGetProperty("commit", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString()! : "";
+        var (plan, _) = ClaudePlanWriter.Read(told.GetRawText(), commit, DateTime.UtcNow, "client");
+        client.TryDeclareWindow(request);
+        if (plan is null) await RefuseAsync(client, request, "That is not a plan", "bad-request", ct);
+        // Another plan would take the question away before the user has seen it. Once answered, an agent may go on where the
+        // host has no planner of its own; where it has, the answer went to that one.
+        else if (!client.IsWindow && Service.Store.Get(id) is { Plan.Questions.Count: > 0 } asks && (!asks.PlanAnswered || Service.PlanWriter is not null))
+            await RefuseAsync(client, request, Service.WaitsForPlan(asks) ? "The user has answered, and this host writes the next plan itself"
+                : "Its plan has a question for the user, who answers it in the window", "question", ct);
+        else await AnswerAsync(client, request, () => Service.SetPlan(id, plan, revision), ct);
+    }
+
+    private async Task HandlePlanNow(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        client.TryDeclareWindow(request);
+        if (!Service.PlansFirst || Service.PlanWriter is null) await RefuseAsync(client, request, "This host has no agent that can write plans", "no-planner", ct);
+        else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);
+    }
+
+    private async Task HandleAnswerPlan(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        client.TryDeclareWindow(request);
+        if (!client.IsWindow)
+        {
+            await RefuseAsync(client, request, "The user answers a plan's question, in the window", "question", ct);
+            return;
+        }
+        var answers = Pairs(request.GetParam("answers"), "question", "answer", BacklogService.MaxAnswers, BacklogService.MaxAnswerText);
+        if (GetIntParam(request, "revision") is not { } revision || answers is not { Count: > 0 })
+            await RefuseAsync(client, request, "Give the plan's revision, and an answer to its question", "bad-request", ct);
+        else await AnswerAsync(client, request, () => With(Service.AnswerPlan(id, revision, [.. answers.Select(a => new PlanReply(a.First, a.Second))])), ct);
+    }
+
+    private async Task HandleStart(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        if (GetIntParam(request, "revision") is not { } revision) await RefuseAsync(client, request, "Give the revision of the plan you saw", "bad-request", ct);
+        else await AnswerAsync(client, request, () => With(Service.StartNext(id, revision)), ct);
+    }
+
+    private async Task HandleHold(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        client.TryDeclareWindow(request);
+        // Without plans nothing is held back, but one that was may still go on.
+        if (request.GetParam("held") is not { ValueKind: JsonValueKind.True or JsonValueKind.False } held || (!Service.PlansFirst && held.GetBoolean()))
+            await RefuseAsync(client, request, "Say whether the item is held back (held: true) or may go on (false)", "bad-request", ct);
+        else await AnswerAsync(client, request, () => With(Service.SetHeld(id, held.GetBoolean(), client.IsWindow)), ct);
+    }
+
+    private async Task HandleFinish(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        if (request.GetParam("landed") is not { ValueKind: JsonValueKind.True or JsonValueKind.False } landed)
+        {
+            await RefuseAsync(client, request, "Say whether its work is on main (landed: true) or was given up (false)", "bad-request", ct);
+            return;
+        }
+        var outcome = Service.SetLanding(id, landed.GetBoolean() ? BacklogLanding.Landed : BacklogLanding.GivenUp);
+        if (outcome == BacklogService.Outcome.NotQueued) await RefuseAsync(client, request, "That item holds no files", "not-waiting", ct);
+        else await AnswerAsync(client, request, () => (outcome, Service.Store.Get(id), null), ct);
+    }
+
+    private async Task HandlePlanSettings(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        var (ok, project) = await OptionalProjectAsync(client, request, ct);
+        if (!ok) return;
+        bool? onItsOwn = request.GetParam("onItsOwn") is { ValueKind: JsonValueKind.True or JsonValueKind.False } on ? on.GetBoolean() : null;
+        List<SharedPath>? shared = null;
+        if (request.GetParam("shared") is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } told)
+        {
+            var files = Pairs(told, "path", "merge", MaxSharedFiles, MaxMergeChars);
+            // Everything shared would switch the rule off.
+            shared = files?.Select(f => new SharedPath(WorkArea.Normalize(f.First) ?? "", f.Second)).ToList();
+            if (project is null || shared is null || shared.Any(f => f.Path.Length == 0))
+            {
+                await RefuseAsync(client, request, $"Give a project, and at most {MaxSharedFiles} shared files, each with a path in the repository and how it is merged", "bad-request", ct);
+                return;
+            }
+        }
+        if (onItsOwn is not null || shared is not null)
+        {
+            var outcome = Service.SetPlanSettings(onItsOwn, project, shared);
+            if (outcome != BacklogService.Outcome.Done)
+            {
+                await RefuseOutcomeAsync(client, request, outcome, ct);
+                return;
+            }
+        }
+        await client.ReplyAsync(request, new { plans = PlansWire(project) }, ct);
+    }
+
+    private static (BacklogService.Outcome, BacklogItem?, string?) With((BacklogService.Outcome Outcome, BacklogItem? Item) answer) => (answer.Outcome, answer.Item, null);
+
+    private async Task AnswerAsync(ServerClient client, JsonRpcRequest request, Func<(BacklogService.Outcome Outcome, BacklogItem? Item, string? Problem)> act, CancellationToken ct)
+    {
+        var (outcome, item, problem) = act();
+        if (outcome == BacklogService.Outcome.Refused) await RefuseAsync(client, request, $"The plan can't be used: {problem}", "bad-plan", ct);
+        else if (outcome == BacklogService.Outcome.Changed) await RefuseAsync(client, request, "The plan has changed since; look at it again", "changed", ct);
+        else if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        else await client.ReplyAsync(request, new { item = Wire(item!) }, ct);
+    }
+
+    /// <summary>A list of two texts each; null when it is anything else, or too much.</summary>
+    private static List<(string First, string Second)>? Pairs(JsonElement? told, string first, string second, int most, int longest)
+    {
+        if (told is not { ValueKind: JsonValueKind.Array } list || list.GetArrayLength() > most) return null;
+        var pairs = new List<(string, string)>();
+        foreach (var e in list.EnumerateArray())
+        {
+            if (Text(e, first) is not { } a || Text(e, second) is not { } b) return null;
+            pairs.Add((a, b));
+        }
+        return pairs;
+        string? Text(JsonElement e, string name) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? Clean(v.GetString(), longest) : null;
+    }
+}

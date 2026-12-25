@@ -101,7 +101,7 @@ machine "Reply" {
 invariant "nobody-there-means-answered" "w in (Away, Painting) => not (q is Open)"
 invariant "no-reply-is-typed" "not (q is TypedInto)"
 
-variant "unprotected" expect="@@unheard-question@@" description="the session server never replies, as before" {
+variant "unprotected" expect="nobody-there-means-answered" description="the session server never replies, as before" {
     remove "Window.attachesAnew" "effect" instance="q" from="Open"
     remove "Window.leaves" "effect" instance="q" from="Open"
     remove "Window.lost" "effect" instance="q" from="Open"
@@ -115,7 +115,7 @@ variant "unprotected" expect="@@unheard-question@@" description="the session ser
     change "Question.askPainting" "move" from="Unasked" to="Open"
 }
 
-variant "twice" expect="@@unheard-question-twice@@" description="the late reply of a window is written although the session server has replied" {
+variant "twice" expect="no-reply-is-typed" description="the late reply of a window is written although the session server has replied" {
     change "Reply.replyDropped" {
         description "the window's reply comes after the session server's: written all the same"
     }

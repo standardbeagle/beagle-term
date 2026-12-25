@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
 using BeagleTerm.SessionServer.Capabilities.ProjectWork;
 using BeagleTerm.SessionServer.Posts;
@@ -194,6 +195,24 @@ public sealed class NeedsYouTests
         Assert.Equal(["old", "new"], user.Select(i => i.NoticeId));
         Assert.True(user[0].Title.Length <= NeedsYou.MaxTitleChars);
         Assert.EndsWith("x…", user[0].Title);
+    }
+
+    [Fact]
+    public void APlansQuestions_AreOneWait_InItsItem()
+    {
+        var item = new BacklogItem
+        {
+            Id = "b1", Project = Web.Key, ProjectName = Web.Name, Agent = BacklogAgents.Claude, Prompt = "do it", Title = "Move the cache", CreatedAt = Now,
+            Plan = new WorkPlan
+            {
+                Revision = 1, Summary = "s", Touches = ["src"], Questions = ["Keep the old one?", "For how long?"], CheckedCommit = new string('a', 40),
+                CheckedAt = Now, WrittenBy = "agent", WrittenAt = Now.AddHours(-1),
+            },
+        };
+        var (user, agents) = NeedsYou.Decide(new([Note(ask: Choice)], [], [], [item]), []);
+        Assert.Empty(agents);
+        Assert.Equal([(AttentionKinds.Question, "b1", "Keep the old one?"), (AttentionKinds.Question, null, "Done")], user.Select(i => (i.Kind, i.ItemId, i.Title)));
+        Assert.Equal((Web.Key, Web.Name, new DateTimeOffset(Now.AddHours(-1)).ToUnixTimeMilliseconds()), (user[0].Key, user[0].Project, user[0].Since));
     }
 
     [Fact]

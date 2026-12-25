@@ -94,6 +94,22 @@ describe('backlogStore', () => {
     expect(h).toMatchObject({ maxRunning: 2, running: 0, daemonInstanceId: 'inst-1', capacity: { text: '6 cores free' } });
   });
 
+  it('reads every connected host again when asked to, also one whose first list failed, and none that is gone', async () => {
+    answers['backlog:list'] = async () => ({ ok: false, error: { message: 'No answer' } });
+    link('buildhost2');
+    link('buildhost3');
+    await settle();
+    emit('host:unlinked', { sessionManagerId: 'host:buildhost3', connectionKey: 'buildhost3' });
+    await settle();
+    expect(backlogStore.hosts).toEqual([]);
+
+    asked.length = 0;
+    answers['backlog:list'] = listing([wire('bl_a')]);
+    await backlogStore.refreshAll();
+    expect(asked.filter((a) => a.type === 'backlog:list').map((a) => a.payload)).toEqual([{ sessionManagerId: 'host:buildhost2' }]);
+    expect(backlogStore.itemsOn('buildhost2').map((i) => i.id)).toEqual(['bl_a']);
+  });
+
   it('treats a host whose daemon refuses the list as having no backlog', async () => {
     manager('sm1');
     answers['backlog:list'] = async () => ({ ok: false, error: { message: 'Unknown method' } });
@@ -269,15 +285,17 @@ describe('backlogStore', () => {
     expect(backlogStore.host('local')!.items.bl_a).toBeUndefined();
   });
 
-  it('"Clear finished" forgets the ended items it asked about and keeps the rest', async () => {
+  it('"Clear finished" drops what the host says is gone, and keeps an item the host kept', async () => {
     manager('sm1');
     answers['backlog:list'] = listing([wire('bl_q'), wire('bl_done', { state: 'finished' }), wire('bl_bad', { state: 'failed' })]);
     await backlogStore.refresh('sm1');
 
-    answers['backlog:clear'] = async () => ({ ok: true, value: { removed: 2 } });
+    answers['backlog:clear'] = async () => ({ ok: true, value: { removed: 1 } });
     expect(await backlogStore.clearEnded('local')).toBeNull();
     expect(asked.at(-1)).toMatchObject({ type: 'backlog:clear', payload: { sessionManagerId: 'sm1' } });
-    expect(Object.keys(backlogStore.host('local')!.items)).toEqual(['bl_q']);
+    expect(Object.keys(backlogStore.host('local')!.items).sort()).toEqual(['bl_bad', 'bl_done', 'bl_q']);
+    backlogStore.removed({ sessionManagerId: 'sm1', id: 'bl_bad' });
+    expect(Object.keys(backlogStore.host('local')!.items).sort()).toEqual(['bl_done', 'bl_q']);
   });
 
   it('pauses and resumes globally or per project, applying the paused answer', async () => {
@@ -352,5 +370,18 @@ describe('backlogStore', () => {
   it('refuses an act on a host no session manager reaches, without asking', async () => {
     expect(await backlogStore.retry('build9', 'bl_x')).toBe('That host is not connected');
     expect(asked).toHaveLength(0);
+  });
+
+  it('acts on a plan name the plan that was seen, and the answer is shown at once', async () => {
+    answers['backlog:list'] = listing([wire('bl_a', { state: 'ready', planning: { revision: 3 } })]);
+    answers['backlog:start'] = async () => ({ ok: true, value: { item: wire('bl_a', { state: 'starting', planning: { revision: 3 } }) } });
+    answers['backlog:planSettings'] = async () => ({ ok: true, value: { plans: { onItsOwn: false, writer: true, shared: [{ path: 'go.sum', merge: 'tidy' }] } } });
+    link('buildhost2');
+    await settle();
+    expect(await backlogStore.startNow('buildhost2', 'bl_a', 3)).toBeNull();
+    expect(asked.find((a) => a.type === 'backlog:start')!.payload).toMatchObject({ id: 'bl_a', revision: 3 });
+    expect(backlogStore.host('buildhost2')!.items.bl_a.state).toBe('starting');
+    expect(await backlogStore.planSettings('buildhost2', { project: 'origin:github.com/acme/app' })).toEqual({ shared: [{ path: 'go.sum', merge: 'tidy' }] });
+    expect(backlogStore.host('buildhost2')!.plans).toMatchObject({ onItsOwn: false, writer: true });
   });
 });

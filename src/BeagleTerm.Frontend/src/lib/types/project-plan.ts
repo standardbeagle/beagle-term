@@ -127,6 +127,8 @@ export interface AttentionItem {
   guess: boolean;
   noticeId: string | null;
   surfaceId: string | null;
+  /** The backlog item whose plan asks; it is answered there. */
+  itemId: string | null;
   number: number | null;
   url: string | null;
   readAt: number | null;

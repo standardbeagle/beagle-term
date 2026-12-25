@@ -19,13 +19,15 @@ const h = vi.hoisted(() => ({
   takeOverProcess: vi.fn(),
   reason: 'daemon-restarted' as string,
   needsCwd: false,
+  gone: undefined as unknown,
+  noteReopened: vi.fn(),
   runsAgain: false
 }));
 
 vi.mock('$lib/stores/interruptions.svelte', () => ({
   interruptions: {
     reasonFor: () => h.reason,
-    entryFor: () => ({ sessionManagerId: 'sm-1', restart: h.restart, resume: h.resume, resumeCommand: () => h.resumeCommand, restartNeedsCwd: () => h.needsCwd, runsAgain: () => h.runsAgain, holderClientId: 'client-other' }),
+    entryFor: () => ({ sessionManagerId: 'sm-1', restart: h.restart, resume: h.resume, resumeCommand: () => h.resumeCommand, restartNeedsCwd: () => h.needsCwd, runsAgain: () => h.runsAgain, holderClientId: 'client-other', gone: () => h.gone }),
     dismissSession: (...a: unknown[]) => h.dismissSession(...a)
   },
   describeLostSession: (...a: unknown[]) => (a[3] ? 'It was not run again.' : 'The session server restarted; this terminal ended.')
@@ -34,7 +36,7 @@ vi.mock('$lib/stores/process.svelte', () => ({
   processStore: { attachProcess: vi.fn(), takeOverProcess: (...a: unknown[]) => h.takeOverProcess(...a) }
 }));
 vi.mock('$lib/stores/desktop.svelte', () => ({
-  desktopStore: { dismissLostSession: (...a: unknown[]) => h.dismissLostSession(...a) }
+  desktopStore: { dismissLostSession: (...a: unknown[]) => h.dismissLostSession(...a), noteReopened: (...a: unknown[]) => h.noteReopened(...a) }
 }));
 
 import { mount, unmount, tick } from 'svelte';
@@ -58,6 +60,8 @@ beforeEach(() => {
   h.dismissLostSession.mockReset();
   h.dismissSession.mockReset();
   h.takeOverProcess.mockReset();
+  h.noteReopened.mockReset();
+  h.gone = undefined;
 });
 
 afterEach(() => {
@@ -246,5 +250,39 @@ describe('PaneInterruptionMarker Resume (OSC 7577)', () => {
     await mountMarker('daemon-restarted');
     expect(host!.querySelector('[data-testid="resume-interruption"]')).toBeNull();
     expect(host!.querySelector('[data-testid="restart-interruption"]')?.textContent?.trim()).toBe('Restart');
+  });
+});
+
+describe('PaneInterruptionMarker after a restart of the computer', () => {
+  const button = () => host!.querySelector('[data-testid="restart-interruption"]')?.textContent?.trim();
+  const shell = { cause: 'machine', shell: true, folder: 'there', cwd: '/work/api', program: { name: 'npm', line: 'npm run dev' } };
+
+  it('offers a command only as Run again', async () => {
+    h.gone = { cause: 'machine', shell: false };
+    await mountMarker('daemon-restarted');
+    expect(button()).toBe('Run again');
+    expect(h.restart).not.toHaveBeenCalled();
+    h.restart.mockResolvedValue({ ok: true, executionId: 'e-2' });
+    await clickRestart();
+    expect(h.dismissLostSession).toHaveBeenCalledWith('p-1');
+    expect(h.noteReopened).not.toHaveBeenCalled();
+  });
+
+  it('reopens a shell, whose new block names what ran', async () => {
+    h.gone = shell;
+    await mountMarker('daemon-restarted');
+    expect(button()).toBe('Reopen');
+    h.restart.mockResolvedValue({ ok: true, executionId: 'e-2' });
+    await clickRestart();
+    expect(h.noteReopened).toHaveBeenCalledWith('e-2', expect.objectContaining({ line: 'npm run dev' }));
+  });
+
+  it('asks for the folder when the shell\'s is gone, starting from it', async () => {
+    h.gone = { ...shell, folder: 'gone' };
+    await mountMarker('daemon-restarted');
+    expect(button()).toBe('Reopen in…');
+    await clickRestart();
+    expect(h.restart).not.toHaveBeenCalled();
+    expect((host!.querySelector('[data-testid="restart-cwd-input"]') as HTMLInputElement).value).toBe('/work/api');
   });
 });
