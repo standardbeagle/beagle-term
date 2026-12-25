@@ -187,4 +187,8 @@
     font-size: 13px;
     color: var(--text-muted);
   }
+
+  .note + .actions {
+    margin-top: 12px;
+  }
 </style>
