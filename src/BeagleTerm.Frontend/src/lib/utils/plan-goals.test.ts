@@ -64,6 +64,16 @@ describe('one goal on several hosts', () => {
   });
 });
 
+describe('a goal that one host has not heard the end of', () => {
+  it('is gone by the newer record, whichever host tells it', () => {
+    const far = { hostKey: SECOND, label: 'cellar', kind: 'ssh' };
+    const [older, gone] = [answer([goal('a')]), answer([goal('a', { revision: 2, deleted: true })])];
+    expect(mergeGoals([host(gone), host(older, far)])).toEqual([]);
+    expect(mergeGoals([host(older), host(gone, far)])).toEqual([]);
+    expect(mergeGoals([host(answer([goal('a', { revision: 3 })])), host(gone, far)])).toHaveLength(1);
+  });
+});
+
 describe('the pieces under their goals', () => {
   it('has the open goals, the done ones, and what is under none', () => {
     const g = goalGroups(mergeGoals([host(goalAnswers.normal)]), openOf([PASSKEYS, piece('branch:other', 'Other')]));
@@ -95,6 +105,15 @@ describe('how far a goal is', () => {
     expect(goalProgress(byItem, whole)).toEqual({ total: 1, closed: 0, unsure: 0 });
     const byChoice = goalGroups(mergeGoals([host(goalAnswers.normal)]), openOf([{ ...PASSKEYS, id: 'pr:7', goalChoice: 'v-2' }])).open[0];
     expect(goalProgress(byChoice, whole)).toEqual({ total: 1, closed: 0, unsure: 0 });
+  });
+
+  it('does not count a piece that is open elsewhere, where an older list still has it', () => {
+    const b = goal('b');
+    const lists = mergeGoals([host(answer([a, b], { a: ['branch:x', 'branch:y', 'branch:free', 'branch:z'], b: [] }))]);
+    const g = goalGroups(lists, openOf([under(a, 'branch:x'), under(b, 'branch:y'), piece('branch:free', 'Free')]));
+    const of = (id: string) => goalProgress(g.open.find((x) => x.goal.goal.id === id)!, whole);
+    expect(of('a')).toEqual({ total: 2, closed: 1, unsure: 0 });
+    expect(of('b')).toEqual({ total: 1, closed: 0, unsure: 0 });
   });
 
   it('is sure of a project only when all of its hosts told all of its pieces', () => {

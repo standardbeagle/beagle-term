@@ -10,7 +10,7 @@ import { tryRequest } from './rpc';
 import { planAccess, MAY_NOT_GOALS } from './plan-access.svelte';
 import { REQUEST_TIMEOUT_MS, createSource } from './plan-source.svelte';
 import { projectPlanStore } from './project-plan.svelte';
-import { behindWords, dayText, goalGroups, isNewer, isOpen, mergeGoals, replacedVersions, wholeProjects, type GoalGroups, type PlanGoal } from '$lib/utils/plan-goals';
+import { behindWords, dayText, goalGroups, isNewer, isOpen, newestGoals, replacedVersions, wholeProjects, type GoalGroups, type PlanGoal } from '$lib/utils/plan-goals';
 import { hostInText, hostLabelOf } from '$lib/utils/host-name';
 import { parseBehind, parseGoalChange, parseGoalHistory, parseGoalRefusal, parseGoals, type HostBehind } from '$lib/utils/project-goals-parse';
 import { parseHosts } from '$lib/utils/project-plan-parse';
@@ -25,8 +25,8 @@ const HERE = 'local';
 /** A piece's choice as the window wrote it. `over`: the choices from before, one of which the piece may still show. */
 interface Written { over: ReadonlySet<string | null>; link: GoalLink; hostKey: string }
 
-/** What a failed change was about, so that it is said there: a goal's id, a piece (`pieceKey`), or `new`. */
-export interface GoalFault { at: string; text: string }
+/** What a failed change was about, so that it is said there: a goal's id, a piece (`pieceKey`), or `new`. `now`: the goal as `text` tells it. */
+export interface GoalFault { at: string; text: string; now?: Goal }
 
 /** The one change that can be taken back. */
 type Undo = { at: string; text: string; hostKey: string } & ({ is: 'restore'; goal: Goal } | { is: 'link'; project: PlanProject; pieceId: string; goalId: string; seen: string | null });
@@ -50,15 +50,21 @@ function createProjectGoalsStore() {
   let busy = $state<string | null>(null);
   let turn = 0;
   let changes = 0;
+  /** The hosts' own words in the answer that is being taken, and the changes that were made before it was asked. */
+  let answer: { hosts: PlanHost<GoalsResult>[]; asOf: number } | null = null;
 
   const source = createSource<GoalsResult>(async () => {
     const [mine, asOf] = [turn, changes];
     const r = await tryRequest<unknown>('goal:list', {}, { timeoutMs: REQUEST_TIMEOUT_MS });
     if (!r.ok) throw r.error;
     const hosts = parseHosts(r.value, parseGoals);
-    if (mine === turn) { keepBehind(r.value); letGo(hosts, asOf); }
+    if (mine === turn) { keepBehind(r.value); answer = { hosts, asOf }; }
     return hosts;
-  }, GOALS_POLL_MS, { changedBy: ['goal:changed'] });
+  }, GOALS_POLL_MS, {
+    changedBy: ['goal:changed'],
+    // Once the answer is on screen: a new goal that is let go before that is nowhere for a moment, and what is open of it closes.
+    taken: () => { if (answer) letGo(answer.hosts, answer.asOf); answer = null; }
+  });
 
   /**
    * An answer that was asked after a change is the host's own word on it, also when the goal is not in it any more. A deletion
@@ -75,7 +81,9 @@ function createProjectGoalsStore() {
     if (JSON.stringify(next) !== JSON.stringify(behind)) { behind = next; flushSync(); }
   }
 
-  const goals = $derived(mergeGoals(source.hosts, goalsWritten));
+  const newest = $derived(newestGoals(source.hosts, goalsWritten));
+  const goals = $derived(newest.filter((g) => !g.goal.deleted));
+  const deleted = $derived(new Set(newest.filter((g) => g.goal.deleted).map((g) => g.goal.id)));
   const byId = $derived(new Map(goals.map((g) => [g.goal.id, g])));
 
   // ---- what a change wrote --------------------------------------------------------------------------------------------------
@@ -101,7 +109,7 @@ function createProjectGoalsStore() {
     const mine = w?.over.has(p.goalChoice) ? w : null;
     const id = mine ? mine.link.goalId : (p.goal?.id ?? null);
     const known = id === null ? undefined : byId.get(id);
-    const gone = id !== null && goalsWritten.get(id)?.goal.deleted === true && !known;
+    const gone = id !== null && deleted.has(id);
     const suggestions = p.suggestions.filter((s) => !settled.has(`${s.hostKey} ${s.id}`) && (id === null || s.goalId !== id));
     if (!mine && !known && !gone && suggestions.length === p.suggestions.length) return p;
     const goal = known ? { id: known.goal.id, title: known.goal.title, state: known.goal.state, dueOn: known.goal.dueOn ?? null } : gone || mine ? null : p.goal;
@@ -147,7 +155,7 @@ function createProjectGoalsStore() {
     }
   }
 
-  const fail = (at: string, text: string): false => { fault = { at, text }; return false; };
+  const fail = (at: string, text: string, now?: Goal): false => { fault = { at, text, now }; return false; };
 
   /** A goal that was changed meanwhile: it is shown as it is now, and the user chooses again. */
   function failGoal(at: string, hostKey: string, a: Answer & { ok: false }): false {
@@ -155,7 +163,7 @@ function createProjectGoalsStore() {
     if (now) keepGoals(hostKey, [now]);
     if (a.refusal.reason === 'changed' && now) {
       const day = dayText(now.dueOn, Date.now());
-      return fail(at, `It was changed meanwhile, so nothing was done. It is “${now.title}” now, ${day ? `its day is ${day}` : 'without a day'}${now.state === 'done' ? ', and done' : ''}. Look at it, and choose again.`);
+      return fail(at, `It was changed meanwhile, so nothing was done. It is “${now.title}” now, ${day ? `its day is ${day}` : 'without a day'}${now.state === 'done' ? ', and done' : ''}. Look at it, and choose again.`, now);
     }
     return fail(at, a.text);
   }
@@ -257,6 +265,8 @@ function createProjectGoalsStore() {
 
     get busy(): string | null { return busy; },
     faultAt: (at: string): string | null => (fault?.at === at ? fault.text : null),
+    /** The goal as the fault there tells it: what the user has read now, and the next change is made to. */
+    toldAt: (at: string): Goal | null => (fault?.at === at ? (fault.now ?? null) : null),
     /** For a screen reader: what was done. */
     get said(): string { return said; },
     get undoable(): { text: string } | null { return undo; },
@@ -372,6 +382,7 @@ function createProjectGoalsStore() {
     reset() {
       turn++;
       source.reset();
+      answer = null;
       behind = []; goalsWritten = new Map(); linksWritten = new Map(); settled = new Set(); fault = null; undo = null; said = ''; busy = null;
     }
   };

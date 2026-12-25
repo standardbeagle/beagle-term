@@ -31,10 +31,11 @@ export const isNewer = (a: Pick<Goal, 'revision' | 'changedAt'>, b: Pick<Goal, '
   (a.revision - b.revision || a.changedAt - b.changedAt) > 0;
 
 /**
- * Each goal once, as the host with its newest copy tells it. `written`: the records that the window's own changes gave, which
+ * Each goal once, as the host with its newest copy tells it, those that are deleted too: a host that has not heard of the
+ * deletion still lists the goal, and its copy is the older one. `written`: the records that the window's own changes gave, which
  * hold until every host's answer is as new.
  */
-export function mergeGoals(hosts: PlanHost<GoalsResult>[], written: ReadonlyMap<string, { goal: Goal; hostKey: string }> = new Map()): PlanGoal[] {
+export function newestGoals(hosts: PlanHost<GoalsResult>[], written: ReadonlyMap<string, { goal: Goal; hostKey: string }> = new Map()): PlanGoal[] {
   const by = new Map<string, PlanGoal>();
   for (const h of hosts) {
     for (const g of h.result?.goals ?? []) {
@@ -62,8 +63,11 @@ export function mergeGoals(hosts: PlanHost<GoalsResult>[], written: ReadonlyMap<
       dueBy: sameDay ? there.dueBy : w.goal.dueOn ? endOfDay(w.goal.dueOn) : null, overdue: sameDay && there.overdue
     });
   }
-  return [...by.values()].filter((g) => !g.goal.deleted).sort(byDay);
+  return [...by.values()].sort(byDay);
 }
+
+/** The goals there are. */
+export const mergeGoals = (...of: Parameters<typeof newestGoals>): PlanGoal[] => newestGoals(...of).filter((g) => !g.goal.deleted);
 
 const idOf = (p: { projectKey: string; piece: string }) => `${p.projectKey} ${p.piece}`;
 
@@ -111,10 +115,22 @@ const asToldBy = (p: PlanPiece, g: WorkGoal): PlanGoal => ({
   hostKey: p.goalHost, onHosts: p.onHosts, dueBy: g.dueOn ? endOfDay(g.dueOn) : null, overdue: false, pieces: [], unlisted: 0
 });
 
+/**
+ * The goals without the pieces that are open elsewhere now. A host that is away, or was asked before a piece was moved, still
+ * lists it under its earlier goal, where it is neither open nor done.
+ */
+function withoutMoved(goals: PlanGoal[], pieces: PieceOf[]): PlanGoal[] {
+  const openUnder = new Map(pieces.flatMap(({ project, piece }) => namesOf(piece).map((n) => [idOf({ projectKey: project.key, piece: n }), piece.goal?.id ?? null] as const)));
+  return goals.map((g) => {
+    const pieces = g.pieces.filter((p) => { const at = openUnder.get(idOf(p)); return at === undefined || at === g.goal.id; });
+    return pieces.length < g.pieces.length ? { ...g, pieces } : g;
+  });
+}
+
 export function goalGroups(goals: PlanGoal[], pieces: PieceOf[]): GoalGroups {
   const under = new Map<string, PieceOf[]>();
   const none: PieceOf[] = [];
-  const all = new Map(goals.map((g) => [g.goal.id, g]));
+  const all = new Map(withoutMoved(goals, pieces).map((g) => [g.goal.id, g]));
   for (const p of pieces) {
     const { goal } = p.piece;
     if (!goal) { none.push(p); continue; }

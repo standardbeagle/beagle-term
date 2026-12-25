@@ -128,7 +128,8 @@ public sealed class ProjectGoalMessageHandlerTests : IDisposable
         var host = Assert.Single(payload.GetProperty("hosts").EnumerateArray());
         Assert.Equal("g1", host.GetProperty("result").GetProperty("goals")[0].GetProperty("goal").GetProperty("id").GetString());
         Assert.Equal(0, payload.GetProperty("behind").GetArrayLength());
-        Assert.Equal("project.goals", Assert.Single(_local.Requests).Method);
+        // With the deleted ones: a host that has not heard of a deletion still lists the goal.
+        Assert.Equal(("project.goals", """{"deleted":true}"""), Assert.Single(_local.Requests));
     }
 
     private sealed class ScriptBridge : ISessionBridge

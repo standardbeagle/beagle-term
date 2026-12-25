@@ -28,8 +28,11 @@ internal sealed class PlanProxy(ISessionBridge bridge)
     public Task<(object? Result, string? Error, bool Unsupported)> BacklogAsync(IReadOnlyDictionary<string, object?>? move, CancellationToken ct) =>
         AskAsync("backlog.plan", move is null ? null : new { move }, ct);
 
-    /// <summary>The user's goals as this host has them, with their pieces and what agents suggest.</summary>
-    public Task<(object? Result, string? Error, bool Unsupported)> GoalsAsync(CancellationToken ct) => AskAsync(ProjectGoalCapabilityMethods.Goals, null, ct);
+    /// <summary>
+    /// The user's goals as this host has them, with their pieces and what agents suggest. Deleted ones too: another host that has not
+    /// heard of the deletion still lists the goal, and only the newer record says that it is gone.
+    /// </summary>
+    public Task<(object? Result, string? Error, bool Unsupported)> GoalsAsync(CancellationToken ct) => AskAsync(ProjectGoalCapabilityMethods.Goals, new { deleted = true }, ct);
 
     /// <summary>What a merge replaced on this host, of a goal or of a piece's goal.</summary>
     public Task<(object? Result, string? Error, bool Unsupported)> GoalHistoryAsync(IReadOnlyDictionary<string, object?> of, CancellationToken ct) =>

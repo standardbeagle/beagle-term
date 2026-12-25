@@ -255,6 +255,34 @@ describe('a goal', () => {
     expect(all(`${id('goal-group')} h3`).map(words)).toContain('Passkeys');
   });
 
+  it('that was changed elsewhere while its form is open is not written over', async () => {
+    const s = withGoals();
+    await show(s);
+    await openGoal('Sign-in without passwords');
+    press(at('goal-set-day'));
+    await settle();
+    type(at('goal-day'), '2026-04-10');
+    // Another window gives it another day, and this page reads it while the form is open.
+    const now = { ...projectGoalsStore.goal('g-1')!.goal, revision: 7, dueOn: '2026-04-02' };
+    s.goals = s.goals!.map((h) => (h.result ? { ...h, result: { ...h.result, goals: h.result.goals.map((g) => (g.goal.id === 'g-1' ? { ...g, goal: now } : g)) } } : h));
+    await projectGoalsStore.refresh();
+    await settle();
+    expect(words(at('goal-day-text'))).toContain('2 Apr');
+    const answer = world.answer!;
+    world.answer = async (t, p) => {
+      if (t === 'goal:edit' && p.revision !== 7) throw refusal('changed', 'The goal was changed meanwhile', { goal: now });
+      return answer(t, p);
+    };
+    await submit();
+    expect(changes().map((c) => c.payload.revision)).toEqual([3]);
+    expect(words(at('goal-fault'))).toContain('It was changed meanwhile, so nothing was done.');
+    expect((at('goal-day') as HTMLInputElement).value).toBe('2026-04-10');
+    // The user has read that now, and saves again.
+    await submit();
+    expect(changes().map((c) => [c.payload.revision, c.payload.dueOn])).toEqual([[3, '2026-04-10'], [7, '2026-04-10']]);
+    expect(one(id('goal-form'))).toBeNull();
+  });
+
   it('says which computer gets a change later', async () => {
     const s = withGoals();
     s.behind = [{ hostKey: SECOND, label: 'cellar', connected: false }];

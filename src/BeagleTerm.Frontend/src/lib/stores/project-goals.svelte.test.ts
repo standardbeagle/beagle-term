@@ -146,6 +146,27 @@ describe('changing a goal', () => {
     expect(store.goal('g-9')).toBeNull();
   });
 
+  it('has a new goal at every moment while the answer that brings it is taken', async () => {
+    const made = { ...SIGN_IN, id: 'g-9', title: 'New', revision: 1 };
+    const seen: boolean[] = [];
+    const stop = $effect.root(() => { $effect(() => { seen.push(store.goal('g-9') !== null); }); });
+    reply = () => { have([made]); return wrote([made]); };
+    await store.create('New', null);
+    await store.refresh();
+    await settle();
+    stop();
+    const first = seen.indexOf(true);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(seen.slice(first)).not.toContain(false);
+  });
+
+  it('shows a piece under no goal once another host tells that the goal is gone', async () => {
+    hosts = [host(goalAnswers.normal), host({ ...goalAnswers.none, goals: [{ goal: { ...SIGN_IN, revision: 9, deleted: true }, pieces: [], piecesTotal: 0, dueBy: null, overdue: false }] }, { hostKey: SECOND, label: 'cellar' })];
+    await store.refresh();
+    expect(store.goal(SIGN_IN.id)).toBeNull();
+    expect(onScreen().x.goal).toBeNull();
+  });
+
   it('shows what it is now when it was changed meanwhile, and makes nothing', async () => {
     const now = { ...SIGN_IN, revision: 7, title: 'Sign-in for all', dueOn: '2026-04-02' };
     have([now]);

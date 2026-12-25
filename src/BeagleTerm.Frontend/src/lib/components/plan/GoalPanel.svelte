@@ -5,7 +5,7 @@
    */
   import { onMount, tick } from 'svelte';
   import { full } from '$lib/utils/formats.svelte';
-  import { dayText, goalPick, goalRisk, goalWhen, isOpen, progressWords, goalProgress, type GoalGroup, type PieceOf } from '$lib/utils/plan-goals';
+  import { dayText, goalPick, goalRisk, goalWhen, isOpen, progressWords, goalProgress, type GoalGroup, type PieceOf, type PlanGoal } from '$lib/utils/plan-goals';
   import { ageText, finishWords } from '$lib/utils/project-plan';
   import { MAY_NOT_GOALS, planAccess } from '$lib/stores/plan-access.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
@@ -27,6 +27,9 @@
   const busy = $derived(projectGoalsStore.busy !== null);
 
   let editing = $state<'title' | 'day' | null>(null);
+  /** The goal as it was when the form opened. A change made elsewhere since is refused and said, not written over. */
+  let read = $state.raw<PlanGoal | null>(null);
+  function open(form: 'title' | 'day') { read = goal; editing = form; }
   let replaced = $state.raw<Goal[]>([]);
   const buttons: Partial<Record<'title' | 'day', HTMLButtonElement>> = $state({});
 
@@ -48,8 +51,10 @@
     if (was) buttons[was]?.focus();
   }
   async function save(title: string, dueOn: string | null) {
-    if (!goal) return;
-    if (await (editing === 'title' ? projectGoalsStore.rename(goal, title) : projectGoalsStore.setDay(goal, dueOn))) await stop();
+    if (!read) return;
+    if (await (editing === 'title' ? projectGoalsStore.rename(read, title) : projectGoalsStore.setDay(read, dueOn))) { await stop(); return; }
+    const told = projectGoalsStore.toldAt(read.goal.id);
+    if (told) read = { ...read, goal: told };
   }
   async function remove() {
     if (goal && (await projectGoalsStore.remove(goal))) onClose();
@@ -73,8 +78,8 @@
       {#key editing}<GoalForm asks={editing} title={goal.goal.title} dueOn={goal.goal.dueOn ?? null} save="Save" {busy} onSave={save} onCancel={stop} />{/key}
     {:else}
       <div class="acts">
-        <button type="button" class="plan-btn" bind:this={buttons.title} data-testid="goal-rename" onclick={() => { editing = 'title'; }}>Rename</button>
-        <button type="button" class="plan-btn" bind:this={buttons.day} data-testid="goal-set-day" onclick={() => { editing = 'day'; }}>{day ? 'Change the day' : 'Set a day'}</button>
+        <button type="button" class="plan-btn" bind:this={buttons.title} data-testid="goal-rename" onclick={() => open('title')}>Rename</button>
+        <button type="button" class="plan-btn" bind:this={buttons.day} data-testid="goal-set-day" onclick={() => open('day')}>{day ? 'Change the day' : 'Set a day'}</button>
         <button type="button" class="plan-btn" aria-disabled={busy} data-testid="goal-done" onclick={() => projectGoalsStore.setDone(goal, isOpen(goal))}>{isOpen(goal) ? 'Done' : 'Open again'}</button>
         <button type="button" class="plan-btn" aria-disabled={busy} data-testid="goal-delete" onclick={remove}>Delete</button>
       </div>

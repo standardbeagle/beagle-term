@@ -424,7 +424,9 @@ nothing was made: the page shows the goal or the choice as it is now and why. A 
 
 The backend carries each change to the other connected hosts (`goal.merge`) and compares the lists when a host connects
 (`goal.records`); `behind` in every answer names the hosts that have not got the last one yet
-([model](../states/goal-carrier.md)). A change made by another computer's window reaches this one's other hosts at their next
+([model](../states/goal-carrier.md)). A change that got no answer may still be written later, so its host is asked an empty merge
+before it is read again. The lists carry deleted goals too: a host that is away still has the goal, and only the newer record says
+that it is gone. A change made by another computer's window reaches this one's other hosts at their next
 connect. A paired device reads all of it and is refused every change, so its pages say why and have no buttons for it.
 
 Components (`lib/components/project/`): `ProjectDockLines`, `ProjectRunSparkline`, `ProjectPanel`,
