@@ -335,7 +335,7 @@
   {@const canTurnOn = pages.state === 'off' || pages.state === 'closed' || pages.state === 'broken'}
   <SettingGroup title="Pages from this computer"
     description="Open a page that runs on this computer, such as http://localhost:5173, on a paired phone that has Full terminal: press its link on the phone.">
-    <p data-testid="remote-pages-state" data-state={pages.state}>
+    <p class="ra-pages-state" data-testid="remote-pages-state" data-state={pages.state}>
       {#if pages.state === 'on'}
         On. A page closes after 15 minutes without use.
       {:else if pages.state === 'closed'}
@@ -538,6 +538,10 @@
   }
   .ra-status dt {
     color: var(--text-muted);
+  }
+  /* The same distance to the buttons below as .ra-status keeps. */
+  .ra-pages-state {
+    margin: 0 0 12px;
   }
   .ra-note {
     margin: 2px 0 0;
