@@ -235,7 +235,16 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         return v is { Length: > 0 and <= MaxIdChars } && !v.Any(char.IsControl) ? v : null;
     }
 
+    /// <summary>Called between a write and its announcement (tests).</summary>
+    internal Action<string>? AnnouncingForTest { get; set; }
+
     private long Publish(string op, string originClientId, string? originRequestId, Change change)
+    {
+        AnnouncingForTest?.Invoke(op);
+        return _feed.Publish(op, originClientId, originRequestId, () => FieldsOf(change));
+    }
+
+    private Dictionary<string, object?> FieldsOf(Change change)
     {
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal);
         var rows = new List<DesktopSnapshot>(change.DesktopIds.Count);
@@ -255,7 +264,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         fields["desktops"] = rows;
         if (change.Removed is { Count: > 0 } removed) fields["removed"] = removed;
         if (change.Extra is { } extra) foreach (var (k, v) in extra) fields[k] = v;
-        return _feed.Publish(op, originClientId, originRequestId, fields);
+        return fields;
     }
 
     /// <summary>
@@ -384,6 +393,34 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         {
             ServerLog.Log($"desktop lookup for a tile's start failed: {ex.GetType().Name}");
             return null;
+        }
+    }
+
+    /// <summary>The terminal tile, on any desktop, whose row names <paramref name="processId"/>; null when none does, or the rows cannot be read.</summary>
+    internal string? TileOfDaemonProcess(string processId)
+    {
+        try
+        {
+            return _layout.ListDesktops().Desktops.SelectMany(d => d.Processes).FirstOrDefault(p => p.Type == "pty" && p.DaemonProcessId == processId)?.Id;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"desktop lookup for a process's tile failed: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Whether a desktop other than <paramref name="desktopId"/> records <paramref name="processId"/>, as a tile's or an inline
+    /// terminal. Rows that cannot be read count as yes: what may be another desktop's is not ended.
+    /// </summary>
+    internal bool IsOnAnotherDesktop(string processId, string desktopId)
+    {
+        try { return _layout.ListDesktops().Desktops.Any(d => d.Id != desktopId && DesktopStopNames.Named(d).Contains(processId)); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"desktop lookup for a process failed: {ex.GetType().Name}");
+            return true;
         }
     }
 
@@ -622,6 +659,13 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
 
             if (!askWindow)
             {
+                // Asked last: a terminal that was started again after its own stop, while another was still being stopped, runs.
+                if (verdict is not null && WorkStop!.StillRuns(desktop!, abandoned))
+                {
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ShutdownChangedMessage,
+                        new { reason = "changed", kept = true, stopped = verdict.Stopped }, ct);
+                    return;
+                }
                 try
                 {
                     // Guarded by what was stopped: work recorded while the stop ran is not forgotten.
@@ -798,6 +842,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     {
         var processId = Id(r, "processId");
         var desktopId = DesktopOfProcess(processId);
+        if (ClosedByUser(r) && DaemonProcessOfTile(processId) is { } tile) LostClosedByUser?.Invoke(tile.ProcessId);
         _layout.RemoveProcess(processId);
         return new Outcome(Ok, ForDesktop(desktopId, ProcessField(processId)), desktopId is null ? null : [desktopId]);
     }
@@ -961,11 +1006,18 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         return Done(ForDesktop(desktopId, new Dictionary<string, object?> { ["attachmentId"] = id }));
     }
 
+    /// <summary>The user closed a terminal or chat a desktop showed; it may be a lost one. Told before the desktop forgets it: after that nothing leads to it.</summary>
+    internal Action<string>? LostClosedByUser { get; set; }
+
+    /// <summary>Not when the row goes for another reason the caller names: it moved to another host's desktop, or its terminal was reopened.</summary>
+    private static bool ClosedByUser(JsonRpcRequest r) => r.GetStringParam("reason") is not ("moved" or "continued");
+
     private Outcome HandleForgetAttachment(JsonRpcRequest r)
     {
         var id = Id(r, "id");
         var desktopId = _layout.ListDesktops().Desktops
             .FirstOrDefault(d => d.Attachments?.Any(a => a.Id == id) == true)?.Id;
+        if (desktopId is not null && ClosedByUser(r)) LostClosedByUser?.Invoke(id);
         _layout.ForgetAttachment(id);
         return Done(ForDesktop(desktopId, new Dictionary<string, object?> { ["attachmentId"] = id }));
     }

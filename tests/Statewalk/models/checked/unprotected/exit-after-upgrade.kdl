@@ -1,0 +1,70 @@
+// UNPROTECTED VARIANT of ../exit-after-upgrade.kdl, for evidence only: the new daemon can ask only as a parent (waitpid).
+model "exit-after-upgrade"
+fixture "a-run-under-way"
+
+actor "program" role="program"
+actor "daemon" role="daemon"
+
+machine "Run" {
+    state "Running" initial=#true terminal=#true observe="operation.get: running"
+    state "Ended" observe="over, and its parent has not collected it (Z in /proc)"
+    state "Collected" terminal=#true observe="over and gone; the kernel keeps its status for whoever holds the pidfd"
+    instance "r"
+
+    action "end" environment=#true description="the program ends, or is killed" {
+        move from="Running" to="Ended"
+        roles "program"
+    }
+    action "collectByOld" description="the old daemon is its parent" {
+        move from="Ended" to="Collected"
+        roles "daemon"
+        requires "not (u is Gone)" bound=#true
+    }
+    action "collectByInit" environment=#true description="init has it once the old daemon has gone" {
+        move from="Ended" to="Collected"
+        roles "daemon"
+        requires "u is Gone" bound=#true
+    }
+}
+
+machine "Upgrade" {
+    state "Old" initial=#true terminal=#true observe="the old daemon owns the run"
+    state "HandedOver" observe="the new daemon holds the terminal and the pidfd; the old one has not left"
+    state "Gone" terminal=#true observe="the old daemon has exited"
+    instance "u"
+
+    action "handOver" description="the terminal goes over with its pidfd, or with the code the old daemon has" {
+        move from="Old" to="HandedOver"
+        roles "daemon"
+        requires "o is Open" bound=#true
+    }
+    action "callOff" description="the hand-over fails or is stopped: the old daemon goes on and still owns the run" {
+        move from="HandedOver" to="Old"
+        roles "daemon"
+        requires "o is Open" bound=#true
+    }
+    action "leave" {
+        move from="HandedOver" to="Gone"
+        roles "daemon"
+    }
+}
+
+machine "Outcome" {
+    state "Open" initial=#true observe="no result yet"
+    state "Own" terminal=#true observe="operation.finished with the program's own code"
+    state "Unknown" terminal=#true observe="no exit code, outcome unknown with the reason"
+    instance "o"
+
+    action "reportByOld" description="the parent reads the status it collected" {
+        move from="Open" to="Own"
+        roles "daemon"
+        requires "u is Old and r is Collected" bound=#true
+    }
+    action "reportByNew" description="waitpid answers ECHILD: it is not the parent" {
+        move from="Open" to="Unknown"
+        roles "daemon"
+        requires "not (u is Old) and not (r is Running)" bound=#true
+    }
+}
+
+invariant "a-run-keeps-its-result" "count(Outcome, Unknown) == 0"

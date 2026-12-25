@@ -45,7 +45,7 @@ func TestNoticeToolsAreListed(t *testing.T) {
 	for _, tool := range mcpTools() {
 		names[tool.Name] = true
 	}
-	for _, want := range []string{"notice_post", "notice_list", "notice_wait"} {
+	for _, want := range []string{"notice_post", "notice_list", "notice_wait", "notice_takeover"} {
 		if !names[want] {
 			t.Errorf("missing tool %s", want)
 		}
@@ -273,5 +273,29 @@ func TestNoticePostTool_RefusesAnOversizedPreviewUnsent(t *testing.T) {
 		if c["method"] == "notice.post" {
 			t.Fatal("an invalid question must not be sent")
 		}
+	}
+}
+
+func TestNoticeQuestion_AFieldItDoesNotHaveIsRefused_NamingTheRightOne(t *testing.T) {
+	for bad, want := range map[string]string{
+		`{"optional":true}`:    "interview_ask (required: false)",
+		`{"required":false}`:   "interview_ask (required: false)",
+		`{"choices":[]}`:       `use "options"`,
+		`{"Free_Text":false}`:  `use "free_text"`,
+		`{"recomended":"a"}`:   `use "recommended"`,
+		`{"title":"Ship it?"}`: "the notice's own title",
+		`{"colour":"red"}`:     "it takes options, recommended, multiple, free_text",
+	} {
+		var q map[string]any
+		if err := json.Unmarshal([]byte(bad), &q); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := questionArg(q); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: want an error saying %s, got %v", bad, want, err)
+		}
+	}
+	q := map[string]any{"options": []any{map[string]any{"id": "a", "label": "A"}}, "recommended": "a", "multiple": false, "free_text": true}
+	if _, err := questionArg(q); err != nil {
+		t.Errorf("its own fields: %v", err)
 	}
 }

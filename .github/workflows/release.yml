@@ -20,14 +20,15 @@ name: Release
 #
 # Code signing (docs/release/signing.md) is off until the repository variable RELEASE_SIGNING is `on`. Then, on a
 # tag, the macOS job and the `windows` job enter the `release` environment too, which is the only way they can read
-# its secrets: Azure Trusted Signing (AZURE_*) signs every Windows executable and the Setup.exe; an Apple Developer
+# its settings: Microsoft Artifact Signing (variables AZURE_*, no stored secret: the job signs in with GitHub's own
+# token) signs every Windows executable and the Setup.exe; an Apple Developer
 # ID (APPLE_*) signs and notarizes the macOS archives. While it is off the release builds unsigned and every job says
 # so in a warning.
 #
 # Secrets (environment `release`, which requires a reviewer's approval before the job starts):
 #   BEAGLE_UPDATE_SIGNING_KEY  PKCS#8 base64 from scripts/new-update-key.ps1 (private key)
 #   RELEASES_REPO_TOKEN        fine-grained PAT, contents:write on standardbeagle/beagle-term-releases
-#   optional: AZURE_* and APPLE_* (signing), WINGET_TOKEN, SCOOP_BUCKET_TOKEN, HOMEBREW_TAP_TOKEN
+#   optional: APPLE_* (signing), WINGET_TOKEN, SCOOP_BUCKET_TOKEN, HOMEBREW_TAP_TOKEN
 #   (docs/release/signing.md, docs/release/package-managers.md)
 #
 # Approvals on a tag: one, for `publish`, after every build and the smoke test are green (stable tags: then winget
@@ -38,6 +39,9 @@ name: Release
 # dispatch builds and verifies every asset, the Windows installer included (its feed signed with a throwaway
 # key), installs them on clean hosted machines (installer-smoke.yml) and rehearses the feed signing; it never enters the `release`
 # environment, holds no secret and never publishes. Only a tag push publishes.
+#
+# Every job that can enter the `release` environment, or holds a key or a publishing token, runs on GitHub's machines
+# and stops in its first step anywhere else (ReleaseJobsHostedInvariantTests).
 #
 # Only this repository runs it: a fork cannot push a tag here, workflow_dispatch needs write access,
 # and every job's `if:` refuses a run in a fork of the repository.
@@ -50,7 +54,7 @@ on:
       version:
         description: "Version to stamp on the dry-run build (nothing is published)"
         required: false
-        default: "0.0.0-dryrun"
+        default: "0.1.0-dryrun"
 
 permissions:
   contents: read
@@ -62,9 +66,10 @@ concurrency:
 
 env:
   # One exact Node for every package. "22" took whatever 22.x a machine had cached, so one run built with both
-  # 22.23.5 and 22.24.0; the web build crashed once under 22.24.0 on Windows (0xC0000409, no message, cause unknown).
+  # 22.23.5 and 22.24.0. Node only builds the web files; no package contains it. 22.24.0 is a security release. The web
+  # build crashed once under it on Windows (0xC0000409, no message, cause unknown): if that comes back, look here first.
   # Not 24.21-24.24 or 26.8-26.13: they can crash in readFileSync (nodejs/node#66341).
-  NODE_VERSION: "22.23.5"
+  NODE_VERSION: "22.24.0"
 
 jobs:
   # Linux jobs run on GitHub's machines once the repository is public: the self-hosted Linux runner admits a job
@@ -94,7 +99,7 @@ jobs:
           if [ "$EVENT" = push ]; then
             version="${REF_NAME#v}"; publish=true
           else
-            version="${INPUT_VERSION:-0.0.0-dryrun}"; publish=false
+            version="${INPUT_VERSION:-0.1.0-dryrun}"; publish=false
           fi
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::'$version' is not X.Y.Z or X.Y.Z-pre"; exit 1
@@ -188,6 +193,11 @@ jobs:
     environment: ${{ needs.version.outputs.publish == 'true' && vars.RELEASE_SIGNING == 'on' && 'release' || '' }}
     timeout-minutes: 90
     steps:
+      - name: Only on GitHub's machines
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::A job that can sign or publish runs on GitHub's machines only."
+          exit 1
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
@@ -211,6 +221,10 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: scripts/release-unix.sh '${{ needs.version.outputs.version }}' '${{ matrix.rid }}'
+      # The real window, before anything is uploaded or published: restore, links, refused messages, reload.
+      - name: Smoke the packaged window
+        timeout-minutes: 10
+        run: node scripts/window-smoke.mjs 'publish/${{ matrix.rid }}'
       - uses: actions/upload-artifact@v4
         with:
           name: build-${{ matrix.rid }}
@@ -257,22 +271,28 @@ jobs:
     if: ${{ !cancelled() && needs.assemble.result == 'success' }}
     # As in the macOS job: `release` only on a tag with RELEASE_SIGNING on.
     environment: ${{ needs.version.outputs.publish == 'true' && vars.RELEASE_SIGNING == 'on' && 'release' || '' }}
-    runs-on: [self-hosted, Windows, X64]
+    runs-on: windows-latest
     # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
     defaults:
       run:
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-    # 60m for the work, 95m for the queue: the runner waits for room on the machine inside the job (dotnet-tests.yml).
-    timeout-minutes: 155
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write   # signs in to Artifact Signing; Azure accepts it only from the `release` environment
     env:
-      # Authenticode through Azure Trusted Signing (scripts/azure-signing.ps1); all unset = an unsigned build that says so.
-      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
-      AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+      # Authenticode through Artifact Signing (scripts/azure-signing.ps1); all unset = an unsigned build that says so.
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
     steps:
+      - name: Only on GitHub's machines
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::A job that can sign or publish runs on GitHub's machines only."
+          exit 1
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -283,8 +303,6 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         env:
-          # A self-hosted runner's service account cannot write C:\Program Files\dotnet, the
-          # installer's default; the tool cache is the runner's own and persists between runs.
           DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
         with:
           dotnet-version: "10.0.x"
@@ -328,7 +346,7 @@ jobs:
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           $signing = & scripts/azure-signing.ps1
-          if (-not $signing) { '::warning title=Windows signing::bctl-windows-amd64.exe is unsigned (no Azure Trusted Signing secrets)'; exit 0 }
+          if (-not $signing) { '::warning title=Windows signing::bctl-windows-amd64.exe is unsigned (Artifact Signing is not set up)'; exit 0 }
           & $signing.Sign 'releases/bctl-windows-amd64.exe'
           $sig = Get-AuthenticodeSignature releases/bctl-windows-amd64.exe
           if ($sig.Status -ne 'Valid') { throw "bctl-windows-amd64.exe signature: $($sig.Status)" }
@@ -428,13 +446,17 @@ jobs:
           && needs.version.outputs.publish == 'true' && needs.windows.result == 'success'
           && (needs.smoke.result == 'success' || (needs.smoke.result == 'skipped' && github.event.repository.private)) }}
     environment: release
-    # Hosted: gh and pwsh are on the image. PRIVATE repository: self-hosted, as every other job there.
-    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","Linux","X64","buildhost3"]') || 'ubuntu-24.04' }}
+    # gh and pwsh are on the image.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       RELEASES_REPO: standardbeagle/beagle-term-releases
-      GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
     steps:
+      - name: Only on GitHub's machines
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::A job that can sign or publish runs on GitHub's machines only."
+          exit 1
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
@@ -457,6 +479,8 @@ jobs:
       # .github/release-notes.md (install table, macOS marked preview) goes above the generated notes.
       - name: Publish release
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
         run: |
           $files = Get-ChildItem releases -File | ForEach-Object FullName
           $pre = if ('${{ needs.version.outputs.prerelease }}' -eq 'true') { '--prerelease' } else { '' }
@@ -495,6 +519,11 @@ jobs:
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
     timeout-minutes: 15
     steps:
+      - name: Only on GitHub's machines
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::A job that can sign or publish runs on GitHub's machines only."
+          exit 1
       - uses: actions/download-artifact@v4
         with:
           name: winget-manifests-${{ needs.version.outputs.version }}
@@ -533,9 +562,14 @@ jobs:
     needs: [version, publish]
     if: ${{ !cancelled() && needs.publish.result == 'success' && needs.version.outputs.prerelease != 'true' }}
     environment: release
-    runs-on: [self-hosted, Linux, X64, buildhost3]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - name: Only on GitHub's machines
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::A job that can sign or publish runs on GitHub's machines only."
+          exit 1
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:

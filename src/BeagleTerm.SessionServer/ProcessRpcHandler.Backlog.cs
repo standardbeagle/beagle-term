@@ -20,8 +20,8 @@ internal sealed partial class ProcessRpcHandler
 {
     internal const string BacklogTagPrefix = "backlog:";
 
-    /// <summary>A terminal of this daemon exited, with its code: the backlog finishes the item that started it.</summary>
-    internal Action<string, int>? ExitObserved { get; set; }
+    /// <summary>A terminal of this daemon exited, with its code (null: not known): the backlog finishes the item that started it.</summary>
+    internal Action<string, int?>? ExitObserved { get; set; }
 
     /// <summary>Test seam: the spawn itself.</summary>
     internal Func<string, string[], string, CancellationToken, Task<ManagedProcess>>? SpawnBacklogOverride { get; set; }
@@ -81,9 +81,26 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     internal Backlog.BacklogAgentFacts? BacklogFactsOf(string processId)
     {
-        if (!TryGetLiveProcess(processId, out var p)) return null;
-        var verdict = p.CurrentActivity(ActivityClock.GetUtcNow().UtcDateTime);
-        var (stop, subtasks) = p.RestAccount;
+        if (!TryGetLiveProcess(processId, out var p))
+        {
+            _hostUse.Forget(processId);
+            return null;
+        }
+        var now = ActivityClock.GetUtcNow().UtcDateTime;
+        var verdict = p.CurrentActivity(now);
+        var (stop, subtasks, subagents) = p.RestAccount;
+        var behind = verdict?.Background;
+        var children = LiveUnder(processId);
+        var helpers = HasHelpers(verdict, subagents) || children.Any(c => IsAgentAtWork(c, now));
+        var runs = behind is { Any: true } || children.Count > 0;
+        DateTime? quiet = null;
+        if (Rests(verdict) && (runs || verdict!.State == ActivityClassifier.NeedsInput) && !helpers)
+        {
+            // A terminal whose program has no process here (another machine's) cannot be looked at.
+            var pids = children.Prepend(p).Select(t => t.Model.Pid ?? t.Connection.Pid).ToList();
+            if (pids.All(pid => pid > 0)) quiet = _hostUse.QuietSince(processId, pids, now);
+        }
+        else _hostUse.Forget(processId);
         return new Backlog.BacklogAgentFacts(ActivityWord(verdict?.State),
             InBackground: verdict is { InBackground: true },
             OwnWord: verdict is not null && ActivityClassifier.IsOwnWord(verdict),
@@ -91,9 +108,36 @@ internal sealed partial class ProcessRpcHandler
             WakeUps: stop?.WakeUps,
             Asked: stop?.Asked,
             Subtasks: subtasks,
-            Children: LiveChildrenOf(processId),
+            Children: children.Count,
             AutoContinue: AutoContinue?.IsArmed(processId) ?? false,
-            IdleSince: stop?.At);
+            IdleSince: stop?.At,
+            Behind: runs,
+            Helpers: helpers,
+            QuietSince: quiet,
+            WaitsFor: behind?.Waits,
+            Unmeasured: !_hostUse.CanTell);
+    }
+
+    private readonly Backlog.HostUse _hostUse = new();
+
+    /// <summary>Test seam: what the processes behind a resting agent have used of this host so far.</summary>
+    internal Func<IReadOnlyList<int>, TimeSpan?>? HostCpuOverride { set => _hostUse.CpuOverride = value; }
+
+    private static bool Rests(ActivityClassifier.Verdict? v) =>
+        v is { State: ActivityClassifier.Idle or ActivityClassifier.NeedsInput } or { InBackground: true };
+
+    /// <summary>Whether agents of its own work for it. A cloud session works elsewhere, and what an MCP task uses here is measured.</summary>
+    private static bool HasHelpers(ActivityClassifier.Verdict? v, int subagents) =>
+        subagents > 0 || v?.Background is { } b && (b.Agents > 0 || b.Subagents.Count > 0 || b.Other > b.Apart);
+
+    /// <summary>
+    /// Whether a terminal holds an agent that is not at rest, or whose own helpers are not: one works mostly on its provider's
+    /// machines. One that only waits for a job is judged by what the job uses, like the agent that started it.
+    /// </summary>
+    private static bool IsAgentAtWork(ManagedProcess p, DateTime now)
+    {
+        var verdict = p.CurrentActivity(now); // what looks for an agent under a shell
+        return p.DetectedAgent is not null && (!Rests(verdict) || HasHelpers(verdict, p.RestAccount.Subagents));
     }
 
     /// <summary>
@@ -111,14 +155,14 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>Whether a backlog item could be started now: a live session manager to start it in.</summary>
-    internal bool CanStartBacklogItem => !_sessionManagers.IsEmpty || SpawnBacklogOverride is not null;
+    internal bool CanStartBacklogItem => AnyLocalManager is not null || SpawnBacklogOverride is not null;
 
     /// <summary>Starts <paramref name="item"/>'s terminal in <paramref name="cwd"/>, which the backlog decided (its checkout or worktree).</summary>
     internal async Task<BacklogStartResult> StartBacklogItemAsync(BacklogItem item, string title, string cwd, CancellationToken ct)
     {
         if (!Directory.Exists(cwd))
             return BacklogStartResult.Failed("no-folder: the project has no folder on this host", final: true);
-        var sm = _sessionManagers.Values.OrderBy(m => m.Id, StringComparer.Ordinal).FirstOrDefault();
+        var sm = AnyLocalManager;
         if (sm is null && SpawnBacklogOverride is null)
             return BacklogStartResult.Waiting(BacklogWaits.NoSession, BacklogService.NoSessionText);
 
@@ -139,6 +183,10 @@ internal sealed partial class ProcessRpcHandler
         catch (AgentStandInMissingException ex)
         {
             return BacklogStartResult.Failed($"{ex.Reason}: {ex.Message}", final: true);
+        }
+        catch (ProgramBlockedException ex)
+        {
+            return BacklogStartResult.Failed($"agent-blocked: {ex.Message}", final: true);
         }
         catch (ExecutableNotFoundException)
         {

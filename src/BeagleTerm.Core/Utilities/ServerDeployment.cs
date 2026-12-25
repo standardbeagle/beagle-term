@@ -1,5 +1,8 @@
 namespace BeagleTerm.Utilities;
 
+/// <summary>A host's mark that it keeps an early build for now: which build (its version hash) and until when, by the host's clock.</summary>
+public sealed record EarlyBuildMark(string Build, DateTimeOffset Until);
+
 /// <summary>
 /// Locates embedded session-server binaries for remote deployment.
 /// Used by WorkspaceConnection (SSH) and WslConnection to find the bundled server.
@@ -173,6 +176,10 @@ public static class ServerDeployment
         return dir is null ? null : ServerVersionHash.ComputeDirectoryMemoized(dir);
     }
 
+    /// <summary>Whether the host serves the very build it is marked to keep for now (<see cref="EarlyBuildMark"/>).</summary>
+    public static bool KeepsEarlyBuild(string? remoteHash, bool socketRunning, EarlyBuildMark? mark)
+        => socketRunning && remoteHash is not null && mark?.Build == remoteHash;
+
     /// <summary>
     /// Whether a connect must redeploy the payload, and whether it must (re)start the daemon.
     ///
@@ -197,15 +204,21 @@ public static class ServerDeployment
     /// <see cref="DeploymentDecision.ReplacesRunningServer"/> and the kill goes through the
     /// confirmer like every other one.
     /// </param>
+    /// <param name="earlyBuild">
+    /// The build the host is marked to keep for now (<c>RemoteConnectionBase.EarlyBuildProbeScript</c>), or null.
+    /// It holds only while that very build is installed AND serving. A marked server that is down is deployed over
+    /// like any other: an early build that does not start or that crashed must never keep a host unreachable.
+    /// </param>
     public static DeploymentDecision Evaluate(
         string? embeddedDir, string? localHash, string? remoteHash, bool socketRunning,
-        bool daemonProcessAlive = false)
+        bool daemonProcessAlive = false, EarlyBuildMark? earlyBuild = null)
     {
         // Never redeploy on a null local hash: "cannot tell" is not "is stale". Doing so would
         // reinstall on every connect for any build that failed to produce a hash.
         var needsDeploy = embeddedDir is not null
             && localHash is not null
-            && remoteHash != localHash;
+            && remoteHash != localHash
+            && !KeepsEarlyBuild(remoteHash, socketRunning, earlyBuild);
 
         // A redeploy replaces the binary the running daemon was started from, so the daemon has
         // to come back on the new one. Deploying without restarting is the failure that looks

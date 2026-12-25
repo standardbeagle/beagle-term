@@ -42,10 +42,16 @@ survive GUI reloads and reconnects but not a daemon restart.
   (BEAGLE_PROCESS_ID, `%N`) and never taken from the caller. `emitter` is filled in from the same
   resolution.
 - `kind` is fixed once posted. A different kind needs a new id.
-- `placement`: `panel` (the default), `pinned`, `overlay`, `inline`. The strip above a terminal's
-  output draws `pinned` (collapsed to a line) and `panel`. Overlay and inline placements are not
-  drawn yet. An interview (`app: "beagle-interview/1"`) is the exception, whatever its placement:
+- `placement`: `panel` (the default), `pinned`, `overlay`, `inline`. In a terminal pane, the strip above
+  the output shows `pinned` notes collapsed to a line. `panel` surfaces appear as pane tabs
+  (`PaneTabs`). On hosts that support posts, interviews and other surfaces awaiting an answer appear
+  in the post column regardless of placement; the terminal shows a marker that opens the post. On
+  hosts without post support, the strip shows interview chips. The strip draws `panel` surfaces only where there is no pane around it.
+  Overlay and inline placements are not drawn yet. An interview (`app: "beagle-interview/1"`) is the exception, whatever its placement:
   see Apps below.
+- `terminal`: the terminal it is about, `{processId, name}`, when the emitter named another than its own
+  (`%N`, process id or name; the daemon finds it, and refuses one it cannot find). An update that does
+  not name one keeps it. The card then has a "Go to <name>" button.
 - `state`: `fresh`, `stale` (the emitter is recomputing), `closed` (the owner exited; see below).
 
 | kind | required data | notes |
@@ -78,6 +84,40 @@ survive GUI reloads and reconnects but not a daemon restart.
 `surface.action` refuses a non-event action, because the daemon never runs anything. A frame may raise
 an action id it never declared, so a page can define its own buttons. When the user dismisses a
 surface, the owner receives a `dismissed` event.
+
+### A press is kept on the surface
+
+The daemon records the declared `event` button the user pressed on the surface (`chosen: {actionId, at}`), in the step that queues the
+event. Every window marks that button, quiets the others and says who was told, also after a reload. A press that did
+not arrive is said on the card, and the buttons stay usable.
+
+- Another press is refused (`answer-given`) and tells the emitter nothing. **Change answer** sends `change: true`: one new
+  event, and the message about it names the button it replaces. The latest event is the answer. The same button can be sent again that way
+  once the emitter heard the first press.
+- A post or update that asks something else (kind, title, data or buttons) is a new question: nothing is chosen. So is posting
+  the same page after the press was heard, and a new wait. The same page posted before that keeps the press, and so does a
+  `surface.update` that changes none of these (`state`, `placement`).
+- A button meant to be pressed often (Refresh, Next) works again each time its emitter posts the page in reply, or can be an
+  action the frame raises itself.
+- An action a frame raises without declaring it is not kept: each one is an event (a page with its own controls).
+
+Modelled in [pressed-button](../states/pressed-button.md).
+
+### An answered page closes itself
+
+The daemon closes a surface two minutes after its answer (`surface.removed {reason: "answered"}`), an interview one hour after its
+last redraw between rounds or as finished. Whether its terminal still runs an agent makes no difference. Answered means: submitted
+while its emitter waited on it, or one of its declared `event` buttons pressed. What was asked and answered stays as its post; a
+press nobody waited for, or a changed answer, gets its post when the page closes, is dismissed, or ends with its terminal.
+When its emitter posts the next page under the same id first, that press was a control or one step of several: the emitter heard it, and it gets no post.
+An action a frame raises without declaring it is a control, and closes nothing unless its emitter waited on the page.
+
+- It stays when it asks anew: posted with something else, waited on again, or the answer changed (its time starts again).
+- It stays when its emitter gives a reason: `keep: "<why>"` on `surface.post` or `surface.update`. The card shows it.
+- A page nobody answered stays, and so does a published widget. A page whose buttons are controls gives a reason to be kept.
+- A wait on a page that closed this way is refused (`answered-closed`): there is nobody to ask until it is posted again.
+
+Modelled in [answered-page-closes](../states/answered-page-closes.md).
 
 Events are kept until they are heard. An event is written to `posts.db` (`unheard_answers`), with the answer on its
 post, before the waiting terminal is woken, so a lost reply, a daemon crash or a live upgrade does not lose it. The states
@@ -115,8 +155,29 @@ A policy that appears later in the page can only narrow this one. The page reach
 - `action(id, values)` raises an event.
 - `onData(fn)` and `data` deliver every `data` field except `html`, pushed again on each update.
 
-The window accepts a message only if `event.source` is that frame's own window, and only in two
-shapes (`readFrameMessage`). Actions are rate-limited to a burst of 5, then 2 a second, and
+The keyboard is the user's (`frame-focus.ts`; [its model](../states/frame-focus.md)). A page has the focus only after the user went
+there: by a press in it, by Tab or F6, or by the button **Go into the page** before the frame, which shows while it has the focus
+and is the sure way in for a screen reader. A page that focuses itself loses the focus to where it was and is shut (`inert`): it is
+drawn, but nothing in it, a frame of its own included, can keep the focus: when it asks again, it is sent back at once. Tab goes past a shut page; its button leads in. A shut
+page takes no press either, so it opens as soon as the pointer moves over it, and the keyboard stays where it is. A press that still
+finds it shut (a finger, or a pointer that rested there) leads in and is handed to the page at the place it was made: a button, a link,
+a box and a field do what they would have done, and one let go over something else presses neither. A swipe is no press. That press does not come from the browser, so what needs one of those (opening a list of
+choices, dragging a slider) takes a second one. Turning the wheel over it opens it for scrolling. A page that then takes the focus
+again is shut again.
+
+A page that only calls `focus()` or `select()` is as a rule not shut at all, and costs the user no key: once they have pressed in it,
+such a call does nothing while they are elsewhere in the window, except in the half second after a press in the page. Unless they had just pressed in it, it does nothing either in the half second after they left the page or the
+whole app, so a page that closes a menu at that moment does not get its focus back to the button. What follows is
+for a page that gets the focus all the same, by such a late call or in another way (a modal dialog takes it when it opens).
+
+Until the window has acted, the page's document lets no key through, so a key pressed in that time is dropped. It is an instant as a
+rule, up to 100 ms while the pointer is over an open page, and up to 250 ms when the browser tells the window nothing (`LOOK_EVERY_MS`).
+Two things it does not cover: a frame inside the page can hear such a key, and text composed with an input method (IME) cannot be
+held back. The window cannot tell a press in a frame inside the page from that frame's own doing, so a press there can shut the page,
+and moving the pointer opens it again: **Go into the page** is the sure way to a field in such a frame. Once the user is in a page, Tab is the page's, as in any browser: one that keeps it is left with a press elsewhere.
+
+The window accepts a message only from the document it put in the frame (`frame-life.ts`), and only
+in the shapes `readFrameMessage` knows. Actions are rate-limited to a burst of 5, then 2 a second, and
 `values` are bounded as the daemon bounds them. A new `html` reloads the page. Any other change is
 pushed to it.
 
@@ -192,6 +253,13 @@ ended-record bounds and the renderer, and the two would drift. The CLI keeps the
 looks for (`bctl widget publish`), and `bctl widget <id>` still reads a drawn widget's data
 from the window.
 
+**Links.** The page cannot open anything itself. When the user follows a link in it (click, middle click, Enter), the frame hands the address
+to the window: `http(s)` opens in the user's browser or a browser panel as their setting says (a middle click: always their browser), with the
+host's localhost port forwarded, and `mailto:` and `tel:` in the app for it. A localhost page that cannot be brought here is not opened. The page stays where it is, and a line under it
+says which address was opened. Any other address, a relative one included, is not opened, and the line says why. `#part` scrolls, a
+`javascript:` link does not run and the line says so (give the page a button), and a link whose click the page cancels stays the page's. A
+click made by the page's script opens nothing (`page-links.ts`).
+
 ## Lifetime
 
 - When the owner exits, its unpinned surfaces are removed (`surface.removed {reason:"owner-exited"}`).
@@ -233,7 +301,7 @@ post (`post.answer`) and an answer that was kept while the host was away: whethe
 and recorded, under the lock that queues the answer. The later one is refused with `reason: "answered"` and
 where the first was given, and the program hears nothing of it. The window and the phone then show the answer
 that was given. Each order of two answers is in `tests/Statewalk/models/answer-twice-race.kdl`. A surface
-nobody waits on takes every press, as before.
+nobody waits on keeps its press too ([below](#a-press-is-kept-on-the-surface)).
 
 **Dismissing archives.** A user's dismiss of a pending review is filed as `dismissed`, so the
 archive shows that a question was put and turned down. Closing a surface that was never pending
@@ -261,7 +329,8 @@ The window shows "not saved" for it rather than losing it silently.
 - From an agent: `bctl surface list --archived` and `bctl surface archived <id>`.
 
 **In the window.**
-- The **Inbox** lists each pending review under "To review": the title, "waiting for your answer", who asked, the desktop and project, and since when.
+- Pressing the way to a terminal (its rail row, its Inbox card, its dock card) opens its oldest question beside it.
+- The **Inbox** lists each pending review under "Needs you": the title, "waiting for your answer", who asked, the desktop and project, and since when.
 - The **Projects** lens ends with **Reviews**, grouped by project key (else by folder). Each group shows its pending reviews and an "Archive" fold, newest first.
 - A pending row brings the asking desktop forward and focuses the panel. The panel expands, scrolls into view and flashes. The focus request is held in the surfaces store, so a card that mounts later still answers it.
 - An archived row opens an inline read-only view. It shows the question (a closed card with no actions; a frame page is not re-run, and an interview shows its question list) and the answer, relabelled by field label, question title and option label.
@@ -371,7 +440,17 @@ The window shows "not saved" for it rather than losing it silently.
 
   **Rounds are sized by the user's attention.** "Send what I've answered" sends a question the user
   has not answered — or not touched: a slider or ranking always holds a value — as `{skipped: true}`;
-  bctl returns it in `skipped` for a later round and records no decision. Each answer carries
+  bctl returns it in `skipped` for a later round and records no decision.
+
+  **An optional question is never left to do.** `required: false` (or `optional: true`) marks it
+  "Optional"; the count, the rail's chip and the phone leave it out, and "Send answers" sends the round
+  without it. It goes back as `{leftEmpty: true}` and bctl lists it in `leftEmpty`, never in `skipped`:
+  settled, not to be asked again. A last `text` question titled "Anything else…" is optional unless it
+  says `required: true`, and an optional last `text` question that is only a title is drawn as the
+  round's quiet last field instead of a card (`closingField`). bctl refuses a question field it does not
+  know and names the nearest one, since a field dropped in silence left a question required.
+
+  Each answer carries
   `seconds`, the active time on that question (each interaction is credited with the gap before it,
   capped at 45s idle). The result carries `nextRoundHint`: about two minutes of attention at the
   measured pace, capped at what was answered when anything was skipped, clamped to 2-8.
@@ -384,6 +463,5 @@ simulated, not yet in the window.
 - OSC and terminal-socket carriers, including the socket's token and `beagle-terminal.kdl` entries.
 - Overlay and inline placements, and moving a surface between placements.
 - A `surface` keymap context (action `key`s are shown in tooltips but not bound).
-- Surfaces in agent chats (`/claude`): the strip is drawn for terminals only.
 - E2E on WSL and SSH. A local daemon + `bctl mcp` round trip (post, pin, refuse, ask → press →
   answer) has been run by hand. The frontend is covered by unit tests only.

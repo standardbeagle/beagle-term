@@ -7,234 +7,53 @@ sidebar_position: 6
 
 # Notifications System
 
-BeagleTerm's notification system watches command output and alerts you based on patterns.
+BeagleTerm alerts you to events from background processes, session server checks, terminals, agents, and scripts.
 
 ## Overview
 
-The system uses watch rules to detect events in command output:
+Notifications reach you in three places:
 
-```
-Command Output         →  Watch Rule Engine  →  Notification
-───────────────────    ──────────────────    ─────────────
-"Server ready"        →  server-ready       →  Success notification
-"Error: ..."          →  error-pattern      →  Error notification
-"Enter value:"        →  stdin-request      →  Input prompt
-```
+- **Toast**: Appears in the window. You can dismiss it.
+- **Sidebar Inbox**: Collects what needs you: questions, approvals, and notices.
+- **Desktop tab**: Shows an attention mark when something on it needs you.
 
 ## Built-in Watch Rules
 
-| Rule | Trigger | Action |
-|------|---------|--------|
-| `server-ready` | "Server running on", "Listening on" | Show ServerReadyWidget |
-| `test-complete` | "Tests passed", "FAIL:" | Show TestResultWidget |
-| `build-failed` | "Build failed", "error:" | Show CompilationErrorWidget |
-| `stdin-request` | "Enter ", "Input:" | Show StdinPromptWidget |
-| `compilation-error` | "error CS", "error:" | Show CompilationErrorWidget |
-| `compilation-warning` | "warning CS", "warn:" | Show warning notification |
+Watch rules match each output line, one rule after another. BeagleTerm includes two built-in watch rules, and you cannot configure them.
 
-## Custom Watch Rules
+| Rule | Match | Behavior |
+|------|-------|----------|
+| Dev Server Ready | `Local: <http or https url>`, as Vite prints, on background processes and jobs (not terminal output) | Raises a `success` notification titled "Server Ready" with the URL. Goes away after 10 seconds. |
+| Vite HMR Update | `hmr update <file>` from a tool named `vite` | Ambient: BeagleTerm records it and raises no toast. |
 
-### Creating Watch Rules
+## Checks and Input Detection
 
-```kdl
-notifications {
-    watch-rules [
-        {
-            name "npm-install-complete"
-            pattern "added \\d+ packages in"
-            severity "success"
-            action "notify"
-        }
-        {
-            name "deployment-ready"
-            pattern "Deployment complete"
-            severity "info"
-            action "open-url"
-            url "http://localhost:3000"
-        }
-        {
-            name "security-alert"
-            pattern "SECURITY WARNING"
-            severity "error"
-            action "notify"
-        }
-    ]
-}
+The session server's checks recognize builds, test runs, and compiler errors whether or not a window is attached. A failed check raises a notification. See [Checks](./checks.md).
+
+To decide whether a program waits for input, the session server uses the terminal's screen and cursor, not a watch rule.
+
+## Posting Notices
+
+An agent or script posts a notice with `bctl notice post`. The notice appears in the Inbox.
+
+```bash
+bctl notice post --title "Build complete"
 ```
 
-### Watch Rule Syntax
+Run `bctl notice --help` for posting options and the commands to list, withdraw or wait for notices.
 
-```kdl
-watch-rule "rule-name" {
-    // Regex pattern to match (required)
-    pattern "match pattern"
+## Notification Severities
 
-    // Severity level (default: info)
-    severity "info" | "success" | "warning" | "error"
+Notifications have four severities:
 
-    // Action to take (default: notify)
-    action "notify" | "widget" | "command" | "open-url" | "pipe"
+- `info`
+- `success`
+- `warning`
+- `error`
 
-    // Optional: Widget to display
-    widget "CustomWidget"
+## Notification Settings
 
-    // Optional: Command to run
-    command "echo 'matched'"
+**Settings > General > Notifications** provides two options:
 
-    // Optional: URL to open
-    url "https://..."
-
-    // Optional: Pipe output to command
-    pipe-to "command --args"
-
-    // Optional: Timeout in seconds
-    timeout 30
-
-    // Optional: Only match on stderr
-    stderr false
-
-    // Optional: Repeat matching
-    repeat false
-}
-```
-
-## Pipe Routing
-
-Route command output to different handlers based on patterns.
-
-### Pipe Configuration
-
-```kdl
-notifications {
-    pipes [
-        {
-            name "log-output"
-            pattern "^\\[LOG\\]"
-            output "file"
-            destination "~/logs/app.log"
-        }
-        {
-            name "error-stream"
-            pattern "ERROR|WARN"
-            output "filter"
-            filter { severity: "error" }
-        }
-        {
-            name "json-data"
-            pattern "^\\{"
-            output "parse"
-            format "json"
-        }
-    ]
-}
-```
-
-### Using Pipes
-
-```powershell
-# Command with piped output
-Invoke-Command | Out-BeaglePipe -Name "log-output"
-```
-
-## Notification Types
-
-| Type | Icon | Sound | Description |
-|------|------|-------|-------------|
-| `info` | ℹ️ | None | General information |
-| `success` | ✅ | Soft ding | Successful operations |
-| `warning` | ⚠️ | Alert | Potential issues |
-| `error` | ❌ | Error | Errors and failures |
-| `inputRequired` | ⌨️ | Prompt | Requires user input |
-
-## Managing Notifications
-
-### Toast Notifications
-
-Toast notifications appear in the corner:
-
-```powershell
-# Show toast
-Show-BeagleToast -Message "Build complete" -Severity "success" -Duration 5000
-
-# Show with action
-Show-BeagleToast -Message "Server ready" -Action "Connect" -Url "http://localhost:3000"
-```
-
-### Notification Center
-
-Click the bell icon to open the notification center:
-
-- View all notifications
-- Mark as read/dismiss
-- Filter by type
-- Clear history
-
-### Notification Settings
-
-```kdl
-notifications {
-    enabled true
-    sound true
-    toasts true
-    center true
-
-    // Quiet hours (no notifications)
-    quiet-hours {
-        enabled true
-        start "22:00"
-        end "08:00"
-    }
-
-    // Do not disturb modes
-    focus-mode true  // Silence during focus
-    presentation true // Silence during presentation
-}
-```
-
-## Watch Rule Engine
-
-### How It Works
-
-```
-┌─────────────────────────────────────────────────────┐
-│ Watch Rule Engine                                   │
-├─────────────────────────────────────────────────────┤
-│  1. Receive command output stream                   │
-│           ↓                                          │
-│  2. Buffer output (configurable buffer size)        │
-│           ↓                                          │
-│  3. Match against watch rules (regex)              │
-│           ↓                                          │
-│  4. Execute rule action                            │
-│           ↓                                          │
-│  5. Continue or stop based on rule settings        │
-└─────────────────────────────────────────────────────┘
-```
-
-### Performance
-
-- **Buffer Size**: Configurable per rule (default: 4096 bytes)
-- **Matching**: Optimized regex engine
-- **Concurrent Rules**: All rules match in parallel
-
-## Troubleshooting
-
-### Notifications Not Triggering
-
-```powershell
-# List loaded watch rules
-Get-BeagleWatchRules
-
-# Test pattern matching
-Test-BeagleWatchRule -Pattern "error" -Input "error occurred"
-
-# Enable debug logging
-Set-BeagleLogLevel -Level "debug"
-```
-
-### False Positives
-
-```powershell
-# Adjust pattern sensitivity
-Edit-BeagleWatchRule -Name "my-rule" -Pattern "more specific pattern"
-```
+- **Sound when something needs you**: Plays a short chime when a terminal or agent starts waiting on you while you are on another tab or window. Off by default.
+- **Agent diagnostics**: Reports how long an agent has been silent while it owes a reply. Off by default.

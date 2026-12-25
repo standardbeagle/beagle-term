@@ -33,6 +33,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// used to be parseable lines. For a pipe the ring is the transcript, replayed on attach.
     /// </summary>
     private readonly PtyOutputPump _pump;
+    private readonly TerminalAnswerWriter? _answers;
+
+    /// <summary>See <see cref="TerminalAnswerWriter.UnderWay"/>.</summary>
+    internal int AnswersUnderWay => _answers?.UnderWay ?? 0;
 
     /// <summary>Id of the client currently holding this process, or null when detached.</summary>
     public string? AttachedClientId => _pump.AttachedClientId;
@@ -46,14 +50,24 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     public string? LiveHolderId => _pump.Client is { IsLiveHolder: true } holder ? holder.Id : null;
 
+    /// <summary>What <see cref="OwnershipGuard"/> is asked with (<see cref="PtyOutputPump.GuardedBy"/>).</summary>
+    public string? GuardedBy => _pump.GuardedBy;
+
+    /// <summary>The same as <see cref="LiveHolderId"/> reads the holder (<see cref="PtyOutputPump.LiveGuardedBy"/>).</summary>
+    public string? LiveGuardedBy => _pump.LiveGuardedBy;
+
     private CancellationTokenSource? _readCts;
     private Task? _readTask;
     private int _disposed;
     private int _exitConfirmed;
     private int _closes;
+    private volatile bool _toldToEnd;
 
     /// <summary>Someone closed or killed this process, so nobody comes back for its last screen (<see cref="EndedScreens"/>).</summary>
     internal bool Closed => Volatile.Read(ref _closes) != 0;
+
+    /// <summary>This server ended it, whoever asked: how it ended says nothing about its run (<see cref="RunOutcome.FromStoppedExit"/>).</summary>
+    internal bool Stopped => _toldToEnd || Closed;
 
     /// <summary>A stop names this process and may take a while to come to it (<see cref="ClosingMarks"/>).</summary>
     internal void MarkClosing() => Interlocked.Increment(ref _closes);
@@ -102,7 +116,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// False when the code this process exited with is a placeholder, not its program's (an adopted
     /// terminal whose status this daemon could not collect — <see cref="IExitStatusKnowledge"/>).
     /// </summary>
-    internal bool ExitCodeKnown => _connection is not IExitStatusKnowledge k || k.ExitCodeKnown;
+    internal bool ExitCodeKnown => !NeverRan && (_connection is not IExitStatusKnowledge k || k.ExitCodeKnown);
+
+    /// <summary>Why the exit code is not known: this system tells it to nobody after a live upgrade, or it was lost some other way.</summary>
+    internal string UnknownExitCause => _connection is LiveUpgrade.AdoptedPtyConnection && LiveUpgrade.ExitTrial.SystemCannotTell
+        ? RunOutcome.UntoldAfterUpdate : RunOutcome.ExitUnknown;
     public bool IsRunning => Model.State == ProcessModelState.Running;
 
     /// <summary>
@@ -285,6 +303,31 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_activityLock) _reportedCwd ??= new OscSignals.CwdReport(path, host);
     }
 
+    /// <summary>The shell said it is in another directory. Called under the output lock: it may only set something going.</summary>
+    internal Action? FolderChanged { get; set; }
+
+    /// <summary>The command line of a program running in front of this terminal's shell.</summary>
+    /// <param name="Partial">It is one part of what the user typed (<c>a | b</c>): run alone it would do something else.</param>
+    internal sealed record FrontProgram(IReadOnlyList<string> Argv, bool Partial);
+
+    /// <summary>
+    /// What this terminal's shell is running in front of the user, or null: at its prompt, or where the host cannot say
+    /// (macOS). Its command line can hold a secret. Reads the process table: never call it under the output lock.
+    /// </summary>
+    internal FrontProgram? ProgramInFront()
+    {
+        if (!_pump.HasScreen || Model.Pid is not (> 0 and var root) || ProgramPid is not { } shell) return null;
+        // Without a foreground group (Windows) a program the shell left in the background looks the same as one in front.
+        if (_foreground is null && ShellPrompt() == ShellPromptState.AtPrompt) return null;
+        if ((_foreground is { } owners ? owners.Leader() : CwdReader.ForegroundChildOf(root)) is not { } front || front == root || front == shell) return null;
+        var siblings = ProcessTable().Count(p => p.ParentPid == shell && p.Pid != front
+            && (_foreground is null ? !IsConsoleHost(p.Name) : PtyScreenOwners.ReadStat(p.Pid)?.Group == front));
+        // The group outlives its leader: `a | b` after a has ended is b, and nobody can say what a was.
+        return CwdReader.ArgvOf(front) is { Count: > 0 } argv ? new(argv, siblings > 0) : null;
+
+        static bool IsConsoleHost(string name) => name.StartsWith("conhost", StringComparison.OrdinalIgnoreCase) || name.StartsWith("OpenConsole", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>A process's directory as this host's reader says, or null.</summary>
     internal static string? ProcCwd(int? pid) => pid is > 0 ? ProcessCwd.Platform.CwdOf(pid.Value) : null;
 
@@ -293,6 +336,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// replace that cuts it off does not start it again by itself (<see cref="Shutdown.ShutdownLedger"/>).
     /// </summary>
     public bool RunOnce { get; set; }
+
+    /// <summary>
+    /// Its starter asked for it to be run again after a stop or update cut it off (<c>process.spawn {rerun}</c>,
+    /// <c>bctl op start --rerun</c>). Nothing else that is a command is (<see cref="Shutdown.ComesBack"/>).
+    /// </summary>
+    public bool Rerun { get; set; }
 
     /// <summary>
     /// An operation's spawn as it was asked (<c>bctl op start</c>, <c>run_command</c>: <c>launch: "operation"</c>), kept
@@ -439,7 +488,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void RecordLocked(string state, bool stated = false)
     {
         if (_handedState == state) return;
-        Volatile.Write(ref _handedState, state);
+        lock (_answeredBy)
+        {
+            if (state == ActivityClassifier.NeedsInput)
+            {
+                _asks++;
+                _answered = 0;
+                _answeredBy.Clear();
+            }
+            Volatile.Write(ref _handedState, state);
+        }
         _activityChanges = new(_activityChanges.All + 1, _activityChanges.Stated + (stated ? 1 : 0));
         SignalActivityChange();
     }
@@ -1239,9 +1297,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal sealed record StopAccount(int? WakeUps, bool? Asked, DateTime At);
 
     /// <summary>The agent's Stop account in force and what its hooks say still runs (<see cref="Backlog.BacklogSlotRule"/>).</summary>
-    internal (StopAccount? Stop, int Subtasks) RestAccount
+    internal (StopAccount? Stop, int Subtasks, int Subagents) RestAccount
     {
-        get { lock (_activityLock) return (_stopAccount, _work.ToolCount + _work.SubagentCount); }
+        get { lock (_activityLock) return (_stopAccount, _work.ToolCount + _work.SubagentCount, _work.SubagentCount); }
     }
 
     /// <summary>
@@ -1608,13 +1666,24 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // Which secrets it starts with (SPEC §5.5/§8.2): names only, for the key badge and the
         // "still running with the old value" list. Forgotten on exit and dispose.
         // A read-only terminal has no environment, so it holds no secret.
-        SecretNames = hasScreen && connection is not FeedConnection ? Secrets.SecretUsage.AutoNamesNow() : [];
+        // An agent's terminal says which it was not given, so a missing variable has a reason on the tile.
+        // A command's terminal in the PowerShell runspace has the runspace's environment, `auto` secrets included.
+        var agent = connection is not CommandTerminal && Secrets.AgentStart.Agent(model.Command, model.Args) is not null;
+        SecretNames = hasScreen && connection is not FeedConnection ? Secrets.SecretUsage.AutoNamesNow(agent: agent) : [];
+        SecretsWithheld = agent && hasScreen && connection is not FeedConnection ? Secrets.SecretUsage.WithheldNamesNow() : [];
         Secrets.SecretUsage.Process.Track(id, SecretNames, new DateTimeOffset(DateTime.SpecifyKind(model.StartedAt, DateTimeKind.Utc)));
         if (hasScreen && connection is not FeedConnection) Unread = new UnreadTyping();
         if (hasScreen)
         {
             _pump.OscObserver = OnOsc;
             _pump.ResetObserver = OnFullReset;
+            // A read-only terminal has no program that reads.
+            if (connection is not FeedConnection)
+                _pump.Answer = (_answers = new TerminalAnswerWriter($"Process {id}", bytes =>
+                {
+                    if (Model.State == ProcessModelState.Exited) return;
+                    lock (_inputWriteLock) WriteLocked(bytes, typist: null);
+                })).Write;
             // Nested alternate screens stack only for genuine nesting, which needs to know who is
             // drawing (Terminal.AltScreenStack.cs); null where that cannot be known.
             _pump.ScreenOwners = _foreground = PtyScreenOwners.For(connection);
@@ -1786,28 +1855,39 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal ClaudeStreamWatcher? StreamWatcher { get; set; }
 
     /// <summary>
-    /// Sends <paramref name="line"/> to <paramref name="clients"/> on this process's ordered notification chain — the
-    /// one <c>process.turn</c> rides — so it keeps its place among this process's turn announcements. Dropped once
-    /// the process is disposed.
+    /// Sends <paramref name="line"/> to <paramref name="holder"/> on this process's ordered notification chain — the
+    /// one <c>process.turn</c> rides — so it keeps its place among this process's turn announcements. With
+    /// <paramref name="aheadOfOutput"/> it also goes ahead of all output delivered from here on. The
+    /// <paramref name="onlookers"/> (the other windows) are told in the same order, and nobody waits for them: one that does
+    /// not read keeps neither the holder's notices nor its output back. Dropped once the process is disposed.
     /// </summary>
-    internal void SendOrdered(string line, IReadOnlyList<ServerClient> clients)
+    internal void SendOrdered(string line, ServerClient? holder, IReadOnlyList<ServerClient> onlookers, bool aheadOfOutput = false)
     {
-        if (clients.Count == 0) return;
         lock (_turnChainLock)
         {
             if (_turnChainClosed) return;
+            var holds = aheadOfOutput && holder is not null;
+            if (holds) _pump.HoldForNotice();
             _turnChain = _turnChain.ContinueWith(
                     async _ =>
                     {
-                        foreach (var client in clients)
+                        try
                         {
-                            try { await client.WriteLineAsync(line, CancellationToken.None).ConfigureAwait(false); }
-                            catch (Exception ex) { ServerLog.Log($"Process {Id} notification not delivered: {ex.Message}"); }
+                            // Started here, so each client gets its lines in the chain's order, and bounded by its own write budget.
+                            foreach (var client in onlookers) _ = SendNoticeAsync(client, line);
+                            if (holder is not null) await SendNoticeAsync(holder, line).ConfigureAwait(false);
                         }
+                        finally { if (holds) _pump.NoticeSent(); }
                     },
                     CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default)
                 .Unwrap();
         }
+    }
+
+    private async Task SendNoticeAsync(ServerClient client, string line)
+    {
+        try { await client.WriteLineAsync(line, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) { ServerLog.Log($"Process {Id} notification not delivered: {ex.Message}"); }
     }
 
     // ── What the program says about itself, in-band (see OscSignals) ───────────────────────
@@ -1857,11 +1937,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     // Read on the next activity push (ProcessRpcHandler.CurrentCwdOf), never resolved here: this runs
                     // under the output lock, and checking the path touches the disk.
                     // A shell's own report of a new directory is a visit for the smart cd (behind this lock: queued).
-                    if (_reportedCwd?.Path != cwd.Path && (cwd.Host is not { Length: > 0 } reportHost || ProcessCwd.IsThisHost(reportHost)))
+                    var moved = _reportedCwd?.Path != cwd.Path;
+                    if (moved && (cwd.Host is not { Length: > 0 } reportHost || ProcessCwd.IsThisHost(reportHost)))
                         SmartCd.SmartCdEngine.Current?.NoteVisit(cwd.Path);
                     _reportedCwd = cwd;
                     _reportedCwdSeq++;
                     _reportedCwdAt = DateTime.UtcNow;
+                    if (moved) FolderChanged?.Invoke();
                     break;
                 case OscSignals.Progress p:
                     _progress = p.State == "clear" ? null : (p.State, p.Percent);
@@ -2022,8 +2104,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 CurrentInferredLocked());
     }
 
-    // The summarizer's last guess (StateSummary). Kept until replaced; shown only while it is the newest word.
-    private StateSummary.InferredStatus? _inferred;
+    // The summarizer's last guess (StateSummary), and AnswersRead before its screen was read. Kept until replaced; shown
+    // only while it is the newest word.
+    private (StateSummary.InferredStatus Guess, long Answers)? _inferred;
 
     /// <summary>
     /// When the program last said what it is doing — its newest program-status record, RPC report or lifecycle hook —
@@ -2044,15 +2127,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return at;
     }
 
-    /// <summary>The guess, while nothing the program said is newer than the screen it was made from.</summary>
+    /// <summary>
+    /// The guess, while nothing the program said is newer than the screen it was made from. A guessed question also ends
+    /// with a key that can answer it, whether that came before the model's answer or after.
+    /// </summary>
     private StateSummary.InferredStatus? CurrentInferredLocked() =>
-        _inferred is { } g && (OwnWordAtLocked() is not { } said || g.At > said) ? g : null;
+        _inferred is not var (guess, answers) || OwnWordAtLocked() is { } said && guess.At <= said
+            || guess.State == StateSummary.InferredStatus.NeedsInput && AnswersReadLocked > answers ? null : guess;
 
     /// <summary>Takes a guess for this terminal. False (and nothing kept) once it has exited.</summary>
-    internal bool SetInferredStatus(StateSummary.InferredStatus guess)
+    /// <param name="guess">What the model made of the screen.</param>
+    /// <param name="answers"><see cref="AnswersRead"/> as it was before that screen was read.</param>
+    internal bool SetInferredStatus(StateSummary.InferredStatus guess, long answers)
     {
         if (Model.State == ProcessModelState.Exited) return false;
-        lock (_activityLock) _inferred = guess;
+        lock (_activityLock) _inferred = (guess, answers);
         NudgeActivity();
         return true;
     }
@@ -2149,16 +2238,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (continued) store.Continue(TranscriptKind, Model.Id, header, []);
         else store.Begin(TranscriptKind, Model.Id, header);
         _transcripts = store;
+        // Where this process's stream begins in the file, which may hold an earlier one's.
+        if (_connection is PtyHost.HostPtyConnection) _streamMarked = store.AppendMarkAsync(TranscriptKind, Model.Id, PtyHost.PipeStreamMark.Of(0));
         if (!continued) _pump.Stored = MirrorToTranscript;
     }
+
+    /// <summary>The first mark of this process's stream on its way into the transcript. Until it is there no crash note names the chat.</summary>
+    private Task _streamMarked = Task.CompletedTask;
 
     /// <summary>
     /// One stored chunk into the transcript as a base64 line. Enqueue only — the store's writer
     /// does the I/O, so a slow disk never stalls the ring. Fed with what the RING kept, never the
     /// read buffer: the ring's copy has had the daemon's leased secrets replaced.
     /// </summary>
-    private void MirrorToTranscript(ReadOnlySpan<byte> bytes) =>
-        _transcripts?.AppendBase64(TranscriptKind, Model.Id, bytes);
+    private void MirrorToTranscript(ReadOnlySpan<byte> bytes, long? through) =>
+        _transcripts?.AppendBase64(TranscriptKind, Model.Id, bytes, through is { } at ? PtyHost.PipeStreamMark.Of(at) : null);
 
     /// <summary>
     /// A <c>/claude</c> chat coming back from a terminal (D8): the conversation so far — the previous chat process's
@@ -2261,6 +2355,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The resume command this terminal's programs have recorded, or null: what names its conversation.</summary>
     internal ResumeCommand? CurrentResume => _resume?.Current;
 
+    /// <summary>
+    /// The conversation the daemon found for this terminal's agent, where no program reported one. Not kept where
+    /// nothing is (no transcript store).
+    /// </summary>
+    internal void RecordResume(ResumeCommand command) => _resume?.Synthesize(command);
+
     /// <summary>The process that reported <see cref="CurrentResume"/> (verified by the tracker), or null when none did.</summary>
     internal ProcIdentity? CurrentResumeOwner => _resume?.CurrentOwner;
 
@@ -2304,7 +2404,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <param name="client">
     /// The initial holder, or null to start reading with nobody attached — used when the spawn
     /// reply could not be delivered, so the process must not be bound to a client that never
-    /// learned its id. Output then buffers into the ring until someone attaches.
+    /// learned its id. Output then buffers into the ring until someone attaches. Whoever has attached
+    /// already (it is in the list before this) stays the holder, whatever is given here.
     /// </param>
     /// <param name="holdsSeed"><paramref name="client"/> already shows what the ring was seeded with.</param>
     public void AttachAndStartReading(ServerClient? client, bool holdsSeed = false)
@@ -2340,6 +2441,64 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         ProcessTokens.Started(Model.Id);
         SettleEarlierExit();
         _readTask = ReadOutputAsync(_readCts.Token);
+        if (_pump.HasScreen && Volatile.Read(ref _start) == StartOpen)
+            _startCheck = StartClock.CreateTimer(CallbackGuard.ForTimer("terminal start check", m => ServerLog.Log(m), CheckStarted),
+                null, ProgramNeverRan.Limit, Timeout.InfiniteTimeSpan);
+    }
+
+    // How the start turned out: the program's end or the check that it never ran, whichever comes first, for good.
+    private const int StartOpen = 0, StartEnded = 1, StartNeverRan = 2;
+    private int _start;
+    // Calling a start failed, or freezing the terminal to hand it over: never both.
+    private readonly Lock _startOrFreeze = new();
+    private bool _startSuspect;
+    private ITimer? _startCheck;
+
+    /// <summary>The clock the start check goes by (tests).</summary>
+    internal TimeProvider StartClock { get; set; } = TimeProvider.System;
+
+    /// <summary>Whether the program was never started (<see cref="ProgramNeverRan.Is"/>); a seam for tests.</summary>
+    internal Func<Porta.Pty.IPtyConnection, bool> NeverRanProbe { get; set; } = ProgramNeverRan.Is;
+
+    /// <summary>It was ended because its program never started: its exit is no program's.</summary>
+    internal bool NeverRan => Volatile.Read(ref _start) == StartNeverRan;
+
+    /// <summary>
+    /// <see cref="ProgramNeverRan.Limit"/> after the start, once, or twice when it looks stuck: a program that has not started by now is ended and reported as
+    /// a failed start (tests/Statewalk/models/checked/start-never-ran.kdl). One that starts between the last look and the kill is
+    /// ended too: it did not start in time, and that is what is said.
+    /// </summary>
+    private void CheckStarted()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _start) != StartOpen) return;
+        if (IsFrozen)
+        {
+            // Being handed to another daemon, which does not judge it. If that is called off, this one does.
+            _startCheck?.Change(TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+            return;
+        }
+        if (!NeverRanProbe(_connection)) return;
+        // The job-control parent makes copies of itself as well when its program ends, for a moment: only one that is still
+        // there a second later is a start that got stuck.
+        if (!_startSuspect)
+        {
+            _startSuspect = true;
+            _startCheck?.Change(TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+            return;
+        }
+        lock (_startOrFreeze)
+        {
+            if (IsFrozen)
+            {
+                _startCheck?.Change(TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+                return;
+            }
+            if (Interlocked.CompareExchange(ref _start, StartNeverRan, StartOpen) != StartOpen) return;
+        }
+        ServerLog.Log($"process {Id}: {CommandLog.Program(Model.Command)} (pid {Model.Pid}) never started; ending it");
+        PtyTermination.Terminate(_connection, TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(1));
+        // A process that waits for a drive in the kernel cannot be killed, and its end may never come. The terminal's does.
+        OnExited(-1);
     }
 
     /// <summary>
@@ -2366,10 +2525,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             if (!_answeredQuestions.Take(name)) return null;
         }
+        if (!_pump.TakesReply(name)) return null; // the daemon has answered it (TerminalQuestions)
         var written = false;
         try
         {
-            var outcome = WriteInputUnless(null, base64Data, fromUser, typist);
+            var outcome = WriteInputUnless(null, base64Data, fromUser, typist, named: true);
             written = outcome is null;
             return outcome;
         }
@@ -2381,6 +2541,42 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     private readonly AnsweredQuestions _answeredQuestions = new();
 
+    /// <summary>The questions so far, and who has typed how many answering keys since the last one began (<see cref="TypingPlace"/>).</summary>
+    private readonly Dictionary<string, long> _answeredBy = new(StringComparer.Ordinal);
+    private long _asks, _answered;
+
+    private void ObserveKeys(ReadOnlySpan<byte> bytes, bool fromUser, string? typist)
+    {
+        lock (_answeredBy)
+        {
+            var before = Draft.AnswerSeq;
+            if (fromUser) Draft.ObserveUser(bytes);
+            else Draft.ObserveOther(bytes);
+            var answers = Draft.AnswerSeq - before;
+            _answered += answers;
+            if (typist is null || answers == 0) return;
+            // Forgotten, a block's own keys count as another's: it is asked, and nothing goes astray.
+            if (_answeredBy.Count >= TypedKeys.MaxTypists && !_answeredBy.ContainsKey(typist)) _answeredBy.Clear();
+            _answeredBy[typist] = _answeredBy.GetValueOrDefault(typist) + answers;
+        }
+    }
+
+    /// <summary>
+    /// The question <paramref name="typist"/> is typing at, another one once anybody else has answered it. It stays theirs when
+    /// their own keys end it: they arrive in order, and the rest of a word belongs with its first letter. The count is mixed, or it
+    /// would tell how long somebody's password was.
+    /// </summary>
+    private string AsksNow(string? typist)
+    {
+        lock (_answeredBy)
+        {
+            var asks = _handedState == ActivityClassifier.NeedsInput;
+            if (typist is null) return asks ? "asks" : "runs";
+            var own = _answeredBy.GetValueOrDefault(typist);
+            return asks || (_asks > 0 && own > 0 && own == _answered) ? $"asks{HashCode.Combine(_asks, _answered - own):x}" : "runs";
+        }
+    }
+
     /// <summary>Inputs between their first byte and the <see cref="Draft"/> knowing of them.</summary>
     private int _inputsUnderWay;
 
@@ -2390,14 +2586,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal InputOutcome? WriteInputUnless(Func<InputOutcome?> refuse, string base64Data) => WriteInputUnless(refuse, base64Data, false, null);
 
-    private InputOutcome? WriteInputUnless(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist)
+    private InputOutcome? WriteInputUnless(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist, bool named = false)
     {
         Interlocked.Increment(ref _inputsUnderWay);
-        try { return WriteCounted(refuse, base64Data, fromUser, typist); }
+        try { return WriteCounted(refuse, base64Data, fromUser, typist, named); }
         finally { Interlocked.Decrement(ref _inputsUnderWay); }
     }
 
-    private InputOutcome? WriteCounted(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist)
+    private InputOutcome? WriteCounted(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist, bool named)
     {
         byte[] bytes;
         try { bytes = DecodeInput(base64Data); }
@@ -2406,6 +2602,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             RefuseTyping(typist, base64Data);
             throw;
         }
+        if (!named) _pump.NoteTyped(bytes);
         // What was in force before the key: a question the program asks in reply to it is a new one, and stays.
         var (reported, records) = ReportedNow();
         var at = StatusClock.GetUtcNow().UtcDateTime;
@@ -2426,13 +2623,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var (answers, interrupts) = (Draft.AnswerSeq, Draft.InterruptSeq);
         if (!fromUser)
         {
-            Draft.ObserveOther(bytes);
+            ObserveKeys(bytes, fromUser: false, typist);
             if (Draft.InterruptSeq != interrupts) _pump.StopWaitingForBacklog();
             SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
             return partly;
         }
         var before = Draft.UserInputSeq;
-        Draft.ObserveUser(bytes);
+        ObserveKeys(bytes, fromUser: true, typist);
         if (Draft.InterruptSeq != interrupts) _pump.StopWaitingForBacklog();
         SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
         if (Draft.UserInputSeq == before || UserTyped is not { } typed) return partly;
@@ -2508,6 +2705,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal AnsweredPrompt? AnsweredPrompt { get => Volatile.Read(ref _answeredPrompt); set => Volatile.Write(ref _answeredPrompt, value); }
     private AnsweredPrompt? _answeredPrompt;
 
+    /// <summary>
+    /// The arrow a refused press left behind, while nothing shows that the program has read it. No press types anything until it
+    /// is gone (<c>process.answerPrompt</c>); a press sets it, holding the terminal's lock for typed input, and
+    /// <see cref="ForgetArrow"/> clears it. A live upgrade hands it over.
+    /// </summary>
+    internal UnseenArrow? UnseenArrow { get => Volatile.Read(ref _unseenArrow); set => Interlocked.Exchange(ref _unseenArrow, value); }
+    private UnseenArrow? _unseenArrow;
+    /// <summary>The program has read <paramref name="arrow"/>; one typed since stays.</summary>
+    internal void ForgetArrow(UnseenArrow arrow) => Interlocked.CompareExchange(ref _unseenArrow, null, arrow);
+
     /// <summary>Test seam: a draft tracker on a fake clock.</summary>
     internal void UseDraftForTest(UserDraft draft) => Draft = draft;
 
@@ -2566,6 +2773,162 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal UnreadTyping? Unread { get; }
 
+    /// <summary>The numbered keys this terminal has taken.</summary>
+    internal TypedKeys TypedKeys { get; } = new();
+
+    /// <summary>The terminal block whose current line began at the shell's proven prompt, and has been letters only since.</summary>
+    private string? _lineAtPrompt;
+    private string? _lineBegunBy;
+    /// <summary>Lines that have ended, whoever ended them: a proof begun before the last end is not one.</summary>
+    private long _linesEnded;
+    private readonly Lock _line = new();
+
+    /// <summary>An Enter ends the line, and any other key that acts may.</summary>
+    private void EndLine()
+    {
+        lock (_line)
+        {
+            _linesEnded++;
+            _lineBegunBy = _lineAtPrompt = null;
+        }
+    }
+
+    /// <summary>Which of them its program has shown (<see cref="TypedEcho"/>).</summary>
+    internal TypedEchoWatch TypedEcho => _typedEcho ?? Interlocked.CompareExchange(ref _typedEcho, new(Id, new Typing(this), StatusClock), null) ?? _typedEcho!;
+    private TypedEchoWatch? _typedEcho;
+
+    /// <summary>Test seam: how many typed bytes the program has not read, instead of the kernel's word.</summary>
+    internal Func<int?>? UnreadReader { get; set; }
+
+    private sealed class Typing(ManagedProcess process) : ITypedTerminal
+    {
+        public TypingField? Field() => process.TypingFieldNow();
+        public int? Unread() => process.UnreadNow();
+        public bool EchoesItself() => UnreadTerminal.Mode(process._connection) is { Visible: true } or { HidesLine: true } || !process.IsRunning;
+        public string Shows() => process.TypingShows(process.LineIsProven(process._lineBegunBy));
+        public string? Place(string? typist) => process.TypingPlace(typist);
+        public Task TellAsync(string notification) =>
+            process._pump.Client is { } client ? client.WriteLineAsync(notification, CancellationToken.None) : Task.CompletedTask;
+    }
+
+    private int? UnreadNow() => UnreadReader is { } read ? read() : UnreadTerminal.Unread(_connection);
+
+    /// <summary>
+    /// The shell is at its prompt, and nothing typed is on its way to it: behind an Enter it has not answered yet, the prompt on
+    /// the screen is an old one, and what follows may go to a program that asks for a password.
+    /// </summary>
+    private bool AtPromptNow() =>
+        !TypedEcho.ActsPending && UnreadNow() is 0 && ReadsLineEditor() && ShellPrompt() == ShellPromptState.AtPrompt
+        && !RowAboveMentionsSecret();
+
+    /// <summary>
+    /// "Enter your token" in the row above, and what looks like a prompt under it: a <c>read -e</c> of the shell's own may draw one.
+    /// Not where the shell itself marked its prompt.
+    /// </summary>
+    private bool RowAboveMentionsSecret() =>
+        Volatile.Read(ref _promptMark) != Draft.LineSeq
+        && _pump.TryScreenTailAndCursor(2, 2000).Tail?.Split('\n') is { Length: > 1 } rows && ActivityClassifier.MentionsSecret(rows[0]);
+
+    private TypingField? TypingFieldNow() =>
+        DetectedAgent is { } agent && _pump.TryTypingField(agent) is { } box ? box
+            : ReadsLineEditor() ? _pump.TryTypingField(agent: null) : null;
+
+    /// <summary>Before <paramref name="name"/> is written: whether a line it begins, begins at the shell's own prompt.</summary>
+    internal void BeforeTypedKey(TypedName name, ReadOnlySpan<byte> bytes)
+    {
+        var typist = name.Typist;
+        long ended;
+        bool begins;
+        lock (_line) (ended, begins) = (_linesEnded, _lineBegunBy != typist);
+        if (begins)
+        {
+            var proven = AtPromptNow();
+            lock (_line) (_lineBegunBy, _lineAtPrompt) = (typist, proven && ended == _linesEnded ? typist : null);
+        }
+        // The shell may have read an Enter, and started a program, before the write returns.
+        if (bytes.IndexOfAnyInRange((byte)0, (byte)0x1f) >= 0) EndLine();
+        TypedEcho.Typed(name, bytes);
+    }
+
+    /// <summary>
+    /// After it was written: what the terminal shows of what is typed next. <c>shown</c> only while the shell itself is reading a
+    /// command line begun at its proven prompt, and has not just left a letter out; <c>box</c> in the message box of an agent whose box BeagleTerm knows, with no word for a
+    /// secret near it, once that box has shown a typed letter; <c>other</c> in any other box; <c>hidden</c> while it asks for a secret; else <c>unknown</c>, always so where
+    /// the kernel cannot be asked (Windows, macOS). A line that ended may have started anything, a password prompt too.
+    /// </summary>
+    internal string AfterTypedKey(string typist) => TypingShows(LineIsProven(typist));
+
+    /// <summary>What is typed now goes to the shell's own command line: one begun at its prompt, or the prompt with nothing typed at it.</summary>
+    private bool LineIsProven(string? typist)
+    {
+        string? begunBy, atPrompt;
+        lock (_line) (begunBy, atPrompt) = (_lineBegunBy, _lineAtPrompt);
+        return begunBy is null ? AtPromptNow() : atPrompt is not null && atPrompt == typist;
+    }
+
+    /// <summary>The same with no key typed: at a prompt with nothing on its line, or with the line <paramref name="typist"/> has begun there.</summary>
+    internal string TypingShowsNow(string? typist) => TypingShows((typist is not null && LineIsProven(typist)) || AtPromptNow());
+
+    /// <summary>And where.</summary>
+    internal TypingPoint? TypingPointNow(string shows) => TypingPoint.Of(shows, TypingFieldNow());
+
+    private string TypingShows(bool atPrompt)
+    {
+        var mode = UnreadTerminal.Mode(_connection);
+        if (mode.HidesLine || ShowsSecretPrompt()) return "hidden";
+        // An Enter the program has not answered: what comes next may go to whatever it starts.
+        if (TypedEcho.ActsPending || (!TypedEcho.Pending && UnreadNow() > 0)) return "unknown";
+        if (atPrompt && ReadsLineEditor() && !TypedEcho.LineHides && TypingFieldNow() is not null) return "shown";
+        // An agent's message box: it has shown letters typed before, and no question stands in its place. Any other box may be for a secret.
+        var field = TypingFieldNow();
+        if (field is { Box: true, Message: false }) return "other";
+        if (!mode.Visible && _lastClassified?.State != ActivityClassifier.NeedsInput && TypedEcho.BoxShows(field)) return "box";
+        // It shows something else for them: unlike a box that is only half drawn, that takes back the letters already in the window.
+        return TypedEcho.BoxDiffers ? "other" : "unknown";
+    }
+
+    /// <summary>The kernel's word that the shell is in front with its line editor on.</summary>
+    private bool ReadsLineEditor() =>
+        ShellTtyReader(ProgramPid ?? 0) is { Readable: true, OwnForeground: true, Canonical: false, Echo: false, MapsEnter: false };
+
+    /// <summary>Test seam: which program is in front, instead of the kernel's word.</summary>
+    internal Func<int?>? ForegroundReader { get; set; }
+
+    /// <summary>
+    /// What a key typed now would go to: the program in front, and whether it is asking something. Null where that cannot be told.
+    /// Keys that waited are typed only into the place they were meant for. For a <paramref name="typist"/> it also says which question.
+    /// </summary>
+    internal string? TypingPlace(string? typist = null)
+    {
+        if (!IsRunning || (ForegroundReader is { } read ? read() : _foreground?.Leader()) is not { } leader) return null;
+        // As it is reported, not as the screen reads: an agent may state its questions itself.
+        var asks = ShowsSecretPrompt() ? "secret" : AsksNow(typist);
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{leader}.{asks}");
+    }
+
+    /// <summary>
+    /// Whether a key meant for <paramref name="meant"/> may be typed now. A question is only reported once it has stood for a moment;
+    /// one that is on the screen already keeps the key back too.
+    /// </summary>
+    internal bool IsStillAt(string meant, string typist)
+    {
+        // Nobody has looked since this daemon took the terminal over.
+        if (HandedState is null) CurrentActivity(StatusClock.GetUtcNow().UtcDateTime);
+        // Read before the place: a question reported in between then changes the place or is found on the screen.
+        var reported = HandedState == ActivityClassifier.NeedsInput;
+        return TypingPlace(typist) == meant && (reported || !AsksUnreported());
+    }
+
+    private bool AsksUnreported()
+    {
+        if (!_pump.HasScreen) return false;
+        lock (_activityLock)
+            if (SpokenLocked(_pump.LastOutputAt, settle: false).Verdict?.State == ActivityClassifier.NeedsInput) return true;
+        // Outside the lock, as in CurrentActivity.
+        var (tail, cursorLine) = _pump.TryScreenTailAndCursor(ActivityClassifier.ScreenLinesRead, ActivityClassifier.ScreenCharsRead);
+        return MatchPrompt(EffectiveProgram(StatusClock.GetUtcNow().UtcDateTime), tail, cursorLine).State == ActivityClassifier.NeedsInput;
+    }
+
     /// <summary>Keys for a program that has ended. What is not base64 is nobody's typing.</summary>
     private void RefuseTyping(string typist, string base64Data)
     {
@@ -2581,6 +2944,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     private void WriteLocked(byte[] bytes, string? typist)
     {
+        // What a terminal says by itself ends no line. A window's numbered key has ended its own already (BeforeTypedKey).
+        var acts = TypedEchoWatch.Acts(bytes);
+        if (acts) EndLine();
+        if (typist is null) _typedEcho?.TypedByAnother(acts);
         if (_typingClosed)
         {
             if (typist is not null) Unread?.Refused(typist, bytes);
@@ -2631,6 +2998,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     private void CloseTyping(bool released)
     {
+        _typedEcho?.End();
         if (Unread is not { } unread) return;
         // A write to a terminal nobody holds fails at once, so the lock is free; never let the exit wait for it.
         var locked = Monitor.TryEnter(_inputWriteLock, TimeSpan.FromSeconds(1));
@@ -2699,9 +3067,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <param name="closed">Someone closed it; false when it only ends because its parent is gone.</param>
     public Task<PtyTermination.Outcome> TerminateAsync(bool closed = true)
     {
+        if (closed) Interlocked.Increment(ref _closes);
+        EndHeldReadIfClosed();
         if (Model.State == ProcessModelState.Exited)
             return Task.FromResult(PtyTermination.Outcome.Exited);
-        if (closed) Interlocked.Increment(ref _closes);
+        _toldToEnd = true;
         // A stopped parent holds the polite SIGHUP until it is continued, which would turn closing a
         // suspended terminal into the full grace and a hard kill. Continued, it hands the job the
         // terminal and then dies of the hangup, which reaches the job as well.
@@ -2720,6 +3090,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>What a Windows shell's terminal is called, its computer included (<c>WindowsShellCommand.TitleOf</c>); null for any other.</summary>
     internal string? ShellTitle { get; init; }
+
+    /// <summary>
+    /// Its command line as <see cref="TerminalNaming.CommandLine"/> writes it. Fixed at the start, so it is put together
+    /// once: an agent started with its whole prompt as an argument has one of many kilobytes, read every second.
+    /// </summary>
+    internal string CommandLine => _commandLine ??= TerminalNaming.CommandLine(Model.Command, Model.Args);
+    private string? _commandLine;
 
     /// <summary>The screen can hold more than this start printed: something was written to it, or a screen was restored.</summary>
     private volatile bool _screenHoldsMore;
@@ -2855,6 +3232,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     internal static readonly TimeSpan KillGrace = TimeSpan.FromSeconds(2);
     internal static readonly TimeSpan KillHardWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>Its program is over: seen to exit, or confirmed by a stop, which is known before the exit is noted.</summary>
+    internal bool HasEnded => Volatile.Read(ref _exitConfirmed) != 0 || Model.State == ProcessModelState.Exited;
 
     /// <summary>Explicit shutdown requires a transport-confirmed exit, not best-effort disposal.</summary>
     public async Task StopAsync(CancellationToken cancellationToken)
@@ -3026,7 +3406,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// order it the same way.
     /// </para>
     /// </summary>
-    public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null, CellPixelSize? cell = null)
+    /// <param name="onClaimed">
+    /// What the caller records about its holder, run with the claim, under the pump's lock: another window's claim, or the
+    /// program's end, comes before both or after both.
+    /// </param>
+    public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null, CellPixelSize? cell = null,
+        Action? onClaimed = null)
     {
         // A program that has ended is still attached to while its last output is on its way: the window that comes back in
         // that moment gets the rest and then the end. After that there is nothing to hold (EndedScreens has the screen).
@@ -3036,9 +3421,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // process is still held, and gating the holder check on Running let a second client
         // claim it without naming the holder.
         if (!_pump.TryClaim(client, takeover, holdForPaint: true,
-                admit: () => Model.State == ProcessModelState.Running
-                    || (Model.State == ProcessModelState.Exited && !_pump.Ended && Volatile.Read(ref _disposed) == 0)
-                    || ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running),
+                admit: () =>
+                {
+                    if (Model.State != ProcessModelState.Running
+                        && !(Model.State == ProcessModelState.Exited && !_pump.Ended && Volatile.Read(ref _disposed) == 0)
+                        && !ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running))
+                        return false;
+                    onClaimed?.Invoke();
+                    return true;
+                },
                 out var displaced))
         {
             return false;
@@ -3090,6 +3481,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var buffer = new byte[ReadBufferBytes];
         // The stream itself ended: every program that held the terminal has closed it.
         var released = false;
+        // False once nobody will ask for what is left: it was closed while its output waited for secrets.
+        var wanted = true;
         // Bare ReadAsync ignores ct on Porta.Pty's blocking FileStream (dotnet/runtime#85560); CancellablePtyRead bounds
         // the await. Dispose() Kills+disposes _connection, closing the master fd so the orphaned read unblocks.
         // A connection whose reads honour the token is read directly: a cancel can then only land before a read, never
@@ -3104,7 +3497,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
         try
         {
-            while (!cancellationToken.IsCancellationRequested)
+            if (_unreadBefore is { Count: > 0 } secrets)
+            {
+                wanted = await WaitForSecretsAsync(secrets, cancellationToken).ConfigureAwait(false);
+                if (wanted) _unreadBefore = null;
+            }
+            while (wanted && !cancellationToken.IsCancellationRequested)
             {
                 int bytesRead;
                 try
@@ -3120,7 +3518,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 catch (ObjectDisposedException) { break; }
                 catch (IOException) { released = true; break; }
 
-                if (hosted?.TakeLost() is > 0 and var lost) _pump.OutputMissing(lost);
+                if (hosted?.TakeLost() is > 0 and var lost)
+                {
+                    lock (_chunkLock)
+                    {
+                        _pump.OutputMissing(lost);
+                        // Unless the readers know what is behind the gap already.
+                        if (!_pump.HasScreen && hosted.Consumed - bytesRead > _readThrough) LosePlaceInStream();
+                    }
+                }
                 if (bytesRead == 0) { released = true; break; }
 
                 if (OpeningQuery is { } opening)
@@ -3136,22 +3542,19 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
                 // Every chunk goes through the ring (and the screen), then is drained to the
                 // attached client, if any — see PtyOutputPump.
-                var seq = _pump.Append(buffer, bytesRead, hosted?.Consumed ?? 0);
-                // Before the delivery, which may wait for the window: what the host waits for is this.
-                hosted?.Stored();
-                // OSC 7577 frames from the raw bytes (a report split across reads still frames), and
-                // never the ring's copy: it is not shown, kept or sent anywhere.
-                _resume?.Feed(buffer.AsSpan(0, bytesRead));
-                Unread?.Output(buffer.AsSpan(0, bytesRead));
-                // A /claude pipes chat: its init line names the conversation the resume record resumes.
-                _claudeInit?.Feed(buffer.AsSpan(0, bytesRead));
-                // ...and its prompt queue's facts (a permission prompt, the init a resume is proven by).
-                StreamWatcher?.Feed(buffer.AsSpan(0, bytesRead));
-                // After the append, so the tick it asks for sees this chunk's LastOutputAt.
-                NudgeIfAwaitingAnswer();
-                // B11: a pipes process's lines are judged for a /claude turn's end, here, on the
-                // loop's own buffer and outside the ring's lock.
-                FeedTurnLines(buffer.AsSpan(0, bytesRead), seq);
+                // One step to a crash note (CheckpointPipeState): the chunk is in the ring AND has been judged, or neither.
+                lock (_chunkLock)
+                {
+                    var seq = _pump.Append(buffer, bytesRead, hosted?.Consumed ?? 0);
+                    // Before the delivery, which may wait for the window: what the host waits for is this.
+                    hosted?.Stored();
+                    // What the readers knew when the last session server crashed is not read to them twice.
+                    var alreadyRead = hosted is null || _readThrough == 0 ? 0
+                        : (int)Math.Clamp(_readThrough - (hosted.Consumed - bytesRead), 0, bytesRead);
+                    if (alreadyRead < bytesRead) ReadToReaders(buffer.AsSpan(alreadyRead, bytesRead - alreadyRead), seq);
+                }
+                // Before the delivery: the window takes its own copy of a letter away before the program's arrives.
+                if (_typedEcho is { } typed) await typed.OutputAsync();
                 // The transcript is fed by the pump (Stored), with the bytes the ring kept.
                 await _pump.DeliverAsync();
             }
@@ -3185,6 +3588,97 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
     }
 
+    /// <summary>One chunk to everything that reads what this process says, under <see cref="_chunkLock"/> and outside the ring's lock.</summary>
+    private void ReadToReaders(ReadOnlySpan<byte> chunk, long seq)
+    {
+        // OSC 7577 frames from the raw bytes (a report split across reads still frames), and
+        // never the ring's copy: it is not shown, kept or sent anywhere.
+        _resume?.Feed(chunk);
+        Unread?.Output(chunk);
+        // A /claude pipes chat: its init line names the conversation the resume record resumes.
+        _claudeInit?.Feed(chunk);
+        // ...and its prompt queue's facts (a permission prompt, the init a resume is proven by).
+        StreamWatcher?.Feed(chunk);
+        // After the append, so the tick it asks for sees this chunk's LastOutputAt.
+        NudgeIfAwaitingAnswer();
+        // B11: a pipes process's lines are judged for a /claude turn's end, here, on the
+        // loop's own buffer and outside the ring's lock.
+        FeedTurnLines(chunk, seq);
+    }
+
+    /// <summary>
+    /// Output is missing here. The line protocol's readers begin at the next line: what they hold and what follows are parts
+    /// of two different ones. The end of a turn may have been in between.
+    /// </summary>
+    private void LosePlaceInStream()
+    {
+        _claudeInit?.LosePlace();
+        StreamWatcher?.LosePlace();
+        _atLineStart = false;
+        if (_assembler is null) return;
+        _assembler = new ResultLineAssembler(startMidStream: true);
+        if (_turns is { } turns && _turnSink is { } sink) turns.MarkUncertain(sink);
+    }
+
+    /// <summary>The stream up to here is known to the readers, though the transcript has less of it (<see cref="RestorePipeState"/>).</summary>
+    private long _readThrough;
+    /// <summary>Chunks the transcript has and the readers have not: given to them before the first read.</summary>
+    private List<RingChunk>? _toReaders;
+    private bool _placeLost;
+    /// <summary>Secrets the last server replaced in this output. Nothing is read before this one can.</summary>
+    private volatile IReadOnlyList<string>? _unreadBefore;
+
+    /// <summary>How long a chat waits for its secrets before the user is told, and between the looks whether somebody would see it.</summary>
+    internal static TimeSpan SecretsNoticeAfter { get; set; } = TimeSpan.FromSeconds(20);
+
+    /// <summary>Told when this process's output waits for secrets this server does not hold (names), and with null when it goes on.</summary>
+    internal Action<ManagedProcess, IReadOnlyList<string>?>? WaitsForSecrets { get; set; }
+
+    /// <summary>
+    /// The output not read yet is raw, and the values the last server replaced in it are not known here: a daemon keeps none
+    /// on disk, and a remote one is lent them by the window. Read now, they would go into the transcript. So it waits;
+    /// the program does too, for a minute once the host's buffer is full (<c>RingRoom</c>). Then the oldest of it is given up,
+    /// and said to be missing. False when someone closed the process and it has ended (<see cref="EndHeldReadIfClosed"/>):
+    /// its transcript goes with it, so nothing may be read and nobody waits for it.
+    /// </summary>
+    private async Task<bool> WaitForSecretsAsync(IReadOnlyList<string> names, CancellationToken ct)
+    {
+        var ready = Secrets.SecretLeaseCache.Process.CanReplaceAsync(names, ct);
+        if (!ready.IsCompleted) ServerLog.Log($"Process {Id}: its output waits for {names.Count} secret(s) this server does not hold yet");
+        var hosted = _connection as PtyHost.HostPtyConnection;
+        var told = false;
+        try
+        {
+            if (hosted is not null) hosted.ReadingWaits = true;
+            while (!ready.IsCompleted && await Task.WhenAny(ready, _closedAndEnded.Task, Task.Delay(SecretsNoticeAfter, ct)).ConfigureAwait(false) != ready)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (_closedAndEnded.Task.IsCompleted) return false;
+                if (told || _pump.Client is null) continue; // with no window there is nobody to lend them, or to tell
+                told = true;
+                WaitsForSecrets?.Invoke(this, names);
+            }
+            await ready.ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            if (hosted is not null) hosted.ReadingWaits = false;
+            if (told) WaitsForSecrets?.Invoke(this, null);
+        }
+    }
+
+    private readonly TaskCompletionSource _closedAndEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// Closed by someone, and its program has ended: a read that waits for secrets ends, or the exit would never be reported.
+    /// A program that ended by itself is read once they come: its last words may matter to somebody.
+    /// </summary>
+    private void EndHeldReadIfClosed()
+    {
+        if (Closed && Model.State == ProcessModelState.Exited) _closedAndEnded.TrySetResult();
+    }
+
     /// <summary>The window takes what is left, and only then hears of the end.</summary>
     private async Task EndThenReportAsync(int exitCode)
     {
@@ -3198,6 +3692,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>The secret names this process was started with (empty for none).</summary>
     public IReadOnlyList<string> SecretNames { get; }
+
+    /// <summary>The <c>auto</c> secrets this terminal was started without, because it was started as an agent (names only).</summary>
+    public IReadOnlyList<string> SecretsWithheld { get; init; }
 
     // ── Live upgrade (docs/design/live-upgrade.md) ──────────────────────────────────────────
 
@@ -3215,6 +3712,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>Whether its read loop is frozen for a handover.</summary>
     internal bool IsFrozen => Volatile.Read(ref _frozen) == 1;
 
+    private int _typedRecordMoves;
+
+    /// <summary>
+    /// The record of the numbered keys taken (<see cref="TypedKeys"/>) is on its way to the next session server: none is written here.
+    /// Over as soon as the hand-over is called off, also when the read loop cannot be started again.
+    /// </summary>
+    internal bool TypedRecordMoves => Volatile.Read(ref _typedRecordMoves) == 1;
+
     /// <summary>
     /// Stops reading the PTY without ending anything: the read loop is cancelled and awaited, so no
     /// byte is read after this returns true, and what was read is on the screen. Only a connection
@@ -3225,7 +3730,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal async Task<bool> FreezeAsync(TimeSpan timeout)
     {
         if (!_connection.SupportsCancellableRead || _readTask is null || Volatile.Read(ref _disposed) == 1) return false;
-        Volatile.Write(ref _frozen, 1);
+        lock (_startOrFreeze)
+        {
+            if (NeverRan) return false; // it is being ended, which is not for another daemon to finish
+            Volatile.Write(ref _typedRecordMoves, 1);
+            Volatile.Write(ref _frozen, 1);
+        }
         _readCts?.Cancel();
         var task = _readTask;
         return await Task.WhenAny(task, Task.Delay(timeout)).ConfigureAwait(false) == task;
@@ -3234,6 +3744,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>Undoes <see cref="FreezeAsync"/>: the read loop starts again from where it stopped.</summary>
     internal async Task ThawAsync()
     {
+        Volatile.Write(ref _typedRecordMoves, 0);
         if (Volatile.Read(ref _frozen) == 0) return;
         if (_readTask is { } previous)
         {
@@ -3386,6 +3897,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 Draft = Draft.ForHandover(),
                 Suspended = IsSuspended,
                 Unread = _unreadAnswers is { } unread ? new LiveUpgrade.HandedUnread(Math.Max(0, Draft.AnswerSeq - unread.ReadThrough), unread.At) : null,
+                Arrow = UnseenArrow is { } arrow ? new LiveUpgrade.HandedArrow(arrow.Fingerprint, arrow.From, arrow.OutputAt) : null,
             };
             return activity.IsEmpty ? null : activity;
         }
@@ -3400,6 +3912,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         if (state is null) return;
         _pump.RestoreLastOutputAt(state.LastOutputAt);
+        if (state.Arrow is { Fingerprint: not null } arrow) UnseenArrow = new UnseenArrow(arrow.Fingerprint, arrow.From, arrow.OutputAt);
         lock (_activityLock)
         {
             if (state.Lifecycle is { } lc && !string.IsNullOrEmpty(lc.State))
@@ -3450,7 +3963,46 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         if (_pump.HasScreen) throw new InvalidOperationException("Only a pipes process has line-protocol state");
         var (ring, lastOutput) = _pump.RingForHandover();
+        return PipeStateWith(ring, lastOutput) with { ReadThrough = _readThrough };
+    }
+
+    /// <summary>Held by the read loop while it takes one chunk in, and by a crash note while it reads what the chunks left.</summary>
+    private readonly object _chunkLock = new();
+
+    /// <summary>
+    /// A RUNNING pipes process's state for a crash note, with the offset in the PTY host's stream it is exact for. The ring
+    /// goes as its counts only: its chunks are in the transcript, each with the offset it ends at
+    /// (<see cref="PtyHost.PipeStreamMark"/>). The file may be behind this offset or ahead of it when the server crashes; the
+    /// next one reads the two apart. Null when there is no transcript to come back from, or a secret's possible start is
+    /// held back this instant.
+    /// </summary>
+    internal (LiveUpgrade.HandedPipeState State, long Offset)? CheckpointPipeState()
+    {
+        if (_pump.HasScreen || _transcripts is not { } store) return null;
+        lock (_chunkLock)
+        {
+            if (_pump.CheckpointPipe() is not { } now) return null;
+            if (!_streamMarked.IsCompletedSuccessfully)
+            {
+                if (_streamMarked.IsFaulted) _streamMarked = store.AppendMarkAsync(TranscriptKind, Model.Id, PtyHost.PipeStreamMark.Of(now.Offset));
+                return null;
+            }
+            return (PipeStateWith(now.Counts, now.LastOutputAt), Math.Max(now.Offset, _readThrough));
+        }
+    }
+
+    /// <summary>Whether <paramref name="offset"/> is still where <see cref="CheckpointPipeState"/> would be: nothing was read since.</summary>
+    internal bool StandsAt(long offset)
+    {
+        lock (_chunkLock) return _pump.CheckpointPipe() is { } now && Math.Max(now.Offset, _readThrough) == offset;
+    }
+
+    private LiveUpgrade.HandedPipeState PipeStateWith(RingHandover ring, DateTime? lastOutput)
+    {
         var assembler = _assembler?.ExportForHandover();
+        var watcher = StreamWatcher?.ExportForHandover();
+        var secrets = Secrets.SecretLeaseCache.Process.Snapshot().Select(l => l.Name).Concat(_unreadBefore ?? [])
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
         return new LiveUpgrade.HandedPipeState
         {
             Ring = ring,
@@ -3464,6 +4016,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             ClaudeArgv = _claudeArgv,
             ClaudeCwd = _claudeCwd,
             TranscriptBound = _transcripts is not null,
+            WatcherTail = watcher is { } w ? Convert.ToBase64String(w.Tail) : null,
+            WatcherDiscarding = watcher?.Discarding ?? false,
+            Secrets = secrets.Count > 0 ? secrets : null,
         };
     }
 
@@ -3497,20 +4052,42 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             _transcripts = transcripts;
             _pump.Stored = MirrorToTranscript;
         }
+        _unreadBefore = state.Secrets;
+        _readThrough = state.ReadThrough;
+        _placeLost = state.AtUnknownPlace;
+        if (state.Unread is { } first && state.Ring is { } held) _toReaders = held.Chunks[first..];
+        if (state.LeftOut > 0) _pump.OutputMissing(state.LeftOut, through: (_connection as PtyHost.HostPtyConnection)?.Consumed);
+    }
+
+    /// <summary>
+    /// What the transcript holds behind the state this process was restored with goes to its readers: once they are all
+    /// wired, and before the first read.
+    /// </summary>
+    internal void ReadStoredToReaders()
+    {
+        lock (_chunkLock)
+        {
+            if (_placeLost) LosePlaceInStream();
+            foreach (var chunk in _toReaders ?? []) ReadToReaders(Convert.FromBase64String(chunk.Data), chunk.Seq);
+            _toReaders = null;
+        }
     }
 
     /// <summary>The cell size the donor's window last reported, without a resize (the PTY already has it).</summary>
     internal void RestoreCellSize(CellPixelSize cell) => _cell = cell;
 
-    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => OnExited(e.ExitCode);
+    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => OnExited(UnheardExit.Of(e));
 
     /// <summary>Its program has ended. Runs twice when the event comes as the missed exit is found; the second changes nothing.</summary>
     private void OnExited(int exitCode)
     {
         Secrets.SecretUsage.Process.Forget(Model.Id);
+        Interlocked.CompareExchange(ref _start, StartEnded, StartOpen);
+        _startCheck?.Dispose();
         var readEnded = _exit.OnExitEvent(exitCode);
         Model.ExitCode = exitCode;
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
+        EndHeldReadIfClosed();
         SignalActivityChange();
         _pump.ProgramEnded();
         // The output may never end by itself (a Windows pseudoconsole keeps it open), so from now on its silence ends it.
@@ -3559,6 +4136,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         Secrets.SecretUsage.Process.Forget(Model.Id);
         _resume?.Dispose();
+        _startCheck?.Dispose();
 
         _readCts?.Cancel();
         _connection.ProcessExited -= OnProcessExited;

@@ -49,6 +49,8 @@ public sealed class BacklogSourcesTests : IDisposable
         public Task RenewalDone = Task.CompletedTask;
         /// <summary>A release waits for this before it is done.</summary>
         public Task Releasing = Task.CompletedTask;
+        /// <summary>A release was asked for.</summary>
+        public readonly TaskCompletionSource ReleaseAsked = new(TaskCreationOptions.RunContinuationsAsynchronously);
         /// <summary>A claim is granted, and its answer waits for this.</summary>
         public Task ClaimAnswered = Task.CompletedTask;
         /// <summary>What happens on the host while a renewal is under way.</summary>
@@ -115,6 +117,7 @@ public sealed class BacklogSourcesTests : IDisposable
         public async Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, BacklogLease lease, string why, CancellationToken ct)
         {
             Note("release " + reference);
+            ReleaseAsked.TrySetResult();
             await Releasing.WaitAsync(ct);
             Leases.Remove(reference);
             lock (Released) Released.Add((reference, why));
@@ -437,6 +440,123 @@ public sealed class BacklogSourcesTests : IDisposable
 
         Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
         Assert.Contains("removed", _fake.Released[0].Why);
+    }
+
+    /// <summary>
+    /// A renewal pass is giving the queued item's lease back when its source is removed, and is answered before the removal is
+    /// through. The other orders of an item's end are driven by tests/Statewalk/models/backlog-lease-end-race.kdl.
+    /// </summary>
+    [Fact]
+    public async Task RemovingTheSourceOfAnItemBeingGivenBack_GivesItBackOnce()
+    {
+        var (service, sources) = NewBacklog();
+        service.SetPaused(null, true);
+        var src = AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        service.Store.Put(Only(service, "T-1") with
+        {
+            Lease = new BacklogLease("beagleterm@box/T-1", null, null, 120, _time.GetUtcNow().UtcDateTime, null, BacklogLease.Held),
+        });
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _fake.Releasing = answer.Task;
+        await sources.RenewAsync(CancellationToken.None);
+        await _fake.ReleaseAsked.Task.WaitAsync(TestTimeouts.Hang);
+        bool? answered = null;
+        service.Removed = _ =>
+        {
+            answer.SetResult();
+            answered = sources.EndingsSettled().Wait(TestTimeouts.Hang);
+        };
+
+        Assert.True(sources.Remove(src.Id).Removed);
+        await sources.EndingsSettled();
+
+        Assert.True(answered);
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
+    }
+
+    /// <summary>The release waits for a renewal under way, and by then the source it needs is out of the store.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // its item was taken out before it, while its agent worked
+    public async Task RemovingTheSourceBeforeItWasTold_StillGivesTheTaskBack(bool itemFirst)
+    {
+        var (service, sources) = NewBacklog();
+        var src = AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        var renewed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _fake.RenewalDone = renewed.Task;
+        _time.Advance(TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(1));
+        var renewal = sources.RenewAsync(CancellationToken.None);
+        Assert.Equal(1, _fake.Count("renew"));
+        if (itemFirst) Assert.Equal(BacklogService.Outcome.Done, service.Remove(Only(service, "T-1").Id));
+        else service.OnExited(Only(service, "T-1").ProcessId!, 1);
+
+        Assert.True(sources.Remove(src.Id).Removed);
+        renewed.SetResult();
+        await renewal;
+        await sources.EndingsSettled();
+
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
+    }
+
+    /// <summary>The tracker could not be told, and the item that would have been told again is removed at that moment.</summary>
+    [Fact]
+    public async Task RemovingAnItemAsItsReleaseFails_StillGivesTheTaskBack()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        var removed = BacklogService.Outcome.NotFound;
+        service.Changed = item =>
+        {
+            if (item.Lease?.Note?.Contains("told again soon", StringComparison.Ordinal) != true) return;
+            service.Changed = null;
+            _fake.Reachable = true;
+            removed = service.Remove(item.Id);
+        };
+        _fake.Reachable = false;
+
+        service.OnExited(Only(service, "T-1").ProcessId!, 1);
+        await sources.EndingsSettled();
+
+        Assert.Equal(BacklogService.Outcome.Done, removed);
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
+    }
+
+    /// <summary>Started again while its lease is being given back; that is through before the start gets to its claim, which somebody else has won.</summary>
+    [Fact]
+    public async Task AStartThatWaitedForItsOldLease_DoesNotGiveItBackAgain()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _fake.Releasing = answer.Task;
+        service.OnExited(Only(service, "T-1").ProcessId!, 1);
+        await _fake.ReleaseAsked.Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(BacklogService.Outcome.Done, service.Retry(Only(service, "T-1").Id).Outcome);
+        bool? answered = null;
+        service.Changed = item =>
+        {
+            if (item.State != BacklogStates.Starting || !answer.TrySetResult()) return;
+            answered = sources.EndingsSettled().Wait(TestTimeouts.Hang);
+        };
+        _fake.NextClaim = new SourceClaim.Taken("someone else holds it");
+
+        await service.TickAsync(CancellationToken.None);
+        await sources.EndingsSettled();
+
+        Assert.True(answered);
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
+        Assert.Empty(service.List());
     }
 
     [Fact]

@@ -8,7 +8,9 @@
  */
 import { resolveActivityState, type ActivityState } from './activity-state';
 import { readWhy } from './activity-why';
+import { hostLabelOf } from './host-name';
 import { readPrompt } from './prompt-answer';
+import { checkStateWords } from './checks';
 import { windowKeyOf } from './rail-projects';
 import type {
   CheckState, DaemonProjectState, ProjectCheckRun, ProjectCheckTrend, ProjectChecks, ProjectCounts, ProjectFeature,
@@ -24,7 +26,7 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
 const DAEMON_STATES = new Set<string>(['needs-input', 'working', 'idle', 'unknown']);
 const state = (v: unknown): DaemonProjectState => (typeof v === 'string' && DAEMON_STATES.has(v) ? (v as DaemonProjectState) : 'unknown');
-const CHECK_STATES = new Set<string>(['running', 'passed', 'failed', 'cancelled']);
+const CHECK_STATES = new Set<string>(['running', 'passed', 'failed', 'cancelled', 'cut-off']);
 const checkState = (v: unknown): CheckState => (typeof v === 'string' && CHECK_STATES.has(v) ? (v as CheckState) : 'cancelled');
 const ports = (v: unknown): number[] => arr(v).filter((p): p is number => typeof p === 'number' && Number.isInteger(p));
 const strings = (v: unknown): string[] => arr(v).filter((s): s is string => typeof s === 'string');
@@ -176,19 +178,30 @@ const sumOrNull = (xs: Array<number | null>) => { const v = xs.filter((x): x is 
  * host, so one repository's hosts merge; a repo or folder key stays its host's). Counts and times add up,
  * lists concatenate with each row tagged by its host, recent runs interleave newest first. Ordered the
  * way the daemon orders its own: needs-you first, then by agents, terminals, name.
+ * A computer connected twice (by its alias and by its address) answers twice from one daemon: the first counts. A key
+ * of the second connection's own stays, since its terminals open the project by it.
  */
 export function mergeProjects(hosts: ProjectSummaryHost[]): ProjectView[] {
   const byKey = new Map<string, ProjectView>();
+  const counted = new Set<string>();
   for (const host of hosts) {
+    const daemon = host.summary?.daemonInstanceId;
     for (const p of host.summary?.projects ?? []) {
       const key = windowKeyOf(p.key, host.hostKey);
+      if (daemon) {
+        if (counted.has(`${daemon}|${key}`)) continue;
+        counted.add(`${daemon}|${key}`);
+      }
       const tag = { hostKey: host.hostKey, hostLabel: host.label };
       const prior = byKey.get(key);
       const part = { ...tag, summary: p };
+      const recent = p.checks.recent.map((r) => ({ ...r, ...tag }));
+      const trends = p.checks.trends.map((t) => ({ ...t, ...tag }));
+      const flaky = p.checks.flaky.map((f) => ({ ...f, ...tag }));
       if (!prior) {
         byKey.set(key, {
           key, name: p.name, kind: p.kind, state: p.state, parts: [part], timing: p.timing, counts: p.counts, resources: p.resources,
-          terminals: p.terminals.map((t) => ({ ...t, ...tag })), checks: p.checks,
+          terminals: p.terminals.map((t) => ({ ...t, ...tag })), checks: { recent, trends, flaky },
           features: p.features.map((f) => ({ ...f, ...tag })), turns: p.turns.map((t) => ({ ...t, ...tag })),
           promptsShown: host.summary?.promptsShown ?? false
         });
@@ -221,9 +234,9 @@ export function mergeProjects(hosts: ProjectSummaryHost[]): ProjectView[] {
         features: [...prior.features, ...p.features.map((f) => ({ ...f, ...tag }))],
         turns: [...prior.turns, ...p.turns.map((t) => ({ ...t, ...tag }))].sort((a, b) => b.promptAtMs - a.promptAtMs),
         checks: {
-          recent: [...prior.checks.recent, ...p.checks.recent].sort((a, b) => b.startedAtMs - a.startedAtMs).slice(0, 10),
-          trends: [...prior.checks.trends, ...p.checks.trends],
-          flaky: [...prior.checks.flaky, ...p.checks.flaky].sort((a, b) => b.failures - a.failures)
+          recent: [...prior.checks.recent, ...recent].sort((a, b) => b.startedAtMs - a.startedAtMs).slice(0, 10),
+          trends: [...prior.checks.trends, ...trends],
+          flaky: [...prior.checks.flaky, ...flaky].sort((a, b) => b.failures - a.failures)
         },
         promptsShown: prior.promptsShown && (host.summary?.promptsShown ?? false)
       });
@@ -297,6 +310,15 @@ export function countsWithSharedRead(view: Pick<ProjectView, 'key' | 'counts' | 
   return { ...view.counts, unreadNotices: shared.unreadCount(view.key) };
 }
 
+/** The view with the parts of `hostKeys` only, its sums and lists made again from those; null when none of them has a part. */
+export function onlyHosts(view: ProjectView, hostKeys: string[]): ProjectView | null {
+  const kept = view.parts.filter((p) => hostKeys.includes(p.hostKey));
+  if (kept.length === view.parts.length) return view;
+  return mergeProjects(kept.map((p) => ({
+    hostKey: p.hostKey, label: p.hostLabel, kind: '', error: null, summary: { at: 0, daemonInstanceId: '', detail: true, promptsShown: view.promptsShown, projects: [p.summary] }
+  })))[0] ?? null;
+}
+
 /** The compact badges of a mini row, in priority order: what needs you, then what runs, then what there is. */
 export interface CountBadge { id: string; text: string; label: string; tone: 'attention' | 'busy' | 'failed' | 'plain' }
 
@@ -336,7 +358,7 @@ export function runText(r: ProjectCheckRun): string {
   const what = `${r.kind}${r.tool ? ` (${r.tool})` : ''}`;
   if (r.state === 'running') return `${what} running`;
   const counted = r.passed + r.failed > 0 ? ` ${r.passed}/${r.passed + r.failed}` : r.errors > 0 ? ` ${r.errors} error${r.errors === 1 ? '' : 's'}` : '';
-  return `${what} ${r.state}${counted}${r.durationMs !== null ? ` · ${durationText(r.durationMs)}` : ''}`;
+  return `${what} ${checkStateWords(r.state)}${counted}${r.durationMs !== null ? ` · ${durationText(r.durationMs)}` : ''}`;
 }
 
 export const TREND_WORD: Record<ProjectCheckTrend['direction'], string> = {
@@ -354,13 +376,13 @@ export interface RunBar { state: CheckState; height: number; title: string }
  * The mini row's sparkline: the project's last runs across every check, oldest first, each a bar coloured by
  * outcome and as tall as its duration (relative to the longest shown; a run with no duration is a stub).
  */
-export function runBars(recentNewestFirst: ProjectCheckRun[], max = 10): RunBar[] {
+export function runBars(recentNewestFirst: Array<ProjectCheckRun & { hostKey?: string; hostLabel?: string }>, max = 10): RunBar[] {
   const runs = recentNewestFirst.slice(0, max).reverse();
   const longest = Math.max(1, ...runs.map((r) => r.durationMs ?? 0));
   return runs.map((r) => ({
     state: r.state,
     height: r.durationMs === null ? 0.25 : Math.max(0.25, r.durationMs / longest),
-    title: runText(r)
+    title: r.hostKey && r.hostKey !== 'local' ? `${runText(r)} · ${hostLabelOf(r.hostKey, r.hostLabel)}` : runText(r)
   }));
 }
 

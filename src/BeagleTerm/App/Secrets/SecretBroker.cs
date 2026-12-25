@@ -1,10 +1,18 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App.Secrets;
+
+/// <summary>
+/// A secret a connected host may have by its scopes and does not have yet, because the user has not said yes to it there.
+/// <paramref name="Denied"/>: they said no; otherwise nobody has answered since <paramref name="Since"/>.
+/// <paramref name="Ask"/> names the last question about it: a new question has a new one.
+/// </summary>
+internal sealed record SecretWaiting(string ConnectionKey, string Name, bool Denied, DateTimeOffset Since, string Ask);
 
 /// <summary>
 /// Lends the user's secrets to every host this window is connected to (docs/design/secrets/SPEC.md
@@ -43,13 +51,23 @@ internal sealed class SecretBroker : IDisposable
     /// <summary>"Deny": (connection key, name), until the app exits.</summary>
     private readonly ConcurrentDictionary<(string Key, string Name), byte> _denied = new(DeniedComparer.Instance);
     /// <summary>Hosts with a question on screen, so a renewal does not ask it twice.</summary>
-    private readonly ConcurrentDictionary<string, byte> _asking = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, object> _asking = new(StringComparer.OrdinalIgnoreCase);
     private readonly Timer _renew;
     private readonly EventSubscriptionTracker _tracker = new();
-    /// <summary>Each remote bridge's subscription to its host's store requests (<see cref="SecretStoreRelay"/>).</summary>
-    private readonly ConcurrentDictionary<ISessionBridge, IDisposable> _watching = new(ReferenceEqualityComparer.Instance);
+    /// <summary>Each remote bridge's subscriptions: its end, and its host's store requests (<see cref="SecretStoreRelay"/>).</summary>
+    private readonly ConcurrentDictionary<ISessionBridge, IDisposable[]> _watching = new(ReferenceEqualityComparer.Instance);
     private readonly SecretStoreRelay? _relay;
+    /// <summary>The local bridges whose <c>secret.vaultChanged</c> is heard.</summary>
+    private readonly ConcurrentDictionary<ISessionBridge, byte> _vaults = new(ReferenceEqualityComparer.Instance);
+    /// <summary>One lend at a time per host: an answer read before a vault change must not arrive after the one read behind it.</summary>
+    private readonly ConditionalWeakTable<ISessionBridge, SemaphoreSlim> _lending = new();
+    /// <summary>Per host, what its last lend held back: the question may be gone from the screen, this stays.</summary>
+    private readonly Dictionary<string, (ISessionBridge Bridge, Dictionary<string, (DateTimeOffset Since, string Ask)> Names)> _waiting = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lock _waitingGate = new();
     private int _disposed;
+
+    /// <summary>Told the whole list each time it may have changed, in order.</summary>
+    internal Action<IReadOnlyList<SecretWaiting>>? WaitingChanged { get; set; }
 
     public SecretBroker(Func<CancellationToken, Task<ISessionBridge>> vaultBridge, ISecretConsentAsker? asker = null)
     {
@@ -83,16 +101,30 @@ internal sealed class SecretBroker : IDisposable
     {
         var key = config.ConnectionKey;
         // A config the local daemon serves (psremote://) rides the local bridge, which is not a host to lend to.
-        if (string.IsNullOrEmpty(key) || config.ServedByLocalDaemon
-            || string.Equals(key, "local", StringComparison.OrdinalIgnoreCase)) return;
+        if (string.IsNullOrEmpty(key)) return;
+        if (config.ServedByLocalDaemon || string.Equals(key, "local", StringComparison.OrdinalIgnoreCase))
+        {
+            // What changed while this bridge was not there was announced to nobody.
+            if (WatchVault(bridge)) _ = RefreshAllAsync();
+            return;
+        }
         if (!_hosts.TryAdd(bridge, key)) return;
+        // Lost or closed, this bridge never comes back: a reconnect is a new one.
+        EventHandler<TransportDisconnectedEventArgs> onLost = (_, _) => Forget(bridge);
+        EventHandler onClosed = (_, _) => Forget(bridge);
+        List<IDisposable> watch =
+        [
+            _tracker.Track(() => bridge.Disconnected += onLost, () => bridge.Disconnected -= onLost),
+            _tracker.Track(() => bridge.Closed += onClosed, () => bridge.Closed -= onClosed),
+        ];
         if (_relay is { } relay)
         {
             EventHandler<WorkspaceNotificationEventArgs> onNotification = (_, e) => relay.OnNotification(bridge, key, e.Method, e.Params);
-            _watching[bridge] = _tracker.Track(
+            watch.Add(_tracker.Track(
                 () => bridge.NotificationReceived += onNotification,
-                () => bridge.NotificationReceived -= onNotification);
+                () => bridge.NotificationReceived -= onNotification));
         }
+        _watching[bridge] = [.. watch];
         LastLend = LendAsync(bridge, key, CancellationToken.None);
     }
 
@@ -100,29 +132,137 @@ internal sealed class SecretBroker : IDisposable
     public Task RefreshAllAsync(CancellationToken ct = default) =>
         LastLend = Task.WhenAll(_hosts.ToArray().Select(h => LendAsync(h.Key, h.Value, ct)));
 
+    /// <summary>
+    /// Hears that the vault changed by another way than this window (<c>bctl secret</c> on this computer), so that the
+    /// hosts follow at once and not at the next renewal.
+    /// </summary>
+    private bool WatchVault(ISessionBridge vault)
+    {
+        if (Volatile.Read(ref _disposed) == 1 || !_vaults.TryAdd(vault, 0)) return false;
+        EventHandler<WorkspaceNotificationEventArgs> onNotification = (_, e) =>
+        {
+            if (e.Method == "secret.vaultChanged") _ = RefreshAllAsync();
+        };
+        _tracker.Track(() => vault.NotificationReceived += onNotification, () => vault.NotificationReceived -= onNotification);
+        return true;
+    }
+
+    /// <summary>Every secret held back from a connected host until the user answers.</summary>
+    internal IReadOnlyList<SecretWaiting> Waiting
+    {
+        get { lock (_waitingGate) return WaitingLocked(); }
+    }
+
+    private List<SecretWaiting> WaitingLocked() =>
+        _waiting.SelectMany(h => h.Value.Names.Select(n => new SecretWaiting(h.Key, n.Key, _denied.ContainsKey((h.Key, n.Key)), n.Value.Since, n.Value.Ask)))
+            .OrderBy(w => w.ConnectionKey, StringComparer.OrdinalIgnoreCase).ThenBy(w => w.Name, StringComparer.Ordinal).ToList();
+
+    /// <summary>Says the list again, for a page that has just opened.</summary>
+    internal void AnnounceWaiting()
+    {
+        // Under the gate, so that an older list is never sent after a newer one. The callback only queues.
+        lock (_waitingGate) WaitingChanged?.Invoke(WaitingLocked());
+    }
+
+    private void SetWaiting(ISessionBridge bridge, string connectionKey, IReadOnlyCollection<string> names)
+    {
+        lock (_waitingGate)
+        {
+            // A lend that answered just as its bridge ended: Forget has been, or will be, here after _hosts lost it.
+            if (!_hosts.ContainsKey(bridge)) return;
+            var before = _waiting.TryGetValue(connectionKey, out var held) ? held.Names : null;
+            if (names.Count == 0) _waiting.Remove(connectionKey);
+            else
+            {
+                var fresh = (DateTimeOffset.UtcNow, Guid.NewGuid().ToString("N"));
+                _waiting[connectionKey] = (bridge, names.ToDictionary(n => n,
+                    n => before is not null && before.TryGetValue(n, out var known) ? known : fresh, StringComparer.Ordinal));
+            }
+        }
+        AnnounceWaiting();
+    }
+
+    /// <summary>A question about these goes on screen: one the user cleared from the Inbox was another.</summary>
+    private void MarkAsked(string connectionKey, IReadOnlyList<string> names)
+    {
+        lock (_waitingGate)
+        {
+            if (!_waiting.TryGetValue(connectionKey, out var held)) return;
+            var ask = Guid.NewGuid().ToString("N");
+            foreach (var name in names)
+                if (held.Names.TryGetValue(name, out var known)) held.Names[name] = (known.Since, ask);
+        }
+        AnnounceWaiting();
+    }
+
+    /// <summary>
+    /// The user wants the question again: about <paramref name="name"/> (also one they denied), or about everything this
+    /// host waits for. Lends nothing by itself. False: the host cannot be reached, so nothing was asked.
+    /// </summary>
+    internal async Task<bool> AskAgainAsync(string connectionKey, string? name, CancellationToken ct = default)
+    {
+        ISessionBridge bridge;
+        lock (_waitingGate)
+        {
+            if (!_waiting.TryGetValue(connectionKey, out var held)) return false;
+            bridge = held.Bridge;
+        }
+        var wasDenied = name is not null && _denied.TryRemove((connectionKey, name), out _);
+        if (await LendAsync(bridge, connectionKey, ct)) return true;
+        // Nothing was asked, so the "no" still stands.
+        if (wasDenied)
+        {
+            _denied[(connectionKey, name!)] = 0;
+            AnnounceWaiting();
+        }
+        return false;
+    }
+
     private readonly record struct Offered(JsonElement Lease, string Name, bool ByWildcard);
 
-    private async Task LendAsync(ISessionBridge bridge, string connectionKey, CancellationToken ct)
+    /// <returns>Whether the host has its new answer.</returns>
+    private async Task<bool> LendAsync(ISessionBridge bridge, string connectionKey, CancellationToken ct)
     {
-        if (Volatile.Read(ref _disposed) == 1) return;
+        if (Volatile.Read(ref _disposed) == 1) return false;
+        var turn = _lending.GetValue(bridge, _ => new SemaphoreSlim(1, 1));
+        await turn.WaitAsync(ct);
         try
         {
-            var vault = await _vault(ct);
-            var answer = await vault.SendRequestAsync("secret.leasesFor", new { connectionKey }, ct);
+            JsonRpcResponse answer;
+            try
+            {
+                var vault = await _vault(ct);
+                // The vault's daemon was replaced, and this lend is the first to see the new one: the other hosts follow too.
+                if (WatchVault(vault))
+                    foreach (var (other, otherKey) in _hosts.ToArray())
+                        if (!ReferenceEquals(other, bridge)) _ = LendAsync(other, otherKey, ct);
+                answer = await vault.SendRequestAsync("secret.leasesFor", new { connectionKey }, ct);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // The vault's daemon is away, not the host: the host stays, and is lent to when the vault is back.
+                DiagnosticLog.Log($"[SecretBroker] the vault did not answer for {connectionKey}: {ex.GetType().Name}");
+                return false;
+            }
             if (answer.Error is { } vaultError)
             {
                 // An older local daemon (MethodNotFound) or no vault on this computer: nothing to lend.
                 DiagnosticLog.Log($"[SecretBroker] no leases for {connectionKey}: {vaultError.Code}");
-                return;
+                return false;
             }
             var offered = Parse(answer.Result);
             var once = _allowedOnce.TryGetValue(bridge, out var o) ? o : null;
             var lendable = new List<JsonElement>();
             var unresolved = new List<string>();
+            var withheld = new List<string>();
             foreach (var offer in offered)
             {
                 if (!offer.ByWildcard || once?.ContainsKey(offer.Name) == true) lendable.Add(offer.Lease);
-                else if (!_denied.ContainsKey((connectionKey, offer.Name))) unresolved.Add(offer.Name);
+                else
+                {
+                    withheld.Add(offer.Name);
+                    if (!_denied.ContainsKey((connectionKey, offer.Name))) unresolved.Add(offer.Name);
+                }
             }
 
             var lent = await bridge.SendRequestAsync("secret.lease", new { leases = lendable, replace = true }, ct);
@@ -130,42 +270,56 @@ internal sealed class SecretBroker : IDisposable
             {
                 // A host running a build from before secrets: it keeps nothing, which is the safe failure.
                 DiagnosticLog.Log($"[SecretBroker] {connectionKey} did not take leases: {hostError.Code}");
-                return;
+                return false;
             }
             DiagnosticLog.Log($"[SecretBroker] lent {lendable.Count} secret(s) to {connectionKey}; {unresolved.Count} await consent");
+            SetWaiting(bridge, connectionKey, withheld);
 
-            if (unresolved.Count > 0 && _asker is not null && _asking.TryAdd(connectionKey, 0))
+            if (unresolved.Count > 0 && _asker is not null && _asking.TryAdd(connectionKey, unresolved))
                 LastConsent = AskAndApplyAsync(bridge, connectionKey, unresolved);
+            return true;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            // A bridge that cannot carry a request is gone; the reconnect that replaces it is
+            // The host's bridge cannot carry a request, so it is gone; the reconnect that replaces it is
             // wired (and lent to) as a new bridge. Never the exception's message: it may quote params.
             Forget(bridge);
             DiagnosticLog.Log($"[SecretBroker] lending to {connectionKey} failed: {ex.GetType().Name}");
+            return false;
+        }
+        finally
+        {
+            turn.Release();
         }
     }
 
     private async Task AskAndApplyAsync(ISessionBridge bridge, string connectionKey, IReadOnlyList<string> names)
     {
+        // Only this question's own mark: once it is released, the next question for the host may hold one.
+        void Answered() => _asking.TryRemove(new KeyValuePair<string, object>(connectionKey, names));
         try
         {
+            MarkAsked(connectionKey, names);
             var answer = await _asker!.AskAsync(connectionKey, names, CancellationToken.None);
             DiagnosticLog.Log($"[SecretBroker] consent for {names.Count} secret(s) on {connectionKey}: {answer}");
             switch (answer)
             {
                 case SecretConsentAnswer.AllowHost:
-                    await AddHostScopeAsync(connectionKey, names);
+                    // The answer is recorded: what the re-lend finds still open for this host is another question. Not when it
+                    // could not be recorded, or the same question would come straight back.
+                    if (await AddHostScopeAsync(connectionKey, names)) Answered();
                     // Policy changed: every connection to this host (and the vault's own `local`) re-lends.
                     await RefreshAllAsync();
                     break;
                 case SecretConsentAnswer.AllowOnce:
                     var once = _allowedOnce.GetOrAdd(bridge, _ => new ConcurrentDictionary<string, byte>(StringComparer.Ordinal));
                     foreach (var name in names) once[name] = 0;
+                    Answered();
                     if (_hosts.ContainsKey(bridge)) await LendAsync(bridge, connectionKey, CancellationToken.None);
                     break;
                 case SecretConsentAnswer.Deny:
                     foreach (var name in names) _denied[(connectionKey, name)] = 0;
+                    AnnounceWaiting();
                     break;
                 case SecretConsentAnswer.NotNow:
                     break;
@@ -177,18 +331,20 @@ internal sealed class SecretBroker : IDisposable
         }
         finally
         {
-            _asking.TryRemove(connectionKey, out _);
+            Answered();
         }
     }
 
     /// <summary>"Allow on this host": each secret gains <c>host:&lt;key&gt;</c>, keeping its other scopes.</summary>
-    private async Task AddHostScopeAsync(string connectionKey, IReadOnlyList<string> names)
+    /// <returns>Whether the vault took it for every one of them.</returns>
+    private async Task<bool> AddHostScopeAsync(string connectionKey, IReadOnlyList<string> names)
     {
         var vault = await _vault(CancellationToken.None);
         var list = await vault.SendRequestAsync("secret.list", new { }, CancellationToken.None);
         if (list.Error is not null || list.Result is not { } result
-            || !result.TryGetProperty("secrets", out var secrets) || secrets.ValueKind != JsonValueKind.Array) return;
+            || !result.TryGetProperty("secrets", out var secrets) || secrets.ValueKind != JsonValueKind.Array) return false;
         var scope = "host:" + connectionKey;
+        var all = true;
         foreach (var secret in secrets.EnumerateArray())
         {
             var name = secret.TryGetProperty("name", out var n) ? n.GetString() : null;
@@ -200,8 +356,12 @@ internal sealed class SecretBroker : IDisposable
             scopes.Add(scope);
             var updated = await vault.SendRequestAsync("secret.update", new { name, scopes }, CancellationToken.None);
             if (updated.Error is { } e)
+            {
+                all = false;
                 DiagnosticLog.Log($"[SecretBroker] could not add a host scope to a secret: {e.Code}");
+            }
         }
+        return all;
     }
 
     private static List<Offered> Parse(JsonElement? result)
@@ -222,8 +382,15 @@ internal sealed class SecretBroker : IDisposable
     private void Forget(ISessionBridge bridge)
     {
         _hosts.TryRemove(bridge, out _);
-        if (_watching.TryRemove(bridge, out var watch)) watch.Dispose();
+        if (_watching.TryRemove(bridge, out var watch)) foreach (var w in watch) w.Dispose();
         _allowedOnce.TryRemove(bridge, out _);
+        bool dropped;
+        lock (_waitingGate)
+        {
+            // A reconnect may have answered for this host already: that list is the newer bridge's.
+            dropped = _waiting.FirstOrDefault(h => ReferenceEquals(h.Value.Bridge, bridge)).Key is { } key && _waiting.Remove(key);
+        }
+        if (dropped) AnnounceWaiting();
     }
 
     public void Dispose()

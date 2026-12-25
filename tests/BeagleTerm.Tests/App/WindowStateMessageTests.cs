@@ -20,4 +20,16 @@ public sealed class WindowStateMessageTests
         Assert.Equal("window:state", doc.RootElement.GetProperty("type").GetString());
         Assert.Equal(minimized, doc.RootElement.GetProperty("payload").GetProperty("minimized").GetBoolean());
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheLockIsAWindowStateThatNamesOnlyTheLock(bool locked)
+    {
+        using var doc = JsonDocument.Parse(AppHost.ScreenLockMessage(locked));
+        Assert.Equal("window:state", doc.RootElement.GetProperty("type").GetString());
+        var fact = Assert.Single(doc.RootElement.GetProperty("payload").EnumerateObject());
+        Assert.Equal("locked", fact.Name);
+        Assert.Equal(locked, fact.Value.GetBoolean());
+    }
 }

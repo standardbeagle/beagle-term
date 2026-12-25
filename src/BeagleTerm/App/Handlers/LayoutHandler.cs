@@ -64,6 +64,7 @@ internal sealed class LayoutHandler : IMessageHandler
     {
         _sender = sender;
         _layout = layout;
+        _queues = new HostQueues(layout.OwnerOf);
         _stopDesktop = stopDesktop;
         _failRestore = failRestore ?? FailRestoreCountFromEnvironment > 0;
         // An injected `true` fails every request (the unit tests assert the error shape, not
@@ -73,7 +74,7 @@ internal sealed class LayoutHandler : IMessageHandler
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("desktop:restore", p => Read(p, HandleRestore));
+        register("desktop:restore", p => _queues.RunRestore(() => HandleRestore(p), Time));
         // desktop:requestLayout is gone: nothing in the frontend sent it, and nothing consumes the
         // desktop:layout broadcast it answered with — every layout mutation is optimistic-local
         // plus a granular command, and a mutation that needs the backend's contents gets an
@@ -82,22 +83,22 @@ internal sealed class LayoutHandler : IMessageHandler
         // One host's desktops, answered even when the host cannot be asked: a host that is down
         // is a status the sidebar greys out, not an error to retry into a spinner.
         // NOT on the layout queue: it reads ANOTHER daemon, and a host that is slow to answer must
-        // not hold up a restore or a layout write behind it (the queue is one global FIFO).
+        // not hold up a restore or a layout write behind it (HostQueues).
         register("desktop:list", HandleList);
         register("process:unplaced", HandleUnplaced);
 
-        register("desktop:create", p => Command("desktop:create", p, HandleCreate));
+        register("desktop:create", p => { var asked = _layout.AskFront(); return Command("desktop:create", p, q => HandleCreate(q, asked)); });
         // Closing a tab DETACHES. It used to delete the desktop, which left its sessions running
         // with nothing pointing at them. `desktop:close` keeps its name because it is what the
         // close affordance does; `desktop:shutdown` is the deliberate act that ends the work.
         register("desktop:close", p => Command("desktop:close", p, HandleDetach));
-        register("desktop:reattach", p => Read(p, HandleReattach));
+        register("desktop:reattach", p => { var asked = _layout.AskFront(); return _queues.Run("desktop:reattach", p, () => HandleReattach(p, asked)); });
         register("desktop:shutdown", HandleShutdownAsync);
         register("desktop:shutdownPreview", HandleShutdownPreviewAsync);
         register("desktop:rename", p => Command("desktop:rename", p, HandleRename));
         register("desktop:setHomeHost", p => Command("desktop:setHomeHost", p, HandleSetHomeHost));
         register("desktop:reorder", p => Command("desktop:reorder", p, HandleReorder));
-        register("desktop:setActive", p => Command("desktop:setActive", p, HandleSetActive));
+        register("desktop:setActive", p => { var asked = _layout.AskFront(); return Command("desktop:setActive", p, q => HandleSetActive(q, asked)); });
 
         register("desktop:addProcess", p => Command("desktop:addProcess", p, HandleAddProcess));
         register("desktop:removeProcess", p => Command("desktop:removeProcess", p, HandleRemoveProcess));
@@ -112,7 +113,7 @@ internal sealed class LayoutHandler : IMessageHandler
         register("desktop:forgetAttachment", p => Command("desktop:forgetAttachment", p, HandleForgetAttachment));
 
         // The pane tab groups: a change for the owner to apply, answered with what it holds then.
-        register("desktop:changePaneTabs", p => Enqueue(() => HandleChangePaneTabsAsync(p)));
+        register("desktop:changePaneTabs", p => _queues.Run("desktop:changePaneTabs", p, () => HandleChangePaneTabsAsync(p)));
 
         // Where a process sits (pane or drawer) and moving it between desktops. Both used to be the
         // window's own business (the dock was a ui:pref); they are the owning daemon's now, so a CLI
@@ -127,7 +128,7 @@ internal sealed class LayoutHandler : IMessageHandler
         foreach (var op in ConsoleOps.All)
         {
             var method = "desktop:" + op;
-            register(method, p => Enqueue(() => HandleConsoleOpAsync(method, op, p)));
+            register(method, p => _queues.Run(method, p, () => HandleConsoleOpAsync(method, op, p)));
         }
     }
 
@@ -235,11 +236,8 @@ internal sealed class LayoutHandler : IMessageHandler
     /// <summary>Allowlisted <c>{method}:error</c> text for a layout write that did not land.</summary>
     internal const string LayoutWriteFailed = "The desktop layout could not be saved";
 
-    private readonly object _queueGate = new();
-    private Task _tail = Task.CompletedTask;
-
     /// <summary>
-    /// Runs layout work OFF the transport read thread, one item at a time, in arrival order.
+    /// Layout work runs OFF the transport read thread, one item at a time and in arrival order for each host.
     ///
     /// <para>
     /// Every one of these is SQLite I/O — a full reload of every desktop, process and attachment,
@@ -248,22 +246,13 @@ internal sealed class LayoutHandler : IMessageHandler
     /// locked by another process (the installed app shares <c>sessions.db</c> by default) held
     /// that thread for the driver's whole busy wait. Merely yielding would reorder them: an
     /// <c>addProcess</c> followed at once by an <c>updateProcess</c> must not have the update find
-    /// no process. Hence one FIFO chain; enqueueing it is all the read thread does.
+    /// no process. Hence a FIFO chain a host; enqueueing it is all the read thread does.
     /// </para>
     /// </summary>
-    private Task Enqueue(Func<Task> work)
-    {
-        lock (_queueGate)
-        {
-            var next = _tail.ContinueWith(_ => work(), CancellationToken.None,
-                TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default).Unwrap();
-            _tail = next;
-            return next;
-        }
-    }
+    private readonly HostQueues _queues;
 
-    /// <summary>A request that answers for itself (restore, reattach), queued behind earlier writes.</summary>
-    private Task Read(JsonElement p, Func<JsonElement, Task> handler) => Enqueue(() => handler(p));
+    /// <summary>The clock a restore waits by, for tests.</summary>
+    internal TimeProvider Time { get; init; } = TimeProvider.System;
 
     /// <summary>
     /// A layout mutation, queued. A request that carries a correlation id is answered
@@ -275,7 +264,7 @@ internal sealed class LayoutHandler : IMessageHandler
     private Task Command(string method, JsonElement p, Func<JsonElement, Task> mutation)
     {
         var ids = RequestIds.From(p);
-        return Enqueue(async () =>
+        return _queues.Run(method, p, async () =>
         {
             try
             {
@@ -366,6 +355,13 @@ internal sealed class LayoutHandler : IMessageHandler
         try
         {
             var snapshot = await _layout.GetLayoutAsync(host).ConfigureAwait(false);
+            // The host is back and still has changes of this window to make: the page does not draw a tab's terminals from
+            // what is announced later, so what was read in between is read again behind them.
+            if (_queues.Unfinished(host) is { } unfinished)
+            {
+                await Task.WhenAny(unfinished, Task.Delay(HostQueues.OthersWait, Time)).ConfigureAwait(false);
+                snapshot = await _layout.GetLayoutAsync(host).ConfigureAwait(false);
+            }
             payload["status"] = "ok";
             payload["desktops"] = LayoutWire.ToRestoredPayloadFor(snapshot, host ?? "").ToArray();
         }
@@ -412,12 +408,12 @@ internal sealed class LayoutHandler : IMessageHandler
 
     // -- Desktop commands -----------------------------------------------------
 
-    private Task HandleCreate(JsonElement p)
+    private Task HandleCreate(JsonElement p, long asked)
     {
         var name = Str(p, "name");
         var id = Str(p, "id");
         if (UserOpen.SeenBy(p) is { } seen) _layout.OpenedByUser(Str(p, "host"), null, seen);
-        return _layout.CreateAsync(Str(p, "host"), name, id);
+        return _layout.CreateAsync(Str(p, "host"), name, id, asked);
     }
 
     private Task HandleDetach(JsonElement p)
@@ -441,7 +437,7 @@ internal sealed class LayoutHandler : IMessageHandler
     internal const string ReattachAlreadyAttached = "Desktop is already attached";
     internal const string ReattachMissingId = "desktop:reattach requires an id";
 
-    private async Task HandleReattach(JsonElement p)
+    private async Task HandleReattach(JsonElement p, long asked)
     {
         var ids = RequestIds.From(p);
         var id = Str(p, "id");
@@ -458,7 +454,7 @@ internal sealed class LayoutHandler : IMessageHandler
         if (UserOpen.SeenBy(p) is { } seen) _layout.OpenedByUser(null, id, seen);
         DesktopOrigin.RequestId.Value = OriginOf(p) ?? ids.CorrelationId;
         ReattachResult result;
-        try { result = await _layout.ReattachAsync(id).ConfigureAwait(false); }
+        try { result = await _layout.ReattachAsync(id, asked).ConfigureAwait(false); }
         catch (DesktopHostException)
         {
             _sender.ReplyError("desktop:reattach", ids, HostUnreachable);
@@ -738,10 +734,10 @@ internal sealed class LayoutHandler : IMessageHandler
         return from is not null && to is not null ? _layout.ReorderAsync(from.Value, to.Value) : Task.CompletedTask;
     }
 
-    private Task HandleSetActive(JsonElement p)
+    private Task HandleSetActive(JsonElement p, long asked)
     {
         var id = Str(p, "id");
-        return id is not null ? _layout.SetActiveAsync(id) : Task.CompletedTask;
+        return id is not null ? _layout.SetActiveAsync(id, asked) : Task.CompletedTask;
     }
 
     // -- Process commands -----------------------------------------------------
@@ -805,7 +801,7 @@ internal sealed class LayoutHandler : IMessageHandler
     private Task HandleForgetAttachment(JsonElement p)
     {
         var id = Str(p, "id");
-        return id is not null ? _layout.ForgetAttachmentAsync(id) : Task.CompletedTask;
+        return id is not null ? _layout.ForgetAttachmentAsync(id, continued: Str(p, "reason") == "continued") : Task.CompletedTask;
     }
 
     // -- Other hosts ------------------------------------------------------------

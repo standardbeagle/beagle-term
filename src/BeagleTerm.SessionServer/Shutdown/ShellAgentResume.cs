@@ -17,12 +17,13 @@ internal static class ShellAgentResume
     /// <summary>
     /// The resume command for the Claude running under <paramref name="rootPid"/>, or null and the reason. Pure over its
     /// inputs: the process table, Claude's projects directory, and where a process runs (<paramref name="cwdOf"/>).
+    /// <paramref name="rootToo"/>: the terminal was spawned as Claude, so its first process may be the one.
     /// </summary>
     internal static (IReadOnlyList<string>? Argv, string? Why) Find(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table,
-        string projectsRoot, Func<int, string?> cwdOf, DateTime nowUtc)
+        string projectsRoot, Func<int, string?> cwdOf, DateTime nowUtc, bool rootToo = false)
     {
         if (rootPid <= 0 || table.Count == 0) return (null, "no-process-table");
-        if (FindClaude(rootPid, table) is not { } claude) return (null, "no-claude-process");
+        if (FindAgent(rootPid, table, "claude", rootToo) is not { } claude) return (null, "no-claude-process");
         var argv = ClaudeArgv(claude);
         var sessionId = ClaudeResumeArgv.OwnSessionId(argv);
         if (sessionId is null)
@@ -43,10 +44,10 @@ internal static class ShellAgentResume
     /// plugin's hooks), so the directory is what names it, as for <c>claude --continue</c>. A one-shot
     /// (<c>-p</c>/<c>--print</c>/<c>--prompt</c>) has nothing to continue. Pure over its inputs.
     /// </summary>
-    internal static (IReadOnlyList<string>? Argv, string? Why) FindAgy(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table)
+    internal static (IReadOnlyList<string>? Argv, string? Why) FindAgy(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table, bool rootToo = false)
     {
         if (rootPid <= 0 || table.Count == 0) return (null, "no-process-table");
-        if (FindAgent(rootPid, table, "agy") is not { } agy) return (null, "no-agy-process");
+        if (FindAgent(rootPid, table, "agy", rootToo) is not { } agy) return (null, "no-agy-process");
         return AgyResumeArgv(agy.Args) is { } argv ? (argv, null) : (null, "not-resumable");
     }
 
@@ -87,8 +88,8 @@ internal static class ShellAgentResume
     internal static int? AgentPid(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table, string agent) =>
         rootPid > 0 && table.Count > 0 ? FindAgent(rootPid, table, agent)?.Pid : null;
 
-    /// <summary>The nearest process of <paramref name="agent"/> under the shell, breadth first.</summary>
-    private static AgentProcessDetector.ProcInfo? FindAgent(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table, string agent)
+    /// <summary>The nearest process of <paramref name="agent"/> under the shell, breadth first (as <see cref="AgentProcessDetector.Find"/> walks).</summary>
+    private static AgentProcessDetector.ProcInfo? FindAgent(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table, string agent, bool rootToo = false)
     {
         var byParent = table.ToLookup(p => p.ParentPid);
         var byPid = new Dictionary<int, AgentProcessDetector.ProcInfo>();
@@ -99,26 +100,7 @@ internal static class ShellAgentResume
         while (queue.Count > 0 && seen.Count < 4096)
         {
             var pid = queue.Dequeue();
-            if (pid != rootPid && byPid.TryGetValue(pid, out var info) && AgentProcessDetector.Match(info) == agent) return info;
-            foreach (var child in byParent[pid])
-                if (seen.Add(child.Pid)) queue.Enqueue(child.Pid);
-        }
-        return null;
-    }
-
-    /// <summary>The nearest Claude under the shell, breadth first (as <see cref="AgentProcessDetector.Find"/> walks).</summary>
-    private static AgentProcessDetector.ProcInfo? FindClaude(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table)
-    {
-        var byParent = table.ToLookup(p => p.ParentPid);
-        var byPid = new Dictionary<int, AgentProcessDetector.ProcInfo>();
-        foreach (var p in table) byPid[p.Pid] = p;
-        var seen = new HashSet<int> { rootPid };
-        var queue = new Queue<int>();
-        queue.Enqueue(rootPid);
-        while (queue.Count > 0 && seen.Count < 4096)
-        {
-            var pid = queue.Dequeue();
-            if (pid != rootPid && byPid.TryGetValue(pid, out var info) && AgentProcessDetector.Match(info) == "claude") return info;
+            if ((rootToo || pid != rootPid) && byPid.TryGetValue(pid, out var info) && AgentProcessDetector.Match(info) == agent) return info;
             foreach (var child in byParent[pid])
                 if (seen.Add(child.Pid)) queue.Enqueue(child.Pid);
         }
@@ -133,7 +115,7 @@ internal static class ShellAgentResume
     {
         if (rootPid <= 0 || table.Count == 0) return false;
         if (ClaudeTurnTail.FromArgv(resume) is { SessionId: { } id })
-            return FindClaude(rootPid, table) is { } claude && ClaudeResumeArgv.OwnSessionId(ClaudeArgv(claude)) == id;
+            return FindAgent(rootPid, table, "claude") is { } claude && ClaudeResumeArgv.OwnSessionId(ClaudeArgv(claude)) == id;
         return resume is ["agy", ..] && FindAgent(rootPid, table, "agy") is { } agy && agy.Args.SequenceEqual(resume.Skip(1));
     }
 
@@ -167,7 +149,7 @@ internal static class ShellAgentResume
         foreach (var word in argv)
         {
             if (sb.Length > 0) sb.Append(' ');
-            if (word.Length > 0 && word.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '/' or '=' or ':' or ','))
+            if (word.Length > 0 && word.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '/' or '=' or ':' || c == ',' && !pwsh)) // a comma makes a list there
                 sb.Append(word);
             else if (pwsh) sb.Append('\'').Append(word.Replace("'", "''")).Append('\'');
             else sb.Append('\'').Append(word.Replace("'", "'\\''")).Append('\'');

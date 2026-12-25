@@ -66,7 +66,7 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
             DiagnosticLog.Log($"Could not set window icon: {ex.Message}");
         }
 
-        _transport = new PhotinoTransport(_window);
+        _transport = new PhotinoTransport(_window, ownOrigin: string.IsNullOrEmpty(devUrl));
         // A packaged page speaks within a second or two of the window opening. One that has said nothing for a minute
         // never will: its web view did not start, and the first send to it would be a native crash (WebViewStartGate).
         // Not for a dev URL, where a Vite server that is down shows its own error page.
@@ -118,7 +118,8 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
                     _router.ViewFileServer,
                     _router.SessionContextManager,
                     _router.PluginService,
-                    PackagedResourceServer.OriginForPlatform);
+                    PackagedResourceServer.OriginForPlatform,
+                    _transport.PageKey.OriginHalf);
                 _window.RegisterCustomSchemeHandler(resources.Scheme, (object sender, string scheme, string url, out string contentType) =>
                 {
                     // Not ours (on Windows the handler sees every https request): no stream means
@@ -189,7 +190,7 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
             // senders (tray, Jump List, `--exit` / `--close-all`) are Windows-only too; the in-app menu
             // reaches RequestCommand without it.
             _control = new AppControl.Listener(RequestCommand);
-            _tray = new TrayIcon("BeagleTerm", ShowWindow, RequestCommand);
+            _tray = new TrayIcon("BeagleTerm", ShowWindow, RequestCommand, ReportScreenLocked);
             _ = Task.Run(WindowsShell.PublishJumpList);
         }
     }
@@ -247,6 +248,20 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
     internal static string WindowStateMessage(bool minimized) => minimized
         ? """{"type":"window:state","payload":{"minimized":true}}"""
         : """{"type":"window:state","payload":{"minimized":false}}""";
+
+    /// <summary>
+    /// Raised on the tray's thread. A message of its own, naming only the lock: minimizing comes from another thread, and
+    /// neither may overwrite what the other said.
+    /// </summary>
+    private void ReportScreenLocked(bool locked)
+    {
+        DiagnosticLog.Log($"[AppHost] screen {(locked ? "locked" : "unlocked")}");
+        _transport.Send(ScreenLockMessage(locked));
+    }
+
+    internal static string ScreenLockMessage(bool locked) => locked
+        ? """{"type":"window:state","payload":{"locked":true}}"""
+        : """{"type":"window:state","payload":{"locked":false}}""";
 
     /// <summary>Set once, on the UI thread, when the window is created. Zero until then.</summary>
     private volatile nint _hwnd;

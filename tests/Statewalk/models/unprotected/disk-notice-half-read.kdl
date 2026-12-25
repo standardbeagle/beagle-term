@@ -1,0 +1,105 @@
+// UNPROTECTED VARIANT of ../disk-notice.kdl, for evidence only: a reading without the temporary folder is taken for one that has room there
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A machine of the fleet whose disk is almost full (docs/features/fleet-allocation.md, "A disk that is almost full"; FleetDiskNotices,
+// FleetDisk.Shortages). Work there soon fails, so the user is told, once, and the notice goes by itself when there is room again.
+// One machine, runner-a, whose home and temporary folder are on two filesystems, read by the aggregating daemon.
+//
+// Safety: a notice stands for something that is short now, and only for that (`told-means-short`, `told-of-temp-means-short`), and what is
+// short is never passed over in silence (`quiet-means-room`), nor hidden behind a notice about something else that the user has read
+// (`only-temp-means-room-at-home`). Four things would break that: taking a machine that does not answer for one that has room again, the
+// same for a reading that lacks the temporary folder, taking a little room for enough (the notice would come and go at the bar), and
+// remembering "read" for the machine instead of for what the notice said.
+//
+// Observed through the questions up: exactly one in Told and ToldTemp, which its title tells apart, none in the others.
+//
+// Environment: the disk's readings, and time through a test clock.
+//
+// Not modelled (unit tests, FleetDiskNoticesTests): files, the temporary folder filling up after the home's notice was read, one of two
+// having room again, the largest folders, a surface that refuses the notice.
+model "unprotected-fleet-disk-notice-half-read"
+fixture "runner-a-with-a-disk"
+
+actor "user" role="user"
+
+machine "Disk" {
+    state "Quiet" initial=#true observe="no notice is up, and none was read since there was last room"
+    state "Told" observe="one notice is up, about the home folder first"
+    state "ToldTemp" observe="one notice is up, about the temporary folder alone"
+    state "Read" observe="the user has read the notice about the home folder: none is up, and none comes back before there was room again"
+    state "ReadTemp" observe="the user has read the notice about the temporary folder: none is up, and the home folder is still watched"
+
+    field "room" type="string" initial="room" observe="the home folder's disk as last read: room, little (just over the bar), or none (short)"
+    field "temp" type="string" initial="room" observe="the temporary folder's disk as last read: room, or none (short)"
+
+    instance "d1"
+
+    action "fills" environment=#true description="the home folder's disk is almost full, and stays so for four minutes" {
+        move from="Quiet" to="Told"
+        move from="Told" to="Told"
+        move from="ToldTemp" to="Told"
+        move from="Read" to="Read"
+        move from="ReadTemp" to="Told"
+        roles "user"
+        set "room" "'none'"
+        clock by="PT4M"
+    }
+    action "tempFills" environment=#true description="the temporary folder's disk is almost full, and stays so for four minutes" {
+        move from="Quiet" to="ToldTemp"
+        move from="Told" to="Told"
+        move from="ToldTemp" to="ToldTemp"
+        move from="ReadTemp" to="ReadTemp"
+        roles "user"
+        set "temp" "'none'"
+        clock by="PT4M"
+    }
+    action "spike" environment=#true description="the home folder's disk is almost full for two minutes, and has room again: nobody is told" {
+        move from="Quiet" to="Quiet"
+        roles "user"
+        clock by="PT3M"
+    }
+    action "aLittleRoom" environment=#true description="something is deleted, just enough to be over the bar: the notice stays" {
+        move from="Told" to="Told"
+        move from="Read" to="Read"
+        roles "user"
+        set "room" "'little'"
+        clock by="PT4M"
+    }
+    action "roomAgain" environment=#true description="there is room to spare again on both: the notice goes" {
+        move from="Told" to="Quiet"
+        move from="ToldTemp" to="Quiet"
+        move from="Read" to="Quiet"
+        move from="ReadTemp" to="Quiet"
+        roles "user"
+        set "room" "'room'"
+        set "temp" "'room'"
+        clock by="PT4M"
+    }
+    action "silence" environment=#true description="the machine does not answer for ten minutes: that says nothing about its disk" {
+        move from="Quiet" to="Quiet"
+        move from="Told" to="Told"
+        move from="ToldTemp" to="ToldTemp"
+        move from="Read" to="Read"
+        move from="ReadTemp" to="ReadTemp"
+        roles "user"
+        clock by="PT10M"
+    }
+    action "tempUnread" environment=#true description="for four minutes the readings lack the temporary folder: that says nothing about it" {
+        move from="Quiet" to="Quiet"
+        move from="Told" to="Told"
+        move from="ToldTemp" to="Quiet"
+        move from="Read" to="Read"
+        move from="ReadTemp" to="ReadTemp"
+        roles "user"
+        clock by="PT4M"
+    }
+    action "userReads" environment=#true description="the user presses OK, or dismisses the notice" {
+        move from="Told" to="Read"
+        move from="ToldTemp" to="ReadTemp"
+        roles "user"
+    }
+
+    invariant "told-means-short" "self is Told => room != 'room'"
+    invariant "told-of-temp-means-short" "self is ToldTemp => temp == 'none'"
+    invariant "quiet-means-room" "self is Quiet => (room == 'room' and temp == 'room')"
+    invariant "only-temp-means-room-at-home" "(self is ToldTemp or self is ReadTemp) => room == 'room'"
+}

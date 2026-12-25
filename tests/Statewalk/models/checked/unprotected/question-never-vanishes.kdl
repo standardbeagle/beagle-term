@@ -1,0 +1,89 @@
+// UNPROTECTED VARIANT of ../question-never-vanishes.kdl, for evidence only: over a bound the oldest read post goes, a question too.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-question-never-vanishes"
+
+actor "asker" role="asker"
+actor "user" role="user"
+actor "daemon" role="daemon"
+
+machine "Question" {
+    state "Open" initial=#true observe="notice list shows it" description="It waits for the user."
+    state "Ended" terminal=#true observe="notice list --closed says how" description="Answered, dismissed, withdrawn, replaced, or its asker is gone."
+    state "Dropped" terminal=#true observe="not found" description="It made room, or went with its project."
+    instance "q"
+
+    action "answer" description="the user answers it" {
+        move from="Open" to="Ended"
+        roles "user"
+        effect instance="e" from="No" to="Yes"
+    }
+    action "dismiss" description="the user dismisses it" {
+        move from="Open" to="Ended"
+        roles "user"
+        effect instance="e" from="No" to="Yes"
+    }
+    action "withdraw" description="its asker takes it back" {
+        move from="Open" to="Ended"
+        roles "asker"
+        effect instance="e" from="No" to="Yes"
+    }
+    action "replace" description="another run asks under the same key" {
+        move from="Open" to="Ended"
+        roles "asker"
+        effect instance="e" from="No" to="Yes"
+    }
+    action "askerGone" environment=#true description="the terminal ends, and no agent could resume it" {
+        move from="Open" to="Ended"
+        roles "daemon"
+        effect instance="e" from="No" to="Yes"
+    }
+    action "makeRoom" environment=#true description="the project is over its bound, and the question is the oldest" {
+        move from="Open" to="Dropped"
+        move from="Ended" to="Dropped"
+        roles "daemon"
+        requires "p is Full"
+    }
+}
+
+machine "OnRecord" {
+    state "No" initial=#true observe="no end in the row or the log" description="Nothing has ended the question."
+    state "Yes" terminal=#true observe="the row and the log say how it ended" description="How it ended was written."
+    instance "e"
+}
+
+machine "Waiter" {
+    state "NotYet" initial=#true terminal=#true observe="nobody waits" description="Nobody has asked for the answer."
+    state "Waits" observe="notice wait has not returned" description="It waits for the answer."
+    state "Told" terminal=#true observe="notice wait returned the answer, or 3 and how it ended" description="It knows there is nothing more to wait for."
+    instance "w"
+
+    action "wait" description="the asker, or another terminal, waits for the answer" {
+        move from="NotYet" to="Waits"
+        roles "asker"
+        requires "q is Open"
+    }
+    action "waitTooLate" description="it asks for a question that has ended or is gone, and is told at once" {
+        move from="NotYet" to="Told"
+        roles "asker"
+        requires "not (q is Open)"
+    }
+    action "told" environment=#true description="the end wakes it" {
+        move from="Waits" to="Told"
+        roles "daemon"
+        requires "q is Ended"
+    }
+}
+
+machine "Project" {
+    state "Room" initial=#true terminal=#true observe="under its bound" description="It holds fewer posts than its bound."
+    state "Full" terminal=#true observe="at its bound" description="The next post makes one go, if one has ended or only informs."
+    instance "p"
+
+    action "fill" environment=#true description="other posts come" {
+        move from="Room" to="Full"
+        roles "daemon"
+    }
+}
+
+invariant "only-ended-ones-go" "q is Dropped => e is Yes"
+invariant "nobody-waits-for-nothing" "q is Dropped => not (w is Waits)"

@@ -82,6 +82,7 @@ beforeEach(async () => {
   accept = deferred();
   claim = deferred();
   vi.spyOn(desktopStore, 'activeDesktop', 'get').mockReturnValue({ id: 'd1', processes: [cli], foregroundProcessId: 'p1' } as never);
+  vi.spyOn(desktopStore, 'desktops', 'get').mockReturnValue([{ id: 'd1', processes: [cli], foregroundProcessId: 'p1' }] as never);
   vi.spyOn(desktopStore, 'activeForegroundProcess', 'get').mockReturnValue(cli as never);
   vi.spyOn(desktopStore, 'isSessionReady', 'get').mockReturnValue(true);
   vi.spyOn(connectionStore, 'bridgeStatus', 'get').mockReturnValue('connected');
@@ -107,7 +108,7 @@ beforeEach(async () => {
   vi.spyOn(consoleStore, 'withdraw').mockImplementation(() => {});
   host = document.createElement('div');
   document.body.appendChild(host);
-  const overlay = { activeOverlay: null, openOverlay: vi.fn(), closeOverlay: vi.fn() };
+  const overlay = { activeOverlay: null, getOrCreateOverlay: () => ({ bashMode: false }), openOverlay: vi.fn(), closeOverlay: vi.fn() };
   mounted = mount(CommandInput, { target: host, props: { desktopId: 'd1' } as never, context: new Map([['overlay-manager', overlay]]) }) as Record<string, unknown>;
   await flush();
 });

@@ -38,11 +38,17 @@ internal sealed partial class SecretRpcHandler
         Register("secret.restore", RpcWork.Plumbing, HandleRestore);
     }
 
-    /// <summary>A vault change: the local host's leases follow it, and a backup is scheduled.</summary>
+    /// <summary>
+    /// A vault change: the local host's leases follow it, a backup is scheduled, and the windows on this computer are
+    /// told (<c>secret.vaultChanged</c>, without a name), which lend the new answer to the hosts they are connected to.
+    /// </summary>
     private void VaultChanged()
     {
         LendToSelf();
         _backup?.NotifyChanged();
+        var windows = _clients?.Values.Where(c => c.IsLocalWindow).ToArray() ?? [];
+        // A window that went away lends afresh on its next connect.
+        _ = TellAsync(windows, JsonRpcProtocol.SerializeNotification("secret.vaultChanged", new { }), CancellationToken.None);
     }
 
     // --- The recovery key ---------------------------------------------------------------------

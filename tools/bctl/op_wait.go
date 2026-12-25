@@ -6,13 +6,15 @@ import (
 	"time"
 )
 
-// A server replace ends the daemon a wait is talking to. The daemon that comes next re-runs the operation when it
-// may (the shutdown ledger: a test run or a build starts over, `op start --once` and deploys do not) and answers
-// for the old id with the new run — its record says "restarted after server replace (attempt N)". So a wait whose
-// connection drops reconnects and asks again under the same id, instead of failing with a bare broken pipe.
+// A server replace ends the daemon a wait is talking to. The daemon that comes next answers for the same id: with
+// state "cut-off" for an operation that was not run again, or, when its starter asked for that (`op start --rerun`),
+// with the new run, whose record says "restarted after server replace (attempt N)". So a wait whose connection drops
+// reconnects and asks again under the same id, instead of failing with a bare broken pipe.
 const (
 	// How long a dropped wait keeps trying to reach the next daemon: a replace is seconds, a cold start a few more.
 	replaceReconnectWindow = 3 * time.Minute
+	// How often a wait asks a full server for a place.
+	fullServerPause = 5 * time.Second
 	// How many times one wait follows the daemon going away: each replace is one.
 	maxReplaceFollows = 5
 )
@@ -34,37 +36,61 @@ func waitAcrossReplace(c opCaller, connect func() (opCaller, error), params map[
 // callAcrossReplace is the long-poll half of every wait that must outlive a server replace: it sends method, and
 // when the connection (not the daemon) fails, reconnects with connect and asks again with whatever is left of the
 // wait named by budgetKey (milliseconds). A daemon's own answer, error or not, ends it. It returns the client it
-// ended on, for the caller to close; the one it was given is closed if it had to leave it.
+// ended on, for the caller to close; the one it was given is closed if it had to leave it. A full server is asked again
+// until the wait's own time is over, or for fullServerWait when it names none.
 func callAcrossReplace(c opCaller, connect func() (opCaller, error), method string, params map[string]any,
 	budgetKey string, sleep func(time.Duration)) (json.RawMessage, opCaller, error) {
 	var deadline time.Time
-	if ms, ok := params[budgetKey].(int); ok && ms >= 0 {
-		deadline = time.Now().Add(time.Duration(ms) * time.Millisecond)
+	placeBy := time.Now().Add(fullServerWait)
+	if wait, ok := waitLeft(params, budgetKey); ok && wait >= 0 {
+		deadline = time.Now().Add(wait)
+		placeBy = deadline
 	}
+	said := false
 	for follows := 0; ; follows++ {
 		res, err := c.Call(method, params)
 		var rpc *RPCError
-		if err == nil || errors.As(err, &rpc) || follows >= maxReplaceFollows {
+		if serverFull(err) {
+			// Not an answer about what is waited for. The wait holds no place meanwhile, and asks for as long as it may.
+			left := time.Until(placeBy)
+			if left <= 0 {
+				return nil, c, err
+			}
+			pause := min(fullServerPause, left)
+			if !said {
+				said = true
+				saysWaitingForPlace(err)
+			}
+			sleep(pause)
+			follows--
+		} else if err == nil || errors.As(err, &rpc) || follows >= maxReplaceFollows {
 			return res, c, err
 		}
 		_ = c.Close()
-		next, cerr := reconnectWithin(connect, replaceReconnectWindow, sleep)
+		// A wait that is nearly over does not look for the next daemon much longer than it would have waited.
+		window := replaceReconnectWindow
+		if !deadline.IsZero() {
+			window = min(window, max(0, time.Until(deadline))+upgradeWindow)
+		}
+		next, cerr := reconnectWithin(connect, window, sleep)
 		if cerr != nil {
 			return nil, nil, err
 		}
 		c = next
 		if !deadline.IsZero() {
-			left := time.Until(deadline)
-			if left < 0 {
-				left = 0
-			}
-			params[budgetKey] = int(left / time.Millisecond)
+			// Never 0, which some daemons read as "not given" and wait their longest.
+			params[budgetKey] = max(1, int(time.Until(deadline)/time.Millisecond))
 		}
 	}
 }
 
-// followingCaller is a client whose waits on the user (surface.waitEvent: surface wait, surface_ask, interviews)
-// follow the daemon across a server replace, as op waits do. A live upgrade hands the question over — the surface,
+// followedWaits are the waits a followingCaller follows, and the parameter that says how long each may take.
+var followedWaits = map[string]string{
+	"surface.waitEvent": "waitMs", "notice.waitAction": "timeoutMs", "msg.recv": "waitMs", "msg.waitFor": "waitMs",
+}
+
+// followingCaller is a client whose waits (surface.waitEvent: surface wait, surface_ask, interviews; a notice's answer,
+// a message, a channel) follow the daemon across a server replace, as op waits do. A live upgrade hands the question over — the surface,
 // its queued answers, and the terminal's needs-input — so the next daemon can answer the same wait; a wait that
 // failed on the broken pipe instead lost the answer the user was about to give. Every other call goes to the
 // current client unchanged. Close closes the clients it reconnected, never the one it was given.
@@ -87,14 +113,18 @@ func followReplace(c *Client, connect func() (*Client, error)) *followingCaller 
 
 func (f *followingCaller) Call(method string, params any) (json.RawMessage, error) {
 	p, ok := params.(map[string]any)
-	if method != "surface.waitEvent" || !ok || f.c == nil {
+	budgetKey, follows := followedWaits[method]
+	if wait, said := waitLeft(p, budgetKey); method == "msg.recv" && (!said || wait <= 0) {
+		follows = false // it only looks
+	}
+	if !follows || !ok || f.c == nil {
 		if f.c == nil {
 			return nil, errors.New("the session server went away and did not come back")
 		}
 		return f.c.Call(method, params)
 	}
 	// callAcrossReplace closes whatever client it leaves behind.
-	res, last, err := callAcrossReplace(f.c, f.connect, method, p, "waitMs", f.sleep)
+	res, last, err := callAcrossReplace(f.c, f.connect, method, p, budgetKey, f.sleep)
 	f.c = last
 	return res, err
 }

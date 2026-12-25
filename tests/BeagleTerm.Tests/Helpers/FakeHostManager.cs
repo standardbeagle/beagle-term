@@ -1,4 +1,7 @@
+using System.Text.Json;
+using System.Threading.Channels;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.Tests.Helpers;
 
@@ -15,6 +18,8 @@ internal sealed class FakeHostConnection(string host) : RemoteConnectionBase
     private volatile bool _disposed;
 
     public bool Connected => _connected;
+    /// <summary>What a bootstrap records on a host that is marked to keep an early build.</summary>
+    public void Keeps(BeagleTerm.Utilities.EarlyBuildMark mark) => EarlyBuild = mark;
     public bool Disposed => _disposed;
     public override string Host => host;
     public override void Dispose() { _connected = false; _disposed = true; }
@@ -28,6 +33,26 @@ internal sealed class FakeHostConnection(string host) : RemoteConnectionBase
     protected override Exception BridgeVerifyFailure(string message) => new IOException(message);
     protected override bool OnDisconnecting(TransportDisconnectedEventArgs e) { _connected = false; return true; }
     protected override Task<bool?> ProbeSocketAliveAsync(CancellationToken ct) => Task.FromResult<bool?>(null);
+    /// <summary>Its server refuses the live upgrade this connect came for, and answers each request with <paramref name="answer"/>.</summary>
+    public void RefusesTheUpgrade(Func<string, object> answer)
+    {
+        Answers(answer);
+        RecordFailedUpgrade("new-build", "the session server could not be upgraded live", liveRefused: true);
+    }
+
+    /// <summary>Its server answers each request with <paramref name="answer"/>.</summary>
+    public void Answers(Func<string, object> answer)
+    {
+        var replies = Channel.CreateUnbounded<string>();
+        _bridge = new SessionBridge(async ct => await replies.Reader.ReadAsync(ct), (line, _) =>
+        {
+            if (JsonRpcProtocol.TryParseRequest(line) is { Id: not null } request)
+                replies.Writer.TryWrite(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = request.Id, result = answer(request.Method) }));
+            return Task.CompletedTask;
+        }, host);
+        _bridge.StartReading();
+    }
+
     public void Drop() => OnBridgeDisconnected(this, new TransportDisconnectedEventArgs("asleep"));
 }
 
@@ -50,6 +75,9 @@ internal sealed class FakeHostManager : RemoteConnectionManagerBase<FakeHostConn
 
     /// <summary>Called with each reconnect loop's CTS as it is made.</summary>
     public Action<CancellationTokenSource>? LoopCreated;
+
+    /// <summary>Called with the attempt's number when a loop has looked that the key is still its own, right before it says so.</summary>
+    public Action<int>? AttemptStarting;
 
     /// <summary>Called once a dropped connection is out of the registry and before its reconnect loop is started.</summary>
     public Action? Evicted;
@@ -105,12 +133,30 @@ internal sealed class FakeHostManager : RemoteConnectionManagerBase<FakeHostConn
         if (key is not null) Evicted?.Invoke();
     }
 
+    protected override void OnReconnectAttemptStarting(string key, int attempt)
+    {
+        base.OnReconnectAttemptStarting(key, attempt);
+        AttemptStarting?.Invoke(attempt);
+    }
+
+    /// <summary>Called by a Disconnect once it has cancelled and evicted everything, before it tells the tab.</summary>
+    public Action? Leaving;
+
+    protected override void OnDisconnectedByUser(string connectionKey)
+    {
+        base.OnDisconnectedByUser(connectionKey);
+        Leaving?.Invoke();
+    }
+
     public Task Loop(string key) => ReconnectLoopOf(key);
     /// <summary>"Reconnect now" as both transports do it: a new loop takes over, whatever the running one is doing.</summary>
     public void ReplaceLoop(string key) => StartReconnect(key, new FakeHostConfig(key), supersede: true);
 
     /// <summary>"Reconnect now": a new loop in place of whatever loop the key has.</summary>
     public bool ReconnectNow(string key) => StartReconnect(key, new FakeHostConfig(key), supersede: true);
+
+    /// <summary>"Reconnect now" over a connection that is there, as SSH does it: the connection goes, a new loop starts.</summary>
+    public bool ReconnectAfresh(string key) { RemoveConnection(key); return ReconnectNow(key); }
 
     protected override void OnReconnectLoopEnded(string key, CancellationTokenSource cts)
     {

@@ -9,11 +9,24 @@ public sealed record GitPatchRequest(string Cwd, string Patch) : GitCwdRequest(C
 public sealed record GitCommitRequest(string Cwd, string Message, bool Amend = false) : GitCwdRequest(Cwd);
 public sealed record GitDiffRequest(string Cwd, bool Staged = false, string? Path = null) : GitCwdRequest(Cwd);
 public sealed record GitBlameRequest(string Cwd, string Path, int? StartLine = null, int? EndLine = null) : GitCwdRequest(Cwd);
-public sealed record GitIndexRequest(string Cwd, int? Index = null) : GitCwdRequest(Cwd);
+/// <summary><c>Hash</c> names the stash that was shown: positions shift with every push and drop, so it wins over <c>Index</c>.</summary>
+public sealed record GitIndexRequest(string Cwd, int? Index = null, string? Hash = null) : GitCwdRequest(Cwd);
 public sealed record GitStashPushRequest(string Cwd, string? Message = null, bool IncludeUntracked = false) : GitCwdRequest(Cwd);
 public sealed record GitCountRequest(string Cwd, int Count = 50) : GitCwdRequest(Cwd);
 /// <summary><c>Onto</c>: the branch, tag or commit to replay onto; without it the host picks the main branch.</summary>
 public sealed record GitHistoryPreviewRequest(string Cwd, string? Onto = null) : GitCwdRequest(Cwd);
+/// <summary>
+/// The commits the branch should become, oldest first, each as the hashes it is made of, and the ones taken out.
+/// <c>Branch</c> (null for a detached HEAD) and <c>Version</c> are the ones the preview gave; an edit on an older
+/// version is not accepted. <c>Name</c> is what the version is called. <c>Messages</c> are the new commit messages,
+/// for commits in <c>Steps</c> or <c>Dropped</c>.
+/// </summary>
+public sealed record GitHistoryEditRequest(string Cwd, long Version, string Name, IReadOnlyList<IReadOnlyList<string>> Steps,
+    IReadOnlyList<string> Dropped, string? Branch = null, IReadOnlyList<GitHistoryMessage>? Messages = null) : GitCwdRequest(Cwd);
+/// <summary><c>Text</c>: the whole message, title and body.</summary>
+public sealed record GitHistoryMessage(string Hash, string Text);
+/// <summary><c>At</c>: 0 is the branch as it is, n the n-th version of its draft.</summary>
+public sealed record GitHistoryGoToRequest(string Cwd, long Version, int At, string? Branch = null) : GitCwdRequest(Cwd);
 /// <summary>The commit graph: the last <c>Count</c> commits of HEAD, or of every ref when <c>All</c>.</summary>
 public sealed record GitDagRequest(string Cwd, int Count = 50, bool All = false) : GitCwdRequest(Cwd);
 public sealed record GitNameRequest(string Cwd, string Name) : GitCwdRequest(Cwd);
@@ -43,7 +56,9 @@ public sealed record GitMergeRequest(string Cwd, string Branch, bool NoFf = fals
 public sealed record GitRebaseRequest(string Cwd, string Onto, bool Interactive = false) : GitCwdRequest(Cwd);
 public sealed record GitConflictRequest(string Cwd, string Path, string? Side = null) : GitCwdRequest(Cwd);
 public sealed record GitResolveFileRequest(string Cwd, string Path, string? Content = null) : GitCwdRequest(Cwd);
-public sealed record GitRebaseTodoRequest(string Cwd, IReadOnlyList<GitRebaseTodoItem> Entries) : GitCwdRequest(Cwd);
+/// <summary><c>Expected</c>: the plan the edit started from. The host refuses the edit when the rebase has moved on since.</summary>
+public sealed record GitRebaseTodoRequest(string Cwd, IReadOnlyList<GitRebaseTodoItem> Entries,
+    IReadOnlyList<GitRebaseTodoItem>? Expected = null) : GitCwdRequest(Cwd);
 public sealed record GitRebaseTodoItem(string Action, string Hash, string Subject);
 
 public sealed record GitCommandResponse(bool Success, string? Output = null, string? Error = null);

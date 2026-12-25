@@ -32,7 +32,7 @@ func objArg(a map[string]any, k string) (any, bool, error) {
 
 // surfaceParams copies the optional surface fields an agent passed into the RPC's params.
 func surfaceParams(a map[string]any, params map[string]any) error {
-	for _, k := range []string{"title", "placement", "state", "kind"} {
+	for _, k := range []string{"title", "placement", "state", "kind", "terminal", "keep"} {
 		if v := strArg(a, k); v != "" {
 			params[k] = v
 		}
@@ -57,7 +57,7 @@ func surfaceCall(s *mcpServer, a map[string]any, method string, params map[strin
 		if err != nil {
 			return "", errors.New(msgRefusalText(err))
 		}
-		return string(r), nil
+		return withTerminalNote(params, r), nil
 	})
 }
 
@@ -136,13 +136,14 @@ func postedSurfaceMCPTools() []mcpTool {
 	dataProp := map[string]any{
 		"type": "object",
 		"description": "Shape by kind. markdown: {markdown}. table: {columns:[{key,label}], rows:[{…}]}. " +
-			"chart: {type: line|bar|area, x?:{label}, y?:{label}, series:[{name, points:[[x,y],…]}]}. " +
+			"chart: {type: line|area|bar|scatter|pie, x?:{label}, y?:{label}, series:[{name, points:[[x,y],…]}]}. " +
 			"form: {fields:[{name, label, type: text|textarea|select|checkbox|number, options?, value?}], markdown?}. " +
 			"list: {items:[{id, label, detail?, badge?}]}. progress: {value, max?, label?}. " +
 			"frame: {html} — a full HTML page in a sandboxed iframe (no network; inline script and style only). " +
 			"From the page, window.beagle.action(id, values) raises an event back to you and " +
 			"window.beagle.onData(fn) receives the latest data on every surface_update.",
 	}
+	keepProp := str("Why this page must stay after its answer (shown to the user). Leave it out: an answered page closes itself.")
 	return []mcpTool{
 		{
 			Name: "surface_post",
@@ -151,14 +152,16 @@ func postedSurfaceMCPTools() []mcpTool {
 				"table, a chart, a form, a list, a progress bar, or a full HTML page (frame). Posting the same id again " +
 				"replaces it in place. placement: panel (beside the terminal, the default), pinned (a strip at the top " +
 				"that never scrolls away), overlay, inline. Add actions to ask the user something, then call " +
-				"surface_wait_event — or use surface_ask to do both at once. Kinds: " + surfaceKinds + ".",
+				"surface_wait_event — or use surface_ask to do both at once. Once answered it closes itself; the answer stays in the history. Kinds: " + surfaceKinds + ".",
 			InputSchema: schema(map[string]map[string]any{
 				"id":        str("Your stable id for this surface (letters, digits, - _ . :; up to 64)."),
 				"kind":      str(surfaceKinds),
 				"title":     str("Shown in the surface's header."),
 				"placement": {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"terminal":  str(aboutTerminal),
 				"data":      dataProp,
 				"actions":   actionsProp,
+				"keep":      keepProp,
 				"as":        asProp,
 			}, "id", "kind", "data"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -183,9 +186,11 @@ func postedSurfaceMCPTools() []mcpTool {
 				"id":        str("The surface's id."),
 				"title":     str("New title."),
 				"placement": {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"terminal":  str(aboutTerminal),
 				"state":     {"type": "string", "enum": []string{"fresh", "stale"}},
 				"data":      dataProp,
 				"actions":   actionsProp,
+				"keep":      keepProp,
 				"as":        asProp,
 			}, "id"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
@@ -300,7 +305,9 @@ func postedSurfaceMCPTools() []mcpTool {
 				"kind":         str("markdown (default), form, table, chart, list or frame."),
 				"data":         dataProp,
 				"actions":      actionsProp,
+				"keep":         keepProp,
 				"placement":    {"type": "string", "enum": []string{"panel", "pinned", "overlay", "inline"}},
+				"terminal":     str(aboutTerminal),
 				"comment":      {"type": "boolean", "description": "false: no field for the user's own words (default true). Only when you cannot use them."},
 				"wait_seconds": num("How long to wait for the answer (default 600)."),
 				"as":           asProp,
@@ -354,7 +361,8 @@ func askSurface(c caller, self, id string, params map[string]any, waitSeconds fl
 	if err != nil {
 		return "", err
 	}
-	if _, err := c.Call("surface.post", params); err != nil {
+	posted, err := c.Call("surface.post", params)
+	if err != nil {
 		return "", errors.New(msgRefusalText(err))
 	}
 	// Acknowledged with the wait below, so they cannot answer it, and only once the new question is up.
@@ -368,6 +376,9 @@ func askSurface(c caller, self, id string, params map[string]any, waitSeconds fl
 		return "", err
 	}
 	got.ackAll()
+	if terminalNotTaken(params, posted) {
+		return withTerminalNote(params, []byte(answer)), nil
+	}
 	return answer, nil
 }
 

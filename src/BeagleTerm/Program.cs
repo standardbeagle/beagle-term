@@ -13,7 +13,9 @@ public static class Program
         // Before an uninstall, the web host's start-at-log-in entries go too: they name an exe that is
         // about to be deleted (bctl web start --at-login; WebAutostart). Then every instance's session
         // server is stopped and the server images removed, keeping user data (UninstallCleanup).
+        // A downloaded update goes in when the user says so (UpdateService.Apply), never by itself at the next start.
         Velopack.VelopackApp.Build()
+            .SetAutoApplyOnStartup(false)
             .OnBeforeUninstallFastCallback(_ =>
             {
                 try { App.RemoteAccess.WebAutostart.RemoveAll(); }
@@ -22,6 +24,8 @@ public static class Program
                 App.UninstallCleanup.OnBeforeUninstall();
             })
             .Run();
+
+        BeagleTerm.Utilities.WallClock.Note();
 
         // FIRST, before Photino, the WebView, or any message pump: take this process's console and
         // hide it. Creating a local PTY allocates one in-process, and in a shell-launched GUI that

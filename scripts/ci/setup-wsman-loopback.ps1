@@ -39,6 +39,13 @@ if (Get-PSSessionConfiguration -Name $JeaEndpoint -ErrorAction SilentlyContinue)
 }
 Register-PSSessionConfiguration -Name $JeaEndpoint -Path $pssc -Force -NoServiceRestart | Out-Null
 
+Write-Host '== Endpoint BeagleTerm.OneHour (keeps a disconnected session for an hour at most)'
+if (Get-PSSessionConfiguration -Name BeagleTerm.OneHour -ErrorAction SilentlyContinue) {
+    Unregister-PSSessionConfiguration -Name BeagleTerm.OneHour -Force -NoServiceRestart
+}
+Register-PSSessionConfiguration -Name BeagleTerm.OneHour -Force -NoServiceRestart `
+    -TransportOption (New-PSTransportOption -IdleTimeoutSec 1200 -MaxIdleTimeoutSec 3600) | Out-Null
+
 Write-Host '== HTTPS listener (self-signed, untrusted)'
 $cert = New-SelfSignedCertificate -DnsName 'localhost' -CertStoreLocation 'Cert:\LocalMachine\My' -NotAfter (Get-Date).AddDays(2)
 Get-ChildItem WSMan:\localhost\Listener |

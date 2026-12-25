@@ -256,12 +256,12 @@ describe('NoticeColumn', () => {
 
     button(col, 'Approve')!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('post:action', { sessionManagerId: 'sm1', id: 'n1', actionId: 'ok' });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:action', { sessionManagerId: 'sm1', id: 'n1', actionId: 'ok', seen: '2026-12-01T09:00:00Z' });
 
     // Mark read moves on; with nothing else waiting the column has nothing to show and goes.
     button(col, 'Mark read')!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'], clear: true });
     expect(column()).toBeNull();
 
     noticeColumn.open('dA', notices.find('local', 'n1')!);
@@ -272,6 +272,192 @@ describe('NoticeColumn', () => {
     // The user's own dismissal closes the column.
     expect(column()).toBeNull();
     expect(noticeColumn.refOf('dA')).toBeUndefined();
+  });
+
+  describe('a press on a notice of its own answers on screen', () => {
+    const trust = { kind: 'action', title: 'Trust this config?', from: { processId: null, name: 'BeagleTerm', agent: null },
+      actions: [{ id: 'trust', label: 'Trust', effect: 'event' }, { id: 'ignore', label: 'Ignore', effect: 'event' }] };
+    const said = 'Trusted: app. This is saved, and its results now show in Checks.';
+    const acceptedLine = () => column()?.querySelector('[data-testid="post-accepted"]')?.textContent ?? null;
+    const pressed = (id: string, over: Record<string, unknown> = {}) => emit('notice:changed', { sessionManagerId: 'sm1', notice: wire(id, {
+      ...trust, readAt: '2026-12-01T09:05:00Z', pressed: { actionId: 'trust', at: '2026-12-01T09:05:00Z', said },
+      resolved: { reason: 'pressed', at: '2026-12-01T09:05:00Z' }, ...over }) });
+    async function open(...more: unknown[]) {
+      await listed([wire('n1', trust), ...more]);
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'n1')!);
+      await settle();
+    }
+
+    it('at once, then with what was saved, then goes by itself', async () => {
+      await open();
+      vi.useFakeTimers();
+      try {
+        let reply: (v: unknown) => void = () => {};
+        mockTryRequest.mockReturnValueOnce(new Promise((r) => (reply = r)));
+        button(column()!, 'Trust')!.click();
+        await settle();
+        expect(button(column()!, 'Sending…')!.disabled).toBe(true);
+        expect(button(column()!, 'Ignore')!.disabled).toBe(true);
+        expect(acceptedLine()).toBeNull();
+
+        pressed('n1');
+        reply({ ok: true, value: { said } });
+        await settle();
+        expect(acceptedLine()).toContain(said);
+        expect(button(column()!, 'Trust')).toBeUndefined();
+        expect(button(column()!, 'Ignore')).toBeUndefined();
+
+        vi.advanceTimersByTime(3900);
+        await settle();
+        expect(acceptedLine()).toContain(said);
+        vi.advanceTimersByTime(200);
+        await settle();
+        expect(column()).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('needs nobody any more, at once: not in the column, not in the rail, and its question is gone', async () => {
+      const body = 'It is **ignored until you trust it**.';
+      await open();
+      render(ProjectNotices, { windowKey: PROJECT, name: 'app' });
+      pressed('n1', { body, pressed: null, resolved: null });
+      await settle();
+      const row = () => host!.querySelector<HTMLElement>('[data-testid="project-notice"][data-notice="n1"]')!;
+      const verb = () => row().querySelector('[data-testid="notice-open-beside"]')!.textContent;
+      expect(column()!.querySelector('header')!.textContent).toContain('Needs you');
+      expect(column()!.textContent).toContain('ignored until you trust it');
+      expect(row().textContent).toContain('Needs you');
+      expect(verb()).toContain('Act');
+
+      pressed('n1', { body });
+      await settle();
+      expect(acceptedLine()).toContain(said);
+      expect(column()!.textContent).not.toContain('Needs you');
+      expect(column()!.textContent).not.toContain('ignored until you trust it');
+      expect(row().textContent).not.toContain('Needs you');
+      expect(row().classList.contains('action')).toBe(false);
+      expect(verb()).toContain('Read');
+    });
+
+    it('then the next notice opens', async () => {
+      await open(wire('n2', { key: 'k2', title: 'Report n2' }));
+      vi.useFakeTimers();
+      try {
+        pressed('n1');
+        await settle();
+        expect(column()!.dataset.noticeId).toBe('n1');
+        vi.advanceTimersByTime(4100);
+        await settle();
+        expect(column()!.dataset.noticeId).toBe('n2');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a refused press keeps the notice, its buttons and the reason', async () => {
+      await open();
+      vi.useFakeTimers();
+      try {
+        mockTryRequest.mockResolvedValueOnce({ ok: false, error: { message: 'Nothing was saved: the files changed.' } });
+        button(column()!, 'Trust')!.click();
+        await settle();
+        vi.advanceTimersByTime(10_000);
+        await settle();
+        expect(column()!.querySelector('[role="alert"]')?.textContent).toContain('Nothing was saved');
+        expect(button(column()!, 'Trust')!.disabled).toBe(false);
+        expect(acceptedLine()).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('the reason stays, and a second click trusts nothing, when it was asked anew before the refusal came', async () => {
+      await open();
+      vi.useFakeTimers();
+      try {
+        let reply: (v: unknown) => void = () => {};
+        mockTryRequest.mockReturnValueOnce(new Promise((r) => (reply = r)));
+        button(column()!, 'Trust')!.click();
+        await settle();
+        const at = '2026-12-01T09:05:00Z';
+        emit('notice:changed', { sessionManagerId: 'sm1', notice: wire('n1', { ...trust, body: 'Other files.', updatedAt: at, postedAt: at }) });
+        reply({ ok: false, error: { message: 'Nothing was saved: the files changed.' } });
+        await settle();
+        expect(column()!.querySelector('[role="alert"]')?.textContent).toContain('Nothing was saved');
+        const presses = () => mockTryRequest.mock.calls.filter(([m]) => m === 'post:action' || m === 'notice:action').length;
+        expect(presses()).toBe(1);
+        button(column()!, 'Trust')!.click();
+        await settle();
+        expect(presses()).toBe(1);
+        vi.advanceTimersByTime(1000);
+        await settle();
+        button(column()!, 'Trust')!.click();
+        await settle();
+        expect(presses()).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['before', 'after'])('one refused after it was recorded says only the refusal, and stays (its change comes %s the refusal)', async (order) => {
+      await open();
+      vi.useFakeTimers();
+      try {
+        let reply: (v: unknown) => void = () => {};
+        mockTryRequest.mockReturnValueOnce(new Promise((r) => (reply = r)));
+        button(column()!, 'Trust')!.click();
+        await settle();
+        if (order === 'before') pressed('n1');
+        reply({ ok: false, error: { message: 'The terminal that asked has ended' } });
+        await settle();
+        if (order === 'after') pressed('n1');
+        await settle();
+        vi.advanceTimersByTime(10_000);
+        await settle();
+        expect(acceptedLine()).toBeNull();
+        expect(column()!.querySelector('[role="alert"]')?.textContent).toContain('has ended');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("an agent's notice says it and stays: its buttons can be pressed again", async () => {
+      const from = { processId: 'p1', name: 'claude', agent: 'claude' };
+      await listed([wire('n1', { ...trust, from })]);
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'n1')!);
+      await settle();
+      vi.useFakeTimers();
+      try {
+        pressed('n1', { from, pressed: { actionId: 'trust', at: '2026-12-01T09:05:00Z' } });
+        await settle();
+        vi.advanceTimersByTime(10_000);
+        await settle();
+        expect(acceptedLine()).toContain('Sent to claude: Trust.');
+        expect(button(column()!, 'Ignore')!.disabled).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('one that was pressed earlier says so and stays', async () => {
+      await listed([wire('n1', trust)]);
+      pressed('n1');
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'n1')!);
+      await settle();
+      vi.useFakeTimers();
+      try {
+        vi.advanceTimersByTime(10_000);
+        await settle();
+        expect(acceptedLine()).toContain(said);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it('says why an action was refused', async () => {
@@ -414,7 +600,7 @@ describe('one act puts the column away (model question-panel-close)', () => {
       expect(markRead, `no Mark read in the ${where}`).not.toBeNull();
       markRead.click();
       await settle();
-      expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'] });
+      expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'], clear: true });
       expect(column()!.dataset.noticeId).toBe('n2');
       expect(mockTryRequest).not.toHaveBeenCalledWith('post:dismiss', expect.anything());
     });
@@ -471,6 +657,166 @@ describe('one act puts the column away (model question-panel-close)', () => {
     await settle();
     expect(column()).toBeNull();
     expect(noticeColumn.refOf('dA')).toBeUndefined();
+  });
+
+  describe('an answer for a computer that is away', () => {
+    const asks = { kind: 'action', title: 'Pick q1', body: null, question };
+    const item = (state: string, extra = {}) =>
+      ({ id: 'd-9', kind: 'answer', to: 'q1', host: 'box', hostNames: ['local'], state, at: '2026-12-01T10:00:00Z', ...extra });
+    const caughtUp = () => column()?.querySelector('[data-testid="notice-column-caught-up"]') ?? null;
+    const givenLine = () => column()?.querySelector('[data-testid="given-note"]')?.textContent ?? '';
+    let rev = 0;
+    const deliveries = (...items: object[]) => given.apply({ daemonInstanceId: 'w9', rev: ++rev, items });
+    const changed = (extra: object) => emit('notice:changed', { sessionManagerId: 'sm1', notice: wire('q1', { ...asks, ...extra }) });
+    const arrived = { state: 'answered', answer: { choices: ['a'], text: null, via: 'event', at: 'x' } };
+    async function wait(ms: number) {
+      vi.advanceTimersByTime(ms);
+      await settle();
+    }
+    async function opened(...items: object[]) {
+      deliveries(...items);
+      await listed([wire('q1', { ...asks, answerable: true })]);
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'q1')!);
+      await settle();
+      vi.useFakeTimers();
+    }
+    afterEach(() => deliveries());
+
+    it('keeps the column while it waits; once it arrived the column says so and goes', async () => {
+      await opened();
+      deliveries(item('waiting'));
+      await settle();
+      await wait(60_000);
+      expect(column()?.querySelector('[data-testid="given-take-back"]')).toBeTruthy();
+      expect(caughtUp()).toBeNull();
+
+      changed(arrived);
+      deliveries(item('delivered'));
+      await settle();
+      expect(caughtUp()?.textContent).toContain('All caught up');
+      await wait(2600);
+      expect(column()).toBeNull();
+    });
+
+    it('keeps the column for good when it came too late', async () => {
+      await opened();
+      deliveries(item('waiting'));
+      await settle();
+      emit('notice:removed', { sessionManagerId: 'sm1', ids: ['q1'], reason: 'withdrawn' });
+      deliveries(item('refused', { note: 'The agent took the question back' }));
+      await settle();
+      await wait(60_000);
+      expect(givenLine()).toContain('came too late');
+      expect(caughtUp()).toBeNull();
+    });
+
+    it('a question opened again while its answer waits closes once it arrived', async () => {
+      await opened(item('waiting'));
+      await wait(60_000);
+      expect(givenLine()).toContain('Waiting for');
+      changed(arrived);
+      deliveries(item('delivered'));
+      await settle();
+      expect(caughtUp()?.textContent).toContain('All caught up');
+      await wait(2600);
+      expect(column()).toBeNull();
+    });
+
+    it('when the answer of a question opened again arrives, a press does not answer the next question', async () => {
+      await opened(item('waiting'));
+      emit('notice:changed', { sessionManagerId: 'sm1', notice: wire('q2', { ...asks, title: 'Pick q2', answerable: true, question: { ...question, recommended: ['a'] } }) });
+      noticeColumn.open('dA', notices.find('local', 'q1')!);
+      await settle();
+      changed(arrived);
+      deliveries(item('delivered'));
+      await settle();
+      expect(column()!.dataset.noticeId).toBe('q2');
+      column()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await settle();
+      expect(mockTryRequest.mock.calls.filter(([m]) => m === 'post:answer' || m === 'notice:answer')).toEqual([]);
+      expect(column()!.querySelector('[data-testid="question-changed"]')!.textContent).toContain('just changed');
+    });
+
+    it('a question dismissed after an answer to it came too late does not hold the column', async () => {
+      await opened(item('refused', { note: 'The question changed' }));
+      expect(givenLine()).toContain('came too late');
+      changed({ state: 'dismissed', dismissedAt: '2026-12-01T10:05:00Z' });
+      await settle();
+      expect(caughtUp()?.textContent).toContain('All caught up');
+      await wait(2600);
+      expect(column()).toBeNull();
+    });
+  });
+
+  describe('a press on its way when the question changes by itself', () => {
+    const ask = (id: string, over: Record<string, unknown> = {}) =>
+      wire(id, { kind: 'action', key: id, title: `Pick ${id}`, body: null, question: { ...question, recommended: ['a'] }, answerable: true, ...over });
+    const elsewhere = (id: string) => emit('post:changed', { sessionManagerId: 'sm1',
+      post: ask(id, { state: 'answered', answerable: false, answer: { choices: ['a'], text: null, via: 'event', at: 'x' } }) });
+    const press = (over: KeyboardEventInit = {}) => column()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...over }));
+    const sendButton = () => column()!.querySelector<HTMLButtonElement>('[data-testid="post-send"]')!;
+    const answersSent = () => mockTryRequest.mock.calls.filter(([m]) => m === 'post:answer' || m === 'notice:answer').map(([, p]) => (p as { id: string }).id);
+    const said = () => column()!.querySelector('[data-testid="question-changed"]')!.textContent!.trim();
+
+    beforeEach(async () => {
+      await listed([ask('p1'), ask('p2', { createdAt: '2026-12-01T09:01:00Z' })]);
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'p1')!);
+      await settle();
+      vi.useFakeTimers();
+    });
+
+    it('never answers the question that came, and says that it changed', async () => {
+      elsewhere('p1');
+      await settle();
+      expect(column()!.dataset.noticeId).toBe('p2');
+      press();
+      press({ key: '2' });
+      sendButton().click();
+      await settle();
+      expect(answersSent()).toEqual([]);
+      expect(column()!.querySelector('button[data-option="b"]')!.getAttribute('aria-pressed')).toBe('false');
+      expect(said()).toContain('just changed');
+
+      vi.advanceTimersByTime(701);
+      press();
+      await settle();
+      expect(answersSent()).toEqual(['p2']);
+    });
+
+    it('holds also when the same question is asked anew', async () => {
+      emit('post:changed', { sessionManagerId: 'sm1', post: ask('p1', { title: 'Pick another', postedAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-01T10:00:00Z' }) });
+      await settle();
+      sendButton().click();
+      await settle();
+      expect(answersSent()).toEqual([]);
+    });
+
+    it('holds the question that takes over All caught up', async () => {
+      elsewhere('p2');
+      await answerShown('p1');
+      vi.advanceTimersByTime(1000);
+      emit('post:changed', { sessionManagerId: 'sm1', post: ask('p3', { createdAt: '2026-12-01T09:05:00Z' }) });
+      await settle();
+      expect(column()!.dataset.noticeId).toBe('p3');
+      press();
+      await settle();
+      expect(answersSent()).toEqual(['p1']);
+    });
+
+    it('an answer given here opens the next one ready, but not to the same press', async () => {
+      await answerShown('p1');
+      expect(column()!.dataset.noticeId).toBe('p2');
+      press({ repeat: true });
+      sendButton().dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2 }));
+      await settle();
+      expect(answersSent()).toEqual(['p1']);
+      expect(said()).toBe('');
+      press();
+      await settle();
+      expect(answersSent()).toEqual(['p1', 'p2']);
+    });
   });
 
   it('a notice opened while All caught up is said keeps the column', async () => {
@@ -650,10 +996,16 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
 
     given.apply({ daemonInstanceId: 'w', rev: 4, items: [item('waiting')] });
     await settle();
-    mockTryRequest.mockResolvedValueOnce({ ok: true, value: {} });
+    // Another window answered, and its Take back came where this page's Send was: a press on its way is not one on it.
     takeBack()!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenLastCalledWith('delivery:takeBack', { id: 'd-1' });
+    expect(mockTryRequest).not.toHaveBeenCalledWith('delivery:takeBack', { id: 'd-1' });
+    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 701);
+    mockTryRequest.mockResolvedValueOnce({ ok: true, value: {} });
+    takeBack()!.click();
+    later.mockRestore();
+    await settle();
+    expect(mockTryRequest).toHaveBeenCalledWith('delivery:takeBack', { id: 'd-1' });
     expect(note()).toBeNull();
     expect(col.querySelector('[data-testid="post-send"]')).not.toBeNull();
   });

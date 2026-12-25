@@ -8,7 +8,7 @@
  */
 import { count, dayTime, compareNames, upTo } from '$lib/utils/formats.svelte';
 import type {
-  FleetAgent, FleetAllocation, FleetAction, FleetCapacity, FleetHost, FleetMachine, FleetQueue,
+  FleetAgent, FleetAllocation, FleetAction, FleetAwayRun, FleetCapacity, FleetHost, FleetMachine, FleetQueue,
   FleetRunDay, FleetSnapshot, FleetTime
 } from '$lib/types/fleet';
 
@@ -50,6 +50,14 @@ export function clockText(at: number, now: number): string {
 
 type Contact = Pick<FleetMachine, 'state' | 'downSince' | 'answeredAt' | 'polledAt'>;
 
+/**
+ * Whether a machine is merely silent: it was asked and does not answer. That is normal (switched off, out of reach) and never drawn as a
+ * fault. One the daemon has no way to ask reads `unreachable` too, but without a `downSince`: that one is a fault of the setup.
+ */
+export function isSilent(m: Pick<FleetMachine, 'state' | 'downSince'>): boolean {
+  return (m.state === 'unreachable' || m.state === 'stale') && toMs(m.downSince) !== undefined;
+}
+
 /** "offline 1h 2m": how long a machine has not answered, where there is room for little. Null while it answers, or when the daemon does not say. */
 export function offlineShort(m: Pick<FleetMachine, 'state' | 'downSince'>, now: number): string | null {
   return m.state === 'unreachable' && toMs(m.downSince) !== undefined ? `offline ${ageText(m.downSince, now)}` : null;
@@ -65,6 +73,12 @@ export function offlineText(m: Contact, now: number): string | null {
   if (m.state === 'stale') return `not answering, shown as of ${ageText(m.answeredAt ?? m.polledAt, now)} ago`;
   if (m.state !== 'unreachable') return null;
   return toMs(m.answeredAt) === undefined ? `offline, no answer yet in ${ageText(since, now)}` : `offline since ${clockText(since, now)} (${ageText(since, now)})`;
+}
+
+/** What a run of a machine that does not answer was doing: "waiting for buildhost3, last seen 7:12 AM". */
+export function awayText(machine: string, run: Pick<FleetAwayRun, 'state'>, lastSeenAt: FleetTime, now: number): string {
+  const seen = toMs(lastSeenAt);
+  return `${run.state === 'waiting' ? 'waiting for' : 'was running on'} ${machine}${seen === undefined ? '' : `, last seen ${clockText(seen, now)}`}`;
 }
 
 /** "512 MB", "6.0 GB". */
@@ -313,6 +327,12 @@ export function allocationTitle(a: FleetAllocation): string {
   return a.name || a.program || a.labels?.kind || a.kind || a.id;
 }
 
+/** What a run is a part of: "inside unit tests", or '' when it runs on its own or the run around it is not listed. */
+export function allocationInside(a: FleetAllocation, all: readonly FleetAllocation[]): string {
+  const outer = a.tmanParentId ? all.find((x) => x.machine === a.machine && (x.tmanId || x.id) === a.tmanParentId && x !== a) : undefined;
+  return outer ? `inside ${outer.agentLabel || allocationTitle(outer)}` : '';
+}
+
 /** The agent a run belongs to, by the labels the daemon attached. */
 export function allocationAgent(a: FleetAllocation): string {
   return a.agentLabel || a.labels?.agent || a.owner?.name || '';
@@ -356,6 +376,38 @@ export function overuseText(a: FleetAllocation): string {
   // `auto`: BeagleTerm handled it without asking anyone (the daemon's AutoHandlingOf); the marker says so.
   const stage = (OVERUSE_STAGE[o.stage] ?? o.stage) + (o.auto && o.stage === 'raised' ? ' automatically' : '');
   return `${parts.join(' ')} · ${o.stage === 'replied' && o.reply ? `${stage}: ${o.reply}` : stage}`;
+}
+
+const STUCK_STAGE: Record<string, string> = {
+  started: 'its agent could not be told yet',
+  told: 'its agent was told',
+  replied: 'its agent replied',
+  asked: 'asked you',
+  left: 'you left it held',
+};
+
+/** "looks stuck for 9h · its agent was told · 2 waiting": a lease the daemon marked, for its chip. '' when not marked. */
+export function stuckText(a: FleetAllocation, now: number): string {
+  const s = a.stuck;
+  if (!s) return '';
+  const parts = [`looks stuck for ${ageText(s.since, now)}`, STUCK_STAGE[s.stage] ?? s.stage];
+  if (s.stage === 'replied' && s.reply) parts[1] += `: ${s.reply}`;
+  if (s.waiting) parts.push(`${s.waiting} waiting`);
+  return parts.join(' · ');
+}
+
+/** The chip's tooltip: who holds it, what was seen and since when, and its agent's answer. */
+export function stuckTitle(a: FleetAllocation, now: number): string {
+  const s = a.stuck;
+  if (!s) return '';
+  const lines = [s.measured
+    ? `The command holding ${a.machine} has done nothing since ${clockText(s.since, now)}: no CPU, nothing read or written, no run of its own`
+    : `Nothing has run on ${a.machine} since ${clockText(s.since, now)}`];
+  if (a.owner) lines.push(`held by ${a.owner.name ?? a.owner.processId ?? 'an unknown terminal'} on ${a.owner.host}`);
+  if (s.replyNote) lines.push(`"${s.replyNote}"`);
+  if (s.escalated) lines.push(`asked you: ${OVERUSE_ESCALATED[s.escalated] ?? s.escalated}`);
+  lines.push(`incident ${s.incident}`);
+  return lines.join('\n');
 }
 
 /** The marker's tooltip: the incident, its agent's answer and why it reached the user. */
@@ -542,7 +594,7 @@ const WAITING = new Set(['waiting', 'queued']);
 
 /**
  * The dock's line: "hub 3/4 agents · buildhost3 2 running · 1 waiting". A machine with an agent slot
- * budget says its slots; one with live runs says how many; a machine that cannot be read says so;
+ * budget says its slots; one with live runs says how many, else that it is leased; a machine that cannot be read says so;
  * an idle healthy one says nothing. Null when there is nothing to say.
  */
 export function fleetSummary(snapshot: FleetSnapshot | null, now: number = Date.now()): string | null {
@@ -558,19 +610,22 @@ export function fleetSummary(snapshot: FleetSnapshot | null, now: number = Date.
       parts.push(`${m.name} ${coresText(surfaceBooked(m, 'slots'))}/${coresText(slotBudget)} agents`);
       continue;
     }
-    const running = snapshot.allocations.filter((a) => a.machine === m.name && LIVE.has(a.state)).length;
+    const running = snapshot.allocations.filter((a) => a.machine === m.name && a.group && LIVE.has(a.state)).length;
     if (running > 0) parts.push(`${m.name} ${running} running`);
+    else if (snapshot.allocations.some((a) => a.machine === m.name && a.source === 'lease' && LIVE.has(a.state))) parts.push(`${m.name} leased`);
   }
-  const waiting = snapshot.allocations.filter((a) => WAITING.has(a.state)).length;
+  // An agent waiting for a slot is no run, but it is waiting all the same.
+  const waiting = snapshot.allocations.filter((a) => (a.group || a.kind === 'agent' || a.kind === 'subagent') && WAITING.has(a.state)).length;
   if (waiting > 0) parts.push(`${waiting} waiting`);
   return parts.length > 0 ? parts.join(' · ') : 'all idle';
 }
 
+/** The runs of a machine: what the daemon put in a group (not a container's standing hold, a service, or a run inside another). */
 export function machineRunCounts(snapshot: FleetSnapshot, machine: string): { running: number; waiting: number } {
   let running = 0;
   let waiting = 0;
   for (const a of snapshot.allocations) {
-    if (a.machine !== machine) continue;
+    if (a.machine !== machine || !a.group) continue;
     if (LIVE.has(a.state)) running++;
     else if (WAITING.has(a.state)) waiting++;
   }
@@ -581,10 +636,11 @@ export function machineRunCounts(snapshot: FleetSnapshot, machine: string): { ru
 
 /** The daemon's trend verdict in words (FleetRunStats.Trend decides it). */
 export const TREND_TEXT: Record<string, string> = {
-  'more-efficient': 'More efficient: more work done at the same or a lower wait',
-  'less-efficient': 'Less efficient: less work done, or longer waits for the same work',
+  'more-efficient': 'More efficient: more work done without clearly longer waits, or the same work with clearly shorter ones',
+  'less-efficient': 'Less efficient: clearly longer waits without more work done',
   mixed: 'Mixed: more work but longer waits, or less work with shorter waits',
-  steady: 'Steady: about the same work at about the same wait',
+  steady: 'Steady: no more work than before, and about the same waits',
+  'not-comparable': "Can't tell yet: older days may count containers' holds as runs, and the answer depends on how many",
   'not-enough-data': 'Not enough history yet to call a trend'
 };
 

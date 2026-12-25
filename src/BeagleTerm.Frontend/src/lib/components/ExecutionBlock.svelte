@@ -6,9 +6,11 @@
   import ExplainPanel from './assist/ExplainPanel.svelte';
   import PipelineXray from './object-grid/PipelineXray.svelte';
   import ObjectResult from './object-grid/ObjectResult.svelte';
+  import TypingNote from './TypingNote.svelte';
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
   import ConsolePrompt from './ConsolePrompt.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
+  import RunAgain from './RunAgain.svelte';
   import ConnectFailedActs from './ConnectFailedActs.svelte';
   import SlotStartAgain from './SlotStartAgain.svelte';
   import type { SpawnedLaunch } from '$lib/stores/launch';
@@ -304,6 +306,7 @@
       ended: !!execution.endTime,
       exitCode: execution.exitCode ?? null,
       exitKnown: execution.exitCode !== undefined,
+      outcome: execution.outcome,
       disconnected: !execution.endTime && !!sm && sm.state !== 'connected',
       agent: !!activity?.agent,
       now: activityClock.now
@@ -379,7 +382,7 @@
   const commandChars = $derived(Math.min(tileName.length + (tileName.match(/[\u2e80-\uffff]/g)?.length ?? 0), 14));
   const labelChars = $derived(
     (showNoOutput ? 10 : 0) + (execution.endTime ? 5 + String(execution.exitCode ?? '').length : 0) + (execution.recovered ? 14 : 0)
-    + (execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded ? 12 : 0));
+    + (execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded ? 12 : 0) + (execution.cutOff ? 12 : 0));
   const whatWidth = $derived(
     `calc(${commandChars + 8 + labelChars + (execution.enhanced?.title.length ?? 0)}ch + ${rowMachine ? 84 : 0}px)`);
   // Header-only blocks (an `ls`-less `cd`, a silent command) sit tight against the next prompt.
@@ -468,6 +471,9 @@
         data-testid="execution-abandoned"
         title="It ignored the cancel and is still running on the host. Later commands in this tab queue behind it until it ends or the session is stopped."
       >Abandoned — did not stop when cancelled; later commands queue behind it until it ends or the session is stopped</span>
+    {:else if execution.cutOff}
+      <span class="badge cut-off" data-testid="execution-cut-off"
+        title="The session server restarted while this ran. Rerun starts it again.">cut off, not run again</span>
     {:else if execution.cancelled}
       <span class="badge cancelled">(cancelled)</span>
     {:else if execution.backgrounded}
@@ -504,6 +510,7 @@
   {#snippet tileBadges()}
     {#if execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded}{@render lifecycleBadge()}{/if}
     {@render stateBadges()}
+    <TypingNote processId={execution.endTime ? null : liveSessionId} />
   {/snippet}
   {#snippet tileStatus()}
     {#if isFullscreen && hiddenAttention > 0}
@@ -647,9 +654,10 @@
     {:else if execution.endTime}
       <!-- Ended with no status to report (one the daemon could not learn — a terminal adopted in a
            live upgrade — or a block ended for it): no verdict, never a ✗. -->
-      <span class="badge exit-unknown" data-testid="exit-unknown" title="Ended — its exit status is not known">ended</span>
+      <span class="badge exit-unknown" data-testid="exit-unknown" title={causeWords(execution.outcome) ?? 'Ended — its exit status is not known'}>ended</span>
     {/if}
     {@render stateBadges()}
+    {#if hasPty}<TypingNote processId={execution.endTime ? null : liveSessionId} />{/if}
     {#if ptyContext}
       <span class="pty-context" data-testid="pty-context">
         {#if ptyContext.where}
@@ -713,7 +721,7 @@
           onclick={() => { explaining = !explaining; collapsed = false; }}
           title="What each part of this line did, and which parameter each argument bound to">Explain</button>
       {/if}
-      {#if onRerun && execution.endTime && execution.command.trim()}
+      {#if onRerun && (execution.endTime || execution.cutOff) && execution.command.trim()}
         <button type="button" class="ctrl-btn" data-testid="execution-rerun" onclick={onRerun}
           title={`Run again: ${execution.command}`}>Rerun</button>
       {/if}
@@ -821,7 +829,7 @@
           <div class="error-message">{group.message}</div>
           {#if group.connectFailed}<ConnectFailedActs failed={group.connectFailed} />{/if}
         {:else if group.type === 'info'}
-          <div class="info-message">{group.message}{#if group.startAgain}<SlotStartAgain executionId={execution.id} />{/if}</div>
+          <div class="info-message">{group.message}{#if group.startAgain}<SlotStartAgain executionId={execution.id} />{/if}{#if group.runAgain && liveSessionId && !execution.endTime}<RunAgain executionId={execution.id} line={group.runAgain} />{/if}</div>
         {:else if group.type === 'ai-response'}
           <div class="ai-response">
             <pre class="ai-response-content">{group.output.content}{#if !group.output.done}<span class="ai-cursor">|</span>{/if}</pre>
@@ -1238,6 +1246,8 @@
     color: var(--stderr);
   }
 
+  /* Muted: the server went, the command did not fail. */
+  .badge.cut-off,
   .badge.exit-unknown {
     color: var(--fg-muted);
   }

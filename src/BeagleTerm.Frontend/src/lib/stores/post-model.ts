@@ -20,7 +20,7 @@ export type NoticeSeverity = 'info' | 'warning' | 'error';
 export interface NoticeAction {
   id: string;
   label: string;
-  /** `event`, `open-panel:<id>`, `open-file:<path>[:<line>]` or `command:<line>`. */
+  /** `event`, `open-panel:<id>`, `open-file:<path>[:<line>]`, `open-terminal:<process id>` or `command:<line>`. */
   effect: string;
 }
 
@@ -57,6 +57,14 @@ export interface PostAnswer {
   neverHeard?: true;
 }
 
+/** A terminal a post or a surface says it is about, by its daemon process id and its name when it was posted. */
+export interface AboutTerminal { processId: string; name: string }
+
+export function parseAboutTerminal(v: unknown): AboutTerminal | null {
+  const t = v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
+  return typeof t.processId === 'string' && t.processId ? { processId: t.processId, name: typeof t.name === 'string' && t.name ? t.name : 'the terminal' } : null;
+}
+
 /** The surface a post was opened for (it asked by being waited on): what it showed, and its actions. */
 export interface PostSurface {
   id: string;
@@ -84,8 +92,12 @@ function waitOfOldDaemon(r: Record<string, unknown>): PostWait {
   return typeof r.readAt === 'string' ? 'seen' : 'new';
 }
 
-/** This window's own act, shown before the daemon confirms it: read, it still waits; it only stops being new. */
-export const asRead = <P extends Post>(p: P, at: string): P => ({ ...p, readAt: p.readAt ?? at, waits: p.waits === 'new' ? 'seen' : p.waits });
+/**
+ * This client's own act, shown before the daemon confirms it: opened, or with `clear` taken off the user's lists. Read, it still
+ * waits; it only stops being new, and one that asks something stays listed (the daemon's `PostStore.Cleared`).
+ */
+export const asRead = <P extends Post>(p: P, at: string, clear = false): P =>
+  ({ ...p, readAt: p.readAt ?? at, cleared: p.cleared || clear || !needsUser(p), waits: p.waits === 'new' ? 'seen' : p.waits });
 
 export interface Post {
   id: string;
@@ -111,12 +123,20 @@ export interface Post {
   htmlPath: string | null;
   actions: NoticeAction[];
   from: { processId: string | null; name: string | null; agent: string | null };
+  /** The terminal it is about, when its poster named one: "Go to terminal" goes there. */
+  terminal?: AboutTerminal | null;
   createdAt: string;
   updatedAt: string;
   /** When what it says now was posted: one posted again under its key keeps `createdAt`. Drafts belong to it. */
   postedAt: string;
   readAt: string | null;
-  pressed: { actionId: string; at: string } | null;
+  /**
+   * Off the user's lists, the daemon's word (`PostStore.Cleared`): what only informs once it was read; what asks for an answer or
+   * an act not by being opened, only by the user's "Mark read" or "Clear". A daemon from before it said so: read.
+   */
+  cleared: boolean;
+  /** `said`: what came of the press, in the daemon's words, where it asked the question itself. */
+  pressed: { actionId: string; at: string; said?: string } | null;
   /**
    * What it asked for no longer applies, and why — the daemon's verdict (`InboxRule`): `pressed` (an action
    * was pressed), `answered` (the user typed into, or answered, its terminal after it was posted),
@@ -251,11 +271,13 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
         })
       : [],
     from: { processId: str(from.processId), name: str(from.name), agent: str(from.agent) },
+    terminal: parseAboutTerminal(r.terminal),
     createdAt: str(r.createdAt) ?? '',
     updatedAt: str(r.updatedAt) ?? str(r.createdAt) ?? '',
     postedAt: str(r.postedAt) ?? str(r.createdAt) ?? '',
     readAt: str(r.readAt),
-    pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '' } : null,
+    cleared: typeof r.cleared === 'boolean' ? r.cleared : typeof r.readAt === 'string',
+    pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '', ...(str(pressed.said) ? { said: str(pressed.said)! } : {}) } : null,
     resolved: resolved && typeof resolved.reason === 'string'
       ? { reason: resolved.reason, at: str(resolved.at) ?? '', ...(clientKindOf(resolved.on) ? { on: clientKindOf(resolved.on)! } : {}) }
       : null,

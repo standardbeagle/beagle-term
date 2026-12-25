@@ -202,8 +202,10 @@ export default defineConfig({
     // vitest 4's vmThreads did (src/test-setup/vm-isolation.test.ts, fixed in vitest 5).
     // (Vitest 4 moved these out of `poolOptions.vmThreads`: `memoryLimit` is `vmMemoryLimit`,
     // `maxThreads` is `maxWorkers`.)
+    // 200 MB, not 300: the whole suite's peak fell 2589/2011 -> 1786/1720 MB (Linux, 6 cores, two
+    // rounds). It always ran last in its round, so its shorter wall time proves nothing.
     pool: 'vmThreads',
-    vmMemoryLimit: '300MB',
+    vmMemoryLimit: '200MB',
     maxWorkers: vitestMaxWorkers(process.env.FLEET_RUN_CORES, availableParallelism()),
     // A test's console output goes straight to the worker's stdout, not over its RPC to the main
     // process. A worker recycled past vmMemoryLimit while a log was still in flight failed the

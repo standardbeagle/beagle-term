@@ -43,6 +43,26 @@ public sealed class ProjectViewLedgerTests
     }
 
     [Fact]
+    public void ActivityLedger_NumbersEachTimeItsTotalsBeginAtZero()
+    {
+        var ledger = new ActivityLedger();
+        ledger.Observe("p", ActivityClassifier.NeedsInput, null, T0);
+        ledger.Observe("p", ActivityClassifier.NeedsInput, null, T0.AddSeconds(10));
+        var before = ledger.Get("p")!;
+
+        ledger.Retain(new HashSet<string>());
+        ledger.Observe("p", ActivityClassifier.NeedsInput, null, T0.AddSeconds(20));
+        var woken = ledger.Get("p")!;
+        Assert.Equal((10_000, 0), (before.NeedsInputMs, woken.NeedsInputMs));
+        Assert.True(woken.Start > before.Start);
+        ledger.Observe("p", ActivityClassifier.Idle, null, T0.AddSeconds(21));
+        Assert.Equal(woken.Start, ledger.Get("p")!.Start);
+
+        ledger.Restore("p", ActivityClassifier.Idle, T0, null, T0.AddSeconds(22));
+        Assert.True(ledger.Get("p")!.Start > woken.Start);
+    }
+
+    [Fact]
     public void TurnLedger_PromptFilesStop_AndANewPromptSupersedesAnOpenTurn()
     {
         var turns = new TurnLedger();
@@ -93,12 +113,13 @@ public sealed class ProjectViewLedgerTests
     {
         // pid (comm) state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime cutime cstime
         // priority nice threads itrealvalue starttime vsize rss ...
-        var line = "4242 (node (dev) srv) S 100 4242 4242 0 -1 4194304 10 0 0 0 250 50 0 0 20 0 11 0 12345 1000000 300 18446744073709551615";
-        var st = ProcessTreeProbe.ParseStat(line, 4096)!.Value;
+        var line = "4242 (node (dev) srv) S 100 4242 4242 0 -1 4194304 10 0 0 0 250 50 7 3 20 0 11 0 12345 1000000 300 18446744073709551615";
+        var st = ProcessTreeProbe.StatOf(ProcStat.Parse(System.Text.Encoding.UTF8.GetBytes(line))!.Value, 4096);
         Assert.Equal(100, st.Ppid);
         Assert.Equal(300UL, st.Ticks);
+        Assert.Equal(10UL, st.Reaped);
         Assert.Equal(300 * 4096, st.RssBytes);
-        Assert.Null(ProcessTreeProbe.ParseStat("garbage", 4096));
+        Assert.Null(ProcStat.Parse("garbage"u8));
     }
 
     [Fact]
@@ -108,7 +129,12 @@ public sealed class ProjectViewLedgerTests
         {
             [10] = new(1, 0, 0), [11] = new(10, 0, 0), [12] = new(11, 0, 0), [20] = new(1, 0, 0),
         };
-        Assert.Equal([10, 11, 12], ProcessTreeProbe.Tree(10, stats));
+        var host = new ProcessTreeProbe.HostSnapshot
+        {
+            Stats = stats, Listening = new Dictionary<ulong, int>(), SocketInodes = _ => [],
+        };
+        Assert.Equal([10, 11, 12], ProcessTreeProbe.Tree(10, host));
+        Assert.Equal([20], ProcessTreeProbe.Tree(20, host));
     }
 
     [Fact]
@@ -154,6 +180,9 @@ public sealed class ProjectViewLedgerTests
         Assert.False(sampler.NeedsBaseline(["p"]));
         time.Advance(TimeSpan.FromSeconds(2));
         Assert.Equal(50.0, sampler.Rate("p", TimeSpan.FromSeconds(11)));
+        // A window nobody uses reads once a minute: that gap still gives a rate.
+        time.Advance(TimeSpan.FromSeconds(60));
+        Assert.Equal(10.0, sampler.Rate("p", TimeSpan.FromSeconds(17)));
         time.Advance(ResourceSampler.MaxAge + TimeSpan.FromSeconds(1));
         Assert.True(sampler.NeedsBaseline(["p"]));
         Assert.Null(sampler.Rate("p", TimeSpan.FromSeconds(20)));
