@@ -118,6 +118,18 @@ func TestOpExitStatus(t *testing.T) {
 	}
 }
 
+func TestOpUnknownReasonIsSaidOnlyWhereTheResultIsNotKnown(t *testing.T) {
+	unknown := `{"done":true,"state":"exited","exitCode":null,"outcome":{"outcome":"unknown","reason":"why"}}`
+	if got := opUnknownReason("wait", json.RawMessage(unknown)); got != "why" {
+		t.Fatalf("got %q", got)
+	}
+	for _, known := range []string{`{"done":true,"state":"exited","exitCode":3,"outcome":{"outcome":"failed-verdict","reason":null}}`, `{"done":false}`} {
+		if got := opUnknownReason("wait", json.RawMessage(known)); got != "" {
+			t.Fatalf("got %q for %s", got, known)
+		}
+	}
+}
+
 func TestTakeOpFlags(t *testing.T) {
 	timeout, force, rest := takeOpFlags([]string{"op-1", "--timeout", "2.5", "--force", "client-7", "--running"})
 	if timeout != 2.5 || force != "client-7" || len(rest) != 1 || rest[0] != "op-1" {

@@ -113,6 +113,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// terminal whose status this daemon could not collect — <see cref="IExitStatusKnowledge"/>).
     /// </summary>
     internal bool ExitCodeKnown => !NeverRan && (_connection is not IExitStatusKnowledge k || k.ExitCodeKnown);
+
+    /// <summary>Why the exit code is not known: this system tells it to nobody after a live upgrade, or it was lost some other way.</summary>
+    internal string UnknownExitCause => _connection is LiveUpgrade.AdoptedPtyConnection && LiveUpgrade.ExitTrial.SystemCannotTell
+        ? RunOutcome.UntoldAfterUpdate : RunOutcome.ExitUnknown;
     public bool IsRunning => Model.State == ProcessModelState.Running;
 
     /// <summary>

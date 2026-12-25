@@ -100,14 +100,13 @@ internal sealed class ProjectTrustStore
         }
     }
 
-    /// <summary>Called between an answer and its save (tests).</summary>
-    internal Action? SavingForTest { get; set; }
-
     /// <summary>Writes the answers as they stand: of two given at once, the one given first may be saved last, and must not undo the other.</summary>
     private void Save()
     {
         if (_path is null) return;
-        SavingForTest?.Invoke();
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("trust.saving");
+#endif
         lock (_lock)
         {
             var tmp = _path + ".tmp";

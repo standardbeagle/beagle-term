@@ -490,9 +490,6 @@ internal sealed class ProjectRegistry
         }
     }
 
-    /// <summary>Called between a change and its save (tests).</summary>
-    internal Action? SavingForTest { get; set; }
-
     /// <summary>
     /// Writes <paramref name="key"/> as it stands: of two changes at once, the one made first may be saved last, and must not
     /// undo the other (a pin that brought back a project just forgotten).
@@ -500,7 +497,9 @@ internal sealed class ProjectRegistry
     private void Save(string key)
     {
         if (!_persistent) return;
-        SavingForTest?.Invoke();
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("registry.saving");
+#endif
         lock (_lock)
         {
             var entry = _entries.GetValueOrDefault(key);
