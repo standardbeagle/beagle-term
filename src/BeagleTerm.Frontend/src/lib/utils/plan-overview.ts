@@ -66,6 +66,7 @@ export function leadSentence(o: PlanOverview, silent: Array<{ hostLabel: string;
   out.push({ text: `, ${some('running')} running and ${some('queued')} in line.` });
   const away = silent.filter((h) => !h.older).map((h) => h.hostLabel);
   if (away.length > 0) out.push({ text: ' ' }, { text: joined(away), strong: true }, { text: ` ${away.length === 1 ? 'does' : 'do'} not answer.` });
+  if (o.projects.some((p) => p.parts.some((x) => x.old))) out.push({ text: ` What ${away.length === 1 ? 'it' : 'they'} said last is counted in.` });
   const next = o.projects
     .flatMap((p) => (p.next?.finish.state === 'estimated' && p.next.finish.halfBy !== null && p.next.finish.halfBy > now ? [{ p, n: p.next, at: p.next.finish.halfBy }] : []))
     .sort((a, b) => a.at - b.at)[0];
@@ -105,6 +106,12 @@ const ASKS = new Set(['question', 'decision', 'permission', 'waiting']);
 /** "on this PC", "on cellar". */
 export const onHost = (labels: string[]): string => `on ${joined(labels.map(hostInText))}`;
 
+/** Of what a host said that is silent now: nobody knows whether it is still so. */
+export const lastKnown = (hostLabel: string): string => `as last known, ${hostInText(hostLabel)} does not answer`;
+
+/** None of the project's hosts answers now, so nothing of it is known to be so still. */
+export const isAway = (p: PlanProject): boolean => p.parts.length > 0 && p.parts.every((x) => x.old);
+
 /** `title`: its own words, after the project's name; `why`: what it is, from whom, for how long. */
 export function attentionWords(i: PlanAttentionItem, now: number, manyHosts = false): { who: string; title: string; why: string } {
   const kind = KIND_WORDS[i.kind] ?? capitalized(i.kind.replace(/-/g, ' '));
@@ -112,8 +119,9 @@ export function attentionWords(i: PlanAttentionItem, now: number, manyHosts = fa
   const why = [
     i.owner ? `${kind} from ${i.owner.name}` : kind,
     ...(i.number !== null ? [`pull request #${i.number}`] : []),
-    long ? (ASKS.has(i.kind) ? `waiting ${long}` : `for ${long}`) : 'just now',
-    ...(manyHosts && i.number === null ? [onHost([i.hostLabel])] : []),
+    // Whether it still waits is not known of a silent host, so no time is counted on.
+    i.old ? `since ${whenText(i.since, now)}` : long ? (ASKS.has(i.kind) ? `waiting ${long}` : `for ${long}`) : 'just now',
+    ...(i.old ? [lastKnown(i.hostLabel)] : manyHosts && i.number === null ? [onHost([i.hostLabel])] : []),
     ...(i.guess ? ['a guess from what its screen shows'] : []),
     ...(i.readAt !== null && now - i.readAt > OLD_AFTER_MS ? [`as read ${ageText(i.readAt, now)}`] : [])
   ].join(', ');
@@ -145,7 +153,7 @@ export function pieceWho(p: PlanPiece, manyHosts = false): string {
   const who = first ? (p.terminals.length > 1 ? `${first.name} and ${count(p.terminals.length - 1)} more` : first.name)
     : p.stage?.state === 'queued' ? 'in the backlog' : p.pullRequests.length === 0 ? p.branch : null;
   // An agent's title is often the piece's own: said once.
-  return [who === p.title ? null : who, ...p.pullRequests.map((r) => `#${r.number}`), manyHosts ? onHost(p.onHosts.map((h) => h.hostLabel)) : null].filter(Boolean).join(', ');
+  return [who === p.title ? null : who, ...p.pullRequests.map((r) => `#${r.number}`), p.old ? lastKnown(p.hostLabel) : manyHosts ? onHost(p.onHosts.map((h) => h.hostLabel)) : null].filter(Boolean).join(', ');
 }
 
 // ---- the room there is -------------------------------------------------------------------------------------------------------

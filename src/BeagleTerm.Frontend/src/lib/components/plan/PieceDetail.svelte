@@ -1,7 +1,7 @@
 <script lang="ts">
   /** A piece of work in full, beside the page it is on: what it waits for, how far it is, when it is likely done, and what belongs to it. */
   import { count, full } from '$lib/utils/formats.svelte';
-  import { accountRisks, onHost, waitsOn } from '$lib/utils/plan-overview';
+  import { accountRisks, lastKnown, onHost, waitsOn } from '$lib/utils/plan-overview';
   import { ageText, finishWords, spanText, stageWords, stepMarks, type PlanAccount, type PlanOverview, type PlanPiece, type PlanProject } from '$lib/utils/project-plan';
   import { openTerminalOf, openWebPage } from '$lib/stores/plan-open';
   import AttentionList from './AttentionList.svelte';
@@ -25,7 +25,7 @@
 </script>
 
 <PlanDetail title={piece.title} {onClose}>
-  <p class="project">{project.name}{manyHosts ? `, ${onHost(piece.onHosts.map((h) => h.hostLabel))}` : ''}</p>
+  <p class="project">{project.name}{piece.old ? `, ${lastKnown(piece.hostLabel)}` : manyHosts ? `, ${onHost(piece.onHosts.map((h) => h.hostLabel))}` : ''}</p>
   {#if waits.length > 0}<AttentionList items={waits} {now} forUser={waits.some((w) => overview.needsYou.includes(w))} />{/if}
   {#if refused}<p class="refused" role="alert">{refused}</p>{/if}
 
@@ -42,7 +42,7 @@
   <dl>
     {#each piece.terminals as t (t.processId)}
       <dt>Agent</dt>
-      <dd>{[t.name, t.agent && t.agent !== t.name ? t.agent : null, STATES[t.state] ?? t.state].filter(Boolean).join(', ')}, for {spanText(now - t.startedAt)}
+      <dd>{[t.name, t.agent && t.agent !== t.name ? t.agent : null, STATES[t.state] ?? t.state].filter(Boolean).join(', ')}, {t.old ? lastKnown(t.hostLabel) : `for ${spanText(now - t.startedAt)}`}
         <button type="button" class="plan-link" aria-label={`Open the terminal ${t.name}`} onclick={() => go(openTerminalOf(t.processId))}>Open the terminal</button></dd>
     {/each}
     {#each piece.earlier as e (`${e.processId} ${e.lastSeenAt}`)}

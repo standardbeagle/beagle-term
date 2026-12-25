@@ -323,6 +323,14 @@ function hostAway(): PlanScene {
   return s;
 }
 
+/** The host with most of the work is not connected any more: what it said last is still here. */
+function hostGone(): PlanScene {
+  const s = normal();
+  const [here, there] = s.overview;
+  s.overview = [{ ...here, result: there.result }, { ...there, result: here.result, error: 'The host is not connected', away: true }];
+  return s;
+}
+
 /** The second host runs a daemon from before these questions. */
 function olderHost(): PlanScene {
   const s = normal();
@@ -422,7 +430,7 @@ function heldBack(): PlanScene {
 }
 
 /** Every world a screen has to look right in. */
-export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, olderHost, firstRead, longTitles, many, cutShort, standsStill, heldBack } as const;
+export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, hostGone, olderHost, firstRead, longTitles, many, cutShort, standsStill, heldBack } as const;
 export type SceneName = keyof typeof scenes;
 
 // ---- goals ----------------------------------------------------------------------------------------------------------
