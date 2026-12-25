@@ -173,6 +173,7 @@ internal sealed class PtyOutputPump
         // A pipe's ring is replayed from its head, so the head is kept on a line boundary.
         _ring = new DetachOutputRing(ringMaxBytes, ringMaxChunks, lineProtocol: !hasScreen);
         _screen = new PtyScreen(label, cols, rows);
+        _questions = new TerminalQuestions(new ClockOf(this));
     }
 
     public bool HasScreen => _hasScreen;
@@ -183,6 +184,58 @@ internal sealed class PtyOutputPump
     /// carry the number of a new one (<see cref="AnsweredQuestions"/>). No terminal is read a million times a second, and the page counts exactly this far.
     /// </summary>
     private readonly long _firstFrameNumber = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000;
+
+    private readonly TerminalQuestions _questions;
+    private Action<string>? _answer;
+
+    /// <summary>
+    /// Writes the daemon's own answer to a question of the program that no window will reply to (<see cref="TerminalQuestions"/>).
+    /// Called under the lock: it must not block. Without it nothing is answered. Set before output flows. Screen mode only.
+    /// </summary>
+    internal Action<string>? Answer
+    {
+        get => _answer;
+        set
+        {
+            _answer = value;
+            // Of live output alone: what a screen is seeded with asked its questions long ago.
+            _screen.AnswerObserver = value is null ? null : reply => { if (_live) _questions.Asked(_ring.NewestSeq, reply); };
+        }
+    }
+
+    private bool _live; // guarded by _lock
+
+    /// <summary>Under the lock: whether a window is there to be given the next chunk as it is, so that it replies.</summary>
+    private bool WindowHearsLocked => _client is { IsLiveHolder: true } && _forwarding && !_paintPending;
+
+    /// <summary>Under the lock: no window replies any more to what was asked up to this chunk.</summary>
+    private void AnswerThroughLocked(long seq)
+    {
+        if (_answer is not { } write) return;
+        foreach (var reply in _questions.Settle(seq)) write(reply);
+    }
+
+    /// <summary>A window's automatic reply is about to be written. False: its question is settled, and the reply would be typed.</summary>
+    internal bool TakesReply(AnswerName name)
+    {
+        // Numbered by an earlier pump of this terminal: not a question of this one.
+        if (_answer is null || name.Seq < _firstFrameNumber) return true;
+        lock (_lock) return _questions.Replied(name.Seq - _firstFrameNumber, name.Text);
+    }
+
+    /// <summary>Input that names no question is about to be written (<see cref="TerminalQuestions.Typed"/>).</summary>
+    internal void NoteTyped(ReadOnlySpan<byte> input)
+    {
+        if (_answer is null || input.Length > AnswerName.MaxTextLength || input.IsEmpty || input[0] != 0x1b) return;
+        lock (_lock) if (_questions.AnyOpen) _questions.Typed(System.Text.Encoding.Latin1.GetString(input));
+    }
+
+    /// <summary><see cref="StallClock"/>, which a test sets after the pump is built.</summary>
+    private sealed class ClockOf(PtyOutputPump pump) : TimeProvider
+    {
+        public override long GetTimestamp() => pump.StallClock.GetTimestamp();
+        public override long TimestampFrequency => pump.StallClock.TimestampFrequency;
+    }
 
     /// <summary>See <see cref="PtyScreen.OscObserver"/>. Screen mode only: a pipe has no terminal to write OSC to.</summary>
     public Action<string>? OscObserver
@@ -351,7 +404,11 @@ internal sealed class PtyOutputPump
             _keptForWindowSince = null;
             _forwarding = true;
             _paintPending = holdForPaint;
-            if (holdForPaint) _resumesOwed++;
+            if (holdForPaint)
+            {
+                _resumesOwed++;
+                AnswerThroughLocked(_ring.NewestSeq); // its terminal starts from the paint, which holds no question
+            }
             _repaintLacksLines = false; // that was the last holder's; this one has yet to be painted
             ClearOutputAcksLocked(); // a new holder has a new terminal and no backlog yet
         }
@@ -367,6 +424,7 @@ internal sealed class PtyOutputPump
             _forwarding = false;
             _paintPending = false; // a hold with no holder is a stall waiting to confuse someone
             ClearOutputAcksLocked();
+            AnswerThroughLocked(_ring.NewestSeq);
         }
     }
 
@@ -389,6 +447,7 @@ internal sealed class PtyOutputPump
             _forwarding = false;
             _paintPending = false;
             ClearOutputAcksLocked();
+            AnswerThroughLocked(_ring.NewestSeq);
             return true;
         }
     }
@@ -401,6 +460,7 @@ internal sealed class PtyOutputPump
             _forwarding = false;
             _paintPending = false;
             ClearOutputAcksLocked(); // nothing is delivered to fall behind on
+            AnswerThroughLocked(_ring.NewestSeq);
         }
     }
 
@@ -932,7 +992,10 @@ internal sealed class PtyOutputPump
             if (_hasScreen)
             {
                 var restores = _screen.AltScreenRestores;
-                _screen.Feed(bytes);
+                _live = true;
+                try { _screen.Feed(bytes); }
+                finally { _live = false; }
+                if (_questions.AnyOpen && !WindowHearsLocked) AnswerThroughLocked(_ring.NewestSeq);
                 // A nested alternate screen's exit brought the outer one back here, while the
                 // holder's xterm (which cannot stack) drops to its main screen: the holder is owed
                 // a repaint of this screen, sent in place of the chunks through this one.
@@ -1210,6 +1273,7 @@ internal sealed class PtyOutputPump
                         // DropThrough settles the gap it healed (and any restored alternate screen).
                         _ring.DropThrough(next.Seq);
                         if (_repaintOwedThroughSeq <= next.Seq) _repaintOwedThroughSeq = -1;
+                        AnswerThroughLocked(next.Seq); // painted, never sent as they were asked
                     }
                     else if (next.MarkerBytes > 0)
                         _ring.CommitDropMarker(next.MarkerBytes); // the marker does not consume a chunk
@@ -1334,7 +1398,7 @@ internal sealed class PtyOutputPump
             // Screen mode consumes the ring (everything in it is undelivered, so read from the
             // head); pipes mode reads past a watermark and keeps it.
             if (!_ring.TryPeekRun(_hasScreen ? -1 : _deliveredThroughSeq, MaxCoalescedBytes,
-                    out var run, out var seq))
+                    out var run, out var seq, apartAt: _questions.SettledThrough))
                 return new PendingSend(null, null, 0, -1, 0, 0, unannouncedPipeBytes);
 
             // The frame names the sequence of its last chunk: B11's output watermark on a pipe, and on a screen what a
@@ -1376,6 +1440,7 @@ internal sealed class PtyOutputPump
                     _client = null;
                     _forwarding = false;
                     ClearOutputAcksLocked(); // nobody left to resume it
+                    AnswerThroughLocked(_ring.NewestSeq);
                 }
             }
             ServerLog.Log($"{_label} output delivery failed (client faulted), retained for replay on reattach");
