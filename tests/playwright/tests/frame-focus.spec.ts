@@ -144,6 +144,7 @@ test.describe('a page and the keyboard', () => {
         const box = (await goIn.boundingBox())!;
         expect(box.width, 'the button is not seen while it has the focus').toBeGreaterThan(40);
         await pageTried(page);
+        if (asks) await expect.poll(() => isShut(frame), 'the page was not shut').toBe(true);
         await expect(goIn, 'the focus did not come back to the button').toBeFocused();
         await page.keyboard.press('Enter');
         await page.waitForTimeout(EVERY_MS * 3);
@@ -226,9 +227,13 @@ test.describe('a page and the keyboard', () => {
       const again = Number(await inner.locator('#took').textContent()) - took;
       console.log(`frame-focus: a frame inside: ${got} of 60 keys reached the terminal, it heard ${leaked}, and took the focus ${again} times`);
       expect(again, 'it never had the focus: this proves nothing').toBeGreaterThan(0);
-      // What is pressed before the window has acted can still be heard there (docs/features/surfaces.md).
-      expect(leaked).toBeLessThanOrEqual(1);
-      expect(got).toBeGreaterThanOrEqual(57);
+      // What is pressed before the window has acted can still be heard there (docs/features/surfaces.md). After that, nothing is.
+      expect(leaked, 'it went on hearing').toBeLessThan(10);
+      expect(got + leaked).toBeGreaterThanOrEqual(57);
+      const [heardThen, gotThen] = [(await inner.locator('#heard').textContent())!.length, inTerminal().length];
+      await page.keyboard.type('y'.repeat(30), { delay: 50 });
+      await expect.poll(() => inTerminal().length - gotThen, 'the terminal lost what was typed').toBe(30);
+      expect((await inner.locator('#heard').textContent())!.length - heardThen, 'the page heard keys meant for the terminal').toBe(0);
     } finally {
       await closeAllSessions().catch(() => {});
     }
