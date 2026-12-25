@@ -73,6 +73,8 @@ function poster(html: string) {
 }
 
 const isShut = (frame: Locator) => frame.evaluate((el) => (el as HTMLIFrameElement).inert);
+/** The page tries in this time: then it is shut or never takes the focus, and no key of the user's falls into the moment it is shut in. */
+const pageTried = (page: Page) => page.waitForTimeout(EVERY_MS * 2);
 const focusedTag = (page: Page) => page.evaluate(() => document.activeElement?.tagName ?? '');
 
 test.describe('a page and the keyboard', () => {
@@ -121,6 +123,8 @@ test.describe('a page and the keyboard', () => {
         const goIn = card.getByRole('button', { name: 'Go into the page' });
         for (let i = 0; i < 5 && !(await goIn.evaluate((b) => b === document.activeElement)); i++) await page.keyboard.press('Tab');
         await expect(goIn, 'Tab does not reach the button before the page').toBeFocused();
+        await pageTried(page);
+        await expect(goIn, 'the focus did not come back to the button').toBeFocused();
         // Tab goes past a page that was shut: its button leads in.
         await page.keyboard.press((await isShut(frame)) ? 'Enter' : 'Tab');
         await page.waitForTimeout(100);
@@ -139,6 +143,8 @@ test.describe('a page and the keyboard', () => {
         await page.screenshot({ path: join(SHOTS, 'go-in.png') });
         const box = (await goIn.boundingBox())!;
         expect(box.width, 'the button is not seen while it has the focus').toBeGreaterThan(40);
+        await pageTried(page);
+        await expect(goIn, 'the focus did not come back to the button').toBeFocused();
         await page.keyboard.press('Enter');
         await page.waitForTimeout(EVERY_MS * 3);
         expect(await focusedTag(page), 'the button did not lead into the page').toBe('IFRAME');
