@@ -579,6 +579,43 @@ public sealed class NoticeTests : IDisposable
             Reason(await CallAsync(rig, rig.Agent, "notice.waitAction", new { id, timeoutMs = 60_000 }).WaitAsync(TestTimeouts.Hang)));
     }
 
+    /// <summary>An action notice without buttons asks as much as a question does: its end is told and kept the same way.</summary>
+    [Theory]
+    [InlineData("dismissed")]
+    [InlineData("withdrawn")]
+    public async Task A_question_written_into_the_text_is_kept_with_how_it_ended(string how)
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, kind = "action", title = "Tell me which port" }))
+            .GetProperty("notice").GetProperty("id").GetString()!;
+        Assert.True(PostStore.StillWaits(rig.Handler.Store.Get(id)!));
+        var waits = CallAsync(rig, NewPeer(token: rig.Agent.Token), "notice.waitAction", new { id, timeoutMs = 60_000 });
+
+        if (how == "dismissed") Result(await CallAsync(rig, rig.Window, "notice.dismiss", new { ids = new[] { id } }));
+        else Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { id }));
+
+        Assert.Equal(how, Reason(await waits.WaitAsync(TestTimeouts.Hang)));
+        Assert.Equal(how, Reason(await CallAsync(rig, rig.Agent, "notice.waitAction", new { id, timeoutMs = 60_000 }).WaitAsync(TestTimeouts.Hang)));
+        var listed = Result(await CallAsync(rig, rig.Agent, "notice.list", new { all = true, closed = true })).GetProperty("notices").EnumerateArray().Single();
+        Assert.Equal((id, how), (listed.GetProperty("id").GetString()!, listed.GetProperty("ended").GetString()!));
+    }
+
+    /// <summary>A run that comes back to its question after another took its key is told so, not that the notice is another's and open.</summary>
+    [Fact]
+    public async Task A_wait_that_comes_after_the_question_was_replaced_is_told_so()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        var other = NewRun(rig, "p-other");
+        var question = new { cwd = repo, key = "ship", title = "Ship it?", question = new { freeText = true } };
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", question)).GetProperty("notice").GetProperty("id").GetString()!;
+        Assert.Equal(id, Result(await CallAsync(rig, other, "notice.post", question)).GetProperty("notice").GetProperty("id").GetString());
+
+        Assert.Equal("replaced", Reason(await CallAsync(rig, rig.Agent, "notice.waitAction", new { id, timeoutMs = 60_000 }).WaitAsync(TestTimeouts.Hang)));
+        Assert.True(PostStore.StillWaits(rig.Handler.Store.Get(id)!));
+    }
+
     /// <summary>A phone clears what it shows as done; the question may have been asked again under its key since.</summary>
     [Fact]
     public async Task Clearing_what_is_done_never_dismisses_a_question_that_waits_again()

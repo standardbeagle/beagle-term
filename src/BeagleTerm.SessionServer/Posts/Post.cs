@@ -134,6 +134,12 @@ internal sealed record Post(
     public string? DismissedOn { get; init; }
 
     /// <summary>
+    /// The processes that asked under its <see cref="Key"/> before the one that does now: one that still waits is told that its question
+    /// was replaced, however late it comes. Null when there were none.
+    /// </summary>
+    public IReadOnlyList<string>? AskedBefore { get; init; }
+
+    /// <summary>
     /// When what it says now was posted: a post replaced under its <see cref="Key"/> keeps its id and <see cref="CreatedAt"/>, and what the
     /// user was writing was for the one before. Unlike <see cref="UpdatedAt"/> it stands when the post is read or settled. Null in a file
     /// from before it was kept.

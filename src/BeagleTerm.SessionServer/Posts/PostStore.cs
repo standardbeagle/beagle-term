@@ -15,7 +15,7 @@ namespace BeagleTerm.SessionServer.Posts;
 /// posted it, keyed by that host's project key; the window merges hosts.
 ///
 /// <para>
-/// A post that only informs is deleted when dismissed or withdrawn. A post that asked (<see cref="Post.Asks"/>)
+/// A post that only informs is deleted when dismissed or withdrawn. A post that asked (<see cref="InboxRule.WasQuestion"/>)
 /// is closed instead — <c>dismissed</c> / <c>withdrawn</c>, or <c>answered</c> with the answer — and kept as the
 /// record of what was asked and answered (what the review archive used to be).
 /// </para>
@@ -493,7 +493,7 @@ internal sealed class PostStore
             if (at >= 0)
             {
                 var old = _posts[at];
-                stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, PostedAt = now, ReadAt = null, ClearedAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
+                stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, PostedAt = now, ReadAt = null, ClearedAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null, AskedBefore = AskersBefore(old, draft) };
                 _posts.RemoveAt(at);
                 before = old;
             }
@@ -522,6 +522,14 @@ internal sealed class PostStore
         if (evicted.Count > 0) Removed?.Invoke(evicted, "over-cap");
         Changed?.Invoke(stored);
         return stored;
+    }
+
+    /// <summary>Who asked under this key before <paramref name="next"/> does, latest last.</summary>
+    private static IReadOnlyList<string>? AskersBefore(Post old, Post next)
+    {
+        const int kept = 8;
+        List<string> before = [.. (old.AskedBefore ?? []).Append(old.From.ProcessId ?? "").Where(p => p.Length > 0 && p != next.From.ProcessId).Distinct().TakeLast(kept)];
+        return before.Count > 0 ? before : null;
     }
 
     /// <summary>
@@ -639,7 +647,7 @@ internal sealed class PostStore
             var now = Now;
             foreach (var n in _posts.Where(n => Matches(n, ids, projectKey) && (allow?.Invoke(n) ?? true)).ToList())
             {
-                if (n.Asks)
+                if (InboxRule.WasQuestion(n))
                 {
                     if (!n.InQueue) continue;
                     // An answered (or otherwise closed) one keeps its state and only leaves the queue.

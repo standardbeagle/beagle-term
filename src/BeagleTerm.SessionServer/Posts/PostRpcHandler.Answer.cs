@@ -160,8 +160,7 @@ internal sealed partial class PostRpcHandler
         if (Store.Get(a.PostId) is not { } post) return (No("not-found", "No such notice"), false);
         if (Closed(post, a.Seen) is { } closed) return (new(null, null, closed.Message, closed.Data, closed.Reason), false);
         AnswerResult PosterGone() => NobodyHears(post, a.Starting);
-        // An end that was missed: what its agent asked is kept from now on.
-        if (post.From.ProcessId is { } ended && !a.Starting && Store.Settled() && !Store.Hears(post)) Delivery.Ended?.Invoke(ended);
+        if (!a.Starting) KeepIfEnded(post);
         // Not heard by whoever posted it when this read it: it may be the resumed agent's since.
         if (post.From.ProcessId is not { } poster || (!Store.Hears(post) && Store.Get(post.Id)?.From.ProcessId == poster)) return (PosterGone(), false);
 #if STATEWALK_SEAMS
@@ -266,6 +265,12 @@ internal sealed partial class PostRpcHandler
         var told = Store.MarkRead([post.Id], null).Any(PostAsks.TakesAnswer);
         if (gone is not null && !told) Store.PosterGone(gone);
         return No(InboxRule.PosterGoneReason, PosterGoneMessage);
+    }
+
+    /// <summary>An end that was missed: what the agent of <paramref name="post"/> asked is kept from now on, before it is judged.</summary>
+    private void KeepIfEnded(Post post)
+    {
+        if (post.From.ProcessId is { } ended && Store.Settled() && !Store.Hears(post)) Delivery.Ended?.Invoke(ended);
     }
 
     private const string PosterGoneMessage = "The terminal that asked has ended, so nobody can hear the answer";

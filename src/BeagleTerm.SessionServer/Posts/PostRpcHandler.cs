@@ -524,7 +524,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var rev = Feed.Rev;
         // {closed: true}: the questions that have ended, and how. What the user answered is the asker's: it is not in this list.
         var ended = legacy && request.GetParam("closed") is { ValueKind: JsonValueKind.True };
-        var listed = Store.List(projectKey, unread, limit, ended ? p => p.Asks && !PostStore.StillWaits(p) : legacy ? IsLegacyNotice : null);
+        var listed = Store.List(projectKey, unread, limit, ended ? p => InboxRule.WasQuestion(p) && !PostStore.StillWaits(p) : legacy ? IsLegacyNotice : null);
         var wires = listed.Select(x => ended ? EndedWire(x) : Store.Wire(x, withHtml: false, withData: x.InQueue)).ToArray();
         await client.ReplyAsync(request, new
         {
@@ -649,6 +649,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             await AnswerAsync(client, request, new(fromSurface.Id, actionId, request.GetParam("values"), [], null, SeenOf(request), Round: p => AnswerRound?.Invoke(p, request)), ct);
             return;
         }
+        // An end that was missed: what its agent asked is kept from now on, and the press with it.
+        if (id is not null && Store.Get(id) is { } pressed) KeepIfEnded(pressed);
         // A button that only tells the poster is refused as a reply is, when nobody would hear it.
         if (id is not null && Store.Get(id) is { } post && Unheard(post))
         {
@@ -772,7 +774,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, CallerIdentity.NoIdentity.Message, new { reason = CallerIdentity.NoIdentity.Reason }, ct);
             return;
         }
-        if (id is null || Store.Get(id) is not { } post)
+        // A round's own id (q_…) is waited on through its protocol, which says nothing of another terminal's; that it ended is said here.
+        if (id is null || (Store.Get(id) ?? Store.List(filter: p => p.Round?.RoundId == id && p.From.ProcessId != pid).FirstOrDefault()) is not { } post)
         {
             await RefuseAsync(client, request, "No such notice", new { reason = "not-found" }, ct);
             return;
@@ -780,7 +783,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (post.From.ProcessId != pid)
         {
             // How it ended, so that whoever waits for it stops; never what was answered.
-            var ended = post.Answer is not null ? Post.Answered : post.Pressed is not null ? "pressed" : EndOf(post);
+            var ended = WasReplaced(post) ? Replaced : post.Answer is not null ? Post.Answered : post.Pressed is not null ? "pressed" : EndOf(post);
             await RefuseAsync(client, request, ended is null ? "That notice is another terminal's, and still open"
                 : $"That notice is another terminal's. {Ended(ended)}", new { reason = ended ?? "not-yours", yours = false }, ct);
             return;
@@ -806,9 +809,21 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var answered = false;
         try
         {
-            // An answer that landed between the read above and the waiter's registration.
-            if (Store.Get(id) is { } now && (Outcome(now) is not null || EndOf(now) is not null)) tcs.TrySetResult(new(now));
-            var end = await tcs.Task.WaitAsync(timeout, ct);
+            // What landed between the read above and the waiter's registration.
+            if (EndedMeanwhile() is { } over) tcs.TrySetResult(over);
+            WaitEnd end;
+            try { end = await tcs.Task.WaitAsync(timeout, ct); }
+            catch (TimeoutException)
+            {
+                // No answer is left to this wait from here on; one that was, until now, is on the post already.
+                Leave();
+                if (EndedMeanwhile() is not { } late)
+                {
+                    await client.ReplyAsync(request, new { timedOut = true }, ct);
+                    return;
+                }
+                end = late;
+            }
             if (end.Settled is not { } settled)
             {
                 await RefuseAsync(client, request, Ended(end.Reason!), new { reason = end.Reason }, ct);
@@ -818,18 +833,6 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             answered = reply is not null;
             await GiveAsync(client, request, settled, reply, Leave, ct);
         }
-        catch (TimeoutException)
-        {
-            // No answer is left to this wait from here on; one that was, until now, is on the post already.
-            Leave();
-            if (Store.Get(id) is { } late && (Outcome(late) is not null || EndOf(late) is not null))
-            {
-                var reply = Outcome(late);
-                answered = reply is not null;
-                await GiveAsync(client, request, late, reply, null, ct);
-            }
-            else await client.ReplyAsync(request, new { timedOut = true }, ct);
-        }
         finally
         {
             Leave();
@@ -837,6 +840,16 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         }
 
         void Leave() { lock (list) list.Remove(tcs); }
+
+        bool WasReplaced(Post n) => n.From.ProcessId != pid && n.AskedBefore?.Contains(pid) == true;
+
+        WaitEnd? EndedMeanwhile() => Store.Get(id) switch
+        {
+            null => new(null, Post.Dismissed),
+            { } n when WasReplaced(n) => new(null, Replaced),
+            { } n when Outcome(n) is not null || EndOf(n) is not null => new(n),
+            _ => null,
+        };
     }
 
     /// <summary>What ends a wait: the post as it was settled, or why there is nothing more to wait for on it.</summary>
@@ -849,13 +862,15 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     private const string OverCap = "over-cap";
 
     /// <summary>
-    /// How a post ended without the user acting on it: <c>dismissed</c>, <c>withdrawn</c> or <c>poster-gone</c>; null while it can still
-    /// be acted on. A question only: what informs is waited on for nothing.
+    /// How a post ended without the user acting on it: <c>dismissed</c>, <c>withdrawn</c> or <c>poster-gone</c>
+    /// (a round also <c>expired</c>); null while it can still be acted on. A question only: what informs is waited on for nothing.
     /// </summary>
     private static string? EndOf(Post n) =>
-        n.State == Post.Withdrawn ? Post.Withdrawn
+        n.Round is not null && RoundState.Of(n) is var round && round is RoundState.OwnerGone or RoundState.Expired
+            ? round == RoundState.Expired ? round : InboxRule.PosterGoneReason
+        : n.State == Post.Withdrawn ? Post.Withdrawn
         : n.State == Post.Dismissed || !n.InQueue ? Post.Dismissed
-        : n.Asks && n.Resolved?.Reason == InboxRule.PosterGoneReason ? InboxRule.PosterGoneReason
+        : InboxRule.WasQuestion(n) && n.Resolved?.Reason == InboxRule.PosterGoneReason ? InboxRule.PosterGoneReason
         : null;
 
     private static string Ended(string reason) => reason switch
@@ -864,6 +879,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         Replaced => "The notice was replaced by a newer one with the same key",
         InboxRule.PosterGoneReason => "The notice was closed unanswered: the terminal that posted it has ended",
         OverCap => "The notice was removed to make room for newer ones",
+        RoundState.Expired => "The question's time ran out before it was answered",
         Post.Answered => "The notice was answered",
         "pressed" => "One of the notice's buttons was pressed",
         _ => "The notice was dismissed",

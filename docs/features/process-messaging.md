@@ -506,10 +506,13 @@ Limits:
   only a Claude started with `--resume` or `--session-id` is followed there.
 - **A session server that runs elevated, or as root, follows no agent.** It keeps no resume records unless
   `BEAGLE_RESUME_ALLOW_ELEVATED=1` ([AI CLI hooks](../guides/ai-cli-hooks.md)), so it knows no conversation.
-- When an agent that is not followed ends, its open questions are closed ("Its terminal ended, so nobody is left to hear
-  an answer") and can no longer be answered. Its unread mail is dropped, and its senders are told ([Exit](#mail-on-disk)). An
-  answer it had not heard stays on disk under its old id, where nobody reads it; the Inbox still shows the question as
-  answered.
+- When an agent that is not followed ends, no other agent is given its open questions: only the user sees the answer, on the
+  card. Its unread mail is dropped, and its senders are told ([Exit](#mail-on-disk)). An answer it had not heard stays on disk
+  under its old id, where nobody reads it; the Inbox still shows the question as answered.
+- What a program that is no agent asked is closed when its terminal ends ("Its terminal ended, so nobody is left to hear an
+  answer").
+- An `action` notice with buttons is no question here: over the bounds, an old one that nobody pressed can make room for a
+  newer one. Whoever waits on it is told (`over-cap`).
 - A question that a script of the agent's asks over the open question protocol, with the script's own pid or its connection,
   ends with that script. The daemon reads from the process table whether the agent or a program it ran is asking. Where there
   is no process table (macOS), a title-only question by `bctl` counts as a program's own.
