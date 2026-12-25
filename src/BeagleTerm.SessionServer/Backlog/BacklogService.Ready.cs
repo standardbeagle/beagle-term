@@ -81,7 +81,8 @@ internal sealed partial class BacklogService
     {
         if (!PlansFirst) return [];
         var all = _store.List();
-        return [.. all.Where(i => i.Plan is { Questions.Count: > 0 } && !WaitsForPlan(i) && NotReadyBecause(i, all)?.Why == NotReady.Question)];
+        return [.. all.Where(i => i.Plan is { Questions.Count: > 0 } && !WaitsForPlan(i) && (i.PlanAskedAt is null || PlanWriter is null)
+            && NotReadyBecause(i, all)?.Why == NotReady.Question)];
     }
 
     /// <summary>
