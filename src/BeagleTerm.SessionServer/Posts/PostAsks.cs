@@ -110,7 +110,14 @@ internal static partial class PostAsks
     /// </summary>
     internal static bool IsReplyable(Post n)
     {
-        if (n.Asks || n.Answer is not null || n.Resolved is not null || n.State != Post.Open) return false;
+        if (n.Answer is not null || n.Resolved is not null || n.State != Post.Open) return false;
+        return TookReply(n);
+    }
+
+    /// <summary><see cref="IsReplyable"/> of what the notice is, whatever became of it since.</summary>
+    internal static bool TookReply(Post n)
+    {
+        if (n.Asks) return false;
         if (n.From.ProcessId is null) return false;
         if (n.Key?.StartsWith(PostRpcHandler.ReservedPrefix, StringComparison.Ordinal) == true) return false;
         if (n.Category?.StartsWith(PostRpcHandler.ReservedPrefix, StringComparison.Ordinal) == true) return false;

@@ -224,7 +224,7 @@ test.describe('the session server crashes', () => {
         }).toContain(`after-${crash}-cr-kept-${token}`);
 
         await expect(page.locator('[data-testid="pane-interruption"]'), 'a terminal that never stopped was marked lost').toHaveCount(0);
-        await expect(page.locator('.execution-block').filter({ hasText: /session lost/i })).toHaveCount(0);
+        await expect(page.locator('.execution-block').filter({ hasText: /session lost|cut off, not run again/i })).toHaveCount(0);
         if (slow.session) {
           // The PowerShell session comes back late, as the one it was, and still nothing is called lost.
           await processTabs(page).first().click();

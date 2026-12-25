@@ -96,3 +96,19 @@ func TestListsSayTimesInTheUsersZone(t *testing.T) {
 		t.Errorf("recovery key: %q", got)
 	}
 }
+
+func TestFormatsACalendarDayIsNotMovedByAZone(t *testing.T) {
+	for _, c := range []struct {
+		date     string
+		withYear bool
+		want     string
+	}{
+		{"2026-12-03", false, "Thu 3 Dec"},
+		{"2025-12-04", true, "Thu 4 Dec 2025"},
+		{"soon", true, "soon"},
+	} {
+		if got := calendarDay(c.date, c.withYear); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.date, got, c.want)
+		}
+	}
+}

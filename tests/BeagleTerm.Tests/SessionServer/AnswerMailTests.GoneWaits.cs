@@ -57,6 +57,21 @@ public sealed partial class AnswerMailTests
         Assert.Equal(1, await rig.UnheardAsync(thread));
     }
 
+    /// <summary>An action notice without buttons asks in its text; that the user put it away reaches its asker like any other.</summary>
+    [SkippableFact]
+    public async Task ADismissedQuestionWrittenIntoTheText_IsMailed()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "the terminal is bash");
+        await using var rig = await Rig.StartAsync();
+        var id = Result(await rig.Terminal.RequestAsync("notice.post",
+            new { callerToken = rig.Token, scope = "host", kind = "action", title = "Tell me which port" }), "notice.post")
+            .GetProperty("post").GetProperty("id").GetString()!;
+
+        await DismissAsync(rig, id);
+
+        Assert.Contains("The user dismissed \"Tell me which port\"", await OnlyMailAsync(rig));
+    }
+
     [SkippableFact]
     public async Task ADismissalAsTheWaitTimesOut_IsMailed()
     {

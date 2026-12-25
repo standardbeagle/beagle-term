@@ -18,9 +18,13 @@ import { appendToInput } from '$lib/stores/file-attach';
 import { processStore } from '$lib/stores/process.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { centerFocus } from '$lib/stores/center-focus.svelte';
+import type { LeftOver } from '$lib/terminal/typing-queue';
 
 /** Terminals typed into, and lines shown; the oldest go first past this many. */
 export const MAX_UNREAD_ENTRIES = 64;
+
+/** What the window kept for a program waits this long for the program's exit to be reported. */
+const EXIT_WAIT_MS = 3_000;
 
 /**
  * Who typed: this page. The daemon gives unread keys back to this id only, and once, so another window, a phone or an
@@ -76,6 +80,8 @@ export function createUnreadTyping(deps: UnreadTypingDeps) {
     asking?: boolean;
     /** The program's exit was reported: the answer to a question asked from now on is the last one. */
     exitHeard?: boolean;
+    /** What the window still held for it (typing-queue.ts). It comes after what the program was given. */
+    left?: LeftOver;
   }
 
   const typed = new Map<string, Typed>();
@@ -110,13 +116,16 @@ export function createUnreadTyping(deps: UnreadTypingDeps) {
     const last = entry.exitHeard === true;
     const answer = await deps.take(entry.processId, TYPIST, entry.sessionManagerId).catch(() => null);
     entry.asking = false;
-    if (answer && (answer.text || answer.withheld)) {
+    if ((answer && (answer.text || answer.withheld)) || (last && entry.left)) {
       typed.delete(entry.processId);
-      deliver(entry, answer.text, answer.withheld);
+      deliver(entry, (answer?.text ?? '') + (entry.left?.text ?? ''), answer?.withheld === true || entry.left?.withheld === true);
     } else if (last) {
       typed.delete(entry.processId);
     } else if (entry.exitHeard) {
       await ask(entry);
+    } else if (entry.left) {
+      // Its host knows no such program: no exit may ever be reported.
+      setTimeout(() => ended(entry.processId, true), EXIT_WAIT_MS);
     }
   }
 
@@ -129,6 +138,12 @@ export function createUnreadTyping(deps: UnreadTypingDeps) {
     if (withheld || (text && !toBox)) {
       bounded(lines, entry.executionId, { program: entry.program, text: toBox ? '' : text, withheld, ownerProcessId: owner });
     }
+  }
+
+  /** Keys that never left the window, for a program that is over: they join what it did not read. */
+  function kept(processId: string, left: LeftOver): void {
+    const entry = typed.get(processId);
+    if (entry) entry.left = left;
   }
 
   /** Keys held for a program that never started. How it would have read them is unknown, so they are not shown. */
@@ -153,7 +168,7 @@ export function createUnreadTyping(deps: UnreadTypingDeps) {
   }
 
   return {
-    noteTyped, ended, neverSent, canPut, put,
+    noteTyped, ended, kept, neverSent, canPut, put,
     lineOf: (executionId: string): UnreadLine | undefined => lines.get(executionId),
     close: (executionId: string): void => { lines.delete(executionId); },
     /** Test seam. */

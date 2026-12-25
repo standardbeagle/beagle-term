@@ -21,12 +21,12 @@ internal sealed class ChatQueueStore(TranscriptStore store, string surface = Cha
     /// <summary>Writes the queue (or deletes its file when empty), completing when that is on disk.</summary>
     public Task SaveAsync(string chatId, IReadOnlyList<ChatQueueItem> items, CancellationToken ct = default)
     {
-        if (items.Count == 0) return store.DeleteAsync(Kind, chatId, ct);
+        if (items.Count == 0) return DeleteAsync(chatId, ct);
         var header = new TranscriptHeader { DaemonInstanceId = SessionServer.InstanceId, Command = surface };
-        return store.ResetAsync(Kind, chatId, header, items.Select(i => i.ToLine()).ToList(), ct);
+        return store.ResetAsync(Kind, chatId, header, items.Select(i => i.ToLine()).ToList(), ct, callerTriesAgain: true);
     }
 
-    public Task DeleteAsync(string chatId, CancellationToken ct = default) => store.DeleteAsync(Kind, chatId, ct);
+    public Task DeleteAsync(string chatId, CancellationToken ct = default) => store.DeleteAsync(Kind, chatId, ct, callerTriesAgain: true);
 
     /// <summary>Every queue a previous daemon left, by chat id. For daemon start, before any write.</summary>
     public IReadOnlyList<(string ChatId, List<ChatQueueItem> Items)> LoadAll()

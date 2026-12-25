@@ -90,6 +90,59 @@ public sealed class ShutdownNegotiationTests
         Assert.True(await Run(d));
     }
 
+    /// <summary>The window ends the plan it started when its upgrade does not come, by its id; a plan it only joined is another's.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnlyAPlanStartedHere_IsKnownForTakingBack(bool joined)
+    {
+        var plans = new List<string>();
+        var d = new Daemon(Ok($$"""{"id":"sd-1","pending":false,"proceeding":true,"alreadyPending":{{(joined ? "true" : "false")}}}"""));
+        Assert.True(await ShutdownNegotiation.WaitForGoAheadAsync(d.Send, "r", null, null, CancellationToken.None, onPlan: plans.Add));
+        Assert.Equal(ShutdownNegotiation.IdleWaitOutcome.Replace,
+            await ShutdownNegotiation.WaitUntilIdleAsync(d.Send, "r", null, null, CancellationToken.None, onPlan: plans.Add));
+        Assert.Equal(joined ? "" : "sd-1,sd-1", string.Join(",", plans));
+    }
+
+    /// <summary>
+    /// A window that restarted, or lost its connection, knows no id: the automatic upgrade's own plan is found on the server, or it would
+    /// hold every chat's queue with nobody left to end it. Any other plan is left alone.
+    /// </summary>
+    [Theory]
+    [InlineData("window", ShutdownNegotiation.AutomaticReason, true, true)]
+    [InlineData("operator", ShutdownNegotiation.AutomaticReason, true, false)]
+    [InlineData("window", "replaced by a newer build", true, false)]
+    [InlineData("window", ShutdownNegotiation.AutomaticReason, false, false)]
+    public async Task AnAutomaticUpgradesPlan_IsEndedByTheNextWindowToo(string by, string reason, bool live, bool ended)
+    {
+        var d = new Daemon(Ok($$$"""{"pending":false,"proceeding":true,"plan":{"id":"sd-1","action":"replace","requestedBy":"{{{by}}}","reason":"{{{reason}}}","liveUpgrade":{{{(live ? "true" : "false")}}}}}"""),
+            Ok("""{"cancelled":true}"""));
+        await ShutdownNegotiation.GiveUpAsync(d.Send, null, "not now", CancellationToken.None);
+        Assert.Equal(ended ? "server.shutdownStatus,server.cancelShutdown" : "server.shutdownStatus", string.Join(",", d.Methods));
+    }
+
+    /// <summary>
+    /// The user keeps the older server. The window that announced the plan also ends one that proceeds. A choice made before this
+    /// connection ends the replace it meant, and not a stop or a replace that somebody else asked for since.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false, "replace", "window", "server.cancelShutdown")]
+    [InlineData(true, false, "replace", "window", "server.cancelShutdown,server.cancelShutdown+notComing")]
+    [InlineData(true, true, "replace", "window", "server.shutdownStatus,server.cancelShutdown,server.cancelShutdown+notComing")]
+    [InlineData(false, true, "replace", "window", "server.shutdownStatus,server.cancelShutdown")]
+    [InlineData(false, true, "replace", "operator", "server.shutdownStatus")]
+    [InlineData(false, true, "stop", "window", "server.shutdownStatus")]
+    public async Task KeepingTheServer_EndsThePlanToReplaceIt(bool own, bool late, string action, string by, string expected)
+    {
+        var d = new ByMethod(new()
+        {
+            ["server.shutdownStatus"] = [Ok($$$"""{"pending":true,"plan":{"id":"sd-1","action":"{{{action}}}","requestedBy":"{{{by}}}"}}""")],
+            ["server.cancelShutdown"] = [Ok("""{"cancelled":false,"reason":"proceeding","id":"sd-1"}""")],
+        });
+        await ShutdownNegotiation.KeepServerAsync(d.Send, own ? "sd-1" : null, late, CancellationToken.None);
+        Assert.Equal(expected, string.Join(",", d.Calls.Select(c => c.Method + (c.Args.Contains("\"notComing\":true") ? "+notComing" : ""))));
+    }
+
     // ---- replace when idle -------------------------------------------------------------------------------
 
     /// <summary>A daemon that answers by method, each method's answers in turn (the last repeats).</summary>
@@ -207,6 +260,15 @@ public sealed class ShutdownNegotiationTests
 
         var grace = new ByMethod(new() { ["server.shutdownStatus"] = [Ok("""{"pending":true,"plan":{"action":"replace","untilIdle":false}}""")] });
         Assert.Null(await ShutdownNegotiation.ResumeUntilIdleAsync(grace.Send, TimeSpan.FromSeconds(1), null, CancellationToken.None));
+
+        // An automatic upgrade that could not be taken back: "Later" must not turn into a replace when the chats are done.
+        var automatic = new ByMethod(new()
+        {
+            ["server.shutdownStatus"] = [Ok($$$"""{"pending":false,"proceeding":true,"plan":{"action":"replace","untilIdle":true,"id":"sd-1","requestedBy":"window","liveUpgrade":true,"reason":"{{{ShutdownNegotiation.AutomaticReason}}}"}}""")],
+            ["server.cancelShutdown"] = [Ok("""{"cancelled":true}""")],
+        });
+        Assert.Null(await ShutdownNegotiation.ResumeUntilIdleAsync(automatic.Send, TimeSpan.FromSeconds(1), null, CancellationToken.None));
+        Assert.Contains(automatic.Calls, c => c.Method == "server.cancelShutdown"); // nor may it go on holding the queues
 
         var held = new ByMethod(new()
         {

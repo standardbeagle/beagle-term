@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import vectors from '../../../../../tests/fixtures/formats-vectors.json';
-import { calendarDay, clock, count, day, full, upTo, wallClock, followSystem, viewerFormats, isLocale, isTimeZone, resolveFormats, time, useFormats, type HourCycle } from './formats.svelte';
+import { aheadOfUtc, calendarDay, clock, count, day, full, upTo, wallClock, weekday, followSystem, viewerFormats, isLocale, isTimeZone, resolveFormats, time, useFormats, type HourCycle } from './formats.svelte';
 
 const words = (s: string) => s.replace(/[\u202f\u00a0]/g, ' ');
 const set = (locale: string, timeZone: string, hourCycle: HourCycle) => useFormats({ locale, timeZone, hourCycle, firstDay: 1 });
@@ -38,6 +38,13 @@ describe('the window\'s formats', () => {
       expect(day(wallClock(text))).toBe(`${Number(text.slice(5, 7))}/${Number(text.slice(8, 10))}/2026`);
     }
     expect(wallClock('no time')).toBeNaN();
+  });
+
+  it('knows how far the clock is ahead of UTC on that day, and names the day', () => {
+    set('en-US', 'America/Chicago', 'h23');
+    expect(aheadOfUtc(Date.UTC(2026, 0, 15))).toBe(-6 * 3_600_000);
+    expect(aheadOfUtc(Date.UTC(2026, 6, 15))).toBe(-5 * 3_600_000);
+    expect(weekday(Date.UTC(2026, 2, 11, 3))).toBe('Tue');
   });
 
   it.each(['Pacific/Kiritimati', 'America/Los_Angeles', 'UTC'])('names a counted day in the reader\'s form, the same day in %s', (zone) => {
