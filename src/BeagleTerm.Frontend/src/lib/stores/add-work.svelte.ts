@@ -80,6 +80,10 @@ function createAddWork() {
       if (isShown) [prompt, title, byHand, isOpen] = ['', '', false, false];
       else told = `${name} was added as it was when you pressed Add. What is written here now was not.`;
       return true;
+    },
+    /** Test reset. */
+    reset() {
+      [isOpen, error, told, prompt, title, byHand] = [false, null, null, '', '', false];
     }
   };
 }
