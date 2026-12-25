@@ -362,14 +362,21 @@ internal sealed class ShutdownLedger
             var entries = Load();
             var live = liveIds as IReadOnlySet<string> ?? liveIds.ToHashSet(StringComparer.Ordinal);
             _leaving = true;
-            foreach (var id in _handover?.Before.Keys.Where(id => !live.Contains(id)).ToList() ?? []) _handover!.Before.Remove(id);
+            if (_handover is { } open)
+            {
+                // Also those the next daemon has taken out of the file.
+                foreach (var id in open.Before.Keys.Concat(open.Written.Keys).Where(id => !live.Contains(id)).ToList())
+                {
+                    open.Before.Remove(id);
+                    open.Written.Remove(id);
+                    open.Stopped.Remove(id);
+                }
+            }
             var gone = entries.Where(e => IsOwnCut(e.Value) && !live.Contains(e.Key)).Select(e => e.Key).ToList();
             if (gone.Count == 0) return;
             foreach (var id in gone)
             {
                 entries.Remove(id);
-                _handover?.Stopped.Remove(id);
-                _handover?.Written.Remove(id);
                 ServerLog.Log($"shutdownLedger: dropped {id}: it ended before the server did (stopped, not cut off)");
             }
             Save(entries);
@@ -423,7 +430,7 @@ internal sealed class ShutdownLedger
             foreach (var id in open.Stopped)
                 if (!entries.ContainsKey(id) && open.Written.TryGetValue(id, out var written)) entries[id] = written;
             foreach (var (id, before) in open.Before)
-                if (open.Moved.Contains(id) && IsOwnCut(before) && !(entries.TryGetValue(id, out var now) && IsOwnCut(now))) entries[id] = before;
+                if (IsOwnCut(before) && !(entries.TryGetValue(id, out var now) && IsOwnCut(now))) entries[id] = before;
             ServerLog.Log($"shutdownLedger: the hand-over failed; {entries.Count(e => IsOwnCut(e.Value))} record(s) of a stop kept");
             Trim(entries);
             Save(entries);
@@ -845,6 +852,7 @@ internal sealed class ShutdownLedger
     {
         if (_entries is null || again || _handover is not null)
         {
+            if (_entries is null) RemoveLeftovers();
             try
             {
                 _entries = File.Exists(_path)
@@ -871,6 +879,21 @@ internal sealed class ShutdownLedger
             Save(_entries);
         }
         return _entries;
+    }
+
+    /// <summary>What a daemon killed while it saved left behind. A save takes no hour, so one still under way is left alone.</summary>
+    private void RemoveLeftovers()
+    {
+        try
+        {
+            if (Path.GetDirectoryName(_path) is not { } dir || !Directory.Exists(dir)) return;
+            foreach (var left in Directory.EnumerateFiles(dir, Path.GetFileName(_path) + ".*.tmp"))
+                if (DateTime.UtcNow - File.GetLastWriteTimeUtc(left) > TimeSpan.FromHours(1)) File.Delete(left);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ServerLog.Log($"shutdownLedger: an unfinished save was not removed ({ex.GetType().Name})");
+        }
     }
 
     private void Save(Dictionary<string, Entry> entries)

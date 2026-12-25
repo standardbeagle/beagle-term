@@ -263,6 +263,50 @@ public sealed class ShutdownLedgerTests : IDisposable
         Assert.Null(Daemon("third").Peek("before"));
     }
 
+    /// <summary>A stop had recorded it before the hand-over began, and the next daemon took it before it failed.</summary>
+    [Fact]
+    public void AStopsRecordTheNextDaemonTook_IsBackWhenTheHandOverFails()
+    {
+        LedgerTerminal[] work = [Command("moves", "tman gate"), Command("stays", "tman gate")];
+        var old = Daemon("old");
+        old.Record(ShutdownPlanner.ActionStop, work);
+        old.HandOver(ShutdownPlanner.ActionStop, work, new HashSet<string>(["moves"]));
+        Assert.NotNull(Daemon("next").Take("stays"));
+
+        old.HandoverFailed();
+        Assert.NotNull(Daemon("third").Peek("stays"));
+        Assert.NotNull(Daemon("third").Peek("moves"));
+    }
+
+    /// <summary>It ended before the stop was final, while its record was out of the file: nothing brings it back.</summary>
+    [Fact]
+    public void ATerminalThatEndedAfterTheNextDaemonTookItsRecord_IsNotBroughtBack()
+    {
+        var old = Daemon("old");
+        old.HandOver(ShutdownPlanner.ActionStop, [], new HashSet<string>(["ends", "runs"]));
+        old.Record(ShutdownPlanner.ActionStop, [Command("ends", "tman gate"), Command("runs", "tman gate")]);
+        Daemon("next").Adopted(new HashSet<string>(["ends", "runs"]));
+
+        old.Settle(new HashSet<string>(["runs"]));
+        old.HandoverFailed();
+        Assert.Null(Daemon("third").Peek("ends"));
+        Assert.NotNull(Daemon("third").Peek("runs"));
+    }
+
+    /// <summary>A daemon killed while it saved left its unfinished file; a save under way right now is not touched.</summary>
+    [Fact]
+    public void AnUnfinishedSaveOfAnEarlierDaemon_IsRemoved()
+    {
+        var (left, underWay) = (PathOf + ".111.tmp", PathOf + ".222.tmp");
+        File.WriteAllText(left, "{");
+        File.WriteAllText(underWay, "{");
+        File.SetLastWriteTimeUtc(left, DateTime.UtcNow - TimeSpan.FromDays(1));
+
+        Assert.Null(Daemon("next").Peek("any"));
+        Assert.False(File.Exists(left));
+        Assert.True(File.Exists(underWay));
+    }
+
     /// <summary>It cannot be read at that moment: what is known of it is not thrown away by the next write.</summary>
     [Fact]
     public void AFileThatCannotBeReadDuringAHandOver_LosesNoRecord()

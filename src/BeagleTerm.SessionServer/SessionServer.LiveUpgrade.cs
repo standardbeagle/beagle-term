@@ -129,13 +129,16 @@ public sealed partial class SessionServer
         lock (_endMarks) (decided, told) = (_upgradeDecided, _handoverStep is HandoverStep.Told);
         // Not told yet that the path is free, the successor cannot have taken anything over: there is no word to wait for.
         if (told && await Task.WhenAny(decided, Task.Delay(HandoverStopBound)).ConfigureAwait(false) == decided) return;
-        if (CallOffHandover() is { } callOff)
+        var bound = CallOffBound;
+        if (CallOffHandover() is var (callOff, wasTold))
         {
+            // Never told, the successor has nothing that must be ended first, and this server does not outlast its stopper's patience.
+            if (!wasTold) bound = HandoverStopBound;
             ServerLog.Log("live-upgrade: this server stops, so the hand-over is called off; what runs here is recorded as cut off");
             await callOff.CancelAsync().ConfigureAwait(false);
         }
-        if (await Task.WhenAny(decided, Task.Delay(CallOffBound)).ConfigureAwait(false) != decided)
-            ServerLog.Log($"live-upgrade: the hand-over did not end within {CallOffBound.TotalSeconds:0}s; this server stops regardless");
+        if (await Task.WhenAny(decided, Task.Delay(bound)).ConfigureAwait(false) != decided)
+            ServerLog.Log($"live-upgrade: the hand-over did not end within {bound.TotalSeconds:0}s; this server stops regardless");
     }
 
     /// <summary>
@@ -169,14 +172,15 @@ public sealed partial class SessionServer
         get { lock (_endMarks) return _handoverStep is HandoverStep.CalledOff; }
     }
 
-    /// <summary>The stop wins, unless the successor already serves. Returns what ends the steps still under way.</summary>
-    private CancellationTokenSource? CallOffHandover()
+    /// <summary>The stop wins, unless the successor already serves. Returns what ends the steps still under way, and whether the successor had been told.</summary>
+    private (CancellationTokenSource CallOff, bool Told)? CallOffHandover()
     {
         lock (_endMarks)
         {
             if (_handoverStep is not (HandoverStep.Preparing or HandoverStep.Told)) return null;
+            var told = _handoverStep is HandoverStep.Told;
             _handoverStep = HandoverStep.CalledOff;
-            return _callOff;
+            return (_callOff!, told);
         }
     }
 
@@ -1073,9 +1077,8 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: session {handed.Id} was already registered; the handed copy is not adopted");
         }
         package.MarkAdopted();
-        // One whose program has ended is here for its exit code and last screen only: the record that brings it back stays.
-        _processHandler.Ledger?.Adopted(byManager.Values.SelectMany(l => l).Where(p => !p.Connection.WaitForExit(0) && !package.Ended.Contains(p.Id))
-            .Select(p => p.Id).ToHashSet(StringComparer.Ordinal));
+        // One a crashed server left ended is here for its exit code and last screen only: the record that brings it back stays.
+        _processHandler.Ledger?.Adopted(HandedIds(manifest).Where(id => !package.Ended.Contains(id)).ToHashSet(StringComparer.Ordinal));
         // Not before: a donor that missed this server's word asks for it and lets go of every terminal on the answer.
         PredecessorInstanceIds = LineageOf(manifest.DonorInstanceId, manifest.DonorLineage);
         _processHandler.BookAdoptedSlots(manifest.Processes.Concat(manifest.Pipes ?? []), manifest.DonorPid);
