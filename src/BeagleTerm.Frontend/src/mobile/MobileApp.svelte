@@ -372,7 +372,8 @@
         d="M12 4a8 8 0 0 1 7.75 6h-2.1A6 6 0 1 0 18 14h2.05A8 8 0 1 1 12 4zm5 1h3v5h-5V8h1.9A6 6 0 0 0 12 6V4c2 0 3.8.7 5 1.9z"/></svg>
     </button>
   </header>
-  <PhonePageLine />
+  <!-- A terminal covers this screen and shows the line itself: twice, it would be read out twice. -->
+  {#if !opened}<PhonePageLine />{/if}
   <main class="scroll" bind:this={scrollEl} use:pullToRefresh={{ onRefresh: refresh, onPull: (distance, phase) => (pull = { distance, phase }) }}>
     <div class="pull" bind:this={pullEl} data-phase={pull.phase} data-testid="mobile-pull" aria-hidden={pull.phase === 'idle'}>
       {#if pull.phase !== 'idle'}
