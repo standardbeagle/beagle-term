@@ -23,7 +23,7 @@ const key = (name: string, taken = false) => {
 /** An event of the pointer's on what holds the frames, as a shut frame's come. */
 const point = (type: string, clientX: number, pointerType = 'mouse') => {
   const e = new MouseEvent(type, { clientX, clientY: 50, bubbles: true, cancelable: true });
-  Object.defineProperties(e, { isTrusted: { value: true }, pointerType: { value: pointerType } });
+  Object.defineProperties(e, { isTrusted: { value: true }, pointerType: { value: pointerType }, timeStamp: { value: performance.now() } });
   document.body.dispatchEvent(e);
 };
 /** A page at x 10 to 110 that took the focus and was shut. */

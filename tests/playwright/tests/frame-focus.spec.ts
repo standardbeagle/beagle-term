@@ -184,8 +184,16 @@ test.describe('a page and the keyboard', () => {
         if (asks) expect(await isShut(frame), 'the page was not shut').toBe(true);
         const box = (await frame.boundingBox())!;
         if (asks) {
-          const from = (await page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited) .xterm-screen`).last().boundingBox())!;
-          await page.mouse.move(from.x + 80, from.y + 10);
+          // Where the terminal can be pressed: the card can lie over a part of it.
+          const from = await page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited) .xterm-screen`).last().evaluate((screen) => {
+            const b = screen.getBoundingClientRect();
+            for (let y = b.top + 4; y < b.bottom; y += 8)
+              for (let x = b.left + 4; x < b.right; x += 40)
+                if (screen.contains(document.elementFromPoint(x, y))) return { x, y };
+            return null;
+          });
+          expect(from, 'no part of the terminal can be pressed').not.toBeNull();
+          await page.mouse.move(from!.x, from!.y);
           await page.mouse.down();
           await page.mouse.move(box.x + box.width / 2, box.y + 12, { steps: 6 });
           await page.mouse.up();
