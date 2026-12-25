@@ -253,6 +253,18 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// <summary>Keys with an automatic upgrade in progress (one at a time per key: a reconnect storm starts one).</summary>
     private readonly ConcurrentDictionary<string, byte> _autoUpgrades = new();
 
+    /// <summary>
+    /// The builds an automatic upgrade ran between without coming through, by key. A swap that takes the connection with it leaves the
+    /// host on the old build, so the reconnect that follows would start the same upgrade again, and again after that one. It is
+    /// offered instead, until the user asks for it or either build is another.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, (string? Server, string? Build)> _triedUpgrades = new();
+
+    internal const string TriedAlready = "the connection was lost during the upgrade and the host still runs the older version";
+
+    private bool UpgradeWasTried(string key, Utilities.OlderServerNotice notice)
+        => _triedUpgrades.TryGetValue(key, out var tried) && tried == (notice.RemoteVersion, notice.LocalVersion);
+
     /// <summary>Keys whose server is being replaced as the user asked: that replace follows a refusal up when it is over.</summary>
     private readonly ConcurrentDictionary<string, byte> _upgrading = new();
 
@@ -278,17 +290,20 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         void Log(string m) => Console.Error.WriteLine($"[{LogPrefix}] {m}");
         var gone = false;
         var decided = false; // upgraded, replaced or left for later: what the run was for is settled
+        var failed = false; // tried, and the host is still on the old build
         var steps = new AutoLiveUpgradeSteps(
             key, attached.HostLabel, notice.RemoteVersion, notice.LocalVersion,
             Preview: (live, ct) => PreviewReplaceAsync(key, ct, live),
             UpgradeLiveOnly: async ct =>
             {
                 decided = true;
+                _triedUpgrades[key] = (notice.RemoteVersion, notice.LocalVersion);
                 _liveOnly[key] = 0;
                 _replaceApproved[key] = 0;
                 try { await ReplaceBridgeAsync(config, ct).ConfigureAwait(false); }
                 catch (Exception) when (!ct.IsCancellationRequested)
                 {
+                    failed = true;
                     return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Failed, "the host could not be reconnected after the upgrade");
                 }
                 finally
@@ -297,6 +312,8 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     _liveOnly.TryRemove(key, out _);
                 }
                 var now = Connections.TryGetValue(key, out var c) ? c.OlderServer : null;
+                // Refused: it answered and goes on serving. Asking again is the sequence's to decide.
+                if (now is null or { LiveUpgradeRefused: true }) _triedUpgrades.TryRemove(key, out _);
                 if (now is null) return new LiveUpgradeAttempt(LiveUpgradeAttemptOutcome.Upgraded);
                 // Not upgraded: the old server is still there.
                 return new LiveUpgradeAttempt(now.LiveUpgradeRefused ? LiveUpgradeAttemptOutcome.Refused : LiveUpgradeAttemptOutcome.Failed,
@@ -322,7 +339,11 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             Status: (phase, detail) => RaiseLiveUpgradeStatus(key, phase, notice, detail),
             Log: Log)
         {
-            WaitForChats = (askAfter, ct) => WaitForChatsAsync(key, askAfter, ct),
+            WaitForChats = (askAfter, ct) =>
+            {
+                decided = false; // a refusal before this settled nothing: it waits again
+                return WaitForChatsAsync(key, askAfter, ct);
+            },
             CancelPlan = async ct =>
             {
                 if (!Connections.TryGetValue(key, out var current)) return;
@@ -345,9 +366,10 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             finally { _autoUpgrades.TryRemove(key, out _); }
             // Reconnected just as this ended: that connect found this one still registered and left the upgrade to it.
             // The same when it lost the connection while it waited for the chats: the server still holds their queues for it.
-            if (Connections.TryGetValue(key, out var now) && (gone || (!decided && !ReferenceEquals(now, attached)))
-                && now.OlderServer is { Answer: Utilities.ServerReplacementAnswer.UpgradeLiveIfNoImpact } older)
-                StartAutoUpgrade(key, now, older);
+            // And when its attempt failed: that connect offers the older server now.
+            if (Connections.TryGetValue(key, out var now) && (gone || failed || (!decided && !ReferenceEquals(now, attached)))
+                && now.OlderServer is { Answer: Utilities.ServerReplacementAnswer.UpgradeLiveIfNoImpact })
+                ReportOlderServer(key, now);
         });
     }
 
@@ -450,13 +472,14 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         // already chose is waiting on this host (its own flow decides), and never twice at once.
         if (notice.Answer == Utilities.ServerReplacementAnswer.UpgradeLiveIfNoImpact)
         {
-            if (actOnAnswer && !_idleWaits.ContainsKey(key))
+            var tried = UpgradeWasTried(key, notice);
+            if (actOnAnswer && !tried && !_idleWaits.ContainsKey(key))
             {
                 StartAutoUpgrade(key, connection, notice);
                 return;
             }
             if (_autoUpgrades.ContainsKey(key)) return;
-            notice = notice with { Answer = Utilities.ServerReplacementAnswer.Declined };
+            notice = notice with { Answer = Utilities.ServerReplacementAnswer.Declined, UpgradeFailure = tried ? TriedAlready : null };
         }
         if (actOnAnswer && notice.Answer is Utilities.ServerReplacementAnswer.ReplaceWhenIdle or Utilities.ServerReplacementAnswer.ReplaceAfterWarning)
         {
@@ -479,6 +502,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
 
     private bool StartReplace(string connectionKey, TConn attached, ServerReplaceMode mode, bool liveOnly = false)
     {
+        _triedUpgrades.TryRemove(connectionKey, out _); // the user asked for it
         // Live-only only when asked for: a user's own Replace now keeps the historical live-then-restart swap.
         if (liveOnly) _liveOnly[connectionKey] = 0;
         else _liveOnly.TryRemove(connectionKey, out _);

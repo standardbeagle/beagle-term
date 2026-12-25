@@ -262,7 +262,10 @@ The sequence is written once (`AutoLiveUpgrade.RunAsync`) and filled per transpo
   new bridge. No impact → a replace with `LiveUpgradeOnly`: the swap script's live-only mode
   (`StagedDeploy.SwapScript(liveOnly)`) puts the previous install back under a daemon that refuses the
   handover and leaves it serving (`BEAGLE_DEPLOY_FAILED=upgrade`, rollback `kept`) instead of falling
-  back to stop-and-restart. A refusal then asks, naming what a restart would stop.
+  back to stop-and-restart. A refusal then asks, naming what a restart would stop. An upgrade that takes the
+  connection with it and leaves the old build on the host is not started again by the reconnect that follows:
+  the tab says so and offers the replace. It runs by itself again once either build is another, or the app
+  has started again.
 - **Local.** `LocalSessionBridgeManager` compares the daemon's `server.capabilities` version with the
   server binary the app would start; a different build runs the same sequence, upgrading with
   `server.upgrade {program}` (no stop fallback exists there). A handover that fails and takes the connection
