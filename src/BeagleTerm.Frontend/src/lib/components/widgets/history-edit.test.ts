@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionForKey, drop, edit, foldDown, foldInto, joinMessages, move, moveAfter, putBack, reword, titleOf, type Action, type Plan } from './history-edit';
+import { actionForKey, drop, edit, editAll, foldAllInto, foldDown, foldInto, joinMessages, move, moveAfter, moveAllAfter, putBack, reword, titleOf, type Action, type Plan } from './history-edit';
 
 const plan = (steps: string, dropped = ''): Plan =>
   ({ steps: steps.split(' ').filter(Boolean).map((s) => s.split('+')), dropped: dropped.split(' ').filter(Boolean), messages: {} });
@@ -122,4 +122,44 @@ it('reads Alt+J by its place, and leaves other shortcuts alone', () => {
   expect(key({ key: 's' })).toBe('squash');
   expect(key({ key: 'f', ctrlKey: true })).toBeNull();
   expect(key({ key: 'd', metaKey: true })).toBeNull();
+});
+
+describe('editing several commits at once', () => {
+  const named = (p: Plan) => texts((h) => h.toUpperCase(), (h) => p.messages[h] ?? h.toUpperCase());
+  const all = (action: Action, p: Plan, hashes: string[]) => editAll(action, p, hashes, order, named);
+
+  it('moves them together, and not at all when one of them cannot', () => {
+    expect(all('up', plan('a b c d'), ['b', 'c'])).toMatchObject({ name: 'Moved 2 commits up', plan: plan('a d b c') });
+    expect(all('down', plan('a b c d'), ['b', 'c'])).toMatchObject({ name: 'Moved 2 commits down', plan: plan('b c a d') });
+    expect(all('up', plan('a b c d'), ['c', 'd'])).toBeNull();
+    expect(all('down', plan('a b c d'), ['a', 'b'])).toBeNull();
+  });
+
+  it('folds and joins them oldest first', () => {
+    expect(all('fold', plan('a b c d'), ['b', 'c'])).toMatchObject({ name: 'Folded 2 commits into “A”', plan: plan('a+b+c d') });
+    const joined = all('squash', plan('a b c d'), ['b', 'c'])!;
+    expect(joined.name).toBe('Joined 2 commits with “A”');
+    expect(joined.plan.messages).toEqual({ a: 'A\n\nB\n\nC' });
+    expect(text(all('drop', plan('a b c d'), ['b', 'c'])!.plan)).toBe('a d | b c');
+  });
+
+  it('is the plain edit for one commit', () => {
+    expect(all('up', plan('a b'), ['a'])).toEqual(edit('up', plan('a b'), 'a', order, named(plan('a b'))));
+    expect(all('up', plan('a b'), [])).toBeNull();
+  });
+
+  it('folds them into any commit but one of their own', () => {
+    const p = plan('a b c d');
+    expect(foldAllInto(p, ['a', 'b'], 'd', named(p))).toMatchObject({ name: 'Folded 2 commits into “D”', plan: plan('c d+a+b') });
+    expect(foldAllInto(p, ['a', 'b'], 'b', named(p))).toBeNull();
+    expect(foldAllInto(p, ['a', 'b'], 'a', named(p))).toBeNull();
+  });
+
+  it('puts them after another commit in their order, or says there is nothing to do', () => {
+    const p = plan('a b c d');
+    expect(moveAllAfter(p, ['a', 'b'], 'd', named(p))).toMatchObject({ name: 'Moved 2 commits', plan: plan('c d a b') });
+    expect(moveAllAfter(p, ['c', 'd'], null, named(p))!.plan).toEqual(plan('c d a b'));
+    expect(moveAllAfter(p, ['b', 'c'], 'a', named(p))).toBeNull();
+    expect(moveAllAfter(p, ['b'], 'c', named(p))!.name).toBe('Moved “B”');
+  });
 });

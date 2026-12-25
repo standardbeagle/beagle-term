@@ -239,6 +239,8 @@ internal static partial class DeviceGate
             "notice:list", "notice:get", "post:list", "post:get", "project:list",
             // The project view's data (each host's project.summary), for the mobile project screen.
             "project:summary",
+            // The planning pages' reads. Making a move (plan:move) is on no list, as backlog:reorder is on none.
+            "plan:overview", "plan:work", "plan:machines", "plan:accounts", "plan:backlog",
             // What the user gave for a host that is away, and what became of it (answers only: the daemon gives a phone no settings).
             "delivery:given",
         }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).Concat(PromptReads).Concat(AddonReads)

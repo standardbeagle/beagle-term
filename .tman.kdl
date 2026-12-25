@@ -479,6 +479,7 @@ alias "install-win" {
 // From a Linux box: build the Windows app here, then install and restart it on a Windows
 // machine's desktop over its WSL distro's ssh. The host is required: an argument, or BEAGLE_PUSH_HOST.
 //   tman push-win <host>          tman push-win --no-build <host>      tman push-win --build-only
+// It refuses to put an older build, or one that is not on main, over the installed one: tman push-win --allow-older <host>
 // On a fleet runner give it one --name every time (fleet-run --name tablet-deploy): the worktree it
 // reuses keeps bin/obj warm. `cores`/`mem` are floors: the frontend, both session server payloads and
 // the app build side by side, which on the 2 cores a deploy used to be booked at took 120 s cold and at 8

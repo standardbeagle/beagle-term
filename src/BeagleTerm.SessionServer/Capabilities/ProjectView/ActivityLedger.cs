@@ -20,7 +20,8 @@ internal sealed class ActivityLedger
 
     /// <summary>
     /// One terminal's totals. Durations in milliseconds; times UTC. <c>StateSince</c> is null when nobody knows: the state
-    /// was already so when a live upgrade brought the terminal here from a daemon that did not say since when.
+    /// was already so when a live upgrade brought the terminal here from a daemon that did not say since when. <c>Start</c>
+    /// is another, higher number whenever the totals begin at zero again: a resting thread wakes under the id it had.
     /// </summary>
     internal sealed record Totals(
         string State,
@@ -30,12 +31,14 @@ internal sealed class ActivityLedger
         long IdleMs,
         long UnknownMs,
         DateTime? LastNeedsInputAt,
-        string? Agent);
+        string? Agent,
+        long Start = 0);
 
     private sealed class Entry
     {
         /// <summary>Null until the first observation, for a terminal adopted from a daemon that did not say.</summary>
         public required string? State;
+        public required long Start;
         public DateTime? StateSince;
         public DateTime LastAt;
         public long WorkingMs, NeedsInputMs, IdleMs, UnknownMs;
@@ -45,6 +48,7 @@ internal sealed class ActivityLedger
 
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+    private long _starts;
 
     /// <summary>The tick saw <paramref name="processId"/> in <paramref name="state"/> at <paramref name="now"/>.</summary>
     public void Observe(string processId, string state, string? agent, DateTime now)
@@ -56,7 +60,7 @@ internal sealed class ActivityLedger
                 if (_entries.Count >= MaxEntries) return;
                 _entries[processId] = new Entry
                 {
-                    State = state, StateSince = now, LastAt = now, Agent = agent,
+                    State = state, Start = ++_starts, StateSince = now, LastAt = now, Agent = agent,
                     LastNeedsInputAt = state == ActivityClassifier.NeedsInput ? now : null,
                 };
                 return;
@@ -84,7 +88,7 @@ internal sealed class ActivityLedger
             if (_entries.Count >= MaxEntries && !_entries.ContainsKey(processId)) return;
             _entries[processId] = new Entry
             {
-                State = state, StateSince = state is null ? null : since, LastAt = now, LastNeedsInputAt = lastNeedsInputAt,
+                State = state, Start = ++_starts, StateSince = state is null ? null : since, LastAt = now, LastNeedsInputAt = lastNeedsInputAt,
             };
         }
     }
@@ -118,7 +122,7 @@ internal sealed class ActivityLedger
     {
         lock (_gate)
             return _entries.TryGetValue(processId, out var e) && e.State is { } state
-                ? new Totals(state, e.StateSince, e.WorkingMs, e.NeedsInputMs, e.IdleMs, e.UnknownMs, e.LastNeedsInputAt, e.Agent)
+                ? new Totals(state, e.StateSince, e.WorkingMs, e.NeedsInputMs, e.IdleMs, e.UnknownMs, e.LastNeedsInputAt, e.Agent, e.Start)
                 : null;
     }
 

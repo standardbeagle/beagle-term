@@ -140,6 +140,7 @@ internal sealed record HandedProcess
     public bool StartersRecorded { get; init; }
     public string? EndWithParentLabel { get; init; }
     public bool RunOnce { get; init; }
+    public bool Rerun { get; init; }
     public bool EndsWithParent { get; init; }
     public JsonElement? RelaunchSpec { get; init; }
     public int RelaunchAttempt { get; init; } = 1;
@@ -170,7 +171,18 @@ internal sealed record HandedProcess
     public HandedShellResume? HeldResume { get; init; }
     /// <summary>A pipes process: its line-protocol state.</summary>
     public HandedPipeState? PipeState { get; init; }
+    /// <summary>
+    /// Which numbered keys it has taken (<see cref="SessionServer.TypedKeys"/>). Always written, so its absence means an older
+    /// donor: a key a window sends again is then refused as unknown instead of typed a second time.
+    /// </summary>
+    public HandedTypedKeys? TypedKeys { get; init; }
 }
+
+/// <param name="Complete">Every terminal block that ever typed here is listed.</param>
+internal sealed record HandedTypedKeys(bool Complete, List<HandedTypist> Typists);
+
+/// <summary>One terminal block's last run of keys, and the last key of it that was taken.</summary>
+internal sealed record HandedTypist(string Typist, long Run, long Through, bool Uncertain);
 
 /// <summary>An agent's resume line not yet typed into its restarted shell: the ledger decision it came from, and the command.</summary>
 internal sealed record HandedShellResume
@@ -281,12 +293,14 @@ internal sealed record HandedActivity
     public bool Suspended { get; init; }
     /// <summary>Keys typed at the stopped program, which can answer its question once it reads them.</summary>
     public HandedUnread? Unread { get; init; }
+    /// <summary>An arrow an answer button typed that the program has not reacted to: an Enter behind it would take another choice.</summary>
+    public HandedArrow? Arrow { get; init; }
 
     [JsonIgnore]
     internal bool IsEmpty => Lifecycle is null && Reported is null && !HasReportedBackground && HeldFor is null
         && UserWaits is null && LapsedWait is null && LastOutputAt is null && Tools is null && Subagents is null
         && LastHookAt is null && SessionEndedAt is null && Announced is null && EndedSubagents is null && SubagentSawWorkAt is null && Screen is null && Steps is null
-        && RunningTasks is null && Draft is null && !Suspended && Unread is null;
+        && RunningTasks is null && Draft is null && !Suspended && Unread is null && Arrow is null;
 }
 
 internal sealed record HandedReading(string State, string? Evidence);
@@ -297,6 +311,9 @@ internal sealed record HandedDraft(int Count, DateTimeOffset LastKey);
 
 /// <summary>How many keys that can answer a question a stopped program has not read, and when the last was typed (null: none was one).</summary>
 internal sealed record HandedUnread(long Count, DateTime? At);
+
+/// <summary>The question an arrow was typed at, its highlighted choice then, and when the program had last printed.</summary>
+internal sealed record HandedArrow(string Fingerprint, int From, DateTime? OutputAt);
 
 /// <summary>
 /// What the daemon's activity tick kept about a terminal's turns (<see cref="ActivityPublisher"/>), none of which any

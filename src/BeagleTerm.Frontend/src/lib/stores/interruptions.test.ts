@@ -35,7 +35,7 @@ function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
 }
 
-import { interruptions, describeInterruption, describeLostSession, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
+import { interruptions, describeInterruption, describeLostSession, lostSessionLine, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { hostRecovery } from './host-recovery.svelte';
 import { projectInterruptions } from './rail-cells';
@@ -601,7 +601,7 @@ describe('a host whose daemon was upgraded live', () => {
 describe('a replace the user asked for', () => {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-  it('says nothing about the restart, and restarts each casualty in place', async () => {
+  it('says nothing about the restart, and brings back in place what the daemon says comes back', async () => {
     const toast = vi.mocked(notificationStore.showToast);
     toast.mockClear();
     const settled: string[] = [];
@@ -612,7 +612,7 @@ describe('a replace the user asked for', () => {
     const restart = vi.fn(() => ({ ok: true as const }));
     interruptions.report({
       sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2'], reason: 'daemon-restarted',
-      connectionKey: 'me@buildhost2:22', restart
+      connectionKey: 'me@buildhost2:22', restart, autoRestart: () => 'restart'
     });
     await settle();
 
@@ -622,14 +622,14 @@ describe('a replace the user asked for', () => {
     expect(interruptions.reasonFor('p-1')).toBeUndefined();
   });
 
-  it('continues a terminal with a resume record through the one resume path, and restarts the rest', async () => {
+  it('continues a conversation through the one resume path, and restarts the rest', async () => {
     interruptions.setLostSessionSettler((id) => interruptions.dismissSession(id));
     interruptions.expectReplacement(['me@buildhost2:22']);
     const restart = vi.fn(() => ({ ok: true as const }));
     const spawned: Array<{ label: string; info: unknown }> = [];
     interruptions.report({
       sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2'], reason: 'daemon-restarted', connectionKey: 'me@buildhost2:22',
-      restart,
+      restart, autoRestart: (id: string) => (id === 'p-1' ? 'conversation' : 'restart'),
       resumeCommand: (id: string) => (id === 'p-1' ? { argv: ['claude', '--resume', 'abc'], cwd: '/w' } : undefined),
       resumeTarget: () => ({ surface: 'terminal' as const, spawn: (label: string, info: unknown) => { spawned.push({ label, info }); return 'exec-new'; } })
     });
@@ -640,16 +640,20 @@ describe('a replace the user asked for', () => {
     expect(interruptions.reasonFor('p-1')).toBeUndefined();
   });
 
-  it('hands the block each restart made to the settler, which marks it continued after the server update', async () => {
-    const continued: Array<[string, string | undefined]> = [];
-    interruptions.setLostSessionSettler((id, as) => { continued.push([id, as]); interruptions.dismissSession(id); });
+  it('hands the block each restart made to the settler, with how it came back', async () => {
+    const cameBack: unknown[][] = [];
+    interruptions.setLostSessionSettler((id, as, by) => { cameBack.push([id, as, by]); interruptions.dismissSession(id); });
     interruptions.expectReplacement(['me@buildhost2:22']);
     interruptions.report({
-      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted', connectionKey: 'me@buildhost2:22',
-      restart: () => ({ ok: true as const, executionId: 'exec-new' })
+      sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2'], reason: 'daemon-restarted', connectionKey: 'me@buildhost2:22',
+      restart: () => ({ ok: true as const, executionId: 'exec-new' }),
+      autoRestart: (id: string) => (id === 'p-1' ? 'restart' : 'conversation'),
+      resumeCommand: () => ({ argv: ['claude', '--resume', 'abc'], cwd: '/w' }),
+      resumeTarget: () => ({ surface: 'terminal' as const, spawn: () => 'exec-agent' })
     });
     await settle();
-    expect(continued).toEqual([['p-1', 'exec-new']]);
+    // Only a conversation goes on where it was; anything else is said to have started again.
+    expect(cameBack).toEqual([['p-2', 'exec-agent', 'conversation'], ['p-1', 'exec-new', 'restart']]);
   });
 
   it('says a restart that was refused, once, and leaves its marker', async () => {
@@ -660,7 +664,7 @@ describe('a replace the user asked for', () => {
 
     interruptions.report({
       sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted', connectionKey: 'me@buildhost2:22',
-      restart: () => ({ ok: false, message: 'no directory recorded' })
+      restart: () => ({ ok: false, message: 'no directory recorded' }), autoRestart: () => 'restart'
     });
     await settle();
 
@@ -693,29 +697,35 @@ describe('what the daemon says comes back by itself (its shutdown ledger)', () =
     interruptions.setLostSessionSettler((id) => interruptions.dismissSession(id));
     const restart = vi.fn(() => ({ ok: true as const }));
     interruptions.report({
-      sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2', 'p-3'], reason: 'daemon-restarted', connectionKey: 'me@buildhost4:22',
+      sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2'], reason: 'daemon-restarted', connectionKey: 'me@buildhost4:22',
       restart,
-      // p-1 was running when the server went; p-2 must not run twice; p-3 the daemon recorded nothing for.
-      autoRestart: (id: string) => (id === 'p-1' ? true : id === 'p-2' ? false : undefined)
+      // p-1 comes back; p-2 is a command, which never runs twice by itself.
+      autoRestart: (id: string) => (id === 'p-1' ? 'restart' : null)
     });
     await settle();
 
     expect(restart.mock.calls.map((c) => (c as unknown[])[0])).toEqual(['p-1']);
     expect(interruptions.reasonFor('p-1')).toBeUndefined();
     expect(interruptions.reasonFor('p-2')).toBe('daemon-restarted');
-    expect(interruptions.reasonFor('p-3')).toBe('daemon-restarted');
+    // As recorded: nobody asked, so no resume rule is applied.
+    expect(restart).toHaveBeenCalledWith('p-1', undefined, true);
   });
 
-  it('never restarts what the daemon says must not run again, even for a replace this window asked for', async () => {
+  it('restarts nothing the daemon did not say comes back, even for a replace this window asked for', async () => {
     interruptions.setLostSessionSettler((id) => interruptions.dismissSession(id));
     interruptions.expectReplacement(['me@buildhost5:22']);
     const restart = vi.fn(() => ({ ok: true as const }));
     interruptions.report({
-      sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2'], reason: 'daemon-restarted', connectionKey: 'me@buildhost5:22',
-      restart, autoRestart: (id: string) => (id === 'p-2' ? false : undefined)
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted', connectionKey: 'me@buildhost5:22',
+      restart, autoRestart: () => null
+    });
+    // And one its reporter knows no verdict for (an older daemon, a crash with nothing recorded).
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-2'], reason: 'daemon-restarted', connectionKey: 'me@buildhost5:22', restart
     });
     await settle();
-    expect(restart.mock.calls.map((c) => (c as unknown[])[0])).toEqual(['p-1']);
+    expect(restart).not.toHaveBeenCalled();
+    expect(interruptions.reasonFor('p-1')).toBe('daemon-restarted');
     expect(interruptions.reasonFor('p-2')).toBe('daemon-restarted');
   });
 
@@ -724,11 +734,76 @@ describe('what the daemon says comes back by itself (its shutdown ledger)', () =
     interruptions.report({
       sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted', connectionKey: 'me@buildhost6:22',
       restart: () => ({ ok: false, message: 'no directory recorded' }),
-      autoRestart: () => true
+      autoRestart: () => 'restart'
     });
     await settle();
     expect(interruptions.reasonFor('p-1')).toBe('daemon-restarted');
     expect(interruptions.entryFor('p-1')?.detail).toContain('an automatic restart was tried: no directory recorded');
+  });
+
+  it('a conversation with no resume record runs nothing, and leaves it to its marker without an alarm', async () => {
+    const toast = vi.mocked(notificationStore.showToast);
+    toast.mockClear();
+    const restart = vi.fn(() => ({ ok: true as const }));
+    const spawn = vi.fn(() => 'exec-new');
+    for (const expected of [false, true]) {
+      interruptions.reset();
+      if (expected) interruptions.expectReplacement(['me@buildhost7:22']);
+      interruptions.report({
+        sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted', connectionKey: 'me@buildhost7:22',
+        restart, autoRestart: () => 'conversation',
+        resumeCommand: () => undefined, resumeTarget: () => ({ surface: 'terminal' as const, spawn })
+      });
+      await settle();
+      expect(interruptions.reasonFor('p-1')).toBe('daemon-restarted');
+      expect(interruptions.entryFor('p-1')?.restart).toBe(restart);
+      expect(interruptions.entryFor('p-1')?.detail).toBeUndefined();
+    }
+    expect(restart).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("a program's own resume record starts nothing by itself unless its conversation comes back", async () => {
+    interruptions.setLostSessionSettler((id) => interruptions.dismissSession(id));
+    interruptions.expectReplacement(['me@buildhost8:22']);
+    const restart = vi.fn(() => ({ ok: true as const }));
+    const spawn = vi.fn(() => 'exec-new');
+    const record = {
+      restart, resumeCommand: () => ({ argv: ['deploy', '--resume', 'abc'] }), resumeTarget: () => ({ surface: 'terminal' as const, spawn })
+    };
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-none'], reason: 'daemon-restarted', connectionKey: 'me@buildhost8:22',
+      ...record, autoRestart: () => null
+    });
+    await settle();
+    expect(restart).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(interruptions.reasonFor('p-none')).toBe('daemon-restarted');
+
+    // Asked for: its recorded command runs again, not what the program left.
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-asked'], reason: 'daemon-restarted', connectionKey: 'me@buildhost8:22',
+      ...record, autoRestart: () => 'restart'
+    });
+    await settle();
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(restart).toHaveBeenCalledWith('p-asked', undefined, true);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+});
+
+describe('what the pane says about a command that was cut off', () => {
+  it('says plainly that it was cut off and not run again', () => {
+    expect(describeLostSession('daemon-restarted', undefined, undefined, true))
+      .toBe('This command was cut off when the session server restarted. It was not run again.');
+    expect(describeLostSession('daemon-restarted', undefined, 'terminal-host', true))
+      .toBe('This command was cut off when the background process that runs terminals stopped. It was not run again.');
+    // A shell or a conversation keeps its words, and so does a session that is not lost.
+    expect(describeLostSession('daemon-restarted')).toMatch(/^session lost: /);
+    expect(describeLostSession('held-elsewhere', undefined, undefined, true)).toMatch(/^session held elsewhere: /);
+    expect(lostSessionLine('npm run build', true)).toBe('Cut off, not run again: npm run build');
+    expect(lostSessionLine('', false)).toMatch(/^session lost: .* — session$/);
   });
 });
 

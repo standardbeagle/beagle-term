@@ -106,6 +106,9 @@ func TestOpExitStatus(t *testing.T) {
 		{"wait cancelled", "wait", `{"done":true,"state":"cancelled","exitCode":137}`, exitCancelled},
 		{"wait with an out-of-range code", "wait", `{"done":true,"state":"exited","exitCode":-1}`, 1},
 		{"wait done with no code", "wait", `{"done":true,"state":"exited"}`, 1},
+		{"wait cut off by a server stop", "wait", `{"done":true,"state":"cut-off","exitCode":null}`, exitCutOff},
+		{"wait done in a state this bctl does not know", "wait", `{"done":true,"state":"some-new-state","exitCode":4}`, 4},
+		{"get is success when cut off", "get", `{"done":true,"state":"cut-off"}`, 0},
 		{"get is success whatever the outcome", "get", `{"done":true,"state":"exited","exitCode":9}`, 0},
 		{"cancel is success once asked", "cancel", `{"done":false,"state":"running"}`, 0},
 	}
@@ -115,6 +118,33 @@ func TestOpExitStatus(t *testing.T) {
 				t.Fatalf("got %d, want %d", got, c.want)
 			}
 		})
+	}
+}
+
+// A cut-off operation is told apart from every other end by its exit code, and is worded as what happened to the
+// server, never as a failure of the command.
+func TestCutOffText(t *testing.T) {
+	for _, taken := range []int{0, 1, 75, exitTimedOut, exitNotFound, exitCancelled} {
+		if exitCutOff == taken {
+			t.Fatalf("exit code %d already means something else", taken)
+		}
+	}
+	got := cutOffText(json.RawMessage(`{"operationId":"op-7","state":"cut-off","done":true,"exitCode":null,"note":"Start it again with: bctl op start -- make test\u001b"}`))
+	for _, want := range []string{"The session server stopped while op-7 ran", "NOT run again", "bctl op start -- make test"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q: %s", want, got)
+		}
+	}
+	if strings.Contains(strings.ToLower(got), "fail") || strings.Contains(got, "\x1b") {
+		t.Errorf("reads as a failure, or passes control characters on: %q", got)
+	}
+	if got := cutOffText(json.RawMessage(`{"operationId":"op-7","state":"cut-off"}`)); !strings.Contains(got, "bctl op start") {
+		t.Errorf("without a note it must still say how to start it again: %s", got)
+	}
+	for _, other := range []string{`{"state":"exited","done":true,"exitCode":3}`, `{"state":"running"}`, `{"state":"some-new-state","note":"x"}`, `[]`} {
+		if got := cutOffText(json.RawMessage(other)); got != "" {
+			t.Errorf("%s: got %q", other, got)
+		}
 	}
 }
 
