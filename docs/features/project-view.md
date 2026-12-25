@@ -282,6 +282,9 @@ and opening a terminal, a web page or an inbox row through `stores/plan-shell.ts
 with every page. Whether it may answer an agent's question is told the same way (`mayAnswerPrompt` of its session). A device
 that may not reads the question and its choices with one sentence in place of the buttons, and the gate stays the judge.
 An app update waits while the form has text, and opens the same page again after its reload.
+"One project" also reaches a project that only `project:summary` tells of: the summary is asked for there while an overview
+could not be read or a host is too old for one. A project's notices open the **Messages** tab of its sheet, on the host with
+the most that are unread.
 
 A project sheet's **Summary** tab (`src/mobile/components/ProjectSummary.svelte`) shows the six
 sections as one column of cards. A phone's project is one host's project, so it asks that host for

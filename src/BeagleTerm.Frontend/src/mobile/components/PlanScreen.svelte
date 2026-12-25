@@ -14,11 +14,13 @@
   import { planView, type PlanPage } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { workActs } from '$lib/stores/work-acts.svelte';
-  import { compareNames } from '$lib/utils/formats.svelte';
+  import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
+  import { projectsKnown } from '$lib/utils/plan-overview';
   import AddWork from '$lib/components/plan/AddWork.svelte';
   import { PLAN_PAGES } from '$lib/components/plan/pages';
   import type { MobileTransport } from '../transport';
   import { followPhone, type PhonePlaces } from '../phone-plan.svelte';
+  import type { ProjectAt } from '../terminals-model';
   import { holdUpdates } from '../update-holds';
 
   interface Props {
@@ -27,11 +29,12 @@
     /** The wire is down: what is shown is what was last read. */
     offline: boolean;
     showRow: (ref: string) => boolean;
+    showMessages: (at: ProjectAt) => void;
   }
-  let { places, transport, offline, showRow }: Props = $props();
+  let { places, transport, offline, showRow, showMessages }: Props = $props();
 
-  untrack(() => followPhone(places, transport, showRow));
-  $effect(() => followPhone(places, transport, showRow));
+  untrack(() => followPhone(places, transport, showRow, showMessages));
+  $effect(() => followPhone(places, transport, showRow, showMessages));
   $effect(() => minuteClock.acquire());
   // What this device may do is asked again with every page: it can be changed at the computer meanwhile.
   $effect(() => {
@@ -52,10 +55,15 @@
   const Page = $derived(planView.page ? PLAN_PAGES[planView.page] : undefined);
   $effect(() => { if (planView.projectKey) lastProject = planView.projectKey; });
 
-  const projects = $derived(projectPlanStore.overview?.projects ?? []);
+  const overview = $derived(projectPlanStore.overview?.projects ?? []);
+  const projects = $derived(projectsKnown(overview, projectSummaryStore.projects));
+  /** An older host, or one whose overview could not be read, still tells its projects in the summary. Not asked for otherwise. */
+  const partial = $derived(projectPlanStore.error('overview') !== null
+    || (projectPlanStore.loaded('overview') && (overview.length === 0 || projectPlanStore.silent('overview').length > 0)));
+  $effect(() => (partial ? projectSummaryStore.start() : undefined));
   function go(page: PlanPage) {
     if (page !== 'project') return planView.open(page);
-    const key = projects.some((p) => p.key === lastProject) ? lastProject : [...projects].sort((a, b) => compareNames(a.name, b.name))[0]?.key;
+    const key = projects.some((p) => p.key === lastProject) ? lastProject : projects[0]?.key;
     if (key) planView.open('project', { projectKey: key });
   }
 </script>
