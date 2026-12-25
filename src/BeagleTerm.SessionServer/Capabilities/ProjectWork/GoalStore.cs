@@ -368,7 +368,6 @@ internal sealed class GoalStore
         do touched = all.Where(l => Names(l).Any(names.Contains)).ToList();
         while (touched.Where(l => GoalRules.IsAhead(l, moment)).SelectMany(Names).Count(names.Add) > 0);
         var timed = touched.Where(l => !GoalRules.IsAhead(l.ChangedAt, moment)).ToList();
-        var when = timed.Aggregate(moment, (latest, l) => Math.Max(latest, l.ChangedAt + 1));
         List<GoalLink> back = [];
         long next = 0;
         foreach (var l in touched.Where(l => l != mine && GoalRules.IsAhead(l, moment)).OrderBy(l => l.ChangedAt).ThenBy(l => l.Revision))
@@ -384,6 +383,7 @@ internal sealed class GoalStore
                 .Aggregate(next, (after, t) => Math.Max(after, t.ChangedAt + 1));
             back.Add(seenThen with { Revision = l.Revision + 1, ChangedAt = next++, Version = GoalRules.NewVersion(), Past = GoalRules.PastAfter(l.Version, l.Past) });
         }
+        var when = timed.Concat(back).Aggregate(moment, (latest, l) => Math.Max(latest, l.ChangedAt + 1));
         var link = (mine ?? new GoalLink(project, piece, null, 0, 0)) with
         {
             GoalId = goal?.Id, Revision = (mine?.Revision ?? 0) + 1, ChangedAt = when, Version = GoalRules.NewVersion(), Past = GoalRules.PastAfter(mine?.Version, mine?.Past),

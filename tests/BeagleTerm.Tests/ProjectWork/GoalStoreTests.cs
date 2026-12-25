@@ -264,19 +264,26 @@ public sealed class GoalStoreTests : IDisposable
             Assert.Equal([c], GoalRules.PiecesByGoal(store.Read()).Select(g => g.Key));
     }
 
-    [Fact]
-    public void AChoiceForAnItemThatLeftItsBranch_IsListed_AndOtherWorkKeepsWhatItShows()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AChoiceForAnItemThatLeftItsBranch_IsListed_AndOtherWorkKeepsWhatItShows(bool itemWasFirst)
     {
         var store = Store();
         var goals = new[] { "A", "B", "C", "D", "E" }.ToDictionary(t => t, t => store.Create(t, null).Goals[0].Id);
         store.Link(goals["D"], "p", "item:9");
         store.Moved([new("p", "item:9", "branch:x")]);
-        // Two months fast: another goal for the branch that item went to, and two items that were on that branch then.
+        if (itemWasFirst)
+        {
+            store.Link(goals["A"], "p", "item:1");
+            store.Moved([new("p", "item:1", "branch:x")]);
+        }
+        // Two months fast: another goal for the branch that item went to, and items that were on that branch then.
         var clock = new FakeTimeProvider(_time.GetUtcNow().AddDays(60));
         var fast = new GoalStore(Db(), clock);
         fast.Link(goals["C"], "p", "branch:x");
         fast.Link(goals["D"], "p", "branch:z");
-        foreach (var (goal, item) in new[] { ("E", "item:2"), ("A", "item:1") })
+        foreach (var (goal, item) in itemWasFirst ? [("E", "item:2")] : new[] { ("E", "item:2"), ("A", "item:1") })
         {
             clock.Advance(TimeSpan.FromMinutes(1));
             fast.Link(goals[goal], "p", item);
