@@ -146,7 +146,7 @@ internal sealed partial class FleetAllocations : IDisposable
     {
         if (!Aggregates || AwayRuns is not null) return;
         var host = new FleetOveruseHost(this, processes, messages, surfaces.Store, bus);
-        AwayRuns = new FleetAwayRuns(Poller, host.Ask, host.Withdraw, _time);
+        AwayRuns = new FleetAwayRuns(Poller, host.Ask, host.Withdraw, _time, look: LookAtRuns);
         _lostQuestions = surfaces.RegisterDaemonQuestions(FleetAwayRuns.QuestionIdPrefix, AwayRuns.TryAnswer);
         if (!FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
         var overuse = new FleetOveruse(host);
@@ -422,6 +422,12 @@ internal sealed partial class FleetAllocations : IDisposable
     {
         NoteInterest();
         lock (_gate) return Current();
+    }
+
+    /// <summary>Builds a snapshot for its annotations alone: nobody is looking, so it neither counts as interest nor makes a revision.</summary>
+    internal void LookAtRuns()
+    {
+        lock (_gate) Build(_log.Rev);
     }
 
     // Under _gate.

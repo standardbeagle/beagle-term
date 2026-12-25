@@ -71,10 +71,13 @@ is not dialled, counts as using nothing, and its host's line stays what its othe
 budgets, counts and start-now would take them for live. What was started from here (a traced origin, or its agent's own session; a
 name alone does not count) stays beside the machine as `machines[].away` (`lastSeenAt`, `runs`, at most 100, and `omitted`), and the panel
 and `bctl fleet top` say "waiting for buildhost3, last seen 7:12 AM" or "was running on buildhost3, last seen 7:12 AM". Silence is no loss,
-and one lost answer (`stale`) counts for nothing. When the machine answers again and its run list was read, each run that is no longer
-listed is looked up (`tman status <id> --json`). The user is told only when tman's record says the run was lost (reaped, or still
-waiting when its caller was gone), in one notice for the machine, once. A normal end says nothing, and neither does a run without a
-record: tman drops a success after an hour, so a missing record proves nothing. The daemon remembers all this only while it runs: after a
+and after one lost answer (`stale`) the last report stays on show. When the machine answers again and its run list was read, each run that
+is no longer listed is looked up (`tman status <id> --json`), after one lost answer too: a machine can restart within it. The user is told
+only when tman's record says the run was taken away, in one notice for the machine, once: its processes were gone and nobody had read their
+exit (a restart), tman had to end it because what ran it was gone, or it was still waiting when its caller was gone. A run ended by a signal
+(a shutdown, or the connection it was started over closing) counts as lost only after a real silence; after one lost answer it is more likely
+somebody's stop. A normal end says nothing, and neither does a run without a record: tman keeps a lost run's for a day and a summary of every
+run for a week, so a missing one proves nothing. The daemon remembers all this only while it runs: after a
 restart or a live upgrade, the runs of a machine that is silent then are not shown, and no loss is told. Rules: [away-run](../states/away-run.md).
 
 **A budget of nothing says who has it** (`noCoresWhy`). A surface's budget is what its sibling leaves of the machine, so a healthy

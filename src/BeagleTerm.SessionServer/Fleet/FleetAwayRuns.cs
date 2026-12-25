@@ -18,7 +18,8 @@ internal sealed record FleetAwayRunWire(string Id, string State, string Kind, st
 /// answer"), on the aggregating daemon. While it is silent they are kept beside the machine, never among the allocations: over-use,
 /// budgets, counts and start-now would take them for live. Silence is no loss. Only once the machine answers again and its run list was
 /// read is a run that is not listed looked up, and only when tman's own record says that it was lost is the user told, once, in one
-/// notice for the machine. Runs nobody here started are left out. Nothing is remembered over a restart of the daemon.
+/// notice for the machine. One lost answer shows nothing, but a machine can restart within it: what is missing after it is looked up too.
+/// Runs nobody here started are left out. Nothing is remembered over a restart of the daemon.
 /// Model: tests/Statewalk/models/away-run.kdl.
 /// </summary>
 internal sealed class FleetAwayRuns : IDisposable
@@ -39,6 +40,8 @@ internal sealed class FleetAwayRuns : IDisposable
     {
         /// <summary>It answers, and its runs are those it listed last.</summary>
         There,
+        /// <summary>One answer is missing: its last report is still on show.</summary>
+        Quiet,
         /// <summary>It does not answer: its runs are those it had.</summary>
         Away,
         /// <summary>It answers again, but its run list has not been read yet.</summary>
@@ -55,6 +58,8 @@ internal sealed class FleetAwayRuns : IDisposable
         /// <summary>It as the snapshot last showed it, once that said it was started from here.</summary>
         public FleetAllocationWire? Ours { get; set; }
         public int Tried { get; set; }
+        /// <summary>Missing after a silence, not after one lost answer.</summary>
+        public bool AfterSilence { get; set; }
     }
 
     /// <summary>One machine. Mutable only under <see cref="_gate"/>.</summary>
@@ -67,6 +72,8 @@ internal sealed class FleetAwayRuns : IDisposable
         public List<Run> Missing { get; } = [];
         /// <summary>Known to be lost, and not said yet.</summary>
         public List<Run> Lost { get; } = [];
+        /// <summary>The id of the notice being put up, kept until it is: a second try replaces the first.</summary>
+        public string? Asking { get; set; }
     }
 
     private readonly Func<string, FleetMachinePoller?> _pollerOf;
@@ -74,16 +81,20 @@ internal sealed class FleetAwayRuns : IDisposable
     private readonly Action<string, string> _withdraw;
     private readonly TimeProvider _time;
     private readonly Func<ViewerFormats> _formats;
+    private readonly Action? _look;
     private readonly object _gate = new();
     private readonly SemaphoreSlim _settling = new(1, 1);
     private readonly ITimer? _timer;
     private readonly Dictionary<string, Machine> _machines = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _open = new(StringComparer.Ordinal);
+    /// <summary>A run list was read since a snapshot last said whose runs are ours. Under <see cref="_gate"/>.</summary>
+    private bool _unseen;
 
+    /// <param name="look">Builds a snapshot, which comes to <see cref="Annotate"/>: with no window open nobody else does.</param>
     public FleetAwayRuns(Func<string, FleetMachinePoller?> pollerOf, Func<OveruseQuestion, bool> ask, Action<string, string> withdraw,
-        TimeProvider? time = null, bool startTimer = true, Func<ViewerFormats>? formats = null)
+        TimeProvider? time = null, bool startTimer = true, Func<ViewerFormats>? formats = null, Action? look = null)
     {
-        (_pollerOf, _ask, _withdraw, _time, _formats) = (pollerOf, ask, withdraw, time ?? TimeProvider.System, formats ?? (() => ViewerFormatsBook.Here));
+        (_pollerOf, _ask, _withdraw, _time, _formats, _look) = (pollerOf, ask, withdraw, time ?? TimeProvider.System, formats ?? (() => ViewerFormatsBook.Here), look);
         if (startTimer) _timer = _time.CreateTimer(CallbackGuard.ForTimer("away runs", m => ServerLog.Log(m), () => _ = SafeSettleAsync()), null, SettleEvery, SettleEvery);
     }
 
@@ -97,8 +108,10 @@ internal sealed class FleetAwayRuns : IDisposable
         {
             var poll = last();
             _machines.TryGetValue(machine, out var m);
-            // `stale` is one lost answer, and says nothing: the last report is still on show.
             if (poll.State is "unreachable" or "asleep") { if (m is not null) m.Contact = Contact.Away; return; }
+            // It answers, but no tman does: nothing is known of its runs until one is there again.
+            if (poll.State == "no-tman" && m is { Contact: Contact.Away }) { m.Contact = Contact.Back; return; }
+            if (poll.State is "stale" or "no-tman") { if (m is { Contact: Contact.There }) m.Contact = Contact.Quiet; return; }
             if (poll is not { State: "ok", Queue: { } queue }) return;
             if (poll.Runs is not { } runs)
             {
@@ -110,7 +123,11 @@ internal sealed class FleetAwayRuns : IDisposable
             var listed = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);
             foreach (var e in runs.Concat(queue.Queues.SelectMany(q => q.Entries))) if (e.State != "exited") listed.TryAdd(e.Id, e);
             if (m.Contact != Contact.There)
-                m.Missing.AddRange(m.Runs.Values.Where(r => r.Ours is not null && !listed.ContainsKey(r.Id)).Take(MaxRuns - Math.Min(MaxRuns, m.Missing.Count)));
+                foreach (var r in m.Runs.Values.Where(r => r.Ours is not null && !listed.ContainsKey(r.Id)).Take(MaxRuns - Math.Min(MaxRuns, m.Missing.Count)))
+                {
+                    r.AfterSilence = m.Contact != Contact.Quiet;
+                    m.Missing.Add(r);
+                }
             m.Contact = Contact.There;
             m.SeenAt = poll.PolledAt ?? _time.GetUtcNow();
             var before = m.Runs;
@@ -118,6 +135,7 @@ internal sealed class FleetAwayRuns : IDisposable
             m.Runs = listed.Values.Where(e => !e.Hold && e.ParentId is null)
                 .ToDictionary(e => e.Id, e => before.GetValueOrDefault(e.Id) ?? new Run(e.Id), StringComparer.Ordinal);
             foreach (var r in m.Runs.Values) r.SeenAt = m.SeenAt;
+            _unseen = true;
         }
     }
 
@@ -126,6 +144,7 @@ internal sealed class FleetAwayRuns : IDisposable
     {
         lock (_gate)
         {
+            _unseen = false;
             foreach (var a in snap.Allocations)
                 if (a is { Source: "tman", State: "running" or "waiting" } && _machines.TryGetValue(a.Machine, out var m) && m.Runs.TryGetValue(a.Id, out var run)
                     && (run.Ours is not null || StartedHere(a, snap)))
@@ -151,7 +170,7 @@ internal sealed class FleetAwayRuns : IDisposable
         a.Origin is { Method: not Provenance.ProvenanceAnswer.Unknown, ProcessId: not null }
         || FleetOveruse.ResolveOwner(a, snap.Agents, FleetOveruse.LocalMachineOf(snap), p => snap.Agents.Any(g => g.ProcessId == p)) is { ProcessId: not null, How: not "name" };
 
-    private static string? NameOf(FleetAllocationWire a) => a.AgentLabel ?? a.Name ?? a.Program;
+    private static string? NameOf(FleetAllocationWire a) => a.Name ?? a.Program ?? a.AgentLabel;
 
     // ---- after the silence ---------------------------------------------------------------------------
 
@@ -167,6 +186,9 @@ internal sealed class FleetAwayRuns : IDisposable
         if (!await _settling.WaitAsync(0, ct).ConfigureAwait(false)) return;
         try
         {
+            bool look;
+            lock (_gate) look = _unseen;
+            if (look) _look?.Invoke();   // outside the lock: a snapshot takes the allocations' lock first, then this one
             List<string> due;
             lock (_gate) due = _machines.Where(m => m.Value.Contact != Contact.Away && (m.Value.Missing.Count > 0 || m.Value.Lost.Count > 0)).Select(m => m.Key).ToList();
             await Task.WhenAll(due.Select(m => SettleAsync(m, ct))).ConfigureAwait(false);
@@ -180,7 +202,7 @@ internal sealed class FleetAwayRuns : IDisposable
         lock (_gate) missing = _machines[machine].Missing.Take(PerPass).ToList();
         foreach (var run in missing)
         {
-            var end = await EndOfAsync(machine, run.Id, ct).ConfigureAwait(false);
+            var end = await EndOfAsync(machine, run, ct).ConfigureAwait(false);
             lock (_gate)
             {
                 var m = _machines[machine];
@@ -205,13 +227,23 @@ internal sealed class FleetAwayRuns : IDisposable
             lost = [.. m.Lost];
             m.Lost.Clear();
             var now = _time.GetUtcNow();
-            question = new OveruseQuestion(QuestionId(machine, now), FleetOveruse.WindowOwner, Title(machine, lost.Count),
+            question = new OveruseQuestion(m.Asking ??= QuestionId(machine, now), FleetOveruse.WindowOwner, Title(machine, lost.Count),
                 Text(machine, lost.Select(r => (r.Ours!, r.SeenAt)).ToList(), now, _formats()), [new OveruseChoice(FleetOveruse.OkChoice, "OK", "default")]);
             // Answerable before it is visible.
             _open.Add(question.Id);
         }
-        if (_ask(question)) { ServerLog.Log($"fleet.away: told the user about {lost.Count} lost on {machine}"); return; }
-        ServerLog.Log($"fleet.away: could not tell the user about {machine} (surface refused)");
+        var why = "refused";
+        try
+        {
+            if (_ask(question))
+            {
+                lock (_gate) _machines[machine].Asking = null;
+                ServerLog.Log($"fleet.away: told the user about {lost.Count} lost on {machine}");
+                return;
+            }
+        }
+        catch (Exception ex) { why = ex.GetType().Name; }
+        ServerLog.Log($"fleet.away: could not tell the user about {machine} ({why}); trying again");
         lock (_gate)
         {
             _open.Remove(question.Id);
@@ -220,11 +252,12 @@ internal sealed class FleetAwayRuns : IDisposable
     }
 
     /// <summary>
-    /// What tman's record says became of a run. No record is no loss: tman drops a success after an hour, and a lost run's record
-    /// stays for a day. A run that is live although the list lacks it is asked about again.
+    /// What tman's record says became of a run. No record is no loss: tman keeps a lost run's for a day and a summary of every run for
+    /// a week, so what has none is older than that, or its store was cleared. A run that is live although the list lacks it is asked about again.
     /// </summary>
-    private async Task<End> EndOfAsync(string machine, string runId, CancellationToken ct)
+    private async Task<End> EndOfAsync(string machine, Run run, CancellationToken ct)
     {
+        var runId = run.Id;
         if (_pollerOf(machine) is not { } poller || !TmanExec.IsPlainWord(runId)) return End.NotLost;
         TmanResult r;
         try { r = await poller.Run(poller.Transport, ["status", runId, "--json"], FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false); }
@@ -235,14 +268,22 @@ internal sealed class FleetAwayRuns : IDisposable
         try
         {
             using var doc = JsonDocument.Parse(r.Stdout, new JsonDocumentOptions { MaxDepth = 32 });
-            return TmanRunRecords.Record(doc.RootElement) is not { } record || record.Id != runId ? End.Unanswered : IsLost(record.Outcome) ? End.Lost : End.NotLost;
+            return TmanRunRecords.Record(doc.RootElement) is not { } record || record.Id != runId ? End.Unanswered : IsLost(record.Outcome, record.KillReason, run.AfterSilence) ? End.Lost : End.NotLost;
         }
         catch (JsonException) { return End.Unanswered; }
     }
 
-    /// <summary>Its processes were gone (tman reaped it), or it was still waiting when what waited for it was gone. Any other end is the run's own.</summary>
-    internal static bool IsLost(RunOutcome o) =>
-        o is { Outcome: RunOutcome.InfraFailed, Cause: "lost" } or { Outcome: RunOutcome.Cancelled, Cause: "caller-gone", CancelledBy: RunOutcome.BySystem };
+    /// <summary>
+    /// Whether a run that is not listed any more was taken away. After a restart tman finds its processes gone and nobody who read their
+    /// exit (<c>exit-unknown</c>), or, still waiting, its caller gone; <c>lost</c> is one tman had to end because what ran it was gone. A
+    /// shutdown, or the connection it was started over closing, ends it by a signal, which tman counts as its owner's cancel: after a silence
+    /// it is a loss, after one lost answer it is more likely somebody's stop. Any other end is the run's own.
+    /// </summary>
+    internal static bool IsLost(RunOutcome o, string? killReason, bool afterSilence) =>
+        o is { Outcome: RunOutcome.InfraFailed, Cause: "lost" } or { Outcome: RunOutcome.Unknown, Cause: RunOutcome.ExitUnknown }
+            or { Outcome: RunOutcome.Cancelled, Cause: "caller-gone", CancelledBy: RunOutcome.BySystem }
+        || afterSilence && o.Outcome == RunOutcome.Cancelled
+            && killReason is "terminated" or "its terminal closed" or "cancelled while queued: terminated" or "cancelled while queued: its terminal closed";
 
     /// <summary>The user has read or dismissed it. It is never said again.</summary>
     public bool TryAnswer(string ownerProcessId, string questionId, string? choice)
@@ -274,7 +315,7 @@ internal sealed class FleetAwayRuns : IDisposable
             $"- `{Plain(NameOf(l.Run) ?? l.Run.Id)}`" + (l.Run.Repo is { } repo ? $" in `{Plain(repo)}`" : "")
             + $": {(l.Run.State == "waiting" ? "was waiting to start" : "was running")}, last seen {formats.Clock(l.SeenAt, now)}"
             + (l.Run.Origin?.Name is { } by ? $", started by `{Plain(by)}`" : ""));
-        return $"{machine} did not answer for a while. It answers again, but {(one ? "this run is" : "these runs are")} gone without having finished:\n\n"
+        return $"The connection to {machine} was interrupted. It answers again, but {(one ? "this run is" : "these runs are")} gone without having finished:\n\n"
             + string.Join("\n", lines) + (lost.Count > MaxLines ? $"\n- and {lost.Count - MaxLines} more" : "")
             + $"\n\nWhat you can do: start {(one ? "it" : "them")} again if you still need the result.";
     }

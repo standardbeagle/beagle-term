@@ -5,13 +5,14 @@
 // asleep or its network gone, and the run goes on there. The user is told of a loss once, when tman's own record says so.
 //
 // Safety: told means lost (`told-means-lost`), told once (`told-once`), a loss is not passed over (`over-means-finished`), and a run
-// that is listed is live (`listed-means-runs`). Five things would break that: taking silence for a loss, taking a run list that could not be read
-// for one that lacks the run, calling every end a loss, saying it again after the next silence, and passing over a run that is gone.
+// that is listed is live (`listed-means-runs`). Six things would break that: taking silence for a loss, taking a run list that could not be read
+// for one that lacks the run, calling every end a loss, saying it again after the next silence, passing over a run that is gone, and passing
+// over one that went while a single answer was missing.
 //
 // Observed through the snapshot (the machine's allocations, and the runs beside it) and the questions up.
 //
 // Not modelled (unit tests, FleetAwayRunsTests): runs nobody here started, a lookup that is not answered, several runs in one notice, a
-// surface that refuses. A restarted daemon has forgotten what the machine had.
+// surface that refuses, a run ended by a signal. A restarted daemon has forgotten what the machine had.
 //
 // Driven (tests/Statewalk/Driver/Fleet/AwayRunDriver.cs) over the daemon's own poller and snapshot, with a fake tman and a test clock.
 model "unprotected-fleet-away-run-any-end"
@@ -29,17 +30,18 @@ machine "Truth" {
     action "finishes" environment=#true description="the run ends by itself while nobody can see it" {
         move from="Runs" to="Finished"
         roles "machine"
-        requires "r1 is Away" bound=#true
+        requires "r1 in (Quiet, Away)" bound=#true
     }
     action "dies" environment=#true description="the machine restarts, and the run is gone with it" {
         move from="Runs" to="Lost"
         roles "machine"
-        requires "r1 is Away" bound=#true
+        requires "r1 in (Quiet, Away)" bound=#true
     }
 }
 
 machine "Run" {
     state "Listed" initial=#true terminal=#true observe="r1 is among the allocations"
+    state "Quiet" terminal=#true observe="one answer is missing: r1 is still among the allocations, as last reported"
     state "Away" terminal=#true observe="r1 is shown beside its machine, as last seen, and not among the allocations"
     state "Back" terminal=#true observe="the machine answers, but its run list was not read: r1 is not shown, and nothing is said"
     state "Over" terminal=#true observe="r1 is not shown, and nothing is said"
@@ -52,33 +54,41 @@ machine "Run" {
 
     action "goesSilent" environment=#true description="the machine does not answer for ten minutes" {
         move from="Listed" to="Away"
+        move from="Quiet" to="Away"
         move from="Back" to="Away"
         roles "machine"
     }
-    action "losesAnAnswer" environment=#true description="one answer is lost, and the next one comes" {
-        move from="Listed" to="Listed"
+    action "losesAnAnswer" environment=#true description="the machine misses one answer" {
+        move from="Listed" to="Quiet"
+        roles "machine"
+    }
+    action "blinks" environment=#true description="the machine misses one answer, and gives the next one" {
         move from="Over" to="Over"
         move from="Told" to="Told"
         move from="Read" to="Read"
         roles "machine"
     }
     action "answersUnread" environment=#true description="the machine answers again, but its run list cannot be read" {
+        move from="Quiet" to="Back"
         move from="Away" to="Back"
         roles "machine"
     }
     action "answersRunning" environment=#true description="the machine answers again, and lists the run" {
+        move from="Quiet" to="Listed"
         move from="Away" to="Listed"
         move from="Back" to="Listed"
         roles "machine"
         requires "t1 is Runs" bound=#true
     }
     action "answersFinished" environment=#true description="the machine answers again without the run, which had finished" {
+        move from="Quiet" to="Told"
         move from="Away" to="Told"
         move from="Back" to="Told"
         roles "machine"
         requires "t1 is Finished" bound=#true
     }
     action "answersLost" environment=#true description="the machine answers again without the run, which was lost" {
+        move from="Quiet" to="Told"
         move from="Away" to="Told"
         move from="Back" to="Told"
         roles "machine"

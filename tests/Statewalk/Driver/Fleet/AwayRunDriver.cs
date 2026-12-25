@@ -9,7 +9,7 @@ namespace BeagleTerm.Statewalk;
 /// driver runs every poll), with a fake tman and a test clock. r1 carries the Claude session of an agent terminal of this daemon.
 ///
 /// Bindings: whether runner-a answers, whether its run list can be read, and what became of r1 are the fake tman's; a silence is six
-/// polls two minutes apart, a lost answer one poll that fails and one that does not. After every poll the missing runs are looked up;
+/// polls two minutes apart, a lost answer one poll that fails. After every poll the missing runs are looked up;
 /// userReads = the window's answer (FleetAwayRuns.TryAnswer).
 /// Observed: r1 among the allocations, r1 beside the machine, and the questions up.
 /// </summary>
@@ -65,8 +65,13 @@ sealed class AwayRunDriver : IScenarioDriver
             "queue" => Says("""{"schema":2,"queues":[{"name":"default","budget":{"cores":8,"memMb":8192},"booked":{"cores":0,"memMb":0},"free":{"cores":8,"memMb":8192}}]}"""),
             "ls" when !_listRead => new TmanResult(1, "", "tman: the store is locked", false, false),
             "ls" => Says(_truth == "Runs" ? $$"""{"runs":[{"id":"r1","state":"running","name":"suite","agentSession":"{{Session}}"}],"holds":[]}""" : """{"runs":[],"holds":[]}"""),
-            "status" when _truth != "Runs" => Says($$"""{"id":"r1","state":"exited","isFinished":true,"endedAt":"2026-12-24T10:05:00Z","startedAt":"2026-12-24T09:00:00Z",{{(_truth == "Lost" ? "\"endReason\":\"reaped\"" : "\"endReason\":\"exited\",\"exitCode\":0")}}}"""),
-            "status" => Says("""{"id":"r1","state":"running"}"""),
+            // `tman status --json` prints the record itself, not the listing's fields; Lost is what a restart leaves there.
+            "status" => Says(_truth switch
+            {
+                "Lost" => """{"Schema":2,"Id":"r1","State":2,"StartedUtc":"2026-12-24T09:00:00Z","HeartbeatUtc":"2026-12-24T10:05:00Z","ExitCode":null,"KillReason":"child exit status unknown","IsFinished":true,"Outcome":"unknown","OutcomeCause":"exit-unknown"}""",
+                "Finished" => """{"Schema":2,"Id":"r1","State":1,"StartedUtc":"2026-12-24T09:00:00Z","HeartbeatUtc":"2026-12-24T10:05:00Z","ExitCode":0,"KillReason":null,"IsFinished":true,"Outcome":"passed"}""",
+                _ => """{"Schema":2,"Id":"r1","State":0,"StartedUtc":"2026-12-24T09:00:00Z","HeartbeatUtc":"2026-12-24T10:05:00Z","IsFinished":false}""",
+            }),
             _ => Says("usage: tman"),
         };
     }
@@ -81,11 +86,8 @@ sealed class AwayRunDriver : IScenarioDriver
             case "silentAgain":
                 await SilenceAsync();
                 return await AnswerAsync(listRead: true);
-            case "losesAnAnswer":
-                _answers = false;
-                await PollAsync(seconds: 5);
-                if (_poller.Last.State != "stale") return Reply.Fault($"one lost answer made the machine {_poller.Last.State}");
-                return await AnswerAsync(listRead: true);
+            case "losesAnAnswer": return await MissAsync();
+            case "blinks": return await MissAsync() is { } missed && _poller.Last.State != "stale" ? missed : await AnswerAsync(listRead: true);
             case "answersUnread": return await AnswerAsync(listRead: false);
             case "answersRunning" or "answersFinished" or "answersLost": return await AnswerAsync(listRead: true);
             case "userReads":
@@ -103,6 +105,13 @@ sealed class AwayRunDriver : IScenarioDriver
         return Reply.Done();
     }
 
+    private async Task<Reply> MissAsync()
+    {
+        _answers = false;
+        await PollAsync(seconds: 5);
+        return _poller.Last.State == "stale" ? Reply.Done() : Reply.Fault($"one lost answer made the machine {_poller.Last.State}");
+    }
+
     private async Task<Reply> AnswerAsync(bool listRead)
     {
         (_answers, _listRead) = (true, listRead);
@@ -118,7 +127,7 @@ sealed class AwayRunDriver : IScenarioDriver
         var away = snap.Machines.Any(m => m.Away?.Runs.Any(x => x.Id == "r1") == true);
         var state = (listed, away, _open.Count) switch
         {
-            (true, false, 0) => "Listed",
+            (true, false, 0) => _poller.Last.State == "stale" ? "Quiet" : "Listed",
             (false, true, 0) => "Away",
             (false, false, 1) => "Told",
             (false, false, 0) => _read == "yes" ? "Read" : _listRead ? "Over" : "Back",

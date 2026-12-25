@@ -13,25 +13,36 @@ namespace BeagleTerm.Tests.Fleet;
 public sealed class FleetAwayRunsTests : IDisposable
 {
     private const string Session = "5e55104e-0000-4000-8000-000000000001";
-    private const string Reaped = "\"endReason\":\"reaped\"";
-    private const string Passed = "\"endReason\":\"exited\",\"exitCode\":0";
+    // How tman's record says it: after a restart, of a run it had to end itself, of a stop by a signal, and of a normal end.
+    private const string Restarted = "\"State\":2,\"KillReason\":\"child exit status unknown\",\"Outcome\":\"unknown\",\"OutcomeCause\":\"exit-unknown\"";
+    private const string Reaped = "\"State\":3,\"KillReason\":\"runner died; orphan reaped\",\"Outcome\":\"infra-failed\",\"OutcomeCause\":\"lost\"";
+    private const string Stopped = "\"State\":2,\"KillReason\":\"its terminal closed\",\"Outcome\":\"cancelled\",\"OutcomeCause\":\"cancelled\",\"CancelledBy\":\"owner\"";
+    private const string Passed = "\"State\":1,\"ExitCode\":0,\"Outcome\":\"passed\"";
 
     private readonly FakeTimeProvider _time = new(DateTimeOffset.Parse("2026-12-24T10:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
     private readonly FleetAllocations _alloc;
     private readonly FleetAwayRuns _away;
     private readonly List<OveruseQuestion> _open = [];
     private readonly List<string> _lookedUp = [];
-    private bool _answers = true, _refuses;
+    private bool _answers = true, _refuses, _throws;
+    private readonly List<string> _asked = [];
     private List<string> _runs = [];
-    private Func<string, TmanResult> _status = id => Says(Record(id, Reaped));
+    private Func<string, TmanResult> _status = id => Says(Record(id, Restarted));
 
     public FleetAwayRunsTests()
     {
         _alloc = new FleetAllocations(aggregates: true, inventoryPath: null, new FleetAllocationRpcTests.FakeLauncher(),
             transportOf: s => new FleetAllocationRpcTests.FakeTransport(s.Name), time: _time, startPolling: false, localName: "runner-a");
         _alloc.Agents = () => [new FleetAgentFact("p1", "lead", "claude", "idle", null, null, Session)];
-        _alloc.AwayRuns = _away = new FleetAwayRuns(_alloc.Poller, q => { if (_refuses) return false; _open.Add(q); return true; },
-            (_, id) => _open.RemoveAll(q => q.Id == id), _time, startTimer: false, formats: () => new ViewerFormats("en-US", "UTC", "h12", 7));
+        _alloc.AwayRuns = _away = new FleetAwayRuns(_alloc.Poller, q =>
+            {
+                _asked.Add(q.Id);
+                if (_throws) throw new InvalidOperationException("no surface");
+                if (_refuses) return false;
+                _open.Add(q);
+                return true;
+            },
+            (_, id) => _open.RemoveAll(q => q.Id == id), _time, startTimer: false, formats: () => new ViewerFormats("en-US", "UTC", "h12", 7), look: _alloc.LookAtRuns);
         _alloc.Poller("runner-a")!.Run = (_, args, _, _) => Task.FromResult(Tman(args));
     }
 
@@ -40,8 +51,9 @@ public sealed class FleetAwayRunsTests : IDisposable
     private static TmanResult Says(string text) => new(0, text, "", false, false);
     private static TmanResult Fails(int exit, string error) => new(exit, "", error, false, false);
 
+    /// <summary>What <c>tman status --json</c> prints: the record itself, not the listing's fields.</summary>
     private static string Record(string id, string end) =>
-        $$"""{"id":"{{id}}","state":"exited","isFinished":true,"startedAt":"2026-12-24T09:00:00Z","endedAt":"2026-12-24T10:05:00Z",{{end}}}""";
+        $$"""{"Schema":2,"Id":"{{id}}","IsFinished":true,"StartedUtc":"2026-12-24T09:00:00Z","HeartbeatUtc":"2026-12-24T10:05:00Z",{{end}}}""";
 
     /// <summary>A run as tman lists it; <paramref name="more"/> is what else it says of it.</summary>
     private static string Run(string id, string state = "running", string more = "\"agentSession\":\"" + Session + "\"") =>
@@ -59,13 +71,13 @@ public sealed class FleetAwayRunsTests : IDisposable
         }
     }
 
-    private async Task PollAsync(int times = 1, int seconds = 120)
+    private async Task PollAsync(int times = 1, int seconds = 120, bool watched = true)
     {
         for (var i = 0; i < times; i++)
         {
             _time.Advance(TimeSpan.FromSeconds(seconds));
             await _alloc.Poller("runner-a")!.PollOnceAsync(CancellationToken.None);
-            _alloc.Snapshot();
+            if (watched) _alloc.Snapshot();
             await _away.SettleAsync(CancellationToken.None);
         }
     }
@@ -105,7 +117,7 @@ public sealed class FleetAwayRunsTests : IDisposable
     public async Task WhatIsLostIsSaidInOneNotice()
     {
         await SilentWithAsync(Run("a"), Run("b", "queued"), Run("c"));
-        _status = id => Says(Record(id, id == "c" ? Passed : Reaped));
+        _status = id => Says(Record(id, id switch { "a" => Restarted, "b" => Reaped, _ => Passed }));
         await BackWithAsync();
 
         var q = Assert.Single(_open);
@@ -119,17 +131,62 @@ public sealed class FleetAwayRunsTests : IDisposable
     }
 
     [Fact]
-    public async Task OneLostAnswerLooksNothingUp()
+    public async Task AfterOneLostAnswerARestartIsSaid_AndAStopIsNot()
     {
-        _runs = [Run("a")];
+        _runs = [Run("a"), Run("b")];
         await PollAsync();
         _answers = false;
         await PollAsync(seconds: 5);
         Assert.Equal("stale", _alloc.Poller("runner-a")!.Last.State);
         Assert.Null(Away);
+        _status = id => Says(Record(id, id == "a" ? Restarted : Stopped));
         await BackWithAsync();
+        Assert.Equal(["a", "b"], _lookedUp.Order());
+        Assert.Equal("runner-a: a run was lost", Assert.Single(_open).Title);
+    }
+
+    [Fact]
+    public async Task AfterASilenceARunEndedByASignalIsLost()
+    {
+        await SilentWithAsync(Run("a"));
+        _status = id => Says(Record(id, Stopped));
+        await BackWithAsync();
+        Assert.Single(_open);
+    }
+
+    [Fact]
+    public async Task AMachineThatAnswersWithoutTmanIsNotSilent_AndItsRunsAreLookedUpOnceItHasOne()
+    {
+        await SilentWithAsync(Run("a"));
+        Assert.NotNull(Away);
+        var run = _alloc.Poller("runner-a")!.Run;
+        _alloc.Poller("runner-a")!.Run = (_, _, _, _) => Task.FromResult(Fails(127, "bash: tman: command not found"));
+        await PollAsync();
+        Assert.Equal("no-tman", _alloc.Poller("runner-a")!.Last.State);
+        Assert.Null(Away);
         Assert.Empty(_lookedUp);
-        Assert.Empty(_open);
+        _alloc.Poller("runner-a")!.Run = run;
+        await BackWithAsync();
+        Assert.Single(_open);
+    }
+
+    [Fact]
+    public async Task WithNoWindowOpenALossIsSaidToo()
+    {
+        _runs = [Run("a")];
+        await PollAsync(watched: false);
+        _answers = false;
+        await PollAsync(5, watched: false);
+        (_answers, _runs) = (true, []);
+        await PollAsync(watched: false);
+        Assert.Single(_open);
+    }
+
+    [Fact]
+    public async Task ARunIsCalledByItsOwnName_NotItsAgents()
+    {
+        await SilentWithAsync(Run("a", more: "\"labels\":{\"agent\":\"lead\"},\"agentSession\":\"" + Session + "\""));
+        Assert.Equal("a-suite", Assert.Single(Away!.Runs).Name);
     }
 
     [Fact]
@@ -170,10 +227,14 @@ public sealed class FleetAwayRunsTests : IDisposable
         await SilentWithAsync(Run("a"));
         _refuses = true;
         await BackWithAsync();
+        (_refuses, _throws) = (false, true);
+        await PollAsync();
         Assert.Empty(_open);
-        _refuses = false;
+        _throws = false;
         await PollAsync(2);
         Assert.Single(_open);
+        Assert.Equal(3, _asked.Count);
+        Assert.Single(_asked.Distinct());   // the same notice: a try that failed half-way is replaced, not joined
     }
 
     [Fact]
@@ -185,12 +246,19 @@ public sealed class FleetAwayRunsTests : IDisposable
     }
 
     [Theory]
-    [InlineData(RunOutcome.InfraFailed, "lost", null, true)]
-    [InlineData(RunOutcome.Cancelled, "caller-gone", RunOutcome.BySystem, true)]
-    [InlineData(RunOutcome.InfraFailed, "limit-mem", null, false)]
-    [InlineData(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner, false)]
-    [InlineData(RunOutcome.Unknown, "exit-unknown", null, false)]
-    [InlineData(RunOutcome.Passed, null, null, false)]
-    public void OnlyARunThatWasTakenAwayIsLost(string outcome, string? cause, string? by, bool lost) =>
-        Assert.Equal(lost, FleetAwayRuns.IsLost(new RunOutcome(outcome, cause, by)));
+    [InlineData(RunOutcome.InfraFailed, "lost", null, "runner died; orphan reaped", true, true)]
+    [InlineData(RunOutcome.Unknown, "exit-unknown", null, "child exit status unknown", true, true)]
+    [InlineData(RunOutcome.Cancelled, "caller-gone", RunOutcome.BySystem, "runner died while queued", true, true)]
+    [InlineData(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner, "terminated", true, false)]
+    [InlineData(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner, "cancelled while queued: its terminal closed", true, false)]
+    [InlineData(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner, "interrupted", false, false)]
+    [InlineData(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner, "killed via tman kill", false, false)]
+    [InlineData(RunOutcome.InfraFailed, "limit-mem", null, null, false, false)]
+    [InlineData(RunOutcome.Unknown, "killed", null, null, false, false)]
+    [InlineData(RunOutcome.Passed, null, null, null, false, false)]
+    public void OnlyARunThatWasTakenAwayIsLost(string outcome, string? cause, string? by, string? killReason, bool afterSilence, bool afterOneLostAnswer)
+    {
+        Assert.Equal(afterSilence, FleetAwayRuns.IsLost(new RunOutcome(outcome, cause, by), killReason, afterSilence: true));
+        Assert.Equal(afterOneLostAnswer, FleetAwayRuns.IsLost(new RunOutcome(outcome, cause, by), killReason, afterSilence: false));
+    }
 }
