@@ -742,6 +742,15 @@ internal sealed record InputPolicy(
     public static readonly InputPolicy ShellResumeNow = ShellResume with { Draft = DraftRule.RefuseIfPresent, Shell = ShellPromptRule.UsersWord };
 
     /// <summary>
+    /// A whole command at the user's press ("Run again"), for a caller whose keys go by <paramref name="keys"/>: its
+    /// Enter would run whatever stands before it, so only at a prompt that is proven, with nothing typed at it.
+    /// </summary>
+    public static InputPolicy CommandAtPrompt(InputPolicy keys) => keys with
+    {
+        RequireScreen = true, FromUser = false, Draft = DraftRule.RefuseIfPresent, Shell = ShellPromptRule.Proven, LogName = "input.command",
+    };
+
+    /// <summary>
     /// Auto-continue (<see cref="AutoContinue"/>): the line BeagleTerm types into an agent resumed after its turn
     /// was cut by a daemon restart. A screen, idle only (never needs-input, where Enter answers a question — a
     /// trust prompt included), an agent CLI at its prompt with prompt rules, no holder check (the user armed it,

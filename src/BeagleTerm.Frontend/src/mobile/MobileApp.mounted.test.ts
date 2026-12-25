@@ -589,7 +589,7 @@ describe('MobileApp', () => {
     const host = await render(transport({ kind: 'ready' }, sent));
     const dock = host.querySelector('[data-testid="mobile-dock"]')!;
     expect([...dock.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(
-      expect.arrayContaining([expect.stringContaining('Inbox'), 'Terminals', 'Settings'])
+      expect.arrayContaining([expect.stringContaining('Inbox'), 'Terminals', 'Projects', 'Settings'])
     );
     (dock.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(host.querySelector('[data-testid="mobile-terminals-by-project"]')).not.toBeNull());

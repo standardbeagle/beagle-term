@@ -30,6 +30,8 @@ import TimeLegend from './TimeLegend.svelte';
 import WhenDone from './WhenDone.svelte';
 import { HOUR, NOW } from './plan-fixtures';
 import { PLAN_PAGES, type PlanPageProps } from './pages';
+import '$lib/stores/host-links.svelte';
+import '$lib/stores/plan-shell-window';
 import { PLAN_PAGES_HERE, planView } from '$lib/stores/plan-view.svelte';
 import type { WorkStage } from '$lib/types/project-plan';
 
@@ -109,13 +111,12 @@ describe('a detail', () => {
   it('takes the keyboard, gives it back, and is what Escape closes first', async () => {
     const opener = document.body.appendChild(document.createElement('button'));
     opener.focus();
-    const onClose = vi.fn();
+    const onClose = vi.fn(() => { void unmount(mounted.pop()!); });
     show(PlanDetail, { title: 'Import pears', onClose, children: text('<p>detail</p>') });
     expect(document.activeElement?.textContent).toBe('Import pears');
     escape();
-    await tick();
+    await vi.waitFor(() => expect(document.activeElement).toBe(opener));
     expect(onClose).toHaveBeenCalledOnce();
-    expect(document.activeElement).toBe(opener);
     opener.remove();
   });
 

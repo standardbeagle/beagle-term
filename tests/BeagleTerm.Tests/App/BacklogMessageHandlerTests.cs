@@ -72,6 +72,36 @@ public sealed class BacklogMessageHandlerTests
         Assert.Equal("fix the build", args.RootElement.GetProperty("prompt").GetString());
     }
 
+    [Theory]
+    [InlineData("backlog:hold", """{"id":"bl_1","held":true}""", """{"id":"bl_1","held":true}""")]
+    [InlineData("backlog:planNow", """{"id":"bl_1"}""", """{"id":"bl_1"}""")]
+    [InlineData("backlog:start", """{"id":"bl_1","revision":2}""", """{"id":"bl_1","revision":2}""")]
+    [InlineData("backlog:finish", """{"id":"bl_1","landed":false}""", """{"id":"bl_1","landed":false}""")]
+    [InlineData("backlog:planSettings", """{"project":"p","onItsOwn":false,"shared":[{"path":"a","merge":"b"}]}""", """{"project":"p","onItsOwn":false,"shared":[{"path":"a","merge":"b"}]}""")]
+    [InlineData("backlog:start", """{"id":"bl_1"}""", null)]
+    [InlineData("backlog:answerPlan", """{"id":"bl_1","revision":2,"answers":[{"question":"q"}]}""", null)]
+    [InlineData("backlog:planSettings", """{"shared":"all"}""", null)]
+    public async Task WhatConcernsAPlan_CrossesAsItWasSaid_OrNotAtAll(string type, string payload, string? expected)
+    {
+        var rig = new Rig();
+        rig.Local.On(type.Replace(':', '.'), """{"item":{"id":"bl_1"}}""");
+        var (answered, _) = await rig.SendAsync(type, JsonDocument.Parse(payload).RootElement);
+        Assert.Equal(type + (expected is null ? ":error" : ":result"), answered);
+        if (expected is null) Assert.Empty(rig.Local.Requests);
+        else Assert.Equal(expected, Assert.Single(rig.Local.Requests).Item2);
+    }
+
+    [Fact]
+    public async Task AnAnswerToAPlansQuestion_SaysThatAWindowGivesIt()
+    {
+        var rig = new Rig();
+        rig.Local.On("backlog.answerPlan", """{"item":{"id":"bl_1"}}""");
+        await rig.SendAsync("backlog:answerPlan", new { id = "bl_1", revision = 1, answers = new[] { new { question = "q", answer = "a" } } });
+        using var sent = JsonDocument.Parse(Assert.Single(rig.Local.Requests).Item2);
+        Assert.True(sent.RootElement.GetProperty("window").GetBoolean());
+        Assert.Equal("a", sent.RootElement.GetProperty("answers")[0].GetProperty("answer").GetString());
+    }
+
     [Fact]
     public async Task AStartNamingNoHost_GoesToThisComputer()
     {

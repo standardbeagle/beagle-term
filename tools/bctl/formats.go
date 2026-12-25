@@ -113,11 +113,11 @@ func (f viewerFormats) clock(at, now time.Time) string {
 func clockText(at, now time.Time) string { return userFormats().clock(at, now) }
 
 // calendarDay is a day that comes as a date ("2026-12-03") for a person: "Thu 3 Dec", or "Thu 3 Dec 2026" where the days
-// around it span two years. It has no instant, so no zone moves it. What is no date stays as it came.
+// around it span two years. It has no instant, so no zone moves it. What is no date stays as it came, without control characters.
 func calendarDay(date string, withYear bool) string {
 	d, err := time.Parse(time.DateOnly, date)
 	if err != nil {
-		return date
+		return stripControl(date)
 	}
 	if withYear {
 		return d.Format("Mon 2 Jan 2006")

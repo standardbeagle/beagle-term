@@ -18,6 +18,9 @@ const OUT = process.env.BEAGLE_E2E_UI_SWEEP_OUT;
 export const SCENE_FILE = process.env.BEAGLE_PLAN_SCENE_FILE;
 export const picture = async (page: Page, name: string) => { if (OUT) await page.screenshot({ path: `${OUT}/${name}.png` }); };
 
+/** The window is connected to this computer: whose backlog it lists, and through which id. */
+const HERE = { sessionManagerId: 'host:local', connectionKey: 'local', hostLabel: 'workbench', connectionKind: 'local', epoch: 1 };
+
 /** The scene's agents as terminals of the window, so the sidebar has the same projects. */
 const terminalsOf = (scene: PlanScene): FixedTerminal[] => scene.overview.filter((h) => h.kind === 'local').flatMap((h) => h.result?.projects ?? []).flatMap((p) =>
   p.pieces.flatMap((x) => x.terminals.map((t) => ({
@@ -29,7 +32,7 @@ export class World {
   host: FixedHost;
   constructor(public page: Page, public size: Size, public scene: PlanScene, prefs: Record<string, string> = {}) {
     this.host = { terminals: terminalsOf(scene), seen: [], prefs: { 'sidebar.introSeen': 'true', 'rail.lensIntroSeen': 'true', ...prefs },
-      replies: (type, payload) => (type.startsWith('plan:') ? answerPlan(this.scene, type, payload) : type === 'project:summary' ? summaryFor(summaryOf(this.scene), payload) : undefined) };
+      replies: (type, payload) => (type === 'host:links' ? { links: [HERE] } : type === 'backlog:start' ? {} : type.startsWith('plan:') || type.startsWith('goal:') || (type === 'backlog:list' && this.scene.listed) ? answerPlan(this.scene, type, payload) : type === 'project:summary' ? summaryFor(summaryOf(this.scene), payload) : undefined) };
   }
   frame = () => this.page.getByTestId('plan-frame');
   press = (l: Locator) => (this.size.touch ? l.tap() : l.click());
@@ -56,7 +59,7 @@ export class World {
   }
 }
 
-export async function open(browser: Browser, baseURL: string | undefined, size: Size, scene: PlanScene, run: (w: World) => Promise<void>, prefs?: Record<string, string>) {
+export async function open(browser: Browser, baseURL: string | undefined, size: Size, scene: PlanScene, run: (w: World) => Promise<void>, prefs?: Record<string, string>, path = '/') {
   const context = await browser.newContext({
     baseURL, viewport: { width: size.width, height: size.height }, hasTouch: size.touch, isMobile: false, deviceScaleFactor: 2, locale: 'en-GB', timezoneId: 'UTC', reducedMotion: 'reduce'
   });
@@ -66,14 +69,14 @@ export async function open(browser: Browser, baseURL: string | undefined, size: 
     await page.clock.setFixedTime(SCENE_FILE && at ? at : NOW);
     const world = new World(page, size, scene, prefs);
     await routeFixedHost(page, world.host);
-    await page.goto('/');
+    await page.goto(path);
     await run(world);
   } finally {
     await context.close();
   }
 }
 
-/** What is wider than the page, or runs out of its own box without being meant to scroll or to end in "…". */
+/** What is wider than the page, runs out of its own box without being meant to scroll or to end in "…", or lies over the text beside it. */
 export const overflowing = (frame: Locator) => frame.evaluate((el) => {
   const right = el.getBoundingClientRect().right + 1;
   return [...el.querySelectorAll<HTMLElement>('*')].filter((e) => {
@@ -83,7 +86,9 @@ export const overflowing = (frame: Locator) => frame.evaluate((el) => {
     let clipped = false;
     for (let a = e.parentElement; a && a !== el; a = a.parentElement) if (getComputedStyle(a).overflowX !== 'visible') { clipped = true; break; }
     const scrolls = e.scrollWidth > e.clientWidth + 1 && ['auto', 'scroll'].includes(getComputedStyle(e).overflowX);
-    return scrolls || (!clipped && r.right > right);
+    // Buttons kept at the right of their column run out of it at the left.
+    const covers = e.parentElement?.classList.contains('acts') && r.left < e.parentElement.getBoundingClientRect().left - 1;
+    return scrolls || covers || (!clipped && r.right > right);
   }).map((e) => `${e.tagName}.${e.className} ${e.textContent?.trim().slice(0, 40)}`);
 });
 

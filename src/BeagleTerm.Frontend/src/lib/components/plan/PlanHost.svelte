@@ -1,6 +1,7 @@
 <script lang="ts">
   /** Draws the planning page that is open over the desktop's area (App.svelte loads it with the first one). */
   import { onDestroy } from 'svelte';
+  import '$lib/stores/plan-shell-window';
   import { minuteClock } from '$lib/stores/activity-clock.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';

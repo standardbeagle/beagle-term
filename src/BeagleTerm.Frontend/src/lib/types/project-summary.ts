@@ -216,5 +216,6 @@ export interface ProjectView {
   };
   features: Array<ProjectFeature & { hostKey: string; hostLabel: string }>;
   turns: Array<ProjectTurn & { hostKey: string; hostLabel: string }>;
-  promptsShown: boolean;
+  /** Its hosts that did not send the text of the prompts. */
+  promptsHeldBy: Array<{ hostKey: string; hostLabel: string }>;
 }

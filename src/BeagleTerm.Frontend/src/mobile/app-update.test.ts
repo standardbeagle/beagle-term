@@ -352,8 +352,12 @@ describe('where the page was', () => {
   it('is kept across the reload, once', () => {
     const s = memory();
     saveResume(s, { view: 'terminals', opened: 'p-1', scrollTop: 340 });
-    expect(takeResume(s)).toEqual({ view: 'terminals', opened: 'p-1', scrollTop: 340 });
+    expect(takeResume(s)).toEqual({ view: 'terminals', opened: 'p-1', scrollTop: 340, plan: null });
     expect(takeResume(s)).toBeNull();
+    saveResume(s, { view: 'inbox', opened: null, scrollTop: 0, plan: { page: 'project', projectKey: 'repo:demo' } });
+    expect(takeResume(s)?.plan).toEqual({ page: 'project', projectKey: 'repo:demo' });
+    s.setItem('beagle.mobile.resume', '{"view":"inbox","plan":{"page":"gone"}}');
+    expect(takeResume(s)?.plan).toBeNull();
     s.setItem('beagle.mobile.resume', '{"view":"desktop"}');
     expect(takeResume(s)).toBeNull();
   });

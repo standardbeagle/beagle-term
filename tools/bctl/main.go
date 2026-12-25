@@ -334,6 +334,8 @@ Usage:
                                 an agent should pick up (stuck pull requests, notices, quiet agents)
   bctl project overview [--refresh] [--json]   Every project of this host: what waits, what is under way and how
                                 far it is, and what is likely to merge next
+  bctl project goals [PROJECT] [--json]   The user's goals and the work under each
+  bctl project suggest-goal TITLE | --goal ID   Suggest which goal this terminal's work serves; the user decides
   bctl machines [--json]        The machines work can run on: what is free, what runs and waits there and
                                 when it is likely to end or start, and maintenance
   bctl accounts [--json]        What each AI account has left of its limits, when that fills up again and
