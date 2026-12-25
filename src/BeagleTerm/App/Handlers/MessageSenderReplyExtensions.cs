@@ -32,6 +32,10 @@ internal static class MessageSenderReplyExtensions
     public static void ReplyError(this MessageSender sender, string method, RequestIds ids, string error)
         => sender.ReplyErrorAs(ErrorType(method), ids, error);
 
+    /// <summary>As <see cref="ReplyError(MessageSender, string, RequestIds, string)"/>, with the <c>code</c> the page acts on.</summary>
+    public static void ReplyError(this MessageSender sender, string method, RequestIds ids, string error, string code)
+        => sender.ReplyAs(ErrorType(method), ids, new Dictionary<string, object?> { ["error"] = error, ["code"] = code });
+
     /// <summary>As <see cref="Reply"/> but with an explicit message type, for legacy event names.</summary>
     public static void ReplyAs(this MessageSender sender, string type, RequestIds ids,
         IDictionary<string, object?>? fields = null)

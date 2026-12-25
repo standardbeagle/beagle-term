@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Sessions;
@@ -466,6 +467,7 @@ public sealed class BridgeSessionContext : ISessionContext
         {
             // An older daemon has no such method: nothing expanded, the caller keeps the typed words.
             if (response.Error?.Code == JsonRpcProtocol.MethodNotFound) return null;
+            if (BridgeRefusals.IsSessionManagerGone(response.Error)) throw new SessionEndedException();
             throw new InvalidOperationException(
                 $"ps.resolveLaunch failed: {response.Error?.Message ?? "unknown error"}");
         }
@@ -502,6 +504,7 @@ public sealed class BridgeSessionContext : ISessionContext
         var resolveSessionId = string.IsNullOrEmpty(sessionManagerId) ? WireSessionId : sessionManagerId;
         var response = await bridge.SendRequestAsync("ps.resolveCommand", new { sessionId = resolveSessionId, command }, ct);
 
+        if (BridgeRefusals.IsSessionManagerGone(response.Error)) throw new SessionEndedException();
         if (response.IsError)
             throw new InvalidOperationException(
                 $"ps.resolveCommand failed: {response.Error?.Message ?? "unknown error"}");
