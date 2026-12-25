@@ -277,9 +277,6 @@
     {#if kept}
       <GivenNote item={kept} hostKey={post.hostKey} list={given} />
     {/if}
-    {#if accepted}
-      <p class="accepted" role="status" data-testid="post-accepted"><span aria-hidden="true">&#x2713;</span> {accepted}</p>
-    {/if}
     {#if answeredLine}
       <p class="answered" data-testid="post-answered">{answeredLine}</p>
     {:else if unsent}
@@ -308,6 +305,11 @@
       <div class="page"><SurfaceFrame html={pageHtml} title={noticeHeadline(post)} fill /></div>
     {/if}
   </div>
+
+  <!-- Below the scroll, where the button was: at the end of a long text nobody would see it. -->
+  {#if accepted}
+    <p class="accepted" role="status" data-testid="post-accepted"><span aria-hidden="true">&#x2713;</span> {accepted}</p>
+  {/if}
 
   {#if live}
     <ActRow>
@@ -481,7 +483,8 @@
     color: var(--text-muted);
   }
   .accepted {
-    margin: 0;
+    flex: none;
+    margin: 0 14px 8px;
     padding: 8px 10px;
     border: 1px solid var(--accent-green);
     border-radius: 4px;

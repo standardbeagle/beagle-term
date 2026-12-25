@@ -57,6 +57,8 @@ test('Trust says that it was saved, in the window and on the phone', async ({ lo
     const column = page.getByTestId('notice-column').filter({ hasText: TITLE });
     await column.getByRole('button', { name: 'Trust', exact: true }).click();
     await expect(column.getByTestId('post-accepted')).toContainText('Trusted: sample-app. This is saved, and its results now show in Checks.');
+    // Seen without scrolling, however long the notice's text is.
+    await expect(column.getByTestId('post-accepted')).toBeInViewport({ ratio: 1 });
     await expect(column.getByRole('button', { name: 'Trust', exact: true })).toHaveCount(0);
     await shoot(page, info, 'trusted-window');
     await expect(column).toHaveCount(0, { timeout: 10_000 });
