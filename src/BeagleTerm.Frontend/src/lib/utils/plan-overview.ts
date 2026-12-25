@@ -67,7 +67,7 @@ export function leadSentence(o: PlanOverview, silent: Array<{ hostLabel: string;
     : { text: 'Nothing needs you', strong: true });
   if (o.forAgentsTotal > 0) out.push({ text: ', ' }, { text: plural(o.forAgentsTotal, 'needs an agent', 'need an agent', o.forAgentsAtLeast), strong: true, tone: 'trouble' });
   const some = (name: 'running' | 'queued' | 'late') => o.projects.some((p) => isLeast(p, name));
-  out.push({ text: `, ${least(sum((p) => p.counts.running), some('running'))} running and ${least(sum((p) => p.counts.queued), some('queued'))} in line.` });
+  out.push({ text: `, ${least(sum((p) => p.counts.running), some('running'))} running and ${least(sum((p) => p.counts.queued), some('queued'))} in the backlog.` });
   const late = sum((p) => p.counts.late ?? 0);
   if (late > 0) out.push({ text: ' ' }, { text: `${capitalized(plural(late, 'piece is', 'pieces are', some('late')))} late.`, strong: true, tone: 'trouble' });
   const away = silent.filter((h) => !h.older).map((h) => h.hostLabel);
@@ -257,7 +257,7 @@ export function railStatus(p: PlanProject, o: PlanOverview, silent: ReadonlySet<
   }
   if (p.counts.late) said.push(`${least(p.counts.late, isLeast(p, 'late'))} late`);
   if (running > 0) said.push(`${least(running, isLeast(p, 'running'))} running`);
-  if (queued > 0) said.push(`${least(queued, isLeast(p, 'queued'))} in line`);
+  if (queued > 0) said.push(`${least(queued, isLeast(p, 'queued'))} in the backlog`);
   const waiting = p.pieces.filter((x) => x.stage?.state === 'waits-for-user').length;
   const open = Math.max(0, p.piecesTotal - running - queued - waiting);
   if (open > 0) said.push(`${least(open, morePieces(p))} open`);

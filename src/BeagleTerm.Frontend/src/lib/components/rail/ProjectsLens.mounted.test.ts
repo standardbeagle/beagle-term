@@ -674,7 +674,7 @@ describe('the planning pages', () => {
     await settle();
     const line = host!.querySelector<HTMLElement>('[data-testid="project-plan-line"]')!;
     expect(line.dataset.tone).toBe('need');
-    expect(line.textContent).toMatch(/Needs you.*1 running, 1 in line, 1 open/);
+    expect(line.textContent).toMatch(/Needs you.*1 running, 1 in the backlog, 1 open/);
     expect(line.closest('[data-kind="project"]')!.getAttribute('aria-label')).toMatch(/needs you/);
     terminalPlaces.clear();
   });
