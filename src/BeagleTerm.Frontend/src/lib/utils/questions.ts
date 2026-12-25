@@ -68,6 +68,8 @@ function postTitle(p: Post): string {
 /** Whether an Inbox Needs-you entry is something asking the user, rather than a host outage or a notice. */
 export function isQuestionEntry(e: InboxEntry): boolean {
   if (e.item.kind === 'request' || e.item.kind === 'unplaced') return true;
+  // A terminal another window holds, on no desktop open here: as one that is on a desktop.
+  if (e.item.kind === 'return') return e.item.reason === 'held-elsewhere';
   return e.item.kind === 'thread' && e.orb === 'needs';
 }
 
@@ -90,6 +92,8 @@ export function questionsFrom(src: QuestionSources): QuestionItem[] {
   for (const p of src.posts) {
     if (p.surface) postSurfaces.add(p.surface.id);
     if (p.from.processId) askers.add(p.from.processId);
+    // Put away with its X: off every list, and its terminal's waiting does not take its place.
+    if (p.cleared) continue;
     out.push({
       kind: 'post',
       key: `post:${p.hostKey}:${p.id}`,

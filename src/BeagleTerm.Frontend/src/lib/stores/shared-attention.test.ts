@@ -115,6 +115,15 @@ describe('posts: the shared model in a window', () => {
     expect(posts.find('local', 'q1')!.title).toBe('Which database now?');
   });
 
+  it('keeps a question that was only opened on the lists, also of a daemon that does not say what was put away', async () => {
+    const readAt = '2026-12-01T09:01:00Z';
+    await listAt(1, [
+      question('opened', { readAt }), question('put-away', { readAt, cleared: true }),
+      question('told', { readAt, kind: 'update', answerable: false, question: null })
+    ]);
+    expect(posts.inInbox.map((p) => p.id)).toEqual(['opened']);
+  });
+
   it('phrases a dismissal by where it happened', async () => {
     await listAt(1, [question('q9', { state: 'dismissed', answerable: false, dismissedAt: '2026-12-01T09:02:00Z', resolved: { reason: 'dismissed', at: '2026-12-01T09:02:00Z', on: 'web' } })]);
     expect(closedWord(posts.find('local', 'q9')!)).toBe('Dismissed on the web client without an answer.');

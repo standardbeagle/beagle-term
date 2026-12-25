@@ -149,6 +149,7 @@ describe('needsYouFrom: a question that is over', () => {
   it.each<[string, Partial<Post>]>([
     ['answered', { state: 'answered', answerable: false }],
     ['dismissed', { dismissedAt: iso(AT) }],
+    ['put away with its X', { cleared: true }],
     ['resolved', { resolved: { reason: 'answered', at: iso(AT) } }],
     ['answered for a host that is away', { answerWaits: true }]
   ])('%s: it goes at once, before its daemon is asked again', (_, over) => {
@@ -259,6 +260,8 @@ describe('heldSignature', () => {
     expect(sign([b, a])).toBe(before);
     expect(sign([post('a', { answerable: false, state: 'answered' }), b])).not.toBe(before);
     expect(sign([post('a', { readAt: iso(AT) }), b])).not.toBe(before);
+    // Put away after it was read: nothing else about it changes.
+    expect(sign([post('a', { readAt: iso(AT), cleared: true }), b])).not.toBe(sign([post('a', { readAt: iso(AT) }), b]));
     expect(sign([a, b], [thread('t1')])).not.toBe(before);
   });
 

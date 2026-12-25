@@ -61,6 +61,17 @@ describe('questionsFrom', () => {
     expect(questionsFrom({ posts: [asked], surfaces: [], needs: [waiting], now: 0 }).map((q) => q.kind)).toEqual(['post']);
   });
 
+  it('leaves out a question the user put away, and does not count its waiting terminal in its place', () => {
+    const away = post({ id: 'a', cleared: true, from: { processId: 'dp-1', name: 'claude', agent: 'claude' } });
+    expect(questionsFrom({ posts: [away], surfaces: [], needs: [thread('t1', 'dp-1'), thread('t2', 'dp-2')], now: 0 }).map((q) => q.key)).toEqual(['t2']);
+  });
+
+  it('counts a terminal another window holds although no desktop here shows it; other things that came to an end do not ask', () => {
+    const came = (reason: string) => entry({ key: `return:${reason}`, item: { kind: 'return', key: `return:${reason}`, interruptionId: 'i', reason } as never });
+    expect(isQuestionEntry(came('held-elsewhere'))).toBe(true);
+    expect(isQuestionEntry(came('daemon-restarted'))).toBe(false);
+  });
+
   it('drops the needs-input row of a terminal whose question is already listed', () => {
     // An agent that asked through notice_post or an interview also waits at its prompt: one question.
     const items = questionsFrom({

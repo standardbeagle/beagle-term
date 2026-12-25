@@ -122,7 +122,8 @@ export interface Post {
   readAt: string | null;
   /**
    * Off the user's lists, the daemon's word (`PostStore.Cleared`): what only informs once it was read; what asks for an answer or
-   * an act not by being opened, only by the user's "Mark read" or "Clear". A daemon from before it said so: read.
+   * an act not by being opened, only by the user's "Mark read" or "Clear". A daemon from before it said so: read, and no
+   * question that still takes an answer.
    */
   cleared: boolean;
   pressed: { actionId: string; at: string } | null;
@@ -264,7 +265,8 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     updatedAt: str(r.updatedAt) ?? str(r.createdAt) ?? '',
     postedAt: str(r.postedAt) ?? str(r.createdAt) ?? '',
     readAt: str(r.readAt),
-    cleared: typeof r.cleared === 'boolean' ? r.cleared : typeof r.readAt === 'string',
+    // A daemon from before it said so: a question that was only opened still waits, as in `waitOfOldDaemon`.
+    cleared: typeof r.cleared === 'boolean' ? r.cleared : typeof r.readAt === 'string' && r.answerable !== true,
     pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '' } : null,
     resolved: resolved && typeof resolved.reason === 'string'
       ? { reason: resolved.reason, at: str(resolved.at) ?? '', ...(clientKindOf(resolved.on) ? { on: clientKindOf(resolved.on)! } : {}) }

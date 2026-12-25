@@ -1,5 +1,6 @@
 /**
- * What waits for the user, as ONE list for every place that shows or counts it: the planning pages and the bar at the bottom.
+ * What waits for the user, as ONE list for every place that shows or counts it: the planning pages, the bar at the bottom, and
+ * the Inbox with its badge and Ctrl+Alt+J (`inbox-needs.ts`).
  *
  * Each daemon decides for its own host (`project.attention`, asked as `plan:attention`). The window adds to that only
  *   - what no daemon can know: its own dialogs, a question inside a chat panel, a terminal another window holds;
@@ -145,7 +146,7 @@ function isOver(i: PlanAttentionItem, post: Post | undefined, seen: Seen, ask: n
     if (i.surfaceId !== null) return gone(surfaceAt(i.owner.processId, i.surfaceId));
     return gone((i.kind === 'question' ? turnAt : promptAt)(i.owner.processId));
   }
-  if (post.dismissedAt !== null || post.state !== 'open') return true;
+  if (post.dismissedAt !== null || post.state !== 'open' || post.cleared) return true;
   return (i.kind === 'question' || i.kind === 'decision') && (post.resolved !== null || post.pressed !== null || post.answerWaits === true);
 }
 
@@ -242,6 +243,6 @@ export function withNeedsYou(o: PlanOverview, list: NeedsYouList): PlanOverview 
  */
 export function heldSignature(ids: readonly string[], posts: readonly Post[]): string {
   const told = new Set(posts.filter((p) => !needsUser(p) && !p.answerable).map((p) => noticeAt(p.hostKey, p.id)));
-  const waiting = posts.filter(needsUser).map((p) => `${noticeAt(p.hostKey, p.id)} ${p.readAt !== null} ${p.answerable}`);
+  const waiting = posts.filter(needsUser).map((p) => `${noticeAt(p.hostKey, p.id)} ${p.readAt !== null} ${p.cleared === true} ${p.answerable}`);
   return [...ids.filter((id) => !told.has(id)), ...waiting].sort().join('\n');
 }
