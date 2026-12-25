@@ -190,7 +190,7 @@ internal sealed partial class BacklogService : IDisposable
 
     internal const string NoSessionText = "Waiting for a session on this host (open BeagleTerm)";
 
-    /// <summary>Whether a terminal is alive on this daemon.</summary>
+    /// <summary>Whether a terminal is alive on this daemon, or has ended and <see cref="OnExited(string, int?)"/> is still to be told of it.</summary>
     public Func<string, bool> IsLive { get; set; } = _ => false;
 
     /// <summary>A running terminal's activity in the shared vocabulary (<c>working</c>, <c>needs-input</c>, <c>ready</c>).</summary>
