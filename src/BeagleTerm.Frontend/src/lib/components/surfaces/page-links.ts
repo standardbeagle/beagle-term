@@ -7,6 +7,7 @@
  */
 import { isWebLink, openLink, targetFromModifiers, type LinkOrigin } from '$lib/stores/link-open.svelte';
 import { openInSystemApp } from '$lib/stores/browser-open';
+import { count } from '$lib/utils/formats.svelte';
 
 export const MAX_HREF = 8192;
 
@@ -30,7 +31,7 @@ export interface LinkOutcome {
 /** Where a page's link leads. The page has no address of its own, so a relative one leads nowhere. */
 export function pageLinkTarget(href: string): { kind: 'web' | 'app'; url: string } | { kind: 'none'; why: string } {
   const raw = href.trim();
-  if (raw.length > MAX_HREF) return { kind: 'none', why: `The address is longer than ${MAX_HREF.toLocaleString()} characters.` };
+  if (raw.length > MAX_HREF) return { kind: 'none', why: `The address is longer than ${count(MAX_HREF)} characters.` };
   let url: URL;
   try {
     url = new URL(raw.startsWith('//') ? `https:${raw}` : raw);
