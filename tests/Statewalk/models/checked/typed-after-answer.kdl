@@ -1,0 +1,111 @@
+// What a user types after a question was answered on its card (typing-queues.svelte.ts, `asks`). No key of the window ended that
+// question, so only a word from the session server tells the window that it is over. The window then asks what a key would go to
+// now (`process:typing`), and what is typed next is meant for that place.
+//
+// The session server types a key that waited only at the place it was meant for, and looks at the moment of typing
+// (`ManagedProcess.IsStillAt`). One meant for another place stays in the window, and the user is asked.
+//
+// Safety: what was typed never answers a question it was not meant for (`no-other-question-answered`), and what is typed once the
+// window was told is never held back while the program asks nothing (`not-held-for-nothing`). A key typed before the window
+// was told is kept and the user is asked: nobody can say which question it was for.
+// The unprotected variants: typed-after-answer-held (the window is told and does not ask for the place, as before) and
+// typed-after-answer-astray (the session server types what waited wherever the program is by then).
+//
+// A link that goes away, and another program in front, are typing-queue.kdl.
+// Check and TLC only: typing-queues.test.ts drives the window's own code through these steps.
+model "typed-after-answer"
+
+actor "user" role="user"
+actor "host" role="host"
+actor "window" role="window"
+
+machine "Question" {
+    state "Asked" initial=#true terminal=#true observe="the program asks, and its card is there"
+    state "Over" terminal=#true observe="answered; the same program goes on and asks nothing"
+    state "Another" terminal=#true observe="the program asks something else"
+    instance "question"
+
+    action "answerOnCard" environment=#true description="the user answers on the card" {
+        move from="Asked" to="Over"
+        roles "user"
+    }
+    action "asksAgain" environment=#true description="the program asks something else" {
+        move from="Over" to="Another"
+        roles "host"
+    }
+}
+
+machine "Word" {
+    state "KnowsAsked" initial=#true terminal=#true observe="the window counts the terminal as asking the first question"
+    state "Told" observe="the window was told of a change, and asks for the place"
+    state "KnowsOver" terminal=#true observe="the window knows that nothing is asked"
+    state "KnowsAnother" terminal=#true observe="the window knows the new question"
+    instance "word"
+
+    action "isTold" environment=#true description="the session server says that the question is over, or another one is asked" {
+        move from="KnowsAsked" to="Told"
+        move from="KnowsOver" to="Told"
+        roles "host"
+        requires "(word is KnowsAsked and question is Over) or (word is KnowsAsked and question is Another) or (word is KnowsOver and question is Another)" bound=#true
+    }
+    action "hearsOver" environment=#true description="asked for the place, the session server says that nothing is asked" {
+        move from="Told" to="KnowsOver"
+        roles "window"
+        requires "question is Over" bound=#true
+    }
+    action "hearsAnother" environment=#true description="asked for the place, the session server names the new question" {
+        move from="Told" to="KnowsAnother"
+        roles "window"
+        requires "question is Another" bound=#true
+    }
+}
+
+machine "Line" {
+    state "NotTyped" initial=#true terminal=#true observe="nothing typed yet"
+    state "ForAsked" observe="it waits in the window, meant for the question that is over"
+    state "ForOver" observe="it waits in the window, meant for the program that goes on"
+    state "ForAnother" observe="it waits in the window, meant for the new question"
+    state "Arrived" terminal=#true observe="the program has it, where it was meant for"
+    state "UserAsked" terminal=#true observe="in the window, until the user decides"
+    state "HeldForNothing" terminal=#true observe="in the window until the user decides, though it was typed after the word and nothing is asked"
+    state "AnsweredAnother" terminal=#true observe="it was typed at a question it was not meant for"
+    instance "line"
+
+    action "typeUntold" environment=#true description="the user types before the window has the new place" {
+        move from="NotTyped" to="ForAsked"
+        roles "user"
+        requires "(word is KnowsAsked and question is Over) or (word is KnowsAsked and question is Another) or word is Told" bound=#true
+    }
+    action "typeOn" environment=#true description="the user types at the program that goes on" {
+        move from="NotTyped" to="ForOver"
+        roles "user"
+        requires "word is KnowsOver" bound=#true
+    }
+    action "typeAtAnother" environment=#true description="the user types at the new question" {
+        move from="NotTyped" to="ForAnother"
+        roles "user"
+        requires "word is KnowsAnother" bound=#true
+    }
+    action "arrives" environment=#true description="the session server types it, at the place it was meant for" {
+        move from="ForOver" to="Arrived"
+        roles "host"
+        requires "question is Over" bound=#true
+    }
+    action "arrivesAtAnother" environment=#true description="the session server types it at the question it was meant for" {
+        move from="ForAnother" to="Arrived"
+        roles "host"
+        requires "question is Another" bound=#true
+    }
+    action "isRefused" environment=#true description="another place than it was meant for: the user is asked" {
+        move from="ForAsked" to="UserAsked"
+        roles "host"
+    }
+    action "cameTooLate" environment=#true description="another question came up meanwhile: the user is asked" {
+        move from="ForOver" to="UserAsked"
+        roles "host"
+        requires "question is Another" bound=#true
+    }
+}
+
+invariant "no-other-question-answered" "count(Line, AnsweredAnother) == 0"
+invariant "not-held-for-nothing" "count(Line, HeldForNothing) == 0"
