@@ -210,7 +210,8 @@ the host opens no pages and for a device without Full terminal. `page` is the on
 - `sessionManagerId`: the computer, as in §3.3.1; null or absent is the host's own. An id that is not known is refused,
   never answered with this computer: the same port there is another page.
 - `path`: path and query as the link had them, 2048 characters at most, without spaces or a backslash.
-- `200` → `{ "id", "link", "computer", "port" }`. `link` works once, for 60 seconds. The page that was open before closes.
+- `200` → `{ "id", "link", "computer", "port", "closed": { "computer", "port" } | null }`. `link` works once, for 60 seconds. The page
+  that was open before closes; `closed` names it when it was another server's.
 - `400 bad-request`, `403 scope` (needs Full terminal), `404 not-found` (this host opens no pages), `409 port`
   (BeagleTerm's own, or a usual debugging port), `409 unreachable` (the computer is not known or not connected this way),
   `409 closed` (it closed while it was being opened).
@@ -540,7 +541,7 @@ live device's scopes in case a write was missed.
 Settings → Remote access, over the desktop window's own transport. Each request is answered with
 `<type>:result` (the payload below) or `<type>:error` (`{ error }`, in words the page can show), as `rpc.ts`
 expects. `status` is `{ tailscale: { state: "missing"|"stopped"|"running", dnsName, serving, url }, host: { running,
-port, url }, pages: { state: "on"|"off"|"broken"|"taken"|"unknown", serving, port } }`. `pages` is null until the app itself is published.
+port, url }, pages: { state: "on"|"off"|"closed"|"broken"|"taken"|"unknown", serving, port } }`. `pages` is null until the app itself is published.
 
 | Request | `:result` payload | |
 | --- | --- | --- |
