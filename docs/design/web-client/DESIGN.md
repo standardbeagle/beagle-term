@@ -464,7 +464,7 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
 - **Cookies of A** are expired by name when B opens: all the browser sends except our two, and those A's server set for one path.
   `Clear-Site-Data: "cookies"` would be shorter, and would sign the user out of the app and of every other computer of the tailnet.
   What it costs instead: another program on this computer's name has its cookies expired too, because a cookie does not say which port
-  it is from. What it leaves: a cookie that a script set for a path of its own.
+  it is from. What it leaves: cookies for a path that a script set, that were set before the web host last started, or after the first 64.
 - **Not covered: a tab of the page before that is still open.** For the browser it is the same origin as the new page, so its
   scripts can read the new page and send it requests. On the computer two ports are two origins. Close the old tab before
   opening a page with something to protect.
@@ -479,11 +479,12 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   long as the page is open. A browser may refuse the tab without saying so, so the link stays there until it runs out.
 - **Turning it on** (`PhonePagesSwitch`): Settings › Remote access › "Let paired phones open pages from this computer". The web host
   starts again with its pages and only then `tailscale serve` shares their port as :8444; turning it off goes the other way round.
-  The port is thus never shared while something else could listen on it (`docs/states/phone-pages-switch.md`). A share of :8444 that is not ours, Funnel included, is never changed.
+  So neither button leaves the port shared without the pages (`docs/states/phone-pages-switch.md`). A share of :8444 that is not
+  ours, Funnel included, is never changed.
 - **When another program has the port** as the web host starts, the web host takes the share back by itself, because that only closes
   something. It does so for the share on record in `web.pages.json` alone, when port and target are still exactly that. While tailscale
-  does not say, nothing is changed and it is asked again every minute. Settings then says why the pages are off, and turning them on
-  again takes the user's click. Not covered: the time in which no web host runs, and a share made by hand.
+  does not say, or is not connected under the name the share was made for, it is asked again every minute. Settings then says why the pages are off, and turning them on
+  again takes the user's click. Not covered: the time in which no web host runs, and a share made by hand that the user never turned on in Settings.
 - **Where the choice is kept**: `web.pages.json` beside `web.json`, read by every start of the web host, so it holds after a log-in or
   an update. For a web host on another computer there is no button yet: it needs `--pages-host` and the command run by hand.
 - States: `docs/states/phone-page.md`. The page is listed before the access is looked at, so an access that ends in between
