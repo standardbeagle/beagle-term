@@ -269,8 +269,9 @@ jobs:
     needs: changes
     name: ${{ needs.changes.outputs.windows == 'true' && 'test build' || 'test build (on the merge batch)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true'
-    # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
+    # A fork PR and a merge batch run on GitHub-hosted Windows; everything else on the self-hosted Windows runner. The batch goes back to
+    # ours with `gh variable set MERGE_BATCH_WINDOWS --body own`. See "CI runners" in CONTRIBUTING.md.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || startsWith(github.ref, 'refs/heads/merge-batch/') && vars.MERGE_BATCH_WINDOWS != 'own' && 'windows-2025' || fromJSON('["self-hosted", "Windows", "X64"]') }}
     # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
     defaults:
       run:
@@ -370,7 +371,7 @@ jobs:
       fail-fast: false     # what fails is read from every shard
       matrix:
         shard: [1, 2, 3, 4]     # as many as test-shards.txt names, and as -Shards in the `test` job
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || startsWith(github.ref, 'refs/heads/merge-batch/') && vars.MERGE_BATCH_WINDOWS != 'own' && 'windows-2025' || fromJSON('["self-hosted", "Windows", "X64"]') }}
     # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
     defaults:
       run:
