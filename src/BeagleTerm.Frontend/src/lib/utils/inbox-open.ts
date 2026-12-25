@@ -18,6 +18,8 @@ import { surfaces } from '$lib/stores/surfaces.svelte';
 import { interviewPopup, isInterview } from '$lib/stores/interview-popup.svelte';
 import { openReviewHome } from './review-homes';
 import type { InboxAct } from './inbox-items';
+import { desktopStore } from '$lib/stores/desktop.svelte';
+import { flashTerminal } from './flash-terminal';
 import { openNode, type ChatSelector } from './rail-open';
 import { workFocusOf } from './rail-nodes';
 import { hostReconnect } from './connection-summary';
@@ -27,6 +29,7 @@ import { openSurfacePost } from './post-open';
 import { clearAsk, ignoreTerminal } from '$lib/stores/ask-clear';
 import { clearedAsks } from '$lib/stores/cleared-asks.svelte';
 import { pressShowTerminal, showTerminal } from '$lib/stores/show-terminal';
+import { planView } from '$lib/stores/plan-view.svelte';
 
 export interface InboxActContext {
   chats?: ChatSelector;
@@ -54,13 +57,28 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       // An ended turn's row is read by being opened.
       if (act.act === 'open' && act.settles) turnOutcomes.settle(act.settles);
       openNode(act.ref, ctx.chats);
+      // The user may be there already, or it may have left meanwhile: the press is answered either way.
+      if (act.act === 'go-terminal' && act.ref.to === 'process') {
+        const { desktopId, processId } = act.ref;
+        if (!desktopStore.desktops.find((d) => d.id === desktopId)?.processes.some((p) => p.id === processId)) {
+          (ctx.notice ?? ctx.say)?.('That terminal is no longer on its desktop.');
+          return;
+        }
+        flashTerminal(act.ref);
+      }
       if (!ctx.stay) ctx.focusWork?.(workFocusOf(act.ref));
       return;
     case 'show-terminal': {
       const id = act.daemonProcessId;
-      void pressShowTerminal(id, () => showTerminal(id)).then((refused) => {
-        if (refused) (ctx.notice ?? ctx.say)?.(refused);
-        else if (!ctx.stay) ctx.focusWork?.();
+      void pressShowTerminal(id, () => showTerminal(id, { stay: ctx.stay })).then((refused) => {
+        if (refused) {
+          (ctx.notice ?? ctx.say)?.(refused);
+          return;
+        }
+        // Also where the sidebar keeps the keyboard: a planning page would hide the terminal.
+        planView.close();
+        flashTerminal(id);
+        if (!ctx.stay) ctx.focusWork?.();
       });
       return;
     }

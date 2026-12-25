@@ -153,7 +153,7 @@ public sealed class LiveUpgradeHostTests : IAsyncLifetime
         }
     }
 
-    private const string PipesAgent =
+    internal const string PipesAgent =
         "loop() { i=0; while :; do echo \"{\\\"type\\\":\\\"assistant\\\",\\\"n\\\":$i}\"; i=$((i+1)); sleep 0.03; done; }\n" +
         "while IFS= read -r line; do\n" +
         "  case \"$line\" in\n" +
@@ -162,7 +162,7 @@ public sealed class LiveUpgradeHostTests : IAsyncLifetime
         "  esac\n" +
         "done\n";
 
-    private static List<int> LineNumbers(string text) =>
+    internal static List<int> LineNumbers(string text) =>
         System.Text.RegularExpressions.Regex.Matches(text, "\"n\":(\\d+)").Select(m => int.Parse(m.Groups[1].Value)).ToList();
 
     private static async Task<JsonElement> ActivityOfAsync(DaemonWireClient client, string processId)
@@ -174,7 +174,7 @@ public sealed class LiveUpgradeHostTests : IAsyncLifetime
     private static async Task<string> StateOfAsync(DaemonWireClient client, string processId) =>
         (await ActivityOfAsync(client, processId)).GetProperty("state").GetString()!;
 
-    private static async Task<JsonElement> TurnStateAsync(DaemonWireClient client, string smId, string processId)
+    internal static async Task<JsonElement> TurnStateAsync(DaemonWireClient client, string smId, string processId)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         while (true)

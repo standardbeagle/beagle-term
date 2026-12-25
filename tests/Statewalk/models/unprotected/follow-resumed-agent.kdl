@@ -113,7 +113,9 @@ machine "Agent" {
         roles "agent"
         requires "count(Mail, Offered) >= 1" bound=#true
         effect machine="Mail" from="Offered" to="Read"
-        no-route "user" "sender" "host"
+        refusal "not-you" reason="role" role="sender" text="Refused: that names another terminal; a terminal acts only as itself"
+        // The window on this computer may read as any terminal: that is allowed, and not modelled.
+        no-route "user" "host"
     }
 }
 
@@ -165,7 +167,9 @@ machine "Question" {
         roles "user"
         refusal "answered" from="AnswerOffered,AnswerKept,Heard" reason="state" text="Already answered"
         refusal "dismissed" from="DismissalOffered,DismissalKept,DismissalHeard" reason="state" text="Already dismissed"
-        no-route "sender" "agent" "host"
+        refusal "window-only" reason="role" role="agent" text="Only the user's window can do that"
+        refusal "window-only" reason="role" role="sender"
+        no-route "host"
     }
     action "dismiss" description="post.dismiss from the window: the user does not care any more" {
         move from="Open" to="DismissalOffered"
@@ -178,13 +182,19 @@ machine "Question" {
         move from="DismissalKept" to="DismissalKept"
         move from="DismissalHeard" to="DismissalHeard"
         roles "user"
-        no-route "sender" "agent" "host"
+        refusal "window-only" reason="role" role="agent" text="Only the user's window can do that"
+        refusal "window-only" reason="role" role="sender"
+        no-route "host"
     }
     action "hear" description="the holder waits for its question (notice.waitAction, or question.wait for a round) and is told the outcome" {
         move from="AnswerOffered" to="Heard"
         move from="DismissalOffered" to="DismissalHeard"
         roles "agent"
-        no-route "user" "sender" "host"
+        // Another terminal is told how it ended, so that it stops waiting; never what was answered.
+        refusal "answered" from="AnswerOffered" reason="role" role="sender" text="That notice is another terminal's"
+        refusal "dismissed" from="DismissalOffered" reason="role" role="sender" text="That notice is another terminal's"
+        refusal "no-identity" reason="role" role="user" text="This client is not a BeagleTerm terminal"
+        no-route "host"
     }
 }
 
@@ -211,7 +221,7 @@ machine "Stranger" {
     state "WithNothing" initial=#true observe="it runs, and is offered no mail and no answer"
     instance "stranger"
 
-    action "claim" environment=#true description="a process that names a holder or an ended agent as itself (`as`), with its own token: refused" {
+    action "claim" environment=#true description="a process that names each agent there has been, running or ended, as itself (`as`), with its own token: refused" {
         move from="WithNothing" to="WithNothing"
         roles "host"
     }

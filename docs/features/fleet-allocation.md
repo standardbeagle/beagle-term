@@ -76,6 +76,10 @@ that reading: it moves with what else runs there, so two views read seconds apar
 30 seconds from ours, every time in the report is moved by the difference and the machine carries `clockAheadSeconds`: a
 runner three hours ahead used to show its oldest waiter as just queued, and never as stalled.
 
+**Silent is normal.** A machine that was asked and does not answer (it carries `downSince`) is drawn in neutral tones, says since
+when it is offline, and does not flag its host. Red is for one the daemon has no way to ask (`unreachable` without `downSince`: a
+fault of the inventory) and for errors of a machine that does answer.
+
 Exit 255 or a timeout reads
 **unreachable** (the first such answer after a report reads **stale** and keeps that report); exit 127/9009 or a shell
 saying the command is not found reads **no-tman**.
@@ -160,8 +164,9 @@ against capacity). `program` is a program NAME, never its arguments (they can ca
 
 **Free disk per machine** (`volumes`, `alerts`; `Fleet/FleetDisk.cs`). tman's queue report has no disk figure,
 so the poller reads the filesystem holding the machine's home (where builds and worktrees live) itself, every
-2 minutes (`FleetMachinePoller.DiskEvery`): this host through `DriveInfo`, a POSIX machine (ssh, a WSL distro)
-with one bounded `df -Pk "$HOME"` through its tman transport's shell, and a Windows machine reached over ssh
+2 minutes (`FleetMachinePoller.DiskEvery`): a POSIX machine (this host, ssh, a WSL distro) with one bounded script of
+`df` through its tman transport's shell, which also reads how many files can still be made and the same two for the temporary
+folder; a Windows host this daemon runs on through `DriveInfo` (its home's drive, space only), and a Windows machine reached over ssh
 with one PowerShell line for the drive of the user's profile, every 10 minutes (`WindowsDiskEvery`),
 over a connection of its own and after the poll is out, so a slow PowerShell costs the polls nothing (the next one shows it).
 A read that keeps failing is tried after 2, 4 and 8 minutes, then as often as a good one. `volumes`
@@ -173,6 +178,16 @@ panel draws it on the machine's line (`/ 675 MB free` and the ◧ icon); where B
 measures the same host, its fuller `volumes` replace the fleet's figure and its verdict replaces the fleet's
 disk alert. `bctl fleet status` and `fleet top` print it per machine (`unknown` where it is absent) with
 the daemon's warnings.
+
+**A disk that is almost full** (`Fleet/FleetDiskNotices.cs`). When the filesystem of a machine's home or of its temporary folder
+is at the error level (under 3% or 5 GB; for a folder kept in memory, and for the number of files, under 3% alone) and
+stays there for 3 minutes and two readings (a Windows machine over ssh is read every 10 minutes), the aggregating daemon tells the user, in the Inbox: what is short, how much is left, the largest files
+and folders there (`du`, read once, at the lowest priority, at most a minute; else "not known") and what can be done. One notice per
+machine, about everything that is short there, the home first. What it says goes by itself when there is room to spare: when the disk would
+not be short with two thirds of what is free. Read or dismissed, that does not come back before then; something else that runs short
+is said. A live upgrade or a restart does not hand the notice over, nor that it was read: what is still short is said again after 3 minutes.
+A machine that does not answer says nothing about its disk, nor does a reading that lacks the temporary folder or the number of files about
+those, so what was said stays as it is and nothing is raised. Files a filesystem does not count (btrfs), and macOS's, are not judged. Nothing is ever deleted. States: [disk-notice](../states/disk-notice.md).
 
 `actions` (`cancel`, `unreserve`) is what the asker may do, from the daemon's rules: the window may
 cancel anything; a terminal may act on what it owns (what it or a process it provably started runs). A lease's
@@ -237,7 +252,7 @@ tunnel: what runs on a host, not what work is sent to) are never rows; they are 
 screen (`HostDetails.svelte`, "Details ›") with their use, their limit or "no limit", and their share of the
 host. Open or closed is remembered per machine and place (`hostTreeStore`, the `ui:pref` key
 `hostTree.open`); the dock starts closed, the panel open. A closed machine is coloured and flagged `!` when a
-target is over its share, unknown or alerting, and shows every target's icons bubbled up.
+target is over its share, alerting, or unknown for another reason than being off or silent, and shows every target's icons bubbled up.
 
 **Overload, IO and drive space** are the daemon's verdicts (`HostHealth`, on every host's `procinfo.host`:
 `pressure`, `disks`, `volumes`, `alerts`), drawn as icons in the line and hidden when all is well: ▲ load
@@ -767,7 +782,12 @@ grant for the run its page named and asks once more with `grant`, which the daem
 -` on stdin. A grant is for one run on one machine, once, within a minute (`WindowGrantKey`; the format is tman's
 `WindowGrant`). It is never an argument, never logged and never forwarded between daemons. The private key is sealed
 in the instance's data directory (`window-key/`) under the platform's key store; `window-key/window-grant.pub` is the
-line each machine needs in `~/.tman/window-keys`. Only the desktop window on Windows signs
+line each machine needs in `~/.tman/window-keys`. The window offers it to every other host it is connected to
+(`fleet.windowKey {publicKey}` → `{state}`, window only), whose daemon puts it in when tman is set up there and has no
+key file yet (`added`). A file that is there is never changed: it has the key (`present`), or the window tells the user
+that the host trusts another window's (`other`), that others may write the file, which tman then ignores
+(`not-private`), or that no key in it can be used (`unusable`). To change the key, remove the file on that host and connect again. The window's own computer is not
+offered one. Only the desktop window on Windows signs
 in this version (`MessageRouterOptions.SignsWindowGrants`). The dev server, the web host and a window without a readable
 key ask unsigned.
 

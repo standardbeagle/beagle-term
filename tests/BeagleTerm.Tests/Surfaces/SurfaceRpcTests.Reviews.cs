@@ -127,6 +127,19 @@ public partial class SurfaceRpcTests
     }
 
     [Fact]
+    public async Task AWaitOnAPageThatClosedItself_IsRefused_NotLeftWaiting()
+    {
+        var rig = NewRig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        Result(await CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id = "plan", actionId = "approve" }));
+        Assert.True(rig.Handler.Store.CloseAnswered(rig.Handler.Store.Get("p-agent", "plan")!, () => { }));
+        // Its answer is still handed over first.
+        var heard = Result(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { surfaceId = "plan", waitMs = 60_000 }));
+        Assert.Equal("approve", Assert.Single(heard.GetProperty("events").EnumerateArray()).GetProperty("actionId").GetString());
+        Assert.Equal("answered-closed", Reason(await CallAsync(rig, rig.Cli, "surface.waitEvent", new { surfaceId = "plan", waitMs = 60_000 })));
+    }
+
+    [Fact]
     public async Task ASurfaceNobodyWaitsOn_TakesOnePress_AndAChangeOfMind()
     {
         var rig = NewRig();
