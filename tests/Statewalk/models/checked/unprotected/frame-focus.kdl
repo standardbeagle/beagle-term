@@ -12,6 +12,9 @@
 // Progress: a focus that was taken does not stay (`Taken`, `Asking` and `Believed` are not ends); the user can go in at any time, by a press, by
 // a key or by the button, into a shut page too.
 //
+// An ordinary page that asks for the focus is not heard while the user is elsewhere (`ask is Unheard`), so it costs them no key. Only one that
+// takes the focus in another way (`kind is OwnWay`) gets that far. Before the user's first press in it the browser gives no page the focus.
+//
 // Not in here (docs/features/surfaces.md): a frame inside the page can hear a key in the instant before the window acts, and text
 // composed with an input method is not held back. That the page's document really lets no key through is taken for granted by
 // `typeOverheard`, and proved by the browser test only. A page that is loaded anew, and a dialog that gives the focus back, are in
@@ -19,7 +22,8 @@
 //
 // Unprotected variants: unprotected/frame-focus.kdl leaves the focus wherever it went, and the page hears the user's keys;
 // unprotected/frame-focus-not-shut.kdl only gives the focus back, and the terminal looks focused while what is typed is lost;
-// unprotected/frame-focus-press-lost.kdl only opens the page to a press, and the button under it does nothing.
+// unprotected/frame-focus-press-lost.kdl only opens the page to a press, and the button under it does nothing;
+// unprotected/frame-focus-asks-heard.kdl gives an ordinary page the focus it asks for, and a key typed meanwhile is dropped.
 // Checked only: frame-focus.test.ts drives its steps, and the browser test frame-focus.spec.ts the window itself.
 model "frame-focus"
 fixture "one-terminal-one-page"
@@ -33,6 +37,23 @@ machine "Guard" {
     state "OnlyGivesBack" terminal=#true observe="the focus goes back, and the page stays open"
     state "Open" initial=#true terminal=#true observe="the focus stays wherever it went"
     instance "guard"
+}
+
+machine "Ask" {
+    state "Unheard" initial=#true terminal=#true observe="a page that asks for the focus while the user is elsewhere does not get it"
+    state "Heard" terminal=#true observe="a page that asks for the focus gets it"
+    instance "ask"
+}
+
+machine "Kind" {
+    state "Ordinary" initial=#true terminal=#true observe="the page only asks for the focus"
+    state "OwnWay" terminal=#true observe="the page takes the focus without asking"
+    instance "kind"
+
+    action "goOwnWay" environment=#true description="the page takes the focus in another way than by asking" {
+        move from="Ordinary" to="OwnWay"
+        roles "page"
+    }
 }
 
 machine "Hand" {
@@ -70,14 +91,17 @@ machine "Focus" {
     action "take" environment=#true description="the page focuses itself" {
         move from="Elsewhere" to="Taken"
         roles "page"
+        requires "kind is OwnWay or ask is Heard" bound=#true
     }
     action "askAgain" environment=#true description="the shut page focuses itself" {
         move from="Shut" to="Asking"
         roles "page"
+        requires "kind is OwnWay or ask is Heard" bound=#true
     }
     action "takeUnseen" environment=#true description="the page focuses itself while the focus is still moving" {
         move from="Elsewhere" to="Believed"
         roles "page"
+        requires "kind is OwnWay or ask is Heard" bound=#true
     }
     action "shut" description="the window shuts the page and puts the focus back where it was" {
         move from="Taken" to="Shut"
@@ -154,4 +178,5 @@ machine "Press" {
 
 invariant "keys-only-where-the-user-went" "count(Typed, Overheard) == 0"
 invariant "a-focused-terminal-gets-the-keys" "count(Typed, Lost) == 0"
+invariant "an-ordinary-page-costs-no-key" "not (typed is Dropped and kind is Ordinary)"
 invariant "a-press-does-something" "count(Press, Swallowed) == 0"
