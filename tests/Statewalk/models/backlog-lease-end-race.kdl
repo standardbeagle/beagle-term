@@ -14,8 +14,9 @@
 // Two unprotected variants. unprotected/backlog-lease-end-race.kdl: the removal asks after it, by the copy it took.
 // unprotected/backlog-lease-end-race-late.kdl: the exit's report asks without looking at the item again.
 //
-// Left out: work that ended well (closed instead of given back, by the same path), a tracker that cannot be reached
-// (backlog-tracker-lease), a removed source (BacklogSourcesTests.RemovingTheSourceOfAnItemBeingGivenBack_…), a live upgrade.
+// Left out: work that ended well (closed instead of given back, by the same path) and a live upgrade. Orders BacklogSourcesTests
+// has: a removed source (RemovingTheSource…), a tracker that cannot be reached (RemovingAnItemAsItsReleaseFails_…), and a run
+// started again while the lease is being given back, which waits for that (AStartThatWaitedForItsOldLease_…).
 //
 // Driven with two pause points, none in the product: the service's own words Changed (the exit is recorded, not yet reported)
 // and Removed (the item is out). The driver's tracker answers when the step says so.
