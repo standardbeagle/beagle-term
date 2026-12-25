@@ -22,6 +22,9 @@ internal static class CookieJar
     /// <summary>What one answer says at most: a browser takes 256 KB of headers. What is left over goes with the next load.</summary>
     internal const int MaxAnswerChars = 128 * 1024;
 
+    /// <summary>Paths a cookie is expired for, the shortest first. The browser names the path, before any sign-in.</summary>
+    internal const int MaxPaths = 32;
+
     private const int LoadAgainSeconds = 2;
 
     internal static bool IsTooFull(StringValues cookies)
@@ -55,13 +58,13 @@ internal static class CookieJar
             .Select(c => c.IndexOf('=') is var at and > 0 ? c[..at] + "=" : "=x")
             .Where(n => !n.Any(char.IsControl))
             .Distinct(StringComparer.Ordinal).ToArray();
+        // Such a name is only taken for the whole address, without a domain: the first round has them, and the others do not look at them.
+        var elsewhere = names.Where(n => !n.StartsWith("__Host-", StringComparison.OrdinalIgnoreCase)).ToArray();
         var left = MaxAnswerChars;
-        foreach (var path in Paths(target))
+        foreach (var path in Paths(target).Take(MaxPaths))
             foreach (var domain in Domains(host))
-                foreach (var name in names)
+                foreach (var name in path == "/" && domain.Length == 0 ? names : elsewhere)
                 {
-                    // Such a name is only taken for the whole address, without a domain.
-                    if (name.StartsWith("__Host-", StringComparison.OrdinalIgnoreCase) && (path != "/" || domain.Length > 0)) continue;
                     var line = $"{name}; Path={path}{domain}; Max-Age=0; Secure";
                     if ((left -= line.Length + "Set-Cookie: \r\n".Length) < 0) yield break;
                     yield return line;

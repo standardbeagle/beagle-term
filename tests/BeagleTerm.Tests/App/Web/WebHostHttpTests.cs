@@ -198,6 +198,10 @@ public sealed class WebHostHttpTests : IAsyncLifetime
         var many = CookieJar.Expired(string.Join("; ", Enumerable.Range(0, 180).Select(i => new string('n', 3000) + i + "=")), "box.tail.ts.net", "/a/b").ToArray();
         Assert.InRange(many.Sum(l => l.Length), 1, CookieJar.MaxAnswerChars);
         Assert.All(many, l => Assert.Contains("; Path=/; Max-Age", l));
+        // Whoever reaches the port chooses the path and the names, before any sign-in: neither makes the work grow without end.
+        var deep = string.Concat(Enumerable.Repeat("/a", 4000));
+        Assert.Equal(CookieJar.MaxPaths * domains.Length, CookieJar.Expired("a=1", "box.tail.ts.net", deep).Count());
+        Assert.Equal(2000, CookieJar.Expired(string.Join("; ", Enumerable.Range(0, 2000).Select(i => $"__Host-{i}=")), "box.tail.ts.net", deep).Count());
     }
 
     [Fact]
