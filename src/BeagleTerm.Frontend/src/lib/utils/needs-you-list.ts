@@ -15,7 +15,6 @@ import type { Attention, PlanHost } from '$lib/types/project-plan';
 import { hostLabelOf } from './host-name';
 import { attentionFrom, from, type PlanAttentionItem, type PlanOverview, type PlanProject } from './project-plan';
 import type { QuestionItem } from './questions';
-import type { RailNode } from './rail-nodes';
 
 /** A host's answer, with the number of the ask it came to. */
 export type AskedAttention = Attention & { ask: number };
@@ -94,10 +93,8 @@ function terminalOf(q: QuestionItem): string | null {
   if (q.kind !== 'thread') return null;
   const it = q.entry.item;
   if (it.kind === 'unplaced') return it.daemonProcessId;
-  return it.kind === 'thread' ? terminalOfNode(it.node) : null;
-}
-
-export function terminalOfNode(n: RailNode): string | null {
+  if (it.kind !== 'thread') return null;
+  const n = it.node;
   return n.kind === 'process' || n.kind === 'terminal' ? n.activityId : n.kind === 'task' ? (n.workerActivityId ?? null) : null;
 }
 
@@ -106,9 +103,10 @@ function isOwn(q: QuestionItem, holds: NeedsYouSources['holds']): boolean {
   if (q.kind === 'request') return true;
   if (q.kind !== 'thread') return false;
   const id = terminalOf(q);
-  if (id === null || holds(id) !== null) return true;
-  return q.entry.item.kind === 'thread' && q.entry.item.node.facts.interruption === 'held-elsewhere';
+  return id === null || holds(id) !== null || isHeldElsewhere(q);
 }
+
+const isHeldElsewhere = (q: QuestionItem) => q.kind === 'thread' && q.entry.item.kind === 'thread' && q.entry.item.node.facts.interruption === 'held-elsewhere';
 
 function hostOfHeld(q: QuestionItem, hostOf: NeedsYouSources['hostOf']): string | null {
   if (q.kind === 'post') return q.post.hostKey;
@@ -182,7 +180,7 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
   const asked = new Set<string>();
   for (const q of src.held) {
     if (used.has(q.key)) continue;
-    const id = q.kind === 'thread' ? terminalOf(q) : null;
+    const id = q.kind === 'thread' && !isHeldElsewhere(q) ? terminalOf(q) : null;
     const hold = id === null ? null : src.holds(id);
     if (hold !== null && asked.has(hold)) continue;
     if (hold !== null) asked.add(hold);
