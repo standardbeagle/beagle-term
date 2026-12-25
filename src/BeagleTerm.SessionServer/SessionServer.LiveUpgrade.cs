@@ -691,8 +691,9 @@ public sealed partial class SessionServer
                 // move is given back as each terminal is let go.
                 if (adopterClaimsSlots && pid is { } successor) await _processHandler.HandSlotsToAsync(processes.Concat(pipes), successor).ConfigureAwait(false);
                 // Typed on a connection to this daemon: it is written first, or goes to the successor.
-                if (!await _handoverGate.LetGoAsync(LetGoTimeoutForTests ?? LetGoTimeout).ConfigureAwait(false))
-                    ServerLog.Log($"live-upgrade: a request for a terminal did not finish within {LetGoTimeout.TotalSeconds:0}s");
+                var letGoBound = LetGoTimeoutForTests ?? LetGoTimeout;
+                if (!await _handoverGate.LetGoAsync(letGoBound).ConfigureAwait(false))
+                    ServerLog.Log($"live-upgrade: a request for a terminal did not finish within {letGoBound.TotalSeconds:0}s");
                 // Unsure, the records stay: the successor drops them when it serves (Adopted), and should it never, they bring the work back.
                 if (!unsure) _processHandler.Ledger?.HandedOn();
                 // Let go of them without a signal.

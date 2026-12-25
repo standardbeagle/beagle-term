@@ -198,8 +198,8 @@ public sealed class LiveUpgradeRequestTests
     }
 
     /// <summary>
-    /// A key that the old daemon is still writing when the successor serves: it finds its terminal, and nothing is passed on
-    /// before it is done (tests/Statewalk/models/checked/terminal-let-go.kdl).
+    /// A request to type that the old daemon has not finished when the successor serves (a stand-in, held at the gate): its
+    /// terminal is still known, and nothing is passed on before it is done (tests/Statewalk/models/checked/terminal-let-go.kdl).
     /// </summary>
     [SkippableFact]
     public async Task AKeyStillBeingWritten_WhenTheSuccessorServes_FindsItsTerminal()
@@ -233,11 +233,12 @@ public sealed class LiveUpgradeRequestTests
             });
             Task next;
             using (var bound = new CancellationTokenSource(TestTimeouts.Hang))
-                while ((next = Next()).IsCompleted && !passedOnEarly) await Task.Delay(5, bound.Token);
+                while ((next = Next()).IsCompleted && !passedOnEarly && !upgrade.IsCompleted) await Task.Delay(5, bound.Token);
             release.TrySetResult();
 
             await key.WaitAsync(TestTimeouts.Hang);
-            Assert.True((await upgrade.WaitAsync(TestTimeouts.Hang)).Upgraded);
+            var outcome = await upgrade.WaitAsync(TestTimeouts.Hang);
+            Assert.True(outcome.Upgraded, $"{outcome.Stage}: {outcome.Reason}");
             await next.WaitAsync(TestTimeouts.Hang);
             await adoption!.WaitAsync(TestTimeouts.Hang);
             Assert.False(passedOnEarly, "the next key went to the successor while one was still being written here");
