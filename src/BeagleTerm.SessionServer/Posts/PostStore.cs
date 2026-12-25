@@ -1044,7 +1044,7 @@ internal sealed class PostStore
             Directory.CreateDirectory(_pagesDir);
             var tmp = file + ".tmp";
             File.WriteAllText(tmp, n.Html, new UTF8Encoding(false));
-            File.Move(tmp, file, overwrite: true);
+            SharedFile.Replace(tmp, file);
         }
         catch (Exception ex)
         {

@@ -82,7 +82,7 @@ internal sealed class TaskWorktreeRegistry
                 Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
                 var tmp = _path + ".tmp";
                 File.WriteAllText(tmp, JsonSerializer.Serialize(_roots.ToDictionary(kv => kv.Key, kv => kv.Value)));
-                File.Move(tmp, _path, overwrite: true);
+                SharedFile.Replace(tmp, _path);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }

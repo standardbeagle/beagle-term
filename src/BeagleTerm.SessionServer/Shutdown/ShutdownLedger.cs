@@ -917,7 +917,7 @@ internal sealed class ShutdownLedger
                 JsonSerializer.Serialize(stream, entries);
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(tmp, _path, overwrite: true);
+            SharedFile.Replace(tmp, _path);
         }
         catch (Exception ex)
         {
