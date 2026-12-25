@@ -5,7 +5,7 @@
 </script>
 
 <p class="plan-sr" role="status">{store.said}</p>
-{#if store.behind.length > 0}<p class="behind" data-testid="goal-behind">Not every computer has the last change of your goals. {#each store.behind as b (b)}{b}. {/each}</p>{/if}
+{#if store.behind.length > 0}<p class="behind" data-testid="goal-behind">Not every computer has the last change of your goals. {#each store.behind as b (b)}{b}.{' '}{/each}</p>{/if}
 {#if store.undoable && planAccess.mayManage}
   <div class="undo" data-testid="goal-undo-bar">
     <div><p role="status">{store.undoable.text}</p>{#if store.undoFault}<p class="fault" role="alert">{store.undoFault}</p>{/if}</div>
