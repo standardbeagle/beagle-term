@@ -92,8 +92,7 @@ test.describe('htop (via /x PTY)', () => {
     // output is there.
     const earlier = page.locator('.execution-block', { hasText: 'Write-Output "before-htop"' }).first();
     await expect(earlier).toBeVisible({ timeout: 5_000 });
-    const unfold = earlier.getByRole('button', { name: 'Expand the output' });
-    if (await unfold.count() > 0) await unfold.click();
+    await earlier.getByRole('button', { name: 'Expand the output' }).click();
     const firstOutput = earlier.locator('.output-block').first();
     await expect(firstOutput).toBeVisible({ timeout: 5_000 });
     await expect(firstOutput).toContainText('before-htop', { timeout: 5_000 });

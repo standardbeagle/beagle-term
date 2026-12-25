@@ -200,11 +200,8 @@ test.describe('fleet allocation (fake tman)', () => {
       .toHaveAttribute('aria-label', /agents 1 of 1/, { timeout: POLL_BUDGET });
     const known = holdEvents().length;
     /** What happened to this agent's booking (an earlier test's may still be ending). */
-    const mine = () => {
-      const events = holdEvents().slice(known);
-      const id = events.find((e) => e.event === 'hold')?.id;
-      return events.filter((e) => e.id === id).map((e) => e.event);
-    };
+    const booking = () => holdEvents().slice(known).find((e) => e.event === 'hold')?.id;
+    const mine = () => holdEvents().slice(known).filter((e) => e.id === booking()).map((e) => e.event);
     // Every wait the daemon announces from here on, however short.
     await page.evaluate(async () => {
       const { on } = (await import('/src/lib/stores/messages.ts' as string)) as { on: (t: string, h: () => void) => () => void };
@@ -220,6 +217,9 @@ test.describe('fleet allocation (fake tman)', () => {
     await expect(block).toContainText('Mock Claude interactive', { timeout: 30_000 });
     // It runs while its booking is still in line: neither admitted, nor ended (which would also let an agent start).
     await expect.poll(mine, { timeout: 15_000 }).toEqual(['hold']);
+    // The log hears of a killed booking only at the next poll, so ask its process.
+    const held = JSON.parse(fs.readFileSync(path.join(stateDir, 'holds', `${booking()}.json`), 'utf8')) as { pid: number };
+    expect(() => process.kill(held.pid, 0), 'the booking is held while the agent runs').not.toThrow();
     const waits = await page.evaluate(() => {
       const w = window as unknown as { __slotWaits: number; __slotWaitsOff: () => void };
       w.__slotWaitsOff();
