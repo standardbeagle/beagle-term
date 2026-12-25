@@ -82,8 +82,8 @@ internal sealed record FleetAllocationWire(
     // The over-use check's inputs too: the run's process (a raised booking is held for its life) and its memory now.
     [property: System.Text.Json.Serialization.JsonIgnore] int? Pid = null,
     [property: System.Text.Json.Serialization.JsonIgnore] long? CurrentMemMb = null,
-    // The tman run this one is nested in: it books nothing of its own, readers show it inside that run, and the over-use
-    // check charges it to that booking (OveruseRule.Subjects).
+    // The tman run this one is nested in: readers show it inside that run, and the over-use check charges what
+    // books nothing itself to that booking (OveruseRule.Subjects).
     string? TmanParentId = null,
     // The `tman run` process that supervises it: where its process ancestry starts (OveruseRule's nesting by tree).
     [property: System.Text.Json.Serialization.JsonIgnore] int? RunnerPid = null,

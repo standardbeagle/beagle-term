@@ -82,7 +82,7 @@ func TestFleetTop_SaysWhatARunBooks_WhenItEnds_AndWhyItWaits(t *testing.T) {
 		"run-ends": {"6c 4.0 GB ", "2m · ends about " + at(5) + " · story@hub"},
 		"run-in":   {"books nothing", "vitest folder shop"},
 		"run-late": {"10m · past its usual 5m · codex@hub"},
-		"w-false":  {"wait#2", "waiting 3m · starts about " + at(2) + " · all cores booked · but there is room for it now (the user can start it) · priority +3"},
+		"w-false":  {"wait#2", "waiting 3m · starts about " + at(2) + " · not enough cores left unbooked · but there is room for it now (the user can start it) · priority +3"},
 		"w-short":  {"2c 2.0 GB 1 slot", "waiting 20m · memory pressure · start-now asked for · a long wait · using more than it booked"},
 	} {
 		for _, w := range want {
@@ -103,6 +103,8 @@ func TestFleetTop_ListsARunInsideAnother_UnderIt_ByItsOwnName(t *testing.T) {
 	 {"id":"other","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"lint","cores":1,"memMb":512},
 	 {"id":"inner","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"unit","name":"testf","tmanParentId":"outer"},
 	 {"id":"outer","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"unit","cores":6,"memMb":4096},
+	 {"id":"held","tmanId":"t-held","machine":"m","kind":"agent","state":"held","source":"beagleterm","agentLabel":"slot"},
+	 {"id":"in-slot","machine":"m","kind":"build","state":"running","source":"tman","agentLabel":"slot","program":"make","tmanParentId":"t-held"},
 	 {"id":"orphan","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"left","tmanParentId":"ended"},
 	 {"id":"elsewhere","machine":"n","kind":"test","state":"running","source":"tman","agentLabel":"far","tmanParentId":"outer"},
 	 {"id":"ring-a","machine":"m","kind":"test","state":"running","source":"tman","agentLabel":"ra","tmanParentId":"ring-b"},
@@ -118,15 +120,20 @@ func TestFleetTop_ListsARunInsideAnother_UnderIt_ByItsOwnName(t *testing.T) {
 		id, rest, _ := strings.Cut(l, " ")
 		ids, rows[id] = append(ids, id), rest
 	}
-	if got := strings.Join(ids, " "); got != "other outer inner deepest orphan elsewhere ring-a ring-b" {
+	if got := strings.Join(ids, " "); got != "held in-slot other outer inner deepest orphan elsewhere ring-a ring-b" {
 		t.Errorf("order %q", got)
 	}
-	for id, want := range map[string]string{"outer": " unit ", "inner": " - testf ", "deepest": "   - dotnet ", "orphan": " left ", "elsewhere": " far "} {
+	for id, want := range map[string]string{"outer": " unit ", "inner": " - testf ", "in-slot": " - make ", "orphan": " left ", "elsewhere": " far "} {
 		if !strings.Contains(rows[id], want) {
 			t.Errorf("%s lacks %q: %q", id, want, rows[id])
 		}
 	}
+	if in, deeper := strings.Index(out.String(), "- testf"), strings.Index(out.String(), "- dotnet"); column(out.String(), deeper) != column(out.String(), in)+2 {
+		t.Errorf("a run two deep is not set in further:\n%s", out)
+	}
 }
+
+func column(s string, at int) int { return at - strings.LastIndex(s[:max(at, 0)], "\n") }
 
 func TestFleetTop_Json_IsTheSnapshot(t *testing.T) {
 	f := &fakeFleet{replies: map[string][]string{"fleet.allocation": {allocSnapshot}}}

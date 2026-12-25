@@ -315,7 +315,7 @@ export function allocationTitle(a: FleetAllocation): string {
 
 /** What a run is a part of: "inside unit tests", or '' when it runs on its own or the run around it is not listed. */
 export function allocationInside(a: FleetAllocation, all: readonly FleetAllocation[]): string {
-  const outer = a.tmanParentId ? all.find((x) => x.machine === a.machine && x.id === a.tmanParentId && x !== a) : undefined;
+  const outer = a.tmanParentId ? all.find((x) => x.machine === a.machine && (x.tmanId || x.id) === a.tmanParentId && x !== a) : undefined;
   return outer ? `inside ${outer.agentLabel || allocationTitle(outer)}` : '';
 }
 

@@ -147,7 +147,7 @@
           <tr data-testid="fleet-allocation-row" data-allocation-id={a.id} data-state={a.state}>
             <td data-label="Program" class="title">
               <span class="program">{allocationTitle(a)}</span>
-              {#if inside}<span class="chip" data-testid="fleet-inside" title="A part of that run: it uses that run's booking and books nothing itself">{inside}</span>{/if}
+              {#if inside}<span class="chip" data-testid="fleet-inside" title="Started inside that run, and a part of it">{inside}</span>{/if}
               {#if a.exclusive}<span class="chip warn">exclusive</span>{/if}
               {#if a.hold}<span class="chip">hold</span>{/if}
               {#if a.service}<span class="chip">service</span>{/if}

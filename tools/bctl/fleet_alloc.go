@@ -218,8 +218,9 @@ type fleetAllocation struct {
 	QueuedAt   *int64          `json:"queuedAt"`
 	AdmittedAt *int64          `json:"admittedAt"`
 	Source     string          `json:"source"`
-	// The tman run on the same machine it runs inside: a part of that run, which books nothing itself.
+	// The tman run on the same machine it runs inside: a part of that run.
 	TmanParentID string   `json:"tmanParentId"`
+	TmanID       string   `json:"tmanId"` // when it is not ID: a hold BeagleTerm supervises
 	Reason       string   `json:"reason"`
 	Actions      []string `json:"actions"`
 	Group        string   `json:"group"`
@@ -429,15 +430,15 @@ type allocKey struct{ machine, id string }
 // nestUnderParents puts each run that runs inside another listed one right under it, and says how deep each is. What
 // names a run that is not listed stays where it was; runs that only name each other come last.
 func nestUnderParents(allocs []fleetAllocation) ([]fleetAllocation, map[allocKey]int) {
-	listed := make(map[allocKey]bool, len(allocs))
+	listed := make(map[allocKey]allocKey, len(allocs)) // by tman's id, which is what a run names
 	for _, a := range allocs {
-		listed[allocKey{a.Machine, a.ID}] = true
+		listed[allocKey{a.Machine, firstNonEmpty(a.TmanID, a.ID)}] = allocKey{a.Machine, a.ID}
 	}
 	children := map[allocKey][]fleetAllocation{}
 	var roots []fleetAllocation
 	for _, a := range allocs {
-		parent := allocKey{a.Machine, a.TmanParentID}
-		if a.TmanParentID != "" && a.TmanParentID != a.ID && listed[parent] {
+		parent, ok := listed[allocKey{a.Machine, a.TmanParentID}]
+		if a.TmanParentID != "" && ok && parent.id != a.ID {
 			children[parent] = append(children[parent], a)
 		} else {
 			roots = append(roots, a)
@@ -527,7 +528,7 @@ func allocationWhen(a fleetAllocation, now time.Time) []string {
 	if waiting {
 		on := firstNonEmpty(a.WaitingOn, a.WaitReason)
 		if what, full := strings.CutSuffix(on, " full"); full && a.Bottleneck == "false" && a.StartNowAt == 0 {
-			on = "all " + what + " booked" // booked, not used: the room is there
+			on = "not enough " + what + " left unbooked" // booked, not used: the room is there
 		}
 		if on != "" {
 			parts = append(parts, oneLine(stripControl(on), 80))
