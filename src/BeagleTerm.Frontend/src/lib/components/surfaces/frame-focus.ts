@@ -3,8 +3,10 @@
  * `tests/Statewalk/models/checked/frame-focus.kdl`).
  *
  * A page can take the focus by itself, and the browser lets it: what the user types for their terminal would go to the page. Here the
- * focus is in a page only after the user went there, by a press in it, by Tab or F6, or by the button before the frame. From
- * anywhere else it goes back to where it was, and until it has, the page's document lets no key through (the bridge in SurfaceFrame).
+ * focus is in a page only after the user went there, by a press in it, by Tab or F6, or by the button before the frame. A page that
+ * took it is shut (`inert`: the browser lets nothing in it have the focus, frames of its own included) and the focus goes back to where
+ * it was. A shut page opens with a press on it or the button, or when it is scrolled. Until the window has acted, the page's document
+ * lets no key through (the bridge in SurfaceFrame); that alone is not enough, since a frame inside the page has a document of its own.
  */
 
 /** How long after the key or the press the focus may arrive in the page: it is another process, and may be slow. */
@@ -24,6 +26,10 @@ export class FrameFocus {
   #before: HTMLElement | null = null;
   #key: { event: KeyboardEvent; at: number } | null = null;
   #press: { frame: Element; at: number } | null = null;
+  /** The user pressed outside every frame, on something that takes the focus away. */
+  #pressedOut = 0;
+  /** The page the user was in last: the app may put them back there. */
+  #lastIn: HTMLIFrameElement | null = null;
   #sentBack: { frame: Element; at: number } | null = null;
   #waiting: ReturnType<typeof setTimeout> | undefined;
   #stop: (() => void) | null = null;
@@ -32,9 +38,15 @@ export class FrameFocus {
   guard(frame: HTMLIFrameElement, tell: Tell): () => void {
     this.#frames.set(frame, tell);
     this.#stop ??= this.#listen();
+    // The app gives the focus back to what had it when a dialog or a menu closes.
+    frame.focus = (options) => {
+      if (this.#lastIn === frame) this.enter(frame, options);
+      else HTMLElement.prototype.focus.call(frame, options);
+    };
     return () => {
       this.#frames.delete(frame);
       if (this.#within === frame) this.#within = null;
+      if (this.#lastIn === frame) this.#lastIn = null;
       if (this.#frames.size > 0) return;
       this.#stop?.();
       this.#stop = null;
@@ -42,29 +54,52 @@ export class FrameFocus {
   }
 
   /** Puts the focus in a page for the user, who asked for it outside the page. */
-  enter(frame: HTMLIFrameElement): void {
+  enter(frame: HTMLIFrameElement, options?: FocusOptions): void {
+    frame.inert = false;
+    this.#pressedOut = 0;
     this.#goIn(frame);
-    frame.focus();
+    HTMLElement.prototype.focus.call(frame, options);
     this.look();
+  }
+
+  /** The user is in this page, which the window may be about to replace. */
+  holds(frame: HTMLIFrameElement | null): boolean {
+    return !!frame && this.#within === frame && document.activeElement === frame;
   }
 
   /** The page's document tells that the user pressed in it. */
   pressed(frame: HTMLIFrameElement): void {
     const now = Date.now();
     this.#press = { frame, at: now };
+    this.#pressedOut = 0;
     if (document.activeElement === frame) this.look();
     else if (this.#sentBack?.frame === frame && now - this.#sentBack.at < ON_THE_WAY_MS) this.enter(frame);
   }
 
-  /** The page's document tells that it has the focus, or is a new one in its frame. */
-  arrived(frame: HTMLIFrameElement): void {
+  /** A new document is in the frame. */
+  fresh(frame: HTMLIFrameElement): void {
     this.look();
     if (this.#within === frame) this.#frames.get(frame)?.(true);
   }
 
+  /** The page's document tells that it has the focus. The window can think it is elsewhere, and the keys go to the page all the same. */
+  arrived(frame: HTMLIFrameElement): void {
+    if (this.#within === frame && Date.now() - this.#pressedOut < ON_THE_WAY_MS) {
+      // They pressed on nothing in particular, and the page took the focus back.
+      this.#before = null;
+      this.#goOut();
+    }
+    this.fresh(frame);
+    if (this.#within !== frame && document.activeElement !== frame && !this.#usersOwn(frame)) this.#giveBack(frame);
+  }
+
   look(waited = false): void {
     const at = document.activeElement;
-    if (!(at instanceof HTMLIFrameElement) || !this.#frames.has(at)) return this.#goOut();
+    if (!(at instanceof HTMLIFrameElement) || !this.#frames.has(at)) {
+      // The user left for nothing in particular: that is where the focus goes back to.
+      if (at === document.body) this.#before = null;
+      return this.#goOut();
+    }
     if (at === this.#within) return;
     if (this.#usersOwn(at)) return this.#goIn(at);
     // One wait at a time: a page that asks again and again would otherwise make it last.
@@ -84,7 +119,7 @@ export class FrameFocus {
 
   #goIn(frame: HTMLIFrameElement): void {
     if (this.#within !== frame) this.#goOut();
-    this.#within = frame;
+    this.#within = this.#lastIn = frame;
     this.#frames.get(frame)?.(true);
   }
 
@@ -96,9 +131,30 @@ export class FrameFocus {
 
   #giveBack(from: HTMLIFrameElement): void {
     this.#sentBack = { frame: from, at: Date.now() };
+    from.inert = true;
     const to = this.#within ?? this.#before;
-    if (to?.isConnected) to.focus({ preventScroll: true });
+    this.#put(to, from);
+    // Done while the focus was still moving, it can move the window's idea of it only: the keys would go on to the page.
+    setTimeout(() => {
+      if (from.inert && (document.activeElement === to || document.activeElement === from)) this.#put(to, from);
+    });
+  }
+
+  #put(to: HTMLElement | null, from: HTMLIFrameElement): void {
+    if (to?.isConnected) {
+      if (document.activeElement === to) to.blur();
+      HTMLElement.prototype.focus.call(to, { preventScroll: true });
+    }
     if (document.activeElement === from) from.blur();
+  }
+
+  /** A shut page takes no press and no wheel itself: they land on what holds it. */
+  #shutUnder(e: MouseEvent): HTMLIFrameElement | undefined {
+    return [...this.#frames.keys()].find((frame): frame is HTMLIFrameElement => {
+      if (!(frame instanceof HTMLIFrameElement) || !frame.inert || !(e.target instanceof Element) || !e.target.contains(frame)) return false;
+      const box = frame.getBoundingClientRect();
+      return e.clientX >= box.left && e.clientX < box.right && e.clientY >= box.top && e.clientY < box.bottom;
+    });
   }
 
   #listen(): () => void {
@@ -107,10 +163,24 @@ export class FrameFocus {
     this.#before = document.activeElement instanceof HTMLElement && !this.#frames.has(document.activeElement) ? document.activeElement : null;
     window.addEventListener('keydown', (event) => (this.#key = { event, at: Date.now() }), on);
     window.addEventListener('pointerdown', () => (this.#key = null), on);
+    // A button that keeps the focus where it is prevents this one.
+    window.addEventListener('mousedown', (e) => { if (!e.defaultPrevented) this.#pressedOut = Date.now(); }, { signal: ends.signal });
+    window.addEventListener('click', (e) => {
+      const frame = e.isTrusted && this.#shutUnder(e);
+      if (!frame) return;
+      // It was meant for the page: the pane around it would take the focus to its command line.
+      e.stopPropagation();
+      this.enter(frame);
+    }, on);
+    window.addEventListener('wheel', (e) => {
+      const frame = this.#shutUnder(e);
+      if (frame) frame.inert = false;
+    }, { ...on, passive: true });
     document.addEventListener('focusin', (e) => {
       if (this.#frames.has(e.target as Element)) return this.look();
       // Whatever the user did before has had its effect.
       this.#key = this.#press = null;
+      this.#pressedOut = 0;
       this.#before = e.target as HTMLElement;
       this.#goOut();
     }, on);
@@ -121,7 +191,7 @@ export class FrameFocus {
       clearInterval(looking);
       clearTimeout(this.#waiting);
       this.#waiting = undefined;
-      this.#within = this.#before = this.#key = this.#press = this.#sentBack = null;
+      this.#within = this.#lastIn = this.#before = this.#key = this.#press = this.#sentBack = null;
     };
   }
 }

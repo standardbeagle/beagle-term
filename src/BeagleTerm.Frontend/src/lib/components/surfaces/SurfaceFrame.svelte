@@ -31,8 +31,19 @@
     parent.postMessage({ beagle: 1, type: 'hello', key: ${JSON.stringify(key)} }, '*', [port2]);
     // The focus is the user's: until they went in here themselves (frame-focus.ts), no key reaches the page.
     let keys = false;
-    const block = (e) => { if (!keys && e.isTrusted) { e.preventDefault(); e.stopImmediatePropagation(); } };
-    const pressed = (e) => { if (e.isTrusted) { keys = true; say({ beagle: 1, type: 'pressed' }); } };
+    // As they are now: a page can put its own in their place.
+    const own = (of, name) => Object.getOwnPropertyDescriptor(of.prototype, name);
+    const call = (fn) => Function.prototype.call.bind(fn);
+    const refuse = call(Event.prototype.preventDefault), end = call(Event.prototype.stopImmediatePropagation);
+    const target = call(own(Event, 'target').get), kind = call(own(InputEvent, 'inputType').get);
+    // What the user drops into the page is meant for it.
+    const dropped = (e) => { try { return kind(e) === 'insertFromDrop'; } catch { return false; } };
+    const block = (e) => {
+      if (keys || !e.isTrusted || dropped(e)) return;
+      refuse(e);
+      end(e);
+    };
+    const pressed = (e) => { if (e.isTrusted) say({ beagle: 1, type: 'pressed' }); };
     // Writing the document anew drops every listener and the root: ours are put back before the program goes on.
     const hear = addEventListener.bind(window), run = Reflect.apply, define = Object.defineProperty;
     const box = Function.prototype.call.bind(Element.prototype.getBoundingClientRect), ceil = Math.ceil;
@@ -52,9 +63,9 @@
         report();
         measure();
       }, true],
-      ['pointerdown', pressed, true], ['click', pressed, true],
-      ['blur', (e) => { if (e.target === window) keys = false; }, true],
-      ['focus', (e) => { if (e.target === window) say({ beagle: 1, type: 'focused' }); }, true],
+      ['pointerdown', pressed, true], ['pointerup', pressed, true], ['click', pressed, true],
+      ['blur', (e) => { if (target(e) === window) keys = false; }, true],
+      ['focus', (e) => { if (target(e) === window) say({ beagle: 1, type: 'focused' }); }, true],
       ...['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'paste', 'compositionstart', 'compositionupdate', 'compositionend'].map((type) => [type, block, true]),
       ['scroll', () => {
         const t = Math.round(scrollY);
@@ -231,7 +242,7 @@
 
   function open(key: string, keepFocus = true) {
     clearTimeout(asked);
-    wasWithin = keepFocus && !!iframe && document.activeElement === iframe;
+    wasWithin = keepFocus && frameFocus.holds(iframe);
     loaded = false;
     left = false;
     srcdoc = frameDocument(shownHtml, key);
@@ -344,7 +355,7 @@
       // Chromium tells when the document is gone.
       port.addEventListener('close', () => { if (life.speaks(port)) gone(); });
       push();
-      frameFocus.arrived(iframe);
+      frameFocus.fresh(iframe);
       // A small page can be done loading before its first word is read here.
       if (loaded && scrollTop > 0) life.tell({ type: 'scroll', top: scrollTop });
       check();

@@ -1,14 +1,18 @@
 // Who has the keyboard while a page of a program's is on screen (frame-focus.ts, SurfaceFrame.svelte). A page can take the focus by
 // itself; what the user types for their terminal would then be the page's.
 //
-// The protection (`guard is Asks`): the focus stays in the page only when the user went there, and until the window has put it back,
-// the page's document lets no key through.
+// The protection (`guard is Shuts`): the focus stays in the page only when the user went there. A page that took it is shut (the
+// browser lets nothing in it have the focus) and the focus goes back; until then the page's document lets no key through. The window
+// can also believe that the terminal has the focus while the keys go to the page (`Believed`): the page's document tells, and it is shut.
 //
-// Safety: no key reaches a page the user did not go to (`keys-only-where-the-user-went`).
-// Progress: a focus that was taken does not stay (`Taken` is not an end); the user can go in, by a press or by a key, at any time.
+// Safety: no key reaches a page the user did not go to, and none is lost for good while the terminal looks focused.
+// Progress: a focus that was taken does not stay (`Taken` and `Believed` are not ends); the user can go in at any time, by a press, by
+// a key or by the button, into a shut page too.
 //
-// Unprotected variant: unprotected/frame-focus.kdl leaves the focus wherever it went, and statewalk check finds the page hearing the
-// user's keys.
+// Not in here: a frame inside the page can hear a key in the instant before the window acts (docs/features/surfaces.md).
+//
+// Unprotected variants: unprotected/frame-focus.kdl leaves the focus wherever it went, and the page hears the user's keys;
+// unprotected/frame-focus-not-shut.kdl only gives the focus back, and the terminal looks focused while what is typed is lost.
 // Checked only: frame-focus.test.ts drives its steps, and the browser test frame-focus.spec.ts the window itself.
 model "frame-focus"
 fixture "one-terminal-one-page"
@@ -18,8 +22,9 @@ actor "page" role="page"
 actor "user" role="user"
 
 machine "Guard" {
-    state "Asks" initial=#true terminal=#true observe="the focus in the page is asked how it came there"
-    state "Open" terminal=#true observe="it stays wherever it went"
+    state "Shuts" initial=#true terminal=#true observe="a page that took the focus is shut, and the focus goes back"
+    state "OnlyGivesBack" terminal=#true observe="the focus goes back, and the page stays open"
+    state "Open" terminal=#true observe="the focus stays wherever it went"
     instance "guard"
 }
 
@@ -27,28 +32,42 @@ machine "Focus" {
     state "Elsewhere" initial=#true terminal=#true observe="the focus is in the terminal, or anywhere outside the page"
     state "Entered" terminal=#true observe="the user went into the page"
     state "Taken" observe="the page took the focus"
+    state "Believed" observe="the window says the terminal has the focus, and the keys go to the page"
+    state "Shut" terminal=#true observe="the terminal has the focus, and the page cannot take it"
     instance "focus"
 
-    action "goIn" environment=#true description="the user presses in the page, or reaches it by Tab or F6" {
+    action "goIn" environment=#true description="the user presses in the page, or reaches it by Tab, F6 or its button" {
         move from="Elsewhere" to="Entered"
-        roles "user"
-    }
-    action "pressMeanwhile" environment=#true description="the user presses in the page while it has the focus it took" {
         move from="Taken" to="Entered"
+        move from="Shut" to="Entered"
         roles "user"
     }
     action "goOut" environment=#true description="the user goes back to the terminal" {
         move from="Entered" to="Elsewhere"
         roles "user"
     }
+    action "scroll" environment=#true description="the user scrolls over a shut page" {
+        move from="Shut" to="Elsewhere"
+        roles "user"
+    }
     action "take" environment=#true description="the page focuses itself" {
         move from="Elsewhere" to="Taken"
         roles "page"
     }
-    action "giveBack" description="the window puts the focus back where it was" {
-        move from="Taken" to="Elsewhere"
+    action "takeUnseen" environment=#true description="the page focuses itself while the focus is still moving" {
+        move from="Elsewhere" to="Believed"
+        roles "page"
+    }
+    action "shut" description="the window shuts the page and puts the focus back where it was" {
+        move from="Taken" to="Shut"
+        move from="Believed" to="Shut"
         roles "window"
-        requires "guard is Asks" bound=#true
+        requires "guard is Shuts" bound=#true
+    }
+    action "onlyGiveBack" description="the window puts the focus back, and the page still gets the keys" {
+        move from="Taken" to="Believed"
+        roles "window"
+        requires "guard is OnlyGivesBack" bound=#true
     }
 }
 
@@ -56,30 +75,37 @@ machine "Typed" {
     state "Nothing" initial=#true terminal=#true observe="the user has typed nothing"
     state "InTerminal" terminal=#true observe="the terminal has it"
     state "InPage" terminal=#true observe="the page has it, and was meant to"
-    state "Dropped" terminal=#true observe="nobody has it: it came while the focus was on its way back"
+    state "Dropped" terminal=#true observe="nobody has it: it came in the instant before the page was shut"
+    state "Lost" terminal=#true observe="nobody has it, nor what follows, and the terminal looks focused"
     state "Overheard" terminal=#true observe="the page has what was meant for the terminal"
     instance "typed"
 
     action "typeThere" environment=#true description="the user types in the terminal" {
         move from="Nothing" to="InTerminal"
         roles "user"
-        requires "focus is Elsewhere" bound=#true
+        requires "focus is Elsewhere or focus is Shut" bound=#true
     }
     action "typeInPage" environment=#true description="the user types in the page" {
         move from="Nothing" to="InPage"
         roles "user"
         requires "focus is Entered" bound=#true
     }
-    action "typeMeanwhile" environment=#true description="a key arrives before the focus is back" {
+    action "typeMeanwhile" environment=#true description="a key arrives before the page is shut" {
         move from="Nothing" to="Dropped"
         roles "user"
-        requires "focus is Taken and guard is Asks" bound=#true
+        requires "(focus is Taken or focus is Believed) and guard is Shuts" bound=#true
+    }
+    action "typeIntoNothing" environment=#true description="a key arrives while the window only believes the terminal has the focus" {
+        move from="Nothing" to="Lost"
+        roles "user"
+        requires "focus is Believed and guard is OnlyGivesBack" bound=#true
     }
     action "typeOverheard" environment=#true description="a key arrives in the page that took the focus" {
         move from="Nothing" to="Overheard"
         roles "user"
-        requires "focus is Taken and guard is Open" bound=#true
+        requires "(focus is Taken or focus is Believed) and guard is Open" bound=#true
     }
 }
 
 invariant "keys-only-where-the-user-went" "count(Typed, Overheard) == 0"
+invariant "a-focused-terminal-gets-the-keys" "count(Typed, Lost) == 0"
