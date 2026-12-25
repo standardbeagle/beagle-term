@@ -52,7 +52,7 @@ test('the card appears once, after the first command has finished, previews the 
   const output = page.locator('.desktop-content:not(.hidden) .output-block');
   await input.fill('Write-Error did-not-work');
   await input.press('Enter');
-  await expect(page.getByTestId('command-failed')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.desktop-content:not(.hidden)').getByTestId('command-failed')).toBeVisible({ timeout: 15_000 });
   await input.fill("Write-Output still-running; Start-Sleep -Seconds 3; Write-Output now-done");
   await input.press('Enter');
   await expect(output.getByText('still-running', { exact: true })).toBeVisible({ timeout: 15_000 });
