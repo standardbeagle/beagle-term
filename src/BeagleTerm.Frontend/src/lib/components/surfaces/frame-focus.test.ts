@@ -135,6 +135,18 @@ describe('FrameFocus', () => {
     expect(tell).not.toHaveBeenCalledWith(true);
   });
 
+  it.each([['wheel', 0], ['pointermove', TYPING_MS]])('does not take a Tab from before the page was opened for the way in (%s)', (opener, after) => {
+    const { el, tell } = shutPage();
+    tell.mockClear();
+    key('Tab');
+    vi.advanceTimersByTime(after);
+    point(opener, 50);
+    expect(el.inert).toBe(false);
+    HTMLElement.prototype.focus.call(el);
+    expect(document.activeElement).toBe(terminal);
+    expect(tell).not.toHaveBeenCalledWith(true);
+  });
+
   it('puts a press right whose word came after the focus went back', () => {
     const { el, tell } = frame();
     el.focus();

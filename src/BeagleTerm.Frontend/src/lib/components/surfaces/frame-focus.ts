@@ -133,6 +133,13 @@ export class FrameFocus {
     return !!this.#key && now - this.#key.at < ON_THE_WAY_MS && !this.#key.event.defaultPrevented && ['Tab', 'F6'].includes(this.#key.event.key);
   }
 
+  /** The pointer or the wheel opens a shut page. A Tab from before that led nowhere, and must not count as the way in now. */
+  #open(frame: HTMLIFrameElement | undefined): void {
+    if (!frame) return;
+    frame.inert = false;
+    this.#key = null;
+  }
+
   #goIn(frame: HTMLIFrameElement): void {
     if (this.#within !== frame) this.#goOut();
     this.#within = this.#lastIn = frame;
@@ -205,8 +212,7 @@ export class FrameFocus {
     window.addEventListener('pointermove', (e) => {
       // A page that opened under a press would get its end without its beginning.
       if (e.pointerType === 'touch' || e.buttons !== 0 || Date.now() - this.#typedAt < TYPING_MS) return;
-      const frame = this.#shutUnder(e);
-      if (frame) frame.inert = false;
+      this.#open(this.#shutUnder(e));
     }, { ...on, passive: true });
     window.addEventListener('pointerdown', (e) => {
       this.#key = this.#press = null;
@@ -236,10 +242,7 @@ export class FrameFocus {
       this.enter(frame);
       this.#frames.get(frame)?.hand(press);
     }, on);
-    window.addEventListener('wheel', (e) => {
-      const frame = this.#shutUnder(e);
-      if (frame) frame.inert = false;
-    }, { ...on, passive: true });
+    window.addEventListener('wheel', (e) => this.#open(this.#shutUnder(e)), { ...on, passive: true });
     document.addEventListener('focusin', (e) => {
       if (this.#frames.has(e.target as Element)) return this.look();
       // Whatever the user did before has had its effect.
