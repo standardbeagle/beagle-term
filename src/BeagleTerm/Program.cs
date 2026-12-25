@@ -22,6 +22,8 @@ public static class Program
             })
             .Run();
 
+        BeagleTerm.Utilities.WallClock.Note();
+
         // FIRST, before Photino, the WebView, or any message pump: take this process's console and
         // hide it. Creating a local PTY allocates one in-process, and in a shell-launched GUI that
         // allocation produces a briefly visible console window. See HiddenConsole.

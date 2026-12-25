@@ -38,6 +38,7 @@ import { hostLabelOf } from '$lib/utils/host-name';
 import { chosenName } from '$lib/utils/card-identity';
 import { cardLooks, type CardLook } from './card-facts';
 import { hostWorthShowing } from '$lib/utils/card-identity';
+import { createRunCommand, type RunProject } from './run-command.svelte';
 import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
 import { ownActs } from '$lib/utils/question-hold.svelte';
 import { answerPrompt, type PromptAnswerResult } from '$lib/utils/prompt-answer';
@@ -979,6 +980,43 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     return out;
   }
 
+  /** Starts a shell in the project's folder and lists it; nothing opens. Null when this page is going away. */
+  async function startTerminal(project: RunProject, shell?: string): Promise<{ processId: string } | { refused: string } | null> {
+    const outcome = await transport.request<{ processId?: string; sessionManagerId?: string | null }>('process:spawnInProject', {
+      project: project.key,
+      ...(shell ? { shell } : {}),
+      ...(project.via ? { sessionManagerId: project.via } : {})
+    });
+    if (stoppedStore) return null;
+    if (!outcome.ok) return { refused: outcome.error.message };
+    const processId = outcome.value.processId;
+    if (!processId) return { refused: 'Your computer did not start the terminal.' };
+    if (!activity[processId]) {
+      const host: RowHost = project.via ? { key: project.hostKey, via: project.via } : THIS_COMPUTER;
+      const row = parseActivity(
+        { processId, sessionManagerId: outcome.value.sessionManagerId ?? null, state: 'idle', project: { key: project.key, name: project.name } },
+        clock(),
+        undefined,
+        host
+      );
+      if (row) activity = { ...activity, [processId]: row };
+    }
+    return { processId };
+  }
+
+  /** False when it is not listed (it has ended): then nothing opens. */
+  function openTerminal(processId: string): boolean {
+    const row = activity[processId];
+    if (!row) return false;
+    opened = processId;
+    openedAs = row;
+    flushSync();
+    return true;
+  }
+
+  const where = options.where ?? (() => opened ?? '');
+  const run = createRunCommand({ start: (p) => startTerminal(p), where, open: openTerminal });
+
   return {
     /** The terminal open in the terminal view, as the inbox last heard of it (null: the inbox is showing). */
     get opened(): TerminalActivity | null {
@@ -991,11 +1029,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     /** Opens a terminal's view (W5): a read-only watch of its screen, with typing where the server allows it. */
     /** Opens a terminal this phone lists. False when it lists no such terminal (it ended, or its host is not attached). */
     open(processId: string): boolean {
-      openedAs = activity[processId] ?? null;
-      if (!openedAs) return false;
-      opened = processId;
-      flushSync();
-      return true;
+      return openTerminal(processId);
     },
     close(): void {
       opened = null;
@@ -1281,42 +1315,23 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
      * `shell` names one of the host's Windows shells (`windowsShells`) in place of the user's own.
      */
     async newTerminal(
-      project: Pick<HostProject, 'key' | 'name' | 'hostKey' | 'via'>,
+      project: RunProject,
       shell?: string,
       /** Called as it comes up on the screen; not when the user went elsewhere meanwhile. */
       onOpen?: () => void
     ): Promise<string | null> {
-      const where = options.where ?? (() => opened ?? '');
       const before = where();
-      const outcome = await transport.request<{ processId?: string; sessionManagerId?: string | null }>('process:spawnInProject', {
-        project: project.key,
-        ...(shell ? { shell } : {}),
-        ...(project.via ? { sessionManagerId: project.via } : {})
-      });
-      if (stoppedStore) return null;
-      if (!outcome.ok) return outcome.error.message;
-      const processId = outcome.value.processId;
-      if (!processId) return 'Your computer did not start the terminal.';
-      if (!activity[processId]) {
-        const host: RowHost = project.via ? { key: project.hostKey, via: project.via } : THIS_COMPUTER;
-        const row = parseActivity(
-          { processId, sessionManagerId: outcome.value.sessionManagerId ?? null, state: 'idle', project: { key: project.key, name: project.name } },
-          clock(),
-          undefined,
-          host
-        );
-        if (row) activity = { ...activity, [processId]: row };
-      }
+      const started = await startTerminal(project, shell);
+      if (!started) return null;
+      if ('refused' in started) return started.refused;
       // The user went elsewhere while a slow host started this one: that stays in front, with what is being typed
       // there. The new one is in the list.
-      if (where() === before) {
-        opened = processId;
-        openedAs = activity[processId] ?? null;
-        onOpen?.();
-      }
-      flushSync();
+      if (where() === before && openTerminal(started.processId)) onOpen?.();
+      else flushSync();
       return null;
     },
+    /** "Run a command": the line, where it runs, and a run that is starting. */
+    run,
     /**
      * One tap from the inbox card into the terminal that asks: a menu's digit or `y`/`n` read from its prompt
      * preview (`quickAnswersFromLines`), sent as the phone's keys (`screen:input`, the respond scope). The session
