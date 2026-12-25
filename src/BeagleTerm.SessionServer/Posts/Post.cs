@@ -14,8 +14,21 @@ internal sealed record PostAction(string Id, string Label, string Effect);
 /// </summary>
 internal sealed record PostFrom(string? ProcessId, string? Name, string? Agent, string? PaneId = null, NoticeOwner? Owner = null);
 
-/// <summary>The user pressed one of a post's actions.</summary>
-internal sealed record PostPressed(string ActionId, DateTime At);
+/// <summary>
+/// The user pressed one of a post's actions. <see cref="Said"/>: what came of it, in words for the user, where the daemon asked the
+/// question itself (<see cref="PressOutcome"/>); null where the press only tells the poster.
+/// </summary>
+internal sealed record PostPressed(string ActionId, DateTime At, string? Said = null);
+
+/// <summary>
+/// What came of a press on a question this daemon asked itself: what to tell the user, or why nothing was done. A refused press is not
+/// recorded, so the question stands with its buttons.
+/// </summary>
+internal sealed record PressOutcome(string? Said, string? Refused)
+{
+    internal static PressOutcome Done(string said) => new(said, null);
+    internal static PressOutcome Refuse(string why) => new(null, why);
+}
 
 /// <summary>
 /// What a post asked for no longer applies, and why (<see cref="InboxRule"/> decides): <c>pressed</c>,
@@ -128,6 +141,18 @@ internal sealed record Post(
     public DateTime? ClearedAt { get; init; }
 
     /// <summary>
+    /// The client a question was dismissed on (<see cref="ClientKinds"/>). Its own field, because <see cref="Resolved"/> keeps the first
+    /// reason: of a question whose terminal had ended first, nothing said that the user took it away, or where.
+    /// </summary>
+    public string? DismissedOn { get; init; }
+
+    /// <summary>
+    /// The processes that asked under its <see cref="Key"/> before the one that does now: one that still waits is told that its question
+    /// was replaced, however late it comes. Null when there were none.
+    /// </summary>
+    public IReadOnlyList<string>? AskedBefore { get; init; }
+
+    /// <summary>
     /// When what it says now was posted: a post replaced under its <see cref="Key"/> keeps its id and <see cref="CreatedAt"/>, and what the
     /// user was writing was for the one before. Unlike <see cref="UpdatedAt"/> it stands when the post is read or settled. Null in a file
     /// from before it was kept.
@@ -186,7 +211,7 @@ internal sealed record Post(
         string Said(Post p) => JsonSerializer.Serialize(p with
         {
             From = asked.From, ReadAt = null, ClearedAt = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null, DismissedAt = null,
-            Answer = null, Cwd = null, Repo = null, Routing = null,
+            Answer = null, Cwd = null, Repo = null, Routing = null, AskedBefore = null,
             Surface = p.Surface is null ? null : p.Surface with { Placement = "" },
             Round = p.Round is null ? null : p.Round with
             {

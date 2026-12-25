@@ -364,6 +364,9 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
         var atPrompt = fullTerminal && payload.TryGetProperty("atPrompt", out var ap) && ap.ValueKind == JsonValueKind.True;
         if (atPrompt) args["atPrompt"] = true;
         if (Id(payload, "force") is { } force) args["force"] = force;
+        // The key's number, so the phone may send it again when no answer came (TypedKeys).
+        var numbered = Id(payload, "typist") is { } && payload.TryGetProperty("typed", out var typed) && typed.ValueKind == JsonValueKind.Object;
+        if (numbered) (args["typist"], args["typed"]) = (Id(payload, "typist"), payload.GetProperty("typed"));
 
         if (!await DaemonAppliesDeviceRulesAsync(sessionManagerId, scope, atPrompt)) return;
         var reply = await _pipeline.SendAsync(sessionManagerId, "process.input", args, scope);
@@ -374,10 +377,12 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
             reply = await _pipeline.SendAsync(sessionManagerId, "process.input", args, scope);
             whileHeld = true;
         }
-        if (Refused(reply, scope, "process.input", processId)) return;
+        if (Refused(reply, scope, "process.input", processId, numbered)) return;
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["processId"] = processId, ["written"] = true, ["typedWhileHeld"] = whileHeld,
+            ["typed"] = reply.TryGetResult(out var result) && result.TryGetProperty("typed", out var taken)
+                && taken.ValueKind == JsonValueKind.Object ? (object)taken : null,
         });
     }
 
@@ -471,16 +476,19 @@ internal sealed class ScreenHandler : IMessageHandler, IDisposable
     }
 
     /// <summary>A daemon refusal answered with its words and reason (and the holder a takeover names); true when refused.</summary>
-    private static bool Refused(BridgeReply reply, ReplyScope scope, string rpcMethod, string? processId = null)
+    private static bool Refused(BridgeReply reply, ReplyScope scope, string rpcMethod, string? processId = null, bool numbered = false)
     {
         if (reply.Answered) return true;
         if (!reply.IsRefused) return false;
         var refusal = reply.Refusal!;
-        var reason = BridgeRefusals.DataString(refusal, "reason") ?? BridgeRefusals.DataString(refusal, "code");
+        var reason = BridgeRefusals.DataString(refusal, "reason") ?? BridgeRefusals.DataString(refusal, "code")
+            // Without a code the phone takes it for a lost link and sends the key again.
+            ?? (numbered ? BridgeRefusals.RefusedCode : null);
         var data = new Dictionary<string, object?>(StringComparer.Ordinal);
         if (processId is not null) data["processId"] = processId;
         if (BridgeRefusals.HolderClientId(refusal) is { } holder) data["holderClientId"] = holder;
         if (BridgeRefusals.DataString(refusal, "heldBy") is { } heldBy) data["heldBy"] = heldBy;
+        if (BridgeRefusals.TypedThrough(refusal) is { } through) data["typedThrough"] = through;
         if (BridgeRefusals.DataString(refusal, "state") is { } state) data["state"] = state;
         scope.Error(refusal.Message ?? $"{rpcMethod} failed", reason, data);
         return true;

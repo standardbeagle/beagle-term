@@ -93,11 +93,19 @@ For clients that read a `.mcp.json` file, add this entry:
 }
 ```
 
-The server exposes 83 tools in these groups:
+The server exposes its tools in these groups:
 
 | Group | Tools |
 | --- | --- |
 | Terminals | `terminal_*` |
+| Status | `status_*` |
+| Actions | `action_*` |
+| Serve | `serve_*` |
+| Shells | `shells_list` |
+| Leftovers | `leftover_*` |
+| Machine outlook | `machine_outlook` |
+| Projects | `project_*` |
+| User formats | `user_formats` |
 | Operations, templates, and checks | `run_command`, `operation_*`, `templates_list`, `checks_get`, `check_report` |
 | Notices and interviews | `notice_*`, `interview_*` |
 | Surfaces and widgets | `surface_*`, `note_pin`, `widget_*` |

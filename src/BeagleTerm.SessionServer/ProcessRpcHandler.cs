@@ -13,7 +13,7 @@ namespace BeagleTerm.SessionServer;
 /// Handles process.* RPC methods: run (standalone), spawn, list, kill, input, resize.
 /// process.spawn creates PTY processes owned by a SessionManagerInstance.
 /// </summary>
-internal sealed partial class ProcessRpcHandler : RpcHandlerBase
+internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParticipant
 {
     private static readonly TimeSpan ProcessRunTimeout = TimeSpan.FromSeconds(30);
     private readonly ConcurrentDictionary<string, SessionManagerInstance> _sessionManagers;
@@ -153,7 +153,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     /// <summary>What a linked process's exit is reported with: who it was, what ran, how it ended.</summary>
     internal sealed record ExitReport(
-        string ProcessId, string? PaneId, string Name, string ReportTo, string Command, int? ExitCode, string? Tail, bool NeverRan = false);
+        string ProcessId, string? PaneId, string Name, string ReportTo, string Command, int? ExitCode, string? Tail, bool NeverRan = false)
+    {
+        /// <summary>What it says instead of an exit code: a server stop cut the process off (<see cref="ReportCutOff"/>).</summary>
+        public string? CutOff { get; init; }
+    }
 
     /// <summary>
     /// Set by <see cref="MessageRpcHandler"/>: delivers a linked process's exit to the parent it was
@@ -248,12 +252,49 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         return live;
     }
 
+    /// <summary>
+    /// The terminals over a process, nearest first: the one whose program started it, the one that started that, and so on. Only links
+    /// recorded from a token (<see cref="RecordStarter"/>).
+    /// </summary>
+    internal IReadOnlyList<string> StartersOf(string processId)
+    {
+        var over = new List<string>();
+        for (var at = processId; ; at = over[^1])
+        {
+            if (_startedBy.TryGetValue(at, out var up)) { if (up == processId || over.Contains(up)) return over; over.Add(up); continue; }
+            if (_endedStarters.TryGetValue(at, out var before)) over.AddRange(before.Where(id => id != processId && !over.Contains(id)));
+            return over;
+        }
+    }
+
+    /// <summary>
+    /// Who started a process that has ended: its run can outlive it (an operation that was stopped, and the run it waited for), and is
+    /// still theirs. The last <see cref="MaxEndedStarters"/> are kept.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, IReadOnlyList<string>> _endedStarters = new(StringComparer.Ordinal);
+    private readonly ConcurrentQueue<string> _endedOrder = new();
+    internal const int MaxEndedStarters = 4096;
+
+    /// <summary>
+    /// The agent to tell about what <paramref name="processId"/> runs: itself, or, when no agent is at work in it (an operation that only
+    /// waits for a run), the nearest live agent over it. Itself when there is none.
+    /// </summary>
+    internal string AgentOver(string processId)
+    {
+        bool IsAgent(string id) => TryGetLiveProcess(id, out var p) && p.CurrentActivity(DateTime.UtcNow) is not null && p.DetectedAgent is not null;
+        return IsAgent(processId) ? processId : StartersOf(processId).FirstOrDefault(IsAgent) ?? processId;
+    }
+
     /// <summary>What a terminal that has gone had started goes on under the one that started it.</summary>
     private void PassOnStarted(string processId)
     {
-        if (!_startedBy.TryRemove(processId, out var starter)) return;
+        if (!_startedBy.TryGetValue(processId, out var starter)) return;
+        // Kept, and its children moved, before the link goes: whoever asks meanwhile finds the way up.
+        if (_endedStarters.TryAdd(processId, StartersOf(processId))) _endedOrder.Enqueue(processId);
+        while (_endedStarters.Count > MaxEndedStarters && _endedOrder.TryDequeue(out var oldest)) _endedStarters.TryRemove(oldest, out _);
         foreach (var (child, by) in _startedBy)
             if (by == processId) _startedBy.TryUpdate(child, starter, by);
+        _startedBy.TryRemove(processId, out _);
     }
 
     /// <summary>
@@ -386,6 +427,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.kill", RpcWork.Plumbing, HandleProcessKill);
         Register("process.input", RpcWork.Plumbing, HandleProcessInput);
         Register("process.takeUnread", RpcWork.Plumbing, HandleTakeUnread);
+        Register(TypingMethod, RpcWork.Plumbing, HandleTyping);
         // W5: `device: true` on process.input and msg.send holds a paired phone's typing to the device rules (agent
         // terminals unless fullTerminal, never a secret prompt, never beside a desktop draft). A relay types for a
         // phone only into a daemon that says so: an older one would ignore the flag and take the W1 rules.
@@ -483,6 +525,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 return;
             }
             request = request with { Params = recorded };
+        }
+
+        // Decided before the start is claimed for what it continues: a refused one must not stand in the user's way (Run again).
+        if (ContinueOf(autoContinueAsk) is { } named)
+        {
+            client.TryDeclareWindow(autoContinueAsk);
+            if (Ledger?.Peek(named) is { } record
+                && !record.MayBeTakenBy(client.IsWindow || client.IsReturningWindow || client.IsDaemonSelf, request.GetStringParam("command") ?? "", ArgsOf(request)))
+            {
+                ServerLog.Log($"process.spawn: {client.Id} may not go on as {named}: another command, and not from a window; its record stays");
+                autoContinueAsk = WithoutContinueOf(autoContinueAsk);
+                request = WithoutContinueOf(request);
+            }
         }
 
         // A tile's command is started once, whichever window asks, and however many (TileStarts).
@@ -701,6 +756,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             managed.LaunchCwd = cwd;
             if (!usePty) managed.LaunchEnv = extraEnv;
             managed.RunOnce = request.GetParam("once") is { ValueKind: JsonValueKind.True };
+            managed.Rerun = request.GetParam("rerun") is { ValueKind: JsonValueKind.True };
             managed.EndsWithParent = endWithParent;
             // An operation (op start, run_command) is kept as it was asked, for the daemon's own re-run after a replace.
             if (request.GetStringParam("launch") == "operation") managed.RelaunchSpec = Shutdown.OperationRelaunch.SpecOf(request.Params);
@@ -717,9 +773,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             RecordStarter(managed.Id, CallerIdentity.Of(client, request).ProcessId);
             SetInitialTags(managed.Id, tags);
             WireIndexed(managed);
-            _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
             // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
-            var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id);
+            // Whoever has mail for that one finds this one from here on: with the record gone it would count as gone for good.
+            if (continueOf is not null && Ledger?.Peek(continueOf) is not null) _successors.TryAdd(continueOf, managed.Id);
+            var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id, heldByShell: IsPlainShell(managed));
+            // What its first start asked for still holds, whoever starts it again.
+            if (continued is not null) KeepWhatItsStartAskedFor(managed, continued, request);
+            _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
+            if (continued is { Relaunch: not null } cutOperation) ContinueOperation(managed, cutOperation);
             // Before the read loop starts (it starts after the reply), so the check reads every byte.
             if (Checks?.Start(managed.Id, sessionManagerId, command, args, cwd) is { } check)
                 managed.ObserveOutput(check.Feed);
@@ -762,6 +823,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         repo = ReadRepo(cwd),
                         // Names of the secrets it started with (the tile's key badge). Never values.
                         secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                        secretsWithheld = managed.SecretsWithheld.Count > 0 ? managed.SecretsWithheld : null,
                         // The agent template it was started from, when it was.
                         template = templated?.Name,
                         // The agent slot it took or the tman queue it runs in; absent when neither.
@@ -912,6 +974,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 // B11: a pipes process's turn state (fields only; never waits on a write). Absent for a PTY.
                 turnState = managed.Turns?.Snapshot().ToWire(),
                 secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                secretsWithheld = managed.SecretsWithheld.Count > 0 ? managed.SecretsWithheld : null,
                 @readonly = ReadonlyFlag(managed),
                 ended = FeedEndedFlag(managed),
             });
@@ -1676,6 +1739,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         // Whoever reads a resting chat back has just opened it anew: it goes on from the whole stream, not in place.
         _rests.ReadAnew(processId, client.Id);
+        // Read once the server that cut it off is gone: it may still have written to it.
+        if (Ledger is { } ledger) await ledger.WhenGoneAsync([processId], cancellationToken);
 
         RecoveredTranscript? transcript = null;
         if (_transcripts is { } store)
@@ -1736,7 +1801,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             resume,
             // A pipes chat (/claude) a replace cut off: whether it comes back by itself (ShutdownLedger) — its Resume then
             // names it (continueOf) and the reply to that spawn says what to send to continue.
-            continuable = Ledger?.Peek(processId)?.Wire(),
+            continuable = Ledger?.Wire([processId])?.GetValueOrDefault(processId),
             // A recovered /claude chat's prompt queue, kept for its restart to adopt (absent when none).
             queue = QueueWireOf(processId, live: false),
             // A /claude chat continuing in a terminal (D8), and whether it may come back now.
@@ -1850,6 +1915,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var fullTerminal = request.GetParam("fullTerminal") is { ValueKind: JsonValueKind.True };
         var forced = OwnershipGuard.ParseForce(request) is { } f ? new HashSet<string>(StringComparer.Ordinal) { f } : new HashSet<string>();
         var caller = new InputCaller(client, request, CallerIdentity.Of(client, request).ProcessId, forced, SubjectOf(managed));
+        // A numbered key (process.input {typed}) is written once, in its place, however often its window sends it.
+        using var turn = await BeginTypedAsync(client, request, managed, typist, cancellationToken);
+        if (turn.Answered) return;
         // A /claude chat's Stop and answers are its prompt queue's facts, heard before the CLI can act on them.
         ObserveChatInput(processId, data);
         // atPrompt: a line nobody is watching go in (the phone's "Run a command"), so only at the shell's own prompt.
@@ -1861,8 +1929,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart) with { Typist = typist, Answers = AnswersOf(client, request) },
                 policy, caller, cancellationToken);
         }
-        catch (OperationCanceledException) { return; }
+        catch (OperationCanceledException)
+        {
+            turn.Abandoned();
+            return;
+        }
 
+        turn.Settle(outcome);
         if (outcome.IsOwnershipRefusal)
         {
             await OwnershipGuard.WriteRefusalAsync(client, request, outcome.Holder, outcome.Reason!, cancellationToken);
@@ -1900,8 +1973,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 if (request.IsNotification) return;
                 // The user's window shows the stop itself, and an error there reads as a terminal that lost its keys.
                 if (client.IsLocalWindow && !device)
+                {
                     await client.WriteResponseAsync(request.Id,
-                        new { processId, written = false, reason = InputOutcome.ProgramStopped }, cancellationToken);
+                        new { processId, written = false, reason = InputOutcome.ProgramStopped, typed = turn.Said(managed) }, cancellationToken);
+                    await turn.HeardAsync(managed);
+                }
                 else
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                         "Not sent. This program is stopped and gets no Ctrl+C, Ctrl+\\ or Ctrl+Z until it is resumed",
@@ -1947,8 +2023,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     signalKeysDropped = outcome.SignalKeysDropped ? true : (bool?)null,
                     waitedForDraftMs = draft.Held ? (long?)draft.Waited.TotalMilliseconds : null,
                     draftExpired = draft.Expired ? true : (bool?)null,
+                    typed = turn.Said(managed),
                 },
                 cancellationToken);
+            await turn.HeardAsync(managed);
         }
     }
 
@@ -2332,6 +2410,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     // Absent for a PTY.
                     turnState = managed.Turns?.Snapshot().ToWire(),
                     secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                    secretsWithheld = managed.SecretsWithheld.Count > 0 ? managed.SecretsWithheld : null,
                     // A /claude chat's prompt queue (§6.1), as it stands. Later changes arrive as process.queue.
                     queue = IsClaudeChat(managed) ? QueueWireOf(processId, live: true) : null,
                     // A /claude chat handing over to a terminal (D8) while its CLI still ends.
@@ -2751,4 +2830,16 @@ internal static class InputRefusalCodes
 
     /// <summary>The program is stopped (Ctrl+Z) and gets no Ctrl+C, Ctrl+\ or Ctrl+Z until it is resumed; nothing was written.</summary>
     public const string ProgramStopped = "program-stopped";
+
+    /// <summary>A numbered key (<see cref="TypedKeys"/>) ahead of one that never arrived; nothing was written.</summary>
+    public const string TypedGap = "typed-gap";
+
+    /// <summary>A numbered key of a run its window has given up; nothing was written.</summary>
+    public const string TypedClosed = "typed-closed";
+
+    /// <summary>A key sent again, and no record says whether the first one was written. This one was not.</summary>
+    public const string TypedUnknown = "typed-unknown";
+
+    /// <summary>A key that waited, and the program it was meant for is no longer in front, or asks something now; nothing was written.</summary>
+    public const string TypedElsewhere = "typed-elsewhere";
 }

@@ -1,0 +1,90 @@
+// UNPROTECTED VARIANT of ../typed-shown.kdl, for evidence only: the window is told after the output that shows the letter, so it has it twice for a moment.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// Claude Code on a computer short of CPU: the terminal has a key at once, and the program reads it and redraws its box much
+// later. Until then the window shows its own copy of the letter behind the box. So "the terminal has it" is not "the user sees
+// it" (TypedEcho.cs, TypedEchoWatch.cs): the window is told only when the box holds the letter, and before it gets the output
+// that shows it.
+//
+// Two letters, a and then b. The program may read one or both, and may redraw at any point without having taken them in: its
+// spinner turns while the letters wait.
+//
+// Safety: a letter is never gone from the window before the box has it (`never-gone`) and never there twice (`never-twice`).
+// The unprotected variants, for which statewalk check finds the fault: typed-shown-receipt (the terminal's receipt counts as
+// shown) and typed-shown-late-word (the window is told after the output).
+//
+// Not here: what happens as time passes (a key the program ignores is given up after a while) is TypedEchoTests.
+// Driven: the watch of a terminal over the session server's own screen, on which the driver draws the box. Its clock stands.
+model "unprotected-typed-shown-late-word"
+fixture "claude-reads-late"
+
+actor "user" role="user"
+actor "program" role="host"
+
+machine "First" {
+    state "NotTyped" initial=#true terminal=#true observe="no a"
+    state "Taken" observe="the terminal has a, the program has not read it; the window shows its own copy"
+    state "Read" observe="the program has read a and not drawn it; the window shows its own copy"
+    state "Shown" terminal=#true observe="a is in the program's box, and only there"
+    state "Gone" terminal=#true observe="the window shows no a, and the box has none yet"
+    state "Twice" terminal=#true observe="the window shows its copy beside the program's"
+    instance "a"
+
+    action "typeA" environment=#true description="the user types a" {
+        move from="NotTyped" to="Taken"
+        roles "user"
+    }
+    action "readA" environment=#true description="the program reads what there is" {
+        move from="Taken" to="Read"
+        roles "host"
+        effect instance="b" from="Taken" to="Read"
+    }
+    action "readOnlyA" environment=#true description="it reads a and leaves b" {
+        move from="Taken" to="Read"
+        roles "host"
+        requires "b is Taken" bound=#true
+    }
+    action "drawA" environment=#true description="it draws its box with all it has read" {
+        move from="Read" to="Twice"
+        roles "host"
+        effect instance="b" from="Read" to="Twice"
+    }
+}
+
+machine "Second" {
+    state "NotTyped" initial=#true terminal=#true observe="no b"
+    state "Taken" observe="the terminal has b, the program has not read it"
+    state "Read" observe="the program has read b and not drawn it"
+    state "Shown" terminal=#true observe="b is in the program's box, and only there"
+    state "Gone" terminal=#true observe="the window shows no b, and the box has none yet"
+    state "Twice" terminal=#true observe="the window shows its copy beside the program's"
+    instance "b"
+
+    action "typeB" environment=#true description="the user types b" {
+        move from="NotTyped" to="Taken"
+        roles "user"
+        requires "a is Taken or a is Read or a is Shown" bound=#true
+    }
+    action "readB" environment=#true description="the program reads b" {
+        move from="Taken" to="Read"
+        roles "host"
+        requires "a is Read or a is Shown" bound=#true
+    }
+    action "drawB" environment=#true description="it draws its box again" {
+        move from="Read" to="Twice"
+        roles "host"
+        requires "a is Shown" bound=#true
+    }
+}
+
+machine "Spinner" {
+    state "Turning" initial=#true terminal=#true observe="the program redraws all it had"
+    instance "spinner"
+
+    action "turn" environment=#true description="the whole picture again, with the box as it was" {
+        move from="Turning" to="Turning"
+        roles "host"
+    }
+}
+
+invariant "never-gone" "count(First, Gone) == 0 and count(Second, Gone) == 0"
+invariant "never-twice" "count(First, Twice) == 0 and count(Second, Twice) == 0"

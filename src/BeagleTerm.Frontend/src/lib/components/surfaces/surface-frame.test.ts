@@ -56,6 +56,13 @@ describe('readFrameMessage here', () => {
   });
 });
 
+describe('readFrameMessage pressed', () => {
+  it('takes a press only with the time since it was made', () => {
+    expect(readFrameMessage({ beagle: 1, type: 'pressed', age: 12.5 })).toEqual({ type: 'pressed', age: 12.5 });
+    for (const age of [undefined, -1, NaN, '5']) expect(readFrameMessage({ beagle: 1, type: 'pressed', age })).toBeNull();
+  });
+});
+
 describe('readFrameMessage scroll', () => {
   it('takes a finite, non-negative scroll position only', () => {
     expect(readFrameMessage({ beagle: 1, type: 'scroll', top: 120 })).toEqual({ type: 'scroll', top: 120 });

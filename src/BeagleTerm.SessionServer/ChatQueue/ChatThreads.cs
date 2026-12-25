@@ -146,11 +146,11 @@ internal sealed class ChatThreadStore(TranscriptStore store)
 
     public Task SaveAsync(string chatId, IReadOnlyList<ChatThread> threads)
         => threads.Count == 0
-            ? store.DeleteAsync(Kind, chatId)
+            ? DeleteAsync(chatId)
             : store.ResetAsync(Kind, chatId, new TranscriptHeader { DaemonInstanceId = SessionServer.InstanceId },
-                threads.Select(t => t.ToLine()).ToList());
+                threads.Select(t => t.ToLine()).ToList(), callerTriesAgain: true);
 
-    public Task DeleteAsync(string chatId, CancellationToken ct = default) => store.DeleteAsync(Kind, chatId, ct);
+    public Task DeleteAsync(string chatId, CancellationToken ct = default) => store.DeleteAsync(Kind, chatId, ct, callerTriesAgain: true);
 
     public IEnumerable<(string ChatId, List<ChatThread> Threads)> LoadAll()
         => store.LoadAll(Kind).Where(t => !string.IsNullOrEmpty(t.Header.Key))

@@ -1,0 +1,70 @@
+// UNPROTECTED VARIANT of ../notice-press-is-said.kdl, for evidence only: an accepted press changes nothing on the notice.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A press on a button of a notice whose question the daemon asked itself (a project config's trust): what the user sees of it.
+//
+// The daemon carries the press out first (ProjectConfigService.Answer) and records it after that, with what came of it in words
+// (PostPressed.Said). The button answers at once (Sending). An accepted press is said on the notice for a moment, then the notice goes by
+// itself; × closes it at any time. A press that saved nothing is refused with the reason: the question stands with its buttons.
+//
+// It used to be recorded first, whatever came of it, and nothing on the notice said so: the user pressed again (`Silent` below, which
+// the protected notice never reaches), or was told nothing when the answer had not been saved.
+//
+// Safety: an accepted press is never without a word (`an-accepted-press-is-said`), and a press is never said to be done when nothing was
+// saved (`said-only-when-saved`).
+//
+// Check and TLC only: the notice is the window's own state, which the daemon's driver does not host. The window's half is driven by
+// NoticeColumn.mounted.test.ts, the daemon's by ProjectConfigTests, both together in a real window by notice-press.spec.ts.
+model "unprotected-notice-press-is-said"
+
+actor "user" role="user"
+
+machine "Notice" {
+    state "Asking" initial=#true terminal=#true observe="the question with its buttons"
+    state "Sending" observe="the button pressed says Sending, none can be pressed"
+    state "Said" observe="what was saved, in words, for a moment"
+    state "Refused" terminal=#true observe="the reason, and the buttons"
+    state "Silent" terminal=#true observe="as before the press: nothing says that it was accepted"
+    state "Closed" terminal=#true observe="no notice"
+    instance "n"
+
+    action "presses" description="the user presses Trust or Ignore" {
+        move from="Asking" to="Sending"
+        move from="Refused" to="Sending"
+        roles "user"
+    }
+    action "accepted" environment=#true description="the daemon saved the answer and says so" {
+        move from="Sending" to="Silent"
+        roles "user"
+        requires "a is Unsaved" bound=#true
+        effect instance="a" from="Unsaved" to="Saved"
+    }
+    action "acceptedAgain" environment=#true description="the same, for an answer that is saved already" {
+        move from="Sending" to="Silent"
+        roles "user"
+        requires "a is Saved" bound=#true
+    }
+    action "notSaved" environment=#true description="the files changed, could not be read, or the disk is full: nothing is saved" {
+        move from="Sending" to="Refused"
+        roles "user"
+    }
+    action "goesByItself" environment=#true description="it was said long enough" {
+        move from="Said" to="Closed"
+        roles "user"
+    }
+    action "closes" description="× or Esc" {
+        move from="Asking" to="Closed"
+        move from="Sending" to="Closed"
+        move from="Said" to="Closed"
+        move from="Refused" to="Closed"
+        roles "user"
+    }
+}
+
+machine "Answer" {
+    state "Unsaved" initial=#true terminal=#true observe="the daemon has no answer"
+    state "Saved" terminal=#true observe="project-trust.json has the answer"
+    instance "a"
+}
+
+invariant "an-accepted-press-is-said" "not (n is Silent)"
+invariant "said-only-when-saved" "not (n is Said and a is Unsaved)"

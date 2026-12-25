@@ -40,7 +40,7 @@ public sealed partial class SessionServer
     /// <summary>Not tried again: what a file refuses now it refuses in half a minute too.</summary>
     private const string SaveStage = "save";
     private const string BacklogNotSaved = "the backlog could not be saved";
-    private const string UpgradingMessage = "This host's session server is handing over to a newer one and did not do this; ask again in a few seconds";
+    internal const string UpgradingMessage = "This host's session server is handing over to a newer one and did not do this; ask again in a few seconds";
 
     /// <summary>Test seam: the gate requests wait at during a hand-over.</summary>
     internal HandoverGate HandoverGateForTests => _handoverGate;
@@ -68,6 +68,8 @@ public sealed partial class SessionServer
         for (var attempt = 1; ; attempt++)
         {
             var outcome = await UpgradeCoreAsync(startAdopter, ct).ConfigureAwait(false);
+            if (!outcome.Upgraded && outcome.Stage == SaveStage) RefusedOverSave(outcome.Reason);
+            else _saveRefusal = null; // not over a save: the next such refusal is a first one again
             if (outcome.Upgraded || outcome.Stage != RequestsStage || attempt == MaxRequestTries) return outcome;
             var waiting = System.Diagnostics.Stopwatch.StartNew();
             if ((await Task.WhenAll(_handoverGate.OverdueDoneAsync(left), BacklogSettledAsync(left)).WaitAsync(ct).ConfigureAwait(false)).Contains(false))
@@ -78,6 +80,33 @@ public sealed partial class SessionServer
             left = waiting.Elapsed < left ? left - waiting.Elapsed : TimeSpan.Zero;
             ServerLog.Log($"live-upgrade: what was under way has ended; trying again ({attempt + 1} of {MaxRequestTries})");
         }
+    }
+
+    // ---- what could not be saved ----
+
+    /// <summary>The last upgrade refused because a file could not be saved: its words, and until when no other is worth trying.</summary>
+    private sealed record SaveRefusal(string Why, long Until, int Count);
+    private volatile SaveRefusal? _saveRefusal;
+
+    /// <summary>Test seam: the clock <see cref="SaveRefusal.Until"/> is read against.</summary>
+    internal Func<long> TicksForTests { get; set; } = static () => Environment.TickCount64;
+
+    /// <summary>A minute, then twice as long each time, up to half an hour: not every file can say when it works again.</summary>
+    private void RefusedOverSave(string? why)
+    {
+        var count = (_saveRefusal?.Count ?? 0) + 1;
+        _saveRefusal = new(why ?? "a file could not be saved", TicksForTests() + (long)TimeSpan.FromMinutes(Math.Min(30, 1 << Math.Min(count - 1, 5))).TotalMilliseconds, count);
+    }
+
+    /// <summary>
+    /// Why an upgrade would be refused over a save now, for the user, or null. Whoever wants one waits for this to go and then tries
+    /// again (<c>AutoLiveUpgrade</c>), so that a disk that is full for hours delays an upgrade and does not end it.
+    /// </summary>
+    internal string? NotSavedForUpgrade()
+    {
+        foreach (var participant in HandoverParticipants())
+            if (participant.NotSaved(TimeSpan.Zero) is { } why) return why;
+        return _saveRefusal is { } refused && TicksForTests() < refused.Until ? refused.Why : null;
     }
 
     // ---- the backlog, which acts without being asked ----

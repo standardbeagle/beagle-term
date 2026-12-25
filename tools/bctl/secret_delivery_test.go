@@ -32,12 +32,20 @@ func TestSecretDeliverySendsNamesOnly_AndSaysWhatChanged(t *testing.T) {
 }
 
 func TestSecretDeliveryRefusesABadLineBeforeAsking(t *testing.T) {
-	for _, args := range [][]string{nil, {"on-request"}, {"A_KEY"}, {"sometimes", "A_KEY"}, {"auto", "--all"}} {
+	for _, args := range [][]string{nil, {"agents", "A_KEY"}, {"on-request"}, {"A_KEY"}, {"sometimes", "A_KEY"}, {"auto", "--all"}} {
 		d := deliveryDaemon(`{"hasVault":true}`, `{}`)
 		var out, errOut bytes.Buffer
 		if code := runSecret(d, "delivery", args, nil, &out, &errOut); code != 1 || len(d.calls) != 0 {
 			t.Fatalf("%v: exit %d, calls %v", args, code, d.calls)
 		}
+	}
+}
+
+func TestSecretDeliveryCanAllowAgentsToo(t *testing.T) {
+	d := deliveryDaemon(`{"hasVault":true}`, `{"changed":["A_KEY"],"unchanged":[]}`)
+	var out, errOut bytes.Buffer
+	if code := runSecret(d, "delivery", []string{"auto-agents", "A_KEY"}, nil, &out, &errOut); code != 0 || !strings.Contains(out.String(), "A_KEY is now auto-agents") {
+		t.Fatalf("exit %d, out %q", code, out.String())
 	}
 }
 

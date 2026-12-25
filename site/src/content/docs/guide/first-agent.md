@@ -19,12 +19,12 @@ To choose the default agent for bare `/acp`, set `BEAGLE_ACP_COMMAND`.
 
 ## Start a chat with `/claude` or `/acp`
 
-Type a slash command in a local tab, a `/wsl` tab, or an SSH workspace opened with `/workspace user@host`. Raw `/ssh` and `/docker` connections have no session server, so they cannot hold a chat.
+Type a slash command in a local tab, a `/wsl` tab, or an SSH workspace opened with `/workspace user@host`. Raw `/ssh` and `/docker` connections put no session server on the remote host, so they cannot hold a chat.
 
 | Command | What it opens |
 | --- | --- |
 | `/claude [prompt]` | Claude Code CLI driven over its streaming JSON protocol. |
-| `/acp [agent]` | An Agent Client Protocol agent. Built in: `/acp copilot` (GitHub Copilot CLI), `/acp agy` (Antigravity), `/acp opencode`, `/acp codex` (through `codex-acp`), `/acp cursor` (Cursor CLI); any other ACP command runs as written. Bare `/acp` uses `BEAGLE_ACP_COMMAND`, else `opencode`. |
+| `/acp [agent]` | An Agent Client Protocol agent. Built in: `/acp copilot` (GitHub Copilot CLI), `/acp agy` (Antigravity), `/acp opencode`, `/acp codex` (through `codex-acp`), `/acp cursor` (Cursor CLI); any other ACP command runs as written. Bare `/acp` runs `BEAGLE_ACP_COMMAND` when set. Otherwise it opens an agent picker with this project's last agent preselected (else `opencode`); nothing starts until you choose. |
 
 For example, open a repository tab and run:
 
@@ -32,7 +32,7 @@ For example, open a repository tab and run:
 /claude List the build scripts in this repo and explain what each one does.
 ```
 
-All three open the same chat panel, with inline tool calls and permission prompts. A read-only task like this one may finish without asking permission; if it does, go on to [closing the window](#close-the-window-and-reattach-to-the-agent).
+Both open the same chat panel, with inline tool calls and permission prompts. A read-only task like this one may finish without asking permission; if it does, go on to [closing the window](#close-the-window-and-reattach-to-the-agent).
 
 ## Alternative: run the CLI at a shell prompt
 
@@ -59,7 +59,7 @@ When the agent asks to run a tool or edit a file, a permission prompt appears in
 
 If you switch to another desktop or park the process in the dock (`Ctrl+Shift+D`), BeagleTerm surfaces the prompt without interrupting where you are typing:
 
-- In the dock, the card's activity ring shows `needs-input` (**Waiting for you**).
+- In the dock, the card's activity ring shows `needs-input` (**Needs you**).
 - The desktop tab lights up if another tab is active. If the window lacks focus, an operating-system notification fires too.
 - The [**Inbox**](../inbox/) in the left sidebar lists the item under **Needs you**, with **Open** (for chats) or **Go to terminal** (for terminal CLIs). Press `Ctrl+Alt+J` to jump straight to the next item that needs you.
 
@@ -76,7 +76,7 @@ The chat reattaches with its buffered output replayed and the agent still runnin
 
 ### What stops the agent
 
-- **Closing the chat** with its close button stops the agent process.
+- **Closing the chat** with its close button docks the chat and leaves the agent running. To stop the agent, press `Ctrl+C` twice within 1.5 seconds while the chat is idle, the input is empty, and no text is selected. You can also use **Shut down** on the dock card or shut down the desktop.
 - **A session-server restart** stops running processes. The chat reopens read-only with its saved transcript.
 - **Resume or Start over:** after a restart the button reads **Resume** when the conversation can continue (Claude Code and ACP agents that advertise `loadSession`) and **Start over** otherwise. If the provider refuses to resume, BeagleTerm starts a fresh session instead.
 

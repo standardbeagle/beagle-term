@@ -75,6 +75,9 @@ foreach ($required in @($appBin, 'wwwroot/index.html', 'wwwroot/mobile.html', 'w
 # way they outlive a daemon upgrade. Absent, every terminal is spawned directly and an upgrade ends them all
 # (recorded in the shutdown ledger) — a quiet regression nothing else would catch.
 if ($Rid -like 'win-*') {
+    foreach ($required in @('psbash/PsBash.psd1', 'psbash/PsBash.psm1', 'psbash/PsBash.Cmdlets.dll', 'psbash/psbash-core.id')) {
+        if (-not (Test-Path (Join-Path $Path $required))) { $problems += "missing $required (the bash commands would be unpacked to %TEMP%, where company rules block scripts)" }
+    }
     foreach ($required in @('ptyhost/BeagleTerm.PtyHost.dll', 'ptyhost/BeagleTerm.PtyHost.runtimeconfig.json', 'ptyhost/BeagleTerm.PtyHost.deps.json')) {
         if (-not (Test-Path (Join-Path $Path $required))) { $problems += "missing $required (the PTY host: terminals would not survive a session server upgrade)" }
     }
@@ -331,10 +334,13 @@ if ($SkipSmoke) {
         $script = Join-Path ([System.IO.Path]::GetTempPath()) "beagle-verify-$([guid]::NewGuid().ToString('N')).ps1"
         try {
             # Computed, so the marker cannot appear by echoing the script's own text.
-            Set-Content -Path $script -Value "'beagle-smoke-' + (20 + 22)"
+            Set-Content -Path $script -Value @("'beagle-smoke-' + (20 + 22)", "'bash-commands-from=' + (Get-Command Invoke-BashLs -ErrorAction SilentlyContinue).DLL")
             $run = Invoke-PackagedServer @('--run', $script) 180
             if ($run.ExitCode -ne 0 -or $run.Out -notmatch 'beagle-smoke-42') {
                 $problems += "packaged session server cannot run PowerShell (--run: exit $($run.ExitCode)): $(($run.Err + $run.Out).Trim())"
+            } elseif ($Rid -like 'win-*' -and -not $run.Out.Contains("bash-commands-from=$(Join-Path $Path 'psbash')", [StringComparison]::OrdinalIgnoreCase)) {
+                # The files can be there and not used: a stamp from another ps-bash build, for one.
+                $problems += "the bash commands do not come from the package's psbash folder: $($run.Out.Trim())"
             } else {
                 $smoke = 'session server started and ran PowerShell'
             }

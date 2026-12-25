@@ -125,7 +125,8 @@ export interface Post {
    * an act not by being opened, only by the user's "Mark read" or "Clear". A daemon from before it said so: read.
    */
   cleared: boolean;
-  pressed: { actionId: string; at: string } | null;
+  /** `said`: what came of the press, in the daemon's words, where it asked the question itself. */
+  pressed: { actionId: string; at: string; said?: string } | null;
   /**
    * What it asked for no longer applies, and why — the daemon's verdict (`InboxRule`): `pressed` (an action
    * was pressed), `answered` (the user typed into, or answered, its terminal after it was posted),
@@ -265,7 +266,7 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     postedAt: str(r.postedAt) ?? str(r.createdAt) ?? '',
     readAt: str(r.readAt),
     cleared: typeof r.cleared === 'boolean' ? r.cleared : typeof r.readAt === 'string',
-    pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '' } : null,
+    pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '', ...(str(pressed.said) ? { said: str(pressed.said)! } : {}) } : null,
     resolved: resolved && typeof resolved.reason === 'string'
       ? { reason: resolved.reason, at: str(resolved.at) ?? '', ...(clientKindOf(resolved.on) ? { on: clientKindOf(resolved.on)! } : {}) }
       : null,

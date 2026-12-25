@@ -25,6 +25,8 @@ internal sealed class FleetOveruseHost(
         catch (Exception) { return ActivityClassifier.Unknown; }
     }
 
+    public string AgentOver(string processId) => processes.AgentOver(processId);
+
     public async Task<bool> SendAsync(string processId, string text, bool typed, CancellationToken ct) =>
         (await messages.SendFromDaemonAsync(processId, FleetOveruse.SenderName, text, typed, ct).ConfigureAwait(false)).Delivered;
 
@@ -80,7 +82,7 @@ internal sealed class FleetOveruseHost(
         var how = "provenance:" + answer.Method;
         var name = t.Name ?? t.Agent;
         if (processes.TryGetLiveProcess(t.ProcessId, out _)) return new OveruseTrace(true, t.ProcessId, null, name, how);
-        return t.HostKey is { } hk ? new OveruseTrace(false, t.ProcessId, hk, name, how) : null;
+        return t.HostKey is { } hk ? new OveruseTrace(false, t.AgentOver ?? t.ProcessId, hk, name, how) : null;
     }
 
     public async Task<TmanRunRecord?> EndOfAsync(string machine, string runId, CancellationToken ct)

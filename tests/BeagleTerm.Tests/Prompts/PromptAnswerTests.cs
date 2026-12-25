@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
@@ -21,25 +22,36 @@ public sealed class PromptAnswerTests : IDisposable
     private const string Rule = "────────────────────────────────────────";
 
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
-    private readonly ProcessRpcHandler _processes;
+    private ProcessRpcHandler _processes;
     private readonly Program _program = new();
-    private readonly ManagedProcess _term;
+    private ManagedProcess _term;
     private readonly (ServerClient Client, WireCapture Wire) _window;
     private long _id;
-    private FakeTimeProvider? _clock;
+    /// <summary>
+    /// Time passes only in <see cref="RunUntilAsync"/> and while a press is answered, and not while the daemon has yet to read what
+    /// the program drew. A slow machine therefore never uses up the time the daemon gives the program.
+    /// </summary>
+    private readonly FakeTimeProvider _clock = new(DateTimeOffset.UtcNow);
 
     public PromptAnswerTests()
     {
-        _processes = new ProcessRpcHandler(new(), _clients);
         _window = Client(window: true);
-        _term = new ManagedProcess(new ProcessModel
-        {
-            Id = "p-ask-" + Guid.NewGuid().ToString("N")[..8], SessionManagerId = "sm-ask", Kind = ProcessKind.Pty, Command = "claude",
-            Name = "claude", StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
-        }, _program, onExited: null, hasScreen: true) { ProcessTable = () => [] };
+        (_processes, _term) = Daemon("p-ask-" + Guid.NewGuid().ToString("N")[..8]);
         _term.AttachAndStartReading(null);
         _processes.SeedProcessForTest(_term);
     }
+
+    /// <summary>One daemon and its half of the program's terminal, which it does not read yet.</summary>
+    private (ProcessRpcHandler, ManagedProcess) Daemon(string id, string command = "claude") =>
+        (new ProcessRpcHandler(new(), _clients) { ActivityClock = _clock }, new ManagedProcess(new ProcessModel
+        {
+            Id = id, SessionManagerId = "sm-ask", Kind = ProcessKind.Pty, Command = command,
+            Name = "claude", StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+        }, _program, onExited: null, hasScreen: true)
+        {
+            ProcessTable = () => command == "claude" ? [] : [new(Program.ShellPid, 1, command, []), new(Program.ShellPid + 1, Program.ShellPid, "claude", [])],
+            StatusClock = _clock,
+        });
 
     public void Dispose() => _term.Dispose();
 
@@ -51,9 +63,6 @@ public sealed class PromptAnswerTests : IDisposable
         return made;
     }
 
-    /// <summary>From here on time passes only in <see cref="RunUntilAsync"/> and while a press is answered.</summary>
-    private void OnTestClock() => _processes.ActivityClock = _term.StatusClock = _clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
-
     /// <summary>
     /// Lets the test clock run in small steps until <paramref name="done"/>; it stands still again once that holds. A question is
     /// only read when its terminal has been quiet for a moment, so waiting for one takes time too.
@@ -61,7 +70,7 @@ public sealed class PromptAnswerTests : IDisposable
     private Task RunUntilAsync(Func<bool> done) => UntilAsync(() =>
     {
         if (done()) return true;
-        _clock?.Advance(TimeSpan.FromMilliseconds(20));
+        if (_program.DrawnIsRead) _clock.Advance(TimeSpan.FromMilliseconds(20));
         return false;
     });
 
@@ -99,8 +108,8 @@ public sealed class PromptAnswerTests : IDisposable
         var id = Interlocked.Increment(ref _id);
         var handled = _processes.HandleAsync("process.answerPrompt", by ?? _window.Client,
             new JsonRpcRequest((int)id, "process.answerPrompt", JsonSerializer.SerializeToElement(args)), CancellationToken.None);
-        if (_clock is not null) await RunUntilAsync(() => handled.IsCompleted);
-        await handled.WaitAsync(Bound);
+        await RunUntilAsync(() => handled.IsCompleted);
+        await handled;
         return await (wire ?? _window.Wire).ReplyAsync(id, Bound);
     }
 
@@ -165,7 +174,6 @@ public sealed class PromptAnswerTests : IDisposable
     [Fact]
     public async Task TheSameWordsAskedAgain_AreANewQuestion()
     {
-        OnTestClock();
         var first = await AskAsync();
         Assert.Null(await PressAsync(first, "Yes"));
         await RunUntilAsync(() => _term.AnsweredPrompt!.Left);
@@ -183,7 +191,7 @@ public sealed class PromptAnswerTests : IDisposable
     {
         var drawn = await AskAsync();
         _term.WriteInput(Convert.ToBase64String("\u001b[B"u8), fromUser: true);
-        await UntilAsync(() => Shown() is { } now && now.Id != drawn.Id);
+        await RunUntilAsync(() => Shown() is { } now && now.Id != drawn.Id);
         Assert.Equal("changed", await PressAsync(drawn, "Yes"));
         Assert.Empty(_program.Heard);
     }
@@ -220,6 +228,119 @@ public sealed class PromptAnswerTests : IDisposable
         Assert.DoesNotContain("\r", _program.Typed);
     }
 
+    /// <summary>
+    /// The program was busy and has not read the arrow of the refused press. An Enter typed now would be read after that arrow and
+    /// take the choice below the one the user pressed.
+    /// </summary>
+    [Fact]
+    public async Task APressBesideAnArrowTheProgramHasNotRead_NeverChoosesAnother()
+    {
+        _program.Busy = true;
+        Assert.Equal("not-moved", await PressAsync(await AskAsync(), "No"));
+        var second = await PressAsync(Shown()!, "Yes");
+        _program.ReadsItsKeys();
+        Assert.Empty(_program.Heard);
+        Assert.Equal("not-moved", second);
+
+        await RunUntilAsync(() => _term.UnseenArrow is null);
+        Assert.Null(await PressAsync(Shown()!, "Yes"));
+        Assert.Equal([("make release", "Yes")], _program.Heard);
+        Assert.Equal("\u001b[B\u001b[A\r", _program.Typed);
+    }
+
+    /// <summary>
+    /// A resize takes the question off the screen, but the program has not read its arrow; what it printed while the question was
+    /// up (<paramref name="printedBefore"/>) does not say otherwise.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AResize_DoesNotMakeAnUnreadArrowRead(bool printedBefore)
+    {
+        _program.Busy = true;
+        Assert.Equal("not-moved", await PressAsync(await AskAsync(), "No"));
+        if (printedBefore)
+        {
+            _program.DrawAgain();
+            await PassAsync();
+        }
+        _term.Resize(100, 4);
+        Assert.False(OnScreen());
+        await PassAsync();
+        Assert.NotNull(_term.UnseenArrow);
+    }
+
+    /// <summary>Longer than a question must be away for the daemon to believe that it has gone.</summary>
+    private Task PassAsync()
+    {
+        var later = _clock.GetUtcNow() + 3 * ProcessRpcHandler.PromptAwayFor;
+        return RunUntilAsync(() => _clock.GetUtcNow() >= later);
+    }
+
+    /// <summary>The next daemon may already have its copy of the terminal: a key from this one would be a key it does not know of.</summary>
+    [Fact]
+    public async Task APressWhileTheTerminalIsHandedOver_TypesNothing()
+    {
+        var prompt = await AskAsync();
+        Assert.True(await _term.FreezeAsync(Bound));
+        Assert.Equal("upgrading", await PressAsync(prompt, "No"));
+        Assert.Equal("upgrading", await PressAsync(prompt, "Yes"));
+        Assert.Equal("", _program.Typed);
+
+        await _term.ThawAsync(); // the upgrade failed
+        Assert.Null(await PressAsync(prompt, "Yes"));
+        Assert.Equal([("make release", "Yes")], _program.Heard);
+    }
+
+    /// <summary>
+    /// The next daemon knows of the arrow, also when claude runs under a shell (<paramref name="command"/>): it finds out which
+    /// agent runs there only when somebody asks, and until then reads no question on a screen that shows one.
+    /// </summary>
+    [Theory]
+    [InlineData("claude")]
+    [InlineData("bash")]
+    public async Task ALiveUpgrade_HandsAnUnreadArrowOver(string command)
+    {
+        _program.Busy = true;
+        Assert.Equal("not-moved", await PressAsync(await AskAsync(), "No"));
+        _program.DrawAgain(); // printed after the arrow, which it still has not read
+        await PassAsync();
+
+        Assert.True(await _term.FreezeAsync(Bound));
+        var handed = JsonSerializer.Deserialize<HandedProcess>(JsonSerializer.Serialize(
+            _processes.DescribeForHandover(_term, 0, -1, screen: null), HandoverManifest.Json), HandoverManifest.Json)!;
+        var (donor, was) = (_processes, _term);
+        (_processes, _term) = Daemon(was.Id, command);
+        _term.RestoreActivity(handed.Activity, _clock.GetUtcNow().UtcDateTime);
+        _processes.AdoptHandedOver(_term, handed);
+        donor.ForgetHandedOver(was);
+
+        _program.DrawAgain();
+        await PassAsync();
+        Assert.NotNull(_term.UnseenArrow);
+        await RunUntilAsync(() => Shown() is not null);
+        Assert.Equal("not-moved", await PressAsync(Shown()!, "Yes"));
+        Assert.Empty(_program.Heard);
+
+        // The new daemon sees by itself that the arrow was read.
+        _program.ReadsItsKeys();
+        await RunUntilAsync(() => _term.UnseenArrow is null);
+        Assert.Null(await PressAsync(Shown()!, "Yes"));
+        Assert.Equal([("make release", "Yes")], _program.Heard);
+    }
+
+    /// <summary>The user answered in the terminal after a refused press; later the program asks in the same words.</summary>
+    [Fact]
+    public async Task AQuestionAskedAgain_AfterAnArrowWithoutEffect_CanBeAnswered()
+    {
+        _program.IgnoresArrows = true;
+        Assert.Equal("not-moved", await PressAsync(await AskAsync(), "No"));
+        _program.Rest();
+        await RunUntilAsync(() => _term.UnseenArrow is null);
+        Assert.Null(await PressAsync(await AskAsync(), "Yes"));
+        Assert.Equal([("make release", "Yes")], _program.Heard);
+    }
+
     [Fact]
     public async Task AQuestionThatChangesUnderTheArrows_IsNeverSentEnter()
     {
@@ -233,7 +354,6 @@ public sealed class PromptAnswerTests : IDisposable
     [Fact]
     public async Task AQuestionThatStaysUpAfterItsAnswer_IsNotOfferedAgain()
     {
-        OnTestClock();
         _program.StaysUp = true;
         var prompt = await AskAsync();
         var reply = await SendAsync(new { processId = _term.Id, promptId = prompt.Id, choice = 0, label = "Yes" });
@@ -253,7 +373,6 @@ public sealed class PromptAnswerTests : IDisposable
     [InlineData(Rule + "\r\n Bash command\r\n   make release\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n")]
     public async Task AnAnsweredQuestion_IsNotOfferedAgain_WhenItsScreenFlickers(string frame)
     {
-        OnTestClock();
         _program.StaysUp = true;
         var prompt = await AskAsync();
         Assert.Null(await PressAsync(prompt, "Yes"));
@@ -267,7 +386,7 @@ public sealed class PromptAnswerTests : IDisposable
         _program.DrawAgain();
         await UntilAsync(OnScreen);
         await RunUntilAsync(() => answered.AwaySince == 0);
-        var later = _clock!.GetUtcNow() + 3 * ProcessRpcHandler.PromptAwayFor;
+        var later = _clock.GetUtcNow() + 3 * ProcessRpcHandler.PromptAwayFor;
         await RunUntilAsync(() => _clock.GetUtcNow() >= later);
         Assert.False(answered.Left);
         await RunUntilAsync(() => _term.CurrentActivity(_clock.GetUtcNow().UtcDateTime)?.State == ActivityClassifier.NeedsInput);
@@ -283,7 +402,6 @@ public sealed class PromptAnswerTests : IDisposable
     [Fact]
     public async Task TheSameQuestionAskedAgain_IsOffered_ThoughNobodyLookedMeanwhile()
     {
-        OnTestClock();
         _program.StaysUp = true;
         var first = await AskAsync();
         Assert.Null(await PressAsync(first, "Yes"));
@@ -308,12 +426,18 @@ public sealed class PromptAnswerTests : IDisposable
         private string[] _choices = [];
         private int _highlighted;
         private volatile bool _ended;
+        private readonly List<string> _unread = [];
+        private long _drawn, _taken, _read;
 
         public bool AppCursor { get; set; }
         public bool IsTrust { get; set; }
         public bool IgnoresArrows { get; set; }
         public bool StaysUp { get; set; }
         public string? AsksOnArrow { get; set; }
+        /// <summary>It leaves its keys unread until <see cref="ReadsItsKeys"/>.</summary>
+        public bool Busy { get; set; }
+        /// <summary>The daemon came back for more after the last thing drawn, so that is on its screen.</summary>
+        public bool DrawnIsRead => Interlocked.Read(ref _read) == Interlocked.Read(ref _drawn);
         public string Typed { get { lock (_lock) return _typed.ToString(); } }
         public IReadOnlyList<(string Subject, string Choice)> Heard { get { lock (_lock) return [.. _heard]; } }
 
@@ -348,6 +472,7 @@ public sealed class PromptAnswerTests : IDisposable
         {
             lock (_lock)
             {
+                if (Busy) { _unread.Add(keys); return; }
                 _typed.Append(keys);
                 if (_subject is null) return;
                 if (keys is "\r")
@@ -361,11 +486,21 @@ public sealed class PromptAnswerTests : IDisposable
             }
         }
 
-        private void Print(string text) { _out.Enqueue(Encoding.UTF8.GetBytes(text)); _ready.Release(); }
+        public void ReadsItsKeys()
+        {
+            string[] keys;
+            lock (_lock) { Busy = false; keys = [.. _unread]; _unread.Clear(); }
+            foreach (var key in keys) Hear(key);
+        }
+
+        private void Print(string text) { Interlocked.Increment(ref _drawn); _out.Enqueue(Encoding.UTF8.GetBytes(text)); _ready.Release(); }
 
         public Stream ReaderStream { get; }
         public Stream WriterStream { get; }
-        public int Pid => 0;
+        public bool SupportsCancellableRead => true;
+        /// <summary>Above any real process id.</summary>
+        public const int ShellPid = 2_000_000_001;
+        public int Pid => ShellPid;
         public int ExitCode => 0;
 #pragma warning disable CS0067
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
@@ -379,8 +514,10 @@ public sealed class PromptAnswerTests : IDisposable
         {
             public override async ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken ct = default)
             {
+                Interlocked.Exchange(ref p._read, Interlocked.Read(ref p._taken));
                 await p._ready.WaitAsync(ct);
                 if (!p._out.TryDequeue(out var chunk) || chunk is null) return 0;
+                Interlocked.Increment(ref p._taken);
                 chunk.CopyTo(b);
                 return chunk.Length;
             }

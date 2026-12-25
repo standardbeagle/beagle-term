@@ -410,8 +410,6 @@ internal sealed partial class FleetAllocations : IDisposable
         MarkDirty();
     }
 
-    public string? SessionOf(string processId) => _sessions.GetValueOrDefault(processId);
-
     public void OnProcessGone(string processId)
     {
         _sessions.TryRemove(processId, out _);
