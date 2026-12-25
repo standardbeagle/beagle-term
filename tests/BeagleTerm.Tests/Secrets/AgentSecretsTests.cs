@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.Secrets;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Secrets;
 using BeagleTerm.Terminal;
@@ -37,6 +38,19 @@ public class AgentSecretsTests
     [InlineData("", null)]
     public void AgentStart_ReadsWhatTheCommandStarts(string command, string? agent, params string[] args) =>
         Assert.Equal(agent, AgentStart.Agent(command, args));
+
+    [Fact]
+    public void TheVault_KeepsAutoAgents_InWordsAnOlderBeagleTermReads()
+    {
+        using var temp = TestTempDir.Create("agent-vault");
+        var dir = temp.File("vault");
+        var vault = SecretVault.Open(dir, new OwnerOnlyFileKeyProtector());
+        vault.Put("K", "value-k-1234567", delivery: SecretDelivery.AutoAgents);
+        var file = string.Concat(Directory.GetFiles(dir, "*.json").Select(File.ReadAllText));
+        Assert.Contains("\"agents\"", file);
+        Assert.DoesNotContain(SecretDelivery.AutoAgents, file);
+        Assert.Equal(SecretDelivery.AutoAgents, Assert.Single(SecretVault.Open(dir, new OwnerOnlyFileKeyProtector()).List()).Delivery);
+    }
 
     private static SecretLeaseCache Held()
     {
