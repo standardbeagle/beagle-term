@@ -581,6 +581,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         if (RetryLeft is { } retry) await retry(cancellationToken);
+        if (Ledger is { } ledger) await ledger.WhenGoneAsync(request.GetParam("resumeFor"), cancellationToken);
         var stillRunning = StillRunningWire(); // before the manager and its processes (SessionServer.LeftRunning)
         if (!_registry.TryGet(sessionManagerId, out var sm))
         {
@@ -1904,6 +1905,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         if (RetryLeft is { } retry) await retry(cancellationToken);
+        if (Ledger is { } ledger) await ledger.WhenGoneAsync(request.GetParam("resumeFor"), cancellationToken);
         var stillRunning = StillRunningWire(); // before the processes (SessionServer.LeftRunning)
         var processes = new List<object>();
 

@@ -7,18 +7,33 @@ public sealed partial class SessionServer
 {
     /// <summary>The server that handed its terminals over to this one. What it recorded as cut off it ended itself.</summary>
     private volatile string? _donorInstanceId;
+    /// <summary>Done once that server's process has exited. It ends what it did not hand over only on its way out.</summary>
+    private volatile Task _donorExit = Task.CompletedTask;
+
+    /// <summary>How long a request about what the donor cut off waits for its exit; an ordinary one takes a second or two.</summary>
+    private static readonly TimeSpan DonorExitWait = TimeSpan.FromSeconds(15);
+
+    /// <summary>For a request that asks what comes back of what server <paramref name="cut"/> cut off: not before that one is gone.</summary>
+    private async Task DonorGoneAsync(string? cut, CancellationToken ct)
+    {
+        if (cut is null || cut != _donorInstanceId) return;
+        try { await _donorExit.WaitAsync(DonorExitWait, ct).ConfigureAwait(false); }
+        catch (TimeoutException) { }
+    }
 
     /// <summary>
     /// Whether one that is on record as cut off may still run, as far as is known now: it has not answered, another server is
-    /// still handing its terminals over or holds some, or the host has not been looked at since. Read BEFORE the records, and
-    /// what clears last is read first: a terminal taken over meanwhile is then in this answer, or its record is gone.
+    /// still handing its terminals over, has not exited yet or holds some, or the host has not been looked at since. Read
+    /// BEFORE the records, and in the order a pass settles things backwards: it notes what another server holds before it
+    /// counts the host as read, and names what was let go as left before it drops it.
     /// </summary>
     private Func<Shutdown.LedgerDecision, bool> MayStillRun()
     {
-        var any = !_heldElsewhere.IsEmpty || (AdoptsFromDonor && !_hasHandedTerminals);
-        var (scanDue, donor) = (_hostScanDue, _donorInstanceId);
+        var any = _hostUnread || (AdoptsFromDonor && !_hasHandedTerminals);
+        var (scanDue, donor, donorRuns) = (_hostScanDue, _donorInstanceId, !_donorExit.IsCompleted);
+        any |= !_heldElsewhere.IsEmpty;
         var left = LeftRunning;
-        return d => any || left.Unnamed || (scanDue && d.Cut != donor) || left.StillRunning.Contains(d.ProcessId);
+        return d => any || left.Unnamed || (d.Cut == donor ? donorRuns : scanDue) || left.StillRunning.Contains(d.ProcessId);
     }
 
     /// <summary>The operations this server is starting again now. One may wait long for an agent slot; the others don't wait for it.</summary>

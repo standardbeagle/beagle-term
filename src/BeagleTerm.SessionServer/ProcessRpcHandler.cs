@@ -1693,6 +1693,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         // Whoever reads a resting chat back has just opened it anew: it goes on from the whole stream, not in place.
         _rests.ReadAnew(processId, client.Id);
+        // Read once the server that cut it off is gone: it may still have written to it.
+        if (Ledger is { } ledger) await ledger.WhenGoneAsync([processId], cancellationToken);
 
         RecoveredTranscript? transcript = null;
         if (_transcripts is { } store)

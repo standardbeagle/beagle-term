@@ -1021,6 +1021,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         var ledger = Shutdown.ShutdownLedger.In(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory);
         _processHandler.Ledger = ledger;
         ledger.MayStillRun = MayStillRun;
+        ledger.WhenGone = DonorGoneAsync;
         _smHandler.Ledger = ledger;
         _processHandler.LeftRunning = _smHandler.LeftRunning = () => LeftRunning;
         _processHandler.RetryLeft = _smHandler.RetryLeft = RetryLeftAsync;

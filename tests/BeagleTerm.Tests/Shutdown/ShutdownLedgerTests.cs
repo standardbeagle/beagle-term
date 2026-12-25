@@ -236,6 +236,30 @@ public sealed class ShutdownLedgerTests : IDisposable
     }
 
     /// <summary>
+    /// The server before this one ends its chats on its way out, so a window that asks earlier waits for that instead of
+    /// hearing that nothing comes back, which it takes as the last word.
+    /// </summary>
+    [Fact]
+    public async Task AWindow_IsAnsweredOnceTheServerThatCutItOffIsGone()
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionStop, [Command("p-1", "npm run dev", rerun: true)]);
+        var next = Daemon("new");
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        next.MayStillRun = () => { var runs = !exited.Task.IsCompleted; return d => d.Cut == "old" && runs; };
+        next.WhenGone = (cut, ct) => cut == "old" ? exited.Task.WaitAsync(ct) : Task.CompletedTask;
+        await next.WhenGoneAsync(["p-unknown"], CancellationToken.None).WaitAsync(TestTimeouts.Hang); // nothing to wait for
+
+        var asked = next.WhenGoneAsync(["p-1"], CancellationToken.None);
+        Assert.False(asked.IsCompleted);
+        Assert.False(Restarts());
+        exited.SetResult();
+        await asked.WaitAsync(TestTimeouts.Hang);
+        Assert.True(Restarts());
+
+        bool Restarts() => System.Text.Json.JsonSerializer.SerializeToElement(next.Wire(["p-1"])).GetProperty("p-1").GetProperty("restart").GetBoolean();
+    }
+
+    /// <summary>
     /// Who may go on as a cut-off terminal: a window, the server itself, or the very same command. Another program would
     /// otherwise answer for an operation somebody waits for.
     /// </summary>

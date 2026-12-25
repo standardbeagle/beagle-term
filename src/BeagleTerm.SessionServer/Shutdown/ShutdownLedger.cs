@@ -454,6 +454,23 @@ internal sealed class ShutdownLedger
     /// </summary>
     internal Func<Func<LedgerDecision, bool>>? MayStillRun { get; set; }
 
+    /// <summary>
+    /// Set by the server: waits, briefly, until the daemon that cut a record off (its instance id) is gone. A window asks once
+    /// and takes "nothing comes back" as the last word, so an answer is not given in the moment before that is known.
+    /// </summary>
+    internal Func<string?, CancellationToken, Task>? WhenGone { get; set; }
+
+    /// <summary>Waits as <see cref="WhenGone"/> says for the records among <paramref name="ids"/>.</summary>
+    public async Task WhenGoneAsync(IEnumerable<string> ids, CancellationToken ct)
+    {
+        if (WhenGone is not { } gone) return;
+        foreach (var cut in ids.Take(ProgramResumeStore.MaxAsked).Select(id => Peek(id)?.Cut).OfType<string>().Distinct().ToList())
+            await gone(cut, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The same for a request's <c>resumeFor</c>.</summary>
+    public Task WhenGoneAsync(JsonElement? asked, CancellationToken ct) => WhenGoneAsync(AskedIds(asked) ?? [], ct);
+
     /// <summary>The <c>continuable</c> answer for the ids a client asks about: only those a previous daemon recorded.</summary>
     public Dictionary<string, object>? Wire(IEnumerable<string>? ids)
     {
@@ -468,10 +485,12 @@ internal sealed class ShutdownLedger
     }
 
     /// <summary>The <c>continuable</c> answer for a request's <c>resumeFor</c> (an array of ids), or null when not asked.</summary>
-    public Dictionary<string, object>? Wire(JsonElement? asked) =>
+    public Dictionary<string, object>? Wire(JsonElement? asked) => Wire(AskedIds(asked));
+
+    private static List<string>? AskedIds(JsonElement? asked) =>
         asked is { ValueKind: JsonValueKind.Array } ids
-            ? Wire(ids.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)
-                .Where(id => id.Length is > 0 and <= 256))
+            ? [.. ids.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)
+                .Where(id => id.Length is > 0 and <= 256)]
             : null;
 
     /// <summary>
