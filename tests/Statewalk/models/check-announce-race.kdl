@@ -1,0 +1,72 @@
+// A check run that ends while its findings are being published, and what the windows are told (CheckStore over Announcements). The
+// findings come off another thread than the end. Each changes the run first and tells the windows a moment later, and a window
+// keeps what it heard last: a finished build that is announced as running after its end reads "running" until the page is reloaded.
+//
+// The protection: a change is put in line in the step that makes it, and whoever comes to announce says all that is in line, in
+// that order.
+//
+// Safety: when nobody has anything left to say, the windows were last told how the run stands (`an-ended-run-reads-ended`).
+//
+// Left out: the line itself, one that fails and one added while another is said (AnnouncementsTests).
+//
+// Driven with one pause point: `checks.announcing`, after a change is made and before it is announced.
+model "check-announce-race"
+fixture "a-check-under-way"
+
+actor "daemon" role="daemon"
+
+machine "Run" {
+    state "Running" initial=#true observe="the store has the run as running"
+    state "Ended" terminal=#true observe="the store has the run as passed"
+    instance "run"
+}
+
+machine "Window" {
+    state "Running" initial=#true observe="the last a window heard: it runs"
+    state "Ended" terminal=#true observe="the last a window heard: it passed"
+    instance "window"
+}
+
+machine "Findings" {
+    state "Idle" initial=#true terminal=#true observe="nothing was found yet"
+    state "Made" observe="the findings are stored, and nobody was told"
+    state "Said" terminal=#true observe="the findings are announced"
+    instance "findings"
+
+    action "finds" environment=#true description="findings of the run are stored" {
+        move from="Idle" to="Made"
+        roles "daemon"
+        requires "run is Running" bound=#true
+    }
+    action "findingsSaid" environment=#true description="what is in line is said: the findings, and the end behind them if there is one" {
+        move from="Made" to="Said"
+        roles "daemon"
+        requires "run is Running" bound=#true
+    }
+    action "findingsSaidLate" environment=#true description="the run has ended meanwhile: its end is what is said last" {
+        move from="Made" to="Said"
+        roles "daemon"
+        requires "run is Ended" bound=#true
+        effect instance="window" from="Running" to="Ended"
+    }
+}
+
+machine "End" {
+    state "Idle" initial=#true observe="the run goes on"
+    state "Made" observe="the end is stored, and nobody was told by it"
+    state "Said" terminal=#true observe="the end is announced"
+    instance "end"
+
+    action "ends" environment=#true description="the run ends" {
+        move from="Idle" to="Made"
+        roles "daemon"
+        effect instance="run" from="Running" to="Ended"
+    }
+    action "endSaid" environment=#true description="the end is announced" {
+        move from="Made" to="Said"
+        roles "daemon"
+        effect instance="window" from="Running" to="Ended"
+    }
+}
+
+invariant "an-ended-run-reads-ended" "(run is Ended and not (findings is Made) and not (end is Made)) => window is Ended"

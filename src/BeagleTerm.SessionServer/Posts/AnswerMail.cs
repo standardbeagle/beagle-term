@@ -11,7 +11,8 @@ namespace BeagleTerm.SessionServer.Posts;
 /// So each act is ALSO a message in the asker's mailbox, which the plugin's hooks, <c>message_read</c> and the idle ping
 /// already bring to an agent, busy or not. There is one record: the message names the act
 /// (<see cref="ProcessMailboxes.AnswerRef"/>), reading it is hearing the act, and a wait that takes the act takes the
-/// message back. What it says is the daemon's; masked values are never in it.
+/// message back. What it says is the daemon's; masked values are never in it, so an act with one also stays for a wait
+/// once its message was read (<see cref="SurfaceStore.ReadInMailbox"/>).
 /// </summary>
 internal static class AnswerMail
 {
@@ -35,7 +36,9 @@ internal static class AnswerMail
     {
         var b = new StringBuilder("[beagleterm] ");
         var asked = post is null ? $"your panel \"{Short(e.SurfaceId, 120)}\"" : $"\"{Short(post.Title ?? post.Summary ?? "your notice", 120)}\" ({post.Id})";
-        var wait = post is null ? $"`bctl surface wait {e.SurfaceId}`" : $"notice_wait {{id: \"{post.Round?.RoundId ?? post.Id}\"}}";
+        var masked = e.Masked ?? e.Withheld;
+        // A post keeps no masked value, so notice_wait has none: only the act's own wait returns it.
+        var wait = post is null || masked is { Count: > 0 } ? $"`bctl surface wait {e.SurfaceId}`" : $"notice_wait {{id: \"{post.Round?.RoundId ?? post.Id}\"}}";
         if (post?.Round is not null) asked = $"\"{Short(post.Title ?? "your question", 120)}\" ({post.Round.RoundId})";
         switch (e.Type)
         {
@@ -89,8 +92,8 @@ internal static class AnswerMail
                 b.Append($"The user acted on {asked}{Ago(e.At, now)} ({e.Type}): read it with {wait}.");
                 break;
         }
-        if (e.Withheld is { Count: > 0 } masked)
-            b.Append($"\nMasked fields ({string.Join(", ", masked.Select(m => Short(m, 40)))}) are not in this message: read them with {wait} while this terminal runs.");
+        if (masked is { Count: > 0 })
+            b.Append($"\nMasked fields ({string.Join(", ", masked.Select(m => Short(m, 40)))}) are not in this message: read them with {wait} within an hour, while this terminal runs.");
         if (post is null) return b.ToString();
         if (post.State == Post.Withdrawn) b.Append("\nYou took that card back since: do not act on it without checking it still applies.");
         else if (e.Type != "dismissed" && post.Round is null && post.Answer is null && post.Pressed is null)
