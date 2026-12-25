@@ -1505,7 +1505,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")))
         {
             Start = _processHandler.StartBacklogItemAsync,
-            IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _),
+            IsLive = _processHandler.RunsOrEndIsUntold,
             ActivityOf = _processHandler.ActivityStateOf,
             WhyOf = _processHandler.BacklogWhyOf,
             FactsOf = pid => _processHandler.BacklogFactsOf(pid) is { } facts ? facts with { OpenQuestion = HasOpenQuestion(pid) } : null,
