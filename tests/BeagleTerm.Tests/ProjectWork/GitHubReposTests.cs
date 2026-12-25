@@ -527,6 +527,24 @@ public sealed class GitHubReposTests
     }
 
     [Fact]
+    public async Task HeldBack_WhatIsWrongWithTheLogin_IsStillSaid()
+    {
+        await Background();
+        _gh.Body = Work(Pr(), cost: GitHubRepos.BackgroundPoints / 2);
+        await Background("github.com/acme/a");
+        await Background("github.com/acme/b");
+        _gh.ETag = "W/\"two\"";
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await Background();
+        Assert.Equal(GitHubWorkStates.RateLimited, _repos.Peek(Origin)!.State);
+        _gh.Installed = false;
+        Assert.Equal(GitHubWorkStates.NotInstalled, (await Get()).State);
+        _time.Advance(GitHubRepos.Fresh);
+        await Background();
+        Assert.Equal(GitHubWorkStates.NotInstalled, _repos.Peek(Origin)!.State);
+    }
+
+    [Fact]
     public async Task HeldBack_ARepositoryKnownToHaveChanged_IsReadOnceThereIsRoomAgain()
     {
         await Background();

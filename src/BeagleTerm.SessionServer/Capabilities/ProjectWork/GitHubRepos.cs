@@ -498,6 +498,8 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
             lock (_gate) _pausedUntil[name.Host] = resumes.Value;
         }
         var work = last?.Work ?? new GitHubWork(state, Host: name.Host, Repo: name.Full);
+        // What is wrong with the login or the repository is asked about again, held back or not: "read less often" would hide it.
+        var changed = state == GitHubWorkStates.RateLimited && last is { Changed: true };
         return new Held(work with
         {
             State = state, ResumesAt = resumes?.ToUnixTimeMilliseconds(),
@@ -511,7 +513,7 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
                 GitHubWorkStates.RateLimited => "Paused so your GitHub login keeps requests for your own use",
                 _ => $"{name.Host} could not be read just now",
             },
-        }, now, last?.ReadAt, last?.ETag, FurtherAt: last?.FurtherAt, Cut: last?.Cut ?? false, Changed: last?.Changed ?? false);
+        }, now, last?.ReadAt, last?.ETag, FurtherAt: last?.FurtherAt, Cut: last?.Cut ?? false, Changed: changed);
     }
 
     private static readonly GitHubWork NoRepository = NotGitHub(null);
