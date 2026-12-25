@@ -97,6 +97,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
   happens and whether another program refuses it, and a rename that goes ahead is the real one.
 - `daemon-no-desktops` (`Desktops/DesktopsDriver`): `DesktopRpcHandler` over a `LayoutService` built as the
   daemon builds it, on a `desktops.db` in the run's temp directory.
+- `a-program-that-asks` (`Status/UnheardQuestionDriver`): one terminal whose program the driver plays, and one window that attaches,
+  is painted and leaves when the scenario says so. The window replies only to a question that was in the output it was given.
 - `claude-quiet` (`Activity/ActivityQuietDriver`): one claude terminal that prints nothing (silence is the test
   clock's), its hooks sent as `bctl activity hook` sends them, observed through `process.listActivity`.
 - `claude-watched` (`Activity/ActivityWaitDriver`): one claude terminal and another agent's `process.waitActivity` on it.

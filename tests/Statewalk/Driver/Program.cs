@@ -69,6 +69,7 @@ static class Program
                                 OveruseDriver.Fixture => new OveruseDriver(),
                                 MailboxDriver.Fixture => new MailboxDriver(),
                                 ProgramStatusDriver.Fixture => new ProgramStatusDriver(),
+                                UnheardQuestionDriver.Fixture => new UnheardQuestionDriver(),
                                 ActivityQuietDriver.Fixture => new ActivityQuietDriver(),
                                 ActivityWaitDriver.Fixture => new ActivityWaitDriver(),
                                 PromptAnswerDriver.Fixture => new PromptAnswerDriver(),
