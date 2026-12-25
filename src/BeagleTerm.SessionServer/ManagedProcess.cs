@@ -2760,13 +2760,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal Func<int?>? ForegroundReader { get; set; }
 
     /// <summary>
-    /// What a key typed now would go to: the program in front, and whether it is asking something. Null where that cannot be
-    /// told. Keys that waited are typed only into the place they were meant for.
+    /// What a key typed now would go to: the program in front, whether it is asking something, and which question that is, counted by the
+    /// answers so far. Null where that cannot be told. Keys that waited are typed only into the place they were meant for.
     /// </summary>
     internal string? TypingPlace()
     {
         if (!IsRunning || (ForegroundReader is { } read ? read() : _foreground?.Leader()) is not { } leader) return null;
-        var asks = ShowsSecretPrompt() ? "secret" : _lastClassified?.State == ActivityClassifier.NeedsInput ? "asks" : "runs";
+        var asks = ShowsSecretPrompt() ? "secret" : _lastClassified?.State == ActivityClassifier.NeedsInput ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"asks{AnswersRead}") : "runs";
         return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{leader}.{asks}");
     }
 

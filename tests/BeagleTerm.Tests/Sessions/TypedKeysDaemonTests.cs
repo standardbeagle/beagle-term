@@ -133,6 +133,45 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
     /// An agent types a line at the terminal the user looks at, and it asks for a password. The window has typed nothing since it was
     /// told that letters may show, so it must hear otherwise before it gets a byte of what the line draws.
     /// </summary>
+    [SkippableFact]
+    public async Task AnAnswerThatWaited_DoesNotGoToTheNextQuestionOfTheSameProgram()
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c",
+            "read -r -p 'Run the tests? [y/N] ' a; read -r -p 'Delete the folder? [y/N] ' b; echo \"deleted<$b>\"; sleep 30");
+        await using var _ = window;
+        var first = await UntilAsksAsync(window, id, "Run the tests?");
+
+        // Answered at the computer meanwhile.
+        await Ok(window, "process.input", new { processId = id, data = Convert.ToBase64String("n\r"u8) });
+        var second = await UntilAsksAsync(window, id, "Delete the folder?");
+
+        Assert.Equal("typed-elsewhere", CodeOf(await TypeAsync(window, id, "y\r", 1, place: first)));
+        Assert.Equal(1, TypedOf(await TypeAsync(window, id, "N\r", 1, place: second)).GetProperty("through").GetInt64());
+        await UntilPrintedAsync(window, id, "deleted<N>");
+    }
+
+    private static async Task UntilPrintedAsync(DaemonWireClient window, string processId, string text)
+    {
+        using var hang = TestTimeouts.HangToken();
+        while (!OutputOf(window, processId).Contains(text)) await Task.Delay(20, hang.Token);
+    }
+
+    /// <summary>The place of a question, once the session server has seen that it is one.</summary>
+    private static async Task<string> UntilAsksAsync(DaemonWireClient window, string processId, string question)
+    {
+        await UntilPrintedAsync(window, processId, question);
+        using var hang = TestTimeouts.HangToken();
+        while (true)
+        {
+            await Ok(window, "process.listActivity", new { });
+            var place = (await Ok(window, "process.typing", new { processId })).GetProperty("place").GetString();
+            if (place?.Contains(".asks") == true) return place;
+            await Task.Delay(20, hang.Token);
+        }
+    }
+
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
