@@ -51,6 +51,28 @@ public sealed class RemoteHostGateTests
         Assert.Null(DeviceGate.Refuse(Phone, type, P(new { sessionManagerId = Route, id = "n1" })));
     }
 
+    /// <summary>A phone may have the computer open one of that computer's own pages, from a terminal's link; any other it opens itself.</summary>
+    [Theory]
+    [InlineData("http://localhost:5173/a?b=c", null)]
+    [InlineData("https://127.0.0.1/", null)]
+    [InlineData("http://[::1]:3000/", null)]
+    [InlineData("http://0.0.0.0:3000/", null)]
+    [InlineData("https://example.com/", "address")]
+    [InlineData("http://localhost.example.com/", "address")]
+    [InlineData("http://localhost@example.com/", "address")]
+    [InlineData("http://user:pw@localhost/", "address")]
+    [InlineData("http://192.168.0.1/", "address")]
+    [InlineData("file://localhost/etc/hosts", "address")]
+    [InlineData("javascript:alert(1)", "address")]
+    [InlineData("", "address")]
+    public void OpeningAPageOnTheComputer_IsForItsOwnPagesOnly(string url, string? refused)
+    {
+        Assert.Equal(refused, DeviceGate.Refuse(Phone, "process:open-url", P(new { processId = "p-1", url, sessionManagerId = Route })));
+        Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe], "process:open-url", P(new { processId = "p-1", url })));
+        Assert.Equal("address", DeviceGate.Refuse(Phone, "process:open-url", P(new { url })));
+        Assert.True(DeviceGate.MaySend("process:open-url:result"));
+    }
+
     /// <summary>
     /// The phone clears its inbox with the desktop window's own writes, so a cleared row is gone in every window and
     /// after a reload: a post with <c>post:dismiss</c>, an agent's ended turn with <c>process:settle-outcome</c> (which
