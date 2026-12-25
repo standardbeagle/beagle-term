@@ -985,7 +985,32 @@ public sealed partial class SessionServer
     internal void StartHeldResumes() => _processHandler.StartHeldResumes();
 
     /// <summary>Before this daemon starts: what it is handed is running, whatever the ledger says of it.</summary>
-    internal void ExpectHandover(HandoverManifest manifest) => _processHandler.Ledger?.Expect(HandedIds(manifest));
+    internal void ExpectHandover(HandoverManifest manifest)
+    {
+        _processHandler.Ledger?.Expect(HandedIds(manifest));
+        _adopted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>
+    /// Set while this daemon is to take terminals over (<see cref="ExpectHandover"/>), done once it has them all. It never ends when
+    /// they could not be taken over: this daemon stops then, and the donor serves.
+    /// </summary>
+    private volatile TaskCompletionSource? _adopted;
+
+    /// <summary>
+    /// Holds a request until every handed terminal is registered. The path is bound before that, so a client can be here first: it was
+    /// told that nothing runs, and <c>ai-usage service ensure</c> started a second watcher on that answer. <c>health</c> does not
+    /// wait: the donor asks it who serves. False when the client left meanwhile: it asks again elsewhere, and doing both starts two.
+    /// </summary>
+    private async ValueTask<bool> WaitForAdoptionAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (_adopted is not { Task.IsCompleted: false } adopted || request.Method is "auth" or "health") return true;
+        await Task.WhenAny(adopted.Task, client.ReadLoopOver).WaitAsync(ct).ConfigureAwait(false);
+        return !client.ReadLoopOver.IsCompleted;
+    }
+
+    /// <summary>Every handed terminal is registered: what waited for them is served.</summary>
+    internal void HandoverAdopted() => _adopted?.TrySetResult();
 
     private static IReadOnlySet<string> HandedIds(HandoverManifest manifest) =>
         manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id).ToHashSet(StringComparer.Ordinal);

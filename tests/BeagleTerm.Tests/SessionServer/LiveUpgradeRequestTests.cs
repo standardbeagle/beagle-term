@@ -136,6 +136,61 @@ public sealed class LiveUpgradeRequestTests
     }
 
     /// <summary>
+    /// The successor is bound and has not taken the terminals over yet. A client that is new there was told that nothing runs, and
+    /// started a second copy of what does (tests/Statewalk/models/checked/requests-before-adoption.kdl).
+    /// </summary>
+    [SkippableFact]
+    public async Task ARequestToTheSuccessor_BeforeItHasTheTerminals_IsAnsweredWithThem()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? successor = null;
+        DaemonWireClient? early = null;
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            successor = Daemon.CreateSuccessorForTests(donor);
+            DaemonWireClient? left = null;
+            var asked = new Dictionary<string, int>();
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(path =>
+            {
+                adoption = LiveUpgradeTests.AdoptAsync(successor, path, bound: async () =>
+                {
+                    early = await DaemonWireClient.ConnectAsync(successor);
+                    foreach (var method in new[] { "operation.list", "process.listActivity" }) asked[method] = early.Send(method, new { });
+                    // Gives up and asks again elsewhere: what it asked here must not be done as well.
+                    left = await DaemonWireClient.ConnectAsync(successor);
+                    left.Send("desktop.create", new { id = "left", name = "left-behind" });
+                    Result(await left.RequestAsync("health", new { }), "health");
+                    left.HangUp();
+                    await left.Served!.WaitAsync(TestTimeouts.Hang);
+                    // The donor asks this one who serves.
+                    Result(await early.RequestAsync("health", new { }), "health");
+                    // Unheld, a list answers in milliseconds.
+                    await Task.Delay(500);
+                    Assert.All(asked.Values, id => Assert.Null(early.TryFindReply(id)));
+                });
+                return 0;
+            }, CancellationToken.None);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            Assert.True(outcome.Upgraded);
+            foreach (var (method, id) in asked)
+                Assert.Contains(processId, Result(await early!.AwaitReplyAsync(id), method).GetRawText());
+            Assert.DoesNotContain("left-behind", Result(await early!.RequestAsync("desktop.list", new { }), "desktop.list").GetRawText());
+            await left!.DisposeAsync();
+            await early.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            if (early is not null) await early.DisposeAsync();
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// The successor has the terminals and the old daemon has not stopped yet, so the window's connection still leads there: what the
     /// user types reaches the program, and no list says that the terminal has ended (tests/Statewalk/models/checked/terminal-let-go.kdl).
     /// </summary>

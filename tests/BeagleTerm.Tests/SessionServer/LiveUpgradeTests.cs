@@ -820,19 +820,21 @@ public sealed class LiveUpgradeTests
 
     // ── helpers ────────────────────────────────────────────────────────────────────────────
 
-    /// <summary>The successor's side, exactly as Program runs it for <c>--adopt</c>.</summary>
-    internal static Task AdoptAsync(Daemon successor, string socketPath) => Task.Run(async () =>
+    /// <summary>The successor's side, exactly as Program runs it for <c>--adopt</c>. <paramref name="bound"/> runs once it has the path and no terminal yet.</summary>
+    internal static Task AdoptAsync(Daemon successor, string socketPath, Func<Task>? bound = null) => Task.Run(async () =>
     {
         var launch = await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", socketPath]);
+        launch!.Expect(successor);
         try
         {
             await successor.StartAsync();
-            await launch!.CompleteAsync(successor);
+            if (bound is not null) await bound();
+            await launch.CompleteAsync(successor);
         }
         catch (Exception ex)
         {
             await successor.AbandonEndpointAsync();
-            await launch!.AbortAsync(ex.GetType().Name);
+            await launch.AbortAsync(ex.GetType().Name);
             launch.Dispose();
             throw;
         }

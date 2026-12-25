@@ -2701,6 +2701,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         // the window's backend holds it for the replacement. Checked after auth — an unauthenticated caller learns nothing.
         if (await RefuseIfDrainingAsync(client, request, cancellationToken)) return;
 
+        // Taking terminals over by live upgrade: no answer before it has them all.
+        if (!await WaitForAdoptionAsync(client, request, cancellationToken)) return;
+
         // Just adopted by live upgrade: the session managers the terminals belong to are still being rebuilt.
         await WaitForHandoverRebuildAsync(request);
 
@@ -3302,6 +3305,9 @@ internal sealed class ServerClient : IAsyncDisposable
     }
 
     private readonly TaskCompletionSource _readLoopOver = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Done once the read loop has ended.</summary>
+    internal Task ReadLoopOver => _readLoopOver.Task;
 
     /// <summary>How long a request waits for a holder's read loop to catch up; then the holder is judged as it stands.</summary>
     internal TimeSpan ClosedNoticeBound { get; set; } = TimeSpan.FromSeconds(10);
