@@ -1041,6 +1041,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.Ledger = ledger;
         ledger.MayStillRun = MayStillRun;
         ledger.WhenGone = DonorGoneAsync;
+        ledger.FileIsAnothers = () => _displaced;
         _smHandler.Ledger = ledger;
         _processHandler.LeftRunning = _smHandler.LeftRunning = () => LeftRunning;
         _processHandler.RetryLeft = _smHandler.RetryLeft = RetryLeftAsync;

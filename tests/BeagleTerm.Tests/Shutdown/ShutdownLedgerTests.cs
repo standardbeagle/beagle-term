@@ -436,14 +436,14 @@ public sealed class ShutdownLedgerTests : IDisposable
         LedgerTerminal[] work = [Command("moves", "tman gate"), Command("stays", "tman gate")];
         var moved = new HashSet<string>(["moves"]);
         var old = Daemon("old");
-        Directory.CreateDirectory(PathOf);
+        Block();
 
         Assert.StartsWith(ShutdownLedger.NotSavedWords, old.HandOver(ShutdownPlanner.ActionReplace, work, moved));
         old.HandoverFailed();
         Assert.Null(old.HandOver(ShutdownPlanner.ActionReplace, [work[0]], moved)); // it ends nothing: there is nothing to write
         old.HandoverFailed();
 
-        Directory.Delete(PathOf);
+        Unblock();
         Assert.Null(old.NotSaved());
         Assert.Null(old.HandOver(ShutdownPlanner.ActionReplace, work, moved));
         Assert.NotNull(Daemon("next").Peek("stays"));
@@ -458,16 +458,82 @@ public sealed class ShutdownLedgerTests : IDisposable
     public void AnEarlierRecordThatWasNotSaved_HoldsTheHandOverUp_UntilItIs()
     {
         var old = Daemon("old");
-        Directory.CreateDirectory(PathOf);
+        Block();
         old.Record(ShutdownPlanner.ActionReplace, [Command("stays", "tman gate")]);
         Assert.StartsWith(ShutdownLedger.NotSavedWords, old.NotSaved());
         Assert.StartsWith(ShutdownLedger.NotSavedWords, old.HandOver(ShutdownPlanner.ActionReplace, [], new HashSet<string>()));
         old.HandoverFailed();
 
-        Directory.Delete(PathOf);
+        Unblock();
         Assert.Null(old.NotSaved());
         Assert.NotNull(Daemon("next").Peek("stays"));
     }
+
+    /// <summary>
+    /// A stop recorded a terminal with the line it was to resume, and the terminal then gave that line up. The hand-over moves the line
+    /// back to its own record, and cannot save that: the line is not lost when the upgrade is refused and the stop cancelled.
+    /// </summary>
+    [Fact]
+    public void ALineGivenUp_OutlivesAHandOverThatCouldNotBeSaved()
+    {
+        string[] line = ["claude", "--resume", "s-1"];
+        Daemon("older").Record(ShutdownPlanner.ActionStop, [new LedgerTerminal("lost", ActivityClassifier.Idle, "claude", "bash") { ShellResume = line }]);
+        var old = Daemon("old");
+        var taken = old.Take("lost", heldBy: "moves")!;
+        LedgerTerminal[] work = [new LedgerTerminal("moves", ActivityClassifier.Idle, "claude", "bash") { ShellResume = line }];
+        old.Record(ShutdownPlanner.ActionReplace, work);
+        old.Settle(new HashSet<string>(["moves"]));
+        Assert.False(old.PutBack(taken, line, "moves", byHand: false));
+
+        Block();
+        Assert.StartsWith(ShutdownLedger.NotSavedWords, old.HandOver(ShutdownPlanner.ActionReplace, work, new HashSet<string>(["moves"])));
+        old.HandoverFailed();
+        Unblock();
+        Assert.Null(old.NotSaved());
+        Assert.Equal(line, Daemon("next").Peek("moves")!.ShellResume!);
+
+        old.ForgetOwn();
+        Assert.Equal(line, Daemon("next").Peek("lost")!.ShellResume!);
+        Assert.Null(Daemon("next").Peek("moves"));
+    }
+
+    /// <summary>What was not saved before is saved by the stop that comes next, also when that has nothing new to record.</summary>
+    [Fact]
+    public void AStop_SavesWhatAnEarlierSaveCouldNot()
+    {
+        var old = Daemon("old");
+        Block();
+        old.Record(ShutdownPlanner.ActionStop, [Command("stays", "tman gate")]);
+        Unblock();
+        old.Record(ShutdownPlanner.ActionStop, [Command("stays", "tman gate")]);
+        Assert.NotNull(Daemon("next").Peek("stays"));
+    }
+
+    /// <summary>Another server took this one's place: the file is its own, and a save that failed here is not tried again over it.</summary>
+    [Fact]
+    public void ASaveThatFailed_IsNotTriedAgain_OnceTheFileIsAnothers()
+    {
+        var old = Daemon("old");
+        Block();
+        old.Record(ShutdownPlanner.ActionReplace, [Command("stays", "tman gate")]);
+        Unblock();
+        Daemon("another").Record(ShutdownPlanner.ActionReplace, [Command("theirs", "tman gate")]);
+        old.FileIsAnothers = () => true;
+
+        Assert.StartsWith(ShutdownLedger.NotSavedWords, old.NotSaved());
+        old.Record(ShutdownPlanner.ActionReplace, [Command("stays", "tman gate")]);
+        Assert.NotNull(Daemon("next").Peek("theirs"));
+    }
+
+    /// <summary>Nothing can be saved: a folder is where the file goes. With a file in it, so that no rename takes its place.</summary>
+    private void Block()
+    {
+        File.Delete(PathOf);
+        Directory.CreateDirectory(PathOf);
+        File.WriteAllText(Path.Combine(PathOf, "full"), "");
+    }
+
+    private void Unblock() => Directory.Delete(PathOf, recursive: true);
 
     /// <summary>A daemon killed while it saved left its unfinished file; a save under way right now is not touched.</summary>
     [Fact]

@@ -1,5 +1,6 @@
-// Checked only: ShutdownLedgerTests drives the ledger (AHandOverWhoseRecordCannotBeSaved_SaysSo, AnEarlierRecordThatWasNotSaved_*), and
-// LiveUpgradeRequestTests a real hand-over that is refused over it (donor-record-not-saved).
+// Checked only: ShutdownLedgerTests drives the ledger (AHandOverWhoseRecordCannotBeSaved_SaysSo, AnEarlierRecordThatWasNotSaved_*,
+// ALineGivenUp_OutlivesAHandOverThatCouldNotBeSaved), and LiveUpgradeRequestTests a real hand-over between two servers that is refused
+// because the file cannot be written, and goes on once it can (AnUpgradeThatCannotRecordWhatItEnds_IsRefused_AndWorksOnceItCan).
 //
 // A live upgrade moves the terminals and ends the rest: agent chats, and programs that cannot move. What it ends is written down first
 // (ShutdownLedger.HandOver), and the next server brings it back from that file. On a full disk, or while another program holds the file,

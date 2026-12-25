@@ -302,6 +302,9 @@ internal sealed class ShutdownLedger
     /// <summary>The not-re-runnable patterns beyond the built-ins; null reads <see cref="RerunPolicy.ExtraEnvVar"/>. Test seam.</summary>
     internal string? ExtraNoRerun { get; set; }
 
+    /// <summary>Set by the server: another one took its place and keeps the file now, so a save that failed is not tried again.</summary>
+    internal Func<bool> FileIsAnothers { get; set; } = static () => false;
+
     // ---- the daemon that is going ---------------------------------------------------------------------------
 
     /// <summary>
@@ -378,7 +381,8 @@ internal sealed class ShutdownLedger
                     (relaunch is null ? "" : $" an operation (attempt {t.Attempt})") +
                     (line is not null ? $" resumes its {t.Agent} in the shell" : noLine is { } why ? $" ({why})" : ""));
             }
-            if (added == 0) return;
+            // Nothing new, but what is known may never have reached the file: a stop has no later moment to save it.
+            if (added == 0 && (_saveProblem is null || FileIsAnothers())) return;
             Trim(entries);
             Save(entries);
         }
@@ -468,6 +472,9 @@ internal sealed class ShutdownLedger
             // A change from before that never reached the file. From here on the file is read again each time, which would forget it.
             if (_saveProblem is not null) Save(entries);
             if (_saveProblem is not null) return NotSavedNow();
+            // Copies: a line that moves between records changes them in place.
+            var asBefore = entries.ToDictionary(e => e.Key, e => e.Value.Copy(), StringComparer.Ordinal);
+            var givenUpBefore = _givenUp.ToList();
             var own = entries.Where(e => e.Value.Cut == _instanceId).ToDictionary(StringComparer.Ordinal);
             _handover = new HandoverRecords(own, moved);
             var gone = own.Where(e => IsOwnCut(e.Value) && moved.Contains(e.Key)).Select(e => e.Key).ToList();
@@ -478,7 +485,14 @@ internal sealed class ShutdownLedger
             }
             if (gone.Count > 0) Save(entries);
             if (_saveProblem is null) Record(action, work.Where(t => !moved.Contains(t.ProcessId)).ToList(), handingOver: true);
-            return NotSavedNow();
+            if (NotSavedNow() is not { } why) return null;
+            // Undone here and not by HandoverFailed, which goes by the file: what could not be saved is not in it.
+            _handover = null;
+            _entries = asBefore;
+            _givenUp.Clear();
+            foreach (var (id, line) in givenUpBefore) _givenUp[id] = line;
+            Save(asBefore); // the file may hold the first half
+            return why;
         }
     }
 
@@ -491,7 +505,7 @@ internal sealed class ShutdownLedger
         lock (_gate)
         {
             // During a hand-over the file is the next daemon's too, and HandoverFailed writes it.
-            if (_saveProblem is not null && _handover is null && !_handedOn) Save(Load());
+            if (_saveProblem is not null && _handover is null && !_handedOn && !FileIsAnothers()) Save(Load());
             return NotSavedNow();
         }
     }
@@ -1137,6 +1151,8 @@ internal sealed class ShutdownLedger
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Cwd { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Chat { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Resumable { get; set; }
+
+        public Entry Copy() => (Entry)MemberwiseClone();
     }
 }
 

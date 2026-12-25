@@ -350,6 +350,67 @@ public sealed class LiveUpgradeRequestTests
     }
 
     /// <summary>
+    /// A program that cannot move, and a disk that takes no record of it: the upgrade is refused, everything runs on in the old daemon,
+    /// and the next try, with the disk in order, ends the program on record
+    /// (tests/Statewalk/models/checked/upgrade-needs-its-record.kdl).
+    /// </summary>
+    [SkippableFact]
+    public async Task AnUpgradeThatCannotRecordWhatItEnds_IsRefused_AndWorksOnceItCan()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Daemon? refused = null, successor = null;
+        try
+        {
+            var (moves, _, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            string stays;
+            await using (var window = await WindowAsync(donor))
+                stays = Result(await window.RequestAsync("process.spawn", new { sessionManagerId = smId, command = "sleep", args = new[] { "600" }, usePty = false }),
+                    "process.spawn").GetProperty("processId").GetString()!;
+            var ledger = Path.Combine(donor.IsolatedStateRootForTests!, BeagleTerm.SessionServer.Shutdown.ShutdownLedger.FileName);
+            File.Delete(ledger);
+            Directory.CreateDirectory(ledger);
+            File.WriteAllText(Path.Combine(ledger, "full"), "");
+
+            refused = Daemon.CreateSuccessorForTests(donor);
+            refused.KeepStateRootOnDisposeForTests = true;
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(path => { adoption = LiveUpgradeTests.AdoptAsync(refused, path); return 0; }, CancellationToken.None);
+            Assert.False(outcome.Upgraded);
+            Assert.Equal("save", outcome.Stage);
+            Assert.StartsWith(BeagleTerm.SessionServer.Shutdown.ShutdownLedger.NotSavedWords, outcome.Reason);
+            Assert.StartsWith(BeagleTerm.SessionServer.Shutdown.ShutdownLedger.NotSavedWords, donor.NotSavedForUpgrade());
+            await Assert.ThrowsAnyAsync<Exception>(() => adoption!.WaitAsync(TestTimeouts.Hang));
+            Assert.False(donor.HandedOver);
+            Assert.True(donor.ProcessHandlerForTests.TryGetLiveProcess(moves, out _));
+            Assert.True(donor.ProcessHandlerForTests.TryGetLiveProcess(stays, out _));
+
+            Directory.Delete(ledger, recursive: true);
+            var later = Environment.TickCount64 + (long)TimeSpan.FromMinutes(1).TotalMilliseconds;
+            donor.TicksForTests = () => later;
+            Assert.Null(donor.NotSavedForUpgrade());
+            successor = Daemon.CreateSuccessorForTests(donor);
+            outcome = await donor.UpgradeAsync(path => { adoption = LiveUpgradeTests.AdoptAsync(successor, path); return 0; }, CancellationToken.None);
+            Assert.True(outcome.Upgraded, $"{outcome.Stage}: {outcome.Reason}");
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            // Read as a later daemon would: both of these have the test process's instance id.
+            var next = new BeagleTerm.SessionServer.Shutdown.ShutdownLedger(ledger, "next");
+            Assert.NotNull(next.Peek(stays));
+            Assert.Null(next.Peek(moves));
+            await donor.DisposeAsync();
+            await using var after = await WindowAsync(successor);
+            await after.RequestAsync("process.kill", new { processId = moves });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (refused is not null) await refused.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// The fleet's leases on the host that keeps them. While requests wait, the holder gives the machine back, the terminal next in line
     /// renews its place and a third asks for the machine: afterwards one terminal has it, in the daemon that serves and in its file.
     /// </summary>
