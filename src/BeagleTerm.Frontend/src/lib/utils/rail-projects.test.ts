@@ -56,6 +56,7 @@ describe('buildProjects (spec v11 §6)', () => {
 
   it('a PINNED folder stays a project: by a window pin or by its registry entry, with or without terminals in it', () => {
     const regEntry = (key: string, name: string, folder: string, pinned: boolean): RegistryProject => ({
+      offered: true,
       key, daemonKey: key, hostKey: 'devbox', kind: 'folder', name, folder,
       checkouts: [{ root: folder, lastActive: '2026-11-01' }], firstSeen: '2026-11-01', lastActive: '2026-11-01', pinned
     });
@@ -89,6 +90,7 @@ describe('buildProjects (spec v11 §6)', () => {
 
   it('registry: open projects learn their entries; pinned-and-closed is empty pinned; the rest are Recent by last activity', () => {
     const entry = (key: string, name: string, lastActive: string, pinned = false, hostKey = 'local'): RegistryProject => ({
+      offered: true,
       key, daemonKey: key, hostKey, kind: key.startsWith('folder:') ? 'folder' : 'git', name,
       checkouts: [{ root: `/w/${name}`, lastActive }], firstSeen: lastActive, lastActive, pinned
     });
