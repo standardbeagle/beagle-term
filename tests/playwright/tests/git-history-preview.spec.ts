@@ -177,5 +177,26 @@ test('Apply moves the branch to the result, leaves uncommitted work alone, and g
   await expect(after.getByRole('button')).toHaveText([/Fix the filter/, /Add a filter/]);
   expect(git('rev-parse', 'feature')).toBe(old);
   expect(files()).toBe(before);
+
+  // The same from the status panel, which has the restore points after the preview is closed.
+  const points = () => git('for-each-ref', '--format=%(objectname)', 'refs/beagle/restore').split('\n');
+  await status.getByRole('button', { name: 'Restore points' }).press('Enter');
+  const rows = status.locator('.refs-panel .ref-row');
+  await expect(rows).toHaveCount(2);
+  await expect(status).toContainText('feature is on these commits now.');
+  await rows.first().getByRole('button', { name: 'Go back' }).press('Enter');
+  await expect(status).toContainText('2 commits will leave feature. A new restore point keeps them.');
+  const restoreShot = test.info().outputPath('restore-points.png');
+  await status.screenshot({ path: restoreShot });
+  await test.info().attach('restore-points', { path: restoreShot, contentType: 'image/png' });
+  await rows.first().getByRole('button', { name: 'Confirm go back' }).press('Enter');
+  await expect(rows).toHaveCount(3);
+  expect(git('log', '--format=%s', 'main..feature')).toBe('Add a filter');
+  await rows.first().getByRole('button', { name: 'Delete' }).press('Enter');
+  await expect(status).toContainText('2 commits are on no branch or tag here.');
+  await rows.first().getByRole('button', { name: 'Confirm delete' }).press('Enter');
+  await expect(rows).toHaveCount(2);
+  expect(points()).toHaveLength(2);
+  expect(files()).toBe(before);
   expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('not committed\n');
 });
