@@ -163,6 +163,96 @@ public sealed class SecretConsentTests
         Assert.Empty(host.LastLentNames());
     }
 
+    // --- What stays held back after the question is gone ---
+
+    [Fact]
+    public async Task AnUnansweredQuestion_StaysKnown_AndAskingAgainCanBeAnswered()
+    {
+        var vault = new FakeVault().With("NAMED", byWildcard: false).With("WILD", byWildcard: true);
+        var asker = new ScriptedAsker(SecretConsentAnswer.NotNow, SecretConsentAnswer.AllowHost);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), asker);
+        IReadOnlyList<SecretWaiting> told = [];
+        broker.WaitingChanged = w => told = w;
+        var host = new RecordingHost();
+
+        broker.OnBridgeConnected(host, Config());
+        await broker.LastLend.WaitAsync(Bound);
+        await broker.LastConsent.WaitAsync(Bound);
+
+        var waiting = Assert.Single(broker.Waiting);
+        Assert.Equal((Host, "WILD", false), (waiting.ConnectionKey, waiting.Name, waiting.Denied));
+        Assert.Equal(broker.Waiting, told);
+
+        Assert.True(await broker.AskAgainAsync(Host, "WILD").WaitAsync(Bound));
+        await broker.LastConsent.WaitAsync(Bound);
+
+        Assert.Equal(2, asker.Asked.Count);
+        Assert.Equal(["NAMED", "WILD"], host.LastLentNames());
+        Assert.Empty(broker.Waiting);
+        Assert.Empty(told);
+    }
+
+    [Fact]
+    public async Task ADeniedSecret_IsListedAsDenied_AndAskedAboutOnlyWhenNamed()
+    {
+        var vault = new FakeVault().With("WILD", byWildcard: true);
+        var asker = new ScriptedAsker(SecretConsentAnswer.Deny, SecretConsentAnswer.AllowOnce);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), asker);
+        IReadOnlyList<SecretWaiting> told = [];
+        broker.WaitingChanged = w => told = w;
+        var host = new RecordingHost();
+        broker.OnBridgeConnected(host, Config());
+        await broker.LastLend.WaitAsync(Bound);
+        await broker.LastConsent.WaitAsync(Bound);
+        Assert.True(Assert.Single(told).Denied);
+
+        await broker.AskAgainAsync(Host, null).WaitAsync(Bound);
+        Assert.Single(asker.Asked);
+        Assert.Empty(host.LastLentNames());
+
+        await broker.AskAgainAsync(Host, "WILD").WaitAsync(Bound);
+        await broker.LastConsent.WaitAsync(Bound);
+        Assert.Equal(["WILD"], host.LastLentNames());
+        Assert.Empty(told);
+    }
+
+    [Fact]
+    public async Task AHostThatWentAway_WaitsForNothing_AndCannotBeAskedAbout()
+    {
+        var vault = new FakeVault().With("WILD", byWildcard: true);
+        var asker = new ScriptedAsker();
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), asker);
+        var host = new RecordingHost();
+        broker.OnBridgeConnected(host, Config());
+        await broker.LastLend.WaitAsync(Bound);
+        await broker.LastConsent.WaitAsync(Bound);
+
+        host.Travelling = _ => throw new IOException("the connection ended");
+        Assert.False(await broker.AskAgainAsync(Host, "WILD").WaitAsync(Bound));
+
+        Assert.Empty(broker.Waiting);
+        Assert.Single(asker.Asked);
+    }
+
+    /// <summary>A reconnect leaves the old connection behind; its end must not take the new one's list with it.</summary>
+    [Fact]
+    public async Task AnOldConnectionsEnd_KeepsWhatTheNewOneWaitsFor()
+    {
+        var vault = new FakeVault().With("WILD", byWildcard: true);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), new ScriptedAsker());
+        var old = new RecordingHost();
+        broker.OnBridgeConnected(old, Config());
+        await broker.LastLend.WaitAsync(Bound);
+        broker.OnBridgeConnected(new RecordingHost(), Config());
+        await broker.LastLend.WaitAsync(Bound);
+
+        old.Travelling = _ => throw new IOException("the connection ended");
+        await broker.RefreshAllAsync().WaitAsync(Bound);
+
+        Assert.Equal(1, broker.HostCount);
+        Assert.Equal("WILD", Assert.Single(broker.Waiting).Name);
+    }
+
     /// <summary><c>bctl secret delivery on-request</c> on this computer: the hosts follow at once, not at the 4-hour renewal.</summary>
     [Fact]
     public async Task AVaultChangedElsewhere_IsLentToEveryHostAgain()

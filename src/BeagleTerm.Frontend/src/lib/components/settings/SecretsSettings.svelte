@@ -25,6 +25,7 @@
     type SecretInfo,
     type SecretDelivery,
   } from '$lib/stores/secrets.svelte';
+  import { secretConsentStore } from '$lib/stores/secret-consent.svelte';
   import { connectionStore, LOCAL_CONNECTION_KEY } from '$lib/stores/connection.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import SettingGroup from './kit/SettingGroup.svelte';
@@ -59,6 +60,15 @@
   let lastValueReplaced = false;
   /** "Keep current value" was pressed: focus goes back to the Replace value button it hid. */
   let focusReplace = $state(false);
+
+  /** Why "Answer now" could not ask, by secret and host. */
+  let askProblems = $state<Record<string, string>>({});
+  const askKey = (name: string, host: string) => `${name} ${host}`;
+  async function askAgain(name: string, host: string) {
+    const problem = await secretConsentStore.askAgain(host, name);
+    if (problem) askProblems[askKey(name, host)] = problem;
+    else delete askProblems[askKey(name, host)];
+  }
 
   /** Focus an element as it appears, when asked to (the field Replace value reveals, and back). */
   function focusIf(node: HTMLElement, when: boolean) {
@@ -248,6 +258,15 @@
   <div class="chips" aria-label="Allowed on">
     {#each s.scopes as scope (scope)}<span class="sk-chip">{describeScope(scope)}</span>{/each}
   </div>
+  {#each secretConsentStore.waiting.filter((w) => w.name === s.name) as w (w.connectionKey)}
+    {@const host = hostLabelOf(w.connectionKey)}
+    <div class="sk-warn waiting" data-testid="secret-waiting">
+      <span>{w.denied ? `Not on ${host}: you chose Deny there.` : `Not on ${host} yet: it waits for your answer.`}</span>
+      <button type="button" class="sk-btn sk-btn-quiet" onclick={() => askAgain(s.name, w.connectionKey)}
+        aria-label={`${w.denied ? 'Ask again' : 'Answer now'}: ${s.name} on ${host}`}>{w.denied ? 'Ask again' : 'Answer now'}</button>
+    </div>
+    {#if askProblems[askKey(s.name, w.connectionKey)]}<div class="sk-error" role="alert">{askProblems[askKey(s.name, w.connectionKey)]}</div>{/if}
+  {/each}
   <div class="sk-hint">{lastUsedText(s)}</div>
   {#if stale.length > 0}
     <div class="sk-warn" title={stale.map((p) => `${hostLabelOf(p.connectionKey)}: ${p.processId}`).join('\n')}>
@@ -355,7 +374,7 @@
         </label>
         <label class="check">
           <input type="checkbox" checked={all} onchange={() => toggleScope(d, SCOPE_ALL_HOSTS)} />
-          <span>Every remote host <span class="sk-hint">— all WSL and SSH hosts, including ones you connect to later</span></span>
+          <span>Every remote host <span class="sk-hint">— all WSL and SSH hosts, also ones you connect to later; you are asked once for each</span></span>
         </label>
         {#each [...new Set([...knownHosts, ...d.scopes.filter((s) => s.startsWith('host:')).map((s) => s.slice(5))])].sort() as key (key)}
           <label class="check host" class:covered={all}>
@@ -425,6 +444,7 @@
   .name-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .var { font-size: 0.92em; }
   .var.alias { color: var(--text-muted); }
+  .waiting { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .chips { display: flex; flex-wrap: wrap; gap: 4px; }
   .editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0 18px; }
   .value-line { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }

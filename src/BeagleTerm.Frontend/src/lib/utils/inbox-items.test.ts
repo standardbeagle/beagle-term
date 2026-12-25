@@ -229,6 +229,26 @@ describe('buildInbox', () => {
     expect(lists.needs[0].hostLine).toEqual(['Connecting to staging']);
   });
 
+  it('keeps an unanswered secret question per host, and none for a refused one', () => {
+    const secrets = [
+      { connectionKey: 'k1', name: 'B_KEY', denied: false, since: NOW - 5_000 },
+      { connectionKey: 'k1', name: 'A_KEY', denied: false, since: NOW - 9_000 },
+      { connectionKey: 'k2', name: 'A_KEY', denied: true, since: NOW }
+    ];
+    const lists = buildInbox(sources({ secrets }));
+    expect(lists.needs).toHaveLength(1);
+    expect(lists.needs[0]).toMatchObject({
+      key: 'secret:k1:A_KEY,B_KEY', title: 'Use 2 secrets on k1?', since: NOW - 9_000,
+      act: { act: 'ask-secret', hostKey: 'k1' }
+    });
+
+    const open = buildInbox(sources({ secrets, secretDialogs: ['k1'] }));
+    expect(open.needs[0]).toMatchObject({ status: 'Dialog open', act: null });
+
+    const cleared = buildInbox(sources({ secrets, isCleared: (k) => k === 'secret:k1:A_KEY' }));
+    expect(cleared.needs).toHaveLength(1);
+  });
+
   it('offers Show dialog for a put-off replace question, and nothing while a password dialog is in front', () => {
     const put = buildInbox(sources({
       replaceDialogOpen: false,

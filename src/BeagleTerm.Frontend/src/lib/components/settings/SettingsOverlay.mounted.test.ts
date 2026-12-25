@@ -18,10 +18,11 @@ const h = vi.hoisted(() => ({
   vault: [] as Record<string, unknown>[],
   calls: [] as { method: string; payload: Record<string, unknown> | undefined }[],
   failNext: null as string | null,
+  handlers: new Map<string, (p: unknown) => void>(),
 }));
 
 vi.mock('$lib/stores/messages', () => ({
-  on: () => () => {},
+  on: (type: string, fn: (p: unknown) => void) => { h.handlers.set(type, fn); return () => {}; },
   send: () => {},
   onConnectionChange: () => () => {},
   discardQueued: () => {},
@@ -74,6 +75,7 @@ import SettingsOverlay from '../SettingsOverlay.svelte';
 import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { secretsStore } from '$lib/stores/secrets.svelte';
+import { secretConsentStore } from '$lib/stores/secret-consent.svelte';
 import { telemetryStore, type TelemetryStatus } from '$lib/stores/telemetry.svelte';
 
 let host: HTMLElement;
@@ -205,6 +207,35 @@ describe('Settings → Secrets on the collection editor', () => {
     await settle();
     expect(q('[data-sk-editor] .save-error')?.textContent).toContain('vault is locked');
     expect(field('Value').value).toBe('');
+  });
+
+  it('names a host that still waits for an answer, and asks again without allowing anything', async () => {
+    h.vault = [{ name: 'DEV_KEY', aliases: [], delivery: 'auto', scopes: ['hosts:*'], lastUsed: {}, redacted: true }];
+    const off = secretConsentStore.subscribe();
+    await openSecrets();
+    const say = (denied: boolean) => h.handlers.get('secret:waitingChanged')!({
+      waiting: [{ connectionKey: 'beagle@buildhost3:22', name: 'DEV_KEY', denied, since: '2026-12-08T10:00:00Z' }] });
+    say(false);
+    await settle();
+    expect(q('[data-testid="secret-waiting"]')!.textContent).toContain('Not on buildhost3 yet: it waits for your answer.');
+
+    h.calls = [];
+    h.failNext = 'That host is not connected right now.';
+    button('Answer now').click();
+    await settle();
+    expect(h.calls).toEqual([{ method: 'secret:askAgain', payload: { connectionKey: 'beagle@buildhost3:22', name: 'DEV_KEY' } }]);
+    expect(byText('[role="alert"]', /not connected right now/)).toBeTruthy();
+
+    say(true);
+    await settle();
+    expect(q('[data-testid="secret-waiting"]')!.textContent).toContain('you chose Deny there');
+    button('Ask again');
+
+    h.handlers.get('secret:waitingChanged')!({ waiting: [] });
+    await settle();
+    expect(q('[data-testid="secret-waiting"]')).toBeNull();
+    off();
+    secretConsentStore.reset();
   });
 
   it('edits in place: name fixed, value kept unless replaced, Save only once something changed', async () => {

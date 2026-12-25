@@ -8,6 +8,12 @@ using BeagleTerm.Utilities;
 namespace BeagleTerm.App.Secrets;
 
 /// <summary>
+/// A secret a connected host may have by its scopes and does not have yet, because the user has not said yes to it there.
+/// <paramref name="Denied"/>: they said no; otherwise nobody has answered since <paramref name="Since"/>.
+/// </summary>
+internal sealed record SecretWaiting(string ConnectionKey, string Name, bool Denied, DateTimeOffset Since);
+
+/// <summary>
 /// Lends the user's secrets to every host this window is connected to (docs/design/secrets/SPEC.md
 /// §5.2). The vault lives in the LOCAL daemon; the bridges to remote daemons live here, in the GUI
 /// backend — so this is the one place that can carry a lease from one to the other.
@@ -54,7 +60,13 @@ internal sealed class SecretBroker : IDisposable
     private readonly ConcurrentDictionary<ISessionBridge, byte> _vaults = new(ReferenceEqualityComparer.Instance);
     /// <summary>One lend at a time per host: an answer read before a vault change must not arrive after the one read behind it.</summary>
     private readonly ConditionalWeakTable<ISessionBridge, SemaphoreSlim> _lending = new();
+    /// <summary>Per host, what its last lend held back: the question may be gone from the screen, this stays.</summary>
+    private readonly Dictionary<string, (ISessionBridge Bridge, Dictionary<string, DateTimeOffset> Names)> _waiting = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lock _waitingGate = new();
     private int _disposed;
+
+    /// <summary>Told the whole list each time it may have changed, in order.</summary>
+    internal Action<IReadOnlyList<SecretWaiting>>? WaitingChanged { get; set; }
 
     public SecretBroker(Func<CancellationToken, Task<ISessionBridge>> vaultBridge, ISecretConsentAsker? asker = null)
     {
@@ -125,11 +137,61 @@ internal sealed class SecretBroker : IDisposable
         return true;
     }
 
+    /// <summary>Every secret held back from a connected host until the user answers.</summary>
+    internal IReadOnlyList<SecretWaiting> Waiting
+    {
+        get { lock (_waitingGate) return WaitingLocked(); }
+    }
+
+    private List<SecretWaiting> WaitingLocked() =>
+        _waiting.SelectMany(h => h.Value.Names.Select(n => new SecretWaiting(h.Key, n.Key, _denied.ContainsKey((h.Key, n.Key)), n.Value)))
+            .OrderBy(w => w.ConnectionKey, StringComparer.OrdinalIgnoreCase).ThenBy(w => w.Name, StringComparer.Ordinal).ToList();
+
+    /// <summary>Says the list again, for a page that has just opened.</summary>
+    internal void AnnounceWaiting()
+    {
+        // Under the gate, so that an older list is never sent after a newer one. The callback only queues.
+        lock (_waitingGate) WaitingChanged?.Invoke(WaitingLocked());
+    }
+
+    private void SetWaiting(ISessionBridge bridge, string connectionKey, IReadOnlyCollection<string> names)
+    {
+        lock (_waitingGate)
+        {
+            var before = _waiting.TryGetValue(connectionKey, out var held) ? held.Names : null;
+            if (names.Count == 0) _waiting.Remove(connectionKey);
+            else
+            {
+                var now = DateTimeOffset.UtcNow;
+                _waiting[connectionKey] = (bridge, names.ToDictionary(n => n,
+                    n => before is not null && before.TryGetValue(n, out var since) ? since : now, StringComparer.Ordinal));
+            }
+        }
+        AnnounceWaiting();
+    }
+
+    /// <summary>
+    /// The user wants the question again: about <paramref name="name"/> (also one they denied), or about everything this
+    /// host waits for. Lends nothing by itself. False: the host cannot be reached, so nothing was asked.
+    /// </summary>
+    internal async Task<bool> AskAgainAsync(string connectionKey, string? name, CancellationToken ct = default)
+    {
+        ISessionBridge bridge;
+        lock (_waitingGate)
+        {
+            if (!_waiting.TryGetValue(connectionKey, out var held)) return false;
+            bridge = held.Bridge;
+        }
+        if (name is not null) _denied.TryRemove((connectionKey, name), out _);
+        return await LendAsync(bridge, connectionKey, ct);
+    }
+
     private readonly record struct Offered(JsonElement Lease, string Name, bool ByWildcard);
 
-    private async Task LendAsync(ISessionBridge bridge, string connectionKey, CancellationToken ct)
+    /// <returns>Whether the host has its new answer.</returns>
+    private async Task<bool> LendAsync(ISessionBridge bridge, string connectionKey, CancellationToken ct)
     {
-        if (Volatile.Read(ref _disposed) == 1) return;
+        if (Volatile.Read(ref _disposed) == 1) return false;
         var turn = _lending.GetValue(bridge, _ => new SemaphoreSlim(1, 1));
         await turn.WaitAsync(ct);
         try
@@ -148,22 +210,27 @@ internal sealed class SecretBroker : IDisposable
             {
                 // The vault's daemon is away, not the host: the host stays, and is lent to when the vault is back.
                 DiagnosticLog.Log($"[SecretBroker] the vault did not answer for {connectionKey}: {ex.GetType().Name}");
-                return;
+                return false;
             }
             if (answer.Error is { } vaultError)
             {
                 // An older local daemon (MethodNotFound) or no vault on this computer: nothing to lend.
                 DiagnosticLog.Log($"[SecretBroker] no leases for {connectionKey}: {vaultError.Code}");
-                return;
+                return false;
             }
             var offered = Parse(answer.Result);
             var once = _allowedOnce.TryGetValue(bridge, out var o) ? o : null;
             var lendable = new List<JsonElement>();
             var unresolved = new List<string>();
+            var withheld = new List<string>();
             foreach (var offer in offered)
             {
                 if (!offer.ByWildcard || once?.ContainsKey(offer.Name) == true) lendable.Add(offer.Lease);
-                else if (!_denied.ContainsKey((connectionKey, offer.Name))) unresolved.Add(offer.Name);
+                else
+                {
+                    withheld.Add(offer.Name);
+                    if (!_denied.ContainsKey((connectionKey, offer.Name))) unresolved.Add(offer.Name);
+                }
             }
 
             var lent = await bridge.SendRequestAsync("secret.lease", new { leases = lendable, replace = true }, ct);
@@ -171,12 +238,14 @@ internal sealed class SecretBroker : IDisposable
             {
                 // A host running a build from before secrets: it keeps nothing, which is the safe failure.
                 DiagnosticLog.Log($"[SecretBroker] {connectionKey} did not take leases: {hostError.Code}");
-                return;
+                return false;
             }
             DiagnosticLog.Log($"[SecretBroker] lent {lendable.Count} secret(s) to {connectionKey}; {unresolved.Count} await consent");
+            SetWaiting(bridge, connectionKey, withheld);
 
             if (unresolved.Count > 0 && _asker is not null && _asking.TryAdd(connectionKey, 0))
                 LastConsent = AskAndApplyAsync(bridge, connectionKey, unresolved);
+            return true;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -184,6 +253,7 @@ internal sealed class SecretBroker : IDisposable
             // wired (and lent to) as a new bridge. Never the exception's message: it may quote params.
             Forget(bridge);
             DiagnosticLog.Log($"[SecretBroker] lending to {connectionKey} failed: {ex.GetType().Name}");
+            return false;
         }
         finally
         {
@@ -211,6 +281,7 @@ internal sealed class SecretBroker : IDisposable
                     break;
                 case SecretConsentAnswer.Deny:
                     foreach (var name in names) _denied[(connectionKey, name)] = 0;
+                    AnnounceWaiting();
                     break;
                 case SecretConsentAnswer.NotNow:
                     break;
@@ -269,6 +340,13 @@ internal sealed class SecretBroker : IDisposable
         _hosts.TryRemove(bridge, out _);
         if (_watching.TryRemove(bridge, out var watch)) watch.Dispose();
         _allowedOnce.TryRemove(bridge, out _);
+        bool dropped;
+        lock (_waitingGate)
+        {
+            // A reconnect may have answered for this host already: that list is the newer bridge's.
+            dropped = _waiting.FirstOrDefault(h => ReferenceEquals(h.Value.Bridge, bridge)).Key is { } key && _waiting.Remove(key);
+        }
+        if (dropped) AnnounceWaiting();
     }
 
     public void Dispose()

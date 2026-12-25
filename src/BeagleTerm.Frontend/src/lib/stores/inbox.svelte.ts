@@ -19,6 +19,7 @@ import { interruptions, type Interruption } from './interruptions.svelte';
 import { processStore } from './process.svelte';
 import { authPromptStore } from './auth-prompts.svelte';
 import { serverReplacePromptStore } from './server-replace-prompt.svelte';
+import { secretConsentStore } from './secret-consent.svelte';
 import { replaceFlows } from './replace-flows.svelte';
 import { shutdownAlerts } from './shutdown-alerts.svelte';
 import { railClock, railGraph } from './rail.svelte';
@@ -156,6 +157,8 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
     credentialDialogOpen: !!authPromptStore.credential,
     replaces: serverReplacePromptStore.pending,
     replaceDialogOpen: serverReplacePromptStore.dialogOpen && !authPromptStore.credential,
+    secrets: secretConsentStore.waiting,
+    secretDialogs: secretConsentStore.pending.filter((q) => q.kind === 'lend').map((q) => q.connectionKey),
     hosts,
     unowned,
     daemonStops,

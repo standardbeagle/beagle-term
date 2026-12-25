@@ -275,7 +275,13 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                 BeagleTermPaths.WindowKeyDirectoryFor(BeagleTermPaths.InstanceName, PathSettings.Current),
                 BeagleTerm.Secrets.SecretKeyProtectors.ForInstance(BeagleTermPaths.InstanceName, Environment.GetEnvironmentVariable, m => DiagnosticLog.Log(m)));
         _secretConsent = new Secrets.SecretConsentService(_dispatcher.Sender);
-        _secretBroker = new Secrets.SecretBroker(VaultBridgeAsync, _secretConsent);
+        _secretBroker = new Secrets.SecretBroker(VaultBridgeAsync, _secretConsent)
+        {
+            WaitingChanged = waiting => _dispatcher.Sender.Send("secret:waitingChanged", new
+            {
+                waiting = waiting.Select(w => new { connectionKey = w.ConnectionKey, name = w.Name, denied = w.Denied, since = w.Since }),
+            }),
+        };
         // The vault is lent to hosts by the window at the computer. The web host relays the user's other devices and
         // lends nothing: a host it attaches to for a phone learns no secret from it.
         if (!_options.RemoteWindow)

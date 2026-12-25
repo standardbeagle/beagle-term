@@ -10,11 +10,15 @@
  * An unanswered question is "not now" on the backend: nothing is lent and it is asked again on the
  * next connect. It is never recorded as Deny — silence is not the user's decision. So dismissing
  * the dialog sends `not-now`, and a question whose countdown runs out simply goes.
+ *
+ * What is still held back stays known after that: `secret:waitingChanged` carries the backend's whole
+ * list, which Settings > Secrets and the Inbox show, and `secret:askAgain` puts the question back.
  */
 
 import { neverSent } from '$lib/stores/late-delivery';
 import { flushSync } from 'svelte';
 import { on, send } from '$lib/stores/messages';
+import { tryRequest } from '$lib/stores/rpc';
 
 export type SecretConsentAnswer = 'allow-host' | 'allow-once' | 'deny' | 'not-now' | 'store' | 'change';
 
@@ -62,8 +66,28 @@ function normalize(payload: unknown, now: number): SecretConsentQuestion | null 
   };
 }
 
+/** A secret a connected host is allowed by "Every remote host" and does not have: the user has not said yes there. */
+export interface SecretWaiting {
+  connectionKey: string;
+  name: string;
+  /** They said no; otherwise the question was never answered. */
+  denied: boolean;
+  /** When the host first had to go without it (ms since epoch). */
+  since: number;
+}
+
+function normalizeWaiting(payload: unknown): SecretWaiting[] | null {
+  const list = (payload as { waiting?: unknown } | null)?.waiting;
+  if (!Array.isArray(list)) return null;
+  return list.flatMap((w: Record<string, unknown> | null) =>
+    typeof w?.connectionKey === 'string' && typeof w.name === 'string'
+      ? [{ connectionKey: w.connectionKey, name: w.name, denied: w.denied === true, since: Date.parse(String(w.since)) || Date.now() }]
+      : []);
+}
+
 function createSecretConsentStore() {
   let queue = $state<SecretConsentQuestion[]>([]);
+  let waiting = $state<SecretWaiting[]>([]);
 
   function remove(correlationId: string) {
     queue = queue.filter((q) => q.correlationId !== correlationId);
@@ -73,6 +97,20 @@ function createSecretConsentStore() {
     /** Every open question, oldest first. */
     get pending(): readonly SecretConsentQuestion[] {
       return queue;
+    },
+
+    /** Every secret held back from a connected host until the user answers. */
+    get waiting(): readonly SecretWaiting[] {
+      return waiting;
+    },
+
+    /**
+     * Puts the question for a host back on screen, about one secret or all it waits for. Allows nothing.
+     * Returns why it could not, or null.
+     */
+    async askAgain(connectionKey: string, name?: string): Promise<string | null> {
+      const outcome = await tryRequest('secret:askAgain', name ? { connectionKey, name } : { connectionKey });
+      return outcome.ok ? null : outcome.error.message;
     },
 
     /** The question on screen. */
@@ -121,6 +159,10 @@ function createSecretConsentStore() {
         on<unknown>('secret:consentClosed', (payload) => {
           api.close(payload);
           flushSync();
+        }),
+        on<unknown>('secret:waitingChanged', (payload) => {
+          waiting = normalizeWaiting(payload) ?? waiting;
+          flushSync();
         })
       ];
       send('secret:consentPending', {});
@@ -129,6 +171,7 @@ function createSecretConsentStore() {
 
     reset(): void {
       queue = [];
+      waiting = [];
     }
   };
   return api;

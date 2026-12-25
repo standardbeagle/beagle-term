@@ -100,6 +100,22 @@ describe('SecretConsentDialog (SPEC §6.2)', () => {
     expect(host!.querySelector('[data-testid="secret-consent-dialog"]')).toBeNull();
   });
 
+  it('what a host still waits for outlives the question', async () => {
+    ask();
+    emit('secret:waitingChanged', { waiting: [
+      { connectionKey: 'beagle@buildhost3:22', name: 'OPENAI_API_KEY', denied: false, since: '2026-12-08T10:00:00Z' },
+      { connectionKey: 7 }
+    ] });
+    emit('secret:consentClosed', { correlationId: 'q1' });
+    await tick();
+    expect(secretConsentStore.pending).toEqual([]);
+    expect(secretConsentStore.waiting).toEqual([
+      { connectionKey: 'beagle@buildhost3:22', name: 'OPENAI_API_KEY', denied: false, since: Date.parse('2026-12-08T10:00:00Z') }
+    ]);
+    emit('secret:waitingChanged', { waiting: [] });
+    expect(secretConsentStore.waiting).toEqual([]);
+  });
+
   it('Escape is not now, never deny', async () => {
     ask();
     await tick();

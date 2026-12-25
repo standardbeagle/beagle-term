@@ -183,7 +183,7 @@
         </ul>
       {/if}
       <p class="note">
-        Not answering lends nothing; you will be asked again on the next connect ({secondsLeft(q)}s).
+        Not answering lends nothing; the question stays in the Inbox ({secondsLeft(q)}s).
         {#if more > 0}{more} more {more === 1 ? 'question' : 'questions'} waiting.{/if}
       </p>
       <div class="actions">
