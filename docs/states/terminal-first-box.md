@@ -18,7 +18,8 @@ Safety:
    terminal at the wrong size until the next one (unprotected/terminal-first-box.kdl). So no timed check stands behind it.
 
 Not here: a page that draws nothing (minimized, a hidden tab) gets its reports with its next frame, so before anyone sees it;
-a font change, which alters the size of a cell and not the box; and the program, which is started after 500 ms without a box.
+a font change, which alters the size of a cell and not the box; and the program, which is started after 500 ms without a box;
+and showing a desktop, which fits its terminals at once, before the browser reports their boxes.
 Checked only: first-box.test.ts, InlinePtyTerminal.lazy.test.ts and terminal-first-box.spec.ts hold the real component to it.
 
 statewalk explores every reachable combination of the machines below: 23 states reached, 64 steps between them.
