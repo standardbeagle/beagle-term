@@ -21,7 +21,7 @@ sealed class UnheardQuestionDriver : IScenarioDriver
 
     private readonly FeedPty _pty = new();
     private readonly ManagedProcess _term;
-    private readonly List<MemoryStream> _given = []; // one for each connection of the window
+    private readonly List<Connection> _given = []; // one for each connection of the window
     private ServerClient _window;
     private bool _painting;
     private bool _replied;
@@ -39,7 +39,7 @@ sealed class UnheardQuestionDriver : IScenarioDriver
 
     private ServerClient Connect()
     {
-        _given.Add(new MemoryStream());
+        _given.Add(new Connection());
         var window = new ServerClient(new StreamReader(Stream.Null),
             new StreamWriter(Stream.Synchronized(_given[^1]), new UTF8Encoding(false)) { AutoFlush = true });
         window.TryDeclareWindow();
@@ -69,7 +69,7 @@ sealed class UnheardQuestionDriver : IScenarioDriver
                 _painting = false;
                 break;
             case "lost":
-                lock (_given[^1]) _given[^1].Dispose();
+                lock (_given[^1]) _given[^1].Broken = true;
                 _pty.Feed("\r"); // leaves the cursor where the next question expects it
                 if (!await Waits.UntilAsync(() => _term.AttachedClientId is null)) return Reply.Fault("the lost window still held the terminal");
                 _window = Connect();
@@ -120,5 +120,17 @@ sealed class UnheardQuestionDriver : IScenarioDriver
             if (Encoding.UTF8.GetString(Convert.FromBase64String(data.GetString()!)).Contains(Asks)) return output.GetProperty("seq").GetInt64();
         }
         return null;
+    }
+
+    /// <summary>What the window was sent. Broken, a write fails as on a socket whose peer is gone.</summary>
+    private sealed class Connection : MemoryStream
+    {
+        public bool Broken;
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (Broken) throw new IOException("the connection is broken");
+            base.Write(buffer, offset, count);
+        }
     }
 }
