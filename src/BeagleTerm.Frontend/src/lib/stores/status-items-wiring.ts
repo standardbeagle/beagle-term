@@ -66,6 +66,7 @@ export async function clickStatusItem(item: HostedStatusItem): Promise<string | 
         : undefined;
       // The line is read by a session there; with none, its words are the command.
       const run = await launchArgv(item.click, { sessionManagerId: hostLinks.managerOn(item.hostKey) });
+      if ('error' in run) return run.error;
       if (!run.command) return null;
       desktopStore.createPtyProcess(desktopId, run.command, run.args, undefined, {
         name: item.key ?? item.click,

@@ -1014,6 +1014,7 @@ function createDesktopStore() {
     restartInlinePty({
       rules: () => settingsStore.effectiveResumeRules,
       spawn: (owner, label, info) => exec.createPtyExecutionForProcess(owner, label, info),
+      reconnect: (owner) => restore.rebindProcess(owner),
       cwd: { suggest: suggestRestartCwd }
     }, ownerProcessId, rec, membership.ownerOf(ownerProcessId)?.process.sessionManagerId ?? sessionManagerId, choice);
   // Resume (OSC 7577): the program's own command, as its daemon recorded it — same owner, same
