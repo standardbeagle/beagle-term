@@ -6,7 +6,8 @@ using System.Runtime.InteropServices;
 namespace BeagleTerm.PowerShell.Network;
 
 /// <summary>
-/// The listening TCP sockets, asked of the Linux kernel directly (<c>NETLINK_SOCK_DIAG</c>, what <c>ss</c> uses).
+/// The listening TCP sockets, and who holds one connection's end, asked of the Linux kernel directly
+/// (<c>NETLINK_SOCK_DIAG</c>, what <c>ss</c> uses).
 ///
 /// <para>
 /// <c>/proc/net/tcp</c> has no filter: reading it walks the kernel's whole connection table, which is sized by the
@@ -27,26 +28,74 @@ public static class SockDiag
     private const int AfInet = 2, AfInet6 = 10, AfNetlink = 16, SockRaw = 3, SockCloExec = 0x80000, NetlinkSockDiag = 4;
     private const int SolSocket = 1, SoRcvTimeo = 20;
     private const ushort SockDiagByFamily = 20, NlmsgDone = 3, NlmDumpInterrupted = 0x10;
-    private const ushort RequestDump = 0x301; // NLM_F_REQUEST | NLM_F_DUMP
+    private const ushort Request = 1, RequestDump = 0x301; // NLM_F_REQUEST, and with NLM_F_DUMP
     private const int HeaderBytes = 16, RequestBytes = HeaderBytes + 56, MessageBytes = 72;
     private const byte IpProtoTcp = 6;
     private const uint ListenState = 1u << 10; // TCP_LISTEN
     private const int BufferBytes = 64 * 1024;
 
     /// <summary>Every listening TCP socket, IPv4 then IPv6; null when the kernel cannot be asked this way.</summary>
-    public static List<Listener>? ListeningTcp()
+    public static List<Listener>? ListeningTcp() => Ask((fd, buffer) =>
     {
-        if (!OperatingSystem.IsLinux()) return null;
+        var found = new List<Listener>();
+        return Dump(fd, AfInet, buffer, found) && Dump(fd, AfInet6, buffer, found) ? found : null;
+    });
+
+    /// <summary>
+    /// The user and inode of the socket at the <paramref name="local"/> end of one IPv4 connection of this host. The kernel
+    /// looks that one up, however many there are; a client that uses an IPv6 socket for it is found as well. Null when
+    /// there is none, or the kernel cannot be asked this way: the two are not told apart (<c>-ENOENT</c> is also what a
+    /// kernel without the TCP part says).
+    /// </summary>
+    public static (uint Uid, ulong Inode)? HolderOf(IPEndPoint local, IPEndPoint remote)
+    {
+        if (!IsIpv4(local) || !IsIpv4(remote)) return null;
+        return Ask<(uint, ulong)?>((fd, buffer) =>
+        {
+            var request = NewRequest(buffer, AfInet, Request, states: uint.MaxValue);
+            WriteEnds(request, local, remote);
+            request.Slice(HeaderBytes + 48, 8).Fill(0xFF); // INET_DIAG_NOCOOKIE
+            if (send(fd, buffer, RequestBytes, 0) != RequestBytes) return null;
+            var n = (int)recv(fd, buffer, BufferBytes, 0);
+            return n <= 0 ? null : ParseHolder(buffer.AsSpan(0, n), local, remote);
+        });
+    }
+
+    private static bool IsIpv4(IPEndPoint end) =>
+        end.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork || end.Address.IsIPv4MappedToIPv6;
+
+    /// <summary>The one socket of an answer to <see cref="HolderOf"/>; null for an error, or for another socket: with no such
+    /// connection the kernel names whoever listens on the local port. Pure.</summary>
+    internal static (uint Uid, ulong Inode)? ParseHolder(ReadOnlySpan<byte> answer, IPEndPoint local, IPEndPoint remote)
+    {
+        if (answer.Length < HeaderBytes + MessageBytes || MemoryMarshal.Read<ushort>(answer[4..]) != SockDiagByFamily
+            || MemoryMarshal.Read<uint>(answer[8..]) != AfInet) return null;
+        var body = answer[HeaderBytes..];
+        if (BinaryPrimitives.ReadUInt16BigEndian(body[4..]) != local.Port || BinaryPrimitives.ReadUInt16BigEndian(body[6..]) != remote.Port)
+            return null;
+        return (MemoryMarshal.Read<uint>(body[64..]), MemoryMarshal.Read<uint>(body[68..]));
+    }
+
+    private static void WriteEnds(Span<byte> request, IPEndPoint local, IPEndPoint remote)
+    {
+        var id = request[(HeaderBytes + 8)..]; // struct inet_diag_sockid, in network order
+        BinaryPrimitives.WriteUInt16BigEndian(id, (ushort)local.Port);
+        BinaryPrimitives.WriteUInt16BigEndian(id[2..], (ushort)remote.Port);
+        local.Address.MapToIPv4().TryWriteBytes(id[4..], out _);
+        remote.Address.MapToIPv4().TryWriteBytes(id[20..], out _);
+    }
+
+    private static T? Ask<T>(Func<int, byte[], T?> question)
+    {
+        if (!OperatingSystem.IsLinux()) return default;
         var fd = socket(AfNetlink, SockRaw | SockCloExec, NetlinkSockDiag);
-        if (fd < 0) return null;
+        if (fd < 0) return default;
         var buffer = ArrayPool<byte>.Shared.Rent(BufferBytes);
         try
         {
             // The kernel answers from the send itself; the limit is for a sandbox that accepts one and says nothing.
             var limit = new TimeVal { Seconds = 1 };
-            if (setsockopt(fd, SolSocket, SoRcvTimeo, ref limit, Marshal.SizeOf<TimeVal>()) != 0) return null;
-            var found = new List<Listener>();
-            return Dump(fd, AfInet, buffer, found) && Dump(fd, AfInet6, buffer, found) ? found : null;
+            return setsockopt(fd, SolSocket, SoRcvTimeo, ref limit, Marshal.SizeOf<TimeVal>()) != 0 ? default : question(fd, buffer);
         }
         finally
         {
@@ -55,17 +104,24 @@ public static class SockDiag
         }
     }
 
-    private static bool Dump(int fd, byte family, byte[] buffer, List<Listener> found)
+    /// <summary>The request every question starts from, written into the front of <paramref name="buffer"/>.</summary>
+    private static Span<byte> NewRequest(byte[] buffer, byte family, ushort flags, uint states)
     {
         var request = buffer.AsSpan(0, RequestBytes);
         request.Clear();
         MemoryMarshal.Write(request, (uint)RequestBytes);
         MemoryMarshal.Write(request[4..], SockDiagByFamily);
-        MemoryMarshal.Write(request[6..], RequestDump);
+        MemoryMarshal.Write(request[6..], flags);
         MemoryMarshal.Write(request[8..], (uint)family); // the sequence number its answers carry
         request[HeaderBytes] = family;
         request[HeaderBytes + 1] = IpProtoTcp;
-        MemoryMarshal.Write(request[(HeaderBytes + 4)..], ListenState);
+        MemoryMarshal.Write(request[(HeaderBytes + 4)..], states);
+        return request;
+    }
+
+    private static bool Dump(int fd, byte family, byte[] buffer, List<Listener> found)
+    {
+        NewRequest(buffer, family, RequestDump, ListenState);
         if (send(fd, buffer, RequestBytes, 0) != RequestBytes) return false;
         while (true)
         {

@@ -15,6 +15,8 @@ internal sealed class FakeHostConnection(string host) : RemoteConnectionBase
     private volatile bool _disposed;
 
     public bool Connected => _connected;
+    /// <summary>What a bootstrap records on a host that is marked to keep an early build.</summary>
+    public void Keeps(BeagleTerm.Utilities.EarlyBuildMark mark) => EarlyBuild = mark;
     public bool Disposed => _disposed;
     public override string Host => host;
     public override void Dispose() { _connected = false; _disposed = true; }

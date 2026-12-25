@@ -158,8 +158,11 @@ after every change, still without touching the repository.
 | Key | Button | What it does |
 |-----|--------|--------------|
 | `J` / `K` or the arrow keys | | Go to the commit below or above |
-| `Alt+J` / `Alt+K` | **Move down** / **Move up** | Change the order |
+| `Alt+J` / `Alt+K` | **Move down** / **Move up** | Change the order. You can also drag a commit on the right |
 | `F` | **Fold into the one below** | Make one commit of the two, with the message of the one below |
+| `S` | **Fold and join messages** | The same, with both messages. Lines such as `Signed-off-by:` go to the end, each once |
+| `Shift+F` | **Fold into…** | Then choose any other commit: click it, or go to it and press `Enter`. That one keeps its place and message |
+| `R` | **Edit message** | Write a new message. `Ctrl+Enter` saves it, `Escape` leaves it as it was |
 | `D` | **Drop** | Leave the commit out. It stays on the left, crossed out, with **Put back** |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | **Undo** / **Redo** | Go back and forward through your changes |
 
@@ -217,7 +220,7 @@ fetches its contents fresh:
 | Commit graph | `git:dag` | `count`, `all` |
 | Blame | `git:blame` | `path`, `startLine`, `endLine` |
 | Rebase preview | `git:historyPreview` | `onto` (nothing when the host picks the main branch) |
-| Edit the rebase preview | `git:historyEdit` | `version`, `name`, `steps`, `dropped`, `branch` |
+| Edit the rebase preview | `git:historyEdit` | `version`, `name`, `steps`, `dropped`, `messages`, `branch` |
 | Go to a version of it | `git:historyGoTo` | `version`, `at`, `branch` |
 
 A blame object that names no file can't be refilled, so it is not stored. A panel you

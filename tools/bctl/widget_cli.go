@@ -73,8 +73,7 @@ func init() {
 func runWidget(c caller, sub string, args []string, stdin func() (string, error),
 	readFile func(string) ([]byte, error), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	call := func(method string, params map[string]any) (json.RawMessage, int) {
 		raw, err := c.Call(method, params)

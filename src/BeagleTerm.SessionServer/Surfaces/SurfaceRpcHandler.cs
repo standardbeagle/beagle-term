@@ -553,6 +553,7 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, refusal, ct);
             return;
         }
+        Store.DropValues(owner.Id, stored.Id);
         ServerLog.Log($"surface.post: {owner.Id}/{stored.Id} kind={stored.Kind} placement={stored.Placement} bytes={stored.Bytes}");
         await client.ReplyAsync(request, new { surface = Wire(stored) }, ct);
     }
@@ -657,6 +658,9 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, refusal, ct);
             return;
         }
+        // New content to act on is a new question; a title or a state ("Signing in...") is not.
+        if (stored.Actions.Count > 0 && (prior.Data.GetRawText() != stored.Data.GetRawText() || !prior.Actions.SequenceEqual(stored.Actions)))
+            Store.DropValues(owner.Id, stored.Id);
         await client.ReplyAsync(request, new { surface = Wire(stored) }, ct);
     }
 
@@ -1005,7 +1009,8 @@ internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
         // the surface was redrawn since, for something new: then it asks that, and the old act is only handed over.
         var unheard = await Store.OfferEventsAsync(owner.Id, surfaceId, TimeSpan.Zero, claim: false, ct);
         var asksAnew = surfaceId is not null && unheard.Count > 0
-            && Store.Get(owner.Id, surfaceId) is { Review: null, Chosen: null } redrawn && redrawn.UpdatedAt >= unheard[^1].At;
+            && Store.Get(owner.Id, surfaceId) is { Review: null, Chosen: null } redrawn && redrawn.UpdatedAt >= unheard[^1].At
+            && !Store.IsHeldValue(owner.Id, unheard[^1].EventId); // its mail was read, and this is the wait for its value
         if (wait <= TimeSpan.Zero || (unheard.Count > 0 && !asksAnew))
         {
             var now = ack is null ? await Store.OfferEventsAsync(owner.Id, surfaceId, TimeSpan.Zero, claim: true, ct) : unheard;

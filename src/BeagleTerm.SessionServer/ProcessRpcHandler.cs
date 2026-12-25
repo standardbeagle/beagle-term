@@ -390,6 +390,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // terminals unless fullTerminal, never a secret prompt, never beside a desktop draft). A relay types for a
         // phone only into a daemon that says so: an older one would ignore the flag and take the W1 rules.
         Feature(DeviceInputFeature);
+        Feature(AtPromptInputFeature);
         Register("process.resize", RpcWork.Plumbing, HandleProcessResize);
         Register("process.ackOutput", RpcWork.Plumbing, HandleProcessAckOutput);
         Register("process.background", RpcWork.Plumbing, HandleProcessBackground);
@@ -1791,12 +1792,20 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>The <c>server.capabilities</c> feature that says this daemon applies the device input rules.</summary>
     internal const string DeviceInputFeature = "input.device";
 
+    /// <summary>
+    /// The <c>server.capabilities</c> feature that says <c>process.input</c> takes <c>atPrompt: true</c>: typed only into a
+    /// shell proven to be at its prompt (<see cref="ShellPromptProbe"/>).
+    /// </summary>
+    internal const string AtPromptInputFeature = "input.atPrompt";
+
     /// <summary>The public words for a paired device's input refusal (the reason travels in data).</summary>
     internal static string DeviceRefusalMessage(string? reason) => reason switch
     {
         InputOutcome.NotAnAgent => "Refused: this terminal is not running an agent (typing into a shell needs the Full terminal scope)",
         InputOutcome.SecretPrompt => "Refused: this terminal is asking for a password or secret; answer it at the computer",
         InputOutcome.DraftPresent => "Refused: someone has an unsent line in this terminal at the computer",
+        InputOutcome.Question => "Refused: this terminal is asking something",
+        InputOutcome.NotAtPrompt => "Refused: this terminal's shell is not at its prompt",
         _ => "Refused",
     };
 
@@ -1843,11 +1852,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var caller = new InputCaller(client, request, CallerIdentity.Of(client, request).ProcessId, forced, SubjectOf(managed));
         // A /claude chat's Stop and answers are its prompt queue's facts, heard before the CLI can act on them.
         ObserveChatInput(processId, data);
+        // atPrompt: a line nobody is watching go in (the phone's "Run a command"), so only at the shell's own prompt.
+        var policy = InputPolicy.KeysFrom(client, device, fullTerminal);
+        if (request.GetParam("atPrompt") is { ValueKind: JsonValueKind.True }) policy = policy with { Shell = ShellPromptRule.Proven };
         InputOutcome outcome;
         try
         {
             outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart) with { Typist = typist, Answers = AnswersOf(client, request) },
-                InputPolicy.KeysFrom(client, device, fullTerminal), caller, cancellationToken);
+                policy, caller, cancellationToken);
         }
         catch (OperationCanceledException) { return; }
 
@@ -1877,8 +1889,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                     outcome.Fault!.Message, cancellationToken);
                 return;
-            case InputOutcome.NotAnAgent or InputOutcome.SecretPrompt or InputOutcome.DraftPresent:
-                // A paired device's refusals (RemoteUserKeys): fixed words, the reason in data, nothing typed.
+            case InputOutcome.NotAnAgent or InputOutcome.SecretPrompt or InputOutcome.DraftPresent
+                or InputOutcome.Question or InputOutcome.NotAtPrompt:
+                // A paired device's refusals (RemoteUserKeys), and atPrompt's: fixed words, the reason in data, nothing typed.
                 if (!request.IsNotification)
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, DeviceRefusalMessage(outcome.Reason),
                         new { processId, code = outcome.Reason, reason = outcome.Reason, state = outcome.State }, cancellationToken);
@@ -2231,7 +2244,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (!_processIndex.TryGetValue(processId, out var managed))
+        // Before the lookup that decides: the terminal can end, or a resting one start again, while this waits.
+        if (_processIndex.TryGetValue(processId, out var managed))
+            await ServerClient.SettleIfClosedAsync(_clients, managed.LiveHolderId, client, request, cancellationToken);
+        if (!_processIndex.TryGetValue(processId, out managed))
         {
             if (await RefuseRestingAttachAsync(client, request, processId, cancellationToken)) return;
             if (await AttachEndedAsync(client, request, processId, cancellationToken)) return;
@@ -2357,6 +2373,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         CancellationToken cancellationToken)
     {
         if (_endedScreens.Find(processId) is not { } ended) return false;
+        // "Not found", which false leads to, is proof to the window that it is gone.
+        await ServerClient.SettleIfClosedAsync(_clients, ended.HolderId, client, request, cancellationToken);
         if (ended.HolderId is { } holder && holder != client.Id && ServerClient.IsLiveHolderId(_clients, holder)) return false;
         if (!request.IsNotification)
         {
@@ -2404,10 +2422,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             var tail = readTail && exiting is not null
                 ? exiting.Pump.TryScreenTail(OperationStore.MaxTailLines, OperationStore.MaxTailChars)
                 : null;
-            _operations?.Complete(processId, exitCode, tail, endedWithParent, neverRan: exiting is { NeverRan: true });
+            _operations?.Complete(processId, exitCode, tail, endedWithParent, neverRan: exiting is { NeverRan: true },
+                stopped: exiting is { Stopped: true });
             if (checking)
             {
-                var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled;
+                var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled
+                    || (exiting is { Stopped: true } && RunOutcome.FromStoppedExit(exitCode).Outcome == RunOutcome.Cancelled);
                 // The backstop (readTail false) retires a process disposed without an exit of its own.
                 if (readTail) Checks!.OnExited(processId, exitCode, tail, cancelled);
                 else Checks!.OnGone(processId);
@@ -2440,10 +2460,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// so is a program that never started; a placeholder code (a terminal adopted in a live upgrade) is not known;
     /// otherwise its exit code decides.
     /// </summary>
-    internal static RunOutcome ExitOutcome(int exitCode, bool exitCodeKnown, bool lostWithHost, string? command, bool neverRan = false) =>
+    internal static RunOutcome ExitOutcome(int exitCode, bool exitCodeKnown, bool lostWithHost, string? command, bool neverRan = false, bool stopped = false) =>
         lostWithHost ? new(RunOutcome.InfraFailed, "lost")
         : neverRan ? new(RunOutcome.InfraFailed, ProgramNeverRan.Cause)
         : !exitCodeKnown ? new(RunOutcome.Unknown, "exit-unknown")
+        : stopped ? RunOutcome.FromStoppedExit(exitCode, command)
         : RunOutcome.FromExit(exitCode, command);
 
     internal void OnProcessExited(string sessionManagerId, string processId, int exitCode)
@@ -2460,7 +2481,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // How it ended, in the shared vocabulary (RunOutcome): a program that ran and exited non-zero delivered its
         // result (a test run's failing tests are a finding, not a failed terminal); a terminal lost with its PTY host,
         // a missing program or a kill is the machinery's and alerts. Decided here; the window renders it.
-        var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command, neverRan);
+        var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command, neverRan,
+            stopped: exiting is { Stopped: true });
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : neverRan ? " (never started)" : exitCodeKnown ? "" : " (unknown)")}");
         if (exiting?.EndedAsItStarted(exitCode, DateTime.UtcNow) is { } ended) ServerLog.Log($"process.exited: {ended}");
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);

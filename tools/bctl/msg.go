@@ -429,7 +429,9 @@ func cmdMsg(args []string) {
 		fatal(err.Error())
 	}
 	defer c.Close()
-	os.Exit(runMsg(c, args[0], rest, asJSON, readStdin, os.Stdout, os.Stderr))
+	f := followReplace(c, func() (*Client, error) { return connectForOp(host) })
+	defer f.Close()
+	os.Exit(runMsg(f, args[0], rest, asJSON, readStdin, os.Stdout, os.Stderr))
 }
 
 func readStdin() (string, error) {
@@ -440,8 +442,7 @@ func readStdin() (string, error) {
 // runMsg is cmdMsg after the connection is open, returning the exit status; the tests drive it.
 func runMsg(c caller, sub string, args []string, asJSON bool, stdin func() (string, error), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	emit := func(raw json.RawMessage) { fmt.Fprintln(out, string(raw)) }
 

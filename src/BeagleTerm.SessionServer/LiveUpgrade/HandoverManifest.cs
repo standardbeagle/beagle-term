@@ -375,7 +375,11 @@ internal sealed record HandedPipeState
 }
 
 /// <summary>One owner's surfaces and the user's acts queued on them, as a live upgrade carries them.</summary>
-internal sealed record HandedSurfaceOwner(string OwnerProcessId, List<Surfaces.SurfaceRecord> Records, List<Surfaces.SurfaceEvent> Events);
+internal sealed record HandedSurfaceOwner(string OwnerProcessId, List<Surfaces.SurfaceRecord> Records, List<Surfaces.SurfaceEvent> Events)
+{
+    /// <summary>Masked values whose act was heard as mail and no wait has returned yet. Null from an older donor.</summary>
+    public List<Surfaces.HeldValue>? Values { get; init; }
+}
 
 /// <summary>
 /// What a terminal's program said about itself in-band and the daemon holds for it: its status line and progress,
