@@ -7,9 +7,11 @@
  *
  *   testwalk --tier models        (testwalk.kdl names it; it needs `pnpm install` in this directory)
  */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { mock } from 'node:test';
 import { Window } from 'happy-dom';
 import { createServer } from 'vite';
@@ -54,8 +56,14 @@ const flushSyncCallsBack = {
   load: (id) => (id === '\0svelte-with-flush' ? "export * from 'svelte';\nexport const flushSync = (fn) => fn?.();" : null)
 };
 
+// Vite puts its cache in place at every start, also when it has nothing to cache. Drivers that start together (--jobs, two runs in
+// one checkout) would replace the one in node_modules under each other, and the later one ends before it has said hello.
+const cacheDir = mkdtempSync(join(tmpdir(), 'statewalk-window-'));
+process.on('exit', () => rmSync(cacheDir, { recursive: true, force: true }));
+
 const vite = await createServer({
   root,
+  cacheDir,
   configFile: false,
   logLevel: 'silent',
   appType: 'custom',
