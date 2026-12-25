@@ -16,7 +16,8 @@
 // seconds old when its window leaves, which gets no reply, as its program has stopped waiting (TerminalQuestionsTests); several windows
 // at once (one-reply); a live upgrade between a question and its reply.
 //
-// Driven without a pause point: the scenario is the window, and says when it is painted.
+// Driven without a pause point: the scenario is the window and the program, and says when the paint goes out. Nothing here is a
+// request the session server could refuse, so there are no refusals to try.
 model "unheard-question"
 fixture "a-program-that-asks"
 
@@ -33,7 +34,7 @@ machine "Window" {
         move from="Away" to="Painting"
         roles "window"
     }
-    action "painted" description="the window is given the screen, and from here on the output" {
+    action "painted" environment=#true description="the window is given the screen, and from here on the output" {
         move from="Painting" to="Showing"
         roles "daemon"
     }
@@ -56,17 +57,17 @@ machine "Question" {
     state "Answered" terminal=#true observe="the program has read one reply"
     state "TypedInto" terminal=#true observe="a second reply stands in front of the next command as text"
     instance "q"
-    action "askNobody" description="the program asks while no window is there: the session server replies" {
+    action "askNobody" environment=#true description="the program asks while no window is there: the session server replies" {
         move from="Unasked" to="Answered"
         roles "program"
         requires "w is Away" bound=#true
     }
-    action "askPainting" description="the program asks before the window has the screen: the session server replies" {
+    action "askPainting" environment=#true description="the program asks before the window has the screen: the session server replies" {
         move from="Unasked" to="Answered"
         roles "program"
         requires "w is Painting" bound=#true
     }
-    action "askWindow" description="the question goes to the window" {
+    action "askWindow" environment=#true description="the question goes to the window" {
         move from="Unasked" to="Open"
         roles "program"
         requires "w is Showing" bound=#true
@@ -79,13 +80,13 @@ machine "Reply" {
     state "Owes" terminal=#true observe="a window was given the question, and its reply has not come"
     state "Handled" terminal=#true observe="its reply was written, or dropped"
     instance "r"
-    action "replyWritten" description="the window's reply comes while the question is open: written" {
+    action "replyWritten" environment=#true description="the window's reply comes while the question is open: written" {
         move from="Owes" to="Handled"
         roles "window"
         requires "q is Open" bound=#true
         effect instance="q" from="Open" to="Answered"
     }
-    action "replyDropped" description="the window's reply comes after the session server's: dropped" {
+    action "replyDropped" environment=#true description="the window's reply comes after the session server's: dropped" {
         move from="Owes" to="Handled"
         roles "window"
         requires "q is Answered" bound=#true
