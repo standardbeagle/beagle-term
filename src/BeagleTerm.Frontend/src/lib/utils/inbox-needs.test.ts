@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asksUser, type Post } from '$lib/stores/post-model';
+import { asksUser, isCurrent, type Post } from '$lib/stores/post-model';
 import type { Surface } from '$lib/stores/surfaces.svelte';
 import type { AttentionItem, PlanHost } from '$lib/types/project-plan';
 import { nextEligible, type InboxEntry, type InboxItem, type InboxLists, type InboxSection } from './inbox-items';
@@ -161,6 +161,14 @@ describe('a message', () => {
     expect(keys(now.review)).toEqual(['project-notice:n1', 'outcome:t2']);
     expect(now.review[0]).toMatchObject({ section: 'review', orb: 'unv', title: crashed.title });
     expect(now.review[0].phrases).toEqual(['something to do', 'claude']);
+  });
+
+  it('that asks nothing stays on the side panel\'s list of messages, read or not, until it is put away', () => {
+    const crashed = post('n1', { question: null, title: 'The nightly crashed', from: by('t1') });
+    expect(asksUser(crashed)).toBe(false);
+    expect(isCurrent(crashed)).toBe(true);
+    expect(isCurrent({ ...crashed, readAt: iso(AT) })).toBe(true);
+    expect(isCurrent({ ...crashed, readAt: iso(AT), cleared: true })).toBe(false);
   });
 
   it('of BeagleTerm\'s own, or whose poster leaves the choice to the user, counts on a host without a list', () => {
