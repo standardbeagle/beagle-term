@@ -111,6 +111,31 @@ public sealed class ClosedHolderTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ATerminalThatHasEnded_ShowsItsLastScreen()
+    {
+        var windows = OperatingSystem.IsWindows();
+        var processId = Result(await _first.RequestAsync("process.spawn", new
+        {
+            sessionManagerId = _manager, command = windows ? "cmd.exe" : "sh",
+            args = windows ? new[] { "/c", "echo last words" } : ["-c", "echo last words"], cols = 80, rows = 24
+        })).GetProperty("processId").GetString()!;
+        await _first.WaitForFrameAsync(f => f.TryGetProperty("method", out var m) && m.GetString() == "process.exited"
+            && f.GetProperty("params").GetProperty("processId").GetString() == processId, "the end of the terminal");
+
+        var attached = Result(await AskBeforeItIsNoticedAsync(() => _next.RequestAsync("process.attach", new { processId, cols = 80, rows = 24 })));
+
+        Assert.Equal("Exited", attached.GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task APlainSession_IsAttached()
+    {
+        var sessionId = Result(await _first.RequestAsync("session.create", new { cols = 80, rows = 24 })).GetProperty("sessionId").GetString()!;
+
+        Result(await AskBeforeItIsNoticedAsync(() => _next.RequestAsync("session.attach", new { sessionId })));
+    }
+
+    [Fact]
     public async Task AWindowThatIsStillThere_KeepsItsShell_AndTheOtherIsToldAtOnce()
     {
         _holder.WaitsForItsEndForTest = () => Assert.Fail("waited for a window that has not gone");
@@ -121,26 +146,54 @@ public sealed class ClosedHolderTests : IAsyncLifetime
         Assert.True(Result(await ConnectShellAsync(_first)).GetProperty("reattached").GetBoolean());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // it sent something before it closed
+    public async Task AnAgentChat_IsAttached(bool unread)
+    {
+        var (owner, next) = await AskForAChatAsync(theirs =>
+        {
+            if (unread) theirs.Send("{}\n"u8);
+            theirs.Dispose();
+        }, (holder, _) => holder.MarkReadLoopEnded());
+
+        Assert.Equal(next, owner);
+    }
+
     [Fact]
-    public async Task AnAgentChat_IsAttached()
+    public async Task AWindowThatHasJustSentSomething_KeepsItsChat()
+    {
+        var (owner, next) = await AskForAChatAsync(theirs => theirs.Send("{}\n"u8), (_, ours) => ours.Receive(new byte[16]));
+
+        Assert.NotEqual(next, owner);
+    }
+
+    /// <summary>
+    /// Who holds the chat after another window has asked for it. Nobody reads the holder's socket here: <paramref name="readLoop"/>
+    /// stands for that, and runs when the request waits for it.
+    /// </summary>
+    private static async Task<(string? Owner, string Next)> AskForAChatAsync(Action<Socket> before, Action<ServerClient, Socket> readLoop)
     {
         var (theirs, ours) = await SocketPairAsync();
+        using var peer = theirs;
         using var _ = ours;
         await using var holder = new ServerClient(ours);
         await using var next = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(new MemoryStream()));
         var clients = new ConcurrentDictionary<string, ServerClient> { [holder.Id] = holder, [next.Id] = next };
         var journal = new AgentSessionJournal("acp");
         journal.Register("chat", holder.Id, null, null);
-        // Nobody reads the socket here: the notice comes when somebody waits for it.
-        holder.WaitsForItsEndForTest = holder.MarkReadLoopEnded;
-        theirs.Dispose();
+        var waited = false;
+        holder.WaitsForItsEndForTest = () => { if (!waited) readLoop(holder, ours); waited = true; };
+        before(theirs);
+        Assert.True(ours.Poll(TestTimeouts.Hang, SelectMode.SelectRead));
 
         var claim = await AgentSessionAttach.ClaimAsync(journal, clients, next,
             new JsonRpcRequest(1L, "acp.attach", JsonSerializer.SerializeToElement(new { sessionId = "chat" })), "chat", "acp",
             CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
-        Assert.Null(claim.HeldBy);
-        Assert.Equal(next.Id, journal.OwnerOf("chat"));
+        Assert.True(waited);
+        Assert.Equal(journal.OwnerOf("chat") == next.Id, claim.HeldBy is null);
+        return (journal.OwnerOf("chat"), next.Id);
     }
 
     private static async Task<(Socket Theirs, Socket Ours)> SocketPairAsync()

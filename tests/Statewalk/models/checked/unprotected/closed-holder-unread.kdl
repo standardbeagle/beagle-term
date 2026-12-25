@@ -1,0 +1,81 @@
+// UNPROTECTED VARIANT of ../closed-holder.kdl, for evidence only: a request waits for the end only when nothing is unread before it.
+model "closed-holder"
+fixture "a-window-holding-its-shell"
+
+actor "daemon" role="daemon"
+actor "first" role="window"
+actor "next" role="next"
+
+machine "Connection" {
+    state "Open" initial=#true terminal=#true observe="the first window is there; the daemon has read all it sent"
+    state "Sent" observe="it is there, and the daemon has not read its last message"
+    state "SentThenClosed" observe="it has gone; neither its last message nor the end has been read"
+    state "Closed" observe="it has gone; the daemon has everything but the end"
+    state "Noticed" terminal=#true observe="the read loop has ended: it is no live holder"
+    instance "first"
+
+    action "send" environment=#true description="the first window sends a message" {
+        move from="Open" to="Sent"
+        roles "window"
+    }
+    action "read" environment=#true description="the read loop takes the message" {
+        move from="Sent" to="Open"
+        roles "daemon"
+    }
+    action "readLast" environment=#true description="the read loop takes the message; the end is behind it" {
+        move from="SentThenClosed" to="Closed"
+        roles "daemon"
+    }
+    action "close" environment=#true description="the first window ends" {
+        move from="Open" to="Closed"
+        roles "window"
+    }
+    action "closeAfterSending" environment=#true description="the first window ends right after a message" {
+        move from="Sent" to="SentThenClosed"
+        roles "window"
+    }
+    action "notice" environment=#true description="the read loop reads the end; a request that waited gets what the window held" {
+        move from="Closed" to="Noticed"
+        roles "daemon"
+        effect machine="Request" from="Waiting" to="Given"
+    }
+}
+
+machine "Request" {
+    state "Unsent" initial=#true terminal=#true observe="the next window has not asked"
+    state "Waiting" observe="it waits for the first connection's read loop"
+    state "Given" terminal=#true observe="answered: the next window holds it"
+    state "Refused" terminal=#true observe="answered: another client holds this session, and one did"
+    state "Wronged" terminal=#true observe="the same answer for a window that had gone"
+    instance "ask"
+
+    action "askWhileOpen" description="refused at once: the first window is there" {
+        move from="Unsent" to="Refused"
+        roles "next"
+        requires "first is Open" bound=#true
+    }
+    action "askAfterAMessage" description="not the end: refused, and the first window is there" {
+        move from="Unsent" to="Refused"
+        roles "next"
+        requires "first is Sent" bound=#true
+    }
+    action "askAfterAMessageAndTheEnd" description="the message hides the end: refused" {
+        move from="Unsent" to="Wronged"
+        roles "next"
+        requires "first is SentThenClosed" bound=#true
+    }
+    action "askWhileClosed" description="the socket holds its end: the request waits" {
+        move from="Unsent" to="Waiting"
+        roles "next"
+        requires "first is Closed" bound=#true
+    }
+    action "askAfter" description="nobody holds it" {
+        move from="Unsent" to="Given"
+        roles "next"
+        requires "first is Noticed" bound=#true
+    }
+}
+
+invariant "not-refused-for-one-that-went" "not (ask is Wronged)"
+invariant "a-window-keeps-its-own" "not (first is Open and ask is Given)"
+invariant "a-window-that-just-sent-keeps-its-own" "not (first is Sent and ask is Given)"

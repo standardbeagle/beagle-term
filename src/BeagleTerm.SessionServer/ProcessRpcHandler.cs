@@ -2219,7 +2219,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (!_processIndex.TryGetValue(processId, out var managed))
+        // Before the lookup that decides: the terminal can end, or a resting one start again, while this waits.
+        if (_processIndex.TryGetValue(processId, out var managed))
+            await ServerClient.SettleIfClosedAsync(_clients, managed.LiveHolderId, client, cancellationToken);
+        if (!_processIndex.TryGetValue(processId, out managed))
         {
             if (await RefuseRestingAttachAsync(client, request, processId, cancellationToken)) return;
             if (await AttachEndedAsync(client, request, processId, cancellationToken)) return;
@@ -2242,7 +2245,6 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         var cols = GetIntParam(request, "cols");
         var rows = GetIntParam(request, "rows");
-        await ServerClient.SettleIfClosedAsync(_clients, managed.LiveHolderId, client, cancellationToken);
         // Names the holder the caller expects to displace (see ManagedProcess.AttachAsync and
         // AttachTakeover). Absent, or the legacy `true`: a live foreign holder keeps the refusal.
         var takeover = AttachTakeover.Parse(request);
@@ -2335,6 +2337,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         CancellationToken cancellationToken)
     {
         if (_endedScreens.Find(processId) is not { } ended) return false;
+        // "Not found", which false leads to, is proof to the window that it is gone.
+        await ServerClient.SettleIfClosedAsync(_clients, ended.HolderId, client, cancellationToken);
         if (ended.HolderId is { } holder && holder != client.Id && ServerClient.IsLiveHolderId(_clients, holder)) return false;
         if (!request.IsNotification)
         {
