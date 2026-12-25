@@ -60,13 +60,16 @@ sealed class ResumableDaemon : IDisposable
             Posts.Delivery.OwnerGone(pid);
             posts.PosterGone(pid);
         }
-        Follow.LetGo = PosterGone;
+        Follow.LetGo = pid =>
+        {
+            Posts.Delivery.LetGo(pid);
+            posts.PosterGone(pid);
+        };
         Follow.OnSettled = () => { foreach (var pid in posts.GonePosters()) PosterGone(pid); };
         _records.ResumeRecorded = Follow.Seen;
         Questions = new ProgramQuestionService(Posts, time, () => _settled)
         {
             AgentAsking = (_, pid) => pids?.TryGetValue(pid, out var agent) == true && agent ? pid : null,
-            KnowsConversation = Follow.Knows,
             ProcessStart = pid => pids?.ContainsKey(pid) == true ? 1 : null,
         };
         Processes.ProcessGone = pid =>

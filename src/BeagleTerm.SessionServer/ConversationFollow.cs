@@ -37,8 +37,6 @@ internal sealed class ConversationFollow : IDisposable
     internal static readonly TimeSpan StartingFor = TimeSpan.FromMinutes(10);
     internal const string Category = "beagleterm.conversation";
     private const string ClaudePrefix = "claude:";
-    /// <summary>Stands for the conversation of an ended agent that is not known (<see cref="KeepAsked"/>).</summary>
-    private const string UnknownPrefix = "unknown:";
 
     private readonly AgentConversations _rows;
     private readonly ProcessMailboxes _mail;
@@ -168,7 +166,8 @@ internal sealed class ConversationFollow : IDisposable
             {
                 // Only a process that is not here yet is starting. One that went on to another conversation (`/clear`) may end
                 // before the next pass, and what waits for it is kept from this moment on.
-                var starting = !IsHere(process);
+                // Nor is one that ended before its record was written.
+                var starting = !IsHere(process) && _rows.Get(process) is not { Known: false };
                 _rows.Take(process, conversation, NameOf(process), command.Cwd, Now, starting);
                 if (starting && IsHere(process)) _rows.Change(process, r => r with { Starting = false }, save: false);
             }
@@ -191,10 +190,10 @@ internal sealed class ConversationFollow : IDisposable
     internal void KeepAsked(string processId)
     {
         if (_rows.Get(processId) is not null || IsLive(processId)) return;
-        var asked = _posts.List(filter: p => p.From.ProcessId == processId && p.From.Agent is not null && p.OfAgent && PostStore.StillWaits(p)
+        var asked = _posts.List(filter: p => p.From.ProcessId == processId && (p.Round is not null || p.From.Agent is not null) && p.OfAgent && PostStore.StillWaits(p)
             && (p.PostedAt ?? p.CreatedAt) > Now - MaxAge);
         if (asked.Count == 0) return;
-        _rows.Take(processId, UnknownPrefix + processId, asked[0].From.Name, asked[0].Cwd, Now, starting: false);
+        _rows.Take(processId, AgentConversations.UnknownPrefix + processId, asked[0].From.Name, asked[0].Cwd, Now, starting: false);
         ServerLog.Log($"conversation follow: {processId} ended in a conversation that is not known; its {asked.Count} open question(s) stay open");
         Schedule();
     }
@@ -266,8 +265,8 @@ internal sealed class ConversationFollow : IDisposable
         lock (_run) _rows.Load();
         foreach (var process in processes ?? [])
         {
-            if (_rows.Get(process) is not null || recorded?.Invoke(process) is not { } command || ConversationOf(command) is not { } conversation) continue;
-            _rows.Take(process, conversation, NameOf(process), command.Cwd, Now, starting: false);
+            if (_rows.Get(process) is { Known: true } || recorded?.Invoke(process) is not { } command || ConversationOf(command) is not { } conversation) continue;
+            _rows.Take(process, conversation, NameOf(process) ?? _rows.Get(process)?.Name, command.Cwd, Now, starting: false, fromRecord: true);
             ServerLog.Log($"conversation follow: {process} came without its conversation; read from its resume record");
         }
         Schedule();
@@ -461,7 +460,7 @@ internal sealed class ConversationFollow : IDisposable
                 var last = ended[^1];
                 var what = string.Join(" and ", new[] { Count(mail, "message"), Count(answers, "answer") }.OfType<string>());
                 title = $"{what} {(mail + answers == 1 ? "waits" : "wait")} for an agent that ended";
-                var how = conversation.StartsWith(UnknownPrefix, StringComparison.Ordinal)
+                var how = conversation.StartsWith(AgentConversations.UnknownPrefix, StringComparison.Ordinal)
                         ? "Which conversation it ran is not known, so no agent gets it by itself. What you answered stands on the card."
                     : conversation.StartsWith(ClaudePrefix, StringComparison.Ordinal)
                         ? $"Resume its conversation and it gets what waits:\n\n    claude --resume {conversation[ClaudePrefix.Length..]}"

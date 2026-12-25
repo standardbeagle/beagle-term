@@ -703,7 +703,7 @@ public sealed class ConversationFollowTests : IDisposable
     {
         var rig = Daemon();
         rig.Run(P("old"), "old", "claude");
-        rig.Follow.LetGo = rig.Posts.Delivery.OwnerGone;
+        rig.Follow.LetGo = rig.Posts.Delivery.LetGo;
         var post = await AskAsync(rig, "old");
         await rig.EndAsync(P("old"));
         Assert.True(PostStore.StillWaits(rig.Posts.Store.Get(post)!));
@@ -713,6 +713,44 @@ public sealed class ConversationFollowTests : IDisposable
 
         Assert.Equal(InboxRule.PosterGoneReason, rig.Posts.Store.Get(post)!.Resolved?.Reason);
         Assert.False(rig.Follow.Knows(P("old")));
+    }
+
+    /// <summary>The time runs from when the agent was last seen, which may be a day before it asked: over is over, not kept anew.</summary>
+    [Fact]
+    public async Task AKnownConversationThatIsLetGo_DoesNotComeBackAsAnUnknownOne()
+    {
+        var rig = Daemon();
+        rig.Follow.LetGo = rig.Posts.Delivery.LetGo;
+        rig.Run(P("old"), "old", "claude");
+        rig.Follow.Seen(P("old"), ClaudeResumeArgv.ForNamedSession(["claude", "--resume", Uuid], "/src"));
+        await rig.PassAsync();
+        var post = await AskAsync(rig, "old");
+        var later = _time.GetUtcNow().UtcDateTime.AddDays(2);
+        rig.Posts.Store.Update(post, p => p with { PostedAt = later });
+        await rig.EndAsync(P("old"));
+
+        _time.Advance(ConversationFollow.MaxAge + TimeSpan.FromDays(1));
+        await rig.PassAsync();
+
+        Assert.Equal(InboxRule.PosterGoneReason, rig.Posts.Store.Get(post)!.Resolved?.Reason);
+        Assert.False(rig.Follow.Knows(P("old")));
+    }
+
+    /// <summary>It ended before this daemon had read what the one before knew: that names the conversation, and stands.</summary>
+    [Fact]
+    public async Task AnAgentThatEndedBeforeItsConversationWasRead_GetsItWhenItIs()
+    {
+        var rig = Daemon();
+        rig.Run(P("old"), "old", "claude");
+        var post = await AskAsync(rig, "old");
+        await rig.EndAsync(P("old"));
+        Assert.True(rig.Follow.Knows(P("old")));
+
+        rig.Follow.OnProcessesAdopted([P("old")], _ => ClaudeResumeArgv.ForNamedSession(["claude", "--resume", Uuid], "/src"));
+        await StartAsync(rig, "new", "--resume", Uuid);
+        await rig.PassAsync();
+
+        Assert.Equal(P("new"), rig.Posts.Store.Get(post)!.From.ProcessId);
     }
 
     [Fact]

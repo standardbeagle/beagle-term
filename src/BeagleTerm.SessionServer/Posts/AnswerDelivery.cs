@@ -282,6 +282,14 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     internal void OwnerGone(string ownerId)
     {
         Ended?.Invoke(ownerId);
+        LetGo(ownerId);
+    }
+
+    /// <summary>
+    /// <see cref="OwnerGone"/> for one that ended before and that nobody took up in time: what it asked is not kept a second time.
+    /// </summary>
+    internal void LetGo(string ownerId)
+    {
         var kept = AwaitsResume(ownerId);
         var asked = Posts.OpenFrom(ownerId).Where(p => p.Asks && p.Answer is null).ToLookup(p => kept && p.OfAgent);
         foreach (var p in Posts.Resolve([.. asked[false].Select(p => p.Id)], InboxRule.PosterGoneReason))

@@ -65,6 +65,13 @@ internal sealed class ProgramQuestionService : IDisposable
         _time = time ?? TimeProvider.System;
         var previous = posts.RoundChanged;
         posts.RoundChanged = p => { previous?.Invoke(p); if (RoundState.IsClosed(p)) Wake(p); };
+        // A round deleted with its project was open: whoever waits on it hears that it is over.
+        var removed = posts.Store.Removed;
+        posts.Store.Removed = (gone, reason) =>
+        {
+            removed?.Invoke(gone, reason);
+            foreach (var p in gone) if (p.Round is not null) Wake(Over(p));
+        };
         posts.AnswerRound = AnswerFromWindow;
         posts.RoundWaited = IsWaitedOn;
         posts.RoundDiff = DiffForWindow;
@@ -84,9 +91,6 @@ internal sealed class ProgramQuestionService : IDisposable
     /// when a program of its own asks. (terminal's process id, asking pid).
     /// </summary>
     internal Func<string, int, int?> AgentAsking { get; set; } = (_, _) => null;
-
-    /// <summary>Whether the conversation of a terminal's agent is known (<see cref="ConversationFollow.Knows"/>).</summary>
-    internal Func<string, bool> KnowsConversation { get; set; } = _ => false;
 
     // ---- the wire ---------------------------------------------------------------------------------------
 
@@ -375,17 +379,21 @@ internal sealed class ProgramQuestionService : IDisposable
         try
         {
             // Re-read after registering: a close between the caller's read and here is not missed.
-            var now = _posts.Store.Get(post.Id) ?? post;
+            var now = _posts.Store.Get(post.Id) ?? Over(post);
             if (RoundState.IsClosed(now) || seconds == 0) return Told(now);
             var wait = seconds is { } s ? tcs.Task.WaitAsync(TimeSpan.FromSeconds(s), _time, ct) : tcs.Task.WaitAsync(ct);
             try { return Told(await wait); }
-            catch (TimeoutException) { return RoundState.Wire(_posts.Store.Get(post.Id) ?? post); }
+            catch (TimeoutException) { return RoundState.Wire(_posts.Store.Get(post.Id) ?? Over(post)); }
         }
         finally
         {
             lock (list) list.Remove(tcs);
         }
     }
+
+    /// <summary>A round that is no longer kept, as it is told: closed as it was, else dismissed (the user forgot its project).</summary>
+    private Post Over(Post p) => RoundState.IsClosed(p) ? p
+        : p with { State = Post.Dismissed, Resolved = new PostResolved("dismissed", Now), DismissedAt = Now };
 
     /// <summary>The round as its asker hears it: an outcome told here is not kept for it as unheard any more.</summary>
     private Dictionary<string, object?> Told(Post p)
@@ -672,7 +680,8 @@ internal sealed class ProgramQuestionService : IDisposable
 
     /// <summary>
     /// Once a second: expiry, and process-bound rounds whose process ended (or whose pid was reused) or whose terminal is
-    /// gone. One the terminal's agent asked waits for the agent's conversation instead, while that is known.
+    /// gone. One the terminal's agent asked is the agent's, not the process's: it stays while the terminal runs, and then for as
+    /// long as an ended agent's questions are kept (<see cref="ConversationFollow.KeepAsked"/>).
     /// </summary>
     internal void Sweep()
     {
@@ -683,11 +692,14 @@ internal sealed class ProgramQuestionService : IDisposable
             var expired = open.Where(x => x.Round!.ExpiresAt is { } e && e <= now).Select(x => x.Id).ToArray();
             if (expired.Length > 0) _posts.Store.Resolve(expired, PostRound.ExpiredReason);
             var settled = _settled();
+            // This may see the terminal gone before its end was told: what its agent asked is kept first.
+            if (settled)
+                foreach (var o in open.Where(x => x.OfAgent).Select(x => x.From.ProcessId).OfType<string>().Distinct())
+                    if (_posts.DescribeProcess(o) is null && !_posts.Store.AwaitsResume(o)) _posts.Delivery.Ended?.Invoke(o);
             var gone = open.Where(x => !expired.Contains(x.Id) && x.Round!.Bind == PostRound.BindProcess && (AskerGone(x) || TerminalGone(x)))
                 .Select(x => x.Id).ToArray();
-            bool AskerGone(Post x) => x.Round!.Pid is { } pid && ProcessStart(pid) is var start
-                && (start is null || (x.Round.PidStart is { } was && start != was))
-                && !(x.OfAgent && (!settled || x.From.ProcessId is { } o && KnowsConversation(o)));
+            bool AskerGone(Post x) => !x.OfAgent && x.Round!.Pid is { } pid && ProcessStart(pid) is var start
+                && (start is null || (x.Round.PidStart is { } was && start != was));
             bool TerminalGone(Post x) => settled && (x.From.ProcessId is not { } o
                 || _posts.DescribeProcess(o) is null && !(x.OfAgent && _posts.Store.AwaitsResume(o)));
             if (gone.Length > 0) _posts.Store.Resolve(gone, InboxRule.PosterGoneReason);
