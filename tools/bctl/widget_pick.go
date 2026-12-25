@@ -129,6 +129,10 @@ func (p *picker) run(name string, document []byte) int {
 	go func() { ended <- p.wait(c, name, pick, window) }()
 	select {
 	case l := <-ended:
+		if l.State == "gone" && (l.Reason == "no-daemon" || l.Reason == "bad-reply") {
+			// The daemon may still hold the wait and offer its button, with nobody left to give the rows to.
+			p.giveUp(name, pick)
+		}
 		p.say(l)
 	case <-p.cancel:
 		p.giveUp(name, pick)
@@ -163,7 +167,7 @@ func (p *picker) wait(c callCloser, name, pick string, window bool) pickLine {
 		raw, err := c.Call("surface.waitPick", map[string]any{"name": name, "pickId": pick, "window": window, "waitMs": pickPoll.Milliseconds()})
 		if err != nil {
 			var rpc *RPCError
-			if errors.As(err, &rpc) && !notDoneForUpgrade(err) {
+			if errors.As(err, &rpc) && !notDone(err) {
 				// It does not know this terminal: another session server than the one that was asked.
 				return pickLine{State: "gone", Reason: rpc.Reason(), Message: rpc.Message}
 			}

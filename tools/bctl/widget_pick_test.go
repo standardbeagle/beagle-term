@@ -108,6 +108,25 @@ func TestPickAsksAgainAfterALostConnection(t *testing.T) {
 	expectLines(t, lines, `{"state":"waiting","window":true}`, `{"state":"closed","reason":"dismissed"}`)
 }
 
+func TestPickAsksAgainWhenTheSessionServerIsFullOrBusy(t *testing.T) {
+	for _, reason := range []string{serverFullReason, serverBusyReason, "upgrading"} {
+		d := &pickDaemon{waits: []string{`ERR:nothing was done|{"reason":"` + reason + `"}`, `{"state":"returned","rows":["2"],"window":true}`}}
+		_, lines := runPick(t, d, nil)
+		expectLines(t, lines, `{"state":"waiting","window":true}`, `{"state":"returned","rows":["2"]}`)
+	}
+}
+
+func TestPickThatGivesUpOnTheDaemon_WithdrawsItsButton(t *testing.T) {
+	d := &pickDaemon{waits: []string{"not json"}}
+	_, lines := runPick(t, d, nil)
+	if last := lines[len(lines)-1]; !strings.HasPrefix(last, `{"state":"gone","reason":"bad-reply"`) {
+		t.Fatal(last)
+	}
+	if last := d.calls[len(d.calls)-1]; last != "surface.cancelPick" {
+		t.Fatalf("calls %v", d.calls)
+	}
+}
+
 func TestPickSaysThatTheSessionServerIsGone(t *testing.T) {
 	for name, d := range map[string]*pickDaemon{
 		"restarted":   {waits: []string{`{"state":"unknown","window":false}`}},
