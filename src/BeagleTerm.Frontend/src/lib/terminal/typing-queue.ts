@@ -225,6 +225,9 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     if (!waiting.length) {
       meantFor = place;
       wasAway = !linkUp;
+    } else if (meantFor !== null && place !== null && place !== meantFor) {
+      // Typed at another program than what waits already, and all of it goes to one: the user says which.
+      why ??= 'elsewhere';
     }
     waiting.push(piece);
     waitingLength += piece.data.length;

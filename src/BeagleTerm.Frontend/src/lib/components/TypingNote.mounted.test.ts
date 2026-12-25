@@ -128,14 +128,16 @@ describe('the note of typing that has not arrived', () => {
   });
 
   it('what Ctrl+C threw away comes back once, and nothing of it goes out', async () => {
+    typingQueues.type('p1', 'a');
+    typingQueues.shown('p1', { run: 0, through: 0, shows: 'box', place: '7.runs' }, '');
     wire.connected = false;
-    typingQueues.type('p1', 'a long prompt');
+    typingQueues.type('p1', ' long prompt');
     typingQueues.type('p1', '\x03');
     await later(400);
     el('typing-undo')!.click();
     flushSync();
-    expect(el('typing-text')!.textContent).toContain('a long prompt');
+    expect(el('typing-text')!.textContent).toContain(' long prompt');
     expect(el('typing-undo')).toBeNull();
-    expect(wire.sent).toEqual([]);
+    expect(wire.sent).toEqual(['a']);
   });
 });

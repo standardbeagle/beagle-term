@@ -168,11 +168,12 @@ describe('the typing queues of the window', () => {
     // An answer that was on its way, and then the paint of the window's own takeover, before the word that it is attached.
     t.take(0);
     t.queues.reattached('p1');
-    await t.answer(t.stand());
+    const unshown = t.stand({ shown: { run: t.sent[0].typed.run, through: 0 } });
+    await t.answer(unshown);
     t.queues.type('p1', 'ter2');
     expect(t.queues.viewOf('p1')).toMatchObject({ pieces: [{ hidden: 7 }], asked: null });
     t.queues.attached('p1');
-    await t.answer(t.stand());
+    await t.answer(unshown);
     t.queues.type('p1', 'x');
     vi.advanceTimersByTime(100);
     expect(t.queues.viewOf('p1')!.pieces).toEqual([{ hidden: 7 }, { text: 'x' }]);
