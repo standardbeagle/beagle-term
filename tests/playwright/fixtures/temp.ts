@@ -98,8 +98,21 @@ export interface TestTempDir {
  */
 export function testTempDir(prefix = 't'): TestTempDir {
   const root = ensureOwnedPrivateDir(join(e2eTmpdir(), parentName()));
-  // mkdtemp creates the directory with mode 0700.
-  const path = mkdtempSync(join(root, `${prefix.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16)}-`));
+  return ownDir(join(root, `${prefix.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16)}-`));
+}
+
+/**
+ * A short directory for a session server's sockets: a socket's path may have 100 bytes (SocketPathBuilder), and the
+ * run's root alone takes up to 64 of them on Windows. So it sits in the shared temp directory itself, random and
+ * private, and only its `dispose` removes it: call that in `afterEach`. For sockets only; files go in {@link testTempDir}.
+ */
+export function shortTempDir(): TestTempDir {
+  return ownDir(join(tmpdir(), 'bts-'));
+}
+
+/** A new directory whose name starts with `start`. mkdtemp creates it with mode 0700. */
+function ownDir(start: string): TestTempDir {
+  const path = mkdtempSync(start);
   let disposed = false;
   return {
     path,
