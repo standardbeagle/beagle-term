@@ -217,7 +217,8 @@ the piece likely to merge next. `bctl project overview` and the `project_overvie
   minutes, and an hour once it is `stalled`. All of it may cost 1000 points an hour, and nothing once fewer than 2000 are
   left. A repository that was read within the hour leaves a quarter of the 1000 to the others, and one in which nothing
   changed for up to 6 hours leaves half, so the busy ones do not take it all. What is held back stays as it was,
-  `rate-limited` with its `readAt` and `resumesAt`, and `project.work` still reads it.
+  `rate-limited` with its `readAt` and `resumesAt`, and `project.work` still reads it. Once GitHub said that something
+  changed there, it is not asked again until there is room to read it.
 - **`reading`** counts the projects a later ask knows more about. That includes the first commits of branches
   without a pull request, which git on the host names: four are read at a time behind the answer, one for each working tree,
   each again after a minute, and a folder that hangs is given up after 10 seconds. A view asks again until it is 0

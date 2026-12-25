@@ -241,6 +241,27 @@ public sealed class RemoteBootstrapSequenceTests
         Assert.Empty(host.Deploys);
     }
 
+    /// <summary>The upgrade was approved, but another window has the lock: the connect attaches to whatever serves, and says so when that is still older.</summary>
+    [Theory]
+    [InlineData("theirs", true)]
+    [InlineData(Local, false)]
+    public async Task ALockHeldElsewhereDuringAnUpgrade_ReportsTheServerThatStayedOlder(string servingAfterTheWait, bool older)
+    {
+        var host = new ScriptedHost { ReplacementConfirmer = new RecordingConfirmer() };
+        host.Probes.Enqueue(Probe(remoteHash: "theirs"));
+        host.Probes.Enqueue(Probe(remoteHash: "theirs")); // looked at again after the approval
+        host.Probes.Enqueue(Probe(remoteHash: servingAfterTheWait));
+        host.LockAnswers.Enqueue(DeployLockBusyMarkerOutput);
+        host.LockAnswers.Enqueue(DeployLockBusyMarkerOutput);
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Equal(3, host.ProbeCount);
+        Assert.Empty(host.Deploys);
+        Assert.Equal(older ? "theirs" : null, host.OlderServer?.RemoteVersion);
+        Assert.Equal(older, host.OlderServer?.UpgradeFailure is not null);
+    }
+
     /// <summary>Approves every question and records which replacements it was told were performed.</summary>
     private sealed class RecordingConfirmer : IServerReplacementConfirmer
     {
