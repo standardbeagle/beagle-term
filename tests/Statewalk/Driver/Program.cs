@@ -69,6 +69,7 @@ static class Program
                                 OveruseDriver.Fixture => new OveruseDriver(),
                                 StuckLeaseDriver.Fixture => new StuckLeaseDriver(Path.Combine(scratch, "sl" + Guid.NewGuid().ToString("N")[..8])),
                                 DiskNoticeDriver.Fixture => new DiskNoticeDriver(),
+                                DiskFixerDriver.Fixture => new DiskFixerDriver(),
                                 MailboxDriver.Fixture => new MailboxDriver(),
                                 ProgramStatusDriver.Fixture => new ProgramStatusDriver(),
                                 StatusCommandDriver.Fixture => new StatusCommandDriver(),

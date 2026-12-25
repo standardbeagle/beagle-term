@@ -80,6 +80,7 @@ daemon process has no test clock a client can move. The model's fixture picks th
   `FleetRpcHandler`; the driver is the command (it renews every 30 s of test time and says whether it did anything) and the fake tman.
 - `runner-a-with-a-disk` (`Fleet/DiskNoticeDriver`): the daemon's disk notices over a disk the scenario fills and empties, looked at
   every 30 s of test time.
+- `runner-a-with-a-fixer` (`Fleet/DiskFixerDriver`): the same with a fixer set, whose calls the scenario ends.
 - `runner-a-long-run` (`Fleet/LongRunDriver`): the real over-use check over a fake tman whose run is inside its booking and
   over its predicted time; the notes typed into its agent's terminal are counted.
 - `lead-and-claude-mate` (`Mailbox/MailboxDriver`): `MessageRpcHandler` over a `ProcessRpcHandler` holding two
