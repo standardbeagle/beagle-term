@@ -8,7 +8,8 @@
  * once. A shut page takes no press either, so it opens as soon as the pointer moves over it, and the first press lands. A press that
  * still finds it shut (a finger has no pointer to announce it) leads in and is handed to the page, at the place it was made. It also opens
  * to the button and when it is scrolled. Until the window has acted, the page's document lets no key through (the bridge in SurfaceFrame);
- * that alone is not enough, since a frame inside the page has a document of its own.
+ * that alone is not enough, since a frame inside the page has a document of its own. The bridge also leaves an ordinary page's asking
+ * for the focus unheard while the user is elsewhere, since a key typed in the instant until the window acts is dropped.
  */
 
 /** How long after the key or the press the focus may arrive in the page: it is another process, and may be slow. */

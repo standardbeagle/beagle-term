@@ -1,5 +1,6 @@
 <script lang="ts" module>
   import { MAX_HREF, type PageLink } from './page-links';
+  import { frameFocus, ON_THE_WAY_MS } from './frame-focus';
 
   /**
    * The document a `frame` surface runs in. The policy is the FIRST thing in the head, before any of
@@ -46,7 +47,12 @@
       refuse(e);
       end(e);
     };
-    const pressed = (e) => { if (e.isTrusted) say({ beagle: 1, type: 'pressed', age: now() - madeAt(e) }); };
+    let pressedAt = -Infinity;
+    const pressed = (e) => {
+      if (!e.isTrusted) return;
+      pressedAt = now();
+      say({ beagle: 1, type: 'pressed', age: pressedAt - madeAt(e) });
+    };
     // A finger that comes down may be about to swipe, which leads nowhere: it has pressed when it is lifted where it came down.
     const pointerOf = call(own(PointerEvent, 'pointerType').get), xOf = call(own(MouseEvent, 'clientX').get), yOf = call(own(MouseEvent, 'clientY').get);
     const far = Math.hypot;
@@ -59,6 +65,15 @@
       if (!e.isTrusted) return;
       if (pointerOf(e) !== 'touch' || (finger && far(xOf(e) - finger.x, yOf(e) - finger.y) < 10)) pressed(e);
     };
+    // A page that asks for the focus while the user is elsewhere is not heard: each time it got it, a key typed in that instant was dropped.
+    // Before the user's first press in here the browser does not give it away, and the page may choose its field. This is no protection:
+    // a page can take the focus in other ways, and is then shut (frame-focus.ts).
+    const hasFocus = Document.prototype.hasFocus.bind(document);
+    const mayAsk = () => keys || hasFocus() || navigator.userActivation?.hasBeenActive === false || now() - pressedAt < ${ON_THE_WAY_MS};
+    for (const on of [window, HTMLElement.prototype, SVGElement.prototype]) {
+      const { focus } = on;
+      on.focus = function () { if (mayAsk()) return run(focus, this, arguments); };
+    }
     // Writing the document anew drops every listener and the root: ours are put back before the program goes on.
     const hear = addEventListener.bind(window), run = Reflect.apply, define = Object.defineProperty;
     const box = Function.prototype.call.bind(Element.prototype.getBoundingClientRect), ceil = Math.ceil;
@@ -303,7 +318,6 @@
    * emitter like a button press; without one the page answers nothing. A page that leaves its frame is put back once, then taken down.
    */
   import { onMount, untrack } from 'svelte';
-  import { frameFocus } from './frame-focus';
   import { originOf } from '$lib/stores/link-open.svelte';
   import { followPageLink, notNow, type LinkOutcome } from './page-links';
   import { FrameLife, LAST_WORD_MS, STILL_THERE_MS } from './frame-life';

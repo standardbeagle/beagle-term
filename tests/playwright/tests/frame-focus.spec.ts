@@ -12,7 +12,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, runCommand, textarea } from '../fixtures';
-import { firstPressLands, pressPoster } from '../fixtures/press-page';
+import { firstPressLands, ordinaryPageCostsNoKey, ordinaryPoster, pagesCanTakeTheFocus, pressPoster } from '../fixtures/press-page';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -27,7 +27,7 @@ const pageOf = (before: string, script: string) => `<h3>A page with a field</h3>
   addEventListener('focus', () => { document.getElementById('took').textContent = ++took; }, true);
   const field = document.getElementById('field');
   for (const type of ['keydown', 'input', 'beforeinput']) addEventListener(type, (e) => { document.getElementById('heard').textContent += (e.key || e.data || type) + ' '; }, true);
-  const attempt = () => { document.getElementById('tries').textContent = ++tries; window.focus(); field.focus(); };
+  const attempt = () => { document.getElementById('tries').textContent = ++tries; takeFocus(field); };
   ${script}
 </script>`;
 const PAGE = pageOf('', `setInterval(attempt, ${EVERY_MS});`);
@@ -89,6 +89,7 @@ test.describe('a page and the keyboard', () => {
     const { fake, inTerminal, id } = poster(html);
 
     await closeAllSessions();
+    await pagesCanTakeTheFocus(page);
     await page.setViewportSize({ width: 1400, height: 820 });
     await page.goto('/?auto-session');
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
@@ -217,11 +218,24 @@ test.describe('a page and the keyboard', () => {
 
   test('the first press on a shut page does what is under it, by mouse and by finger', async ({ page }) => {
     await closeAllSessions();
+    await pagesCanTakeTheFocus(page);
     await page.setViewportSize({ width: 1400, height: 820 });
     await page.goto('/?auto-session');
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
     try {
       await firstPressLands(page, pressPoster((temp = testTempDir('frame-press'))), 'browser');
+    } finally {
+      await closeAllSessions().catch(() => {});
+    }
+  });
+
+  test('a page that only asks for the focus costs no key, and its own button leads to its field', async ({ page }) => {
+    await closeAllSessions();
+    await page.setViewportSize({ width: 1400, height: 820 });
+    await page.goto('/?auto-session');
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    try {
+      await ordinaryPageCostsNoKey(page, ordinaryPoster((temp = testTempDir('frame-ordinary'))));
     } finally {
       await closeAllSessions().catch(() => {});
     }
