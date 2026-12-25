@@ -60,9 +60,21 @@ export function idsOf(src: {
   ];
 }
 
+/**
+ * The hosts' answers to this list's own asks. A host that has given none yet, while others have, is as the pages read it (`read`),
+ * with what the window saw since: nothing it waits for is left out until it answers.
+ */
+export function ownOrRead(own: readonly PlanHost<AskedAttention>[], read: readonly PlanHost<Attention>[]): PlanHost<AskedAttention>[] {
+  const asRead = read.map((h) => ({ ...h, result: h.result && { ...h.result, ask: 0 } }));
+  if (own.length === 0) return asRead;
+  return own.map((h) => (h.result !== null || h.unsupported ? h : { ...h, result: asRead.find((r) => r.hostKey === h.hostKey)?.result ?? null }));
+}
+
 export interface NeedsYouSources {
   /** What each host answered; empty until one has. */
   hosts: readonly PlanHost<AskedAttention>[];
+  /** The daemons that said they stop, by instance: their terminals are gone, and those of the next one on that host are not. */
+  stopped: ReadonlySet<string>;
   seen: Seen;
   /** Every post the window holds, closed ones too. */
   posts: readonly Post[];
@@ -108,6 +120,12 @@ function isOwn(q: QuestionItem, holds: NeedsYouSources['holds']): boolean {
 
 const isHeldElsewhere = (q: QuestionItem) => q.kind === 'thread' && q.entry.item.kind === 'thread' && q.entry.item.node.facts.interruption === 'held-elsewhere';
 
+/** The entry tells the window's own question (a secret's consent), not the prompt the terminal is at: those are two. */
+function asksItself(q: QuestionItem, holds: NeedsYouSources['holds']): boolean {
+  const id = terminalOf(q);
+  return id !== null && holds(id) !== null && !isHeldElsewhere(q);
+}
+
 function hostOfHeld(q: QuestionItem, hostOf: NeedsYouSources['hostOf']): string | null {
   if (q.kind === 'post') return q.post.hostKey;
   const id = terminalOf(q);
@@ -116,12 +134,14 @@ function hostOfHeld(q: QuestionItem, hostOf: NeedsYouSources['hostOf']): string 
   return said ?? hostOf(id);
 }
 
-/** The window has seen the end of what this entry asks. What it never held says nothing. */
-function isOver(i: PlanAttentionItem, post: Post | undefined, seen: Seen, ask: number): boolean {
+/** The window has seen the end of what this entry asks, or its daemon has stopped. What it never held says nothing. */
+function isOver(i: PlanAttentionItem, post: Post | undefined, seen: Seen, ask: number, stopped: boolean): boolean {
   const gone = (id: string) => (seen.ended.get(id) ?? -1) >= ask;
   if (!post) {
     if (i.noticeId !== null) return gone(noticeAt(i.hostKey, i.noticeId));
     if (i.owner === null || i.itemId !== null) return false;
+    // A notice outlives the daemon it was given to, a terminal does not.
+    if (stopped) return true;
     if (i.surfaceId !== null) return gone(surfaceAt(i.owner.processId, i.surfaceId));
     return gone((i.kind === 'question' ? turnAt : promptAt)(i.owner.processId));
   }
@@ -164,10 +184,10 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
     for (const item of attentionFrom(h.result.needsYou, from(h))) {
       const post = posts.find((p) => (item.noticeId !== null ? p.id === item.noticeId
         : item.surfaceId !== null && p.surface?.id === item.surfaceId && (item.owner === null || p.from.processId === item.owner.processId)));
-      if (isOver(item, post, src.seen, h.result.ask)) continue;
+      if (isOver(item, post, src.seen, h.result.ask, src.stopped.has(h.result.daemonInstanceId))) continue;
       const held = post ? heldFor((q) => q.kind === 'post' && q.post.hostKey === post.hostKey && q.post.id === post.id)
         : item.surfaceId !== null ? heldFor((q) => q.kind === 'surface' && q.surface.id === item.surfaceId && (item.owner === null || q.surface.ownerProcessId === item.owner.processId))
-        : item.itemId === null && item.noticeId === null && item.owner !== null ? heldFor((q) => q.kind === 'thread' && terminalOf(q) === item.owner!.processId)
+        : item.itemId === null && item.noticeId === null && item.owner !== null ? heldFor((q) => q.kind === 'thread' && terminalOf(q) === item.owner!.processId && !asksItself(q, src.holds))
         : undefined;
       const question = held ? { ...held, since: item.since } : asQuestion(item, post);
       if (used.has(question.key)) continue;
