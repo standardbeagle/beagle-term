@@ -79,7 +79,7 @@ internal sealed partial class ConversationFollow
             if (_posts.List(filter: p => IsTakeOver(p) && p.Demand == Undecided && p.ClearedAt is null && PairOf(p.Key!).To == to).Count > 0)
                 return No("one-at-a-time", "The user has not answered your last request yet");
             var (project, name) = ProjectOf(ended.Cwd);
-            var card = _posts.Add(new Post("", project, name, "action", "info", TakeOverCategory, key, said.Title, said.Body, null,
+            var (card, _) = _posts.Add(new Post("", project, name, "action", "info", TakeOverCategory, key, said.Title, said.Body, null,
                 [new PostAction(ActGive, "Give them", "event"), new PostAction(ActKeep, "Do not give them", "event")],
                 new PostFrom(null, "BeagleTerm", null), default, default, null, null, Summary: said.Summary, Demand: Undecided));
             _offered.Add(key);
