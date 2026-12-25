@@ -8,7 +8,7 @@
   import { count } from '$lib/utils/formats.svelte';
   import { hostInText, hostLabelOf } from '$lib/utils/host-name';
   import { accountNote, accountWhen, assumptions, machineWords, pausedWords, SPANS, type SpanHours } from '$lib/utils/plan-days';
-  import { severalHosts } from '$lib/utils/plan-overview';
+  import { namesRepeat } from '$lib/utils/plan-overview';
   import { ageText, OLD_AFTER_MS } from '$lib/utils/project-plan';
   import { joined } from '$lib/utils/plan-words';
   import { accountLane, type BarKind, type PlanAxis } from '$lib/utils/plan-time';
@@ -133,7 +133,7 @@
         <ul>
           {#each accounts as a (`${a.hostKey} ${a.id}`)}
             <li class="account" data-testid="plan-account">
-              <span class="what">{a.name}<small>{accountNote(a, now, severalHosts(accounts))}</small></span>
+              <span class="what">{a.name}<small>{accountNote(a, now, namesRepeat(accounts))}</small></span>
               <span class="lane"><TimeLane lane={accountLane(a, axis)} {axis} /></span>
               <span><WhenDone words={accountWhen(a, now)} keepBasis /></span>
             </li>

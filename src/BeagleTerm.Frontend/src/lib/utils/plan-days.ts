@@ -242,7 +242,7 @@ export function runWhen(r: MachineRun, now: number): WhenWords {
 
 // ---- accounts ----------------------------------------------------------------------------------------------------------------------------
 
-/** What is left, and as of when. `withHost`: several hosts list accounts (`severalHosts`), so each is told with its own. */
+/** What is left, and as of when. `withHost`: two accounts have one name (`namesRepeat`), so each is told with its host. */
 export function accountNote(a: PlanAccount, now: number, withHost = false): string {
   const on = withHost ? `${a.hostLabel}: ` : '';
   if (a.leftPct === null) return on ? `${on}what is left is not known, so it is not counted as free` : 'What is left is not known, so it is not counted as free';

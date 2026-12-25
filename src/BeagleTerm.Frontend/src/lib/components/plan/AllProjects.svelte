@@ -6,7 +6,7 @@
   import { onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { count } from '$lib/utils/formats.svelte';
-  import { accountRoom, severalHosts, cautions, isAway, leadSentence, machineRoom, morePieces, moreWords, projectGroups, shownOf } from '$lib/utils/plan-overview';
+  import { accountRoom, namesRepeat, cautions, isAway, leadSentence, machineRoom, morePieces, moreWords, projectGroups, shownOf } from '$lib/utils/plan-overview';
   import { capitalized, least, notListed } from '$lib/utils/plan-words';
   import { tileState, type PlanPiece, type PlanProject } from '$lib/utils/project-plan';
   import type { PlanAxis } from '$lib/utils/plan-time';
@@ -53,7 +53,7 @@
   const idleAway = $derived(groups.idle.filter(isAway));
 
   const machines = $derived(projectPlanStore.machines.map((m) => machineRoom(m, now)));
-  const accounts = $derived(projectPlanStore.accounts.map((a, _, all) => accountRoom(a, now, severalHosts(all))));
+  const accounts = $derived(projectPlanStore.accounts.map((a, _, all) => accountRoom(a, now, namesRepeat(all))));
 
   /** Projects whose every piece is shown, and resting ones whose pieces are. */
   const whole = new SvelteSet<string>();
@@ -193,7 +193,7 @@
         <div class="legend"><TimeLegend /></div>
         <div class="cols heads" aria-hidden="true">
           <span>Project</span>
-          <div class="subcols"><span>Piece of work{anyGoal ? ' and its goal' : ''}</span><span>Stage: {STAGES}</span><TimeAxis {axis} /><span>Done, and what that is based on</span></div>
+          <div class="subcols"><span>Piece of work{anyGoal ? ' and its goal' : ''}</span><span>Stage: {STAGES}</span><TimeAxis {axis} /><span>Done by</span></div>
         </div>
         <p class="squares-key">The five squares are the stages: {STAGES}.</p>
       {/if}

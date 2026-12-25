@@ -181,7 +181,7 @@ export const LOADTEST = piece('item:b-load', 'Load test the new sign-in', {
   titleFrom: 'backlog', stage: stage('task', 'queued', { done: [] }), backlog: [{ id: 'b-load', title: 'Load test the new sign-in', state: 'queued', priority: 'normal', by: 'itself' }],
   suggestions: [SUGGESTS]
 });
-const OFFLINE = piece('branch:feat/offline', 'Offline sync for the phone app', { terminals: [agent('t-sync', 'sync')], pullRequests: [{ number: 88, by: 'branch' }], stage: stage('pull-request', 'draft') });
+const OFFLINE = piece('branch:feat/offline', 'Offline sync for the phone app', { terminals: [agent('t-sync', 'sync', 'needs-input')], pullRequests: [{ number: 88, by: 'branch' }], stage: stage('pull-request', 'draft') });
 const MAPS = piece('branch:chore/maps-5', 'Upgrade the map library', { pullRequests: [{ number: 90, by: 'branch' }], stage: stage('checks', 'checks-failed'), finish: finish({ state: 'no-basis', longer: 0, halfBy: null, mostBy: null }) });
 const SNAPSHOTS = piece('branch:feat/zstd', 'Compress old snapshots', { pullRequests: [{ number: 91, by: 'branch' }], stage: stage('merge', 'in-merge-queue'), finish: finish({ longer: 34, halfBy: NOW + 40 * MIN, mostBy: NOW + 70 * MIN }) });
 const FONTS = piece('branch:spike/fonts', 'Try a new font engine', { titleFrom: 'branch', stage: stage('branch', 'resting', { since: null }) });

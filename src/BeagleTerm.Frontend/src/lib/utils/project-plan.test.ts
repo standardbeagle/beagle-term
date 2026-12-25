@@ -88,9 +88,30 @@ describe('several hosts, one window', () => {
     expect(mergeMachines(s.machines).find((m) => m.name.toLowerCase() === 'cellar')).toMatchObject({ hostKey: LOCAL, scheduled: true });
   });
 
-  it('shows each host\'s accounts, with the host: an equal name does not prove an equal account', () => {
+  it('shows an account two hosts are signed in to once, by the newest reading, and knows both hosts', () => {
     const list = mergeAccounts(scenes.normal().accounts);
-    expect(list.map((a) => [a.id, a.hostLabel])).toEqual([['claude-main', 'This PC'], ['codex', 'This PC'], ['gemini', 'This PC'], ['claude-on-cellar', 'cellar']]);
+    expect(list.map((a) => [a.id, a.hostLabel])).toEqual([['claude-on-cellar', 'cellar'], ['codex', 'This PC'], ['gemini', 'This PC']]);
+    expect(list.map((a) => a.onHosts.map((h) => h.hostLabel))).toEqual([['This PC', 'cellar'], ['This PC'], ['This PC']]);
+    const s = scenes.normal();
+    s.accounts[1].result!.accounts[0].asOf = NOW - HOUR;
+    expect(mergeAccounts(s.accounts)[0]).toMatchObject({ id: 'claude-main', hostLabel: 'This PC' });
+  });
+
+  it('keeps two accounts apart where only their name is the same', () => {
+    const there = (change: (a: ReturnType<typeof account>) => void) => {
+      const s = scenes.normal();
+      const a = structuredClone(s.accounts[1].result!.accounts[0]);
+      change(a);
+      s.accounts[1].result!.accounts = [a];
+      return mergeAccounts(s.accounts).filter((x) => x.provider === 'claude').length;
+    };
+    expect(there(() => {})).toBe(1);
+    expect(there((a) => { a.limits[0].refillsAt! += MIN; })).toBe(1);
+    expect(there((a) => { a.limits[1].refillsAt! += HOUR; })).toBe(2);
+    expect(there((a) => { a.limits = []; })).toBe(2);
+    expect(there((a) => { a.name = 'Claude, other'; })).toBe(2);
+    // A day that was over before the later reading says nothing; the week still does.
+    expect(there((a) => { a.limits[0].refillsAt = NOW - HOUR; })).toBe(1);
     const both = mergeAccounts([host({ at: NOW, daemonInstanceId: 'a', available: true, text: null, accounts: [account('x', 'one', 'X'), account('x', 'two', 'X')] })]);
     expect(both).toHaveLength(2);
   });

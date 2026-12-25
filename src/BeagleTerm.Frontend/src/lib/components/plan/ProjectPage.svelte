@@ -367,7 +367,7 @@
       <section class="work" class:beside={picked !== null || goal !== null} tabindex="-1" aria-label="Pieces of work" data-plan-section="project-work">
         {#if pieces.length > 0}
           <div class="legend"><TimeLegend /></div>
-          <div class="heads" aria-hidden="true"><span>Piece of work</span><span class="stage-head">Stage: {STAGES}</span><TimeAxis {axis} /><span>Done, and what that is based on</span></div>
+          <div class="heads" aria-hidden="true"><span>Piece of work</span><span class="stage-head">Stage: {STAGES}</span><TimeAxis {axis} /><span>Done by</span></div>
           <h3 class="narrow">Pieces of work</h3>
           <p class="squares-key">The five squares are the stages: {STAGES}.</p>
           {#if anyGoal}

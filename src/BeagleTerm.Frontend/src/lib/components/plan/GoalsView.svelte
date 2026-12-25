@@ -50,7 +50,7 @@
   <div class="legend"><TimeLegend /></div>
   <div class="cols heads" aria-hidden="true">
     <span>Goal</span>
-    <div class="subcols"><span>Piece of work and project</span><span>Stage: {STAGES}</span><TimeAxis {axis} /><span>Done, and what that is based on</span></div>
+    <div class="subcols"><span>Piece of work and project</span><span>Stage: {STAGES}</span><TimeAxis {axis} /><span>Done by</span></div>
   </div>
   <p class="squares-key">The five squares are the stages: {STAGES}.</p>
   {#each groups.open as g (g.goal.goal.id)}{@render goal(g)}{/each}

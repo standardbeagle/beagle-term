@@ -332,22 +332,41 @@ export function mergeMachines(hosts: PlanHost<MachinesResult>[]): PlanMachine[] 
   return [...best.values()].map((b) => b.m);
 }
 
-export interface PlanAccount extends Account, FromHost {}
+/** `onHosts`: every host that is signed in to it. The reading is the one of `hostKey`. */
+export interface PlanAccount extends Account, FromHost { onHosts: FromHost[] }
+
+/** The provider's own times, read by two hosts: a refill is the same moment within this. */
+const SAME_REFILL_MS = 5 * 60_000;
 
 /**
- * Each account a host reports once, as it was read last. One that is signed in on two hosts comes twice: the id is made
- * anew by every daemon (AccountOutlookRules.IdKey), and an equal name proves nothing. So the page names the host.
+ * Whether two hosts' accounts are one. The id is made anew by every daemon (AccountOutlookRules.IdKey) and an equal name proves
+ * nothing, but the limits of one account refill at the same moments. A refill that was over by the later reading tells nothing.
  */
+function sameRefills(a: Account, b: Account): boolean {
+  const read = Math.max(a.asOf ?? 0, b.asOf ?? 0);
+  const apart = a.limits.flatMap((x) => {
+    const y = b.limits.find((l) => l.name === x.name);
+    return x.refillsAt !== null && y && y.refillsAt !== null && Math.min(x.refillsAt, y.refillsAt) > read ? [Math.abs(x.refillsAt - y.refillsAt)] : [];
+  });
+  return apart.length > 0 && apart.every((ms) => ms <= SAME_REFILL_MS);
+}
+
+/** Each account once, as it was read last, with every host that is signed in to it. Where nothing shows that two are one, both stay. */
 export function mergeAccounts(hosts: PlanHost<AccountsResult>[]): PlanAccount[] {
-  const best = new Map<string, PlanAccount>();
+  const rows: PlanAccount[] = [];
   for (const h of answered(hosts)) {
     for (const a of h.result.accounts) {
-      const id = `${a.provider} ${a.id}`;
-      const prior = best.get(id);
-      if (!prior || (a.asOf ?? -1) > (prior.asOf ?? -1)) best.set(id, { ...a, ...from(h) });
+      const own: PlanAccount = { ...a, ...from(h), onHosts: [from(h)] };
+      const byId = rows.findIndex((r) => r.provider === a.provider && r.id === a.id);
+      const at = byId >= 0 ? byId
+        : rows.findIndex((r) => r.provider === a.provider && r.name === a.name && !r.onHosts.some((x) => x.hostKey === h.hostKey) && sameRefills(r, a));
+      if (at < 0) { rows.push(own); continue; }
+      const prior = rows[at];
+      const onHosts = prior.onHosts.some((x) => x.hostKey === h.hostKey) ? prior.onHosts : [...prior.onHosts, from(h)];
+      rows[at] = { ...((a.asOf ?? -1) > (prior.asOf ?? -1) ? own : prior), onHosts };
     }
   }
-  return [...best.values()];
+  return rows;
 }
 
 /** A host's line of work. Lines are never merged: each host starts its own. */

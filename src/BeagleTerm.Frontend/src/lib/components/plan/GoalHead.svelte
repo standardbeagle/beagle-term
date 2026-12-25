@@ -1,6 +1,7 @@
 <script lang="ts">
   /** A goal over its pieces of work: its name, which opens it, its day, how far it is, and when the last of it is expected. */
   import { dayText, goalPick, goalRisk, goalWhen, progressWords, type GoalGroup, type GoalProgress } from '$lib/utils/plan-goals';
+  import { uncapitalized } from '$lib/utils/plan-words';
   import { planView } from '$lib/stores/plan-view.svelte';
   import WhenDone from './WhenDone.svelte';
 
@@ -20,7 +21,7 @@
 
 <div class="goal" data-testid="goal-head" data-goal={group.goal.goal.id}>
   <h3><button type="button" class="plan-row" aria-pressed={planView.pieceId === id} title={group.goal.goal.title} onclick={() => planView.pick(planView.pieceId === id ? null : id)}>{group.goal.goal.title}</button></h3>
-  <p>{day ?? 'No day set'}. {progressWords(progress)}.{#if risk}{' '}<b data-tone="trouble">{risk}.</b>{/if}</p>
+  <p>{day ?? 'No day set'}, {uncapitalized(progressWords(progress))}{#if risk},{' '}<b data-tone="trouble">{uncapitalized(risk)}</b>{/if}</p>
   {#if when && group.open.length > 0}<WhenDone words={goalWhen(group, progress, now)} keepBasis />{/if}
 </div>
 

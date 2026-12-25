@@ -6,6 +6,7 @@
   import { onMount, tick } from 'svelte';
   import { full } from '$lib/utils/formats.svelte';
   import { dayText, goalPick, goalRisk, goalWhen, isOpen, progressWords, goalProgress, type GoalGroup, type PieceOf, type PlanGoal } from '$lib/utils/plan-goals';
+  import { uncapitalized } from '$lib/utils/plan-words';
   import { ageText, finishWords } from '$lib/utils/project-plan';
   import { MAY_NOT_GOALS, planAccess } from '$lib/stores/plan-access.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
@@ -72,7 +73,7 @@
 {:else}
   {@const day = dayText(goal.goal.dueOn, now)}
   <PlanDetail title={goal.goal.title} {onClose}>
-    <p data-testid="goal-day-text">{day ?? 'No day set'}{isOpen(goal) ? '' : ', done'}.{#if risk}{' '}<b data-tone="trouble">{risk}.</b>{/if}</p>
+    <p data-testid="goal-day-text">{day ?? 'No day set'}{isOpen(goal) ? '' : ', done'}{#if risk},{' '}<b data-tone="trouble">{uncapitalized(risk)}</b>{/if}</p>
     {#if fault}<p class="fault" role="alert" data-testid="goal-fault">{fault}</p>{/if}
     {#if !planAccess.mayManage}<p class="quiet">{MAY_NOT_GOALS}</p>
     {:else if editing}
