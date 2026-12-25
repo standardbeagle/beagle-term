@@ -187,10 +187,10 @@ out of anything that syncs, and deleted when the terminal is closed. Decision 3.
 | A `/claude` or `/acp` chat | open on its conversation, resumed with no message sent. The agent waits for the user |
 | An editor draft, the desktops | as today: back |
 
-This differs on purpose from what an announced server replacement does. There the ledger re-runs a
-cut-off test run by itself, seconds later, with the user present. A reboot may be hours later and on
-another network, and a command typed yesterday against a database is not safe because it is not on a
-list of dangerous ones. **The re-run list does not apply after a reboot; everything asks.**
+An announced server replacement follows the same rule: a command it cut off stays ended until the user
+runs it again ([shutdown-alerts.md](../features/shutdown-alerts.md)). A command typed yesterday against a
+database is not safe because it is not on a list of dangerous ones. The one exception is an operation
+whose starter asked for a re-run (`bctl op start --rerun`).
 
 ### 6.3 What starts by itself
 

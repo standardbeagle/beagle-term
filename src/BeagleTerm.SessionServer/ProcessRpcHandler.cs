@@ -153,7 +153,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     /// <summary>What a linked process's exit is reported with: who it was, what ran, how it ended.</summary>
     internal sealed record ExitReport(
-        string ProcessId, string? PaneId, string Name, string ReportTo, string Command, int? ExitCode, string? Tail, bool NeverRan = false);
+        string ProcessId, string? PaneId, string Name, string ReportTo, string Command, int? ExitCode, string? Tail, bool NeverRan = false)
+    {
+        /// <summary>What it says instead of an exit code: a server stop cut the process off (<see cref="ReportCutOff"/>).</summary>
+        public string? CutOff { get; init; }
+    }
 
     /// <summary>
     /// Set by <see cref="MessageRpcHandler"/>: delivers a linked process's exit to the parent it was
@@ -489,6 +493,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             request = request with { Params = recorded };
         }
 
+        // Decided before the start is claimed for what it continues: a refused one must not stand in the user's way (Run again).
+        if (ContinueOf(autoContinueAsk) is { } named)
+        {
+            client.TryDeclareWindow(autoContinueAsk);
+            if (Ledger?.Peek(named) is { } record
+                && !record.MayBeTakenBy(client.IsWindow || client.IsReturningWindow || client.IsDaemonSelf, request.GetStringParam("command") ?? "", ArgsOf(request)))
+            {
+                ServerLog.Log($"process.spawn: {client.Id} may not go on as {named}: another command, and not from a window; its record stays");
+                autoContinueAsk = WithoutContinueOf(autoContinueAsk);
+                request = WithoutContinueOf(request);
+            }
+        }
+
         // A tile's command is started once, whichever window asks, and however many (TileStarts).
         var asked = request;
         await StartOnceAsync(client, asked, ContinueOf(autoContinueAsk),
@@ -706,6 +723,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             if (!usePty) managed.LaunchEnv = extraEnv;
             if (PersonsTask?.Invoke(client, request) is { } done) managed.WhenEnded(done);
             managed.RunOnce = request.GetParam("once") is { ValueKind: JsonValueKind.True };
+            managed.Rerun = request.GetParam("rerun") is { ValueKind: JsonValueKind.True };
             managed.EndsWithParent = endWithParent;
             // An operation (op start, run_command) is kept as it was asked, for the daemon's own re-run after a replace.
             if (request.GetStringParam("launch") == "operation") managed.RelaunchSpec = Shutdown.OperationRelaunch.SpecOf(request.Params);
@@ -722,9 +740,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             RecordStarter(managed.Id, CallerIdentity.Of(client, request).ProcessId);
             SetInitialTags(managed.Id, tags);
             WireIndexed(managed);
-            _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
             // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
-            var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id);
+            // Whoever has mail for that one finds this one from here on: with the record gone it would count as gone for good.
+            if (continueOf is not null && Ledger?.Peek(continueOf) is not null) _successors.TryAdd(continueOf, managed.Id);
+            var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id, heldByShell: IsPlainShell(managed));
+            // What its first start asked for still holds, whoever starts it again.
+            if (continued is not null) KeepWhatItsStartAskedFor(managed, continued, request);
+            _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
+            if (continued is { Relaunch: not null } cutOperation) ContinueOperation(managed, cutOperation);
             // Before the read loop starts (it starts after the reply), so the check reads every byte.
             if (Checks?.Start(managed.Id, sessionManagerId, command, args, cwd) is { } check)
                 managed.ObserveOutput(check.Feed);
@@ -1681,6 +1704,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         // Whoever reads a resting chat back has just opened it anew: it goes on from the whole stream, not in place.
         _rests.ReadAnew(processId, client.Id);
+        // Read once the server that cut it off is gone: it may still have written to it.
+        if (Ledger is { } ledger) await ledger.WhenGoneAsync([processId], cancellationToken);
 
         RecoveredTranscript? transcript = null;
         if (_transcripts is { } store)
@@ -1741,7 +1766,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             resume,
             // A pipes chat (/claude) a replace cut off: whether it comes back by itself (ShutdownLedger) — its Resume then
             // names it (continueOf) and the reply to that spawn says what to send to continue.
-            continuable = Ledger?.Peek(processId)?.Wire(),
+            continuable = Ledger?.Wire([processId])?.GetValueOrDefault(processId),
             // A recovered /claude chat's prompt queue, kept for its restart to adopt (absent when none).
             queue = QueueWireOf(processId, live: false),
             // A /claude chat continuing in a terminal (D8), and whether it may come back now.

@@ -50,6 +50,14 @@ describe('exitWords', () => {
     expect(exitWords(null, { outcome: 'infra-failed', cause: 'never-ran', alerts: true })).toBe('did not start');
   });
 
+  it('says of a run the session server took with it that it was cut off, muted, whatever code it left', () => {
+    const cut = { outcome: 'unknown', cause: 'cut-off-not-run-again', alerts: false } as const;
+    for (const code of [null, undefined, -1, 1]) expect(exitWords(code, cut)).toBe('cut off, not run again');
+    expect(causeWords(cut)).toBe('cut off, not run again');
+    expect(outcomeTone(cut)).toBe('muted');
+    expect(outcomeAlerts(cut)).toBe(false);
+  });
+
   it('says why nobody knows how a run ended, in the daemon\'s words and without a code', () => {
     const reason = "The result isn't known: this system can't report it after an update.";
     const o = parseRunOutcome({ outcome: 'unknown', cause: 'untold-after-update', alerts: false, reason });

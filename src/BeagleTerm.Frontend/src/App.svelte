@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { startSendRefusals } from '$lib/stores/send-refusals';
-  import { loadSettingsOverlay, loadProjectPanel } from '$lib/components/lazy-components';
+  import { loadSettingsOverlay, loadPlanHost, loadProjectPanel } from '$lib/components/lazy-components';
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import { closeDesktopQuestion } from '$lib/utils/desktop-menu';
   import { startProcessLook } from '$lib/stores/process-look.svelte';
@@ -105,6 +105,7 @@
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import { projectPanel } from '$lib/stores/project-summary.svelte';
+  import { planView } from '$lib/stores/plan-view.svelte';
   import { showTerminal } from '$lib/stores/show-terminal';
   import { unplacedStore } from '$lib/stores/unplaced.svelte';
   import type { FleetAgent } from '$lib/types/fleet';
@@ -252,6 +253,11 @@
     const id = desktopStore.activeDesktopId;
     untrack(() => centerFocus.noteActiveDesktop(id));
   });
+  // A planning page lies over the desktop: going to another one takes it away.
+  $effect(() => {
+    const id = desktopStore.activeDesktopId;
+    untrack(() => planView.noteDesktop(id));
+  });
 
   let isEmptyDesktop = $derived(
     desktopStore.activeDesktop !== undefined && desktopStore.activeDesktop.processes.length === 0
@@ -320,6 +326,7 @@
     if (!agent.processId) return false;
     const pane = desktopStore.locateDaemonProcessPane(agent.processId);
     if (!pane) return false;
+    planView.close();
     desktopStore.setActiveDesktop(pane.desktopId);
     desktopStore.foregroundProcess(pane.desktopId, pane.processId);
     centerFocus.request(pane.desktopId, { executionId: pane.executionId });
@@ -366,6 +373,7 @@
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
     showConnectionPopup = false;
+    planView.close();
     if (connection.shell) {
       openWindowsShell(desktopId, connection.shell);
       return;
@@ -741,6 +749,7 @@
    */
   function focusWork(opts: { restore?: boolean; executionId?: string } = {}) {
     railStore.rememberReturn(null);
+    planView.close();
     // The center takes it once the opened desktop's front is mounted (a chat moved into its pane,
     // a docked terminal's block re-attached) — whatever kind of process is in front. A desktop
     // row (rather than one of its processes) goes back to where focus last was on it. A terminal
@@ -1110,7 +1119,8 @@
         // A pane showing a chat (main or split): a click on the chat's background must not hand
         // the keyboard to the terminal's input.
         o?.anyChatShown ||
-        o?.iframeState != null;
+        o?.iframeState != null ||
+        planView.isOpen;
       if (overlayActive) return;
       const target = event.target as HTMLElement | null;
       if (target === document.body || target === document.documentElement) {
@@ -1227,7 +1237,10 @@
       <ActionBar />
       <!-- The desktop's tiles and its dock side by side: the dock's columns take their width from the
            tiles, like a split, inside the content area (DockSidebar). -->
-      <div class="desktops-row">
+      <div class="work-area">
+      <!-- Hidden, not removed, under a planning page: its terminals keep their size and go on. Inert as well, since a browser
+           panel makes itself visible again (OverlayStack .browser-slot) and would take the keyboard under the page. -->
+      <div class="desktops-row" class:covered={planView.isOpen} inert={planView.isOpen}>
       {#each desktopStore.desktops as desktop (desktop.id)}
         {@const overlay = overlayManager.getOrCreateOverlay(desktop.id)}
         {@const isActive = desktop.id === desktopStore.activeDesktopId}
@@ -1308,6 +1321,23 @@
           onLeave={leaveDock}
         />
         </IsolatedRegion>
+      {/if}
+      </div>
+      {#if planView.isOpen}
+        <!-- The desktop is hidden meanwhile, so a page that fails says so and has a way out. -->
+        {#snippet planFailed()}
+          <div class="plan-failed" role="alert">
+            <p>This page could not be shown.</p>
+            <button type="button" onclick={() => planView.close()}>Back to the desktop</button>
+          </div>
+        {/snippet}
+        {#await loadPlanHost() then { default: PlanHost }}
+          <svelte:boundary onerror={(error) => recordDiagnostic('render', '[projects]', error)} failed={planFailed}>
+            <PlanHost />
+          </svelte:boundary>
+        {:catch}
+          {@render planFailed()}
+        {/await}
       {/if}
       </div>
     </main>
@@ -1518,7 +1548,7 @@
     <DesktopOverview
       desktops={desktopStore.desktops}
       activeDesktopId={desktopStore.activeDesktopId}
-      onSelectDesktop={(did) => { desktopStore.setActiveDesktop(did); centerFocus.request(did); showDesktopOverview = false; }}
+      onSelectDesktop={(did) => { planView.close(); desktopStore.setActiveDesktop(did); centerFocus.request(did); showDesktopOverview = false; }}
       onOpen={(activate) => { openPlace(activate); showDesktopOverview = false; }}
       onNewDesktop={() => desktopStore.createDesktop()}
       onCloseDesktop={(did) => desktopStore.closeDesktop(did)}
@@ -1649,6 +1679,12 @@
     flex-direction: column;
     position: relative;
   }
+
+  .work-area { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; }
+
+  .desktops-row.covered { visibility: hidden; }
+
+  .plan-failed { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px; background: var(--surface-base); }
 
   .desktops-row {
     flex: 1;

@@ -1026,6 +1026,11 @@ public sealed partial class SessionServer
     internal void AdoptHandover(AdoptionPackage package)
     {
         var manifest = package.Manifest;
+        if (AdoptsFromDonor && !_hasHandedTerminals)
+        {
+            _donorExit = LiveUpgradeAdopter.WaitForExitAsync(manifest.DonorPid, Timeout.InfiniteTimeSpan);
+            _donorInstanceId = manifest.DonorInstanceId;
+        }
         var byManager = new Dictionary<string, List<ManagedProcess>>(StringComparer.Ordinal);
         using var ticks = EnsureActivityPublisher().HoldTicks();
         for (var index = 0; index < manifest.Processes.Count; index++)
@@ -1050,6 +1055,7 @@ public sealed partial class SessionServer
                 UnderJobParent = handed.UnderJobParent,
                 LaunchCwd = handed.LaunchCwd,
                 RunOnce = handed.RunOnce,
+                Rerun = handed.Rerun,
                 EndsWithParent = handed.EndsWithParent,
                 RelaunchSpec = handed.RelaunchSpec,
                 RelaunchAttempt = handed.RelaunchAttempt,
@@ -1087,6 +1093,7 @@ public sealed partial class SessionServer
             {
                 LaunchCwd = handed.LaunchCwd,
                 RunOnce = handed.RunOnce,
+                Rerun = handed.Rerun,
                 EndsWithParent = handed.EndsWithParent,
                 RelaunchSpec = handed.RelaunchSpec,
                 RelaunchAttempt = handed.RelaunchAttempt,
