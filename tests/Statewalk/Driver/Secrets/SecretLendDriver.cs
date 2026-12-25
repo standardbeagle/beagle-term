@@ -61,8 +61,19 @@ sealed class SecretLendDriver(string directory) : IScenarioDriver
                 break;
             default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
         }
+        // Who has nobody to wait for comes to the point however slow the machine is; what is not there after all is observed.
+        var comes = r.Action switch
+        {
+            "changes" or "changesAfter" => "change",
+            "deletes" => "delete",
+            "deleteLent" => "change",
+            "changeLent" or "changeLentNew" => "delete",
+            _ => null,
+        };
+        if (comes is not null && _requests.TryGetValue(comes, out var next) && !next.Reply.IsCompleted) await _seams.UntilParkedAsync(comes, Point);
         // Each request is at the point, answered, or waits for the other's lending.
         foreach (var (who, request) in _requests) await _seams.SettleAsync(who, request.Reply);
+        // What it read is the vault as it stood when it came to the point: no other request ran in that step.
         if (_seams.ParkedAt("change") is not null) _readOld ??= InVault;
         return Reply.Done();
     }

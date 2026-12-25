@@ -6,7 +6,9 @@
 // listened, the next window read it, and when the source was removed the daemon had said "none" before and kept quiet. The window
 // showed a source that did not exist until it was reloaded.
 //
-// The protection: the last word is forgotten when a change finds nobody listening, and when a window comes.
+// The protection: the last word is forgotten when a window comes. It is also forgotten when a change finds nobody listening; that
+// alone is not enough, for a source that comes and goes around the arrival of a window is announced only once it is gone again
+// (unprotected/backlog-sources-told-late.kdl).
 //
 // Safety: once a change was announced, a window that listens shows the list as it is (`a-source-there-is-listed`,
 // `a-source-gone-is-not-listed`).
@@ -24,16 +26,14 @@ machine "Source" {
     state "There" terminal=#true observe="the backlog has a source"
     instance "source"
 
-    action "adds" environment=#true description="a source is added" {
+    action "adds" environment=#true description="a source is added; the change before may not be announced yet" {
         move from="None" to="There"
         roles "daemon"
-        requires "change is Quiet" bound=#true
         effect instance="change" from="Quiet" to="Made"
     }
-    action "removes" environment=#true description="the source is removed" {
+    action "removes" environment=#true description="the source is removed; the change before may not be announced yet" {
         move from="There" to="None"
         roles "daemon"
-        requires "change is Quiet" bound=#true
         effect instance="change" from="Quiet" to="Made"
     }
 }

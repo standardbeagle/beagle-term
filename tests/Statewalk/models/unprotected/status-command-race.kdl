@@ -28,6 +28,11 @@ machine "TakeOut" {
         roles "daemon"
         effect instance="command" from="Configured" to="Out"
     }
+    action "leaves" environment=#true description="the only window that has the command configured leaves" {
+        move from="Idle" to="Changing"
+        roles "daemon"
+        effect instance="command" from="Configured" to="Out"
+    }
     action "takenOut" environment=#true description="the item goes too" {
         move from="Changing" to="Done"
         roles "daemon"

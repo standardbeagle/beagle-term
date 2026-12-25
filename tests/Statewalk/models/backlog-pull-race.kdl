@@ -10,7 +10,8 @@
 // Safety: an item goes only when its task was closed (`only-a-closed-task-takes-its-item`). That a later answer does take it out
 // is a step of this model (answeredClosed).
 //
-// Left out: an answer that is not complete, and a source removed while it is asked (BacklogSourcesTests).
+// Left out: an answer that is not complete, and a source removed while it is asked (BacklogSourcesTests); and an item
+// that is edited in the queue while the tracker is asked, which stays until the next answer and which nothing tests.
 //
 // Driven with no pause point: the driver is the tracker, and its answer is made when it is asked and sent when the step says so.
 model "backlog-pull-race"

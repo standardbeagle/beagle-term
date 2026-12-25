@@ -1,6 +1,6 @@
 // A command the user has put on the status bar, and its item there (StatusCommandRunner over StatusItemStore). What is configured and
-// what is shown are two tables. Three can change both at the same time: a window that takes the command out, another that
-// configures it again, and a run of it that brings its result.
+// what is shown are two tables. Three can change both at the same time: a window that takes the command out or leaves,
+// another that configures it again, and a run of it that brings its result.
 //
 // Whoever changes the first table and the second one later is undone, or undoes, in between: a command that is configured has no
 // item, or one that was taken out keeps an item that nothing updates and nobody can remove.
@@ -11,11 +11,11 @@
 // Safety: when no change is under way, the bar shows the command exactly when it is configured (`configured-is-shown`,
 // `taken-out-is-gone`).
 //
-// Left out: more than one waiting for a change under way (they come one after the other), a window that leaves, and commands
-// switched off on a host, which change the tables in the same way (StatusRpcTests).
+// Left out: more than one waiting for a change under way (they come one after the other), and commands switched off on a host, which
+// change both tables under the same lock and are only tested one step at a time (AddonCatalogTests).
 //
-// Driven with two pause points in that step: `status.configured`, between the two tables, and `status.landing`, before a result is
-// shown. A third, `status.run.over`, only says that a run has ended.
+// Driven with one pause point, `status.item.writing`, in the store itself: whoever writes the second table stops there, wherever it
+// is called from, so a write that comes after the lock is seen. Another, `status.run.over`, only says that a run has ended.
 model "status-command-race"
 fixture "a-command-on-the-status-bar"
 
@@ -46,7 +46,18 @@ machine "TakeOut" {
         requires "result in (OnItsWay, Done)" bound=#true
         effect instance="command" from="Configured" to="Out"
     }
+    action "leaves" environment=#true description="the only window that has the command configured leaves" {
+        move from="Idle" to="Changing"
+        roles "daemon"
+        requires "result in (OnItsWay, Done)" bound=#true
+        effect instance="command" from="Configured" to="Out"
+    }
     action "takesOutBehind" environment=#true description="a window takes the command out as a result is being shown" {
+        move from="Idle" to="Waits"
+        roles "daemon"
+        requires "result is Landing" bound=#true
+    }
+    action "leavesBehind" environment=#true description="the only window that has it configured leaves as a result is being shown" {
         move from="Idle" to="Waits"
         roles "daemon"
         requires "result is Landing" bound=#true

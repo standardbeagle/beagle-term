@@ -52,7 +52,8 @@ sealed class CheckAnnounceDriver : IScenarioDriver
     {
         if (!_seams.Go(who)) return Reply.Fault($"the {who} had nothing to announce");
         await _calls[who].WaitAsync(Bound);
-        return Reply.Done();
+        // The start, and each change made so far: whoever comes says all that is in line, and nothing twice.
+        return _heard.Count == 1 + _calls.Count ? Reply.Done() : Reply.Fault($"{_heard.Count} words went out for {1 + _calls.Count} changes");
     }
 
     public Task<Reply> ObserveAsync(string machine, string instance) => Task.FromResult(machine switch

@@ -13,13 +13,11 @@ machine "Source" {
     action "adds" environment=#true description="a source is added" {
         move from="None" to="There"
         roles "daemon"
-        requires "change is Quiet" bound=#true
         effect instance="change" from="Quiet" to="Made"
     }
     action "removes" environment=#true description="the source is removed" {
         move from="There" to="None"
         roles "daemon"
-        requires "change is Quiet" bound=#true
         effect instance="change" from="Quiet" to="Made"
     }
 }

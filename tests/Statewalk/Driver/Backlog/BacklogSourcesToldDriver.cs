@@ -60,8 +60,9 @@ sealed class BacklogSourcesToldDriver : IScenarioDriver, IBacklogSource
                 return Reply.Done();
             case "saidThere" or "saidNone" or "saidToNobody" or "forgotten":
                 if (_waiting.Count == 0) return Reply.Fault("the sources had nothing to say");
+                var before = Told(_window);
                 while (_waiting.TryDequeue(out var word)) word();
-                return Reply.Done();
+                return Told(_window) - before > 1 ? Reply.Fault("the same list went out twice") : Reply.Done();
             case "comesToNone" or "comesToIt" or "returnsToNone" or "returnsToIt":
                 _window = new Peer();
                 if (Rpc.Refusal(await Rpc.CallAsync(_backlog, _window, "backlog.list", new JsonObject { ["subscribe"] = true })) is { } deaf) return deaf;
@@ -88,6 +89,8 @@ sealed class BacklogSourcesToldDriver : IScenarioDriver, IBacklogSource
         "Window" => _window is null ? "Away" : Listed(_window) == 0 ? "SeesNone" : "SeesIt",
         _ => $"no observation for {machine}",
     }));
+
+    private static int Told(Peer? window) => window?.Notices.Count(n => n.GetProperty("method").GetString() == "backlog.sources") ?? 0;
 
     private int Listed(Peer window)
     {

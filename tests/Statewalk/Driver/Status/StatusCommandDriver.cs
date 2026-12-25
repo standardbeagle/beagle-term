@@ -7,15 +7,16 @@ namespace BeagleTerm.Statewalk;
 /// <summary>
 /// models/status-command-race.kdl: a real StatusCommandRunner over its StatusItemStore, with one command that a click has started.
 ///
-/// Bindings: takesOut… = the first window configures nothing; putsBack… = a second window configures the command; each parks at
-/// <c>status.configured</c>, or waits before it. lands, comesBehind and dropped = the program the driver plays ends; its result
-/// parks at <c>status.landing</c>, waits, or is dropped. The other steps let one go on, and with it whoever waited.
+/// Bindings: takesOut… = the first window configures nothing; leaves… = it is gone (Release); putsBack… = a second window configures
+/// the command; each parks as it writes the bar (<c>status.item.writing</c>), or waits before it. lands, comesBehind and dropped =
+/// the program the driver plays ends; its result parks at the same point, waits, or is dropped. The other steps let one go on, and
+/// with it whoever waited.
 /// Observed: the ids that are configured, the item in the store, and where each of the three is.
 /// </summary>
 sealed class StatusCommandDriver : IScenarioDriver
 {
     public const string Fixture = "a-command-on-the-status-bar";
-    private const string Configured = "status.configured", Landing = "status.landing", Over = "status.run.over";
+    private const string Writing = "status.item.writing", Over = "status.run.over";
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(20);
     private static readonly StatusCommandSpec Spec = new("ai", "AI", "ai-usage", IntervalSeconds: null, 10);
 
@@ -31,11 +32,12 @@ sealed class StatusCommandDriver : IScenarioDriver
     public async Task<Reply?> StartAsync()
     {
         _runner.Configure("w1", [Spec]);
-        _seams.Arm("takeOut", Configured);
-        _seams.Arm("putBack", Configured);
-        _seams.Arm("result", Landing, Over);
         var clicked = "";
         await SeamControl.Start("result", () => { clicked = _runner.RunNow(Spec.Id); return Task.CompletedTask; });
+        // From here on: the click itself writes the item too, to show that it runs.
+        _seams.Arm("takeOut", Writing);
+        _seams.Arm("putBack", Writing);
+        _seams.Arm("result", Writing, Over);
         return clicked == "started" ? null : Reply.Fault($"the click was answered {clicked}");
     }
 
@@ -50,8 +52,9 @@ sealed class StatusCommandDriver : IScenarioDriver
     {
         switch (r.Action)
         {
-            case "takesOut" or "takesOutBehind": Configure("takeOut", "w1", []); break;
-            case "putsBack" or "putsBackBehind": Configure("putBack", "w2", [Spec]); break;
+            case "takesOut" or "takesOutBehind": Change("takeOut", () => _runner.Configure("w1", [])); break;
+            case "leaves" or "leavesBehind": Change("takeOut", () => _runner.Release("w1")); break;
+            case "putsBack" or "putsBackBehind": Change("putBack", () => _runner.Configure("w2", [Spec])); break;
             case "lands" or "comesBehind" or "dropped": _program.SetResult(new StatusCommandResult("result", "", 0, false, false, false)); break;
             case "takenOut" or "takenOutThenBack":
                 if (await GoOnAsync("takeOut") is { } notOut) return notOut;
@@ -65,6 +68,15 @@ sealed class StatusCommandDriver : IScenarioDriver
                 break;
             default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
         }
+        // Who has nobody to wait for comes to its point however slow the machine is; what is not there after all is observed.
+        switch (r.Action)
+        {
+            case "takesOut" or "leaves" or "landedThenOut": await _seams.UntilParkedAsync("takeOut", Writing); break;
+            case "putsBack" or "takenOutThenBack": await _seams.UntilParkedAsync("putBack", Writing); break;
+            case "lands": await _seams.UntilParkedAsync("result", Writing); break;
+            case "dropped": await _seams.UntilParkedAsync("result", Over); break;
+            case "takenOut" when _program.Task.IsCompleted && !_over.Task.IsCompleted: await _seams.UntilParkedAsync("result", Over); break;
+        }
         // Each of the three is at its point, through, or waits for the one that is.
         foreach (var (who, call) in _windows) await _seams.SettleAsync(who, call);
         if (_program.Task.IsCompleted && !_over.Task.IsCompleted && await _seams.SettleAsync("result", _over.Task) == Over)
@@ -75,8 +87,8 @@ sealed class StatusCommandDriver : IScenarioDriver
         return Reply.Done();
     }
 
-    private void Configure(string who, string window, IReadOnlyList<StatusCommandSpec> specs) =>
-        _windows[who] = SeamControl.Start(who, () => { _runner.Configure(window, specs); return Task.CompletedTask; });
+    private void Change(string who, Action change) =>
+        _windows[who] = SeamControl.Start(who, () => { change(); return Task.CompletedTask; });
 
     /// <summary>
     /// Read past the runner's lock: whoever is parked between the two tables holds it. Nobody writes the table while a step's
@@ -101,7 +113,7 @@ sealed class StatusCommandDriver : IScenarioDriver
         "TakeOut" or "PutBack" => Reply.Ok(!_windows.TryGetValue(instance, out var call) ? "Idle"
             : call.IsCompleted ? "Done" : _seams.ParkedAt(instance) is not null ? "Changing" : "Waits"),
         "Result" => Reply.Ok(!_program.Task.IsCompleted ? "OnItsWay" : _over.Task.IsCompleted ? "Done"
-            : _seams.ParkedAt("result") == Landing ? "Landing" : "Waits"),
+            : _seams.ParkedAt("result") == Writing ? "Landing" : "Waits"),
         _ => Reply.Unsupported($"no observation for {machine}"),
     });
 }
