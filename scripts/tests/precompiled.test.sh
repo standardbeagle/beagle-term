@@ -55,6 +55,13 @@ if [ -f "$nested" ]; then ok "the server built inside the app's publish is where
 
 publish_payloads true
 first="$(hashes)"
+# Two empty answers would be equal too.
+if [ "$(grep -cE '^linux-x64(-fd)? [0-9a-f]{64}$' <<<"$first")" = 2 ]; then ok "both payloads have a hash"; else bad "no hash for both payloads: $first"; fi
+# A last result that is newer than its input must not be taken for this build's: here another library under Core's name.
+r2r="$repo/src/BeagleTerm.SessionServer/obj/Release/net10.0/linux-x64-fd/R2R"
+if [ -f "$r2r/BeagleTerm.Core.dll" ]; then ok "the last results are where the next step puts a stale one"; else bad "no $r2r/BeagleTerm.Core.dll"; fi
+cp -f "$r2r/BeagleTerm.Services.dll" "$r2r/BeagleTerm.Core.dll"
+touch -d '1 hour' "$r2r/BeagleTerm.Core.dll"
 if [ "$("$payloads/linux-x64/BeagleTerm.SessionServer" --hash-dir "$payloads/linux-x64")" = "$(sed -n 's/^linux-x64 //p' <<<"$first")" ]; then ok "the self-contained payload starts"; else bad "the self-contained payload does not start"; fi
 # Both kinds: the self-contained one shares its folders with the self-contained payload.
 publish -p:BeaglePrecompile=true -p:SelfContained=true -o "$work/server-sc"
