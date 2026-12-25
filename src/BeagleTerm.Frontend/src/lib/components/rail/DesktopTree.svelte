@@ -924,7 +924,7 @@
       {ownLines}
       connectionIndicator={connection}
       host={hasRemote && connInfo.host
-        ? { ...connInfo.host, title: withFailure(connInfo.host.title, connInfo.key), state: connection, upgrade: liveUpgradeStore.statusOf(connInfo.key) }
+        ? { ...connInfo.host, title: withFailure(connInfo.host.title, connInfo.key), state: connection, upgrade: liveUpgradeStore.statusOf(connInfo.key), early: connectionStore.getEarlyBuild(connInfo.key) }
         : undefined}
       home={hasRemote ? undefined : connInfo.home}
       localUpgrade={hasRemote ? null : liveUpgradeStore.statusOf('local')}

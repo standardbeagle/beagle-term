@@ -16,7 +16,7 @@
 import { flushSync, untrack } from 'svelte';
 import type { MobileTransport } from './transport';
 import { applyWatchEvent, questionAsked, quickAnswers, refusalText, type QuickAnswer, type ScreenState } from './screen-model';
-import { acceptHeld, keysRequest, messageRequest, refusalCode as codeOf, sendTyping, type Asks, type HeldSend, type TypingOutcome, type TypingRequest } from './typing';
+import { acceptHeld, atPromptRequest, keysRequest, messageRequest, refusalCode as codeOf, sendTyping, type Asks, type HeldSend, type TypingOutcome, type TypingRequest } from './typing';
 import { commandList, type CommandList } from './commands-model';
 
 export interface TerminalTarget {
@@ -49,6 +49,8 @@ interface WatchEventPush {
 interface WatchReply {
   watchId?: string;
 }
+
+export type AtPrompt = 'waiting' | 'asks' | 'offline' | 'done';
 
 /** The most drag notches held while a send is in flight; past it the oldest go. */
 const SCROLL_BACKLOG = 40;
@@ -201,14 +203,33 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
    * A line and its Enter. Resolves to whether it went in; `onTyped` runs when it does, also when that is only after
    * "Type anyway", so the box that holds the words keeps them until then.
    */
-  async function compose(text: string, onTyped?: () => void): Promise<boolean> {
-    const line = text.trim();
-    if (!line) return false;
-    if (target.agent) return type({ ...messageRequest(target, line), onTyped });
+  async function compose(text: string, onTyped?: () => void, onUnknown?: () => void): Promise<boolean> {
+    if (!text.trim()) return false;
+    if (target.agent) return type({ ...messageRequest(target, text.trim()), onTyped, onUnknown });
+    // A space before a command keeps it out of the shell's history, so it is typed too.
+    const line = text.trimEnd();
     // A plain shell (Full terminal only) has no agent prompt to wait for: the line and Enter, as keys.
-    if (scopes.includes('terminal')) return type({ ...keysRequest(target, line + '\r', true), words: line, onTyped });
+    if (scopes.includes('terminal')) return type({ ...keysRequest(target, line + '\r', true), words: line, onTyped, onUnknown });
     setStatus({ kind: 'refused', text: refusalText('not-an-agent') });
     return false;
+  }
+
+  /**
+   * The command this terminal was started for, typed only if its shell is at its prompt. `waiting`, or
+   * `asks` when something asks first: nothing was typed and it can be tried again. `offline`: not even tried. `done`:
+   * typed, or for the user to send (`status` says why).
+   */
+  async function typeAtPrompt(line: string, onTyped: () => void, onUnknown: () => void): Promise<AtPrompt> {
+    if (target.agent || !scopes.includes('terminal')) return 'done';
+    if (transport.linkStatus() !== 'connected') return 'offline';
+    let unknown = false;
+    const outcome = await sendTyping(transport, { ...atPromptRequest(target, line), stillAsked: meantForNow(), onTyped,
+      onUnknown: () => { unknown = true; onUnknown(); } });
+    if (outcome.code === 'not-at-prompt') return 'waiting';
+    if (outcome.code === 'question' || outcome.code === 'secret-prompt') return 'asks';
+    if (unknown) setStatus({ kind: 'refused', text: 'No answer came, so it may have run. Look at the screen before you send it again.' });
+    else settle(outcome);
+    return 'done';
   }
 
   return {
@@ -314,6 +335,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     },
     keys,
     compose,
+    typeAtPrompt,
     scroll,
 
     /** Continues a program Ctrl+Z stopped (the screen's state is `suspended`); the watch says when it runs again. */

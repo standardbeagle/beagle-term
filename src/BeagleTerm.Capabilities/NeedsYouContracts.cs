@@ -77,4 +77,8 @@ public sealed record ProjectAttentionResponse(
 {
     [JsonPropertyName("needsYou")] public IReadOnlyList<AttentionItem> NeedsYou { get; init; } = [];
     [JsonPropertyName("forAgents")] public IReadOnlyList<AttentionItem> ForAgents { get; init; } = [];
+    /// <summary>More pull requests are open than were read, so <see cref="ForAgentsTotal"/> is the least there is.</summary>
+    [JsonPropertyName("forAgentsAtLeast"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool ForAgentsAtLeast { get; init; }
+    /// <summary>Live terminals whose folder did not answer in time (a drive that hangs): which project they stand in is not known, and nothing here names it.</summary>
+    [JsonPropertyName("terminalsNotPlaced"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int TerminalsNotPlaced { get; init; }
 }
