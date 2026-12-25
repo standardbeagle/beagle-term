@@ -301,7 +301,8 @@ internal sealed class WebPageRelay : IAsyncDisposable
             try
             {
                 var body = await answer.Content.ReadAsStreamAsync(either.Token).ConfigureAwait(false);
-                await response.StartAsync(either.Token).ConfigureAwait(false);
+                // Sends the headers now; StartAsync would keep them until the first byte, which a stream of events may have only much later.
+                await response.Body.FlushAsync(either.Token).ConfigureAwait(false);
                 int n;
                 while ((n = await body.ReadAsync(buffer, either.Token).ConfigureAwait(false)) > 0)
                 {

@@ -482,13 +482,31 @@ public sealed class WebPagesTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AStreamOfEvents_IsOpenBeforeItsFirstEvent()
+    {
+        var release = new TaskCompletionSource();
+        _answer = async c =>
+        {
+            c.Response.ContentType = "text/event-stream";
+            await c.Response.Body.FlushAsync();
+            await release.Task.WaitAsync(c.RequestAborted);
+            await c.Response.WriteAsync("data: 1\n\n");
+        };
+        var cookie = await OpenPage();
+        using var response = await Get("/events", cookie);
+        Assert.Equal("text/event-stream", response.Content.Headers.ContentType?.MediaType);
+        release.SetResult();
+        Assert.Equal("data: 1\n\n", await response.Content.ReadAsStringAsync(TestTimeouts.HangToken().Token));
+    }
+
+    [Fact]
     public async Task OneConnectionTooMany_IsToldSo()
     {
         var release = new TaskCompletionSource();
         _answer = async c =>
         {
             await c.Response.Body.FlushAsync();
-            await release.Task;
+            await release.Task.WaitAsync(c.RequestAborted);
         };
         var cookie = await OpenPage();
         var held = await Task.WhenAll(Enumerable.Range(0, WebPageRelay.MaxConnections).Select(_ => Get("/", cookie)));
