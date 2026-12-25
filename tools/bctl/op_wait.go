@@ -37,12 +37,14 @@ func waitAcrossReplace(c opCaller, connect func() (opCaller, error), params map[
 // when the connection (not the daemon) fails, reconnects with connect and asks again with whatever is left of the
 // wait named by budgetKey (milliseconds). A daemon's own answer, error or not, ends it. It returns the client it
 // ended on, for the caller to close; the one it was given is closed if it had to leave it. A full server is asked again
-// until the wait's own time is over.
+// until the wait's own time is over, or for fullServerWait when it names none.
 func callAcrossReplace(c opCaller, connect func() (opCaller, error), method string, params map[string]any,
 	budgetKey string, sleep func(time.Duration)) (json.RawMessage, opCaller, error) {
 	var deadline time.Time
+	placeBy := time.Now().Add(fullServerWait)
 	if wait, ok := waitLeft(params, budgetKey); ok && wait >= 0 {
 		deadline = time.Now().Add(wait)
+		placeBy = deadline
 	}
 	said := false
 	for follows := 0; ; follows++ {
@@ -50,14 +52,11 @@ func callAcrossReplace(c opCaller, connect func() (opCaller, error), method stri
 		var rpc *RPCError
 		if serverFull(err) {
 			// Not an answer about what is waited for. The wait holds no place meanwhile, and asks for as long as it may.
-			pause := fullServerPause
-			if !deadline.IsZero() {
-				left := time.Until(deadline)
-				if left <= 0 {
-					return nil, c, err
-				}
-				pause = min(pause, left)
+			left := time.Until(placeBy)
+			if left <= 0 {
+				return nil, c, err
 			}
+			pause := min(fullServerPause, left)
 			if !said {
 				said = true
 				saysWaitingForPlace(err)
@@ -68,17 +67,19 @@ func callAcrossReplace(c opCaller, connect func() (opCaller, error), method stri
 			return res, c, err
 		}
 		_ = c.Close()
-		next, cerr := reconnectWithin(connect, replaceReconnectWindow, sleep)
+		// A wait that is nearly over does not look for the next daemon much longer than it would have waited.
+		window := replaceReconnectWindow
+		if !deadline.IsZero() {
+			window = min(window, max(0, time.Until(deadline))+upgradeWindow)
+		}
+		next, cerr := reconnectWithin(connect, window, sleep)
 		if cerr != nil {
 			return nil, nil, err
 		}
 		c = next
 		if !deadline.IsZero() {
-			left := time.Until(deadline)
-			if left < 0 {
-				left = 0
-			}
-			params[budgetKey] = int(left / time.Millisecond)
+			// Never 0, which some daemons read as "not given" and wait their longest.
+			params[budgetKey] = max(1, int(time.Until(deadline)/time.Millisecond))
 		}
 	}
 }

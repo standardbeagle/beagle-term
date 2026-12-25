@@ -72,7 +72,8 @@ internal sealed class ClientPlaces
     internal const string Param = "place";
 
     // Requests that are answered when something happens, or that keep the connection for as long as something lasts. Any
-    // other request that says how long it may wait (waitMs), or that lasts as long as its connection (whileConnected), is one too.
+    // other request that says how long it may wait (waitMs), that lasts as long as its connection (whileConnected), or that is
+    // done when a terminal is ready for it (whenReady) is one too.
     private static readonly HashSet<string> Waits = new(StringComparer.Ordinal)
     {
         "operation.wait", "operation.subscribe", "events.subscribe", "surface.waitEvent", "process.waitActivity",
@@ -145,6 +146,7 @@ internal sealed class ClientPlaces
     internal static bool IsWait(JsonRpcRequest request) =>
         Waits.Contains(request.Method)
         || request.GetParam("whileConnected") is { ValueKind: JsonValueKind.True }
+        || request.GetParam("whenReady") is { ValueKind: JsonValueKind.True }
         || request.GetParam("waitMs") is { ValueKind: JsonValueKind.Number } ms && ms.TryGetDouble(out var wait) && wait > 0;
 
     private static bool SaysWindow(JsonRpcRequest request) =>

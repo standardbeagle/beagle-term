@@ -17,6 +17,9 @@ import (
 const (
 	exitServerFull   = 75 // sysexits' EX_TEMPFAIL: nothing was done, try again
 	serverFullReason = "server-full"
+	// It took the connection, and had no room to run the request within 30 seconds.
+	serverBusyReason = "server-busy"
+	serverBusyText   = "Server busy; try again"
 	// In every message about it, the daemon's own included.
 	serverFullText = "session server is full"
 	// What a session server from before the kinds of place sends, instead of an answer, before it closes the connection.
@@ -26,9 +29,12 @@ const (
 // serverFullWindow is how long an ordinary call keeps asking for a place before it says that there is none.
 var serverFullWindow = 10 * time.Second
 
+// fullServerWait is how long a wait that names no time of its own keeps asking a full server.
+const fullServerWait = 10 * time.Minute
+
 func serverFull(err error) bool {
 	var refused *RPCError
-	return errors.As(err, &refused) && refused.Reason() == serverFullReason
+	return errors.As(err, &refused) && (refused.Reason() == serverFullReason || refused.Reason() == serverBusyReason)
 }
 
 // clientLimitError is the refusal in a clientLimitNotice, as the answer to the call that was under way.
@@ -49,7 +55,7 @@ func clientLimitError(line []byte) error {
 
 // exitStatusFor is the exit status for a failure said as text: exitServerFull for a full server, else 1.
 func exitStatusFor(msg string) int {
-	if strings.Contains(msg, serverFullText) {
+	if strings.Contains(msg, serverFullText) || strings.Contains(msg, serverBusyText) {
 		return exitServerFull
 	}
 	return 1
@@ -85,10 +91,11 @@ func waitLeft(params any, key string) (time.Duration, bool) {
 	return 0, false
 }
 
-// withLessWait is params with the time that asking for a place has taken off its wait. False: the wait is over.
+// withLessWait is params with the time that asking for a place has taken off its wait. False: the wait is over, as
+// one of 0 ("only look") is after the first try.
 func withLessWait(params any, taken time.Duration) (any, bool) {
 	for _, key := range waitKeys {
-		if wait, ok := waitLeft(params, key); ok && wait > 0 {
+		if wait, ok := waitLeft(params, key); ok {
 			if wait <= taken {
 				return params, false
 			}

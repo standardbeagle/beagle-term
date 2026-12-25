@@ -229,3 +229,33 @@ func TestFollowingCaller_AsksAFullServerAgain(t *testing.T) {
 		t.Errorf("a look: err = %v", err)
 	}
 }
+
+// The last try carries a millisecond, never 0: a daemon that reads 0 as "not given" waits ten minutes on it.
+func TestFollowingCaller_TheLastTryNeverSaysZero(t *testing.T) {
+	quietPlaceNote(t)
+	calls := 0
+	last := &fakeOpCaller{calls: &calls, answers: []func() (json.RawMessage, error){func() (json.RawMessage, error) { return json.RawMessage(`{}`), nil }}}
+	f := &followingCaller{c: &fakeOpCaller{calls: &calls, answers: []func() (json.RawMessage, error){fullAnswer}},
+		sleep: time.Sleep, connect: func() (opCaller, error) { return last, nil }}
+	if _, err := f.Call("notice.waitAction", map[string]any{"id": "n-1", "timeoutMs": int64(20)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := last.asked[0]["timeoutMs"]; got != 1 {
+		t.Fatalf("timeoutMs = %v, want 1", got)
+	}
+}
+
+// A busy server did nothing either, and says so with the same exit status.
+func TestServerBusy_IsNotTheRunsFailure(t *testing.T) {
+	err := &RPCError{Code: -32603, Message: serverBusyText, Data: json.RawMessage(`{"reason":"` + serverBusyReason + `"}`)}
+	if !serverFull(err) || exitStatusFor(err.Error()) != exitServerFull {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// "Only look" asks once: it does not spend serverFullWindow on a full server.
+func TestWithLessWait_OnlyLookingAsksOnce(t *testing.T) {
+	if _, inTime := withLessWait(map[string]any{"timeoutMs": 0}, time.Second); inTime {
+		t.Fatal("a wait of 0 was asked again")
+	}
+}

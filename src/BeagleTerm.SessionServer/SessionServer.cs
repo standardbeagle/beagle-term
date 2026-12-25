@@ -2364,7 +2364,9 @@ public sealed partial class SessionServer : IAsyncDisposable
                 // with the connection (disconnect token): nobody is listening after a disconnect.
                 var progress = RequestProgress.Begin(client, request, disconnect.Token);
                 var abandon = cancellations.Begin(request, cancellationToken);
-                var handlerToken = abandon?.Token ?? cancellationToken;
+                // A wait nobody is left to hear ends with the connection: it kept its execution slot for up to an hour.
+                var handlerToken = abandon?.Token
+                    ?? (DispatchOrdering.EndsWithItsConnection(request.Method) ? disconnect.Token : cancellationToken);
                 Func<ValueTask>? cleanup = progress is null && abandon is null ? null : async () =>
                 {
                     cancellations.End(request, abandon);
@@ -2574,6 +2576,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private readonly DispatchCapacity _dispatchCapacity = new();
 
+    /// <summary>Test seam: execution slots that waiting programs hold.</summary>
+    internal int WaitSlotsHeldForTest => DispatchCapacity.DefaultMaxExecuting - _dispatchCapacity.WaitSlots.CurrentCount;
+
     private Task ReplyBusyAsync(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -2590,8 +2595,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         return request.IsNotification
             ? client.WriteLineAsync(JsonRpcProtocol.SerializeNotification("server.busy",
                 new { method = request.Method }), cancellationToken)
-            : client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                ClientDispatchScheduler.BusyMessage, cancellationToken);
+            : client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                ClientDispatchScheduler.BusyMessage, new { reason = ClientDispatchScheduler.BusyReason }, cancellationToken);
     }
 
     /// <summary>

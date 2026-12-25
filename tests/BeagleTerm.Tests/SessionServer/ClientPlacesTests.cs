@@ -111,6 +111,13 @@ public sealed class ClientPlacesTests
         Assert.False(ClientPlaces.IsWait(Ask("fleet.lease", new { target = "m" })));
     }
 
+    [Fact]
+    public void AMessageHeldUntilTheTerminalIsReady_CountsAsWaiting()
+    {
+        Assert.True(ClientPlaces.IsWait(Ask("msg.send", new { to = "p", mode = "typed", whenReady = true })));
+        Assert.False(ClientPlaces.IsWait(Ask("msg.send", new { to = "p" })));
+    }
+
     /// <summary>A refused stop is followed by a kill, and a refused probe reads as no server at all.</summary>
     [Theory]
     [InlineData("health")]

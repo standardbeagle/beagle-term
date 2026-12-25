@@ -61,6 +61,9 @@ internal sealed class ClientDispatchScheduler
     /// <summary>Public (allowlisted) message for a request the daemon had no room for.</summary>
     internal const string BusyMessage = "Server busy; try again";
 
+    /// <summary><c>data.reason</c> of that answer: nothing was done. <c>bctl</c> reads it, as it does <see cref="NoPlace.Reason"/>.</summary>
+    internal const string BusyReason = "server-busy";
+
     private readonly DispatchCapacity _capacity;
     private readonly TimeSpan _slotTimeout;
     private readonly SemaphoreSlim _slots = new(MaxOutstanding, MaxOutstanding);
@@ -344,8 +347,9 @@ internal sealed class DispatchCapacity
     /// <summary>For programs that ask for something and go.</summary>
     public SemaphoreSlim Slots { get; }
 
-    /// <summary>For the user's windows, and for a stop or an upgrade. A program that waits keeps its slot for as long as it waits, so with one pool for
-    /// all, enough of them left a window's requests without one.</summary>
+    /// <summary>For the user's windows, for a stop or an upgrade, and for the <c>auth</c> of whoever has just come.
+    /// A program that waits keeps its slot for as long as it waits, so with one pool for all, enough of them left a
+    /// window's requests without one.</summary>
     public SemaphoreSlim WindowSlots { get; }
 
     /// <summary>For programs that wait.</summary>
@@ -353,7 +357,7 @@ internal sealed class DispatchCapacity
 
     public SemaphoreSlim SlotsFor(PlaceKind? kind) => kind switch
     {
-        PlaceKind.Window or PlaceKind.Upkeep => WindowSlots,
+        PlaceKind.Window or PlaceKind.Upkeep or PlaceKind.Arriving => WindowSlots,
         PlaceKind.Wait => WaitSlots,
         _ => Slots,
     };

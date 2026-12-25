@@ -79,6 +79,38 @@ public class ClientCapacityTests : IAsyncLifetime
         await AssertServedAsync(first);
     }
 
+    /// <summary>A killed <c>bctl op wait</c>: its request used to run on, and hold its slot, until the run it waited for ended.</summary>
+    [Fact]
+    public async Task AWaitEndsWithItsConnection()
+    {
+        await using var starter = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
+        var managers = await AskAsync(starter, "sm.connect", new { });
+        var manager = managers.GetProperty("result").GetProperty("sessionManagerId").GetString();
+        var spawned = await AskAsync(starter, "process.spawn", new
+        {
+            sessionManagerId = manager, usePty = false,
+            command = OperatingSystem.IsWindows() ? "ping" : "sleep",
+            args = OperatingSystem.IsWindows() ? new[] { "-n", "600", "127.0.0.1" } : ["600"],
+        });
+        var process = spawned.GetProperty("result").GetProperty("processId").GetString();
+
+        await using (var waiter = await UdsTestClient.ConnectAsync(_server.LocalSocketPath))
+        {
+            await using var writer = new StreamWriter(waiter, leaveOpen: true) { AutoFlush = true };
+            await writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(2, "process.waitActivity", new { processId = process, until = "exited" }));
+            await UntilWaitSlotsHeldAsync(1);
+        }
+
+        await UntilWaitSlotsHeldAsync(0);
+    }
+
+    private async Task UntilWaitSlotsHeldAsync(int held)
+    {
+        using var bound = new CancellationTokenSource(TestTimeouts.Hang);
+        while (_server.WaitSlotsHeldForTest != held)
+            await Task.Delay(20, bound.Token);
+    }
+
     [Fact]
     public async Task AProgramThatLeaves_GivesItsPlaceBack()
     {
