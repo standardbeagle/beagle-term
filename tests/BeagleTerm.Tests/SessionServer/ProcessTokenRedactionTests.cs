@@ -173,6 +173,42 @@ public class ProcessTokenRedactionTests
         Assert.DoesNotContain(live.Token[^8..], screen.TryCursorLine() ?? "", StringComparison.Ordinal);
     }
 
+    /// <summary>A deleted wide character can leave its second half in the first cell of a row: that cell is no text between a token's halves.</summary>
+    [Fact]
+    public void ScreenReads_MaskAWrappedToken_AfterAWideCharacterBeforeItsRestIsDeleted()
+    {
+        using var live = new Live();
+        var screen = new PtyScreen("redact-screen-wide", cols: 40, rows: 6);
+        screen.Feed(Encoding.UTF8.GetBytes($"{live.Token[..40]}\u597d{live.Token[40..]}\u001b[2;1H\u001b[P"));
+
+        var rows = screen.TryViewport()!.Lines;
+        Assert.DoesNotContain(live.Token[..8], string.Join("\n", rows), StringComparison.Ordinal);
+        Assert.DoesNotContain(live.Token[32..40], string.Join("\n", rows), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Line feeds through a wrapped token end the wrap marks of its rows, and the token still stands there; made narrower or
+    /// wider, each row is then split by itself.
+    /// </summary>
+    [Theory]
+    [InlineData(20)]
+    [InlineData(12)]
+    [InlineData(30)]
+    public void ScreenReads_MaskAWrappedToken_AfterLineFeedsThroughItsRows(int cols)
+    {
+        using var live = new Live();
+        var screen = new PtyScreen("redact-screen-feeds", cols: 20, rows: 6);
+        screen.Feed(Encoding.UTF8.GetBytes($"$ \u001b[1m{live.Token[..5]}\u001b[0m{live.Token[5..]}\u001b[2A\n\n"));
+        screen.Resize(cols, 6);
+
+        var all = string.Join("\n", screen.TryViewport()!.Lines) + "\n" + screen.TryTailText(10, 4000) + "\n" + screen.TryCursorLine();
+        Assert.DoesNotContain(live.Token[..8], all, StringComparison.Ordinal);
+        Assert.DoesNotContain(live.Token[20..26], all, StringComparison.Ordinal);
+        Assert.DoesNotContain(live.Token[^4..], all, StringComparison.Ordinal);
+        foreach (var row in screen.TryViewport()!.Lines)
+            Assert.False(row.Length >= 5 && live.Token.Contains(row, StringComparison.Ordinal), "a row still shows a piece of the token");
+    }
+
     [Fact]
     public void ScreenReads_MaskAToken_DrawnSecondHalfFirst()
     {
