@@ -209,18 +209,19 @@ describe('the terminal a command was started for', () => {
   });
 
   it('sent by hand before the prompt, with the answer lost, it goes again only under its number', async () => {
+    const others = updateHolds(); // the page's count: earlier tests left commands in their boxes
     const { q, screen, typed, asked, onunrun } = await opened('git push', (n) => (n === 1 ? refusal('disconnected') : ok));
     await screen('');
     q('terminal-send')!.click();
     await vi.waitFor(() => expect(typed()).toEqual(['git push\r']));
     await vi.waitFor(() => expect(q<HTMLTextAreaElement>('terminal-compose')!.value, 'it waits in the queue now').toBe(''));
-    expect(updateHolds(), 'an update would lose what waits').toBe(1);
+    expect(updateHolds() - others, 'an update would lose what waits').toBe(1);
     await screen('~/web $');
     await vi.waitFor(() => expect(typed()).toHaveLength(2), { timeout: 10_000 });
     const [first, again] = asked().map((p) => p.typed as { run: number; seq: number; again?: boolean });
     expect(asked().every((p) => p.atPrompt === undefined)).toBe(true);
     expect(again).toMatchObject({ run: first.run, seq: first.seq, again: true });
-    await vi.waitFor(() => expect(updateHolds()).toBe(0));
+    await vi.waitFor(() => expect(updateHolds() - others).toBe(0));
     unmount(mounted!);
     mounted = null;
     expect(onunrun, 'the queue has it: it is not offered a second time').not.toHaveBeenCalled();
