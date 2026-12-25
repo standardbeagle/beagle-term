@@ -45,8 +45,15 @@ describe('sendLayoutCommand', () => {
     await flush();
     expect(showToast.mock.calls.map((c) => c[1])).toEqual([
       '“pwsh” was not saved. The command line is too long to keep. This change may be gone after a reload.',
-      'What is open in a terminal or editor was not saved. The command line is too long to keep. This change may be gone after a reload.'
+      'Something open on this desktop was not saved. The command line is too long to keep. This change may be gone after a reload.'
     ]);
+  });
+
+  it('quotes only the beginning of a name that is a whole command line', async () => {
+    tryRequest.mockResolvedValue({ ok: false, error: { code: 'backend', message: 'The desktop is full' } });
+    sendLayoutCommand('desktop:addProcess', { desktopId: 'd1', process: { id: 'p1', name: 'deploy ' + 'x'.repeat(5000) } });
+    await flush();
+    expect(showToast.mock.calls[0][1]).toBe(`“deploy ${'x'.repeat(52)}…” was not saved. The desktop is full. This change may be gone after a reload.`);
   });
 
   it('hands a change to the caller when the desktop’s own host did not answer, and only then', async () => {

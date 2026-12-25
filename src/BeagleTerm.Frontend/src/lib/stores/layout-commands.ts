@@ -21,6 +21,7 @@ import { tryRequest } from './rpc';
 import { editKeys, ownLayoutEdits } from './own-edits';
 import { hostDidNotAnswer } from './given-list.svelte';
 import { notificationStore } from './notifications.svelte';
+import { clipName } from '$lib/utils/clip-name';
 
 export type LayoutCommand =
   | 'desktop:create'
@@ -91,16 +92,16 @@ const DONE: Record<LayoutCommand, string> = {
   'desktop:addProcess': 'The new terminal or panel',
   'desktop:removeProcess': 'Taking it off the desktop',
   'desktop:updateProcess': 'The change to a terminal or panel',
-  'desktop:recordAttachment': 'What is open in a terminal or editor',
+  'desktop:recordAttachment': 'Something open on this desktop',
   'desktop:setPlacement': 'The new place in the dock',
-  'desktop:setDockColumns': "The dock's columns",
+  'desktop:setDockColumns': "The dock's column layout",
   'desktop:moveProcess': 'The move to another desktop'
 };
 
-/** "“pwsh” was not saved": the thing by its own name when the command carries one. */
+/** "“pwsh” was not saved": the thing by its own name when the command carries one, cut short: it can be a whole command line. */
 function whatWasRefused(type: LayoutCommand, payload: Record<string, unknown>): string {
   const name = type === 'desktop:addProcess' ? (payload.process as { name?: unknown } | undefined)?.name : undefined;
-  return typeof name === 'string' && name.trim() !== '' ? `“${name}”` : DONE[type];
+  return typeof name === 'string' && name.trim() !== '' ? `“${clipName(name.trim(), 60)}”` : DONE[type];
 }
 
 /**

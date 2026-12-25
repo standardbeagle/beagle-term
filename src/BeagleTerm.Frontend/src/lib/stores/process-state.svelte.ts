@@ -5,6 +5,7 @@
  * via the context object and must not own any $state signals directly.
  */
 import { panelTileId } from '$lib/utils/pane-tabs';
+import { clipName } from '$lib/utils/clip-name';
 import { refusedWhileLinkDown } from '$lib/stores/send-refusals';
 import { connectFailedStatus, setupOf } from '$lib/utils/host-setup';
 import { connectOptions } from './user-open';
@@ -717,6 +718,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   }
 
   function renameProcess(desktopId: string, processId: string, name: string) {
+    name = clipName(name);
     // Every caller names the process on purpose (Rename, /rename, a pane title, the CLI): a chosen
     // name, which leads over the project wherever the process is listed (`chosenName`).
     ctx.updateProcess(desktopId, processId, (p) => ({ ...p, name, nameSource: 'user' }));
@@ -756,6 +758,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   function renamePtySession(sessionId: string, name: string): void {
     const match = findPtyProcessBySessionId(sessionId);
     if (!match) return;
+    name = clipName(name);
     ctx.updateProcess(match.desktopId, match.processId, (p) => ({ ...p, name, nameSource: 'user' }));
     sendLayoutCommand('desktop:updateProcess', { processId: match.processId, name, nameSource: 'user' });
     send('session:rename', { sessionId, name });

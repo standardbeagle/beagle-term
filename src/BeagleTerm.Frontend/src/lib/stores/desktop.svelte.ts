@@ -65,6 +65,7 @@ import { exitResumeHint } from './exit-resume-hints.svelte';
 import { tileArgv } from '$lib/utils/desktop-pty-tile';
 import { claudeSessionIdIn, recordArgv, type RestartChoice, type RestartRecord, type RestartResult, type ResumeCommand } from '$lib/utils/process-resume';
 import { restartInlinePty, resumeInlinePty, RESTART_OWNER_GONE } from './inline-pty-restart';
+import { clipName } from '$lib/utils/clip-name';
 import { placeJson, samePlace, type ProcessPlace } from '$lib/utils/process-place';
 import { restartNeedsChoice, suggestRestartCwd } from './restart-cwd';
 import { createRecoveredTerminals } from './recovered-terminals';
@@ -580,6 +581,8 @@ function createDesktopStore() {
     // A new process whose creator said nothing about its name was named for it (its program, its
     // host, its kind): automatic. One already on a desktop keeps what it has.
     if (!process.nameSource && !membership.ownerOf(process.id)) process = { ...process, nameSource: 'auto' };
+    // A command run in its own pane is named by its whole line, which can be longer than a name is kept.
+    process = { ...process, name: clipName(process.name) };
     updateDesktop(desktopId, (d) => ({
       ...d,
       processes: [...d.processes, process],

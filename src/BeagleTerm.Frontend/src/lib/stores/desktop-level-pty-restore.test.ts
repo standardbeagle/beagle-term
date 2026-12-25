@@ -767,6 +767,17 @@ describe('recording a desktop-level PTY', () => {
     expect((first.outputs[0] as { attachSessionId?: string }).attachSessionId).toBeUndefined();
   });
 
+  it('a command run in its own pane is recorded under a name its desktop keeps, with the whole command line', () => {
+    const script = 'A'.repeat(5000);
+    desktopStore.createPtyProcess('d1', 'pwsh', ['-EncodedCommand', script], 'sm-tile', { name: `pwsh -EncodedCommand ${script}`, byUser: true });
+
+    const { process } = sent('desktop:addProcess').at(-1) as { process: { name: string; args: string[] } };
+    expect(process.name).toHaveLength(256);
+    expect(process.name.startsWith('pwsh -EncodedCommand AAA')).toBe(true);
+    expect(process.args).toEqual(['-EncodedCommand', script]);
+    expect(desktopStore.desktops[0].processes.at(-1)?.name).toBe(process.name);
+  });
+
   it('a created tile and a restored one render through the same block shape', async () => {
     desktopStore.createPtyProcess('d1', 'pwsh', ['-NoLogo'], 'sm-tile', undefined, 'tile', 'tile');
     const created = tileBlock().first;
