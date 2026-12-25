@@ -347,6 +347,15 @@ gate's own answer). Without it the page says so beside the line and where that i
 place of its button (`stores/plan-access.svelte.ts`). When the permission is taken away while the page is open, the gate
 refuses the next move, the page says why and shows the line as it is, and the buttons go.
 
+`plan:fit {project, agent?, hostKey?}` asks every connected host how well it could take one more agent (`backlog.fit`: is the
+project there, is the agent installed, is there a place, how busy are the processor and the memory) and answers with the one to
+suggest: a host with a place first, then the least loaded; about the same load keeps the chosen host. The Add work form shows
+it. `plan:rehost {hostKey, id, to}` gives an entered or ready item to another host, where it is planned again. It is held back on both
+hosts while it changes hands, under a name of that move, so a host that gives no word, or a second move, can't lose it or start it twice (state model `backlog-rehost`). One whose
+prompt, title or priority changes meanwhile keeps the change and stays. One cut short is held back, and says itself that the other
+host may list it too. An item that waits for another of its host, or that one there waits for, stays. An
+item that names a folder of its host, or was imported by a source there, stays.
+
 Components (`lib/components/project/`): `ProjectDockLines`, `ProjectRunSparkline`, `ProjectPanel`,
 and one component per section (`ProjectWaitingSection`, `ProjectTimingSection`, `ProjectAgentsSection`,
 `ProjectResourcesSection`, `ProjectChecksSection`, `ProjectFeaturesSection`,

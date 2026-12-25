@@ -7,6 +7,11 @@ import type { BacklogItem, BacklogPriority, ReorderTarget } from '$lib/utils/bac
 import type { WorkAct, WorkRow } from '$lib/utils/work-list';
 import { backlogStore } from './backlog.svelte';
 import { openTerminalOf } from './plan-open';
+import { tryRequest } from './rpc';
+
+/** Longer than the backend gives the whole move (BacklogHostMessageHandler.MoveBudget), so its answer always comes first. */
+const REHOST_TIMEOUT_MS = 80_000;
+const hostText = (hostKey: string) => `on ${hostInText(hostLabelOf(hostKey))}`;
 
 function createWorkActs() {
   let busy = $state<Record<string, true>>({});
@@ -79,6 +84,19 @@ function createWorkActs() {
     settle: (r: WorkRow, landed: boolean) => run(r, 'change', () => backlogStore.settle(r.hostKey, r.item.id, landed)),
     retry: (r: WorkRow) => run(r, 'try again', () => backlogStore.retry(r.hostKey, r.item.id)),
     setPriority: (r: WorkRow, to: BacklogPriority) => (to === r.item.priority ? Promise.resolve(true) : run(r, 'change the priority of', () => backlogStore.setPriority(r.hostKey, r.item.id, to))),
+    /** Gives it to another host, which plans it again. True once that host has it. */
+    async rehost(r: WorkRow, to: string): Promise<boolean> {
+      let heldAs: string | null = null;
+      const moved = await run(r, 'move', async () => {
+        const a = await tryRequest<{ id?: string; heldThere?: boolean }>('plan:rehost', { hostKey: r.hostKey, id: r.item.id, to }, { timeoutMs: REHOST_TIMEOUT_MS });
+        if (!a.ok) return a.error.message;
+        if (a.value?.heldThere === true) heldAs = `${to} ${a.value.id}`;
+        return null;
+      });
+      // It is there, and waits for a word that got lost on the way. Said of the item it is there: letting that go on settles it.
+      if (moved && heldAs) say(heldAs, `"${r.item.title}" is ${hostText(to)} now, and is still held back there: open it and press "Let it go on".`);
+      return moved;
+    },
     /** True once it is gone. */
     async remove(r: WorkRow): Promise<boolean> {
       // What was asked for exists nowhere else; a started one's terminal is not touched.

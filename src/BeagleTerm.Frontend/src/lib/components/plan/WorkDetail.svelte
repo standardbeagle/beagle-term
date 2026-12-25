@@ -1,6 +1,5 @@
 <script lang="ts">
   /** An item of the backlog in full, beside the page it is on: what keeps it, its plan and the questions in it, and every act. */
-  import { hostInText } from '$lib/utils/host-name';
   import { count, dayTime, dollars } from '$lib/utils/formats.svelte';
   import { BACKLOG_PRIORITIES, canRetry, hasTerminal, leaseText, sourceBadge, worktreeText, type BacklogHostState, type BacklogPriority } from '$lib/utils/backlog';
   import { moveChoices } from '$lib/utils/plan-days';
@@ -12,6 +11,8 @@
   import { planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { workActs } from '$lib/stores/work-acts.svelte';
+  import { createHostFit } from '$lib/stores/host-fit.svelte';
+  import { hostInText, hostLabelOf } from '$lib/utils/host-name';
   import type { WorkMove } from '$lib/stores/work-move.svelte';
   import type { BacklogMove } from '$lib/types/project-plan';
   import PlanDetail from './PlanDetail.svelte';
@@ -66,6 +67,16 @@
     // Refused: the list shows again what is so.
     if (!await workActs.setPriority(row, select.value as BacklogPriority)) select.value = item.priority;
   }
+  // An item names a folder of its host, or was imported there: then it can only run there.
+  const canLeave = $derived(may.manage && manyHosts && !!planning && (part === 'entered' || part === 'ready') && !item.cwd && !item.source?.sourceId);
+  const fit = createHostFit();
+  let choosing = $state(false);
+  function chooseHost() {
+    choosing = !choosing;
+    if (choosing) void fit.ask({ project: item.project, agent: item.agent, hostKey: row.hostKey });
+  }
+  const isSuggested = (h: { hostKey: string }) => h.hostKey === fit.suggested;
+  const others = $derived(fit.hosts.filter((h) => h.hostKey !== row.hostKey));
 </script>
 
 {#snippet files(list: string[], total: number)}
@@ -98,8 +109,29 @@
       {#if may.start && planning && part === 'ready'}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, true)}>Back to entered</button>{/if}
       {#if may.start && planning?.why?.code === 'held'}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, false)}>Let it go on</button>{/if}
       {#if may.manage && canRetry(item)}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.retry(row)}>Try again</button>{/if}
+      {#if canLeave}<button type="button" class="plan-btn" aria-expanded={choosing} data-testid="work-other-host" disabled={busy} onclick={chooseHost}>Run on another host</button>{/if}
       {#if may.manage && item.state !== 'starting' && !(item.state === 'running' && planning)}<button type="button" class="plan-btn" data-testid="work-remove" disabled={busy} onclick={() => thenClose(workActs.remove(row))}>Remove</button>{/if}
     </div>
+    {#if canLeave && choosing}
+      <div class="hosts" id="work-other-hosts" aria-live="polite" data-testid="work-other-hosts">
+        {#if fit.loading}<p class="quiet">Asking the hosts how busy they are.</p>
+        {:else if fit.error}<p>{fit.error}</p>
+        {:else if others.length === 0}<p>No other connected host can say whether it could run this.</p>
+        {:else}
+          {#if fit.suggested === row.hostKey}<p class="quiet">{hostLabelOf(row.hostKey)}, where it is now, has the most room.</p>{/if}
+          <ul>
+            {#each others as h (h.hostKey)}
+              <li>
+                {#if h.refusal === null}<button type="button" class="plan-btn" class:primary={isSuggested(h)} disabled={busy} data-testid="work-go-to-host" onclick={() => thenClose(workActs.rehost(row, h.hostKey))}>{hostLabelOf(h.hostKey)}</button>
+                {:else}<b>{hostLabelOf(h.hostKey)}</b>{/if}
+                <span>{h.text}{isSuggested(h) ? '. Suggested' : ''}</span>
+              </li>
+            {/each}
+          </ul>
+          <p class="quiet">It is planned again there.</p>
+        {/if}
+      </div>
+    {/if}
     {#if places.length > 0}
       <div class="acts" role="group" aria-label="Its place in line">
         {#each places as c (c.id)}<button type="button" class="plan-btn" data-testid={`detail-move-${c.id}`} onclick={() => moveTo(c.move)}>{c.label}</button>{/each}
@@ -154,6 +186,10 @@
   .state { display: flex; align-items: center; gap: 8px; margin: 0; }
   .asked { white-space: pre-wrap; }
   .acts { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+  .hosts { margin: 10px 0; }
+  .hosts ul { display: grid; gap: 8px; margin: 0 0 8px; padding: 0; list-style: none; }
+  .hosts li { display: grid; gap: 3px; justify-items: start; }
+  .hosts span { color: var(--text-muted); font-size: 0.86em; }
   .ask { display: grid; gap: 10px; margin: 10px 0; padding: 10px 12px; border: 1px solid var(--plan-need); border-radius: 8px; }
   .ask label { display: grid; gap: 4px; }
   .ask .plan-btn { justify-self: start; }

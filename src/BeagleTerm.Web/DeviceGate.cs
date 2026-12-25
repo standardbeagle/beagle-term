@@ -268,7 +268,7 @@ internal static partial class DeviceGate
             // The project view's data (each host's project.summary), for the mobile project screen.
             "project:summary",
             // The planning pages' reads. Making a move (plan:move) is the agents scope's.
-            "plan:overview", "plan:attention", "plan:work", "plan:machines", "plan:accounts", "plan:backlog",
+            "plan:overview", "plan:attention", "plan:work", "plan:machines", "plan:accounts", "plan:backlog", "plan:fit",
             // What the user gave for a host that is away, and what became of it (answers only: the daemon gives a phone no settings).
             "delivery:given",
         }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).Concat(PromptReads).Concat(AddonReads)

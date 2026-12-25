@@ -6,6 +6,26 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <summary>A git worktree a backlog item runs in: made from <see cref="Checkout"/> at <see cref="BaseSha"/>, on <see cref="Branch"/>.</summary>
 internal sealed record BacklogWorktree(string Path, string Branch, string BaseSha, string Checkout);
 
+/// <summary>
+/// One move of an item to another host (<c>plan:rehost</c>), and how the item was held before the first of them began.
+/// <paramref name="PlanRevision"/>: the plan its "Start now" was for. <paramref name="Edited"/>: the task was changed since this
+/// move read it, so the copy it made is of the old one. <paramref name="At"/>: when this move held it, for <see cref="Lasts"/>.
+/// </summary>
+internal sealed record BacklogMove(string By, DateTime? HeldAt, bool HeldByUser, DateTime? StartAskedAt, int PlanRevision = 0, bool Edited = false, DateTime? At = null)
+{
+    /// <summary>
+    /// So long after it held the item a move may take it out here. Each host goes by its own clock: the copy is made after the hold, so
+    /// once <see cref="BacklogArrival.Stays"/> is over on its host, no removal can still come through on this one.
+    /// </summary>
+    public static readonly TimeSpan Lasts = TimeSpan.FromSeconds(60);
+}
+
+/// <summary>The move that brought the item from another host, and when. Until <see cref="Stays"/> is over only that move takes it out again.</summary>
+internal sealed record BacklogArrival(string By, DateTime At)
+{
+    public static readonly TimeSpan Stays = BacklogMove.Lasts + TimeSpan.FromSeconds(15);
+}
+
 /// <summary>A worktree of an earlier start, with the state it was left in (<see cref="BacklogItem.WorktreeState"/>).</summary>
 internal sealed record BacklogKeptWorktree(BacklogWorktree Worktree, string State);
 
