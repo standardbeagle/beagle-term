@@ -843,15 +843,17 @@ describe('recording a desktop-level PTY', () => {
   });
 
   it.each([true, undefined] as const)('only a tile asked to be kept running says so on its start (%s)', async (rerun) => {
-    // On a session it is given, and through the connect it makes for itself.
     mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-own' });
-    const ids = [desktopStore.createPtyProcess('d1', 'pnpm', ['dev'], 'sm-tile', { ...(rerun ? { rerun } : {}), byUser: true }),
-      desktopStore.createPtyProcess('d1', 'pnpm', ['dev'], undefined, { ...(rerun ? { rerun } : {}), byUser: true })];
-    await settle();
-    const starts = tileBlock().ptyExecutions
-      .map((e) => (e.outputs.find((o) => o.type === 'pty') as { tileStart?: { startOf: string; rerun?: true } }).tileStart);
-    expect(starts.map((s) => s?.startOf).sort()).toEqual([...ids].sort());
-    expect(starts.map((s) => s?.rerun)).toEqual([rerun, rerun]);
+    // On a session it is given, and through the connect it makes for itself. Each is the front one as it is made.
+    for (const session of ['sm-tile', undefined]) {
+      const id = desktopStore.createPtyProcess('d1', 'pnpm', ['dev'], session, { ...(rerun ? { rerun } : {}), byUser: true });
+      await settle();
+      const [start, ...more] = tileBlock().ptyExecutions
+        .map((e) => (e.outputs.find((o) => o.type === 'pty') as { tileStart?: { startOf: string; rerun?: true } }).tileStart);
+      expect(more).toEqual([]);
+      expect(start?.startOf).toBe(id);
+      expect(start?.rerun).toBe(rerun);
+    }
   });
 
   it.each([[undefined, 1_000], [500, 500]])('a slow connect does not make its terminal newer than a command submitted meanwhile (%s)', async (submittedAt, expected) => {
