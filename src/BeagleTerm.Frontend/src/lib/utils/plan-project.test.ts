@@ -25,6 +25,8 @@ describe('one project of several hosts', () => {
     expect(orchard.piecesTotal).toBe(4);
     expect(orchard.tasks.tasks).toHaveLength(2);
     expect(mergeWork([host<WorkResult>(null, { error: 'gone' })])).toBeNull();
+    // A computer has one name on the page: the window's, not the one its answer came with.
+    expect([...new Set(orchard.pieces.flatMap((p) => p.onHosts.map((h) => h.hostLabel)))].sort()).toEqual(['This PC', 'cellar']);
   });
 });
 
