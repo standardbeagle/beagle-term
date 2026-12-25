@@ -82,16 +82,25 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     // ---- peers --------------------------------------------------------------------------------
 
     /// <summary>A live process as an addressee. Its address is its pane id, else its process id.</summary>
-    /// <param name="Name">What the process is called on every surface (<see cref="TerminalNaming"/>): its sender name in a mailbox.</param>
-    internal sealed record Peer(ManagedProcess Process, PaneRegistry.Pane? Pane, string Name)
+    internal sealed class Peer(ManagedProcess process, PaneRegistry.Pane? pane, Func<ManagedProcess, string> nameOf)
     {
+        public ManagedProcess Process { get; } = process;
+        public PaneRegistry.Pane? Pane { get; } = pane;
+
+        /// <summary>
+        /// What the process is called on every surface (<see cref="TerminalNaming"/>): its sender name in a mailbox.
+        /// Worked out when it is asked for: the activity tick needs every terminal's address and none of their names.
+        /// </summary>
+        public string Name => _name ??= nameOf(Process);
+        private string? _name;
+
         public string Id => Process.Model.Id;
         public string? PaneId => Pane is { } p ? PaneRegistry.PaneId(p.Number) : null;
         public string Address => PaneId ?? Id;
     }
 
     private Peer PeerOf(ManagedProcess m) =>
-        new(m, _processes.Panes.TryGet(m.Model.Id, out var pane) ? pane : null, _processes.TerminalNameOf(m).Name);
+        new(m, _processes.Panes.TryGet(m.Model.Id, out var pane) ? pane : null, p => _processes.TerminalNameOf(p).Name);
 
     private List<Peer> Peers() => _processes.LiveProcesses().Select(PeerOf).ToList();
 
@@ -712,6 +721,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                 Note: "not delivered: this host's session server could not save the message (its disk is full or cannot be written; server.log says which). Send it again once that is fixed"),
             ProcessMailboxes.EnqueueResult.Upgrading => new(address, processId, false, "mailbox", "upgrading",
                 Note: "not delivered: this host's session server is handing over to a newer one. Send it again in a few seconds"),
+            ProcessMailboxes.EnqueueResult.BeingGiven => new(address, processId, false, "mailbox", "being-given"),
             _ => new(address, processId, false, "mailbox", "store-full",
                 Note: "not delivered: this host holds as many unread messages as it can. Send it again once some have been read"),
         };
@@ -828,7 +838,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         // Behind another message for the same terminal: queued already.
         if (!previous.IsCompleted)
             reply.TrySetResult(Queued(peer.Process.CurrentActivity(DateTime.UtcNow)?.State,
-                caller.Forced.Contains(OwnershipGuard.ForceUser) && OwnershipGuard.IsUserHeld(peer.Process.AttachedClientId, client)));
+                caller.Forced.Contains(OwnershipGuard.ForceUser) && OwnershipGuard.IsUserHeld(peer.Process.GuardedBy, client)));
         return await reply.Task.ConfigureAwait(false);
     }
 
@@ -1291,7 +1301,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         if (request.GetParam("ids") is { ValueKind: JsonValueKind.Array } handed && handed.GetArrayLength() <= MaxAckIds)
         {
             var had = Mailboxes.AckHeld(client.Id, handed.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)
-                .ToHashSet(StringComparer.Ordinal), request.GetStringParam("via") is { } how && AckVias.Contains(how) ? how : "ack");
+                .ToHashSet(StringComparer.Ordinal), request.GetStringParam("via") is { } how && AckVias.Contains(how) ? how : ProcessMailboxes.ByName);
             if (had > 0)
             {
                 await client.ReplyAsync(request, new { address = (string?)null, acked = had, remaining = 0 }, ct);
@@ -1316,7 +1326,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             return;
         }
         Mailboxes.Prune(CurrentAddress);
-        var via = request.GetStringParam("via") is { } v && AckVias.Contains(v) ? v : "ack";
+        var via = request.GetStringParam("via") is { } v && AckVias.Contains(v) ? v : ProcessMailboxes.ByName;
         var acked = Mailboxes.Ack(peer.Address, ids, via);
         if (acked > 0) Bus?.Emit(MessageReadEvent, new Events.EventSubject(ProcessId: peer.Id, PaneId: peer.PaneId),
             new { address = peer.Address, ids = ids?.Take(32).ToArray(), all = ids is null, acked, via });

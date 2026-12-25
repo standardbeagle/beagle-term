@@ -368,6 +368,11 @@ body {
 
 /* Touch (input-mode.svelte.ts): a menu's rows are 40 px, a finger's size. */
 [data-input-mode='touch'] .context-menu-item { min-height: 40px; }
+/* No button is smaller than 24 x 24 px for a finger (WCAG 2.5.8), here once for all of them. A component may ask for more; a row with a
+   fixed height must leave room for it, and a button with a smaller size of its own says `max(<its size>, var(--tap))`. */
+:root { --tap: 0px; }
+:root[data-input-mode='touch'] { --tap: 24px; }
+[data-input-mode='touch'] :where(button, [role='button'], summary) { min-width: var(--tap); min-height: var(--tap); }
 
 /* Windows' contrast themes (forced-colors): the system draws every colour from its own small set and drops
    backgrounds and shadows. Two things would then disappear, so they are kept here, once:

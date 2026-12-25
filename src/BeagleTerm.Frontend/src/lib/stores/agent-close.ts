@@ -28,7 +28,7 @@ type Attempt = Promise<{ ok: true } | { ok: false; message: string }>;
  * Runs one close and settles the desktop record on its answer: forgotten when confirmed, kept —
  * and the user told, with a way back — when not.
  */
-async function confirmClose(recordId: string, what: string, attempt: Attempt): Promise<boolean> {
+async function confirmClose(recordId: string, what: string, attempt: Attempt, shown = 'chat'): Promise<boolean> {
   const outcome = await attempt;
   if (outcome.ok) {
     send('desktop:forgetAttachment', { id: recordId });
@@ -36,7 +36,7 @@ async function confirmClose(recordId: string, what: string, attempt: Attempt): P
   }
   notificationStore.showToast(
     `Could not close the ${what}`,
-    `${outcome.message} It may still be running; reload to bring the chat back and close it again.`,
+    `${outcome.message} It may still be running; reload to bring the ${shown} back and close it again.`,
     'error'
   );
   return false;
@@ -87,4 +87,13 @@ export async function closeClaudeProcess(
     : processStore.killProcess(processId, { sessionManagerId })
         .then((o) => (o.ok ? { ok: true as const } : { ok: false as const, message: o.message }));
   return confirmClose(processId, 'Claude chat', attempt);
+}
+
+/**
+ * Ends the terminal of a block the user closed or dismissed. Its host can refuse or never answer (its link is down while
+ * this page's is up): the terminal then runs on, and its record is what brings it back, on the tab it was in or, when that
+ * is closed too, on the desktop's first shell. Closing the tab says nothing itself of what its host would not end.
+ */
+export function closeInlineTerminal(processId: string, sessionManagerId: string | undefined): Promise<boolean> {
+  return confirmClose(processId, 'terminal', processStore.killProcess(processId, { sessionManagerId }), 'terminal');
 }

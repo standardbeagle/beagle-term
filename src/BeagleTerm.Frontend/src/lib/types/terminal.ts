@@ -240,7 +240,7 @@ export interface ExecutionRenderState {
    * Without it the block came back as an empty box where its output had been. `marks` are its
    * OSC 133 prompts, which the serialized bytes cannot carry (see PromptMark).
    */
-  screen?: { data: string; cols: number; marks?: { line: number; code?: number }[] };
+  screen?: { data: string; cols: number; /** Set for a full-screen program's screen: it has no scrollback, so it needs its rows. */ rows?: number; marks?: { line: number; code?: number }[] };
   /**
    * Where the program says it is now (OSC 7 / OSC 9;9), over the directory it was started in
    * (the pty output's `cwd`). Shown in the block header and kept here so a remount, a dock or a

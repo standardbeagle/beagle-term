@@ -11,7 +11,7 @@ BeagleTerm keeps Claude Code, Codex CLI, and Gemini CLI running after you close 
 :::note[Run the CLI in your current terminal or its own app instead if...]
 - You run one agent at a time in a terminal you already like (or inside tmux) and do not need a desktop Inbox or phone approvals.
 - You use Claude Code desktop with Anthropic's Remote Control on a paid plan and want first-party git worktrees per session or phone hand-off without Tailscale (`2026-12-12`).
-- You work on macOS (BeagleTerm on macOS is an untested preview with no archive in the current beta) or run agents on ARM Linux or macOS remote hosts.
+- You work on macOS (BeagleTerm on macOS is an untested, unsigned preview) or run agents on ARM Linux or macOS remote hosts.
 - You want Codex in a chat window rather than a terminal. In BeagleTerm, Codex's chat window is `/acp codex`, through the `codex-acp` adapter; the `codex` CLI itself runs in a terminal tile.
 :::
 
@@ -57,7 +57,7 @@ BeagleTerm keeps Claude Code, Codex CLI, and Gemini CLI running after you close 
 ## What BeagleTerm does not add
 
 - **No model, no API access, and no built-in agent.** You install each CLI on the machine that runs the session and bring your own account.
-- **Platform and host limits.** Clients ship for Windows 11 x64 (self-updating installer, not Authenticode-signed yet) and Linux x64 (archive, no self-update); macOS is an untested preview with no archive in the current beta. Remote hosts must be Linux x64.
+- **Platform and host limits.** Clients ship for Windows 11 x64 (self-updating installer, not Authenticode-signed yet) and Linux x64 (self-contained archive, no self-update); macOS is an unsigned, untested preview with archives in the current beta. Remote hosts must be Linux x64.
 - **No built-in worktree or PR review flow.** Claude Code desktop, Conductor, and Claude Squad manage a git worktree per agent session (`2026-12-12`); BeagleTerm does not.
 - **Tailscale required for phone access.** Answering agents from a phone uses the optional `beagle-web` host over your Tailscale tailnet, not a hosted relay.
 

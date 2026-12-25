@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -63,7 +62,8 @@ const secretUsage = `bctl secret — use and add the keys the user stores in Bea
 
 There is no command that prints a value: put it in a process's environment with "run" instead.
 Exit codes for set/import/restore: 2 a variable is not set, 3 already stored or undecided conflicts, 4 declined or unanswered.
-Every "secret" command takes --host wsl://… | ssh://… like "term", for listing another host.`
+With 1 the message says what went wrong; the vault may hold the secret all the same when it says to check there.
+"list" and "has" take --host wsl://… | ssh://… like "term", for another host; the rest work on this host.`
 
 func cmdSecret(args []string) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
@@ -323,12 +323,11 @@ func runChild(argv []string, env map[string]string) (int, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = mergeEnv(os.Environ(), env)
-	signal.Ignore(os.Interrupt)
-	defer signal.Reset(os.Interrupt)
+	defer leaveInterruptToChild()()
 	err := cmd.Run()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode(), nil
+		return childExitCode(exitErr), nil
 	}
 	if err != nil {
 		return 0, err

@@ -72,21 +72,49 @@
   // The line, written by the daemon from what is filled in, a beat after typing stops.
   let buildTimer: ReturnType<typeof setTimeout> | undefined;
   let buildController: AbortController | null = null;
+  /** False from an edit until its line is built: `built` is then the line for older values. */
+  let upToDate = $state(false);
+  /** What was pressed ahead of the build. The next edit takes it back. */
+  let pressed: (() => void) | null = null;
+  let build: (() => void) | null = null;
   $effect(() => {
     if (!form) return;
     const snapshot = $state.snapshot(valuesFor(set, values, takesFreeText(form))) as Values;
     const name = set?.name;
     clearTimeout(buildTimer);
-    buildTimer = setTimeout(async () => {
-      buildController?.abort();
-      const controller = new AbortController();
-      buildController = controller;
-      const outcome = await buildLine(sessionManagerId, commandName, name, snapshot, controller.signal);
-      if (controller.signal.aborted || lifetime.signal.aborted) return;
-      if (outcome.ok) { built = outcome.value; buildError = null; }
-      else buildError = outcome.error;
-    }, 120);
+    buildController?.abort();
+    buildController = null;
+    upToDate = false;
+    pressed = null;
+    build = () => void buildNow(name, snapshot);
+    buildTimer = setTimeout(build, 120);
   });
+
+  async function buildNow(name: string | undefined, snapshot: Values) {
+    clearTimeout(buildTimer);
+    const controller = new AbortController();
+    buildController = controller;
+    const outcome = await buildLine(sessionManagerId, commandName, name, snapshot, controller.signal);
+    if (controller.signal.aborted || lifetime.signal.aborted) return;
+    buildController = null;
+    const act = pressed;
+    pressed = null;
+    if (!outcome.ok) { buildError = outcome.error; return; }
+    built = outcome.value;
+    buildError = null;
+    upToDate = true;
+    act?.();
+  }
+
+  const run = () => press(() => { if (built?.ready) onRun(built.commandLine); });
+  const insert = () => press(() => { if (built?.commandLine) onInsert(built.commandLine); });
+
+  /** Acts on the line for the values as they are now: a press ahead of its build waits for it. */
+  function press(act: () => void) {
+    if (upToDate) { act(); return; }
+    pressed = act;
+    if (!buildController) build?.();
+  }
 
   // A command whose parameters depend on others (a provider path) is re-read when those values change.
   let lastPositional = '';
@@ -150,9 +178,9 @@
   const isMissing = (name: string) => !!built?.missing.some(m => m.toLowerCase() === name.toLowerCase());
 
   function onKey(e: KeyboardEvent) {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && built?.ready) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && built && (built.ready || !upToDate)) {
       e.preventDefault();
-      onRun(built.commandLine);
+      run();
     }
   }
 </script>
@@ -314,9 +342,9 @@
 
   <footer class="cf-actions">
     <button type="button" onclick={onClose}>Cancel</button>
-    <button type="button" disabled={!built?.commandLine} onclick={() => built && onInsert(built.commandLine)}>Insert</button>
-    <button type="button" class="primary" disabled={!built?.ready} title="Ctrl+Enter" data-testid="form-run"
-      onclick={() => built?.ready && onRun(built.commandLine)}>Run</button>
+    <button type="button" disabled={!built || (upToDate && !built.commandLine)} onclick={insert}>Insert</button>
+    <button type="button" class="primary" disabled={!built || (upToDate && !built.ready)} title="Ctrl+Enter" data-testid="form-run"
+      onclick={run}>Run</button>
   </footer>
 </div>
 

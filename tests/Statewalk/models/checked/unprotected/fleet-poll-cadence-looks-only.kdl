@@ -7,12 +7,12 @@ actor "daemon" role="daemon"
 actor "agent" role="agent"
 
 machine "Look" {
-    state "Nobody" initial=#true terminal=#true observe="no window has read the fleet for two minutes" description="No window is visible."
-    state "Passing" terminal=#true observe="fleet.allocation {watching: false}" description="A visible window shows the fleet's lines among other things."
+    state "Nobody" initial=#true terminal=#true observe="no window has read the fleet for two minutes" description="No window is in use."
+    state "Passing" terminal=#true observe="fleet.allocation {watching: false}" description="A window in use shows the fleet's lines among other things."
     state "Watching" terminal=#true observe="fleet.allocation {watching: true}" description="The Fleet panel or lens is open."
     instance "l"
 
-    action "appears" environment=#true description="a window becomes visible" {
+    action "appears" environment=#true description="a window comes into use" {
         move from="Nobody" to="Passing"
         roles "window"
         effect instance="w" from="None" to="Set"
@@ -27,7 +27,7 @@ machine "Look" {
         move from="Watching" to="Passing"
         roles "window"
     }
-    action "leaves" environment=#true description="two minutes without a visible window" {
+    action "leaves" environment=#true description="two minutes without a window in use" {
         move from="Watching" to="Nobody"
         move from="Passing" to="Nobody"
         roles "window"

@@ -34,10 +34,21 @@ internal static class ProcNetListeners
     }
 
     /// <summary>
-    /// The listening TCP sockets only (both families), or null when neither table can be read. What the port
-    /// watcher reads every poll to tell whether anything changed: two small files, no process started.
+    /// The listening TCP sockets only (both families), or null when they cannot be read. What the port watcher reads
+    /// every poll to tell whether anything changed, so it asks the kernel for just those (<see cref="SockDiag"/>) and
+    /// reads the two tables only where that is not possible.
     /// </summary>
-    public static List<ListenerEntry>? ReadTcp()
+    public static List<ListenerEntry>? ReadTcp() => FromKernel(SockDiag.ListeningTcp()) ?? ReadTcpTables();
+
+    /// <summary>The kernel's answer as entries, one per address and port as <see cref="Parse"/> gives them.</summary>
+    private static List<ListenerEntry>? FromKernel(List<SockDiag.Listener>? listeners) =>
+        listeners?.DistinctBy(l => (l.V6, l.Address, l.Port)).Select(l => new ListenerEntry
+        {
+            Protocol = l.V6 ? NetworkProtocol.Tcp6 : NetworkProtocol.Tcp, Address = l.Address.ToString(), Port = l.Port,
+        }).ToList();
+
+    /// <summary><see cref="ReadTcp"/> from <c>/proc/net/tcp</c> and <c>tcp6</c>.</summary>
+    internal static List<ListenerEntry>? ReadTcpTables()
     {
         List<ListenerEntry>? all = null;
         foreach (var (file, protocol) in new[] { ("/proc/net/tcp", NetworkProtocol.Tcp), ("/proc/net/tcp6", NetworkProtocol.Tcp6) })
