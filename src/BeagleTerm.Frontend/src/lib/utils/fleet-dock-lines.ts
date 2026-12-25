@@ -7,7 +7,7 @@
 import { upTo } from '$lib/utils/formats.svelte';
 import type { FleetAllocation, FleetHostRuns, FleetMachine, FleetRunGroup, FleetSnapshot, FleetUsageSeries } from '$lib/types/fleet';
 import { FLEET_RUN_GROUPS } from '$lib/types/fleet';
-import { ageText, groupHosts, offlineShort, machineRunCounts, surfaceBooked, surfaceBudget, toMs } from './fleet-view';
+import { ageText, groupHosts, isSilent, offlineShort, machineRunCounts, surfaceBooked, surfaceBudget, toMs } from './fleet-view';
 
 /** A host's state: its worst surface's, so one surface down is never hidden behind one that is fine. */
 export type DockHostState = 'ok' | 'stale' | 'unreachable' | 'asleep' | 'no-tman' | 'unknown';
@@ -19,6 +19,8 @@ export interface DockHostLine {
   state: DockHostState;
   /** Since when the surface that has been down longest does not answer, ms; null when all do, or the daemon does not say. */
   downSince: number | null;
+  /** Unreachable only because it does not answer, which is normal; false where the daemon has no way to ask it. */
+  silent: boolean;
   /** Each surface that is not fine, and why ("basebox-win: did not answer in time"); empty when all are. */
   problems: string[];
   surfaces: string[];
@@ -53,6 +55,8 @@ export interface DockSideLine {
   name: string;
   state: DockHostState;
   downSince: number | null;
+  /** Unreachable only because it does not answer, which is normal; false where the daemon has no way to ask it. */
+  silent: boolean;
   /** Why it is not fine, when it is not. */
   problem: string | null;
   usage: FleetUsageSeries | null;
@@ -207,6 +211,7 @@ export function dockHostLines(snapshot: FleetSnapshot | null): DockHostLine[] {
         name: m.name,
         state: s,
         downSince: s === 'unreachable' ? toMs(m.downSince) ?? null : null,
+        silent: s === 'unreachable' && isSilent(m),
         problem: s === 'ok' ? null : m.error || (s === 'no-tman' ? 'tman is not installed there' : s),
         usage: usage.get(m.name) ?? null,
         bookedOnly: bookedOnly.has(m.name),
@@ -241,6 +246,7 @@ export function dockHostLines(snapshot: FleetSnapshot | null): DockHostLine[] {
       name: g.name,
       state,
       downSince: state === 'unreachable' ? downLongest(g.surfaces) : null,
+      silent: state === 'unreachable' && g.surfaces.every((m) => m.state !== 'unreachable' || isSilent(m)),
       problems,
       surfaces: g.surfaces.map((m) => m.name),
       usage: usage.get(g.name) ?? null,
