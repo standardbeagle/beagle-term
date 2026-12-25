@@ -1,0 +1,58 @@
+using System.Text;
+using BeagleTerm.SessionServer;
+using Xunit;
+
+namespace BeagleTerm.Tests.ScreenErase;
+
+/// <summary>
+/// A row that continued a long line continues nothing once it is erased, or once a line feed goes to it: what is written there
+/// next is a line of its own (xterm.js, lineFeed and eraseInDisplay). The mark stayed, so when the terminal became narrower the
+/// line above was taken at its full old width, and the cursor came to stand in the middle of the row.
+/// </summary>
+public class PtyScreenStaleWrapTests
+{
+    private const string Esc = "\u001b";
+    private static readonly string Long = new('x', 25);
+
+    private static string Narrowed(string output)
+    {
+        var screen = new PtyScreen("wrap-test", 20, 6);
+        screen.Feed(Encoding.UTF8.GetBytes(output));
+        screen.Resize(12, 6);
+        return Encoding.UTF8.GetString(Convert.FromBase64String(screen.TrySerialize()!));
+    }
+
+    /// <summary>What Clear-Host prints, and each other way back to a row that was a continuation.</summary>
+    [Theory]
+    [InlineData(Esc + "[H" + Esc + "[2J" + Esc + "[3J")]
+    [InlineData(Esc + "[H" + Esc + "[J")]
+    [InlineData(Esc + "[2K" + Esc + "[A" + Esc + "[2K\r")]
+    [InlineData(Esc + "[H")]
+    public void ALineFeed_AfterALongLine_LeavesTheCursorAtTheStartOfTheRow(string back)
+    {
+        var snapshot = Narrowed($"{Long}{back}one\r\n");
+        Assert.Contains($"{Esc}[2;1H", snapshot);
+    }
+
+    /// <summary>The cursor goes to the erased row by itself, without a line feed.</summary>
+    [Theory]
+    [InlineData("[2J")]
+    [InlineData("[1;1H" + Esc + "[J")]
+    [InlineData("[6;1H" + Esc + "[1J")]
+    [InlineData("[2;1H" + Esc + "[K")]
+    [InlineData("[2;1H" + Esc + "[2K")]
+    public void AnErasedRow_IsNoContinuation(string erase)
+    {
+        var snapshot = Narrowed($"{Long}{Esc}{erase}{Esc}[1;1Hone{Esc}[2;1Htwo{Esc}[2;1H");
+        Assert.Contains($"{Esc}[2;1H", snapshot);
+    }
+
+    /// <summary>A long line is still one line: made narrower, it is split anew.</summary>
+    [Fact]
+    public void ALongLine_StillWraps()
+    {
+        var snapshot = Narrowed(Long);
+        Assert.Contains(Long, snapshot);
+        Assert.Contains($"{Esc}[3;2H", snapshot);
+    }
+}
