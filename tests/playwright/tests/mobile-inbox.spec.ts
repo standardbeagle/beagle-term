@@ -24,6 +24,7 @@ import { mkdtempSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows, claudeChat, chatHeader, desktopSidebar } from '../fixtures';
+import { pressesCount } from '../fixtures/questions';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -115,6 +116,8 @@ test.describe('mobile inbox', () => {
       await expect(asking, 'opening the question on the computer took it off the phone').toBeVisible({ timeout: 15_000 });
 
       // ---- answered with a tap ----------------------------------------------------------------------
+      // The reload brought the question by itself.
+      await pressesCount(phone);
       await asking.getByRole('button', { name: 'Approve' }).tap();
 
       // ---- Done, on every phone, and the agent got the answer it waited for -----------------------
