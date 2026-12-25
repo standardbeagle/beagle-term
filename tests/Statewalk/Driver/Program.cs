@@ -24,14 +24,13 @@ static class Program
         Environment.SetEnvironmentVariable("BEAGLE_DEBUG_LOG_DIR", Path.Combine(scratch, "debug"));
         Environment.SetEnvironmentVariable("BEAGLE_PATHS_FILE", Path.Combine(scratch, "no-paths.conf"));
         Environment.SetEnvironmentVariable("BEAGLETERM_INSTANCE", "statewalk");
-        Fixtures.Find();
-
         var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
         var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
         IScenarioDriver? driver = null;
         string? line;
         try
         {
+            Fixtures.Find();
             while ((line = await input.ReadLineAsync()) != null)
             {
                 if (line.Trim().Length == 0) continue;

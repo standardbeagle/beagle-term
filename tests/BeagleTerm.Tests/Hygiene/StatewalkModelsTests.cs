@@ -6,8 +6,9 @@ namespace BeagleTerm.Tests.Hygiene;
 /// <summary>
 /// The state models under tests/Statewalk/models are found by looking in the folder, and so are their drivers and
 /// variants. Nothing lists them, so branches that each add one merge; this fails when one is there and would not be run,
-/// checked or shown: a driven model without a driver (or a driver without a model), a model that nothing shows can fail,
-/// a folder of models that no tier names.
+/// checked or shown: a driven model without a driver (or a driver without a model), a model that no variant names, a
+/// folder of models that no tier names. That each variant really fails its check is the models-tlc tier's to hold
+/// (scripts/state-docs.ps1 -Check).
 /// </summary>
 public partial class StatewalkModelsTests
 {
@@ -17,7 +18,7 @@ public partial class StatewalkModelsTests
     [GeneratedRegex(@"^fixture ""([^""]+)""", RegexOptions.Multiline)]
     private static partial Regex FixtureOfModel();
 
-    [GeneratedRegex(@"\bconst string Fixture = ""([^""]+)""")]
+    [GeneratedRegex(@"^\s*public const string Fixture = ""([^""]+)"";", RegexOptions.Multiline)]
     private static partial Regex FixtureOfDriver();
 
     [GeneratedRegex(@"^export const fixture = '([^']+)'", RegexOptions.Multiline)]
@@ -55,7 +56,7 @@ public partial class StatewalkModelsTests
             .Select(f => FixtureOfScenario().Match(Read(f)) is { Success: true } m ? m.Groups[1].Value : $"{Path.GetFileName(f)} names no fixture").Order(StringComparer.Ordinal).ToList();
         Assert.NotEmpty(models);
         Assert.True(models.SequenceEqual(starts),
-            $"The fixtures of {Models}/window and the `export const fixture` lines in {scenarios} differ. Models: {string.Join(", ", models)}. Scenarios: {string.Join(", ", starts)}.");
+            $"The fixtures of {Models}/window and the `export const fixture` lines in {scenarios} differ; each window model needs a scenario file of its own, so two cannot share a fixture. Models: {string.Join(", ", models)}. Scenarios: {string.Join(", ", starts)}.");
     }
 
     [Fact]
