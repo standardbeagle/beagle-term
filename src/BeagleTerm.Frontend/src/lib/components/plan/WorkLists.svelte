@@ -95,11 +95,14 @@
   const listFocus = createListFocus({ root: () => root, keys: () => listed.map((r) => r.key), current: () => last, focus: focusRow,
     isBeside: (el) => !!el.closest('[data-testid="plan-detail"]') });
 
-  function moveOf(r: Row, key: string) {
+  const NOT_HERE = 'Only the window on your computer can do that';
+  /** Whether there is a place to move to, or why this device may not. */
+  function moveOf(r: Row, key: string): boolean | string {
     if (r.planned?.place == null) {
       // It has no time that a preview could show: its place says which is planned, or started, first.
       const to = key === 'Home' ? null : placeBeside(backlogStore.itemsOn(r.hostKey), r, key === 'ArrowUp' ? 'up' : 'down');
       if (to && may.manage) void workActs.reorder(r, to);
+      else if (to) return NOT_HERE;
       return !!to;
     }
     const to = moveByKey(moveChoices(lineOf(r), r.planned), key);
@@ -118,7 +121,8 @@
     if (e.altKey) {
       if (e.key === 'End') return;
       e.preventDefault();
-      moveOf(r, e.key);
+      const why = moveOf(r, e.key);
+      if (typeof why === 'string') workActs.refuse(r, 'move', why);
       return;
     }
     e.preventDefault();
@@ -146,14 +150,17 @@
     if (to === null) return by === 1 ? 'This is the last item' : 'This is the first item';
     focusRow(listed[to].key);
   }
-  const NOT_HERE = 'Only the window on your computer can do that';
+  const moved = (r: Row, key: string, way: string): NavAnswer => {
+    const m = moveOf(r, key);
+    return typeof m === 'string' ? m : m ? undefined : `"${r.item.title}" cannot move further ${way}`;
+  };
   onMount(() => registerNavView('backlog', {
     open: () => { const r = selected() ?? listed[0]; if (!r) return NOTHING; focusRow(r.key); },
     next: () => step(1),
     prev: () => step(-1),
     terminal: (ctx) => onSelected(ctx, (r) => (hasTerminal(r.item) ? void workActs.terminal(r) : `"${r.item.title}" has no terminal yet`)),
-    up: (ctx) => onSelected(ctx, (r) => (moveOf(r, 'ArrowUp') ? undefined : `"${r.item.title}" cannot move further up`)),
-    down: (ctx) => onSelected(ctx, (r) => (moveOf(r, 'ArrowDown') ? undefined : `"${r.item.title}" cannot move further down`)),
+    up: (ctx) => onSelected(ctx, (r) => moved(r, 'ArrowUp', 'up')),
+    down: (ctx) => onSelected(ctx, (r) => moved(r, 'ArrowDown', 'down')),
     retry: (ctx) => onSelected(ctx, (r) => (!may.manage ? NOT_HERE : canRetry(r.item) ? void workActs.retry(r) : `"${r.item.title}" has not ended: there is nothing to try again`)),
     remove: (ctx) => onSelected(ctx, (r) => (!may.manage ? NOT_HERE : r.item.state === 'starting' ? `"${r.item.title}" is starting: remove it once it runs` : void workActs.remove(r))),
     pauseProject: (ctx) => onSelected(ctx, (r) => (may.manage
