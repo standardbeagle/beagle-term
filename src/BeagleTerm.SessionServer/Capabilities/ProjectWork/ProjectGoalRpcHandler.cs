@@ -245,15 +245,16 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
         var waiting = moment.Projects.SelectMany(p => moment.Pieces(p)).Where(p => p.MergedBefore is null || p.Late is not null).SelectMany(p => p.Suggestions).Select(s => s.Id)
             .ToHashSet(StringComparer.Ordinal);
         // Gone is only what a whole look did not find: a pull request that was not read may be the work, and so may a terminal nobody can place.
-        // Without the goals no suggestion is known to be shown.
-        var whole = moment.NotPlaced > 0 || moment.Goals.State != GoalStoreStates.Ok ? [] : moment.Projects.Where(p => p.GitHub is { State: GitHubWorkStates.Ok or GitHubWorkStates.NotGitHub } && !p.PullRequestsCut)
+        // Without the goals no suggestion is known to be shown: none is gone then, and each one counts as waiting.
+        var unread = moment.Goals.State != GoalStoreStates.Ok;
+        var whole = moment.NotPlaced > 0 || unread ? [] : moment.Projects.Where(p => p.GitHub is { State: GitHubWorkStates.Ok or GitHubWorkStates.NotGitHub } && !p.PullRequestsCut)
             .Select(p => p.Entry.Key).ToHashSet(StringComparer.Ordinal);
         var piece = moment.Pieces(moment.Projects[0]).FirstOrDefault(p => named is null ? p.Terminals.Any(t => t.ProcessId == processId) : p.Id == named)
             ?? throw new GoalStore.Refusal(GoalRefusals.NotFound, named is null ? "This terminal is on no work of that project; name the piece" : "There is no such piece of work now (project.work lists them)");
         var recorded = GoalRules.RecordedBy(piece.Id, _host.Items());
         return Store.Suggest(project.Key, recorded, GoalRules.NamesOf(piece), goal, title, piece.Goal?.Id,
             new GoalSuggester(processId, terminal?.Name, terminal?.Agent), await BranchOfAsync(recorded, project, ct).ConfigureAwait(false),
-            s => waiting.Contains(s.Id) || s.At >= moment.At, s => !waiting.Contains(s.Id) && s.At < moment.At - GoneAfterMs && whole.Contains(s.Project));
+            s => unread || waiting.Contains(s.Id) || s.At >= moment.At, s => !waiting.Contains(s.Id) && s.At < moment.At - GoneAfterMs && whole.Contains(s.Project));
     }
 
     // ---- what a request says ---------------------------------------------------------------------------------------

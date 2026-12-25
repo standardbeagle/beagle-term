@@ -260,6 +260,28 @@ public sealed class ProjectGoalsTests : IDisposable
     }
 
     [Fact]
+    public async Task TheLimitOfATerminal_HoldsWhileTheGoalsCannotBeRead()
+    {
+        var unread = false;
+        var goals = new GoalStore(Path.Combine(_temp.Path, "limit.db"), _time, new GoalStore.Limits(OpenOfTerminal: 1))
+        {
+            BeforeBegin = () =>
+            {
+                if (!unread) return;
+                unread = false;
+                throw new IOException("not now");
+            },
+        };
+        await using var terminal = new Connection(Handler(Host(new GitHubReposTests.Gh(), goals)), new() { ["callerToken"] = ProcessTokens.Issue(_terminal) });
+        await terminal.Call<GoalSuggestion>("goal.suggest", new { title = "Ship it" });
+        // What the user is shown is read first; the change itself finds the file again.
+        unread = true;
+        Assert.Equal("full", await terminal.Reason("goal.suggest", new { title = "Another" }));
+        Assert.False(unread);
+        Assert.Equal("Ship it", Assert.Single(goals.Read().Suggestions).Suggestion.Title);
+    }
+
+    [Fact]
     public async Task AGoalChosenBeforeGitHubWasRead_StaysWithTheWork()
     {
         await using var window = Window();
