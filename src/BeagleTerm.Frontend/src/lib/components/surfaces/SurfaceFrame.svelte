@@ -498,8 +498,10 @@
   </div>
 {:else}
   <!-- A screen reader can move the focus into a frame by ways nobody can tell from the page's own; this one is always the user's. -->
-  <button type="button" class="go-in" data-testid="frame-go-in" aria-label={`Go into the page: ${title}`}
-    onclick={() => iframe && frameFocus.enter(iframe)}>Go into the page</button>
+  <div class="way-in">
+    <button type="button" class="go-in" data-testid="frame-go-in" aria-label={`Go into the page: ${title}`}
+      onclick={() => iframe && frameFocus.enter(iframe)}>Go into the page</button>
+  </div>
   <!-- A new frame for each load the window starts (each has a key of its own). -->
   {#key srcdoc}
     <iframe bind:this={iframe} {title} sandbox="allow-scripts" {srcdoc} class:fill
@@ -530,10 +532,31 @@
     flex: 1 1 0;
     max-height: none;
   }
-  /* Seen while it has the focus; out of the layout, so the frame does not move. */
+  /* Seen while it has the focus; out of the layout, so the frame does not move. At the end of the line: a page's heading is at its start. */
+  .way-in {
+    position: relative;
+    z-index: 1;
+    flex: none;
+    height: 0;
+  }
   .go-in {
     position: absolute;
-    z-index: 1;
+    top: 4px;
+    right: 14px;
+    padding: 1px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    background: var(--bg-secondary);
+    color: var(--fg-primary);
+    font-size: calc(11 * var(--px));
+    cursor: pointer;
+  }
+  .go-in:hover {
+    background: var(--bg-hover);
+  }
+  .go-in:focus {
+    outline: 1px solid var(--accent);
+    outline-offset: 1px;
   }
   .go-in:not(:focus) {
     width: 1px;

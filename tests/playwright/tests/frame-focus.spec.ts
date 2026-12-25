@@ -147,6 +147,8 @@ test.describe('a page and the keyboard', () => {
         await page.screenshot({ path: join(SHOTS, 'go-in.png') });
         const box = (await goIn.boundingBox())!;
         expect(box.width, 'the button is not seen while it has the focus').toBeGreaterThan(40);
+        const heading = (await inPage.locator('h1, h2, h3').first().boundingBox())!;
+        expect(box.x, 'the button covers the start of the page, where its heading is').toBeGreaterThan(heading.x + 200);
         await pageTried(page);
         if (asks) await expect.poll(() => isShut(frame), 'the page was not shut').toBe(true);
         await expect(goIn, 'the focus did not come back to the button').toBeFocused();
