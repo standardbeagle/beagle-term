@@ -1,0 +1,68 @@
+// "Restart to update" (UpdateService, InstallHolders). The update replaces the install directory. The local session server runs
+// from its own copy of the build, so it keeps running with its programs; one that runs from the install directory holds it open
+// and is stopped first, which ends them. Another start of the server may change which of the two it is at any time before the
+// user presses the button.
+//
+// Safety: the programs end only after the user was told that they will (`no-program-ends-unsaid`), and the directory is never
+// replaced under a server that runs from it (`the-swap-finds-the-folder-free`).
+// The unprotected variant (unprotected/update-keeps-programs.kdl) does not look again when the button is pressed: statewalk check finds
+// movedIn, stopAndSwap.
+//
+// Not modelled: the check and the download, and the live upgrade by the new app, which has models of its own.
+// Checked only: UpdateServiceTests and InstallHoldersTests drive it.
+model "update-keeps-programs"
+fixture "a-downloaded-update"
+
+actor "app" role="app"
+actor "user" role="user"
+
+machine "Server" {
+    state "OwnCopy" initial=#true terminal=#true observe="the local session server runs from its own copy, with programs in it"
+    state "InInstall" terminal=#true observe="it runs from the install directory, with programs in it"
+    state "Stopped" terminal=#true observe="it was stopped for the update, and its programs ended"
+    instance "s"
+
+    action "movedIn" environment=#true description="another server was started, from the install directory" {
+        move from="OwnCopy" to="InInstall"
+        roles "app"
+        requires "f is Old"
+    }
+    action "movedOut" environment=#true description="another server was started, from its own copy" {
+        move from="InInstall" to="OwnCopy"
+        roles "app"
+        requires "f is Old"
+    }
+}
+
+machine "Told" {
+    state "NothingEnds" initial=#true terminal=#true observe="the button says that programs keep running"
+    state "SessionsEnd" terminal=#true observe="the button says that local sessions end, and asks a second time"
+    instance "t"
+
+    action "sayIt" description="the button is pressed, and the server has come to hold the folder since" {
+        move from="NothingEnds" to="SessionsEnd"
+        roles "user"
+        requires "s is InInstall and f is Old"
+    }
+}
+
+machine "Folder" {
+    state "Old" initial=#true terminal=#true observe="the install directory has the old version"
+    state "New" terminal=#true observe="it has the new one"
+    instance "f"
+
+    action "swap" description="the button is pressed: nothing is stopped" {
+        move from="Old" to="New"
+        roles "user"
+        requires "s is OwnCopy"
+    }
+    action "stopAndSwap" description="the button is pressed: the server is stopped first" {
+        move from="Old" to="New"
+        roles "user"
+        requires "s is InInstall and t is SessionsEnd"
+        effect instance="s" from="InInstall" to="Stopped"
+    }
+}
+
+invariant "no-program-ends-unsaid" "s is Stopped => t is SessionsEnd"
+invariant "the-swap-finds-the-folder-free" "f is New => not (s is InInstall)"

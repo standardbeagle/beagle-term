@@ -137,7 +137,7 @@ public class ReleaseListUpdateEngineTests
     public async Task TheService_ReportsTheReleaseAndTheCommand_ButNeverDownloads()
     {
         var engine = new ReleaseListUpdateEngine(true, "1.2.0", Linux, "https://example.invalid/", new FakeHandler(List(Release("v1.3.0"))));
-        using var service = new UpdateService(engine, () => throw new InvalidOperationException("must not stop the daemon"));
+        using var service = new UpdateService(engine, () => false, _ => throw new InvalidOperationException("must not stop the daemon"));
         Assert.Equal(ReleaseListUpdateEngine.InstallCommand, service.State.ManualUpgradeCommand);
 
         await service.CheckAsync();

@@ -318,6 +318,36 @@ jobs:
           }
           "app running (pid $($app.Id)), window '$($app.MainWindowTitle)', session server reachable"
 
+      # "Restart to update" in the app: Velopack's Update.exe replaces the install directory while the session server runs from
+      # its own copy. The feed of this run is not signed with the release key, so the app's button itself cannot take it.
+      - name: The in-app update's swap keeps a program running
+        if: ${{ inputs.run_id }}
+        env:
+          ASSETS: ${{ steps.assets.outputs.dir }}
+        run: |
+          $root = Join-Path $env:LOCALAPPDATA 'BeagleTerm'
+          $current = Join-Path $root 'current'
+          $bctl = Join-Path $current 'bctl.exe'
+          $package = Get-ChildItem $env:ASSETS -Filter 'BeagleTerm-*-full.nupkg' | Select-Object -First 1
+          if (-not $package) { throw "the run's artifact has no update package" }
+          $op = (& $bctl op start -- ping -t 127.0.0.1 | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $op -notmatch 'op-[0-9a-f]{32}') { throw "could not start a program: $op" }
+          $id = $Matches[0]
+          $before = (& $bctl capabilities --json | Out-String | ConvertFrom-Json).daemon
+          Set-Content (Join-Path $current 'before-the-swap.txt') 'gone once the directory was replaced'
+          & (Join-Path $current 'BeagleTerm.exe') --exit | Out-Null
+          $deadline = (Get-Date).AddSeconds(60)
+          while ((Get-Process BeagleTerm -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
+          if (Get-Process BeagleTerm -ErrorAction SilentlyContinue) { throw 'the app did not close' }
+          $update = Start-Process (Join-Path $root 'Update.exe') -ArgumentList 'apply', '--norestart', '--package', "`"$($package.FullName)`"" -PassThru -Wait
+          if ($update.ExitCode -ne 0) { Get-ChildItem $root -Filter '*.log' | Get-Content -Tail 60; throw "Update.exe exited with $($update.ExitCode)" }
+          if (Test-Path (Join-Path $current 'before-the-swap.txt')) { throw 'Update.exe did not replace the install directory' }
+          $after = (& $bctl capabilities --json | Out-String | ConvertFrom-Json).daemon
+          if (-not $after.reachable) { throw 'the session server is gone after the swap' }
+          $state = (& $bctl op get $id 2>&1 | Out-String)
+          if ($state -notmatch '"state": *"running"') { throw "the program ended with the swap: $state" }
+          "the install directory was replaced, and $id still runs, on session server $($after.version) (before: $($before.version))"
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

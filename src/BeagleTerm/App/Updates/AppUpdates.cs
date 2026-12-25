@@ -39,10 +39,11 @@ internal static class AppUpdates
             : ReleaseListUpdateEngine.ForThisProcess();
         var service = new UpdateService(
             engine,
-            () =>
+            () => InstallHolders.LocalServerHolds(AppContext.BaseDirectory, Log),
+            endSessions =>
             {
                 RemoteAccess.WebHostResume.RecordAndStop(webHost, webResume, TimeSpan.FromSeconds(10), Log);
-                AppControl.StopLocalDaemon("applying an update");
+                if (endSessions) AppControl.StopLocalDaemon("applying an update");
             },
             enabled: enabled);
         service.Start();

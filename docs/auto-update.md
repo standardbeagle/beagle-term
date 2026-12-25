@@ -21,8 +21,12 @@ The Windows app updates itself from signed releases. Nothing is applied without 
   The public key is `UpdateTrust.PublicKeySpkiBase64`; the private key is the `BEAGLE_UPDATE_SIGNING_KEY` secret.
   **Losing the private key strands every install** (they can never accept another update): keep an offline backup.
 - **Schedule:** one check 45 s after launch, then every 6 h (`UpdateService`). A failed check is quiet and retried.
-- **UI:** a status-bar button — *Update to X* (downloads) → *Restart to update* (asks twice). The restart ends the
-  local session daemon, because it holds the install directory open; that is why it is an explicit act.
+- **UI:** a status-bar button: *Update to X* (downloads), then *Restart to update*. Programs in local terminals keep running:
+  the local session server runs from its own copy of the build (`ServerImage`), so the install directory can be replaced under
+  it, and the new app upgrades it live. A server that does run from the install directory (the copy could not be made,
+  `BEAGLE_SERVER_IMAGE=off`, or a build from before the copies started it) holds it open and is stopped first, which ends the
+  local sessions. The button then says so and asks a second time (`InstallHolders`, `UpdateState.EndsSessions`).
+  `installer-smoke.yml` replaces the directory with a run's own package while a program runs.
 
 ## Remote hosts (WSL / SSH)
 

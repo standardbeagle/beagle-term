@@ -41,6 +41,7 @@ internal sealed class UpdateHandler : IMessageHandler, IDisposable
         error = s.Error,
         lastCheckedAt = s.LastCheckedAt,
         manualUpgradeCommand = s.ManualUpgradeCommand,
+        endsSessions = s.EndsSessions,
     });
 
     public void Dispose() => _subs.Dispose();

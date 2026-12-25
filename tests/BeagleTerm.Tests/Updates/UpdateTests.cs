@@ -231,6 +231,7 @@ public class UpdateServiceTests
         public UpdateOffer? Offer;
         public Exception? CheckFails, DownloadFails;
         public List<string> Calls = new();
+        public bool ServerHoldsInstall;
         public Task<UpdateOffer?> CheckAsync(CancellationToken ct)
         {
             Calls.Add("check");
@@ -249,7 +250,7 @@ public class UpdateServiceTests
     private static (UpdateService s, FakeEngine e) Make(FakeEngine? e = null, FakeTimeProvider? t = null)
     {
         e ??= new FakeEngine();
-        var s = new UpdateService(e, () => e.Calls.Add("stop-daemon"), t ?? new FakeTimeProvider());
+        var s = new UpdateService(e, () => e.ServerHoldsInstall, ends => e.Calls.Add(ends ? "stop-daemon" : "keep-daemon"), t ?? new FakeTimeProvider());
         return (s, e);
     }
 
@@ -296,15 +297,43 @@ public class UpdateServiceTests
     }
 
     [Fact]
-    public async Task ApplyStopsTheDaemonBeforeSwapping_AndOnlyOnceDownloaded()
+    public async Task ApplyLeavesAServerThatRunsFromItsOwnCopyRunning()
     {
         var (s, e) = Make(new FakeEngine { Offer = Offer2 });
+        await s.CheckAsync();
+        await s.DownloadAsync();
+        Assert.False(s.State.EndsSessions);
+        Assert.True(s.Apply());
+        Assert.Equal(["check", "download", "keep-daemon", "apply"], e.Calls);
+    }
+
+    /// <summary>A server that came to run from the install after the user was told that nothing ends: they are asked again.</summary>
+    [Fact]
+    public async Task SessionsEndOnlyAfterTheUserWasToldThatTheyDo()
+    {
+        var (s, e) = Make(new FakeEngine { Offer = Offer2 });
+        await s.CheckAsync();
+        await s.DownloadAsync();
+        e.ServerHoldsInstall = true;
+
+        Assert.False(s.Apply());
+        Assert.True(s.State is { Phase: UpdatePhase.Ready, EndsSessions: true });
+        Assert.Equal(["check", "download"], e.Calls);
+
+        Assert.True(s.Apply());
+        Assert.Equal(["check", "download", "stop-daemon", "apply"], e.Calls);
+    }
+
+    [Fact]
+    public async Task ApplyStopsAServerThatHoldsTheInstallBeforeSwapping_AndOnlyOnceDownloaded()
+    {
+        var (s, e) = Make(new FakeEngine { Offer = Offer2, ServerHoldsInstall = true });
         await s.CheckAsync();
         Assert.False(s.Apply());                       // not downloaded yet
         Assert.DoesNotContain("apply", e.Calls);
 
         await s.DownloadAsync();
-        Assert.Equal(UpdatePhase.Ready, s.State.Phase);
+        Assert.True(s.State is { Phase: UpdatePhase.Ready, EndsSessions: true });
         Assert.True(s.Apply());
         Assert.Equal(["check", "download", "stop-daemon", "apply"], e.Calls);
     }

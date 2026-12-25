@@ -2,7 +2,7 @@
  * Where the app is in its own update lifecycle. The backend's UpdateService owns the answer (it
  * schedules the checks, holds the downloaded package and does the swap); this store remembers the
  * latest `update:state` and sends the user's three requests. Nothing is applied without an
- * explicit `apply`: applying ends the local session daemon, so it is the user's call.
+ * explicit `apply`. Programs in the local terminals keep running, unless `endsSessions` says otherwise.
  */
 import { flushSync } from 'svelte';
 import { on, send, onConnectionChange } from './messages';
@@ -21,6 +21,8 @@ export interface UpdateState {
   lastCheckedAt?: string | null;
   /** Set when this install cannot update itself (Linux, macOS): the command that upgrades it in place. */
   manualUpgradeCommand?: string | null;
+  /** Whether restarting to update ends the local sessions: their server runs from the folder that is replaced. */
+  endsSessions?: boolean;
 }
 
 const PHASES = new Set<string>(['disabled', 'idle', 'checking', 'available', 'downloading', 'ready', 'error']);

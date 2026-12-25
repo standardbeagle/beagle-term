@@ -73,10 +73,13 @@ export function updateItem(u: UpdateState): AppMenuItem | null {
       return {
         ...base,
         label: 'Restart to update',
-        detail: u.availableVersion ? `BeagleTerm ${u.availableVersion} is downloaded` : 'the update is downloaded',
+        detail: u.endsSessions
+          ? (u.availableVersion ? `BeagleTerm ${u.availableVersion} is downloaded` : 'the update is downloaded')
+          : `${u.availableVersion ? `BeagleTerm ${u.availableVersion}` : 'the update'} is downloaded; your programs keep running`,
         emphasis: true,
-        destructive: true,
-        confirm: 'Restart now to update?\n\nLocal sessions will end. WSL and SSH sessions keep running.'
+        ...(u.endsSessions
+          ? { destructive: true, confirm: 'Restart now to update?\n\nLocal sessions will end. WSL and SSH sessions keep running.' }
+          : {})
       };
     case 'checking':
       return { ...base, label: 'Checking for updates…', disabled: true };
