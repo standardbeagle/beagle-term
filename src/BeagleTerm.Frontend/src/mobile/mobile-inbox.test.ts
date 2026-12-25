@@ -44,6 +44,9 @@ function fakeTransport(handlers: Record<string, Handler>) {
   };
 }
 
+type Store = ReturnType<typeof createMobileInbox>;
+type PostRow = Extract<Store['inbox']['needs'][number], { kind: 'post' }>;
+
 const ok = <T,>(value: T): RpcOutcome<T> => ({ ok: true, value });
 const NOW = Date.parse('2026-12-06T12:00:00Z');
 
@@ -911,6 +914,27 @@ describe('swipe to clear, with Undo', () => {
     const at = new Date(NOW + 1).toISOString();
     t.emit('post:changed', { sessionManagerId: 'sm-1', post: act({ readAt: at, updatedAt: at }) });
     expect(store.inbox.needs).toEqual([]);
+    store.stop();
+  });
+
+  it.each([
+    ['cleared', 'post:read', {}, (s: Store) => s.clearAll(s.inbox.needs)],
+    ['marked with "Got it"', 'post:read', { kind: 'action', surface: null, replyable: true }, (s: Store) => s.markRead((s.inbox.needs[0] as PostRow).post)]
+  ] as const)('a question asked anew while its host answers stays, when the one before is %s', async (_name, method, over, press) => {
+    const at = new Date(NOW + 1).toISOString();
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost(over)] }),
+      [method]: (p) => {
+        t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ ...over, title: 'And now?', postedAt: at, updatedAt: at }) });
+        return ok({ ids: p.ids });
+      }
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    expect(await press(store)).toBeNull();
+    expect(t.sent.filter((s) => s.method === method)).toHaveLength(1);
+    expect(store.inbox.needs.map((r) => (r as PostRow).post.title)).toEqual(['And now?']);
     store.stop();
   });
 

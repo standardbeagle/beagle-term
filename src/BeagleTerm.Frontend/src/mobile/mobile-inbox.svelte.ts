@@ -806,7 +806,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       return outcome.error.message;
     }
     // A daemon that does not say `cleared` answers, and echoes, no more than that it was read.
-    if (payload.clear === true) markReadHere([p.id]);
+    if (payload.clear === true) markReadHere([p]);
     // The daemon answers with the post as it now stands; post:changed brings the same, whichever lands first.
     const updated = outcome.value.post ?? outcome.value.notice;
     if (updated) put(updated, p.sessionManagerId || null);
@@ -815,11 +815,15 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     return null;
   }
 
+  /** The ids whose post is still the one that was shown: posted again in place while its host answered, it is news. */
+  const stillShown = (shown: readonly Post[]): string[] =>
+    shown.filter((p) => !posts[p.id] || posts[p.id].postedAt === p.postedAt).map((p) => p.id);
+
   /** A post has left the queue: what only informed is gone, what asked is kept closed (the host's frames confirm it). */
-  function dropDismissed(ids: readonly string[]): void {
+  function dropDismissed(shown: readonly Post[]): void {
     const at = new Date(clock()).toISOString();
     const next = { ...posts };
-    for (const id of ids) {
+    for (const id of stillShown(shown)) {
       setDraft(`post:${id}`, '');
       const p = next[id];
       if (!p) continue;
@@ -830,10 +834,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   /** Cleared questions leave Needs you with their host's word; its post:changed brings the same. */
-  function markReadHere(ids: readonly string[]): void {
+  function markReadHere(shown: readonly Post[]): void {
     const at = new Date(clock()).toISOString();
     const next = { ...posts };
-    for (const id of ids) if (next[id]) next[id] = asRead(next[id], at, true);
+    for (const id of stillShown(shown)) if (next[id]) next[id] = asRead(next[id], at, true);
     posts = next;
   }
 
@@ -891,8 +895,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         });
         if (stoppedStore) return;
         if (!outcome.ok) return settleRows(group, outcome.error.message);
-        if (method === 'post:read') markReadHere(ids);
-        else dropDismissed(ids);
+        const shown = group.map((r) => r.post);
+        if (method === 'post:read') markReadHere(shown);
+        else dropDismissed(shown);
         // Refused, the terminal's wait stays, and gets its own row to clear.
         await Promise.all(waits.map(({ a, ask }) => setAttention(a, { clear: ask })));
         settleRows(group, null);
