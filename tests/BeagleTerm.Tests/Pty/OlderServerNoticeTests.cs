@@ -236,6 +236,38 @@ public class OlderServerNoticeTests
         Assert.NotSame(first, await announced.Reader.ReadAsync().AsTask().WaitAsync(TestTimeouts.Hang));
     }
 
+    /// <summary>
+    /// The upgrade breaks the connect it runs in and leaves the old build on the host. The reconnect that follows finds the same older
+    /// server: it is offered, with the reason, and not upgraded again, which would lose the connection again without end.
+    /// </summary>
+    [Fact]
+    public async Task AnUpgradeThatLostTheConnection_IsOfferedAfterwards_NotRepeated()
+    {
+        using var manager = new FakeHostManager();
+        var upgrades = 0;
+        var offered = new TaskCompletionSource<OlderServerNotice>(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.OlderServerAttached += (_, e) => offered.TrySetResult(e.Notice);
+        manager.Host = async c =>
+        {
+            c.Answers(method => method == "server.shutdownPreview"
+                ? new { total = 0, liveUpgrade = true, noImpact = true }
+                : new { id = "", pending = false });
+            // The manager's own approval for this one connect, when it has come to upgrade, stands in front of this confirmer.
+            if (c.ReplacementConfirmer is RefuseServerReplacement) c.ReplacementConfirmer = new UpgradesByItself();
+            if (!await c.ConfirmDeploymentAsync(ServerDeployment.Evaluate("/embedded", Local, Remote, socketRunning: true), Local, Remote, CancellationToken.None))
+                return;
+            // A second one would be the fault: let it through, so that the test ends and says so.
+            if (Interlocked.Increment(ref upgrades) == 1) throw new IOException("the swap did not answer");
+        };
+
+        await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+
+        var notice = await offered.Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(ServerReplacementAnswer.Declined, notice.Answer);
+        Assert.NotNull(notice.UpgradeFailure);
+        Assert.Equal(1, upgrades);
+    }
+
     [Fact]
     public void ReplaceOlderServer_ForAKeyNobodyOwns_DoesNothing()
     {
