@@ -94,6 +94,8 @@ describe('what is asked', () => {
     expect(moves([y], [x])).toEqual({ offered: ['branch:y'], steps: [[LOCAL, 'branch:y', true], [SECOND, 'branch:x', false]], told: [LOCAL, SECOND].sort() });
     // Only a silent host has it: there is nowhere to put the task, so it stays.
     expect(moves([y], [x], true)).toMatchObject({ offered: [], steps: [] });
+    // Only a silent host has it where it is: put elsewhere now, it would be in both.
+    expect(moves([x], [y], true)).toMatchObject({ offered: ['branch:y'], steps: [] });
   });
 
   it('offers work without a branch only where its host has the part too', () => {

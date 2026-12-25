@@ -95,13 +95,15 @@ export function stepsOut(project: Pick<PlanProject, 'key' | 'parts' | 'pieces'>,
 
 /**
  * `to`: a piece, or, for anything but a task, `branch:` and a name that nothing is on yet. A task is put there on the hosts that
- * have that piece, and taken out of here on those that have this one: they need not be the same.
+ * have that piece, and taken out of here on those that have this one: they need not be the same. None where no host that
+ * answers has this one: it would be in both.
  */
 export function stepsTo(project: Pick<PlanProject, 'key' | 'parts' | 'pieces'>, p: PlanPiece, part: PiecePart, to: string): CorrectStep[] {
   const target = project.pieces.find((x) => x.id === to);
   if (!isTask(part.id)) return stepsOn(project, { ...part, hosts: hostsTo(project, part) }, (h) => ({ piece: to, belongs: true, seen: seenOf(project, p, part.id, h.hostKey) }));
   const put = target ? stepsOn(project, { ...part, hosts: target.onHosts }, (h) => ({ piece: to, belongs: true, seen: seenOf(project, target, part.id, h.hostKey) })) : [];
-  return put.length > 0 ? [...put, ...stepsOut(project, p, part)] : [];
+  const out = stepsOut(project, p, part);
+  return put.length > 0 && out.length > 0 ? [...put, ...out] : [];
 }
 
 /** A tracker's task that nothing shows to belong here. */

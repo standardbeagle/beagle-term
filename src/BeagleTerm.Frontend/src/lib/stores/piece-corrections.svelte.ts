@@ -17,8 +17,10 @@ export const MAY_NOT_CORRECT = 'What belongs together is corrected in the Beagle
 const NO_WORD = 'No answer came, so it is not known whether this was done. The work is being read again.';
 
 type Answer = { did: WorkCorrectionChange } | { reason: string; text: string };
+/** `did`: whether it undoes a part being put somewhere, or taken out. */
+type BackStep = CorrectStep & { did: 'put' | 'out' };
 /** The way back. `what`: the change it undoes. `partly`: hosts that did only some of it. `unsure`: those whose answer never came, by host. */
-interface Undo { what: string; text: string; steps: CorrectStep[]; partly: Set<string>; unsure: Map<string, string> }
+interface Undo { what: string; text: string; steps: BackStep[]; partly: Set<string>; unsure: Map<string, string> }
 interface Refused { step: CorrectStep; reason: string; text: string }
 
 /** What was refused, each with its computer where several were asked. */
@@ -59,15 +61,18 @@ function createPieceCorrections() {
   }
 
   /** The same change again is for the hosts that had not done it: what the others did before can still be undone. */
-  function remember(at: string, asked: CorrectStep[], back: CorrectStep[], refused: Refused[], answered: Set<string>, text: string) {
+  function remember(at: string, asked: CorrectStep[], back: BackStep[], refused: Refused[], answered: Set<string>, had: Set<string>, text: string) {
     if (asked.length === 0) return;
     // `at`: a number or a branch means other work in another project.
     const what = [at, asked[0].part, asked[0].piece, asked[0].belongs].join(' ');
     const before = undo?.what === what ? undo : null;
     const wrote = new Set(back.map((s) => s.hostKey));
-    const steps = [...back, ...(before?.steps ?? []).filter((s) => !wrote.has(s.hostKey) || before!.partly.has(s.hostKey))];
+    // Back where it was first, on every host: a second try may have put it on one after another had taken it out.
+    const steps = [...back, ...(before?.steps ?? []).filter((s) => !wrote.has(s.hostKey) || before!.partly.has(s.hostKey))]
+      .sort((a, b) => Number(a.did === 'put') - Number(b.did === 'put'));
     const unsure = new Map([...(before?.unsure ?? []), ...refused.filter((r) => r.reason === 'no-word').map((r) => [r.step.hostKey, hostInText(r.step.hostLabel)] as const)]
-      .filter(([hostKey]) => !wrote.has(hostKey) || refused.some((r) => r.step.hostKey === hostKey)));
+      // One that has part of it already may have done that when its answer was lost, and that part has no way back.
+      .filter(([hostKey]) => !wrote.has(hostKey) || had.has(hostKey) || refused.some((r) => r.step.hostKey === hostKey)));
     // Nobody has anything to undo: who has answered by now is not unsure, though it had made the change before.
     if (steps.length === 0) for (const hostKey of answered) if (!refused.some((r) => r.step.hostKey === hostKey)) unsure.delete(hostKey);
     if (steps.length + unsure.size === 0) { if (before) undo = null; return; }
@@ -76,13 +81,13 @@ function createPieceCorrections() {
 
   /** What the bar says: the piece may be gone, and what was refused with it. */
   function barText({ text, steps, unsure }: Undo): string {
-    // A task is moved in two steps, and a host may have answered to the first alone.
+    // A task is moved in two steps, and a host may have answered to one alone.
     const named = (did: boolean) => [...unsure].filter(([hostKey]) => steps.some((s) => s.hostKey === hostKey) === did).map(([, name]) => name);
     const [half, none] = [named(true), named(false)];
     return [
       ...(steps.length > 0 ? [text] : []),
       ...(none.length > 0 ? [`No answer came from ${joined(none)}, so ${steps.length > 0 ? 'Undo leaves that as it is.' : 'it is not known whether the change was made there.'}`] : []),
-      ...(half.length > 0 ? [`The last answer from ${joined(half)} did not come, so Undo may not put everything back there.`] : [])
+      ...(half.length > 0 ? [`An answer from ${joined(half)} did not come, so Undo may not put everything back there.`] : [])
     ].join(' ');
   }
 
@@ -91,9 +96,11 @@ function createPieceCorrections() {
    * parts, by host. `words`: what was done, for the way back; null offers none.
    */
   const correct = (at: string, steps: CorrectStep[], known: Array<WorkCorrection & { hostKey: string }>, words: string): Promise<boolean> => change(async () => {
-    const back: CorrectStep[] = [];
+    const back: BackStep[] = [];
     const refused: Refused[] = [];
     const answered = new Set<string>();
+    /** Hosts that had some of it already. */
+    const had = new Set<string>();
     let made = 0;
     const puts = steps.some((s) => s.belongs === true);
     let isThere = false;
@@ -106,11 +113,12 @@ function createPieceCorrections() {
       answered.add(step.hostKey);
       isThere ||= step.belongs === true;
       const undone = undoStep(step, a.did, known.filter((c) => c.hostKey === step.hostKey));
-      if (undone) back.unshift(undone);
+      if (undone) back.unshift({ ...undone, did: step.belongs === true ? 'put' : 'out' });
+      else had.add(step.hostKey);
     }
     // A host that does not list it here has nothing to take out.
     const told = refused.filter((r) => !(made > 0 && r.reason === 'not-found' && r.step.belongs === false));
-    remember(at, steps, back, refused, answered, words);
+    remember(at, steps, back, refused, answered, had, words);
     if (made > 0) said = words;
     if (told.length > 0) fault = { at, text: telling(told, steps) };
     else if (steps.length === 0) fault = { at, text: 'Nothing was changed. Its computer is not connected.' };
@@ -130,13 +138,16 @@ function createPieceCorrections() {
       const from = undo;
       if (!from) return false;
       const refused: Refused[] = [];
-      const left: CorrectStep[] = [];
+      const left: BackStep[] = [];
       let wasGone = false;
+      // As on the way there: it is taken away from where it was put only once some host has it back where it was.
+      let isBack = !from.steps.some((s) => s.did === 'out');
       for (const step of from.steps) {
         // What was done first on a host is undone last there.
-        if (refused.some((r) => r.step.hostKey === step.hostKey)) { left.push(step); continue; }
+        if (refused.some((r) => r.step.hostKey === step.hostKey) || (step.did === 'put' && !isBack)) { left.push(step); continue; }
         const a = await ask(step);
         if ('did' in a) {
+          isBack ||= step.did === 'out';
           // Taken back before, here or in another window, which may have said something else since.
           wasGone ||= step.again?.length === 0 && a.did.removed.length === 0;
           continue;

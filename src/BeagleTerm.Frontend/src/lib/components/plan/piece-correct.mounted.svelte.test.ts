@@ -269,7 +269,63 @@ describe('what belongs to a piece, corrected', () => {
     await show(scenes.normal());
     hosts(new Set(['near branch:x']));
     expect(await pieceCorrections.correct('x', [step('near', 'branch:y', true), step('near', 'branch:x', false)], [], 'Moved.')).toBe(false);
-    expect(pieceCorrections.undoable).toMatchObject({ can: true, text: expect.stringMatching(/^Moved\. The last answer from .*near.* did not come, so Undo may not put everything back there\.$/) });
+    expect(pieceCorrections.undoable).toMatchObject({ can: true, text: expect.stringMatching(/^Moved\. An answer from .*near.* did not come, so Undo may not put everything back there\.$/) });
+  });
+
+  it('is not taken from where it was put while no host has it back where it was', async () => {
+    await show(scenes.normal());
+    const silent = new Set<string>();
+    hosts(silent);
+    // One host has the piece it goes to, another the one it leaves.
+    expect(await pieceCorrections.correct('x', [step('near', 'branch:y', true), step('far', 'branch:x', false)], [], 'Moved.')).toBe(true);
+    world.asked = [];
+    silent.add('far branch:x');
+    expect(await pieceCorrections.undo()).toBe(false);
+    expect(changes().map((c) => `${c.hostKey} ${c.piece}`)).toEqual(['far branch:x']);
+    expect(pieceCorrections.undoable?.can).toBe(true);
+    silent.clear();
+    expect(await pieceCorrections.undo()).toBe(true);
+    expect(changes().slice(1).map((c) => `${c.hostKey} ${c.piece}`)).toEqual(['far branch:x', 'near branch:y']);
+    expect(pieceCorrections.undoable).toBeNull();
+  });
+
+  it('on one more host at a second try is undone in one go', async () => {
+    await show(scenes.normal());
+    const silent = new Set(['far branch:y']);
+    hosts(silent);
+    // Both have the piece it goes to, one the piece it leaves.
+    const move = [step('far', 'branch:y', true), step('near', 'branch:y', true), step('near', 'branch:x', false)];
+    expect(await pieceCorrections.correct('x', move, [], 'Moved.')).toBe(false);
+    silent.clear();
+    const answer = world.answer!;
+    // The one that had done it has nothing to write.
+    world.answer = async (type, p) => (type === 'piece:correct' && p.hostKey === 'near' && p.belongs !== null ? { hostKey: 'near', set: null, removed: [] } : answer(type, p));
+    expect(await pieceCorrections.correct('x', move, [], 'Moved.')).toBe(true);
+    world.asked = [];
+    expect(await pieceCorrections.undo()).toBe(true);
+    expect(changes().map((c) => `${c.hostKey} ${c.piece}`)).toEqual(['near branch:x', 'far branch:y', 'near branch:y']);
+    expect(pieceCorrections.said).toBe('It is as it was before.');
+  });
+
+  it('put there by a request whose answer was lost is not said to be as before once the rest is undone', async () => {
+    await show(scenes.normal());
+    let lost = true;
+    world.answer = async (type, p) => {
+      if (type !== 'piece:correct') return answerPlan(scenes.normal(), type, p);
+      if (p.belongs === true) {
+        if (lost) throw { code: 'timeout', message: 'timed out' };
+        return { hostKey: p.hostKey, set: null, removed: [] };
+      }
+      const set = p.belongs === null ? null : { part: p.part, piece: p.piece, belongs: false, at: 1, version: 'v2' };
+      return { hostKey: p.hostKey, set, removed: set ? [] : [{ part: p.part, piece: p.piece, belongs: false, at: 1, version: 'v2' }] };
+    };
+    const move = [step('near', 'branch:y', true), step('near', 'branch:x', false)];
+    expect(await pieceCorrections.correct('x', move, [], 'Moved.')).toBe(false);
+    lost = false;
+    expect(await pieceCorrections.correct('x', move, [], 'Moved.')).toBe(true);
+    expect(pieceCorrections.undoable).toMatchObject({ can: true, text: expect.stringMatching(/An answer from .*near.* did not come, so Undo may not put everything back there\.$/) });
+    expect(await pieceCorrections.undo()).toBe(true);
+    expect(pieceCorrections.said).toMatch(/except perhaps on .*near/);
   });
 
   it('in one project is not undone with the same change in another', async () => {
