@@ -936,7 +936,7 @@ internal sealed class SurfaceStore
     {
         IReadOnlyList<Posts.Post> changed;
         List<string> surfaces = [];
-        List<SurfaceRecord> about = [];
+        List<(string Owner, string Id)> about = [];
         lock (_unheardGate)
         {
             lock (_lock)
@@ -976,9 +976,8 @@ internal sealed class SurfaceStore
                 foreach (var (process, owner) in _owners)
                     foreach (var r in owner.Surfaces.Values.Where(r => r.Terminal?.ProcessId == from).ToList())
                     {
-                        var next = r with { Terminal = r.Terminal! with { ProcessId = to, PaneId = paneId }, Seq = NextSeq() };
-                        owner.Surfaces[r.Id] = next;
-                        if (process != from) about.Add(next);
+                        owner.Surfaces[r.Id] = r with { Terminal = r.Terminal! with { ProcessId = to, PaneId = paneId }, Seq = NextSeq() };
+                        about.Add((process, r.Id));
                     }
             }
             SyncLocked(to);
@@ -986,7 +985,8 @@ internal sealed class SurfaceStore
         // The question is in the Inbox, answerable; its old place beside a terminal whose agent has left is not.
         foreach (var id in surfaces) Remove(from, id, "withdrawn");
         foreach (var p in changed) posts.Announce(p);
-        foreach (var r in about) Announce(r);
+        foreach (var (owner, id) in about)
+            if (Get(owner, id) is { } now) Announce(now); // as it is now: one closed meanwhile stays closed
         Wake(from);
         Wake(to);
         return true;

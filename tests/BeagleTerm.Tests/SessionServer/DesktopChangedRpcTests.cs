@@ -522,7 +522,13 @@ public class DesktopChangedRpcTests : IAsyncLifetime
             { id = "far-tile", name = "neon", type = "pty", daemonProcessId = "proc-far", sourceKind = "ssh", sourceUri = "ssh://me@box" } }));
         Result(await _cli.SendAsync("desktop.addProcess", new { desktopId = "mixed", process = new
             { id = "own-tile", name = "gone", type = "pty", daemonProcessId = "proc-gone" } }));
+        // Its own, under the address a window reached it by: ended, it is none, and beside a running one of its name no rival.
+        Result(await _cli.SendAsync("desktop.addProcess", new { desktopId = "mixed", process = new
+            { id = "over-ssh", name = "again", type = "pty", daemonProcessId = "proc-old", daemonInstanceId = BeagleTerm.SessionServer.SessionServer.InstanceId, sourceKind = "workspace", sourceUri = "workspace://me@box" } }));
         var handler = _server.DesktopsForTests;
+        Assert.Equal("no-terminal", handler.LocateTerminal("again", _ => null, _ => []).Reason);
+        var running = new BeagleTerm.SessionServer.Posts.PostTerminal("proc-new", "again");
+        Assert.Equal(running, handler.LocateTerminal("again", _ => null, _ => [running]).Terminal);
         foreach (var who in new[] { "neon", "proc-far" })
         {
             var found = handler.LocateTerminal(who, _ => null, _ => []).Terminal;

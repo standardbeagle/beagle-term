@@ -528,12 +528,13 @@ func currentInterview(c caller, self, id string) (map[string]any, bool, error) {
 
 // publish posts the page the first time and updates its data after; the same html never reloads it.
 func publish(c caller, req interviewRequest, data map[string]any, exists bool) error {
-	_, err := publishSaying(c, req, data, exists)
+	_, err := publishSaying(c, req, data, exists, false)
 	return err
 }
 
 // publishSaying is publish, with what the asker should hear about the page (an older daemon took no terminal).
-func publishSaying(c caller, req interviewRequest, data map[string]any, exists bool) (string, error) {
+// Only a new round names its terminal: the daemon keeps it for a repaint, which must also work once that terminal has ended.
+func publishSaying(c caller, req interviewRequest, data map[string]any, exists, newRound bool) (string, error) {
 	data["app"] = interviewApp
 	data["html"] = interviewHTML
 	params := map[string]any{"as": req.Self, "id": req.ID, "data": data}
@@ -551,9 +552,9 @@ func publishSaying(c caller, req interviewRequest, data map[string]any, exists b
 	if req.Placement != "" {
 		params["placement"] = req.Placement
 	}
-	if req.Terminal != "" {
+	if newRound && req.Terminal != "" {
 		params["terminal"] = req.Terminal
-	} else if exists && len(req.Questions) > 0 {
+	} else if newRound && exists && len(req.Questions) > 0 {
 		// New questions are about what they name: an earlier round's terminal would send the user to the wrong one.
 		params["terminal"] = nil
 	}
@@ -653,7 +654,7 @@ func runInterview(c caller, req interviewRequest) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	note, err := publishSaying(c, req, data, exists)
+	note, err := publishSaying(c, req, data, exists, true)
 	if err != nil {
 		return nil, err
 	}

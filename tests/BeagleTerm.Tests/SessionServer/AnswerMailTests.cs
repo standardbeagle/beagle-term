@@ -259,8 +259,8 @@ public sealed partial class AnswerMailTests
         var updated = Result(await rig.Terminal.RequestAsync("surface.update", new { callerToken = rig.Token, id = "about", data = new { markdown = "Now" } }), "surface.update");
         Assert.Equal(rig.ProcessId, updated.GetProperty("surface").GetProperty("terminal").GetProperty("processId").GetString());
 
-        var cleared = Result(await rig.Terminal.RequestAsync("surface.update", new { callerToken = rig.Token, id = "about", terminal = (string?)null }), "surface.update");
-        Assert.Equal(JsonValueKind.Null, cleared.GetProperty("surface").GetProperty("terminal").ValueKind);
+        var cleared = Result(await rig.Terminal.RequestAsync("surface.update", new { callerToken = rig.Token, id = "about", terminal = JsonSerializer.SerializeToElement<string?>(null) }), "surface.update");
+        Assert.False(cleared.GetProperty("surface").TryGetProperty("terminal", out _));
 
         var refused = await rig.Terminal.RequestAsync("surface.post", Note("nowhere", "nobody-is-called-this"));
         Assert.Equal("no-terminal", refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());

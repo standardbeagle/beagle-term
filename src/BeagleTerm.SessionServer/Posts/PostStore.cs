@@ -798,10 +798,10 @@ internal sealed class PostStore
         internal bool Any => Answers.Count + Open.Count > 0;
     }
 
-    /// <summary>Whether a post in the queue leads the user to <paramref name="processId"/>, whoever posted it (<see cref="Post.IsAbout"/>).</summary>
+    /// <summary>Whether a post that still waits for the user leads them to <paramref name="processId"/>, whoever posted it (<see cref="Post.IsAbout"/>).</summary>
     internal bool LeadsTo(string processId)
     {
-        lock (_lock) return _posts.Any(p => (p.InQueue || InboxRule.IsOpen(p)) && p.IsAbout(processId));
+        lock (_lock) return _posts.Any(p => InboxRule.IsOpen(p) && p.IsAbout(processId));
     }
 
     /// <summary>What waits for <paramref name="processId"/>; null when it cannot be read now.</summary>

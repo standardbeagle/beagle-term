@@ -353,13 +353,13 @@
   .asker .link {
     flex: none;
   }
-  .where,
   .refusal {
     margin: 0;
     padding: 4px 14px;
     color: var(--accent-red);
     font-size: var(--fs-meta);
   }
+  .where,
   .muted {
     color: var(--text-muted);
     overflow: hidden;

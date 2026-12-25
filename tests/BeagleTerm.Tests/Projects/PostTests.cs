@@ -142,7 +142,7 @@ public sealed class PostTests : IDisposable
     {
         var rig = NewRig();
         var post = Result(await CallAsync(rig, rig.Agent, "post.post", new { project = Repo("app"), title = "Done" })).GetProperty("post");
-        Assert.Equal(JsonValueKind.Null, post.GetProperty("terminal").ValueKind);
+        Assert.False(post.TryGetProperty("terminal", out var none) && none.ValueKind != JsonValueKind.Null);
     }
 
     [Fact]

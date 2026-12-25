@@ -59,7 +59,7 @@ internal sealed partial class DesktopRpcHandler
     private sealed record DesktopCandidate(string Id, string Name, string? Owner, bool Local, bool Detached);
 
     private sealed record ProcessCandidate(string Id, string? DaemonProcessId, string Name, string DesktopId,
-        string DesktopName, string? Owner, bool Local, string? RunsOn = null);
+        string DesktopName, string? Owner, bool Local, BeagleTerm.Layout.ProcessSnapshot? Row = null);
 
     /// <summary>
     /// <c>desktop.resolve {desktop?, process?}</c> → <c>{desktop?: answer, process?: answer}</c>, each
@@ -138,7 +138,7 @@ internal sealed partial class DesktopRpcHandler
         var own = _layout.ListDesktops().Desktops;
         var ownIds = own.Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
         var processes = own.SelectMany(d => d.Processes.Select(p =>
-                new ProcessCandidate(p.Id, p.DaemonProcessId, p.Name, d.Id, d.Name, null, true, RemoteSourceOf(p.SourceKind, p.SourceUri))))
+                new ProcessCandidate(p.Id, p.DaemonProcessId, p.Name, d.Id, d.Name, null, true, p)))
             .Concat(_forwarding.Directory.Where(e => !ownIds.Contains(e.Id)).SelectMany(e => e.Processes.Select(p =>
                 new ProcessCandidate(p.Id, p.DaemonProcessId, p.Name, e.Id, e.Name, e.Owner, false))))
             .ToList();
@@ -146,7 +146,10 @@ internal sealed partial class DesktopRpcHandler
     }
 
     /// <summary>The host a tile's terminal runs on when it is not this one: a desktop here can show another host's.</summary>
-    private static string? RemoteSourceOf(string? kind, string? uri) => kind is null or "local" && string.IsNullOrEmpty(uri) ? null : uri ?? kind;
+    /// <remarks>A row names the address the window reached the host by, so on a host reached over ssh its own rows name one too.</remarks>
+    private string? OtherHostOf(BeagleTerm.Layout.ProcessSnapshot row) =>
+        row.SourceKind == "local" || (row.SourceKind is null && string.IsNullOrEmpty(row.SourceUri)) || WorkStop?.ProvesOwn(row) == true
+            ? null : row.SourceUri ?? row.SourceKind;
 
     /// <summary>
     /// The terminal a post names (<see cref="TerminalReference"/>): one that runs here by its pane or process id
@@ -167,7 +170,7 @@ internal sealed partial class DesktopRpcHandler
             // Beside a terminal of exactly this name, only another of exactly this name makes it a guess.
             if (byName && !string.Equals(h.Name, who, StringComparison.OrdinalIgnoreCase)) continue;
             if (live(id) is { } running) found[id] = running;
-            else if (!h.Local || h.RunsOn is not null) found[id] = new(id, h.Name, Host: h.RunsOn ?? h.Owner);
+            else if ((h.Row is { } row ? OtherHostOf(row) : h.Owner ?? "") is { } host) found[id] = new(id, h.Name, Host: host);
         }
         return found.Count switch
         {
