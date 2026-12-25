@@ -64,8 +64,8 @@ public partial class SurfaceRpcTests
         Assert.True(client.IsFaulted);
     }
 
-    private static Task<JsonElement> PressAsync(Rig rig, string actionId, object? values = null, string id = "plan") =>
-        CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id, actionId, values });
+    private static Task<JsonElement> PressAsync(Rig rig, string actionId, object? values = null, string id = "plan", bool change = false) =>
+        CallAsync(rig, rig.Gui, "surface.action", new { ownerProcessId = "p-agent", id, actionId, values, change });
 
     /// <summary>A wait as today's bctl sends it: it acknowledges <paramref name="ack"/> and says it will acknowledge what it gets.</summary>
     private static async Task<JsonElement[]> WaitAsync(Rig rig, string[]? ack = null, int waitMs = 0)
@@ -125,7 +125,7 @@ public partial class SurfaceRpcTests
         var rig = file.Rig();
         await CallAsync(rig, rig.Cli, "surface.post", Approval());
         Result(await PressAsync(rig, "reject"));
-        Result(await PressAsync(rig, "approve"));
+        Result(await PressAsync(rig, "approve", change: true));
         var both = await WaitAsync(rig);
         Assert.Equal(["reject", "approve"], both.Select(e => e.GetProperty("actionId").GetString()!));
 

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Posts;
 
 namespace BeagleTerm.Statewalk;
 
@@ -111,7 +112,7 @@ sealed class PressedButtonDriver : IScenarioDriver
             case "acked":
             {
                 _taken = 0;
-                var id = Posts.AnswerMail.IdOf((await OfferedAsync()).Single().Id);
+                var id = AnswerMail.IdOf((await OfferedAsync()).Single().Id);
                 var acked = await Rpc.CallAsync(_daemon.Messages, _daemon.NewPeer(), "msg.ack", new JsonObject { ["callerToken"] = _token, ["ids"] = new JsonArray(id) });
                 return Rpc.Refusal(acked) ?? (acked.GetProperty("result").GetProperty("acked").GetInt32() == 1 ? Reply.Done() : Reply.Fault("the ack settled nothing"));
             }
