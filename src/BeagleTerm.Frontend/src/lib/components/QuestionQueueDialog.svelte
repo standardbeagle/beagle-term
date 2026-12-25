@@ -9,7 +9,8 @@
    *   - a post (an option question, a reply, an interview round, a form): `PostCard`, in place;
    *   - a surface from a host that predates posts: `SurfaceCard`;
    *   - a credential / replace question: its dialog ("Show dialog");
-   *   - a terminal or agent at a prompt (a permission, an AskUserQuestion): where it is ("Go to").
+   *   - a terminal or agent at a prompt (a permission, an AskUserQuestion): where it is ("Go to");
+   *   - what only a daemon lists (an outage, a prompt the window does not show): one button to where it is dealt with.
    * Answering or dismissing one takes it out of the list and the next active one opens in its place
    * (`questions.svelte.ts` → `nextActiveQuestion`), with focus on its first option. Skip (Alt+S) moves
    * the one on screen to the back of this round without answering it — nothing is sent, nothing is
@@ -23,6 +24,10 @@
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { railStore } from '$lib/stores/rail.svelte';
   import { performInboxAct, actGoes } from '$lib/utils/inbox-open';
+  import { attentionAct, attentionWords } from '$lib/utils/plan-overview';
+  import type { PlanAttentionItem } from '$lib/utils/project-plan';
+  import { activityClock } from '$lib/stores/activity-clock.svelte';
+  import { openAttention } from '$lib/stores/plan-open';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
   import type { InboxAct } from '$lib/utils/inbox-items';
@@ -200,6 +205,13 @@
     });
   }
 
+  /** Leaves the queue only once there is something to go to. */
+  async function openListed(item: PlanAttentionItem) {
+    const why = await openAttention(item);
+    if (why) error = why;
+    else close();
+  }
+
   onMount(() => {
     opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     function onKey(event: KeyboardEvent) {
@@ -287,6 +299,15 @@
             <PostCard post={current.post} onError={(m) => { error = m; }} />
           {:else if current.kind === 'surface'}
             <SurfaceCard surface={current.surface} bare />
+          {:else if current.kind === 'listed'}
+            {@const item = current.item}
+            {@const act = attentionAct(item)}
+            <div class="elsewhere">
+              <p>{attentionWords(item, activityClock.now).why}</p>
+              {#if act.act}
+                <button type="button" class="go" data-testid="question-queue-go" onclick={() => openListed(item)}>{act.label}</button>
+              {/if}
+            </div>
           {:else}
             {@const act = current.entry.act ?? current.entry.open}
             <div class="elsewhere">

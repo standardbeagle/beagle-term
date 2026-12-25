@@ -44,6 +44,7 @@ public sealed class ProjectPlanMessageHandlerTests
 
     [Theory]
     [InlineData("plan:overview", "project.overview")]
+    [InlineData("plan:attention", "project.attention")]
     [InlineData("plan:machines", "machines.outlook")]
     [InlineData("plan:accounts", "accounts.outlook")]
     [InlineData("plan:backlog", "backlog.plan")]

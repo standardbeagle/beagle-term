@@ -38,7 +38,8 @@ vi.mock('./messages', () => ({
 }));
 const emit = (type: string) => { for (const h of [...(heard.get(type) ?? [])]) h({}); };
 
-const { PLAN_CHANGED_MS, PLAN_POLL_MS, PLAN_READING_MS, projectPlanStore: store } = await import('./project-plan.svelte');
+const { PLAN_POLL_MS, projectPlanStore: store } = await import('./project-plan.svelte');
+const { PLAN_CHANGED_MS, PLAN_READING_MS } = await import('./plan-source.svelte');
 const { planView } = await import('./plan-view.svelte');
 const { pageVisibility } = await import('./page-visibility.svelte');
 
