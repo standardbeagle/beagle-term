@@ -67,6 +67,20 @@ test('a paired phone reads what was corrected, and changes none of it', async ({
     await expect(w.page.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 60_000 });
     await w.page.getByTestId('mobile-tab-projects').tap();
     await w.frame().getByTestId('plan-piece').filter({ hasText: PIECE }).first().tap();
+    // Each label is level with the first line beside it, also where that is a link as tall as a finger.
+    const detail = w.page.getByTestId('plan-detail');
+    for (const label of ['Agent', 'Branch', 'Pull request', 'Issue']) {
+      const off = await detail.locator('dt', { hasText: label }).first().evaluate((dt) => {
+        const firstLine = (el: Element) => {
+          const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, (n) => (n.textContent?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP));
+          const range = document.createRange();
+          range.selectNodeContents(texts.nextNode()!);
+          return range.getClientRects()[0].bottom;
+        };
+        return Math.abs(firstLine(dt) - firstLine(dt.nextElementSibling!));
+      });
+      expect(off, label).toBeLessThan(5);
+    }
     const said = w.page.getByTestId('piece-said');
     await expect(said).toContainText('you said it does not belong here');
     await expect(w.page.getByTestId('piece-correct').getByRole('button')).toHaveCount(0);

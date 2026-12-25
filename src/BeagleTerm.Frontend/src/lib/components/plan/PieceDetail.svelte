@@ -92,7 +92,10 @@
   .quiet { margin-top: 4px; font-size: 0.88em; color: var(--text-muted); }
   .refused { color: var(--tx-trouble); }
   .squares { display: flex; align-items: baseline; gap: 9px; font-size: 0.88em; color: var(--text-muted); }
-  dl { display: grid; grid-template-columns: 7.6em minmax(0, 1fr); gap: 6px 10px; margin: 0; }
+  /* A label stands on the first line of what it names, whatever is on that line. */
+  dl { display: grid; grid-template-columns: 7.6em minmax(0, 1fr); align-items: baseline; gap: 6px 10px; margin: 0; }
+  /* As tall as a finger needs, and no taller in the text than its words: the rows stay evenly apart. */
+  :global([data-input-mode='touch'] .plan-parts.plan-parts) dl :global(.plan-link) { padding-block: 11px; margin-block: -11px; }
   dt { color: var(--text-muted); }
   dd { margin: 0; overflow-wrap: anywhere; }
   dd small { display: block; font-size: 0.86em; color: var(--text-muted); }
