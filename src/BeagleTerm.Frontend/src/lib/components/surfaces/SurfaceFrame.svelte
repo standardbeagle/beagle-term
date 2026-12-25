@@ -445,7 +445,7 @@
     flex: none;
     max-height: 5em;
     overflow: auto;
-    padding: 4px 0;
+    padding: 4px 14px;
     color: var(--text-muted);
     font-size: calc(11 * var(--px));
   }
@@ -454,6 +454,7 @@
     user-select: text;
   }
   .error {
+    padding: 4px 14px;
     color: var(--accent-red, #d66);
     font-size: calc(11 * var(--px));
   }
