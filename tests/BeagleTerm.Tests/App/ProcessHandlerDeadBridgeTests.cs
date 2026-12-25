@@ -100,6 +100,8 @@ public sealed class ProcessHandlerDeadBridgeTests : IDisposable
 
         Assert.Equal("process:error", type);
         Assert.False(payload.TryGetProperty("processId", out _));
+        // The write went out and nobody answered: the program may have it, so it is never "not sent".
+        Assert.Equal("delivery-uncertain", payload.GetProperty("code").GetString());
         AssertAllowlisted(payload, "process.input");
     }
 

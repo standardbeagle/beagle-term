@@ -133,10 +133,11 @@ public sealed class BridgeSessionContext : ISessionContext
         if (e.Params is not { } p) return;
         if (!p.TryGetProperty("cwd", out var cwdEl) || cwdEl.ValueKind != JsonValueKind.String) return;
 
-        // Scope to this session: one bridge carries every session on that host.
-        if (p.TryGetProperty("sessionId", out var sidEl)
-            && sidEl.GetString() is { } sid
-            && sid != WireSessionId)
+        // Scope to this session: one bridge carries every session on that host. One that names no session is about
+        // something else: process.activity says where a TERMINAL is, and moved every session of its host there.
+        if (!p.TryGetProperty("sessionId", out var sidEl)
+            || sidEl.ValueKind != JsonValueKind.String
+            || sidEl.GetString() != WireSessionId)
         {
             return;
         }
@@ -223,6 +224,8 @@ public sealed class BridgeSessionContext : ISessionContext
         string.IsNullOrEmpty(SessionManagerId) ? _sessionId : SessionManagerId;
 
     public string? Host => FallbackHostname();
+
+    public string? OtherComputer => _config.ConnectionKey == TransportConfig.LocalConnectionKey ? null : _config.HostLabel;
 
     public async Task<int> ExecuteAsync(
         string command,

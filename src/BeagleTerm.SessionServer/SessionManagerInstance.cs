@@ -1475,6 +1475,35 @@ internal sealed class SessionManagerInstance : IDisposable
         }
     }
 
+    private long? _keptForWindowSince;
+
+    /// <summary>The clock <see cref="PtyOutputPump.WindowReturnLimit"/> is measured on here. Settable for tests.</summary>
+    internal TimeProvider ReturnClock { get; set; } = TimeProvider.System;
+
+    /// <summary>
+    /// The user's window held this session in the daemon it came from (a live upgrade): until a client attaches, for
+    /// <see cref="PtyOutputPump.WindowReturnLimit"/> at most, it is guarded as that window's, as its terminals are.
+    /// </summary>
+    internal void KeepForWindow()
+    {
+        lock (_ownerLock) if (DisconnectedAt is not null) _keptForWindowSince = ReturnClock.GetTimestamp();
+    }
+
+    /// <summary>
+    /// Whom <see cref="OwnershipGuard"/> asks about: the attached client, <see cref="OwnershipGuard.ReturningWindow"/> while it is
+    /// kept for the window (<see cref="KeepForWindow"/>), else null.
+    /// </summary>
+    internal string? GuardedBy
+    {
+        get
+        {
+            lock (_ownerLock)
+                return DisconnectedAt is null ? ClientId
+                    : _keptForWindowSince is { } since && ReturnClock.GetElapsedTime(since) < PtyOutputPump.WindowReturnLimit
+                        ? OwnershipGuard.ReturningWindow : null;
+        }
+    }
+
     /// <summary>
     /// Marks this manager detached iff <paramref name="clientId"/> is still the attached client.
     ///
@@ -1525,6 +1554,7 @@ internal sealed class SessionManagerInstance : IDisposable
             ClientId = clientId;
             State = SessionManagerState.Connected;
             DisconnectedAt = null;
+            _keptForWindowSince = null;
             KeptAbandonedLoggedAt = null; // a future "kept abandoned" is news again
             ReleaseWhenIdle = false; // claimed again: no longer awaiting its end (stop rule)
             return true;
@@ -1610,11 +1640,16 @@ internal sealed class SessionManagerInstance : IDisposable
     /// one step under the admission lock, so the stop rule's "nothing unnamed is live" verdict
     /// cannot be overtaken by a spawn admitted between the verdict and the stop.
     /// </summary>
-    internal bool TryCloseAdmissionUnlessSpawning()
+    /// <param name="keeps">
+    /// A live process this one answers true for keeps the session too. Asked in the same step: a process the caller
+    /// looked for before can have finished starting since, and is in flight no longer.
+    /// </param>
+    internal bool TryCloseAdmissionUnlessSpawning(Func<ManagedProcess, bool> keeps)
     {
         lock (_processAdmission)
         {
             if (_spawnsInFlight > 0) return false;
+            if (_processes.Values.Any(p => p.Model.State != ProcessModelState.Exited && keeps(p))) return false;
             _stopping = true;
             return true;
         }
