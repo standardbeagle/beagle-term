@@ -106,7 +106,7 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary>
-    /// A start a restart interrupted: one that had not come to its terminal is queued again. One that had may have an agent at
+    /// A start a restart interrupted: one that had not come to its terminal is queued again, and it was no try. One that had may have an agent at
     /// work (what became of it could not be saved, say), so it is running until <see cref="Reconcile"/> finds its terminal gone.
     /// </summary>
     private IReadOnlyList<BacklogItem> RequeueInterrupted()
@@ -114,7 +114,7 @@ internal sealed partial class BacklogService : IDisposable
         var interrupted = _store.List().Where(i => i.State == BacklogStates.Starting)
             .Select(i => i.ProcessId is not null
                 ? i with { State = BacklogStates.Running, Reason = null }
-                : i with { State = BacklogStates.Queued, Reason = "interrupted: the session server restarted while it was starting" })
+                : i with { State = BacklogStates.Queued, Attempts = Math.Max(0, i.Attempts - 1), Reason = "interrupted: the session server restarted while it was starting" })
             .ToArray();
         if (interrupted.Length > 0) _store.Put(interrupted);
         return interrupted;
@@ -652,8 +652,8 @@ internal sealed partial class BacklogService : IDisposable
                     // On record before it is so, with the id it will have: what became of the start may not be saved, and a
                     // killed daemon would leave an item that looks as if it had never begun, beside an agent at work.
                     // Asked under the lock that takes a pause: one confirmed before this record is kept, one after it finds the
-                    // agent running (tests/Statewalk/models/checked/backlog-pause.kdl). A server told to end meanwhile starts
-                    // it no more (backlog-ending.kdl).
+                    // agent running (tests/Statewalk/models/checked/backlog-pause.kdl). A server told to end by now starts it
+                    // no more (backlog-ending.kdl); one told a moment later may still, as it may any terminal.
                     bool recorded;
                     lock (_gate)
                     {
@@ -711,8 +711,9 @@ internal sealed partial class BacklogService : IDisposable
         }
 
         // Neither a pause nor the server's end ends a wait for room or a worktree, and one that came to nothing under it was no
-        // try of the agent.
-        if (result is { ProcessId: null, Wait: null, Final: false, Skipped: false, RetryIn: null } && opening is null && MayNotBegin(next) is { } heldMeanwhile)
+        // try of the agent. Nor is it one when the ending server refused the terminal: asked for just before it was told to end.
+        if (result is { ProcessId: null, Wait: null, Final: false, Skipped: false, RetryIn: null } && (opening is null || ServerEnds())
+            && MayNotBegin(next) is { } heldMeanwhile)
         {
             ServerLog.Log($"backlog: {next.Id} was held back while it got ready ({heldMeanwhile.Text}), which came to nothing ({result.Reason})");
             result = BacklogStartResult.Waiting(heldMeanwhile.Wait, heldMeanwhile.Text);

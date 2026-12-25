@@ -153,6 +153,25 @@ public sealed class BacklogTerminalStartTests : IDisposable
         Assert.Equal((BacklogStates.Queued, 0), (backlog.Store.Get(id)!.State, backlog.Store.Get(id)!.Attempts));
     }
 
+    /// <summary>The stop came after the last look, and the session manager it took down opened no terminal any more.</summary>
+    [Fact]
+    public async Task A_terminal_the_ending_server_refused_is_no_failed_try()
+    {
+        await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var (backlog, _) = QuietBacklog(daemon);
+        backlog.IsLive = _ => false;
+        backlog.Start = (_, _, _, _) =>
+        {
+            daemon.RecordAndSaveOnSignal();
+            return Task.FromResult(BacklogStartResult.Failed("spawn-failed: the session manager is stopping"));
+        };
+        var id = AddTo(backlog, "a");
+        await backlog.TickAsync(CancellationToken.None);
+
+        var item = backlog.Store.Get(id)!;
+        Assert.Equal((BacklogStates.Queued, 0, null), (item.State, item.Attempts, item.ProcessId));
+    }
+
     /// <summary>The stop calls a live upgrade off, and the backlog goes on: with what ended meanwhile, not with new work.</summary>
     [Fact]
     public async Task A_hand_over_that_a_stop_calls_off_records_what_ended_and_starts_nothing()
