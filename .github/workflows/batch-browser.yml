@@ -142,8 +142,9 @@ jobs:
 
       # The script removes its fixtures itself; a cancelled or timed-out step ends it before it can. Its mark says that it
       # set some up and has not removed them: without it, the containers on the machine are someone else's.
+      # An earlier job's mark is not this one's to act on (dotnet-tests.yml, test-shard).
       - name: Remove the fixtures
-        if: ${{ always() }}
+        if: ${{ always() && steps.tests.outcome != 'skipped' }}
         run: |
           for mark in test-results/e2e/*/fixtures-up; do
             [ -e "$mark" ] || continue
