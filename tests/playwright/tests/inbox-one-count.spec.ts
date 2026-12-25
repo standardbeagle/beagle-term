@@ -137,12 +137,16 @@ test('a question in a plan is put away here only: nothing is sent, it stays open
     const tab = page.locator('nav.sidebar [data-lens="inbox"]');
     await expect(tab.getByTestId('lens-count')).toHaveText('4', { timeout: 60_000 });
     await tab.click();
+    // The window's own row stands once its desktop is restored: nothing in the list moves after that.
+    await expect(titles(page).last()).toHaveText('Ship the billing migration', { timeout: 30_000 });
     const sent = () => host.seen.filter((t) => /answer|respond|dismiss|post:read|clear/.test(t));
     const before = sent().length;
     for (const said of ['Keep the old price columns', 'Import the November orders']) await rows(page).filter({ hasText: said }).getByTestId('inbox-clear').click({ force: true });
     await expect(tab.getByTestId('lens-count')).toHaveText('2');
     await expect(page.getByTestId('questions-pill')).toContainText('2 need you');
     await expect(page.getByTestId('inbox-hidden')).toContainText('2 hidden here, still open.');
+    // The rows themselves are gone too, once they have slid shut.
+    await expect(titles(page)).toHaveText(['Which region goes first?', 'Ship the billing migration']);
     expect(sent().length).toBe(before);
     if (OUT) await page.locator('nav.sidebar').screenshot({ path: `${OUT}/inbox-hidden.png` });
     await page.getByTestId('inbox-show-hidden').click();
