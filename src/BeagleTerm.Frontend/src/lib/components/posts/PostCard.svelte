@@ -170,7 +170,7 @@
     <span class="grow"></span>
     {#if owner}
       <button type="button" class="link" data-testid="post-owner-link" title="Bring the terminal that asked forward"
-        onclick={() => openNode({ to: 'process', desktopId: owner.desktopId, processId: owner.processId })}>Show terminal</button>
+        onclick={() => openNode({ to: 'process', desktopId: owner.desktopId, processId: owner.processId }, undefined, { ask: false })}>Show terminal</button>
     {:else if !fromActionRun}
       <span class="muted">its terminal is not on a desktop</span>
     {/if}

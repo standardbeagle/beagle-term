@@ -142,7 +142,16 @@ else
         version="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$api" 2>/dev/null \
             | grep -o "releases/download/[^/\"]*/$asset\"" | head -n 1 \
             | sed 's#releases/download/\([^/]*\)/.*#\1#')" || version=""
-        [ -n "$version" ] || fail "could not find a release with $asset at $api (offline, GitHub's rate limit, or no release for this platform yet). Pick one with --version <tag>; the releases are listed at $repo"
+        if [ -z "$version" ]; then
+            # The API allows 60 anonymous requests an hour per address, which people behind one address share.
+            # The release feed has no such limit but names only tags, newest first: ask for each one's archive
+            # (GitHub answers a redirect when it has it, 404 when not).
+            for tag in $(curl -fsSL "$repo.atom" 2>/dev/null | grep -o 'href="[^"]*/releases/tag/[^"]*"' \
+                | sed 's#.*/releases/tag/\([^"]*\)"#\1#'); do
+                if curl -fsI -o /dev/null "$repo/download/$tag/$asset" 2>/dev/null; then version="$tag"; break; fi
+            done
+        fi
+        [ -n "$version" ] || fail "could not find a release with $asset at $api or $repo.atom (offline, GitHub's rate limit, or no release for this platform yet). Pick one with --version <tag>; the releases are listed at $repo"
     fi
     base="$repo/download/$version"
 fi

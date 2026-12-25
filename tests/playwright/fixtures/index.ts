@@ -1406,8 +1406,9 @@ export async function resetAppState(page: Page): Promise<void> {
   while (tabCount > 1) {
     // The last tab, unless it is the one being kept (then the one before it).
     const closeIndex = keepIndex === tabCount - 1 ? tabCount - 2 : tabCount - 1;
-    // force:true bypasses hover-to-reveal CSS — avoids the 30s hover timeout
-    // when a new desktop tab is still initializing its session.
+    // The press goes to the button itself, not to where it was a moment ago: a spec can end while the sidebar
+    // still slides open, and a forced click there landed on "More" beside it. Its menu then covered the window
+    // and the click below waited out this hook's 30s.
     const lastTab = tabs(page).nth(closeIndex);
     // Bounded, not the 30s default action timeout. `.tab-close` only renders while
     // `canClose` is true and it sits inside the card's name/rename branch, so a desktop
@@ -1417,7 +1418,7 @@ export async function resetAppState(page: Page): Promise<void> {
     // becomes the thing that breaks the suite. Give up on this tab instead.
     const closed = await lastTab
       .locator(".tab-close")
-      .click({ force: true, timeout: 5_000 })
+      .dispatchEvent("mousedown", {}, { timeout: 5_000 })
       .then(() => true)
       .catch(() => false);
     if (!closed) break;
