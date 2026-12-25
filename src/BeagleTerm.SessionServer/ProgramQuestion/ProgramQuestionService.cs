@@ -268,7 +268,8 @@ internal sealed class ProgramQuestionService : IDisposable
                 : mine.LastOrDefault(x => x.Round!.Protocol == protocol && x.Round.Key == key && !RoundState.IsClosed(x));
             if (replacing is null)
             {
-                var open = mine.Count(x => x.Round!.Protocol == protocol && !RoundState.IsClosed(x));
+                // What an agent asked stays open when it has quit; the next one in its terminal has all its places.
+                var open = mine.Count(x => x.Round!.Protocol == protocol && !RoundState.IsClosed(x) && !(x.OfAgent && ProcessGone(x.Round)));
                 var most = protocol switch
                 {
                     PostRound.OfferKind => MaxOpenOffers,
@@ -698,8 +699,7 @@ internal sealed class ProgramQuestionService : IDisposable
                     if (_posts.DescribeProcess(o) is null && !_posts.Store.AwaitsResume(o)) _posts.Delivery.Ended?.Invoke(o);
             var gone = open.Where(x => !expired.Contains(x.Id) && x.Round!.Bind == PostRound.BindProcess && (AskerGone(x) || TerminalGone(x)))
                 .Select(x => x.Id).ToArray();
-            bool AskerGone(Post x) => !x.OfAgent && x.Round!.Pid is { } pid && ProcessStart(pid) is var start
-                && (start is null || (x.Round.PidStart is { } was && start != was));
+            bool AskerGone(Post x) => !x.OfAgent && ProcessGone(x.Round!);
             bool TerminalGone(Post x) => settled && (x.From.ProcessId is not { } o
                 || _posts.DescribeProcess(o) is null && !(x.OfAgent && _posts.Store.AwaitsResume(o)));
             if (gone.Length > 0) _posts.Store.Resolve(gone, InboxRule.PosterGoneReason);
@@ -709,6 +709,10 @@ internal sealed class ProgramQuestionService : IDisposable
             ServerLog.Log($"program question: sweep failed ({ex.GetType().Name})");
         }
     }
+
+    /// <summary>Whether the process a round is bound to has ended; its number may be another one's by now.</summary>
+    private bool ProcessGone(PostRound round) => round.Pid is { } pid && ProcessStart(pid) is var start
+        && (start is null || (round.PidStart is { } was && start != was));
 
     /// <summary>
     /// A process's start time: Linux <c>/proc/&lt;pid&gt;/stat</c> field 22 (what OSC 7577's owner check reads), elsewhere

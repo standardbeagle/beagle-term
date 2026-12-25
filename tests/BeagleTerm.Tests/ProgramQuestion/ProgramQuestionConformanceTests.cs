@@ -377,6 +377,23 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
         Assert.Equal("owner-gone", RoundState.Of(PostOf(agents)));
     }
 
+    /// <summary>Its questions stay open after an agent has quit to its shell; the next agent there is not refused for them.</summary>
+    [Fact]
+    public async Task RoundsOfAnAgentThatQuit_StayOpen_AndLeaveTheNextOneItsPlaces()
+    {
+        _pq.AgentAsking = (_, asker) => asker;
+        _pids[500] = 1; _pids[600] = 1;
+        async Task<JsonElement> Ask(int pid) => await Call(new PqConnection(), "question.ask", Choice(extra: new { bind = "process", pid }));
+        for (var i = 0; i < ProgramQuestionService.MaxOpenRounds; i++) Ok(await Ask(500));
+        Assert.Equal((-32005, "rate-limited"), Err(await Ask(600)));
+
+        _pids.Remove(500);
+        for (var i = 0; i < ProgramQuestionService.MaxOpenRounds; i++) Ok(await Ask(600));
+        Assert.Equal((-32005, "rate-limited"), Err(await Ask(600)));
+        _pq.Sweep();
+        Assert.Equal(2 * ProgramQuestionService.MaxOpenRounds, _posts.Store.List(filter: PostStore.StillWaits).Count);
+    }
+
     /// <summary>The user forgets the project of an open round: whoever waits on it hears that it is over, then and afterwards.</summary>
     [Fact]
     public async Task ForgettingARound_EndsTheWaitOnIt()
