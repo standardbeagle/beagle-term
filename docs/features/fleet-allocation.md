@@ -69,6 +69,8 @@ is not dialled, counts as using nothing, and its host's line stays what its othe
 
 **A budget of nothing says who has it** (`noCoresWhy`). A surface's budget is what its sibling leaves of the machine, so a healthy
 Windows box beside a busy distro reads `0/0`; the panel and `bctl fleet top` name the side that has the cores.
+Its bookings and other work can add up to more than the hardware: then it has all of them, never 10 of 8. Every budget is the one of
+that reading: it moves with what else runs there, so two views read seconds apart can differ.
 
 **A machine's times are read by its own clock.** Its queue report says what time it is there (`now`). When that is more than
 30 seconds from ours, every time in the report is moved by the difference and the machine carries `clockAheadSeconds`: a
