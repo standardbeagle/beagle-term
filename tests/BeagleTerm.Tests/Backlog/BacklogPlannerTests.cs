@@ -172,6 +172,24 @@ public sealed class BacklogPlannerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_session_server_that_is_stopping_begins_no_plan()
+    {
+        var writer = new Writer(_ => new(Plan("src/a")));
+        var s = NewService(writer);
+        var id = Add(s);
+        s.AskForPlan(id);
+        var ends = true;
+        s.ServerEnds = () => ends;
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Empty(writer.Asked);
+        Assert.NotNull(s.Store.Get(id)!.PlanAskedAt);
+
+        ends = false;
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([id], writer.Asked);
+    }
+
+    [Fact]
     public async Task A_plan_cut_short_by_the_end_of_the_daemon_costs_no_try_and_stays_asked_for()
     {
         using var stop = new CancellationTokenSource();
