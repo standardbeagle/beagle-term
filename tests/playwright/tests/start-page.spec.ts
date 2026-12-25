@@ -62,6 +62,48 @@ async function shoot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: join(SHOTS, `${name}.png`) });
 }
 
+type Recorded = { __beagleBackendSocket?: WebSocket; __startFrames?: string[]; __startStop?: () => void };
+
+/** Everything the window and the app say to each other from here on, until the frames are taken. */
+async function recordFrames(page: Page): Promise<() => Promise<{ type: string; text: string }[]>> {
+  await page.evaluate(() => {
+    const w = window as unknown as Recorded;
+    const socket = w.__beagleBackendSocket;
+    if (!socket) throw new Error('backend socket seam missing');
+    const frames: string[] = (w.__startFrames = []);
+    const send = socket.send;
+    socket.send = (data) => { frames.push(String(data)); send.call(socket, data); };
+    const heard = (e: MessageEvent) => frames.push(String(e.data));
+    socket.addEventListener('message', heard);
+    w.__startStop = () => { socket.send = send; socket.removeEventListener('message', heard); };
+  });
+  return async () => (await page.evaluate(() => {
+    const w = window as unknown as Recorded;
+    w.__startStop?.();
+    return w.__startFrames ?? [];
+  })).map((text) => ({ type: (JSON.parse(text) as { type: string }).type, text }));
+}
+
+/** Presses Tab, as a person would, until every control in `scope` that Tab can stop at had the focus; says which never did. */
+async function neverReachedByTab(page: Page, scope: string): Promise<string[]> {
+  const names = await page.evaluate((scope) => {
+    const controls = [...document.querySelectorAll<HTMLElement>(scope)]
+      .flatMap((root) => [...root.querySelectorAll<HTMLElement>('button, input, textarea, a[href], [tabindex]')])
+      .filter((e) => e.tabIndex >= 0 && !(e as HTMLButtonElement).disabled && e.checkVisibility({ visibilityProperty: true }));
+    controls.forEach((e, i) => e.setAttribute('data-tab-walk', String(i)));
+    return controls.map((e) => e.getAttribute('aria-label') ?? (e.textContent?.trim() || e.className));
+  }, scope);
+  expect(names.length).toBeGreaterThan(1);
+  const reached = new Set<number>();
+  for (let i = 0; i < 200 && reached.size < names.length; i++) {
+    await page.keyboard.press('Tab');
+    const at = await page.evaluate(() => document.activeElement?.getAttribute('data-tab-walk') ?? null);
+    if (at !== null) reached.add(Number(at));
+  }
+  await page.evaluate(() => document.querySelectorAll('[data-tab-walk]').forEach((e) => e.removeAttribute('data-tab-walk')));
+  return names.filter((_, i) => !reached.has(i));
+}
+
 test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
 });
@@ -70,6 +112,7 @@ test.afterAll(() => rmSync(FOLDER, { recursive: true, force: true }));
 
 test('lists what was found, in order, and connects to none of it', async ({ localPage: page }) => {
   computer();
+  const frames = await recordFrames(page);
   await addDesktop(page);
   await expect(startPage(page).getByRole('heading', { name: 'Your terminal is ready', exact: true })).toBeVisible();
   await expect(startPage(page)).toContainText('Type a command, or start with something found on this computer.');
@@ -85,6 +128,13 @@ test('lists what was found, in order, and connects to none of it', async ({ loca
   await expect(textarea(page)).toBeFocused();
   await expect(page.locator(`${active} .execution-block`)).toHaveCount(0);
   await expect(page.locator(`${active} [data-testid="process-tab"]`)).toHaveCount(0);
+
+  // Nor asked for: over the whole look no message but its own names a computer that was found, and none starts a program.
+  const said = await frames();
+  expect(said.map((f) => f.type)).toContain('start:found:result');
+  const about = /(workspace|ssh):\/\/(web|build)|wsl:\/\/Ubuntu-24\.04|192\.0\.2\.[12]0/;
+  expect(said.filter((f) => f.type !== 'start:found:result' && about.test(f.text)).map((f) => f.type)).toEqual([]);
+  expect(said.filter((f) => /^(process:spawn|pty:create|acp:create|copilot:create)/.test(f.type)).map((f) => f.type)).toEqual([]);
 });
 
 test('a slow source holds nothing up: the others are listed, and it joins at the end', async ({ localPage: page }) => {
@@ -140,6 +190,24 @@ test('works from the keyboard alone, and starts the row it is on', async ({ loca
   await expect(startPage(page)).toHaveCount(0);
 });
 
+test('Tab alone reaches every control of the page and of the bar, with the page and without it', async ({ localPage: page }) => {
+  computer({ wsl: 'fail' });
+  await addDesktop(page);
+  await expect(note(page, 'wsl').getByRole('button', { name: 'Retry' })).toBeVisible();
+  await expect(rows(page)).toHaveCount(5);
+  await expect(textarea(page)).toBeFocused();
+  expect(await neverReachedByTab(page, `${active} [data-testid="start-page"], ${active} .command-input`)).toEqual([]);
+
+  // The ordinary bar, once something has been run and the page is gone.
+  await textarea(page).click();
+  await page.keyboard.type('Write-Output walked');
+  await page.keyboard.press('Enter');
+  await expect(page.locator(`${active} .execution-block`).first()).toContainText('walked', { timeout: 15_000 });
+  await expect(startPage(page)).toHaveCount(0);
+  await expect(textarea(page)).toBeFocused();
+  expect(await neverReachedByTab(page, `${active} .command-input`)).toEqual([]);
+});
+
 test('a command typed at once runs, while the list is still being read', async ({ localPage: page }) => {
   computer({ wsl: 4000, ssh: 4000, agents: 4000, powershell: 4000 });
   await addDesktop(page);
@@ -172,6 +240,8 @@ test('a desktop whose last terminal ended has the page over a bar that opens the
   await bar.press('Escape');
   await expect(page.locator(`${active} .autocomplete-item`)).toHaveCount(0);
   await shoot(page, 'no-terminal');
+  await expect(bar).toBeFocused();
+  expect(await neverReachedByTab(page, `${active} .empty-desktop`)).toEqual([]);
   await bar.fill('Write-Output from-the-bar');
   await bar.press('Enter');
   await expect(page.locator(`${active} .execution-block`).first()).toContainText('from-the-bar', { timeout: 30_000 });
