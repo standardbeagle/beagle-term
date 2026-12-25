@@ -9,7 +9,7 @@ import { backlogStore } from './backlog.svelte';
 import { planShell } from './plan-shell';
 import { tryRequest } from './rpc';
 
-/** Four steps on two hosts, each with its own time (ConnectedHosts.PerHostBudget). */
+/** Longer than the backend gives the whole move (BacklogHostMessageHandler.MoveBudget), so its answer always comes first. */
 const REHOST_TIMEOUT_MS = 80_000;
 const hostText = (hostKey: string) => `on ${hostInText(hostLabelOf(hostKey))}`;
 
