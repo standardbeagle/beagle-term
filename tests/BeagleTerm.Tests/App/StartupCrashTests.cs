@@ -28,6 +28,18 @@ public class StartupCrashTests
     }
 
     [Fact]
+    public void ADatabaseThatCannotBeOpened_SaysWhichFileAndWhatToDo()
+    {
+        var locked = new StoreUnavailableException(StoreFaultCause.Locked, "/data/sessions.db", BeagleTerm.App.WindowStore.What);
+        var e = CrashExplainer.Explain(locked, running: false);
+        Assert.Contains("/data/sessions.db", e.Explanation);
+        Assert.Contains("Close that program", e.Explanation);
+
+        var newer = new StoreUnavailableException(StoreFaultCause.SchemaTooNew, "/data/sessions.db", "x", new SessionStoreSchemaTooNewException(9, 8));
+        Assert.Contains("older than your saved sessions", CrashExplainer.Explain(newer, running: false).Headline);
+    }
+
+    [Fact]
     public void PhotinoWithNothingToShow_IsExplainedAsABrokenInstall()
     {
         // The exact exception every packaged build since the beagle:// scheme threw on start.

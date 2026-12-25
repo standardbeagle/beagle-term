@@ -82,9 +82,12 @@ Returns `{messageId, thread, from, results: [{address, processId, delivered, mod
 after the user's unsent text.
 
 - `mode`: `mailbox` (default) or `typed`.
-- `from`: the sender's own process id or pane id. It must name a live process of this daemon, or the
-  send is refused with `reason: "no-sender"`. Leave it out and the sender is anonymous
-  (`client:<clientId>`), which cannot be replied to.
+- `from`: the sender's own process id or pane id. A caller in a terminal proves which terminal it is
+  with a token BeagleTerm gives that terminal; `bctl` and the MCP server send it. With a token,
+  leaving `from` out sends as that terminal. Except for the user's local window, a `from` that names
+  another terminal is refused with `reason: "not-you"`, and a `from` with no token is refused with
+  `reason: "no-identity"`. Without a
+  token or `from`, the sender is anonymous (`client:<clientId>`) and cannot be replied to.
 - `replyTo`: a message id. The reply joins that message's thread. If `to` is left out, the reply goes
   to the original sender.
 - `thread`: an explicit thread id. It defaults to the replied-to message's thread, else to the new
@@ -95,10 +98,12 @@ after the user's unsent text.
   Not with `interrupt` (`bad-mode`); a `timeoutMs` that is not a positive number is `bad-timeout`.
 - `retryOf`: a message id this same client, or this same terminal, sent earlier. The retry reuses that message's id
   and thread. A recipient whose mailbox already had that id is not sent it twice: `delivered: true, duplicate: true`.
-  This is how the CLI re-sends to recipients that refused on ownership without minting a second id.
+  The CLI and the MCP tools do not re-send by themselves when a recipient is held by another client:
+  the caller names the holder with `--force` (MCP `force`).
 
 Whole-request errors use `InvalidParams` with a `reason`: `bad-text`, `too-large`, `bad-mode`,
-`no-sender`, `no-recipient`, `ambiguous` (`candidates`), `remote-address`, `too-many-recipients`, `starting`.
+`not-you`, `no-identity`, `no-recipient`, `ambiguous` (`candidates`), `remote-address`,
+`too-many-recipients`, `starting`.
 
 **While the daemon takes over the terminals of one that crashed**, some may not have answered yet. They run, so:
 
@@ -228,10 +233,13 @@ Rules for typed delivery:
   a running command. `interrupt: true` overrides this.
 - It is meant for agent TUIs (Claude Code's input box). In a plain shell the line runs as a command,
   and an unrecognised shell reads as `unknown`, so it is refused without `interrupt`.
-- It respects `OwnershipGuard`: a terminal held by another window refuses with `holderClientId`.
-  `force` takes a holder id or an array of them, so naming the holder overrides. The CLI and the MCP
-  tools retry once with `force` set to the refusing holders and `retryOf` set, the same rule
-  `tmux send-keys` follows. The sender named the target, and that is the intent the guard asks for.
+- It respects `OwnershipGuard`: a terminal held by another non-window client refuses with
+  `reason: "held"` and `holderClientId`. A terminal held by the user's window refuses with
+  `reason: "user-held"` and no holder ID.
+  `force` takes a holder id or an array of them, and there is no automatic retry with it: the
+  terminal stays refused until the caller names the holder (`--force <clientId>`, MCP `force`). When
+  the user's window holds it, `force` is `user`, and the user is asked. A sender in the same tmux
+  session as the target, or connected to it by a proven report-to link, can type without `force`.
 - It waits for the user's unfinished line (below), `interrupt` or not.
 - "Delivered" means the bytes reached the PTY, not that anything read them.
 
@@ -288,11 +296,12 @@ With `whenReady` the daemon holds the line instead and types it when the target 
 - **Every guard runs again when it is typed**: the holder rule (the sender's token re-proven, so a sender
   that has exited is related to nothing), the user's Allow for a window-held terminal (asked then, not
   when queued), the draft. A holder that refuses without `force` refuses at once, as it would later.
-- **Its Enter is confirmed.** The line goes in, then Enter on its own 150 ms later (an agent CLI takes a
-  line and Enter in one burst as a paste, and the Enter becomes a newline in its box). After 1.5 s the
-  daemon reads the agent's input box (`ActivityClassifier.InputBoxText`: the rows between the last two
-  horizontal rules). Still holding the line (or a `[Pasted text` placeholder): Enter again, up to 3 more
-  times, then `not-submitted`. Empty, or the agent's busy marker up: `submitted: true`. No box on screen
+- **Its Enter is confirmed.** The line goes in, then Enter on its own once the input box shows the line,
+  at most 300 ms later (an agent CLI takes a line and Enter in one burst as a paste, and the Enter
+  becomes a newline in its box). 1.1 s after that Enter, the daemon reads the agent's input box again
+  (`ActivityClassifier.InputBoxText`: the rows between the last two horizontal rules). Still holding the
+  line (or a `[Pasted text` placeholder): Enter again, up to 3 more times, waiting 1.5, 2 and 3 s,
+  then `not-submitted`. Empty, or the agent's busy marker up: `submitted: true`. No box on screen
   (a shell, a question dialog): typed, `submitted` absent — and no further Enter, since an Enter into
   something the daemon cannot read may answer a question.
 - **Bounded, and never silent.** `timeoutMs` (default 30 min, at most 24 h), 16 held per target, 256 per
@@ -531,20 +540,18 @@ The JSON frame itself is already bounded by `ServerClient.MaxFrameChars`.
 
 ## Trust model
 
-The daemon's socket is per-user (owner-only permissions), so any process of that user can call any
-`msg.*` method. The daemon cannot tell which of its terminals a socket connection came from.
-Consequences:
+The daemon's socket is per-user (owner-only permissions). Each terminal is started with a secret
+token; `bctl` and the MCP server send it, and the daemon maps it to that terminal.
 
-- `from` is a **claim**. The daemon checks that it names a live process and records the true
-  connection beside it (`fromClientId`), but a hostile local process can claim any pane.
-- The CLI never lets a caller choose `from` when it runs inside a BeagleTerm terminal. It always sends
-  `BEAGLE_PROCESS_ID`, else `$TMUX_PANE`, and refuses `--from` there. `--from` and `--as` exist only for
-  a caller outside any terminal. So an honest agent cannot spoof by accident, and the CLI does not offer
-  a way to do it on purpose.
-- Likewise, any process of the user can read any mailbox over raw RPC. Mailboxes are for coordination
-  between your own agents, not a confidentiality boundary.
-- Possible hardening, not built: on Linux, take the connecting pid from `SO_PEERCRED` and walk its
-  parents to the PTY child the daemon spawned. That would turn `from` from a claim into a fact.
+- For callers other than the user's local window, `from` and `as` must match the terminal identified by
+  the caller's token. Naming another terminal returns `not-you`; naming a terminal without a token
+  returns `no-identity`. The user's local window may act for any terminal. The daemon also records the true
+  connection as `fromClientId`.
+- `bctl` passes `--from` and `--as` through, and the daemon decides.
+- Reading a mailbox needs that terminal's token too; the user's window may read any mailbox.
+- Limits: the token is in the process environment, so another process of the same user can read it.
+  Mailboxes are for coordination between your own agents, not a confidentiality boundary against
+  programs of the same user.
 
 ## tmux extension (fake tmux)
 
@@ -570,8 +577,8 @@ The tools are `process_list` (`all_hosts`), `message_send` (`mode`, `to`, `text`
 and `message_ack`. Broadcast is `message_send` with
 `to: "@N"` or `"*"`, not a separate tool. The descriptions tell the agent when to choose `typed`
 (the target reads only its TUI) and when to choose `mailbox` (the default: it does not interrupt and
-survives until read). The MCP server finds its identity from its own environment
-(`BEAGLE_PROCESS_ID` / `TMUX_PANE`), like the CLI.
+survives until read). The MCP server identifies its terminal by the terminal token in its
+environment, like the CLI.
 
 ## Across hosts
 

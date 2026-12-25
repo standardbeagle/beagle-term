@@ -57,7 +57,7 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
     {
         Store = store;
         Runner = runner;
-        Store.Changed = Broadcast;
+        Store.Changed = () => Announcements.Say(Broadcast);
         Runner.Notify = NotifyRun;
         Register("action.register", RpcWork.Plumbing, HandleRegister);
         Register("action.remove", RpcWork.Plumbing, HandleRemove);
@@ -68,6 +68,9 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
     }
 
     internal int SubscriberCountForTest => _subscribers.Count;
+
+    /// <summary>One list at a time: two read together could reach a window with the older one last.</summary>
+    internal Announcements Announcements { get; } = new("actions");
 
     public void CleanupClient(string clientId) => _subscribers.TryRemove(clientId, out _);
 

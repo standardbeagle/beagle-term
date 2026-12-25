@@ -42,9 +42,12 @@ survive GUI reloads and reconnects but not a daemon restart.
   (BEAGLE_PROCESS_ID, `%N`) and never taken from the caller. `emitter` is filled in from the same
   resolution.
 - `kind` is fixed once posted. A different kind needs a new id.
-- `placement`: `panel` (the default), `pinned`, `overlay`, `inline`. The strip above a terminal's
-  output draws `pinned` (collapsed to a line) and `panel`. Overlay and inline placements are not
-  drawn yet. An interview (`app: "beagle-interview/1"`) is the exception, whatever its placement:
+- `placement`: `panel` (the default), `pinned`, `overlay`, `inline`. In a terminal pane, the strip above
+  the output shows `pinned` notes collapsed to a line. `panel` surfaces appear as pane tabs
+  (`PaneTabs`). On hosts that support posts, interviews and other surfaces awaiting an answer appear
+  in the post column regardless of placement; the terminal shows a marker that opens the post. On
+  hosts without post support, the strip shows interview chips. The strip draws `panel` surfaces only where there is no pane around it.
+  Overlay and inline placements are not drawn yet. An interview (`app: "beagle-interview/1"`) is the exception, whatever its placement:
   see Apps below.
 - `state`: `fresh`, `stale` (the emitter is recomputing), `closed` (the owner exited; see below).
 
@@ -395,6 +398,5 @@ simulated, not yet in the window.
 - OSC and terminal-socket carriers, including the socket's token and `beagle-terminal.kdl` entries.
 - Overlay and inline placements, and moving a surface between placements.
 - A `surface` keymap context (action `key`s are shown in tooltips but not bound).
-- Surfaces in agent chats (`/claude`): the strip is drawn for terminals only.
 - E2E on WSL and SSH. A local daemon + `bctl mcp` round trip (post, pin, refuse, ask → press →
   answer) has been run by hand. The frontend is covered by unit tests only.

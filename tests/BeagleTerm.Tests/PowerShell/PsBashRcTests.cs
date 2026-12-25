@@ -44,12 +44,27 @@ public class PsBashRcTests
         using var host = new PowerShellHost(
             "rc-noprofile", environmentVariables: HomeEnv(home), noPsBashProfile: true);
 
-        // Asked of THIS host, not of the environment: a runspace's environment is the process's
-        // (InitialSessionState.EnvironmentVariables writes PSBASH_HOME there too), so a host
-        // another class builds at the same moment, with no PSBASH_HOME of its own, can source
-        // this file and export NOPROFILE_VAR process-wide. That failed this test in every
-        // broad run while it passed alone.
+        // Asked of THIS host, not of the environment: a runspace's environment is the process's,
+        // so another host's exports would show here too.
         Assert.Equal("none", host.PsBashRcSource);
+    }
+
+    /// <summary>
+    /// The injected home is this host's alone. It used to reach the process environment, so every
+    /// host built afterwards without one of its own looked for its rc in this test's folder, and a
+    /// spare host built on one side of the change was thrown away on the other.
+    /// </summary>
+    [Fact]
+    public void TheInjectedHome_IsThisHostsAlone()
+    {
+        using var homeTmp = TestTempDir.Create("psbashrc");
+        File.WriteAllText(Path.Combine(homeTmp.Path, ".psbashrc"), "export OWN_HOME_VAR=yes\n");
+        var others = PowerShellHost.ResolvePsBashRcPath(null);
+
+        using var host = new PowerShellHost("rc-own-home", environmentVariables: HomeEnv(homeTmp.Path));
+
+        Assert.Equal("yes", host.GetEnvironmentVariables()["OWN_HOME_VAR"]);
+        Assert.Equal(others, PowerShellHost.ResolvePsBashRcPath(null));
     }
 
     [Fact]

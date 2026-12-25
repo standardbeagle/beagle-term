@@ -53,6 +53,10 @@ import { hostLinks } from './host-links.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 
+function procsOf(desktopId: string): DesktopProcess[] {
+  return desktopStore.desktops.find((d) => d.id === desktopId)?.processes ?? [];
+}
+
 function foregroundProcess(): DesktopProcess | null {
   const desktop = desktopStore.desktops[0];
   if (!desktop?.foregroundProcessId) return null;
@@ -230,10 +234,6 @@ describe('killProcess names what it ends', () => {
       ]
     }));
   });
-
-  function procsOf(desktopId: string): DesktopProcess[] {
-    return desktopStore.desktops.find((d) => d.id === desktopId)?.processes ?? [];
-  }
 
   /** Facts a spawn or session reply would have recorded on the process (vitest's server build keeps plain objects). */
   function patch(desktopId: string, processId: string, fields: Partial<DesktopProcess>) {
@@ -448,6 +448,30 @@ describe('a pending connection that completes after it was cancelled', () => {
     expect(mockDisconnect).not.toHaveBeenCalled();
   });
 
+  it.each(['local', 'remote'])('a %s shell moved to another desktop while it connects gets its session there', async (where) => {
+    if (where === 'local') desktopStore.createPowerShellProcess('d1');
+    else desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+    const { id } = procsOf('d1').at(-1)!;
+    expect(desktopStore.moveProcess(id, 'd2')).toBe(true);
+
+    resolveConnect({ sessionManagerId: 'sm-moved' });
+    await settle();
+
+    expect(mockDisconnect).not.toHaveBeenCalled();
+    expect(procsOf('d2').find((p) => p.id === id)).toMatchObject({ sessionManagerId: 'sm-moved', connectionStatus: undefined });
+  });
+
+  it.each(['local', 'remote'])('a %s shell another window moves to a desktop that is no tab here while it connects runs on', async (where) => {
+    if (where === 'local') desktopStore.createPowerShellProcess('d1');
+    else desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+    desktopStore.remote.leaveProcess(procsOf('d1').at(-1)!.id);
+
+    resolveConnect({ sessionManagerId: 'sm-moved' });
+    await settle();
+
+    expect(mockDisconnect).not.toHaveBeenCalled();
+  });
+
   it('disconnects a local manager whose desktop was closed while it connected', async () => {
     desktopStore.createPowerShellProcess('d2');
     desktopStore.closeDesktop('d2');
@@ -541,6 +565,58 @@ describe('a pending connection that completes after it was cancelled', () => {
  * else could tell that no session was coming, so a launcher command queued against the tab
  * (App.svelte `pendingLaunches`, which reads `restoreStatus.connectFailure`) waited for good.
  */
+// Its tab closed and opened again while the first connect is out: the tab comes back cold, and connects again.
+describe("a new shell's first connect, overtaken by the reopened tab's", () => {
+  const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
+  const emit = (type: string, payload: unknown) => handlers.get(type)?.forEach((h) => h(payload));
+
+  it.each([
+    ['local', 'before'], ['local', 'after'], ['remote', 'before'], ['remote', 'after']
+  ])('a %s one that fails %s the other lands leaves the tab and says nothing', async (where, when) => {
+    handlers.clear();
+    mockSend.mockClear();
+    restoreStatus.reset();
+    const connects: Array<{ land: () => void; fail: () => void }> = [];
+    mockCreateSessionManager.mockReset();
+    mockCreateSessionManager.mockImplementation(() => new Promise((resolve, reject) => {
+      connects.push({ land: () => resolve({ sessionManagerId: 'sm-1' }), fail: () => reject(new Error('host unreachable')) });
+    }));
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    emit('desktop:restored', { desktops: [{ id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, processes: [] }] });
+    if (where === 'local') desktopStore.createPowerShellProcess('d1');
+    else desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+    const { id } = desktopStore.desktops[0].processes[0];
+    desktopStore.createDesktop('Other');
+    desktopStore.closeDesktop('d1');
+    desktopStore.reattachDesktop('d1');
+    const asked = mockSend.mock.calls.find((c) => c[0] === 'desktop:reattach')![1] as { correlationId: string };
+    emit('desktop:reattached', {
+      id: 'd1', correlationId: asked.correlationId,
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, foregroundProcessId: id, attachments: [],
+        processes: [{
+          id, name: 'shell', type: 'powershell', state: 'running', isForeground: true,
+          ...(where === 'local' ? { sourceKind: 'local' } : { sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu' })
+        }]
+      }]
+    });
+    await settle();
+    expect(connects, 'the new tab and the reopened one both connect').toHaveLength(2);
+
+    if (when === 'before') connects[0].fail();
+    await settle();
+    connects[1].land();
+    await settle();
+    if (when === 'after') connects[0].fail();
+    await settle();
+
+    expect(restoreStatus.connectFailure(id)).toBeUndefined();
+    const shell = desktopStore.desktops.find((d) => d.id === 'd1')?.processes[0];
+    expect(shell).toMatchObject({ id, sessionManagerId: 'sm-1', connectionStatus: undefined });
+  });
+});
+
 describe('createAndConnectProcess records a failed connect', () => {
   beforeEach(() => {
     handlers.clear();
