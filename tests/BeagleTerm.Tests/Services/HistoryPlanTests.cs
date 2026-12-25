@@ -43,5 +43,20 @@ public sealed class HistoryPlanTests
         Assert.Equal(expected, new HistoryPlan(
             [.. Words(steps).Select(s => (IReadOnlyList<string>)s.Split('+'))], Words(dropped)).ChangesNothing(["a", "b"]));
 
+    [Fact]
+    public void AMessage_StaysWithItsCommit_AndGoesWhenThatLeftTheBranch()
+    {
+        var plan = new HistoryPlan([["b", "a"]], ["c"], [new("a", "A"), new("b", "B"), new("c", "C"), new("x", "X")]);
+
+        Assert.Equal(["a", "b", "c"], plan.For(["a", "b", "c", "d"]).Messages.Select(m => m.Hash));
+    }
+
+    [Fact]
+    public void ANewMessage_IsAChange_UnlessItsCommitIsGone()
+    {
+        Assert.False(new HistoryPlan([["a"]], [], [new("a", "A")]).ChangesNothing(["a"]));
+        Assert.True(new HistoryPlan([["a"]], [], [new("x", "X")]).ChangesNothing(["a"]));
+    }
+
     private static string[] Words(string text) => text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 }
