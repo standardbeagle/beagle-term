@@ -60,7 +60,8 @@ internal sealed class ConversationFollow : IDisposable
         _posts = posts;
         _time = time ?? TimeProvider.System;
         _rows.Load();
-        _mail.Keeps = AwaitsResume;
+        _mail.Keeps = pid => AwaitsResume(pid) && _rows.Get(pid) is { Known: true };
+        _mail.KeepsUsers = AwaitsResume;
         _mail.HeldReleased = () => Schedule();
     }
 

@@ -484,8 +484,9 @@ not heard, and questions still open (`ConversationFollow`, table `agent_conversa
   resumes the conversation. An open question can still be answered (`awaitsResume` on the post), and a reply to a notice is
   kept. A message from another process to the ended one is refused (`exited`), as before.
 - **An agent whose conversation is not known** (it reported no id) leaves its open questions open too, for the same 90 days. The
-  user can answer them; the answer stands on the card, and no other terminal is given it. The process is the terminal: while its
-  shell still runs, the next agent started there reads what the one before it asked and was answered, as it reads its mail.
+  user can answer them; the answer stands on the card, and no other terminal is given it. Mail from others is not kept for it:
+  they are told that it was not read. The process is the terminal: while its shell still runs, the next agent started there reads
+  what the one before it asked and was answered, as it reads its mail.
 - **Who asked decides, not how.** A question with a summary is a notice, and one with only a title and options is a round of the
   open question protocol. Either way it is the agent's when the agent asked it, also through a shell it ran `bctl` in, and it
   waits for the conversation (`Post.OfAgent`).

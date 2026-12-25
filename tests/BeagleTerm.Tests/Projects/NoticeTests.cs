@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
@@ -239,8 +238,8 @@ public sealed class NoticeTests : IDisposable
     {
         using var cts = TestTimeouts.HangToken();
         var field = typeof(PostRpcHandler).GetField("_waiters", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-        var waiters = (ConcurrentDictionary<string, List<TaskCompletionSource<Post>>>)field.GetValue(rig.Handler)!;
-        while (!(waiters.TryGetValue(id, out var l) && l.Count > 0)) await Task.Delay(10, cts.Token);
+        var waiters = (System.Collections.IDictionary)field.GetValue(rig.Handler)!;
+        while (waiters[id] is not System.Collections.ICollection { Count: > 0 }) await Task.Delay(10, cts.Token);
     }
 
     [Fact]

@@ -400,8 +400,9 @@ public sealed class ConversationFollowTests : IDisposable
         Assert.Equal([true, false], told);
     }
 
+    /// <summary>Nobody can resume it, so what others sent it is over and they are told; the user can still answer what it asked.</summary>
     [Fact]
-    public async Task TheQuestionOfAProcessWithNoKnownConversation_EndsWithIt_AndItsMailIsGone()
+    public async Task TheQuestionOfAProcessWithNoKnownConversation_StaysAnswerable_AndItsMailIsGone()
     {
         var rig = Daemon();
         await StartAsync(rig, "old"); // a bare `claude`: the daemon does not know which conversation it runs
@@ -409,8 +410,9 @@ public sealed class ConversationFollowTests : IDisposable
         await SendAsync(rig, "old", "one");
         await rig.EndAsync(P("old"));
 
-        Assert.True((await AnswerAsync(rig, post)).TryGetProperty("error", out _));
         Assert.Null(Notice(rig));
+        Assert.True(PostStore.StillWaits(rig.Posts.Store.Get(post)!));
+        Assert.Equal((false, true), (rig.Messages.Mailboxes.Keeps(P("old")), rig.Messages.Mailboxes.KeepsUsers(P("old"))));
         // Held only until its sender has been told.
         var until = DateTime.UtcNow + TestTimeouts.Hang;
         while (rig.Messages.Mailboxes.HeldCount > 0)
@@ -418,6 +420,8 @@ public sealed class ConversationFollowTests : IDisposable
             Assert.True(DateTime.UtcNow < until, "its mail is still held");
             await Task.Delay(10);
         }
+        Result(await AnswerAsync(rig, post));
+        Assert.NotNull(rig.Posts.Store.Get(post)!.Answer);
     }
 
     /// <summary>
