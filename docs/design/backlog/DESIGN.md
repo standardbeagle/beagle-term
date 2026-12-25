@@ -493,6 +493,9 @@ The agent's first prompt ends with a note naming its task and saying that Beagle
 on the task or change its status through its own worktrack connection, and does not claim it a second time.
 
 The lifecycle is modelled in `tests/Statewalk/models/checked/backlog-tracker-lease.kdl`.
+A lease is given back once, although a run's exit, the renewal pass and the user's removal can each ask for it
+([backlog-lease-end-race](../../states/backlog-lease-end-race.md)): a removal asks in the step that takes the item out, and
+everybody else looks at the item again first, so an item that is gone, or was started again meanwhile, is left alone.
 
 ### 8.3 Linear (researched 2026-12-08: linear.app/developers, pages undated)
 
