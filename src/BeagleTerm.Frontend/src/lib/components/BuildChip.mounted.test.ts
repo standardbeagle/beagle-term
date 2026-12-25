@@ -118,6 +118,16 @@ describe('BuildChip', () => {
     expect(panel()).toBeNull();
   });
 
+  it('shows a development build as one, with no update to act on', async () => {
+    h.reply = { ...reply, app: { ...reply.app, commitDate: new Date().toISOString(), channel: 'development' } };
+    h.update = { phase: 'disabled', currentVersion: '1.4.1' };
+    const chip = await render();
+    chip.click(); flushSync(); await tick();
+    expect(panel()!.querySelector('[data-testid="build-channel"]')?.textContent).toMatch(/^Development build, today /);
+    expect(panel()!.querySelector('[data-testid="build-update"]')?.textContent).toContain('Follows development by itself');
+    expect(panel()!.querySelector('[data-testid="build-update"] .act')).toBeNull();
+  });
+
   it('does not list another build\'s changes as this one\'s', async () => {
     h.reply = { ...reply, deploy: { ...reply.deploy, describesRunning: false, deployedCommit: 'ea1e9f3ca8b6' } };
     const chip = await render();

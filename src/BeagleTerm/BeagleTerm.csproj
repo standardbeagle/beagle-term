@@ -12,6 +12,12 @@
     <ApplicationIcon>beagle-term.ico</ApplicationIcon>
   </PropertyGroup>
 
+  <!-- What kind of build this is, for the window alone (BuildInfo.Channel): scripts/push-windows.sh says "development", and a
+       public release says nothing. Not in Directory.Build.props: it would change the session server payload's hash. -->
+  <ItemGroup Condition="'$(BEAGLE_BUILD_CHANNEL)' != ''">
+    <AssemblyMetadata Include="BeagleBuildChannel" Value="$(BEAGLE_BUILD_CHANNEL)" />
+  </ItemGroup>
+
   <!-- The statewalk driver (tests/Statewalk) hosts the connection manager in-process: it needs neither the page nor
        the session server payloads. -->
   <PropertyGroup Condition="'$(Configuration)' == 'Statewalk'">
