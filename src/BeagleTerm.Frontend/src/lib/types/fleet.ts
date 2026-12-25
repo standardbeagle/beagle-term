@@ -482,7 +482,7 @@ export interface FleetRunHostStats {
   total: FleetRunDay;
 }
 
-export type FleetRunTrendVerdict = 'more-efficient' | 'less-efficient' | 'mixed' | 'steady' | 'not-enough-data';
+export type FleetRunTrendVerdict = 'more-efficient' | 'less-efficient' | 'mixed' | 'steady' | 'not-comparable' | 'not-enough-data';
 
 export interface FleetRunTrend {
   verdict: FleetRunTrendVerdict | string;
