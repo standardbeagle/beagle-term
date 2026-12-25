@@ -38,7 +38,8 @@ vi.mock('./messages', () => ({
 }));
 const emit = (type: string) => { for (const h of [...(heard.get(type) ?? [])]) h({}); };
 
-const { PLAN_CHANGED_MS, PLAN_POLL_MS, PLAN_READING_MS, projectPlanStore: store } = await import('./project-plan.svelte');
+const { PLAN_POLL_MS, projectPlanStore: store } = await import('./project-plan.svelte');
+const { PLAN_CHANGED_MS, PLAN_READING_MS } = await import('./plan-source.svelte');
 const { planView } = await import('./plan-view.svelte');
 const { pageVisibility } = await import('./page-visibility.svelte');
 
@@ -89,6 +90,17 @@ describe('asking', () => {
     emit('backlog:state');
     await vi.advanceTimersByTimeAsync(PLAN_POLL_MS.backlog);
     expect(times('plan:backlog')).toBe(4);
+  });
+
+  it('reads the pieces soon after a goal changed, which each of them names', async () => {
+    const stop = store.startWork(ORCHARD);
+    await settle();
+    const [overviews, works] = [times('plan:overview'), times('plan:work')];
+    emit('goal:changed');
+    await vi.advanceTimersByTimeAsync(PLAN_CHANGED_MS);
+    expect(times('plan:overview')).toBe(overviews + 1);
+    expect(times('plan:work')).toBeGreaterThan(works);
+    stop();
   });
 
   it('asks nothing of a window nobody can see, and at once when it is seen again', async () => {
