@@ -1083,7 +1083,7 @@ internal sealed partial class BacklogService : IDisposable
 
     internal sealed record AddRequest(string Project, string ProjectName, string Agent, string Prompt, string? Title, string? Cwd,
         string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source, bool Held = false,
-        bool HeldByUser = false, IReadOnlyList<PlanReply>? Answers = null);
+        bool HeldByUser = false, IReadOnlyList<PlanReply>? Answers = null, string? MovedBy = null);
 
     /// <summary>Queues an item at the end of its project's priority band.</summary>
     public (Outcome Outcome, BacklogItem? Item) Add(AddRequest r) => Add(r, null);
@@ -1097,6 +1097,7 @@ internal sealed partial class BacklogService : IDisposable
             var items = _store.List();
             if (refuse?.Invoke(items) is { } why) return (why, null);
             if (items.Count(i => i.IsWaiting) >= MaxQueued) return (Outcome.Full, null);
+            var now = Now;
             item = new BacklogItem
             {
                 Id = NewId(),
@@ -1111,10 +1112,11 @@ internal sealed partial class BacklogService : IDisposable
                 Estimate = r.Estimate,
                 Desktop = r.Desktop,
                 Source = r.Source,
-                CreatedAt = Now,
+                CreatedAt = now,
                 State = NewState,
-                HeldAt = r.Held ? Now : null,
+                HeldAt = r.Held ? now : null,
                 HeldByUser = r.Held && r.HeldByUser,
+                Arrival = r.MovedBy is { } move ? new BacklogArrival(move, now) : null,
                 PlanAnswers = r.Answers is { Count: > 0 } ? r.Answers : null,
             };
             if (!_store.Commit(put: [item])) return (Outcome.NotSaved, null);
@@ -1126,10 +1128,14 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary><c>NotSaved</c>: the file did not take the change, so it was not made (<see cref="NotSavedText"/> says why).</summary>
-    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady, AsksUser, UsersHold, AtWork, NotMoving, Edited }
+    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady, AsksUser, UsersHold, AtWork, NotMoving, Edited, Late, Moving, Linked }
 
     /// <param name="ifHeld">Only one that is still held back: a copy the user has let go on may be all there is of it.</param>
-    /// <param name="move">Only while it is held back for this move, and still the task the move read: <c>Edited</c> when it is not.</param>
+    /// <param name="move">
+    /// Only while it is held back for this move, and still the task the move read: <c>Edited</c> when it is not. Or the copy this move
+    /// brought. <c>Late</c>: the request comes after the move's time, and the user may have acted on what they saw since.
+    /// Without it, <c>Moving</c>: a copy whose original may still be taken out on its host is not removed, or the task would be lost.
+    /// </param>
     public Outcome Remove(string id, bool ifHeld = false, string? move = null)
     {
         BacklogItem item;
@@ -1142,8 +1148,16 @@ internal sealed partial class BacklogService : IDisposable
             if (found.State == BacklogStates.Starting) return Outcome.Busy;
             if ((ifHeld || move is not null) && !found.IsWaiting) return Outcome.NotQueued;
             if (ifHeld && found.HeldAt is null) return Outcome.NotQueued;
-            if (move is not null && found.Move?.By != move) return Outcome.NotMoving;
-            if (move is not null && found.Move!.Edited) return Outcome.Edited;
+            var copy = found.Arrival is { } came && came.By == move;
+            if (!copy && found.Arrival is { } arrival && IsWithin(arrival.At, BacklogArrival.Stays)) return Outcome.Moving;
+            if (copy && !IsWithin(found.Arrival!.At, BacklogMove.Lasts)) return Outcome.Late;
+            if (move is not null && !copy)
+            {
+                if (found.Move is not { } held || held.By != move) return Outcome.NotMoving;
+                if (held.Edited) return Outcome.Edited;
+                if (held.At is not { } at || !IsWithin(at, BacklogMove.Lasts)) return Outcome.Late;
+                if (IsLinked(found)) return Outcome.Linked;
+            }
             // Only the item says which files its agent is changing: without it, another could become ready beside it.
             if (PlansFirst && found.State == BacklogStates.Running) return Outcome.AtWork;
             item = found;

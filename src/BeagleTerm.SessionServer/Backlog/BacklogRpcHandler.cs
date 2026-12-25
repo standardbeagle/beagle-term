@@ -324,7 +324,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             answers = [.. pairs.Select(p => new PlanReply(p.First, p.Second))];
         }
         var (outcome, item) = Service.Add(new BacklogService.AddRequest(entry.Key, entry.Name, agent, prompt, title, cwd, priority, estimate, desktop,
-            source ?? new BacklogSource("client", null, null), held, client.IsWindow && !agentsHold, answers));
+            source ?? new BacklogSource("client", null, null), held, client.IsWindow && !agentsHold, answers,
+            moved ? Clean(request.GetStringParam("move"), MaxIdChars) : null));
         if (outcome == BacklogService.Outcome.NotSaved)
         {
             await RefuseOutcomeAsync(client, request, outcome, ct);
@@ -580,6 +581,9 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             BacklogService.Outcome.UsersHold => RefuseAsync(client, request, "The user put it back, and lets it go on in the window", "held", ct),
             BacklogService.Outcome.AtWork => RefuseAsync(client, request, "Its agent is at work, and the backlog must know which files it changes. End its terminal first", "at-work", ct),
             BacklogService.Outcome.Edited => RefuseAsync(client, request, "It was changed while it was being moved", "edited", ct),
+            BacklogService.Outcome.Late => RefuseAsync(client, request, "The move took too long", "late", ct),
+            BacklogService.Outcome.Moving => RefuseAsync(client, request, "It is just coming from another host. Try again in a minute", "moving", ct),
+            BacklogService.Outcome.Linked => RefuseAsync(client, request, "It waits for another item of this host, or another one waits for it, so it can't go alone", "linked", ct),
             BacklogService.Outcome.NotMoving => RefuseAsync(client, request, "Somebody changed it while it was being moved", "not-moving", ct),
             BacklogService.Outcome.NotSaved => RefuseAsync(client, request, $"{Service.NotSavedText}. Nothing was changed", "not-saved", ct),
             _ => RefuseAsync(client, request, "That item has already started", "not-queued", ct),

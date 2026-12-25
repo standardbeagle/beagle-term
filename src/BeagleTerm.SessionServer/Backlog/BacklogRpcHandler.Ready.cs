@@ -22,7 +22,7 @@ internal sealed partial class BacklogRpcHandler
             asked = i.PlanAskedAt is not null,
             problem = i.PlanProblem,
             startAsked = i.StartAskedAt is not null,
-            why = why is { Why: { } code } ? new { code, itemId = why.ItemId, about = why.About, text = WhyText(why) } : null,
+            why = why is { Why: { } code } ? new { code, itemId = why.ItemId, about = why.About, text = code == NotReady.Held ? HeldText(i) : WhyText(why) } : null,
             plan = i.Plan is { } p ? new
             {
                 summary = p.Summary,
@@ -52,6 +52,12 @@ internal sealed partial class BacklogRpcHandler
         tries = u.Tries, seconds = Math.Round(u.Seconds), inputTokens = u.InputTokens, cachedTokens = u.CachedTokens, outputTokens = u.OutputTokens, listCostUsd = u.ListCostUsd,
     };
 
+    /// <summary>One held back by a move that was cut short may be on two hosts, and only the user can say which of them goes on.</summary>
+    private static string HeldText(BacklogItem i) =>
+        i.Move is not null ? "It is being moved to another host. If that was cut short, it may be listed there too: let only one go on, then remove the other"
+        : i.Arrival is { } came && came.At == i.HeldAt ? "It came from another host, and waits until you let it go on. If it is still listed there too, let only one go on, then remove the other"
+        : "You put it back; it waits until you let it go on";
+
     /// <summary>One sentence every client shows as it is.</summary>
     private string WhyText(ReadyVerdict why)
     {
@@ -59,7 +65,6 @@ internal sealed partial class BacklogRpcHandler
         return why.Why switch
         {
             NotReady.NoPlan => "No plan yet",
-            NotReady.Held => "You put it back; it waits until you let it go on",
             NotReady.PlannedAgain => "Its plan is written again",
             NotReady.Question => "The plan has a question for you",
             NotReady.CodeChanged => $"The code it was planned for changed: {why.About}",
