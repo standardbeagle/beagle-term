@@ -22,7 +22,7 @@
   import StateRing from '$lib/components/StateRing.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { acceptedWord, answerSummary, awaitsWord, choicesWhileWriting, closedWord, initialChoices, OWN_WORDS, OWN_WORDS_ALONE, surfaceAnswerActions, takesOwnWords, unsentWord } from '$lib/utils/post-answer';
+  import { acceptedWord, answerSummary, awaitsWord, choicesWhileWriting, closedWord, initialChoices, OWN_WORDS, OWN_WORDS_ALONE, surfaceAnswerActions, takesOwnWords, textOf, unsentWord } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
   import { noStatusWord } from '$lib/utils/activity-why';
   import { HOLD_MS } from '$lib/utils/question-hold.svelte';
@@ -167,7 +167,7 @@
   const markdown = $derived.by(() => {
     if (!post) return '';
     const fromSurface = post.surface?.data && typeof post.surface.data.markdown === 'string' ? post.surface.data.markdown : '';
-    return fromSurface || post.body || '';
+    return fromSurface || textOf(post) || '';
   });
 
   // --- a consent card ---------------------------------------------------------------------------

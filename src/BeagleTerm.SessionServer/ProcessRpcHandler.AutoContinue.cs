@@ -46,6 +46,15 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     internal Shutdown.ShutdownLedger? Ledger { get; set; }
 
+    /// <summary>What ran when a daemon went without a word (<see cref="Shutdown.RestartRecord"/>). The ledger's word comes first.</summary>
+    internal Shutdown.RestartRecord? RestartRecord { get; set; }
+
+    /// <summary>A terminal opened, went or moved to another folder. Called on the output path: it only sets a write going.</summary>
+    internal Action? RestartFactsChanged { get; set; }
+
+    /// <summary>The user closed this terminal or chat, running or lost: nothing is kept of it.</summary>
+    internal Action<string>? ClosedByUser { get; set; }
+
     /// <summary>The words typed into an agent a replace (or a stop) cut off, once it is back at its prompt.</summary>
     internal static string ContinueText(string action) => action switch
     {
@@ -70,8 +79,14 @@ internal sealed partial class ProcessRpcHandler
     /// send to continue: a pipe has no prompt for the daemon to type at, so its window sends it (<see cref="ContinueFor"/>).
     /// A line that resumes an agent in the shell stays recorded, under <paramref name="heldBy"/>, until it is typed.
     /// </summary>
-    internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf, bool autoContinueOff = false, string? heldBy = null, bool heldByShell = false) =>
-        continueOf is null ? null : WithholdWhenOff(Ledger?.Take(continueOf, heldBy, autoContinueOff, heldByShell), autoContinueOff);
+    internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf, bool autoContinueOff = false, string? heldBy = null, bool heldByShell = false)
+    {
+        if (continueOf is null) return null;
+        var decision = Ledger?.Take(continueOf, heldBy, autoContinueOff, heldByShell);
+        // Whichever of the two answered, the terminal is back: the other must not answer for it later.
+        RestartRecord?.Forget(continueOf);
+        return WithholdWhenOff(decision, autoContinueOff);
+    }
 
     /// <summary>
     /// What the first start of a cut-off terminal asked for, on the run that takes its place, whoever starts it: that it may be

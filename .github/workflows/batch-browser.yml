@@ -56,7 +56,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # It asks for the same runners. Waiting is over once it has one, or needs none. One request a minute, 20 at most.
+          # It asks for the same runners when the variable MERGE_BATCH_LINUX is `own`. Waiting is over once it has
+          # one, or needs none. One request a minute, 20 at most.
           run=
           for _ in $(seq 20); do
             sleep 60
