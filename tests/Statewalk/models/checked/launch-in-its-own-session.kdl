@@ -1,0 +1,95 @@
+// A line that opens a terminal (/x, /tile, /task, a status item, Restart) and the session it was typed in (PsRpcHandler
+// `ResolveSessionManagerAsync`, PtyMessageHandler `pty:resolveLaunch`, stores/launch.ts).
+//
+// What a line runs depends on the session's own aliases, functions and variables, so its host is asked first. The session can be
+// gone by then: the server was restarted or replaced. The daemon used to answer from another session of the same window, or from a
+// fresh one, and the window started that. It refuses now; the window connects the tab again and asks the new session, once, or
+// says that the command was not started.
+//
+// Safety: what is started is what the line's own session, or the one its tab connected to, made of it
+// (`started-as-its-own-session-reads-it`), and every line ends (`statewalk check` reports a deadlock when nothing can end it).
+//
+// Not here: a host that holds the session and cannot expand the line (an older daemon, a line only a shell can read, no reply):
+// the typed words are started then, by design. A plain command sent again after the reconnect is resend-after-reconnect.
+// Unprotected variants: unprotected/launch-in-its-own-session.kdl answers from another session;
+// unprotected/launch-in-its-own-session-typed-words.kdl starts the typed words.
+// Checked only: PsSessionNotFoundTests, PsOwnershipTests, PtyResolveLaunchSessionEndedTests and launch.test.ts hold each step.
+model "launch-in-its-own-session"
+
+actor "user" role="user"
+actor "window" role="window"
+actor "daemon" role="daemon"
+
+machine "Session" {
+    state "Held" initial=#true terminal=#true observe="the daemon holds the session the line was typed in"
+    state "Ended" terminal=#true observe="Session manager not found"
+    state "New" terminal=#true observe="the tab is connected again, under its own key"
+    instance "session"
+
+    action "ends" environment=#true description="the server is restarted or replaced, or the session is closed" {
+        move from="Held" to="Ended"
+        move from="New" to="Ended"
+        roles "daemon"
+    }
+    action "connects" description="the window connects the tab the line was typed in" {
+        move from="Ended" to="New"
+        roles "window"
+        requires "line is Waiting"
+    }
+}
+
+machine "Answer" {
+    state "None" initial=#true terminal=#true observe="nobody has said what the line runs"
+    state "Own" terminal=#true observe="the argv its own session gave"
+    state "Other" terminal=#true observe="the argv another session gave"
+    instance "answer"
+
+    action "answers" description="the session the request names expands the line" {
+        move from="None" to="Own"
+        roles "daemon"
+        requires "(line is Asking and session is Held) or (line is AskingAgain and session is New)"
+    }
+}
+
+machine "Line" {
+    state "Asking" initial=#true observe="pty:resolveLaunch is out"
+    state "Waiting" observe="the host said that the session has ended; the tab is connecting"
+    state "AskingAgain" observe="pty:resolveLaunch is out for the new session"
+    state "Started" terminal=#true observe="a terminal runs the argv"
+    state "NotStarted" terminal=#true observe="Not started: the session this was typed in has ended"
+    state "Dropped" terminal=#true observe="the tab was closed"
+    instance "line"
+
+    action "waits" description="the refusal names the session: the window connects the tab again" {
+        move from="Asking" to="Waiting"
+        roles "window"
+        requires "session is Ended and answer is None"
+    }
+    action "asksAgain" description="on the session the tab got" {
+        move from="Waiting" to="AskingAgain"
+        roles "window"
+        requires "session is New"
+    }
+    action "saysSo" environment=#true description="the tab could not be connected" {
+        move from="Waiting" to="NotStarted"
+        roles "window"
+        requires "session is Ended"
+    }
+    action "saysSoAgain" description="the new session has ended too: asked once more only" {
+        move from="AskingAgain" to="NotStarted"
+        roles "window"
+        requires "session is Ended and answer is None"
+    }
+    action "starts" {
+        move from="Asking" to="Started"
+        move from="AskingAgain" to="Started"
+        roles "window"
+        requires "not (answer is None)"
+    }
+    action "closesTheTab" {
+        move from="Waiting" to="Dropped"
+        roles "user"
+    }
+}
+
+invariant "started-as-its-own-session-reads-it" "line is Started => answer is Own"
