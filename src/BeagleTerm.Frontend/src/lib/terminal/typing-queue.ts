@@ -215,11 +215,17 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     return true;
   }
 
+  /** The user is asked, once they are done with what they are changing. */
+  function question(reason: AskWhy) {
+    if (why === 'editing') whyBefore ??= reason;
+    else why ??= reason;
+  }
+
   function keep(piece: Piece) {
     // Once one is refused, all that follow are: a line with a hole in it is another line.
     if (refused > 0 || waitingLength + piece.data.length > MAX_WAITING) {
       refused += count(piece.data);
-      why ??= 'full';
+      question('full');
       return;
     }
     // A field emptied while it is changed still stands for what waited.
@@ -228,8 +234,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
       wasAway = !linkUp;
     } else if (meantFor !== null && place !== null && place !== meantFor) {
       // Typed at another program than what waits already, and all of it goes to one: the user says which.
-      if (why === 'editing') whyBefore ??= 'elsewhere';
-      else why ??= 'elsewhere';
+      question('elsewhere');
     }
     waiting.push(piece);
     waitingLength += piece.data.length;
@@ -371,6 +376,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   /** The program hides what is typed. What was typed before that was known may be its password. */
   function hides() {
     shows = 'hidden';
+    refill();
     for (const p of [...pending(), ...asItWas]) [p.secret, p.open, p.asked] = [true, false, false];
     thrown = [];
     if (why !== 'editing' || ![...waiting, ...asItWas].some((p) => p.secret)) return;
@@ -467,7 +473,9 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     if (sent.length && !numbered) return giveUp('unknown', true);
     for (const s of sent) {
       const old = deps.now() - s.pieces[0].at >= ASK_AFTER_MS;
-      if (!putAgain(s, old ? NOWHERE : (s.guard ?? s.place ?? NOWHERE))) return;
+      // It keeps that name if it overtakes another now and has to go once more.
+      s.guard = old ? NOWHERE : (s.guard ?? s.place ?? NOWHERE);
+      if (!putAgain(s, s.guard)) return;
     }
     pump();
   }
@@ -497,6 +505,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
 
   /** Throws away what is still here; what is on its way cannot be called back. A second one with nothing here keeps the first's. */
   function discard(): void {
+    refill();
     if (waiting.length) thrown = waiting.filter((p) => !p.secret);
     setWaiting([]);
     why = null;
@@ -506,6 +515,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
 
   /** The text thrown away last, once, in front of what was typed since. Nothing of it goes out without the user. False: no room. */
   function bringBack(): boolean {
+    refill();
     if (!thrown.length || waitingLength + textOf(thrown).length > MAX_WAITING) return false;
     setWaiting([...thrown, ...waiting]);
     thrown = [];

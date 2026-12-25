@@ -693,15 +693,78 @@ describe('typing queue', () => {
     expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'elsewhere', waiting: 1 });
   });
 
-  it('an edit that ends by itself keeps the text the user had emptied', () => {
+  describe('an edit that ends by itself keeps the text the user had emptied', () => {
+    const emptied = () => {
+      const t = rig();
+      t.rest();
+      t.queue.type('x');
+      t.drop();
+      t.queue.type('abc');
+      t.queue.edit();
+      t.queue.drafted('');
+      return t;
+    };
+    it('its program ends', () => {
+      const t = emptied();
+      t.queue.programEnded();
+      expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'ended', waiting: 4 });
+    });
+    it('what was on its way is given up', () => {
+      const t = emptied();
+      t.back();
+      t.queue.refusedBy(t.sent.at(-1)!.typed, 'delivery-uncertain');
+      expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'unknown', waiting: 4 });
+    });
+    it('its program hides what is typed', () => {
+      const t = emptied();
+      t.queue.standsAt({ shows: 'hidden', place: 'password' });
+      expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'elsewhere', waiting: 3 });
+    });
+    it('Ctrl+C throws it away, and Undo brings it back', () => {
+      const t = emptied();
+      t.queue.type('\x03');
+      expect(t.queue.view().thrown).toBe(3);
+      expect(t.queue.bringBack()).toBe(true);
+      expect(t.queue.view()).toMatchObject({ why: 'broughtBack', waiting: 4 });
+    });
+  });
+
+  it('too much typed while the text is being changed: asks once the user is done with it', () => {
     const t = rig();
     t.rest();
     t.drop();
+    t.queue.type('ab');
+    t.queue.edit();
+    t.queue.type('x'.repeat(MAX_WAITING));
+    t.queue.edited('abc');
+    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'full', waiting: 3, refused: MAX_WAITING });
+  });
+
+  it('letters the user asked for are not shown again by themselves after another window had the terminal', () => {
+    const t = rig();
+    t.drop();
     t.queue.type('abc');
+    t.queue.ask(true);
+    expect(t.queue.view().asked).toEqual([{ text: 'abc' }]);
     t.queue.edit();
     t.queue.drafted('');
-    t.queue.programEnded();
-    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'ended', waiting: 3 });
+    t.queue.unheld();
+    t.queue.heldAgain();
+    expect(t.queue.view()).toMatchObject({ asked: null, pieces: [{ hidden: 3 }] });
+  });
+
+  it('a key sent again after a lost link that overtakes another keeps the name of its program', () => {
+    const t = rig();
+    t.rest();
+    t.queue.type('a');
+    t.queue.type('b');
+    t.drop();
+    t.back();
+    const [a, b] = t.sent.slice(-2).map((s) => s.typed);
+    t.queue.refusedBy(b, 'typed-gap', 0);
+    t.queue.answered({ run: a.run, through: a.seq, shows: 'shown', place: 'shell' });
+    expect(t.sent.at(-1)).toMatchObject({ data: 'b', typed: { again: true, place: 'shell' } });
+    expect(t.sent).toHaveLength(5);
   });
 
   it('a late refusal of a run that was given up says nothing about the keys since', () => {
