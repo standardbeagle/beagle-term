@@ -197,6 +197,63 @@ public sealed class LiveUpgradeRequestTests
         }
     }
 
+    /// <summary>
+    /// A key that the old daemon is still writing when the successor serves: it finds its terminal, and nothing is passed on
+    /// before it is done (tests/Statewalk/models/checked/terminal-let-go.kdl).
+    /// </summary>
+    [SkippableFact]
+    public async Task AKeyStillBeingWritten_WhenTheSuccessorServes_FindsItsTerminal()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        var donor = Daemon.CreateIsolatedForTests();
+        donor.LetGoTimeoutForTests = TestTimeouts.Hang;
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            successor = Daemon.CreateSuccessorForTests(donor);
+            var gate = donor.HandoverGateForTests;
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var there = false;
+            var key = gate.RunAsync(HandoverRule.HereThenPassOn, "process.input", async () =>
+            {
+                await release.Task.WaitAsync(TestTimeouts.Hang);
+                there = donor.ProcessHandlerForTests.TryGetLiveProcess(processId, out _);
+            }, () => Task.CompletedTask);
+
+            Task? adoption = null;
+            var upgrade = donor.UpgradeAsync(path => { adoption = LiveUpgradeTests.AdoptAsync(successor, path); return 0; }, CancellationToken.None);
+            // The next keys are written as well, until one has to wait: the old daemon is letting its terminals go.
+            var passedOnEarly = false;
+            Task Next() => gate.RunAsync(HandoverRule.HereThenPassOn, "process.input", () => Task.CompletedTask, () =>
+            {
+                passedOnEarly |= !release.Task.IsCompleted;
+                return Task.CompletedTask;
+            });
+            Task next;
+            using (var bound = new CancellationTokenSource(TestTimeouts.Hang))
+                while ((next = Next()).IsCompleted && !passedOnEarly) await Task.Delay(5, bound.Token);
+            release.TrySetResult();
+
+            await key.WaitAsync(TestTimeouts.Hang);
+            Assert.True((await upgrade.WaitAsync(TestTimeouts.Hang)).Upgraded);
+            await next.WaitAsync(TestTimeouts.Hang);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            Assert.False(passedOnEarly, "the next key went to the successor while one was still being written here");
+            Assert.True(there, "the terminal was forgotten while a key for it was still being written");
+
+            await donor.DisposeAsync();
+            await using var after = await WindowAsync(successor);
+            await after.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
     private static string Keys(string text) => Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text));
 
     /// <summary>
