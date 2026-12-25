@@ -78,12 +78,24 @@ internal sealed record FleetFixer(string Command, IReadOnlyList<string> Args, Ti
             largest = largest.Select(l => new { path = l.Path, size = l.Size, unit = shortages[0].Files ? "files" : "KB" }),
         });
 
-    /// <summary>Starts it on this host. The task ends with its exit code; null when it could not be started.</summary>
-    public Task<int>? Start(string finding)
+    /// <summary>
+    /// Starts it on this host. The task ends with its exit code; null when it could not be started, or <see cref="FleetToolGate"/> is closed:
+    /// it deletes files and may reach other machines, so no daemon of a test runs the one its developer has set.
+    /// </summary>
+    public Task<int>? Start(string finding) =>
+        Program() is { } program && FleetToolGate.Allows(program, Args) ? Launch(program, finding) : null;
+
+    /// <summary>The file its command names on this host; null when there is none.</summary>
+    internal string? Program()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (AddonRules.Resolve(AddonRules.ExpandHome(Command, home), Environment.GetEnvironmentVariable("PATH"), File.Exists, OperatingSystem.IsWindows(), home,
-            Environment.GetEnvironmentVariable("PATHEXT")) is not { } program) return null;
+        return AddonRules.Resolve(AddonRules.ExpandHome(Command, home), Environment.GetEnvironmentVariable("PATH"), File.Exists, OperatingSystem.IsWindows(), home,
+            Environment.GetEnvironmentVariable("PATHEXT"));
+    }
+
+    /// <summary>The start behind the gate. Only <see cref="Start"/> calls it, and the test of the pipes, with a script of its own.</summary>
+    internal Task<int>? Launch(string program, string finding)
+    {
         // Its output goes nowhere by its own hand where that can be: a pipe to this daemon would break its next word after a restart.
         IEnumerable<string> words = OperatingSystem.IsWindows() ? Args : ["-c", "exec \"$0\" \"$@\" >/dev/null 2>&1", program, .. Args];
         var psi = new ProcessStartInfo(OperatingSystem.IsWindows() ? program : "/bin/sh")

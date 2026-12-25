@@ -61,7 +61,7 @@ public sealed class FleetFixerTests
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(dir.File("fix"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var fixer = new FleetFixer(dir.File("fix"), [dir.File("got $(id)")], TimeSpan.FromMinutes(30));
         var finding = fixer.Finding("runner-a", [new DiskShortage("/", Files: true, Temp: false, InMemory: false, 5, 1000)], [("/x/ü `id`", 12)]);
-        Assert.Equal(7, await fixer.Start(finding)!.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal(7, await fixer.Launch(fixer.Program()!, finding)!.WaitAsync(TestTimeouts.Hang));
         Assert.Equal(finding, await File.ReadAllTextAsync(dir.File("got $(id)")));
     }
 
@@ -69,6 +69,19 @@ public sealed class FleetFixerTests
     public void AProgramThatIsNotThere_IsNotStarted()
     {
         using var dir = TestTempDir.Create("fixer-gone");
-        Assert.Null(new FleetFixer(dir.File("gone"), [], TimeSpan.FromMinutes(30)).Start("{}"));
+        var fixer = new FleetFixer(dir.File("gone"), [], TimeSpan.FromMinutes(30));
+        Assert.Null(fixer.Program());
+        Assert.Null(fixer.Start("{}"));
+    }
+
+    /// <summary>It is there and could run; only the gate, closed for this assembly, keeps it from starting.</summary>
+    [Fact]
+    public void ADaemonOfATest_DoesNotStartIt()
+    {
+        var fixer = new FleetFixer(Environment.ProcessPath!, ["--version"], TimeSpan.FromMinutes(30));
+        Assert.NotNull(fixer.Program());
+        var before = FleetToolGate.Refusals;
+        Assert.Null(fixer.Start("{}"));
+        Assert.True(FleetToolGate.Refusals > before);
     }
 }
