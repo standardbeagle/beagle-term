@@ -52,10 +52,11 @@
 
     <h4>Recent runs <ProjectRunSparkline runs={c.recent} width={80} height={14} /></h4>
     <ul class="runs">
-      {#each c.recent as r (r.id)}
+      {#each c.recent as r (r.hostKey + '/' + r.id)}
         <li class="run state-{r.state}" data-testid="project-run" data-run-id={r.id}>
           <span class="status">{r.state}</span>
           <span>{runText(r)}</span>
+          {#if r.hostKey !== 'local'}<span class="muted">{hostLabelOf(r.hostKey, r.hostLabel)}</span>{/if}
           <span class="muted"><When at={r.startedAtMs}>{agoText(r.startedAtMs, now)}</When></span>
         </li>
       {/each}
@@ -100,6 +101,10 @@
   .what {
     font-weight: 600;
     min-width: 8em;
+  }
+
+  .what .muted {
+    font-weight: normal;
   }
 
   .dots {

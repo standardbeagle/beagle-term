@@ -82,6 +82,7 @@ internal sealed partial class SmRpcHandler
         // Detached, exactly as a manager whose client went away: the next sm.connect under its key
         // reattaches it, and the sweep keeps it while it has live work.
         sm.MarkDisconnectedIf(HandoverClientId);
+        if (handed.WindowHeld) sm.KeepForWindow();
         _registry.RemoveFromClient(HandoverClientId, sm.Id);
         foreach (var p in processes) sm.AdoptHandedOver(p);
         ServerLog.Log($"live-upgrade: rebuilt session manager {sm.Id[..Math.Min(8, sm.Id.Length)]} with {processes.Count} terminal(s)");

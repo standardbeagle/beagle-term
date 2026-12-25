@@ -47,6 +47,8 @@ export interface RegistryProject {
   firstSeen: string;
   lastActive: string;
   pinned: boolean;
+  /** Whether its daemon says it is worth offering in a list (ProjectOffer.cs). A daemon from before the rule offers all. */
+  offered: boolean;
 }
 
 export interface IdentifiedPath {
@@ -94,7 +96,8 @@ export function parseRegistryProject(raw: unknown, hostKey: string): RegistryPro
     checkouts,
     firstSeen: str(r.firstSeen) ?? '',
     lastActive: str(r.lastActive) ?? '',
-    pinned: r.pinned === true
+    pinned: r.pinned === true,
+    offered: r.offered !== false
   };
 }
 

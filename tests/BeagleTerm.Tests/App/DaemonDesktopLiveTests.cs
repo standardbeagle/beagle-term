@@ -33,17 +33,23 @@ public sealed class DaemonDesktopLiveTests
             add => _notification += value;
             remove => _notification -= value;
         }
-        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
+        public void Drop() => Disconnected?.Invoke(this, new TransportDisconnectedEventArgs("gone"));
 
         public List<(string Method, JsonElement Args)> Calls { get { lock (_gate) return [.. _calls]; } }
 
         /// <summary>A method this daemon takes and never answers (a hung host daemon).</summary>
         public string? HangsOn { get; set; }
 
+        /// <summary>What it answers to one method, when the test says when.</summary>
+        public (string Method, Task<string> Json)? Answers { get; set; }
+
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
             lock (_gate) _calls.Add((method, JsonSerializer.SerializeToElement(@params, new JsonSerializerOptions(JsonSerializerDefaults.Web))));
             if (method == HangsOn) return new TaskCompletionSource<JsonRpcResponse>().Task;
+            if (Answers is { } a && method == a.Method)
+                return a.Json.ContinueWith(t => new JsonRpcResponse(1, J(t.Result), null), TaskScheduler.Default);
             var result = method switch
             {
                 "desktop.list" => J($$"""{"daemonInstanceId":"d","rev":0,"desktops":{{DesktopsJson}}}"""),
@@ -282,6 +288,53 @@ public sealed class DaemonDesktopLiveTests
         Assert.Single(local.Calls, c => c.Method == "fleet.lease");
         Assert.Single(local.Calls, c => c.Method == "fleet.reserve");
         Assert.DoesNotContain(remote.Calls, c => c.Method is "fleet.overuseReply" or "fleet.lease" or "fleet.reserve");
+    }
+
+    /// <summary>
+    /// The owner granted a reservation that its terminal was never told of. It has no TTL, so the window gives it back. An
+    /// answer that proves nothing (an older daemon says no more than ok) leaves it to the terminal.
+    /// </summary>
+    [Theory]
+    [InlineData("told", false)]
+    [InlineData("nobody waits", true)]
+    [InlineData("the budget ran out", true)]
+    [InlineData("the link dropped", true)]
+    public async Task AGrantNobodyWasToldOf_IsGivenBackByTheWindow(string what, bool givenBack)
+    {
+        var (backend, local, remote, _) = Make();
+        local.FleetHomeJson = BothPlanes;
+        var granted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        local.Answers = ("fleet.reserve", granted.Task);
+        if (what is "told" or "nobody waits")
+            remote.Answers = ("fleet.forwardResult", Task.FromResult(what == "told" ? """{"settled":true}""" : """{"settled":false}"""));
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@basehub:22");
+
+        var forward = Forward("f1", "fleet.reserve", "allocation", """{"machine":"basebox","cores":4}""");
+        remote.Raise("fleet.forwardRequested", what == "the budget ran out" ? forward.Replace("30000", "50") : forward);
+        await Until(() => local.Calls.Any(c => c.Method == "fleet.reserve"));
+        if (what == "the budget ran out")
+        {
+            await Until(() => remote.Calls.Any(c => c.Method == "fleet.forwardResult"));
+            Assert.Equal("timeout", ResultOf(remote, "f1").GetProperty("reason").GetString());
+        }
+        if (what == "the link dropped") remote.Drop();
+        granted.SetResult("""{"allocation":{"id":"fa-1"}}""");
+
+        if (givenBack)
+        {
+            await Until(() => local.Calls.Any(c => c.Method == "fleet.unreserve"));
+            var back = Assert.Single(local.Calls, c => c.Method == "fleet.unreserve").Args;
+            Assert.Equal("fa-1", back.GetProperty("allocationId").GetString());
+            Assert.Equal("proc-7", back.GetProperty("onBehalfOf").GetProperty("processId").GetString());
+            Assert.True(back.GetProperty("window").GetBoolean());
+            return;
+        }
+        await Until(() => remote.Calls.Any(c => c.Method == "fleet.forwardResult"));
+        // A second forward goes through after it, so a give-back would have been seen by now.
+        remote.Raise("fleet.forwardRequested", Forward("f2", "fleet.overuseReply", "allocation", """{"incident":"ou-1","action":"ack"}"""));
+        await Until(() => remote.Calls.Count(c => c.Method == "fleet.forwardResult") == 2);
+        Assert.DoesNotContain(local.Calls, c => c.Method == "fleet.unreserve");
     }
 
     [Fact]

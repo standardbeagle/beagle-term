@@ -201,6 +201,8 @@ public sealed class FleetHostReadTests : IDisposable
         Assert.True(_alloc.Subscribe("window", _ => Task.CompletedTask, steps: true));
         Assert.Equal(FleetAttention.Nobody, _alloc.Attention);
         Assert.Equal(TimeSpan.FromMinutes(2), _poller.WaitNow!());
+        Assert.IsType<FleetSnapshotWire>(_alloc.SnapshotSince(null, null, watching: false, looking: false));   // a window nobody touches
+        Assert.Equal(FleetAttention.Nobody, _alloc.Attention);
 
         _alloc.SnapshotSince(null, null, watching: false);
         Assert.Equal(TimeSpan.FromSeconds(60), _poller.WaitNow());
@@ -784,7 +786,7 @@ public sealed class FleetHostReadTests : IDisposable
         public void Withdraw(string ownerProcessId, string questionId) { }
         public Task<bool> CancelRunAsync(string machine, string runId, CancellationToken ct) => Task.FromResult(false);
         public Task<OveruseTrace?> TraceAsync(string machine, string runId, CancellationToken ct) => Task.FromResult<OveruseTrace?>(null);
-        public Task<bool> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct) => Task.FromResult(false);
+        public Task<bool?> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct) => Task.FromResult<bool?>(false);
         public Task<string?> RaiseBookingAsync(string machine, string? queue, int pid, double cores, long memMb, string incident, CancellationToken ct) => Task.FromResult<string?>(null);
         public Task<bool> ReleaseBookingAsync(string machine, string holdId, CancellationToken ct) => Task.FromResult(false);
         public Task<(string Root, IReadOnlyList<string> Findings)?> ScanCapsAsync(string machine, string runId, CancellationToken ct) => Task.FromResult<(string, IReadOnlyList<string>)?>(null);

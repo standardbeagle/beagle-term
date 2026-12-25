@@ -193,6 +193,11 @@ export function aheadOfUtc(at: number): number {
   return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(at / 1000) * 1000;
 }
 
+/** A calendar day that names no zone ("2026-12-18", a day the daemon counted) in the reader's form: "Dec 18, 2026". */
+export function calendarDay(date: string): string {
+  return dateText(wallClock(`${date}T12:00:00`)) || date;
+}
+
 const numbers = new Map<string, Intl.NumberFormat>();
 
 /** "12,345", "12.345", "12 345"; `digits`: exactly that many decimals. */

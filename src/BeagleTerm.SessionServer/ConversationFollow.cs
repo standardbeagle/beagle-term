@@ -447,7 +447,7 @@ internal sealed class ConversationFollow : IDisposable
         if (shown is not null)
         {
             if (shown.Title != title || shown.Body != body)
-                _posts.Update(shown.Id, p => p with { Title = title, Body = body, Severity = severity, ReadAt = null });
+                _posts.Update(shown.Id, p => p with { Title = title, Body = body, Severity = severity, ReadAt = null, ClearedAt = null });
         }
         else if (rows.All(r => r.Told != title))
         {

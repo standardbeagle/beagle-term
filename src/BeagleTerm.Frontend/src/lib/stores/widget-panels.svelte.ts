@@ -5,6 +5,7 @@ import type { WidgetKind } from '$lib/types';
 import { sameGitTarget, type GitTarget } from '$lib/stores/git';
 import type { PanelArgs } from '$lib/stores/widget-refill';
 import { panelKinds, type PanelClient } from '$lib/stores/widget-panel-kinds.svelte';
+import { nextRead, type PanelRead } from '$lib/utils/read-order';
 
 /** Attachment kind for a widget panel. Mirrors `DesktopAttachmentKinds.Widget`. */
 const WIDGET_ATTACHMENT_KIND = 'widget';
@@ -214,6 +215,7 @@ function createWidgetPanelStore() {
       const argsChanged = existing.connected && !!args && JSON.stringify(args) !== JSON.stringify(existing.args);
       flushSync(() => {
         if (existing.connected) {
+          noteShown(existing.id, nextRead());
           existing.data = data;
           existing.stale = false;
           if (argsChanged) existing.args = args;
@@ -355,6 +357,19 @@ function createWidgetPanelStore() {
     }
   }
 
+  /** Panel id → the read (`nextRead`) its contents are from. An answer to an earlier one is older, and is dropped. */
+  const shown = new Map<string, number>();
+  /** Panel id → the read that fetches the scope it was just given: until it lands, the screen has the scope before. */
+  const rescoping = new Map<string, number>();
+  function noteShown(panelId: string, asked: number): void {
+    shown.set(panelId, asked);
+    rescoping.delete(panelId);
+  }
+  function forgetReads(panelId: string): void {
+    shown.delete(panelId);
+    rescoping.delete(panelId);
+  }
+
   /**
    * Fetch a restored panel's contents. Failure keeps the panel rather than closing it: the panel
    * is a binding the user asked for, and one failed read does not mean the repository is gone.
@@ -364,12 +379,17 @@ function createWidgetPanelStore() {
   async function refill(desktopId: string, panel: WidgetPanel): Promise<void> {
     const request = panelKinds.refillRequest(panel.kind, panel.args);
     if (!request) return;
-    const client = panel.client;
+    const { client, args } = panel;
+    const asked = nextRead();
+    if (rescoping.has(panel.id)) rescoping.set(panel.id, asked);
     const outcome = await client.call<Record<string, unknown>>(request.method, request.params);
     if (outcome.ok) {
-      applyData(desktopId, panel.id, panelKinds.normalize(panel.kind, outcome.value, panel.args));
+      applyData(desktopId, panel.id, panelKinds.normalize(panel.kind, outcome.value, args), { asked });
       return;
     }
+    if (rescoping.get(panel.id) === asked) rescoping.delete(panel.id);
+    // Something asked for later is on screen: this one's failure is no longer the panel's.
+    if (asked < (shown.get(panel.id) ?? 0)) return;
     // Aborted means the panel was frozen, re-bound or closed under the call — that act explains
     // the missing contents, and a re-bound panel has already started its own refill.
     if (outcome.error.code === 'aborted' || panel.client !== client || !panel.connected) return;
@@ -417,9 +437,14 @@ function createWidgetPanelStore() {
    * owns `data`; a widget that kept its own copy would drift from the one a later `git status` in
    * the terminal writes here.
    */
-  function applyData(desktopId: string, panelId: string, data: Record<string, unknown>): void {
+  function applyData(desktopId: string, panelId: string, data: Record<string, unknown>, read?: PanelRead): void {
     const panel = find(desktopId, panelId);
     if (!panel) return;
+    if (read) {
+      if (read.asked < (shown.get(panelId) ?? 0)) return;
+      if (read.automatic && rescoping.has(panelId)) return;
+      noteShown(panelId, read.asked);
+    }
     // A widget that re-scoped itself (a code summary narrowed to one module) changed what its
     // contents were made with; the binding's args follow, so a restart restores that scope.
     const args = panel.connected ? panelKinds.argsOf(panel.kind, data) : null;
@@ -455,6 +480,10 @@ function createWidgetPanelStore() {
     if (existing) {
       if (existing.connected && JSON.stringify(args) !== JSON.stringify(existing.args)) {
         existing.args = args;
+        // Every read out now is of the scope before.
+        const now = nextRead();
+        noteShown(existing.id, now);
+        rescoping.set(existing.id, now);
         flushSync();
         persist(desktopId, existing);
       }
@@ -529,6 +558,7 @@ function createWidgetPanelStore() {
     const panel = find(desktopId, panelId);
     if (!panel) return;
     panel.client.dispose();
+    forgetReads(panelId);
     flushSync(() => replace(desktopId, panelsFor(desktopId).filter((p) => p.id !== panelId)));
     forget(panel);
   }
@@ -538,7 +568,10 @@ function createWidgetPanelStore() {
    * its attachments when the desktop row goes, so this does not forget them one by one.
    */
   function closeDesktop(desktopId: string): void {
-    for (const panel of panelsFor(desktopId)) panel.client.dispose();
+    for (const panel of panelsFor(desktopId)) {
+      panel.client.dispose();
+      forgetReads(panel.id);
+    }
     flushSync(() => replace(desktopId, []));
   }
 
@@ -550,6 +583,8 @@ function createWidgetPanelStore() {
     for (const panels of byDesktop.values()) {
       for (const panel of panels) panel.client.dispose();
     }
+    shown.clear();
+    rescoping.clear();
     flushSync(() => {
       byDesktop = new Map();
     });

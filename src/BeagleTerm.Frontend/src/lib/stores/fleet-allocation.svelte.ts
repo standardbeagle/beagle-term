@@ -16,7 +16,8 @@
  */
 import { flushSync, untrack } from 'svelte';
 import { tryRequest } from './rpc';
-import { pageVisibility, whileVisible } from './page-visibility.svelte';
+import { pageUse, whileInUse } from './page-use';
+import { pageVisibility } from './page-visibility.svelte';
 import { on } from './messages';
 import { fleetLeaseStore } from './fleet-leases.svelte';
 import {
@@ -118,22 +119,31 @@ function createFleetAllocationStore() {
     }
   }
 
+  /**
+   * Whether an ask is someone looking, for whom the daemon then reads every machine more often. Lines in a window nobody
+   * has touched for a while still ask, so that a daemon that stopped answering shows, but count for nobody.
+   */
+  const looking = () => watchers > 0 || pageUse.inUse();
+
   /** Whether the snapshot still lacks what a push told of. */
   const behind = () => !!missed && !(snapshot?.instanceId === missed.instanceId && snapshot.rev >= missed.rev);
 
   async function refreshNow() {
     // An answer already on its way when a push told of something newer may have been made before it: ask again.
+    // So is one made for nobody when someone has come to look since: the daemon is told of them at once.
+    let counted: boolean;
     do {
       missed = null;
+      counted = looking();
       if (!await askOnce()) return;
-    } while (behind());
+    } while (behind() || (!counted && looking()));
   }
 
   /** Asks for the snapshot, or the steps after the one held. False when the daemon could not be asked. */
   async function askOnce(): Promise<boolean> {
     loading = true;
     const outcome = await tryRequest<FleetSnapshot | FleetSteps | { snapshot: FleetSnapshot }>(
-      'fleet:allocation', { watching: watchers > 0, ...(snapshot && { since: snapshot.rev, instanceId: snapshot.instanceId }) });
+      'fleet:allocation', { watching: watchers > 0, ...(!looking() && { looking: false }), ...(snapshot && { since: snapshot.rev, instanceId: snapshot.instanceId }) });
     loading = false;
     if (!outcome.ok) {
       // Could not ask is not "nothing booked": keep the last snapshot, and say why only without one.
@@ -186,7 +196,7 @@ function createFleetAllocationStore() {
         apply(typeof next.rev === 'number' ? next : { ...next, rev: p.rev });
       });
       void refresh();
-      stopPoll = whileVisible(onVisible, FLEET_ALLOCATION_POLL_MS);
+      stopPoll = whileInUse(onVisible, FLEET_ALLOCATION_POLL_MS);
     }
     let stopped = false;
     return () => {

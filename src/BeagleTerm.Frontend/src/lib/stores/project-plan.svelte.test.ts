@@ -29,6 +29,7 @@ const { PLAN_POLL_MS, projectPlanStore: store } = await import('./project-plan.s
 const { PLAN_READING_MS } = await import('./plan-source.svelte');
 const { planView } = await import('./plan-view.svelte');
 const { pageVisibility } = await import('./page-visibility.svelte');
+const { pageUse, UNUSED_AFTER_MS, UNUSED_POLL_MS } = await import('./page-use');
 
 const settle = () => vi.advanceTimersByTimeAsync(0);
 const times = (type: string) => asked.filter((a) => a.type === type).length;
@@ -69,6 +70,20 @@ describe('asking', () => {
     pageVisibility.setMinimized(false);
     await settle();
     expect(asked.map((a) => a.type).sort()).toEqual(['plan:accounts', 'plan:backlog', 'plan:machines', 'plan:overview']);
+  });
+
+  it('asks less often while nobody touches the window, and at once when somebody does', async () => {
+    const stopUse = pageUse.start();
+    try {
+      store.start('overview');
+      await vi.advanceTimersByTimeAsync(UNUSED_AFTER_MS);
+      const inUse = times('plan:overview');
+      await vi.advanceTimersByTimeAsync(3 * UNUSED_POLL_MS);
+      expect(times('plan:overview')).toBe(inUse + 3);
+      window.dispatchEvent(new Event('pointerdown'));
+      await settle();
+      expect(times('plan:overview')).toBe(inUse + 4);
+    } finally { stopUse(); }
   });
 
   it('asks again soon while a host is still reading', async () => {

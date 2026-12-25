@@ -204,7 +204,7 @@ test.describe('interview', () => {
 
       // ---- the Inbox lists it; the tile's marker opens the column; Esc closes it, and nothing is sent --
       await lens(page, 'inbox');
-      const inboxRow = desktopSidebar(page).locator(`[data-testid="inbox-review"] [data-inbox-key$=":iv-${token}"]`);
+      const inboxRow = desktopSidebar(page).locator(`[data-testid="inbox-needs"] [data-inbox-key$=":iv-${token}"]`);
       await expect(inboxRow, 'the waiting interview never reached the Inbox').toBeVisible({ timeout: 30_000 });
       await lens(page, 'sessions');
       await marker.click();
@@ -386,7 +386,7 @@ test.describe('interview', () => {
         options: [{ id: 'auth', label: 'Login' }, { id: 'export', label: 'Export' }] },
       { id: 'top', title: 'Top two', kind: 'pickorder', min: 2, max: 2,
         options: [{ id: 'fast', label: 'Fast' }, { id: 'safe', label: 'Safe' }, { id: 'cheap', label: 'Cheap' }] },
-      { id: 'later', title: 'Anything else?', kind: 'text' },
+      { id: 'later', title: 'What comes later?', kind: 'text' },
     ]));
     const out = join(dir, 'answers.json');
 

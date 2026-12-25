@@ -78,6 +78,54 @@ public class AliasRoutingEndToEndTests : IDisposable
         finally { host.Dispose(); }
     }
 
+    // Not `sh`: in a session that is ps-bash's own command, and a wrapper around it runs there.
+    private static string Program => OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
+
+    // Typed at a bash-mode prompt, not hand-written into the runspace: the prompt's own reading of the definition
+    // decides what the function becomes, and with it whether calling it is seen as calling the program.
+    [Theory]
+    [InlineData("function bt-wrap {{ {0} --pinned }}", "bt-wrap", "{0} --pinned")]
+    [InlineData("function bt-wrap {{ {0} --pinned @args }}", "bt-wrap -c 'two words'", "{0} --pinned -c 'two words'")]
+    public async Task AWrapperFunctionTypedAtThePrompt_OpensATerminal_WithTheTypedWords(
+        string definition, string call, string expected)
+    {
+        var (host, home) = HostWithRc("");
+        try
+        {
+            var line = string.Format(definition, Program);
+            await host.ExecuteAsync(host.TryTranspileBash(line) ?? line, _ => { }, _ => { }, _ => { });
+
+            var decision = CommandAliasResolver.ResolveForPty(call, host.GetRunspace());
+
+            Assert.True(decision.UsePty, "a wrapper function's program must be given a terminal");
+            Assert.Equal(string.Format(expected, Program), decision.ExpandedCommand);
+        }
+        finally { host.Dispose(); }
+    }
+
+    [Theory]
+    [InlineData("> out.txt", false)]
+    [InlineData("2> errors.txt", false)]
+    [InlineData("2>$NULL", true)]
+    [InlineData("2>/dev/null", true)]
+    [InlineData("2>/dev/NULL", false)]
+    public async Task AWrapperFunctionThatWritesAFile_RunsInTheSession(string redirection, bool terminal)
+    {
+        var (host, home) = HostWithRc("");
+        try
+        {
+            var line = $"function bt-save {{ {Program} --pinned @args {redirection} }}";
+            Assert.Null(host.TryTranspileBash(line));
+            await host.ExecuteAsync(line, _ => { }, _ => { }, _ => { });
+
+            var decision = CommandAliasResolver.ResolveForPty("bt-save", host.GetRunspace());
+            Assert.Equal(terminal, decision.UsePty);
+            // An unknown name is given a terminal too: this one was found, and is the program.
+            Assert.Equal(terminal ? $"{Program} --pinned" : null, decision.ExpandedCommand);
+        }
+        finally { host.Dispose(); }
+    }
+
     [Fact]
     public void RcAlias_ForAProgramThisMachineHasNeverHeardOf_StillGetsATerminal()
     {

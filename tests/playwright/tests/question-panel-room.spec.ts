@@ -10,7 +10,7 @@ import { writeFileSync } from 'node:fs';
 import { closeAllSessions, textarea } from '../fixtures';
 import { buildBctl } from '../fixtures/bctl';
 import { testTempDir } from '../fixtures/temp';
-import { clearQuestions } from '../fixtures/questions';
+import { clearQuestions, dismissQuestions } from '../fixtures/questions';
 
 const active = '.desktop-content:not(.hidden)';
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
@@ -62,7 +62,7 @@ test.describe('the room an interview has in the question panel', () => {
       { id: 'scope', title: 'What belongs in the first version?', kind: 'buckets', buckets: ['Must', "Won't"],
         options: [{ id: 'auth', label: 'Login' }, { id: 'export', label: 'Export' }, { id: 'import', label: 'Import' }] },
       { id: 'name', title: 'What is it called?', kind: 'text', body: 'The [list of names](https://example.com/names) in use.' },
-      { id: 'later', title: 'Anything else?', kind: 'text' }
+      { id: 'later', title: 'What comes later?', kind: 'text' }
     ]));
     try {
       await page.setViewportSize({ width: 1280, height: 720 });
@@ -144,7 +144,7 @@ test.describe('the room an interview has in the question panel', () => {
       expect(faults, faults.join('\n')).toEqual([]);
     } finally {
       await page.setViewportSize({ width: 1280, height: 720 }).catch(() => {});
-      await clearQuestions(page).catch(() => {});
+      await dismissQuestions(page).catch(() => {});
       await closeAllSessions().catch(() => {});
       dir.dispose();
     }

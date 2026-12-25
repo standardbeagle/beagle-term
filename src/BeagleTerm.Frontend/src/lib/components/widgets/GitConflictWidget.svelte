@@ -2,6 +2,7 @@
   import { onDestroy, untrack } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
   import { refillOnChange } from './git-watch';
+  import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
     parseConflicts,
     applyResolutions,
@@ -17,7 +18,7 @@
     /** False while the hosting panel is frozen. */
     connected?: boolean;
     /** Hand refreshed merge/rebase state back to the panel, which owns `data`. */
-    onData?: (data: Record<string, unknown>) => void;
+    onData?: OnPanelData;
     /** Re-derive on repository changes (off when another widget already watches). */
     autoRefresh?: boolean;
   }
@@ -28,7 +29,7 @@
   $effect(() => {
     if (!connected || !autoRefresh || !onData) return;
     const push = onData;
-    return refillOnChange('gitConflict', client, () => data, (next) => push(next));
+    return refillOnChange('gitConflict', client, () => data, (next, read) => push(next, read));
   });
 
 
@@ -114,6 +115,10 @@
   // Rebase todo editing
   let editingTodo = $state(false);
   let editableTodo = $state<Array<{ action: string; hash: string; subject: string }>>([]);
+  /** The plan as it stood when Edit was pressed: the host saves the edit only over this one. */
+  let todoAsOpened: Array<{ action: string; hash: string; subject: string }> = [];
+  // An edit belongs to one rebase; the next one starts from its own plan.
+  $effect(() => { if (!isRebasing) editingTodo = false; });
 
   function showFeedback(msg: string, type: 'success' | 'error') {
     feedback = { msg, type };
@@ -146,7 +151,7 @@
       // the view must show the new conflict rather than the one just answered.
       const before = operationStep;
       await refreshMergeState();
-      if (hasOperation && operationStep !== before) showFeedback('Stopped at the next commit that conflicts', 'error');
+      if (method !== 'git:rebase:editTodo' && hasOperation && operationStep !== before) showFeedback('Stopped at the next commit that conflicts', 'error');
       else showFeedback(outcome.value.error ?? `${label} failed`, 'error');
       return false;
     }
@@ -162,13 +167,14 @@
    * kept claiming a merge was in progress after it had been aborted.
    */
   async function refreshMergeState(): Promise<void> {
+    const asked = nextRead();
     const outcome = await client.call<Record<string, unknown>>('git:mergeState');
     if (!outcome.ok) return;
     // Replaced, not merged over the old payload: a PowerShell-spawned panel's `data` is PascalCase
     // and the reply camelCase, so a merge kept both spellings side by side and the stale one could
     // still be read — the banner went on saying "Merge" after the merge was aborted.
     const repoPath = data.RepoPath;
-    onData?.(repoPath === undefined ? outcome.value : { RepoPath: repoPath, ...outcome.value });
+    onData?.(repoPath === undefined ? outcome.value : { RepoPath: repoPath, ...outcome.value }, { asked });
   }
 
   async function loadConflictFile(path: string) {
@@ -270,6 +276,7 @@
 
   function startEditTodo() {
     editableTodo = rebaseTodo.map(e => ({ ...e }));
+    todoAsOpened = rebaseTodo.map(e => ({ ...e }));
     editingTodo = true;
   }
 
@@ -288,7 +295,7 @@
   }
 
   async function saveTodo() {
-    const ok = await act('git:rebase:editTodo', { entries: editableTodo }, 'Todo list updated');
+    const ok = await act('git:rebase:editTodo', { entries: editableTodo, expected: todoAsOpened }, 'Todo list updated');
     if (ok) editingTodo = false;
   }
 

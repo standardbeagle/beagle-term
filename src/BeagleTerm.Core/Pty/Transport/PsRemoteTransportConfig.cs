@@ -80,7 +80,8 @@ public enum PsRemoteProxy
 /// <c>skipca=1</c> / <c>skipcn=1</c> / <c>skiprevocation=1</c> (INSECURE: accept a certificate that
 /// fails that check), <c>configuration=NAME</c> (a session configuration, e.g. a JEA endpoint),
 /// <c>auth=default|negotiate|kerberos</c>, <c>credential=default|prompt|secret:NAME</c>,
-/// <c>opentimeout=SECONDS</c>, <c>operationtimeout=SECONDS</c>, <c>proxy=none|ie|winhttp|auto</c>,
+/// <c>opentimeout=SECONDS</c>, <c>operationtimeout=SECONDS</c>, <c>idletimeout=SECONDS</c> (how long the host
+/// should keep the session after a lost connection), <c>proxy=none|ie|winhttp|auto</c>,
 /// <c>session=INSTANCE-ID</c> (attach to a disconnected session), <c>keyfile=PATH</c> (SSH only).
 /// </remarks>
 public sealed partial record PsRemoteTransportConfig : TransportConfig
@@ -94,6 +95,16 @@ public sealed partial record PsRemoteTransportConfig : TransportConfig
 
     /// <summary>Longest open or operation timeout a URI may ask for: a day.</summary>
     public const int MaxTimeoutSeconds = 24 * 60 * 60;
+
+    /// <summary>
+    /// How long a host is asked to keep a disconnected WinRM session when the connection doesn't say: a day.
+    /// Windows' own default is 2 hours, which a lunch and a meeting use up.
+    /// </summary>
+    public const int DefaultIdleTimeoutSeconds = 24 * 60 * 60;
+
+    /// <summary>WinRM takes an idle limit from a minute up to what fits its milliseconds (24.8 days).</summary>
+    public const int MinIdleTimeoutSeconds = 60;
+    public const int MaxIdleTimeoutSeconds = int.MaxValue / 1000;
 
     public required string Hostname { get; init; }
 
@@ -133,6 +144,12 @@ public sealed partial record PsRemoteTransportConfig : TransportConfig
 
     /// <summary>Seconds any one operation may take before WinRM gives up; null for its default.</summary>
     public int? OperationTimeoutSeconds { get; init; }
+
+    /// <summary>
+    /// WSMan: seconds the host should keep the session, and what runs in it, once nobody is connected; null for
+    /// <see cref="DefaultIdleTimeoutSeconds"/>. A request: the host's own maximum wins.
+    /// </summary>
+    public int? IdleTimeoutSeconds { get; init; }
 
     public PsRemoteProxy Proxy { get; init; } = PsRemoteProxy.Default;
 
@@ -191,6 +208,12 @@ public sealed partial record PsRemoteTransportConfig : TransportConfig
 
     public override bool ServedByLocalDaemon => true;
 
+    /// <summary>The daemon that holds the runspace is this computer's: a path on the host would be opened on this disk.</summary>
+    public override string? HostWorkRefusal =>
+        $"This tab reaches {HostLabel} through PowerShell remoting, which carries commands only. BeagleTerm can't open " +
+        $"files, folders, repositories or agents on {HostLabel} this way, and nothing on this computer was used instead. " +
+        $"Use commands in the tab (Get-Content, Set-Content, git), or connect to {HostLabel} over SSH.";
+
     /// <summary>
     /// The options as the URI's query (without the leading <c>?</c>): what a saved profile stores
     /// beside its host, user and port, so both are read by ONE parser (<see cref="WithOptions"/>).
@@ -214,6 +237,7 @@ public sealed partial record PsRemoteTransportConfig : TransportConfig
         else if (Credential == PsRemoteCredentialKind.Secret) Add("credential", "secret:" + CredentialSecret);
         if (OpenTimeoutSeconds is { } open) Add("opentimeout", open.ToString(CultureInfo.InvariantCulture));
         if (OperationTimeoutSeconds is { } op) Add("operationtimeout", op.ToString(CultureInfo.InvariantCulture));
+        if (IdleTimeoutSeconds is { } idle) Add("idletimeout", idle.ToString(CultureInfo.InvariantCulture));
         if (Proxy != PsRemoteProxy.Default) Add("proxy", ProxyName(Proxy));
         if (!string.IsNullOrEmpty(KeyFile)) Add("keyfile", KeyFile);
         if (includeSession && SessionInstanceId is { } id) Add("session", id.ToString("D"));
@@ -294,6 +318,7 @@ public sealed partial record PsRemoteTransportConfig : TransportConfig
                 "credential" => WithCredential(config, value),
                 "opentimeout" => config with { OpenTimeoutSeconds = ParseSeconds(key, value) },
                 "operationtimeout" => config with { OperationTimeoutSeconds = ParseSeconds(key, value) },
+                "idletimeout" => config with { IdleTimeoutSeconds = ParseSeconds(key, value, MinIdleTimeoutSeconds, MaxIdleTimeoutSeconds) },
                 "proxy" => config with { Proxy = ParseProxy(value) },
                 "session" => config with { SessionInstanceId = ParseSession(value) },
                 "keyfile" when value.Length > 0 => config with { KeyFile = value },
@@ -329,9 +354,9 @@ public sealed partial record PsRemoteTransportConfig : TransportConfig
                     "a password credential is for transport=wsman");
             if (UseSsl || SkipsCertificateChecks || ConfigurationName is not null
                 || Authentication != PsRemoteAuthentication.Default || Proxy != PsRemoteProxy.Default
-                || OperationTimeoutSeconds is not null || SessionInstanceId is not null)
+                || OperationTimeoutSeconds is not null || IdleTimeoutSeconds is not null || SessionInstanceId is not null)
                 throw new ArgumentException(
-                    "ssl, certificate checks, configuration, auth, proxy, operationtimeout and session " +
+                    "ssl, certificate checks, configuration, auth, proxy, operationtimeout, idletimeout and session " +
                     "apply to transport=wsman only");
         }
         else if (Transport == PsRemoteTransport.WSMan && !string.IsNullOrEmpty(KeyFile))
@@ -381,11 +406,11 @@ public sealed partial record PsRemoteTransportConfig : TransportConfig
         _ => throw new ArgumentException($"psremote:// {key}= must be 1 or 0"),
     };
 
-    private static int ParseSeconds(string key, string value)
+    private static int ParseSeconds(string key, string value, int min = 1, int max = MaxTimeoutSeconds)
     {
         if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)
-            || seconds < 1 || seconds > MaxTimeoutSeconds)
-            throw new ArgumentException($"psremote:// {key}= must be a number of seconds from 1 to {MaxTimeoutSeconds}");
+            || seconds < min || seconds > max)
+            throw new ArgumentException($"psremote:// {key}= must be a number of seconds from {min} to {max}");
         return seconds;
     }
 

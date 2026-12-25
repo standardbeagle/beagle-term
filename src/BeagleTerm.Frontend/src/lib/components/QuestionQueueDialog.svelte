@@ -18,7 +18,7 @@
    * the queue says "All caught up" and closes itself. Esc, × and the backdrop are "not now": nothing
    * is sent, the questions stay.
    */
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { questionsStore } from '$lib/stores/questions.svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
@@ -31,6 +31,8 @@
   import { focusTrap } from '$lib/utils/focus-trap';
   import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
   import type { InboxAct } from '$lib/utils/inbox-items';
+  import { actsOnQuestion, askedAs, createQuestionHold, surfaceAskedAs } from '$lib/utils/question-hold.svelte';
+  import QuestionChanged from './QuestionChanged.svelte';
   import PostCard from './posts/PostCard.svelte';
   import SurfaceCard from './surfaces/SurfaceCard.svelte';
   import { actLabel } from './rail/InboxLens.svelte';
@@ -81,6 +83,14 @@
     const first = FIRST_CONTROL.map((sel) => dialogEl!.querySelector<HTMLElement>(sel)).find((el) => !!el);
     (first ?? dialogEl).focus();
   }
+
+  // The question went by itself, and the user may be pressing on it still.
+  const hold = createQuestionHold();
+  $effect(() => {
+    const now = current ? { key: current.key, as: current.kind === 'post' ? askedAs(current.post) : current.kind === 'surface' ? surfaceAskedAs(current.surface) : current.key } : null;
+    const waiting = questions.items;
+    untrack(() => hold.shows(now, (key) => waiting.some((q) => q.key === key)));
+  });
 
   // A new question on screen (the next one after an answer, a dismissal or a skip): focus goes to its
   // first option, so the keyboard carries on. The first one is placed as the dialog opens, below.
@@ -137,6 +147,7 @@
       onOption: isOption(root, active)
     });
     if (!action) return false;
+    if (actsOnQuestion(action.type) && hold.blocks(event)) return true;
     const multiple = current.kind === 'post' && !!current.post.question?.multiple;
     switch (action.type) {
       case 'close':
@@ -292,7 +303,8 @@
           {#if current.where}<span class="where">{current.where}</span>{/if}
         </div>
       {/if}
-      <div class="qq-body" class:post={current.kind === 'post'}>
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class="qq-body" class:post={current.kind === 'post'} onclickcapture={hold.stopClick}>
         {#key current.key}
           <div class="qq-question">
           {#if current.kind === 'post'}
@@ -333,6 +345,7 @@
       </footer>
       {/if}
       {#if error}<div class="error" role="alert">{error}</div>{/if}
+      <QuestionChanged {hold} />
     </div>
   </div>
 {/if}

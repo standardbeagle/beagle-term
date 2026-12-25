@@ -30,6 +30,9 @@
 // Not modelled: dismissal and withdrawal, the other ways to answer (a surface's own button, a notice's options; they
 // travel the same path, and two at once are answer-twice-race.kdl), masked values, a part of an upload (memory only), the bounds (64 acts a terminal, 2000 in the
 // file), two waits at once.
+//
+// Unprotected (unprotected/answers.kdl), an answer leaves the file when it is offered and not when it is acknowledged: statewalk
+// check finds ask, answer, replyLost. Lost is reached there only; here it is what the look at the file would show.
 model "answers"
 fixture "claude-asks-in-rounds"
 
@@ -109,6 +112,7 @@ machine "Question" {
     state "Heard" observe="post.get: answered; it is not offered and not in the file"
     state "HeardUnsaved" observe="post.get: answered; it is not offered, and still in the file, which could not be written"
     state "Kept" terminal=#true observe="post.get: answered; its terminal ended before it heard it, and nobody can resume it; it is in the file"
+    state "Lost" terminal=#true observe="post.get: answered; it is not offered and not in the file, and the terminal never got it"
     state "Abandoned" terminal=#true observe="post.get: resolved poster-gone: its terminal ended before the user answered, and nobody can resume it"
 
     instance "q1" initial="Unasked"
@@ -162,6 +166,7 @@ machine "Question" {
     }
 }
 
+invariant "a-saved-answer-is-never-lost" "count(Question, Lost) == 0"
 invariant "one-question-at-a-time" "count(Question, Open) <= 1"
 invariant "nothing-open-for-a-gone-terminal" "term is Exited => count(Question, Open, Unheard) == 0"
 invariant "unsaved-only-while-full" "disk is Writable => count(Question, HeardUnsaved) == 0"
