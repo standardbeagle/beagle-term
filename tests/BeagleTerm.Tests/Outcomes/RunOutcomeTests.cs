@@ -146,6 +146,20 @@ public class RunOutcomeTests
         Assert.Equal(RunOutcome.InfraFailed, ProcessRpcHandler.ExitOutcome(2, true, false, "testwalk").Outcome);
     }
 
+    /// <summary>Closing a terminal that ignores the hang-up ends in a hard kill: somebody's wish, not a fault to alarm over.</summary>
+    [Theory]
+    [InlineData(129, true, RunOutcome.Cancelled, false)]
+    [InlineData(137, true, RunOutcome.Cancelled, false)]
+    [InlineData(137, false, RunOutcome.InfraFailed, true)]
+    [InlineData(2, true, RunOutcome.FailedVerdict, false)]
+    [InlineData(0, true, RunOutcome.Passed, false)]
+    public void A_program_ended_on_request_is_cancelled_and_one_killed_by_another_alerts(int code, bool stopped, string outcome, bool alerts)
+    {
+        var exit = ProcessRpcHandler.ExitOutcome(code, true, false, "npm test", stopped: stopped);
+        Assert.Equal((outcome, alerts), (exit.Outcome, exit.Alerts));
+        Assert.Equal(exit, OperationStore.OutcomeOf(OperationStore.States.Exited, code, "npm test", stopped: stopped));
+    }
+
     [Fact]
     public void An_operations_outcome_follows_its_state_and_exit()
     {

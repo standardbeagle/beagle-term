@@ -103,7 +103,7 @@ public sealed class LocalPtyTransport : IPtyTransport
         return _connection?.WaitForExit(timeoutMs) ?? true;
     }
 
-    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => RaiseExited(e.ExitCode);
+    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => RaiseExited(UnheardExit.Of(e));
 
     private void RaiseExited(int exitCode)
     {
