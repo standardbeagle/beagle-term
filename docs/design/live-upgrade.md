@@ -467,6 +467,7 @@ how long the terminals were paused and how many requests were held.
 | The adopter dies after `released`, before `serving` | the donor re-binds its endpoint (`SessionServer.ReclaimEndpointAsync`), thaws every terminal and keeps serving. Bytes the adopter had read are lost (a program that redraws heals; this window is milliseconds) |
 | Another session server took the path while the successor started (a window that connects then starts one) | the donor asks the server at the path whether it is the successor (`health` names the donor in `predecessorInstanceIds`). It is not: the donor keeps every terminal, for the windows connected to it, says so, and ends with the last of them. A server that is still starting says nothing: it counts as the successor only while the successor's process runs and has not given up. Before, a held path alone counted as the successor's, and the donor let go of terminals nobody had |
 | The donor cannot bind its path again (a full disk, a directory it may no longer write) | it ends a successor that still runs, lets the terminals go on after the time it gives a successor to answer (30 seconds) at the latest, serves the clients it has, and tries again every few seconds (`SessionServer.CheckEndpointAsync`). Before, no new client reached it until it was restarted |
+| The donor is stopped before `serving` (a signal, `server.shutdown`) | it records everything that runs, the moving terminals too. Before `released` the hand-over is called off at once. After it the donor waits up to 3 s for the outcome (`HandoverStopBound`) before it ends anything. Handed over: both sides drop the records of what moved. Still undecided: the donor ends the adopter first, so that it cannot take over terminals that are dying, and the records stay for the next daemon. An adopter that cannot be ended is left the terminals; it drops the records when it adopts them |
 | The donor dies after `serving` | nothing: the adopter holds every master |
 | The donor dies before `serving` (killed) | its masters close; the adopter, if it has `released`, holds its own copies and keeps them. Before `released` the adopter has not bound anything and exits; the terminals die with the donor — exactly today's kill, and the ledger, written at announce time when a plan exists, brings them back |
 
@@ -705,6 +706,13 @@ daemon ever runs from `<appDir>` or `<appDir>.old`.
 - An image is removed only when a rename of the whole directory succeeds — refused while anything
   runs from it — so a sweep never deletes part of a running daemon. Sweeps run whenever an image is
   prepared.
+- Windows also refuses the rename that puts a NEW image in place while another program has one of its
+  files open, and a virus scanner opens what was just written. That refusal used to end the image:
+  the daemon ran from the install after all, and the next update had to stop it. `ProgramCopy` makes
+  the image now, and the PTY host's and the runspace host's copies too: the rename is tried again
+  for 1.6 s, then the files are copied into the final folder, which needs no rename. Only a folder
+  with `.copy-complete` in it, written last, counts as a copy; one without it, or with a file
+  missing, is completed and never run (`docs/states/program-copy.md`).
 - A daemon still under `<appDir>` (started by a build from before images) holds the directory, so
   the first install over such a build cannot upgrade live: the swap is refused, the daemon is
   stopped gracefully, and the ledger brings its work back. Every install after that can.

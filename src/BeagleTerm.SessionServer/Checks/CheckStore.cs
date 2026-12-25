@@ -59,9 +59,13 @@ internal sealed class CheckStore
 
     public static string NewId() => "chk-" + Guid.NewGuid().ToString("N")[..12];
 
+    /// <summary>Told the folder of a run about to start, before it is in the list.</summary>
+    internal Action<string?>? Beginning { get; set; }
+
     /// <summary>Starts a run. Returns its copy.</summary>
     public CheckRun Begin(CheckRun run)
     {
+        if (run.State == CheckStates.Running) Beginning?.Invoke(run.Cwd ?? run.RepoRoot);
         CheckRun copy;
         lock (_gate)
         {
@@ -103,11 +107,12 @@ internal sealed class CheckStore
     /// <summary>Ends a run with its outcome. False when it was not running (already finished, or never known).</summary>
     public bool Finish(string id, string state, int? exitCode, CheckCounts? counts = null,
         IReadOnlyList<CheckDiagnostic>? diagnostics = null, IReadOnlyList<CheckFailedTest>? failedTests = null,
-        bool truncated = false, string? source = null, string? adapterError = null)
+        bool truncated = false, string? source = null, string? adapterError = null, bool stopped = false)
     {
         lock (_gate)
         {
             if (!_running.Remove(id, out var run)) return false;
+            run.Stopped = stopped;
             run.AdapterError = adapterError;
             if (counts is not null) Apply(run, counts, diagnostics ?? run.Diagnostics, failedTests ?? run.FailedTests, truncated || run.Truncated, source);
             run.State = CheckStates.IsTerminal(state) ? state : CheckStates.Failed;

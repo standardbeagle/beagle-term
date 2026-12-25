@@ -32,6 +32,9 @@ public sealed partial class SessionServer
     /// </summary>
     internal static readonly TimeSpan LetGoTimeout = TimeSpan.FromSeconds(1);
 
+    /// <summary>Test seam: a longer <see cref="LetGoTimeout"/>, for a test that holds such a request.</summary>
+    internal TimeSpan? LetGoTimeoutForTests { get; set; }
+
     internal const string UpgradingReason = "upgrading";
     private const string RequestsStage = "requests";
     /// <summary>Not tried again: what a file refuses now it refuses in half a minute too.</summary>
@@ -41,6 +44,12 @@ public sealed partial class SessionServer
 
     /// <summary>Test seam: the gate requests wait at during a hand-over.</summary>
     internal HandoverGate HandoverGateForTests => _handoverGate;
+
+    internal T HandlerForTests<T>() where T : RpcHandlerBase => Handlers().OfType<T>().Single();
+
+    private IHandoverParticipant[] HandoverParticipants() => [.. Handlers().OfType<IHandoverParticipant>()];
+
+    internal IEnumerable<string> ClientIdsForTests => _clients.Keys;
 
     /// <summary>Test seam: a shorter <see cref="RequestDrainTimeout"/>, for a test whose request overruns it.</summary>
     internal TimeSpan? RequestDrainTimeoutForTests { get; set; }

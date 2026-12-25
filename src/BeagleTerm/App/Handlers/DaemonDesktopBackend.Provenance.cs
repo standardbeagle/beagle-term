@@ -76,7 +76,10 @@ internal sealed partial class DaemonDesktopBackend
         return (true, JsonNode.Parse(result.GetRawText()), null);
     }
 
-    /// <summary>Every other live host at once; the first <c>found</c> answer, with the host it came from.</summary>
+    /// <summary>
+    /// Every other live host at once; the first <c>found</c> answer, with the host it came from. Where the question names a host, that one's
+    /// answer goes first: an older daemon finds every terminal its desktops show, wherever it runs.
+    /// </summary>
     private async Task<(bool, JsonNode?, string?)> FirstFoundAsync(string? arrivedOn, string method, Dictionary<string, object?> args)
     {
         List<string?> hosts;
@@ -90,6 +93,8 @@ internal sealed partial class DaemonDesktopBackend
             var r = await MessageCallAsync(h, method, new Dictionary<string, object?>(args)).ConfigureAwait(false);
             return (Host: h, r.Ok, r.Result);
         }).ToList();
+        var named = args.GetValueOrDefault("host") is JsonElement { ValueKind: JsonValueKind.String } n ? n.GetString() : null;
+        JsonNode? otherwise = null;
         using var budget = new CancellationTokenSource(ProvenanceBudget);
         while (pending.Count > 0)
         {
@@ -104,10 +109,12 @@ internal sealed partial class DaemonDesktopBackend
             var key = MessageHosts.Label(h, MachineName);
             // Which host it is is this window's to say, over anything the answer says of itself.
             var id = HostIdOf(h);
-            foreach (var named in new[] { node, node["terminal"] as JsonObject })
-                if (named is not null) (named["hostKey"], named["hostId"]) = (key, id);
-            return (true, node, null);
+            foreach (var part in new[] { node, node["terminal"] as JsonObject })
+                if (part is not null) (part["hostKey"], part["hostId"]) = (key, id);
+            if (named is null || (found.TryGetProperty("host", out var says) && says.ValueKind == JsonValueKind.String
+                    && string.Equals(says.GetString(), named, StringComparison.OrdinalIgnoreCase))) return (true, node, null);
+            otherwise ??= node;
         }
-        return (true, new JsonObject { ["found"] = false }, null);
+        return (true, otherwise ?? new JsonObject { ["found"] = false }, null);
     }
 }

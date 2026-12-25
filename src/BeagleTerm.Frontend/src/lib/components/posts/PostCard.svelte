@@ -31,6 +31,7 @@
   import RichBody from '$lib/components/rich/RichBody.svelte';
   import { ago } from '$lib/utils/review-list';
   import SurfaceFrame from '$lib/components/surfaces/SurfaceFrame.svelte';
+  import ActRow from './ActRow.svelte';
   import { noticeHeadline, noticeStateWord, openNoticePage, pressNoticeAction, type NoticeViewerHost } from '$lib/utils/notice-acts';
   import { answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, unsentWord } from '$lib/utils/post-answer';
   import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
@@ -166,7 +167,7 @@
   }
 </script>
 
-<div class="post-card" data-testid="post-card" data-post-id={post.id} data-state={post.state} data-owner={post.from.processId} tabindex="-1">
+<div class="post-card" data-testid="post-card" data-post-id={post.id} data-session-manager-id={post.sessionManagerId} data-state={post.state} data-owner={post.from.processId} tabindex="-1">
   <p class="asker" data-testid="post-asker">
     <span class="who" title={asker}>{asker}</span>
     <span class="where">{post.projectName} · {hostLabelOf(post.hostKey)}</span>
@@ -183,7 +184,7 @@
   <div class="scroll" class:stale={!live}>
     <article class="doc">
       <p class="meta">
-        {#if post.category}{post.category} · {/if}<When at={post.updatedAt}>{ago(post.updatedAt, railClock.now)}</When>{#if post.updatedAt !== post.createdAt} (updated){/if}{#if noticeStateWord(post)} · {noticeStateWord(post)}{/if}
+        {#if post.category}{post.category} ·{' '}{/if}<When at={post.updatedAt}>{ago(post.updatedAt, railClock.now)}</When>{#if post.updatedAt !== post.createdAt}{' '}(updated){/if}{#if noticeStateWord(post)}{' '}· {noticeStateWord(post)}{/if}
       </p>
       {#if post.summary && post.title && post.summary !== noticeHeadline(post)}<p class="summary" data-testid="notice-column-summary">{post.summary}</p>{/if}
       {#if post.body && !(liveSurface && live)}
@@ -271,7 +272,7 @@
   </div>
 
   {#if live}
-    <div class="acts">
+    <ActRow>
       {#if takesAnswer && (post.question || post.replyable)}
         <button
           type="button"
@@ -303,13 +304,13 @@
       {#if open && onMarkRead && !post.answerable}
         <button type="button" class="link" data-testid="post-mark-read" title="Mark read and go to the next message"
           onclick={() => onMarkRead()}>Mark read</button>
-      {:else if open && !post.readAt}
-        <button type="button" class="link" data-testid="post-mark-read" onclick={() => void posts.markRead([post]).then(onError)}>Mark read</button>
+      {:else if open && !post.cleared}
+        <button type="button" class="link" data-testid="post-mark-read" onclick={() => void posts.clear([post]).then(onError)}>Mark read</button>
       {/if}
       {#if open && showDismiss}
         <button type="button" class="link" onclick={() => void dismiss()}>Dismiss</button>
       {/if}
-    </div>
+    </ActRow>
   {/if}
 </div>
 
@@ -462,33 +463,6 @@
     border: 1px solid var(--border);
     border-radius: 4px;
     background: var(--bg-primary);
-  }
-  .acts {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 10px;
-    border-top: 1px solid var(--border);
-  }
-  .acts button:not(.link) {
-    padding: 2px 10px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    background: var(--bg-primary);
-    color: var(--text-primary);
-    font: inherit;
-    cursor: pointer;
-  }
-  .acts button.primary {
-    border-color: var(--accent-blue);
-  }
-  .acts button:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  .acts button.pressed {
-    border-color: var(--accent-blue);
   }
   .grow {
     flex: 1;

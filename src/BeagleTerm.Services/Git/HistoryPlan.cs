@@ -3,9 +3,15 @@ namespace BeagleTerm.PowerShell.Git;
 /// <summary>
 /// The commits a branch should become, oldest first. Each step names the commits it is made of: the first one gives
 /// it its message, the others are folded into it. A commit in neither list is one the plan does not know about.
+/// <see cref="Messages"/> holds the messages the user wrote. One counts while its commit comes first in a step, and
+/// stays in the plan while that commit is folded or dropped, so taking the commit out again brings it back.
 /// </summary>
-public sealed record HistoryPlan(IReadOnlyList<IReadOnlyList<string>> Steps, IReadOnlyList<string> Dropped)
+public sealed record HistoryPlan(
+    IReadOnlyList<IReadOnlyList<string>> Steps, IReadOnlyList<string> Dropped, IReadOnlyList<HistoryMessage>? Messages = null)
 {
+    /// <summary>Never null: a draft saved before messages could be edited has none.</summary>
+    public IReadOnlyList<HistoryMessage> Messages { get; init; } = Messages ?? [];
+
     /// <summary>Every commit the plan names.</summary>
     public IEnumerable<string> Commits => Steps.SelectMany(s => s).Concat(Dropped);
 
@@ -44,12 +50,16 @@ public sealed record HistoryPlan(IReadOnlyList<IReadOnlyList<string>> Steps, IRe
             steps.Insert(at, [range[i]]);
             placed.Add(range[i]);
         }
-        return new HistoryPlan(steps, dropped);
+        return new HistoryPlan(steps, dropped, [.. Messages.Where(m => inRange.Contains(m.Hash))]);
     }
 
     public bool ChangesNothing(IReadOnlyList<string> range) =>
-        Dropped.Count == 0 && Steps.Count == range.Count && Steps.Select((s, i) => s.Count == 1 && s[0] == range[i]).All(same => same);
+        Dropped.Count == 0 && !Messages.Any(m => range.Contains(m.Hash))
+        && Steps.Count == range.Count && Steps.Select((s, i) => s.Count == 1 && s[0] == range[i]).All(same => same);
 }
+
+/// <summary>The whole message, title and body, that the user gave to the commit <see cref="Hash"/>.</summary>
+public sealed record HistoryMessage(string Hash, string Text);
 
 /// <summary>One state of the draft the user can go back to.</summary>
 public sealed record HistoryVersion(string Name, HistoryPlan Plan);

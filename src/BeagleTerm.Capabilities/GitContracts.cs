@@ -18,10 +18,13 @@ public sealed record GitHistoryPreviewRequest(string Cwd, string? Onto = null) :
 /// <summary>
 /// The commits the branch should become, oldest first, each as the hashes it is made of, and the ones taken out.
 /// <c>Branch</c> (null for a detached HEAD) and <c>Version</c> are the ones the preview gave; an edit on an older
-/// version is not accepted. <c>Name</c> is what the version is called.
+/// version is not accepted. <c>Name</c> is what the version is called. <c>Messages</c> are the new commit messages,
+/// for commits in <c>Steps</c> or <c>Dropped</c>.
 /// </summary>
 public sealed record GitHistoryEditRequest(string Cwd, long Version, string Name, IReadOnlyList<IReadOnlyList<string>> Steps,
-    IReadOnlyList<string> Dropped, string? Branch = null) : GitCwdRequest(Cwd);
+    IReadOnlyList<string> Dropped, string? Branch = null, IReadOnlyList<GitHistoryMessage>? Messages = null) : GitCwdRequest(Cwd);
+/// <summary><c>Text</c>: the whole message, title and body.</summary>
+public sealed record GitHistoryMessage(string Hash, string Text);
 /// <summary><c>At</c>: 0 is the branch as it is, n the n-th version of its draft.</summary>
 public sealed record GitHistoryGoToRequest(string Cwd, long Version, int At, string? Branch = null) : GitCwdRequest(Cwd);
 /// <summary>The commit graph: the last <c>Count</c> commits of HEAD, or of every ref when <c>All</c>.</summary>

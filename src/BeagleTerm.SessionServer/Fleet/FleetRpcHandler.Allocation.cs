@@ -155,16 +155,26 @@ internal sealed partial class FleetRpcHandler
     /// </summary>
     private async Task OveruseReplyAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        if (Allocations!.Overuse is not { } overuse) { await FailAsync(client, request, "not-here", ct); return; }
         var pid = CallerIdentity.Of(client, request).ProcessId;
+        string? relayedPid = null;
         var by = pid is not null ? _nameOf(pid) ?? pid
             // Believed from the desktop window only, as everywhere: anyone else could sign with another terminal's name.
             : client.IsLocalWindow && request.GetParam("onBehalfOf") is { ValueKind: JsonValueKind.Object } ob
               && ob.TryGetProperty("host", out var h) && h.ValueKind == JsonValueKind.String
               && ob.TryGetProperty("processId", out var p) && p.ValueKind == JsonValueKind.String
-                ? h.GetString() + "/" + p.GetString()
+                ? h.GetString() + "/" + (relayedPid = p.GetString())
                 : "relayed";
         var incident = request.GetStringParam("incident");
+        // The same answers, about a lease that looks stuck.
+        if (incident?.StartsWith(FleetStuckLeases.IncidentPrefix, StringComparison.Ordinal) == true)
+        {
+            var said = Allocations!.StuckLeases?.Reply(incident, request.GetStringParam("action"), request.GetStringParam("note"), by, pid ?? relayedPid)
+                ?? new FleetOveruse.ReplyOutcome(false, "not-found");
+            if (!said.Ok) await FailAsync(client, request, said.Reason switch { "not-found" => "no-incident", "not-yours" => "not-yours", _ => "bad-request" }, ct);
+            else await client.ReplyAsync(request, new { incident, stage = said.Stage, open = said.Open }, ct);
+            return;
+        }
+        if (Allocations!.Overuse is not { } overuse) { await FailAsync(client, request, "not-here", ct); return; }
         var outcome = overuse.Reply(incident, request.GetStringParam("action"), request.GetStringParam("note"), by);
         if (!outcome.Ok) { await FailAsync(client, request, outcome.Reason == "not-found" ? "no-incident" : "bad-request", ct); return; }
         await client.ReplyAsync(request, new { incident, stage = outcome.Stage, open = outcome.Open }, ct);
@@ -175,7 +185,7 @@ internal sealed partial class FleetRpcHandler
     {
         var pid = CallerIdentity.Of(client, request).ProcessId;
         if (pid is null) return Task.CompletedTask;
-        _forwardedReserves.TryRemove(pid, out _);
+        // Not forgotten: a reservation asked for meanwhile is still the exit's to end, and ending none is harmless.
         return ForwardAsync("fleet.unreserve", new System.Text.Json.Nodes.JsonObject { ["all"] = true }, pid, _nameOf(pid),
             ForwardTimeout, CancellationToken.None);
     }
@@ -214,8 +224,24 @@ internal sealed partial class FleetRpcHandler
             AgentLabel: EventTypes.Bound(request.GetStringParam("agentLabel") ?? who.Name, 64),
             Parent: EventTypes.Bound(request.GetStringParam("parent"), 128),
             Ttl: TtlOf(request));
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("fleet.reserve.proven");
+#endif
         var (hold, error) = alloc.Holds.Start(spec);
         if (hold is null) { await FailAsync(client, request, error ?? "failed", ct); return; }
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("fleet.reserve.started");
+#endif
+        // As for a lease: the holder was proven live before the hold existed, and an exit in between ended every hold it
+        // had, none yet. A reservation has no TTL of its own, so this one kept the machine's room until the daemon ended.
+        // One that a window passed on for another host's terminal has nobody to answer to once that window is gone.
+        var holderGone = holder is { Host: FleetHolder.LocalHost } ? !_isLive(holder.ProcessId) : client.DisconnectCleanupStarted;
+        if (holderGone)
+        {
+            alloc.Holds.Release(hold.Id, holder is { Host: FleetHolder.LocalHost } ? "holder-exited" : "window-closed");
+            await FailAsync(client, request, "no-identity", ct);
+            return;
+        }
 
         if (request.GetParam("wait") is { ValueKind: JsonValueKind.True })
         {
