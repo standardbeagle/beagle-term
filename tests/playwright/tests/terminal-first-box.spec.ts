@@ -9,7 +9,7 @@ import { waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layou
  * measuring itself on a timer (docs/states/terminal-first-box.md). What may not change: the frame it is first painted in
  * already has the size its box asks for, and it keeps that size.
  */
-interface Seen { cols: number; screen: number; box: number }
+interface Seen { cols: number; screen: number; box: number; gpu: boolean }
 
 const dock = async (page: Page) => {
   const block = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
@@ -21,7 +21,7 @@ const undock = (page: Page) => page.locator('aside.dock-sidebar .dock-card .dock
 /** What each painted frame showed of a live terminal, from now on. */
 const watchFrames = (page: Page) => page.evaluate(() => {
   const w = window as unknown as { __seen: Seen[]; __watching: number };
-  type Seen = { cols: number; screen: number; box: number };
+  type Seen = { cols: number; screen: number; box: number; gpu: boolean };
   w.__seen = [];
   const run = (w.__watching = (w.__watching ?? 0) + 1);
   // A message posted from a frame's callback is handled once that frame is painted, so it reads what the frame showed.
@@ -32,7 +32,8 @@ const watchFrames = (page: Page) => page.evaluate(() => {
       const el = pty.querySelector('.xterm') as (HTMLElement & { __beagleXterm?: { cols: number } }) | null;
       const box = el?.parentElement?.getBoundingClientRect();
       if (!el?.__beagleXterm || !box || box.width < 100 || box.height < 30) continue;
-      w.__seen.push({ cols: el.__beagleXterm.cols, screen: el.querySelector('.xterm-screen')!.getBoundingClientRect().width, box: box.width });
+      w.__seen.push({ cols: el.__beagleXterm.cols, screen: el.querySelector('.xterm-screen')!.getBoundingClientRect().width, box: box.width,
+        gpu: !!el.querySelector('.xterm-screen canvas') });
     }
     requestAnimationFrame(() => after.port2.postMessage(0));
   };
@@ -121,13 +122,14 @@ test('drawn by the GPU, which it lost while it was docked, it is painted at one 
     const block = page.locator('.desktop-content:not(.hidden) .inline-pty').last();
     await expect(block.locator('.xterm-screen canvas').first()).toBeAttached({ timeout: 30_000 });
     await dock(page);
-    // The context is handed back after 5 s out of sight.
-    await page.waitForTimeout(7_000);
+    // Its context is handed back after 5 s out of sight.
+    await expect(page.locator('.inline-pty:not(.exited) .xterm-screen canvas')).toHaveCount(0, { timeout: 15_000 });
     await page.setViewportSize({ width: 1500, height: 800 });
     await watchFrames(page);
     await undock(page);
-    await expect(block.locator('.xterm-screen canvas').first()).toBeAttached({ timeout: 10_000 });
     await sizedOnce(page);
+    // From the first frame on: one drawn in the DOM first shows other cell widths for a moment.
+    expect((await frames(page)).map((s) => s.gpu)).not.toContain(false);
   } finally {
     await page.evaluate(() => { delete (window as unknown as { __beagleGpuTerminals?: boolean }).__beagleGpuTerminals; });
   }
