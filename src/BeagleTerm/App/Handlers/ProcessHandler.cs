@@ -682,7 +682,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
                 : BridgeRefusals.IsProcessNotFound(reply.Refusal, processId) ? BridgeRefusals.ProcessNotFoundCode
                 : BridgeRefusals.InputRefusalCode(reply.Refusal)
                 // The page sends a numbered key again after a lost link, or an upgrade that did nothing with it; after no other refusal.
-                ?? (!numbered ? null : BridgeRefusals.IsUpgrading(reply.Refusal) ? BridgeRequestPipeline.Unreachable : BridgeRefusals.RefusedCode);
+                ?? (!numbered ? null : BridgeRefusals.IsUpgrading(reply.Refusal) ? BridgeRefusals.UpgradingCode : BridgeRefusals.RefusedCode);
             scope.Error(reply.Refusal!.Message ?? "process.input failed", code,
                 Fields(("processId", processId), ("holderClientId", holder), ("typedThrough", BridgeRefusals.TypedThrough(reply.Refusal))));
         }

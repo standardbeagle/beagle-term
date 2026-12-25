@@ -53,8 +53,8 @@ export interface PhoneTyping {
   type(bytes: string): Promise<TypedOutcome>;
   /** The screen has changed. `line`: what stands in front of the cursor, null when no screen is shown. */
   saw(line: string | null): void;
-  /** "Type anyway": what was refused (and `bytes`) goes in, naming the window that holds the terminal. */
-  force(holder: string, bytes?: string): Promise<TypedOutcome>;
+  /** "Type anyway": what was refused goes in, naming the window that holds the terminal. */
+  force(holder: string): Promise<TypedOutcome>;
   /** The refused keys are dropped. */
   drop(): void;
   ended(): void;
@@ -73,6 +73,8 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
   let over = false;
   /** Keys that waited were refused after their sender was told that they wait: they stay, and the note says this. */
   let untold = $state<string | null>(null);
+  /** Somebody has been told that what they typed waits, so it is not theirs to lose any more. */
+  let promised = false;
   let line: string | null = null;
   /** So often the cursor has gone to another line. */
   let moves = 0;
@@ -129,7 +131,7 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
     if (AWAY.has(code)) {
       away = true;
       triedAt = Date.now();
-      queue.refusedBy(typed, undefined);
+      queue.refusedBy(typed, code === 'upgrading' ? code : undefined);
       said = { kind: 'waiting' };
     } else if (UNCERTAIN.has(code)) {
       queue.refusedBy(typed, code, through);
@@ -138,12 +140,13 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
       said = { kind: 'waiting' };
     } else if (ENDED.has(code)) queue.refusedBy(typed, code === 'daemon-restarted' ? code : 'not-found', through);
     else {
-      queue.refusedBy(typed, 'refused', through);
+      queue.refusedBy(typed, code === 'secret-prompt' ? code : 'refused', through);
       // Held is answered with "Type anyway", which sends them. Any other no is final, as it always was.
-      if (code !== 'held' && waiters.length) drop();
+      if (code !== 'held' && waiters.length && !promised) drop();
     }
     holder = null;
-    if (queue.view().why === 'refused' && !waiters.length) {
+    if (queue.view().why === 'refused' && (promised || !waiters.length)) {
+      said = { kind: 'waiting' };
       untold = refusalText(code, error.message);
       // The user's yes is "Type anyway". Nothing goes out before that.
       if (code === 'held' && typeof data?.holderClientId === 'string') holder = data.holderClientId;
@@ -154,16 +157,22 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
 
   function settle(outcome: TypedOutcome): void {
     const told = waiters;
+    if (told.length && outcome.kind === 'waiting') promised = true;
     waiters = [];
     for (const tell of told) tell(outcome);
   }
 
   function changed(): void {
     const next = queue.view();
-    if (next.why !== 'refused' && next.why !== 'editing') untold = null;
+    if (next.why !== 'refused' && next.why !== 'editing') {
+      untold = null;
+      // Another question now: a yes to that one is not "Type anyway".
+      if (next.why) holder = null;
+    }
     if (next.state === 'idle') {
       settle({ kind: 'sent', whileHeld });
       whileHeld = false;
+      promised = false;
       holder = null;
     } else if (away || next.why) settle({ kind: 'waiting' });
     // The refusal's own line says it.
@@ -235,11 +244,10 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
       if (bytes === '\u0003') holder = null;
       return outcomeOf(() => queue.type(bytes));
     },
-    force(by, bytes = '') {
-      holder = by;
+    force(by) {
       return outcomeOf(() => {
+        holder = by;
         queue.sendAnyway();
-        queue.type(bytes);
       });
     },
     saw,

@@ -231,7 +231,10 @@ internal static class BridgeRefusals
     /// </summary>
     public static bool IsUpgrading(JsonRpcError? error)
         => DataOf(error) is { } data && data.TryGetProperty("reason", out var reason)
-            && reason.ValueKind == JsonValueKind.String && reason.GetString() == "upgrading";
+            && reason.ValueKind == JsonValueKind.String && reason.GetString() == UpgradingCode;
+
+    /// <summary>The <c>code</c> of a key the session server did nothing with as it was handing over: the page sends it again.</summary>
+    public const string UpgradingCode = "upgrading";
 
     /// <summary>The <c>code</c> where the session server said no and gave no reason the page knows.</summary>
     public const string RefusedCode = "refused";

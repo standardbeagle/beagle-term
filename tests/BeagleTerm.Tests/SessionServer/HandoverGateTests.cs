@@ -95,9 +95,9 @@ public sealed class HandoverGateTests
         _gate = new HandoverGate { KeyWait = TimeSpan.FromMilliseconds(20) };
         await _gate.CloseAsync(TestTimeouts.Hang);
         Assert.True(await _gate.DescribingAsync(TestTimeouts.Hang));
-        await Within(Run(HandoverRule.HereUntilDescribed));
+        for (var i = 0; i < 2; i++) await Within(Run(HandoverRule.HereUntilDescribed));
         _gate.Reopen();
-        Assert.Equal((0, 0, 1, 0), (_served, _passedOn, _tooLong, _gate.Unsettled));
+        Assert.Equal((0, 0, 2, 0), (_served, _passedOn, _tooLong, _gate.Unsettled));
     }
 
     [Fact]

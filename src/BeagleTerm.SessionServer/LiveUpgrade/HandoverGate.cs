@@ -43,10 +43,18 @@ internal sealed class HandoverGate
     private TaskCompletionSource _settled = NewSignal();
 
     /// <summary>
-    /// How long a numbered key waits. Its window sends it again after that, and asks the user first once it is old or another
-    /// program is in front, which nobody would do for one that lies here.
+    /// How long numbered keys wait after the terminals were described, all of them together: they stand behind one another.
+    /// The window sends a refused key again, and asks the user first once it is old or another program is in front,
+    /// which nobody would do for one that lies here.
     /// </summary>
     internal TimeSpan KeyWait { get; init; } = TimeSpan.FromSeconds(3);
+
+    private long _keysHeldUntil;
+
+    private TimeSpan KeyTimeLeft()
+    {
+        lock (_gate) return TimeSpan.FromMilliseconds(Math.Max(0, _keysHeldUntil - Environment.TickCount64));
+    }
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -59,7 +67,7 @@ internal sealed class HandoverGate
     /// <summary>
     /// Serves a request here with <paramref name="serve"/>, or once the successor serves settles it with
     /// <paramref name="passOn"/>; waits while it is not decided which. <paramref name="name"/> (the method) is for the log.
-    /// A numbered key waits at most <see cref="KeyWait"/>, then <paramref name="tooLong"/> refuses it.
+    /// Numbered keys wait until <see cref="KeyWait"/> after the terminals were described, then <paramref name="tooLong"/> refuses it.
     /// </summary>
     public async Task RunAsync(HandoverRule rule, string name, Func<Task> serve, Func<Task> passOn, Func<Task>? tooLong = null)
     {
@@ -98,7 +106,7 @@ internal sealed class HandoverGate
                     await decision.ConfigureAwait(false);
                     continue;
                 }
-                try { await decision.WaitAsync(KeyWait).ConfigureAwait(false); }
+                try { await decision.WaitAsync(KeyTimeLeft()).ConfigureAwait(false); }
                 catch (TimeoutException)
                 {
                     try { await tooLong().ConfigureAwait(false); }
@@ -180,7 +188,11 @@ internal sealed class HandoverGate
     /// </summary>
     public Task<bool> DescribingAsync(TimeSpan bound)
     {
-        lock (_gate) _state = State.Described;
+        lock (_gate)
+        {
+            _state = State.Described;
+            _keysHeldUntil = Environment.TickCount64 + (long)KeyWait.TotalMilliseconds;
+        }
         return WaitAsync(() => !_running.Values.Any(r => r.Rule == HandoverRule.HereUntilDescribed), bound);
     }
 

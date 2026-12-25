@@ -237,6 +237,29 @@ describe('terminal view', () => {
     expect(got).toEqual(['\u001b[A']);
   });
 
+  it('"Type anyway" repeats the refusal on show: a line refused after a drag, and not the drag', async () => {
+    const got: string[] = [];
+    let answer!: () => void;
+    const t = fakeTransport({
+      'screen:inputAny': async (p) => {
+        if (p.force !== 'win-1') {
+          if (p.typed) await new Promise<void>((r) => { answer = r; });
+          return refusal('screen:inputAny', 'held', { holderClientId: 'win-1' });
+        }
+        got.push(atob(p.data as string));
+        return { ok: true, value: { typed: { run: (p.typed as { run: number }).run, through: (p.typed as { seq: number }).seq, shows: 'shown', place: 'shell' } } };
+      }
+    });
+    const view = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
+    const line = view.compose('make');
+    await view.scroll('\u001b[A');
+    answer();
+    expect(await line).toBe(false);
+    expect(view.repeats).toBe('make');
+    expect(await view.typeAnyway()).toBe(true);
+    expect(got).toEqual(['make\r']);
+  });
+
   describe('keys that have not arrived', () => {
     /** A terminal that writes each numbered key once and answers it, as the session server does. */
     function terminal() {
@@ -380,6 +403,41 @@ describe('terminal view', () => {
       expect(view.typing.refusal).toBeNull();
     });
 
+    it('keeps the line that waited when more is typed before its refusal comes', async () => {
+      let answer: ((r: RpcOutcome<unknown>) => void) | null = null;
+      let calls = 0;
+      const t = fakeTransport({
+        'screen:input': (p) => (++calls === 1
+          ? { ok: true, value: { typed: { run: (p.typed as { run: number }).run, through: 1, shows: 'shown', place: 'shell' } } }
+          : new Promise<RpcOutcome<unknown>>((r) => { answer = r; }))
+      });
+      const view = createTerminalView(t.transport, agent);
+      await view.keys('a');
+      t.link('disconnected', false);
+      expect(await view.keys('make\r')).toBe(true);
+      t.link('connected', true);
+      await flush();
+      const more = view.keys('x');
+      answer!(refusal('screen:input', 'draft-present'));
+      expect(await more).toBe(true);
+      expect(view.typing.view).toMatchObject({ why: 'refused', waiting: 6 });
+      expect(view.typing.refusal).toContain('unsent line');
+    });
+
+    it('keys refused at a password prompt are kept as a secret', async () => {
+      const t = fakeTransport({ 'screen:input': (p) => ((p.typed as { seq: number }).seq === 1 && (p.data as string) === btoa('a')
+        ? { ok: true, value: { typed: { run: (p.typed as { run: number }).run, through: 1, shows: 'shown', place: 'shell' } } }
+        : refusal('screen:input', 'secret-prompt')) });
+      const view = createTerminalView(t.transport, agent);
+      await view.keys('a');
+      t.link('disconnected', false);
+      await view.keys('hunter2');
+      t.link('connected', true);
+      await flush();
+      expect(view.typing.view).toMatchObject({ why: 'refused', waiting: 7, editable: false, revealable: false, pieces: [{ hidden: 7 }] });
+      expect(view.typing.queue.edit()).toBeNull();
+    });
+
     it('a refused key its sender hears of is dropped without a word that it arrived', async () => {
       const t = fakeTransport({ 'screen:input': () => refusal('screen:input', 'secret-prompt') });
       const view = createTerminalView(t.transport, agent);
@@ -399,13 +457,12 @@ describe('terminal view', () => {
         }
       });
       const view = createTerminalView(t.transport, agent);
-      await view.keys('a');
       upgrading = true;
       expect(await view.keys('y')).toBe(true);
       upgrading = false;
       t.link('connected', true);
       await flush();
-      expect(got.concat(view.typing.queue.view().state)).toEqual(['a', 'y', 'idle']);
+      expect(got.concat(view.typing.queue.view().state)).toEqual(['y', 'idle']);
     });
 
     it('sends a long text in parts, in order', async () => {

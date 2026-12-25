@@ -46,7 +46,7 @@ export interface TypingQueuesDeps {
 const MOUSE = /^\x1b\[(?:<|M)/;
 
 /** Codes that say nothing about the terminal: it could not be asked. */
-const AWAY = new Set(['link-down', 'not-connected', 'unknown-session-manager', 'unreachable', 'disconnected', 'timeout', 'aborted']);
+const AWAY = new Set(['link-down', 'not-connected', 'unknown-session-manager', 'unreachable', 'upgrading', 'disconnected', 'timeout', 'aborted']);
 
 const ABOUT_THE_PROGRAM = new Set(['not-found', 'process-exited', 'daemon-restarted', 'held-elsewhere']);
 

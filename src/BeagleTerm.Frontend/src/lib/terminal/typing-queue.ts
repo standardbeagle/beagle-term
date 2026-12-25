@@ -415,6 +415,14 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     switch (code) {
       // It never left, or its answer was lost: sent again under its own number once the link is back.
       case undefined: case 'link-down': case 'not-connected': case 'unknown-session-manager': case 'unreachable': return linkDown();
+      // It says that it did nothing with the key, so that can go again whether or not the numbers are known there.
+      case 'upgrading':
+        numbered = true;
+        return linkDown();
+      // The program asks for a secret, and this was typed at it.
+      case 'secret-prompt':
+        giveUp('refused', false);
+        return hides();
       // The session server keeps what an ended program did not read, and gives it back itself (process:take-unread).
       case 'process-exited': case 'not-found': return programEnded();
       case 'daemon-restarted': return giveUp('ended', true);

@@ -163,17 +163,18 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   }
 
   /** Types `bytes` at the terminal; resolves to whether the server took them (else `status` says why not). */
-  async function keys(bytes: string): Promise<boolean> {
-    lastSend = (holder) => typed(typing.force(holder));
-    lastLine = null;
-    return typed(typing.type(bytes));
+  async function keys(bytes: string, line: string | null = null): Promise<boolean> {
+    return typed(typing.type(bytes), line);
   }
 
   /** Whether the keys are out of the user's hands: with the terminal, or waiting in the queue, whose note says so. */
-  async function typed(going: Promise<TypedOutcome>): Promise<boolean> {
+  async function typed(going: Promise<TypedOutcome>, line: string | null): Promise<boolean> {
     setStatus({ kind: 'sending', text: 'Sending…' });
     const outcome = await going;
     if (outcome.kind === 'refused') {
+      // "Type anyway" repeats what the refusal on show is about, whatever was refused before it.
+      lastSend = (holder) => typed(typing.force(holder), line);
+      lastLine = line;
       refused(outcome.code, outcome.message, outcome.data);
       return false;
     }
@@ -207,9 +208,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
         });
         if (!outcome.ok) {
           scrollPending = [];
-          // A refused line still stands in the box: "Type anyway" is about the drag now, and must not send the line too.
-          if (lastLine !== null) typing.drop();
-          lastSend = (holder) => typed(typing.force(holder, batch));
+          lastSend = (holder) => forceDrag(batch, holder);
           lastLine = null;
           refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
           return;
@@ -220,6 +219,16 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     } finally {
       scrollSending = false;
     }
+  }
+
+  /** "Type anyway" for a drag: the drag alone, whatever else is kept or was refused. */
+  async function forceDrag(batch: string, holder: string): Promise<boolean> {
+    const outcome = await transport.request<SendReply>(inputType(), {
+      processId: target.processId, data: keysToBase64(batch), ...routing(), force: holder
+    });
+    if (outcome.ok) setStatus({ kind: 'sent', text: sentText(outcome.value?.typedWhileHeld) });
+    else refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
+    return outcome.ok;
   }
 
   /**
@@ -243,9 +252,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
         return false;
       }
       // Its own answer, not `status`: a drag refused meanwhile would say the line was not taken, and it would be typed twice.
-      const taken = keys(line + '\r');
-      lastLine = text;
-      return taken;
+      return keys(line + '\r', text);
     }
     composing = true;
     setStatus({ kind: 'sending', text: 'Sending…' });
