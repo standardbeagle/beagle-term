@@ -3,7 +3,8 @@ using System.Text;
 namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>A plan's question, and what the user answered. Told to whoever plans the item again, and to its agent.</summary>
-internal sealed record PlanReply(string Question, string Answer);
+/// <param name="ToPlan">The <see cref="WorkPlan.Revision"/> of the plan that asked.</param>
+internal sealed record PlanReply(string Question, string Answer, int? ToPlan = null);
 
 /// <summary>
 /// Has plans written (docs/design/backlog/READY.md). Nothing here makes an item ready: a plan goes the way of
@@ -63,7 +64,8 @@ internal sealed partial class BacklogService
         {
             // A plan being written without the answer is not taken any more.
             PlanRevision = item.PlanRevision + 1,
-            PlanAnswers = [.. (item.PlanAnswers ?? []).Where(a => answers.All(n => n.Question != a.Question)).Concat(answers).TakeLast(MaxAnswers)],
+            PlanAnswers = [.. (item.PlanAnswers ?? []).Where(a => answers.All(n => n.Question != a.Question))
+                .Concat(answers.Select(a => a with { ToPlan = item.Plan?.Revision })).TakeLast(MaxAnswers)],
         });
 
     private (Outcome, BacklogItem?) Ask(string id, Func<BacklogItem, BacklogItem?> change, Func<BacklogItem, Outcome?>? refuse = null)
