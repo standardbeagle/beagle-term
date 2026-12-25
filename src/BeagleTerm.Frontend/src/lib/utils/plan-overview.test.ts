@@ -3,7 +3,7 @@ import { DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PAPERKITE, SECOND, TIDEPOOL, WEEK_
 import { PLAN_PAGES_HERE } from '$lib/stores/plan-view.svelte';
 import { resolveFormats, useFormats, viewerFormats } from './formats.svelte';
 import { windowKeyOf } from './rail-projects';
-import { accountRisks, accountRoom, attentionAct, attentionWords, cautions, isAway, leadSentence, machineRoom, moreWords, onHost, pieceWho, projectGroups, railStatus, severalHosts, shownOf, waitsOn } from './plan-overview';
+import { accountRisks, accountRoom, attentionAct, attentionWords, cautions, isAway, leadSentence, machineRoom, moreWords, onHost, pieceWho, projectGroups, railStatus, namesRepeat, shownOf, waitsOn } from './plan-overview';
 import { mergeAccounts, mergeOverviews, silentHosts, sourcesOf, type PlanOverview, type PlanProject } from './project-plan';
 
 const before = viewerFormats();
@@ -165,13 +165,14 @@ describe('the room', () => {
     expect(a({ leftPct: null })).toMatchObject({ pct: null, text: 'Limit not known' });
   });
 
-  it('names the host of an account where several hosts have some', () => {
-    const [mine] = mergeAccounts(scenes.normal().accounts);
-    const all = mergeAccounts(scenes.normal().accounts);
-    expect(severalHosts(all)).toBe(true);
-    expect(severalHosts([mine])).toBe(false);
-    expect(accountRoom(mine, NOW, true).text).toMatch(/^This PC: 23% left/);
-    expect(accountRoom({ ...mine, leftPct: null }, NOW, true).text).toBe('This PC: limit not known');
+  it('names the host of an account only where another has the same name', () => {
+    const s = scenes.normal();
+    expect(namesRepeat(mergeAccounts(s.accounts))).toBe(false);
+    s.accounts[1].result!.accounts = [{ ...s.accounts[1].result!.accounts[0], limits: [] }];
+    const all = mergeAccounts(s.accounts);
+    expect(namesRepeat(all)).toBe(true);
+    expect(accountRoom(all[0], NOW, true).text).toMatch(/^This PC: 23% left/);
+    expect(accountRoom({ ...all[0], leftPct: null }, NOW, true).text).toBe('This PC: limit not known');
   });
 
   it('warns a piece of the one account its agent can be on, by the host of its terminal', () => {
@@ -179,10 +180,10 @@ describe('the room', () => {
     const piece = mergeOverviews(scenes.normal().overview)!.projects.flatMap((p) => p.pieces).find((p) => p.terminals.some((t) => t.agent === 'claude'))!;
     const [at] = piece.terminals.filter((t) => t.agent === 'claude');
     const risks = (o: Partial<typeof piece>, of = accounts) => accountRisks({ ...piece, terminals: [at], ...o }, of, NOW);
-    // Both hosts have a Claude account and both know the piece; the agent runs on one of them.
+    // Both hosts are signed in to it and both know the piece; the newest reading is the other host's.
     expect(risks({ onHosts: accounts.map((a) => ({ hostKey: a.hostKey, hostLabel: a.hostLabel })) })).toEqual(['Claude, main: empty 15:50 to 18:20 at this pace']);
     expect(risks({ terminals: [at, { ...at, processId: 'other' }] })).toHaveLength(1);
-    const mine = accounts.find((a) => a.provider === 'claude' && a.hostKey === at.hostKey)!;
+    const mine = accounts.find((a) => a.provider === 'claude' && a.onHosts.some((h) => h.hostKey === at.hostKey))!;
     expect(risks({}, [...accounts, { ...mine, id: 'second' }])).toEqual([]);
     expect(risks({ terminals: [{ ...at, hostKey: 'elsewhere' }] })).toEqual([]);
   });
