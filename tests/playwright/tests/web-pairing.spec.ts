@@ -10,8 +10,8 @@
  * tailnet name on a machine on one, and the phone opens its code on loopback either way.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { closeSync, createReadStream, existsSync, ftruncateSync, openSync, writeSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, createReadStream, existsSync, ftruncateSync, openSync, writeFileSync, writeSync } from 'node:fs';
 import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -19,6 +19,7 @@ import { devices, type Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { testTempDir } from '../fixtures/temp';
 import { openSettings, runCommand } from '../fixtures';
+import { buildBctl } from '../fixtures/bctl';
 
 const repo = path.resolve(__dirname, '../../..');
 const webDll = ['Debug', 'Release']
@@ -27,6 +28,8 @@ const webDll = ['Debug', 'Release']
 const wwwroot = path.join(repo, 'src/BeagleTerm/wwwroot');
 const port = 5390 + Math.floor(Math.random() * 400);
 const origin = `http://127.0.0.1:${port}`;
+
+const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
 let web: ChildProcess | null = null;
 
@@ -58,12 +61,14 @@ test.afterAll(async () => {
 
 /**
  * The phone's network: an HTTP proxy that cuts the connection of the first file it carries after `cutAfter` bytes. The
- * page's own address stays the web host's, so cookies and the host's origin rules are the real ones.
+ * page's own address stays the web host's, so cookies and the host's origin rules are the real ones. Nothing else on the
+ * computer is reachable through it: what the page needs from another port of 127.0.0.1 a real phone never gets.
  */
 async function flakyNetwork(cutAfter: number) {
   const files: { range?: string; ifRange?: string; status?: number; contentRange?: string }[] = [];
   const server = http.createServer((req, res) => {
     const to = new URL(req.url!);
+    if (to.port !== String(port)) return void res.destroy();
     const file = to.pathname.startsWith('/api/files/download/file/') ? {} as (typeof files)[number] : null;
     if (file) {
       file.range = req.headers.range;
@@ -95,6 +100,7 @@ async function flakyNetwork(cutAfter: number) {
   // The live socket.
   server.on('connect', (req, client: net.Socket, head: Buffer) => {
     const [host, to] = req.url!.split(':');
+    if (to !== String(port)) return void client.destroy();
     const up = net.connect(Number(to), host, () => {
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       up.write(head);
@@ -131,7 +137,7 @@ async function closeSettings(page: Page) {
   await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveCount(0);
 }
 
-test('a phone pairs with a code, is allowed on the desktop, and a revoked phone is cut off', async ({ localPage: desktop, browser }) => {
+test('a phone pairs with a code, is allowed on the desktop, and a revoked phone is cut off', async ({ localPage: desktop, browser }, testInfo) => {
   test.setTimeout(180_000);
   // A real terminal, for the paired phone's list.
   await runCommand(desktop, '/x node -i');
@@ -172,6 +178,26 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
 
     const session = await phone.evaluate(async () => (await fetch('/api/session')).json());
     expect(session.scopes).toEqual(['observe', 'respond']);
+
+    // A message with a picture in it: drawn on the phone, under the web host's own policy.
+    const note = testTempDir('picture-note');
+    try {
+      const token = randomUUID().slice(0, 8);
+      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="teal"/></svg>');
+      const body = note.file('body.md');
+      writeFileSync(body, `Before.\n\n![a teal board](data:image/svg+xml;base64,${svg.toString('base64')})\n`);
+      await closeSettings(desktop);
+      await runCommand(desktop, `& ${psQuote(buildBctl())} notice post --kind action --title ${psQuote(`Look at this ${token}`)} --file ${psQuote(body)}`);
+      await phone.getByTestId('mobile-tab-inbox').tap();
+      const picture = phone.getByTestId('mobile-row').filter({ hasText: token }).getByRole('img', { name: 'a teal board' });
+      await expect.poll(() => picture.evaluate((el) => (el as HTMLImageElement).naturalWidth), { timeout: 30_000 }).toBe(320);
+      await picture.scrollIntoViewIfNeeded();
+      await phone.screenshot({ path: testInfo.outputPath('phone-picture-in-message.png') });
+      await phone.getByTestId('mobile-tab-terminals').tap();
+      await openRemoteAccess(desktop);
+    } finally {
+      note.dispose();
+    }
 
     // A file far above what a page could be sent before (50 MB), saved by the browser itself while its
     // connection is lost a third of the way: sparse, with its own mark in every MB, so a part in the wrong place would show.
