@@ -2408,7 +2408,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 stopped: exiting is { Stopped: true });
             if (checking)
             {
-                var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled;
+                var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled
+                    || (exiting is { Stopped: true } && RunOutcome.FromStoppedExit(exitCode).Outcome == RunOutcome.Cancelled);
                 // The backstop (readTail false) retires a process disposed without an exit of its own.
                 if (readTail) Checks!.OnExited(processId, exitCode, tail, cancelled);
                 else Checks!.OnGone(processId);
