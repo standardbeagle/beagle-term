@@ -299,6 +299,31 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_activityLock) _reportedCwd ??= new OscSignals.CwdReport(path, host);
     }
 
+    /// <summary>The shell said it is in another directory. Called under the output lock: it may only set something going.</summary>
+    internal Action? FolderChanged { get; set; }
+
+    /// <summary>The command line of a program running in front of this terminal's shell.</summary>
+    /// <param name="Partial">It is one part of what the user typed (<c>a | b</c>): run alone it would do something else.</param>
+    internal sealed record FrontProgram(IReadOnlyList<string> Argv, bool Partial);
+
+    /// <summary>
+    /// What this terminal's shell is running in front of the user, or null: at its prompt, or where the host cannot say
+    /// (macOS). Its command line can hold a secret. Reads the process table: never call it under the output lock.
+    /// </summary>
+    internal FrontProgram? ProgramInFront()
+    {
+        if (!_pump.HasScreen || Model.Pid is not (> 0 and var root) || ProgramPid is not { } shell) return null;
+        // Without a foreground group (Windows) a program the shell left in the background looks the same as one in front.
+        if (_foreground is null && ShellPrompt() == ShellPromptState.AtPrompt) return null;
+        if ((_foreground is { } owners ? owners.Leader() : CwdReader.ForegroundChildOf(root)) is not { } front || front == root || front == shell) return null;
+        var siblings = ProcessTable().Count(p => p.ParentPid == shell && p.Pid != front
+            && (_foreground is null ? !IsConsoleHost(p.Name) : PtyScreenOwners.ReadStat(p.Pid)?.Group == front));
+        // The group outlives its leader: `a | b` after a has ended is b, and nobody can say what a was.
+        return CwdReader.ArgvOf(front) is { Count: > 0 } argv ? new(argv, siblings > 0) : null;
+
+        static bool IsConsoleHost(string name) => name.StartsWith("conhost", StringComparison.OrdinalIgnoreCase) || name.StartsWith("OpenConsole", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>A process's directory as this host's reader says, or null.</summary>
     internal static string? ProcCwd(int? pid) => pid is > 0 ? ProcessCwd.Platform.CwdOf(pid.Value) : null;
 
@@ -1901,11 +1926,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     // Read on the next activity push (ProcessRpcHandler.CurrentCwdOf), never resolved here: this runs
                     // under the output lock, and checking the path touches the disk.
                     // A shell's own report of a new directory is a visit for the smart cd (behind this lock: queued).
-                    if (_reportedCwd?.Path != cwd.Path && (cwd.Host is not { Length: > 0 } reportHost || ProcessCwd.IsThisHost(reportHost)))
+                    var moved = _reportedCwd?.Path != cwd.Path;
+                    if (moved && (cwd.Host is not { Length: > 0 } reportHost || ProcessCwd.IsThisHost(reportHost)))
                         SmartCd.SmartCdEngine.Current?.NoteVisit(cwd.Path);
                     _reportedCwd = cwd;
                     _reportedCwdSeq++;
                     _reportedCwdAt = DateTime.UtcNow;
+                    if (moved) FolderChanged?.Invoke();
                     break;
                 case OscSignals.Progress p:
                     _progress = p.State == "clear" ? null : (p.State, p.Percent);
