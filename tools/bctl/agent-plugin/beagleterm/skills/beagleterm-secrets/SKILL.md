@@ -78,6 +78,10 @@ pipe a value from a command whose output you can see, and never add a key the us
 
 ## Backups (the user's, not yours)
 
+`bctl secret delivery on-request NAME...` stops new terminals from getting those secrets by
+themselves (`auto` puts them back); the value stays, and the user approves once in the window for all
+of them. Run it only when the user asked for the change.
+
 `bctl secret backup-status` says whether the vault has a recovery key and when the last good
 backup was written. It exits 2 when backups are failing or not set up. If the user asks why, report
 what it prints. Recovery keys, restores (`bctl secret restore`) and the after-backup hook

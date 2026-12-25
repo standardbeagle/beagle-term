@@ -160,6 +160,44 @@ describe('a host asking to STORE secrets (bctl secret set / import)', () => {
   });
 });
 
+describe('a host asking to change how secrets are handed out (bctl secret delivery)', () => {
+  const names = Array.from({ length: 19 }, (_, i) => `KEY_${i}`);
+  const askDelivery = (delivery: string, which = names) =>
+    emit('secret:consentRequested', { correlationId: 'd1', connectionKey: 'beagle@buildhost3:22', names: which,
+      kind: 'delivery', delivery, timeoutMs: 60_000 });
+
+  it('lists every name, says what changes, and focuses the refusal', async () => {
+    askDelivery('on-request');
+    await tick();
+    const text = host!.textContent ?? '';
+    expect(text).toContain('Hand out 19 secrets only when asked for?');
+    expect(text).toContain('beagle@buildhost3');
+    const listed = [...host!.querySelectorAll('[data-testid="secret-delivery-names"] li')].map((li) => li.textContent);
+    expect(listed).toEqual(names);
+    expect(host!.querySelector('[data-testid="secret-consent-allow-host"]')).toBeNull();
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('secret-delivery-deny');
+  });
+
+  it('says that agents can read them when they go into every terminal', async () => {
+    askDelivery('auto', ['A_KEY']);
+    await tick();
+    expect(host!.textContent).toContain('Put A_KEY into every new terminal?');
+    expect(host!.textContent).toContain('agents included');
+    expect(host!.textContent).toContain('Only change it if you know about this request.');
+  });
+
+  it.each([
+    ['secret-delivery-accept', 'change'],
+    ['secret-delivery-deny', 'deny']
+  ])('%s answers %s', async (testId, answer) => {
+    askDelivery('on-request');
+    await tick();
+    (host!.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement).click();
+    await tick();
+    expect(h.sent.find((m) => m.type === 'secret:consent')?.payload).toEqual({ correlationId: 'd1', answer });
+  });
+});
+
 describe('the asked host\'s terminals (SPEC §6.2)', () => {
   it('wait on the user while the question is open, and not after', async () => {
     processActivity.reset();

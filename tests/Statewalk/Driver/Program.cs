@@ -19,7 +19,7 @@ namespace BeagleTerm.Statewalk;
 /// surfaces and posts over a temp posts.db; <see cref="TblPickDriver"/>: a command's wait for the rows ticked in its table; <see cref="HostConnectionDriver"/>: the window's connection manager over a
 /// fake host; <see cref="BacklogSlotDriver"/>: a backlog's running cap over a claude terminal's hooks) and sends
 /// them the JSON-RPC requests <c>bctl</c> and the MCP tools send, each reset on a fresh test clock and a
-/// fresh temp directory. Nothing here opens a socket, reads the user's configuration or reaches a running daemon,
+/// fresh temp directory. Nothing here opens a socket (<see cref="LiveUpgradeRollbackDriver"/> does: one of its own, named after its temp directory), reads the user's configuration or reaches a running daemon,
 /// so the user's own terminals and fleet are never touched. Which driver answers is chosen by the model's fixture.
 /// </summary>
 static class Program
@@ -75,6 +75,7 @@ static class Program
                                 PromptAskedAgainDriver.Fixture => new PromptAskedAgainDriver(),
                                 BacklogSlotDriver.Fixture => new BacklogSlotDriver(),
                                 BacklogFolderDriver.Fixture => new BacklogFolderDriver(),
+                                BacklogLeaseEndDriver.Fixture => new BacklogLeaseEndDriver(),
                                 HookOrderDriver.Fixture => new HookOrderDriver(),
                                 QuestionAskedDriver.Fixture => new QuestionAskedDriver(),
                                 OutcomeSettleDriver.Fixture => new OutcomeSettleDriver(),
@@ -124,6 +125,7 @@ static class Program
                                 OutboxSameIdDriver.Fixture => new OutboxSameIdDriver(Path.Combine(scratch, "os" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxAnswerDriver.Fixture => new OutboxAnswerDriver(Path.Combine(scratch, "oa" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxSettingDriver.Fixture => new OutboxSettingDriver(Path.Combine(scratch, "oe" + Guid.NewGuid().ToString("N")[..8])),
+                                LiveUpgradeRollbackDriver.Fixture => new LiveUpgradeRollbackDriver(),
                                 UserConsentDriver.Fixture => new UserConsentDriver(),
                                 SecretStoreDriver.Fixture => new SecretStoreDriver(),
                                 LoadDriver.Fixture => new LoadDriver(),

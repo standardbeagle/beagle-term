@@ -440,7 +440,8 @@ static async Task KeepEndpointAsync(BeagleTerm.SessionServer.SessionServer serve
         while (!ct.IsCancellationRequested)
         {
             await Task.Delay(TimeSpan.FromSeconds(5), ct);
-            if (server.HandedOver || server.Displaced) return;
+            if (server.HandedOver) return;
+            // A displaced one is still looked at: it ends with the last of its terminals.
             await server.CheckEndpointAsync(verify: server.SomeoneElseClaimsEndpoint(), ct);
             if (!publishDiscovery) continue;
             // Between releasing the socket to a successor and knowing it serves (or taking it back), nobody's entry.
