@@ -156,6 +156,7 @@ public sealed class ProjectGoalsTests : IDisposable
                      ("goal.create", """{"title":"Other"}"""), ("goal.edit", """{"id":"ID","revision":1,"title":"Other","dueOn":null}"""), ("goal.delete", """{"id":"ID","revision":1}"""),
                      ("goal.restore", """{"id":"ID","revision":1}"""), ("goal.link", """{"id":"ID","project":"web","piece":"branch:topic","seen":null}"""),
                      ("goal.unlink", """{"project":"web","piece":"branch:topic","seen":null}"""), ("goal.take", """{"suggestion":"ID","seen":null}"""), ("goal.refuse", """{"suggestion":"ID"}"""),
+                     ("piece.correct", """{"project":"web","piece":"branch:topic","part":"task:t1","belongs":true,"seen":null}"""),
                      ("goal.merge", """{"goals":[{"id":"ID","title":"Other","state":"open","revision":9,"changedAt":1,"createdAt":1}]}"""),
                  })
             all.Add(method, args);
@@ -192,6 +193,44 @@ public sealed class ProjectGoalsTests : IDisposable
         connection.Say("window", true);
         Assert.Equal("window-only", await connection.Reason("goal.delete", new { id = goal.Id, revision = 1 }));
         Assert.Equal([goal], _host.Goals.Read().Goals.Values);
+    }
+
+    [Fact]
+    public async Task TheUserCorrectsWhatBelongsToAPiece_AndTakesItBack()
+    {
+        await using var window = Window();
+        string terminal = "terminal:" + _terminal;
+        Task<WorkCorrectionChange> Say(string part, string piece, bool? belongs, string? seen) => window.Call<WorkCorrectionChange>("piece.correct", new { project = "web", part, piece, belongs, seen });
+
+        var taken = (await Say(terminal, "branch:topic", false, null)).Set!;
+        var piece = Assert.Single(await Pieces());
+        Assert.Equal((terminal, "user"), (piece.Id, piece.Terminals.Single().By));
+        Assert.Equal([taken], piece.Corrections);
+
+        // Another window had not seen that.
+        Assert.Equal("changed", await window.Reason("piece.correct", new { project = "web", part = terminal, piece = "branch:next", belongs = true, seen = (string?)null }));
+        var put = (await Say(terminal, "branch:next", true, taken.Version)).Set!;
+        Assert.Equal("branch:next", Assert.Single(await Pieces()).Id);
+
+        // Taking it out of there takes that word back; that it is not on its proven branch still holds.
+        Assert.Equal([put], (await Say(terminal, "branch:next", false, put.Version)).Removed);
+        Assert.Equal(terminal, Assert.Single(await Pieces()).Id);
+        Assert.Equal([taken], (await Say(terminal, "branch:topic", null, taken.Version)).Removed);
+        Assert.Equal("branch:topic", Assert.Single(await Pieces()).Id);
+        Assert.Empty(_host.Goals.Read().Corrections);
+    }
+
+    [Theory]
+    [InlineData("branch:topic", "branch:topic", true, "bad-request")]
+    [InlineData("task:", "branch:topic", true, "bad-request")]
+    [InlineData("pr:9", "branch:topic", true, "not-found")]
+    [InlineData("task:t1", "pr:9", true, "not-found")]
+    [InlineData("task:t1", "branch:topic", false, "not-found")]
+    public async Task ACorrectionOfWhatIsNotThere_IsRefused(string part, string piece, bool belongs, string reason)
+    {
+        await using var window = Window();
+        Assert.Equal(reason, await window.Reason("piece.correct", new { project = "web", part, piece, belongs, seen = (string?)null }));
+        Assert.Empty(_host.Goals.Read().Corrections);
     }
 
     [Fact]

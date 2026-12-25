@@ -17,6 +17,8 @@ public static class WorkLinkProofs
     public const string Backlog = "backlog";
     /// <summary>This host saw the agent at work with the piece's branch checked out.</summary>
     public const string Seen = "seen";
+    /// <summary>The user said so (<see cref="WorkCorrection"/>); nothing else proves it.</summary>
+    public const string User = "user";
 }
 
 /// <summary>
@@ -66,6 +68,8 @@ public sealed record WorkPiece(
     /// too where the choice was to have none, or where its goal is deleted or not here yet; null where nobody chose.
     /// </summary>
     [JsonPropertyName("goalChoice"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? GoalChoice { get; init; }
+    /// <summary>What the user corrected about its parts: what they put here, what they took away, and, on what was taken away, that too.</summary>
+    [JsonPropertyName("corrections")] public IReadOnlyList<WorkCorrection> Corrections { get; init; } = [];
     /// <summary>The goals agents suggested for it, which the user has not answered.</summary>
     [JsonPropertyName("suggestions")] public IReadOnlyList<GoalSuggestion> Suggestions { get; init; } = [];
 }

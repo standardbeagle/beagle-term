@@ -269,6 +269,23 @@ call. A host that was away catches up with `goal.records`, whose `next` says tha
   for it. When it was made is not known, so it counts as older than any other: its `changedAt` is on the first day of 1970, which a view
   shows as not known.
 
+## What belongs to a piece, corrected by hand
+
+`piece.correct {project, piece, part, belongs, seen}` is the user's word on whether `part` belongs to `piece`. A part is a pull
+request (`pr:`), a backlog item (`item:`), an agent's terminal (`terminal:`) or a tracker's task (`task:`). It is for the window
+alone, as the goals are, and is kept beside them in `goals.db`.
+
+- **The user's word beats every proof** until they take it back with `belongs` null. What is in a piece only by their word has
+  `user` in `by`. `corrections` on the piece lists what they said, with the `version` that `seen` takes.
+- **`belongs` true** puts the part in the piece. Anything but a task leaves the piece it was in. A piece's branch is set by putting
+  its item or terminal in `branch:<name>`, which needs nothing else on that branch yet. The default branch is refused.
+- **`belongs` false** takes the part out of that one piece. It is a piece of its own then, until something proves that it belongs
+  to another one. Taking away what only the user had put there takes that word back.
+- **An item and the terminal it was started in are one part**, named by the item while it runs.
+- **What cannot hold changes nothing**: a piece that has ended, or parts put to each other in a circle. The proof holds then.
+- **Kept on one host.** Each host answers for its own terminals and items, and a correction of a pull request or a task is not
+  carried to another host that lists the same one. A host keeps 5000; the next is refused as `full`.
+
 ## Every project at once: `project.overview`
 
 `project.overview {refresh?}` answers for every project of the host: its counts, its pieces of work with their stage, and

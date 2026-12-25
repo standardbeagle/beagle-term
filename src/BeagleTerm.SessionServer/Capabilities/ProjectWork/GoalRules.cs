@@ -23,7 +23,7 @@ internal static class GoalRules
     internal const int MaxPast = 20;
     private const int VersionChars = 8;
 
-    private const string Item = "item:";
+    internal const string Item = "item:";
     internal const string Branch = "branch:";
     internal const string Terminal = "terminal:";
 
@@ -88,6 +88,11 @@ internal static class GoalRules
     public static bool IsPiece(string? piece) => piece is { Length: <= MaxPieceChars } && !piece.Any(char.IsControl)
         && (Named(piece, Item) || Named(piece, Branch) || Named(piece, Terminal)
             || (Named(piece, "pr:") && int.TryParse(piece.AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out var pr) && pr > 0));
+
+    /// <summary>What can belong to a piece: work that is a piece where nothing joins it, a branch apart, or a tracker's task.</summary>
+    public static bool IsPart(string? part) => part is not null && (part.StartsWith(WorkPieces.TaskPart, StringComparison.Ordinal)
+        ? part.Length > WorkPieces.TaskPart.Length && part.Length <= WorkPieces.TaskPart.Length + MaxIdChars && !part.Any(char.IsControl)
+        : IsPiece(part) && !Named(part, Branch));
 
     private static bool Named(string piece, string kind) => piece.Length > kind.Length && piece.StartsWith(kind, StringComparison.Ordinal);
 

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Terminal;
 
@@ -54,6 +55,7 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
             Store.Refuse(Id(r, "suggestion"));
             return Answer(new GoalChange([], []));
         });
+        Change(ProjectGoalCapabilityMethods.Correct, CorrectAsync);
         Serve(ProjectGoalCapabilityMethods.Suggest, SuggestAsync);
     }
 
@@ -75,7 +77,7 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
     {
         client.TryDeclareWindow(request);
         if (!CallerIdentity.Of(client, request).IsLocalWindow)
-            throw new GoalStore.Refusal(GoalRefusals.WindowOnly, "Only the user changes goals, in the BeagleTerm window on their computer; an agent can suggest one (bctl project suggest-goal)");
+            throw new GoalStore.Refusal(GoalRefusals.WindowOnly, "Only the user changes goals and what belongs to a piece of work, in the BeagleTerm window on their computer; an agent can suggest one (bctl project suggest-goal)");
         // A merge waits for the others, so none waits for a merge.
         if (method == ProjectGoalCapabilityMethods.Merge) return await change(client, request, ct).ConfigureAwait(false);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -163,6 +165,65 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
         if (await ProjectWorkRpcHandler.NamedAsync(client, request, Find, ct).ConfigureAwait(false) is not { } project) return null;
         var recorded = GoalRules.RecordedBy(piece, _host.Items());
         return Store.Link(goal, project.Key, recorded, await BranchOfAsync(recorded, project, ct).ConfigureAwait(false), await PlacesAsync(project.Key, ct).ConfigureAwait(false), seen);
+    }
+
+    /// <summary>
+    /// The user's word on whether something belongs to a piece, as the pieces are now. Taking away what is there only by their own
+    /// word takes that word back, so that a proof elsewhere holds again; taking back needs neither the part nor the piece to be there.
+    /// </summary>
+    private async Task<object?> CorrectAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var piece = Piece(request);
+        if (request.GetStringParam("part") is not { } part || !GoalRules.IsPart(part)) throw Bad("Name what belongs to the work: pr:, item:, terminal: or task: and its id");
+        bool? belongs = request.GetParam("belongs") switch
+        {
+            { ValueKind: JsonValueKind.True } => true,
+            { ValueKind: JsonValueKind.False } => false,
+            { ValueKind: JsonValueKind.Null } => null,
+            _ => throw Bad("'belongs' is missing: true, false, or null to take a correction back"),
+        };
+        var seen = request.GetParam("seen") switch
+        {
+            { ValueKind: JsonValueKind.String } version => version.GetString(),
+            { ValueKind: JsonValueKind.Null } => null,
+            _ => throw Bad("'seen' is missing: the version of the correction that was shown, or null where there was none"),
+        };
+        if (await ProjectWorkRpcHandler.NamedAsync(client, request, Find, ct).ConfigureAwait(false) is not { } project) return null;
+        var items = _host.Items();
+        var (partAs, pieceAs) = (GoalRules.RecordedBy(part, items), GoalRules.RecordedBy(piece, items));
+        if (belongs is { } says)
+        {
+            var work = (await _host.NowAsync([project], ct).ConfigureAwait(false)).Projects[0];
+            var target = work.Pieces.FirstOrDefault(p => p.Id == piece);
+            var isTask = part.StartsWith(WorkPieces.TaskPart, StringComparison.Ordinal);
+            if (!isTask && !work.Pieces.Any(p => ProofOf(p, partAs) is not null)) throw new GoalStore.Refusal(GoalRefusals.NotFound, "That is no part of this project's work now");
+            var proof = target is null ? null : ProofOf(target, partAs);
+            if (says)
+            {
+                var branch = piece.StartsWith(GoalRules.Branch, StringComparison.Ordinal) ? piece[GoalRules.Branch.Length..] : null;
+                if (branch is not null && branch == work.GitHub?.DefaultBranch) throw Bad("Several agents work on the default branch, so it is no piece of work");
+                // Its branch may have nothing else on it yet.
+                if (target is null && branch is null) throw new GoalStore.Refusal(GoalRefusals.NotFound, "There is no such piece of work now (project.work lists them)");
+                if (proof is not null) return new WorkCorrectionChange(null, []);
+            }
+            else if (proof is null) throw new GoalStore.Refusal(GoalRefusals.NotFound, "That does not belong to this piece of work now");
+            else if (proof == WorkLinkProofs.User) belongs = null;
+            else if (!isTask && target!.Branch is null) throw Bad("That is what this piece of work is; put it with another piece instead");
+        }
+        return Store.Correct(project.Key, partAs, pieceAs, belongs, seen);
+    }
+
+    /// <summary>What proves that a part is in a piece; null where it is not. A plain shell and an item that has ended are no part to be moved.</summary>
+    private static string? ProofOf(WorkPiece piece, string part)
+    {
+        var id = part[(part.IndexOf(':') + 1)..];
+        return part[..part.IndexOf(':')] switch
+        {
+            "pr" => piece.PullRequests.FirstOrDefault(p => $"{p.Number}" == id)?.By,
+            "item" => piece.Backlog.FirstOrDefault(i => i.Id == id && i.State is not (BacklogStates.Finished or BacklogStates.Failed))?.By,
+            "terminal" => piece.Terminals.FirstOrDefault(t => t.ProcessId == id && t.Agent is not null)?.By,
+            _ => piece.Tasks.FirstOrDefault(t => t.Id == id)?.By,
+        };
     }
 
     private async Task<object?> TakeAsync(string id, GoalStore.Seen seen, CancellationToken ct)

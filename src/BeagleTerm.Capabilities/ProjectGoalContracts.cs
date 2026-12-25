@@ -55,6 +55,11 @@ public static class ProjectGoalCapabilityMethods
     /// <summary>Does what <c>suggestion</c> says. It puts a piece under a goal, so it takes <c>seen</c> as <see cref="Link"/> does.</summary>
     public const string Take = "goal.take";
     public const string Refuse = "goal.refuse";
+    /// <summary>
+    /// The user's word that <c>part</c> belongs to <c>piece</c> of <c>project</c> (<c>belongs</c> true) or does not (false); null takes their word
+    /// back, and what is proven holds again. <c>seen</c> is the version of the correction the window shows for the part, null for none.
+    /// </summary>
+    public const string Correct = "piece.correct";
 }
 
 public static class GoalStates
