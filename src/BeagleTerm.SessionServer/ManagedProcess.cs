@@ -2304,7 +2304,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <param name="client">
     /// The initial holder, or null to start reading with nobody attached — used when the spawn
     /// reply could not be delivered, so the process must not be bound to a client that never
-    /// learned its id. Output then buffers into the ring until someone attaches.
+    /// learned its id. Output then buffers into the ring until someone attaches. Whoever has attached
+    /// already (it is in the list before this) stays the holder, whatever is given here.
     /// </param>
     /// <param name="holdsSeed"><paramref name="client"/> already shows what the ring was seeded with.</param>
     public void AttachAndStartReading(ServerClient? client, bool holdsSeed = false)

@@ -221,7 +221,8 @@ internal sealed class PtyOutputPump
 
     /// <summary>
     /// Binds the first holder of a brand-new PTY, with nothing to paint and nothing held. Null
-    /// starts with nobody attached (output buffers until someone claims it).
+    /// starts with nobody attached (output buffers until someone claims it). It is listed, and may have been
+    /// answered for, before its output is read: a window that has attached to it by then keeps it.
     /// <paramref name="holdsSeed"/>: the holder already shows everything the ring holds so far (a chat
     /// started again under its own id), so delivery begins after it.
     /// </summary>
@@ -229,8 +230,8 @@ internal sealed class PtyOutputPump
     {
         lock (_lock)
         {
-            _client = client;
-            if (client is not null && holdsSeed) _deliveredThroughSeq = _ring.NewestSeq;
+            _client ??= client;
+            if (client is not null && ReferenceEquals(_client, client) && holdsSeed) _deliveredThroughSeq = _ring.NewestSeq;
         }
     }
 
