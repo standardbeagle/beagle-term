@@ -579,6 +579,25 @@ public sealed class NoticeTests : IDisposable
             Reason(await CallAsync(rig, rig.Agent, "notice.waitAction", new { id, timeoutMs = 60_000 }).WaitAsync(TestTimeouts.Hang)));
     }
 
+    /// <summary>A phone clears what it shows as done; the question may have been asked again under its key since.</summary>
+    [Fact]
+    public async Task Clearing_what_is_done_never_dismisses_a_question_that_waits_again()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        async Task<string> AskAsync(string key) => Result(await CallAsync(rig, rig.Agent, "notice.post",
+            new { cwd = repo, key, title = key, question = new { freeText = true } })).GetProperty("notice").GetProperty("id").GetString()!;
+        var done = await AskAsync("done");
+        var again = await AskAsync("again");
+        foreach (var id in new[] { done, again }) Result(await CallAsync(rig, rig.Window, "notice.answer", new { id, text = "yes" }));
+        Assert.Equal(again, await AskAsync("again"));
+
+        var cleared = Result(await CallAsync(rig, rig.Window, "post.dismiss", new { ids = new[] { done, again }, closed = true }));
+
+        Assert.Equal([done], cleared.GetProperty("ids").EnumerateArray().Select(i => i.GetString()));
+        Assert.True(PostStore.StillWaits(rig.Handler.Store.Get(again)!));
+    }
+
     [Fact]
     public async Task Another_terminal_that_waits_is_told_that_and_how_the_question_ended_but_not_the_answer()
     {

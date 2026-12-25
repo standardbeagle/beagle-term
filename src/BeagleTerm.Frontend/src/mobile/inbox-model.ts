@@ -372,6 +372,18 @@ export function dismissible(row: InboxRow): boolean {
 }
 
 /**
+ * Whether "Clear all" takes a row: one that can be cleared, except a question that ended without the user (its terminal ended,
+ * it was taken back). They have not seen it close, and would look for it: it goes with its own ✕.
+ */
+export function clearsWithAll(row: InboxRow): boolean {
+  if (row.kind === 'post' && row.section === 'done' && asks(row.post)) {
+    const p = row.post;
+    if (!p.answer && p.state !== 'answered' && !p.pressed && p.resolved?.reason !== 'answered') return false;
+  }
+  return dismissible(row);
+}
+
+/**
  * Whether clearing a row marks its post read instead of dismissing it: a question or a console prompt still waiting on
  * an answer. Dismissing a question tells its agent "dismissed", which is an answer; clearing never answers, so it stays
  * open and findable.

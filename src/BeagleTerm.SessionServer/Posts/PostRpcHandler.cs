@@ -620,6 +620,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         if (ids is not { Count: > 0 } && project is null) { await BadAsync(client, request, "ids or project is required", ct); return; }
         var targets = (ids is { Count: > 0 } ? ids.Select(Store.Get).OfType<Post>() : Store.List(project))
             .Where(p => p.InQueue && (!IsLegacy(request) || IsLegacyNotice(p))).ToList();
+        // {closed: true}: cleared as something done with. One that has asked again since it was listed as done still waits.
+        if (request.GetParam("closed") is { ValueKind: JsonValueKind.True }) targets.RemoveAll(PostStore.StillWaits);
         var left = new List<string>();
         foreach (var p in targets)
         {
