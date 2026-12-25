@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { EditorView, runScopeHandlers } from '@codemirror/view';
@@ -14,6 +15,13 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(
     resolve(dirname(packagePath), pkg.module)
   );
+});
+
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
 });
 
 const { request, unsubscribeTheme } = vi.hoisted(() => ({
@@ -152,6 +160,29 @@ describe('a save asked for while the editor is busy', () => {
     await reply(read, { ok: true, value: { content: '', isNew: true, version: 'absent' } });
     await settle();
     expect(writes()).toEqual([expect.objectContaining({ content: '', expectedVersion: 'absent' })]);
+  });
+
+  it('is kept when the owner reconnects and the file is read again: only the later read counts', async () => {
+    const [first, second] = [deferredReply(), deferredReply()];
+    request.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      .mockResolvedValue({ ok: true, value: { success: true } });
+    const owner = new SvelteMap([['id', 'before']]);
+    component = mount(FileEditor, {
+      target,
+      props: { filePath: '/draft.txt', get sessionId() { return owner.get('id'); }, savedContent: 'my draft', savedDirty: true }
+    });
+    await settle();
+    ctrlS();
+    owner.set('id', 'after');
+    await settle();
+    expect(request).toHaveBeenCalledTimes(2);
+
+    await reply(first, { ok: true, value: { content: 'disk' } });
+    await settle();
+    expect(writes()).toEqual([]);
+    await reply(second, { ok: true, value: { content: 'disk' } });
+    await settle();
+    expect(writes()).toEqual([expect.objectContaining({ sessionId: 'after', content: 'my draft' })]);
   });
 
   it('after a failed read: the save checks the file first, then writes the text it was asked for', async () => {

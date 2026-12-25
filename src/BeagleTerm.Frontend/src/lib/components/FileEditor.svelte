@@ -326,22 +326,28 @@
     onIdentity?.({ resolvedPath: pinnedPath, baseVersion, textEncoding, newline, mixedNewlines });
   }
 
+  /** Which read counts: one started again when the owner reconnected takes the place of the one before. */
+  let reads = 0;
+
   async function loadFile() {
     if (isSaving) return;
+    const mine = ++reads;
+    if (!isLoading) saveWanted = null;
     isLoading = true;
     error = null;
-    saveWanted = null;
     // The draft is usable even when its owner or file cannot be read.
     if (!editorView && buffer.content !== null) createEditor(buffer.content);
     if (!sessionId) {
       isLoading = false;
+      saveWanted = null;
       error = 'The editor owner is not connected. Reconnect it, then retry.';
       return;
     }
 
-    const reply = readReply(await readDisk());
-    if (lifetime.signal.aborted) return;
+    const outcome = await readDisk();
+    if (lifetime.signal.aborted || mine !== reads) return;
     isLoading = false;
+    const reply = readReply(outcome);
     if (!reply) return;
 
     const disk = reply.content ?? '';
