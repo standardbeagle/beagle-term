@@ -528,7 +528,7 @@ function createConnectionStore() {
    * disconnected, with Reconnect, and what the user opens on one connects it.
    */
   async function readDisconnects(): Promise<void> {
-    const r = await tryRequest<{ held?: { connectionKey?: unknown; disconnectId?: unknown }[] }>('connection:disconnects', {});
+    const r = await tryRequest<{ held?: { connectionKey?: unknown; disconnectId?: unknown }[]; earlyBuilds?: unknown[] }>('connection:disconnects', {});
     if (!r.ok || !Array.isArray(r.value?.held)) return;
     const next = new Map(connectionStates);
     for (const { connectionKey, disconnectId } of r.value.held) {
@@ -539,6 +539,13 @@ function createConnectionStore() {
       }
     }
     connectionStates = next;
+    const early = new Map(earlyBuilds);
+    for (const raw of Array.isArray(r.value.earlyBuilds) ? r.value.earlyBuilds : []) {
+      const report = readEarlyBuild(raw);
+      // A state heard while this was on its way is newer than the answer.
+      if (report && (next.get(report.key)?.state ?? 'connected') === 'connected') early.set(report.key, report.early);
+    }
+    earlyBuilds = early;
     flushSync();
   }
 

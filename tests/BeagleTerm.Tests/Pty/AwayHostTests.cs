@@ -43,6 +43,7 @@ public class AwayHostTests
         var loop = await DropAsync(manager, Marked);
         await loop.WaitAsync(TestTimeouts.Hang);
 
+        Assert.Equal(mark, manager.EarlyBuilds["box"]); // for a page that loads later
         lock (reports) Assert.Equal(new[] { ("box", mark, ConnectionStateKind.Connected), ("box", mark, ConnectionStateKind.Connected) }, reports);
     }
 

@@ -527,7 +527,7 @@ internal sealed class ConnectionDoctor
             if (marked.StartsWith($"EARLY_BUILD={remoteHash} ", StringComparison.Ordinal))
             {
                 return new DiagnosticResult("deploy", DiagnosticStatus.Ok,
-                    $"Server is an early build ({remoteHash[..Math.Min(8, remoteHash.Length)]}) this host is marked to keep for now");
+                    $"Server is an early build ({remoteHash[..Math.Min(8, remoteHash.Length)]}) this host is marked to keep for now, while it runs");
             }
 
             return new DiagnosticResult("deploy", DiagnosticStatus.Warning,

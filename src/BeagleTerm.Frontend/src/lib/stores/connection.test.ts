@@ -684,6 +684,16 @@ describe('connectionStore', () => {
       expect(userOpened().userOpened!.seenDisconnects).toEqual(['while-away']);
     });
 
+    it('a page that was not there to hear it asks which connected hosts keep an early build', async () => {
+      const early = [{ connectionKey: 'user@host:22', build: 'a1b2', until: 9 }, { connectionKey: 'gone@host:22', build: 'c3d4', until: 9 }, null];
+      mockTryRequest.mockResolvedValueOnce({ ok: true, value: { held: [{ connectionKey: 'gone@host:22', disconnectId: 'd' }], earlyBuilds: early } });
+      connectionStore.initialize();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(connectionStore.getEarlyBuild('user@host:22')).toEqual({ build: 'a1b2', until: 9 });
+      expect(connectionStore.getEarlyBuild('gone@host:22')).toBeUndefined();
+    });
+
     it('reports a refused detach', async () => {
       mockTryRequest.mockResolvedValueOnce({ ok: false, error: { message: 'no' } });
       await expect(connectionStore.disconnect('user@host:22')).resolves.toBe(false);

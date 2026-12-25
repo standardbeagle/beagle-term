@@ -191,6 +191,9 @@ public interface ISessionBridgeManager
     /// </summary>
     event EventHandler<EarlyBuildAttachedEventArgs>? EarlyBuildAttached { add { } remove { } }
 
+    /// <summary>The connected hosts that keep an early build, by key: what <see cref="EarlyBuildAttached"/> said, for a page that was not there to hear it.</summary>
+    IReadOnlyDictionary<string, Utilities.EarlyBuildMark> EarlyBuilds => System.Collections.Immutable.ImmutableDictionary<string, Utilities.EarlyBuildMark>.Empty;
+
     /// <summary>
     /// The user's replace for a connection that kept an older server: reconnects the key as a
     /// replacement with the version question approved for that one connect — the click IS the

@@ -613,6 +613,14 @@ public abstract class RemoteConnectionBase : ISessionBridge
         /// <summary>The hash recorded for the flavor that will run.</summary>
         public string? RemoteHashFor(bool useFd) => useFd ? VersionFd : VersionSc;
 
+        /// <summary>
+        /// The flavor to attach with: the window's choice, except on a host that serves a marked early build recorded
+        /// for the other one (.NET was installed there since, or this app ships only the other payload).
+        /// </summary>
+        public bool FlavorFor(bool chosen) =>
+            !Utilities.ServerDeployment.KeepsEarlyBuild(RemoteHashFor(chosen), SocketRunning, EarlyBuild)
+            && Utilities.ServerDeployment.KeepsEarlyBuild(RemoteHashFor(!chosen), SocketRunning, EarlyBuild) ? !chosen : chosen;
+
         public RemoteServerState StateFor(bool useFd) =>
             new(RemoteHashFor(useFd), SocketRunning, DaemonProcessAlive, EarlyBuild);
     }
@@ -733,6 +741,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
         var probe = await ProbeForBootstrapAsync(progress, ct).ConfigureAwait(false);
 
         var server = SelectServer(probe.Rid, probe.DotnetVersion);
+        server = server with { UseFd = probe.FlavorFor(server.UseFd) };
         UseServerFlavor(server.UseFd);
 
         // One judge for both transports — see ServerDeployment.Evaluate.
@@ -867,6 +876,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
         // this build would pick. Selecting reads only this machine's embedded payloads.
         var useFd = SelectServer(probe.Rid, probe.DotnetVersion).UseFd;
         if (probe.RemoteHashFor(useFd) is null && probe.RemoteHashFor(!useFd) is not null) useFd = !useFd;
+        useFd = probe.FlavorFor(useFd);
         UseServerFlavor(useFd);
         var installed = probe.RemoteHashFor(useFd);
         NoteEarlyBuild(probe.StateFor(useFd));

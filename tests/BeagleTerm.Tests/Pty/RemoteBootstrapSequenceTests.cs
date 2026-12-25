@@ -320,6 +320,23 @@ public sealed class RemoteBootstrapSequenceTests
         Assert.Equal(mark, host.EarlyBuild);
     }
 
+    /// <summary>The early build was installed as the other flavor than this window would pick now: still that server, attached with its own flavor.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEarlyBuildOfTheOtherFlavor_IsKeptToo(bool attachOnly)
+    {
+        var host = attachOnly ? AttachOnlyHost() : new ScriptedHost();
+        host.Probes.Enqueue(Probe(remoteHash: "older") with { VersionFd = "early", EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.True(host.Flavor);
+        Assert.Empty(host.LockScripts);
+        Assert.Null(host.OlderServer);
+        Assert.Equal(Early, host.EarlyBuild);
+    }
+
     [Fact]
     public async Task AnAttachOnlyConnect_SaysThatTheHostRunsAnEarlyBuild()
     {
