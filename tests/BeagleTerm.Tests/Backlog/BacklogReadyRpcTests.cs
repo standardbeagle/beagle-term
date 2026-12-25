@@ -111,15 +111,19 @@ public sealed class BacklogReadyRpcTests : IDisposable
         var id = added.GetProperty("id").GetString();
         Assert.Equal("held", added.GetProperty("planning").GetProperty("why").GetProperty("code").GetString());
         // Whoever moves it must know whether to let it go on where it stays.
-        Assert.True((await CallAsync("backlog.hold", new { id, held = true })).GetProperty("result").GetProperty("wasHeld").GetBoolean());
-        await CallAsync("backlog.hold", new { id, held = false });
-        Assert.False((await CallAsync("backlog.hold", new { id, held = true })).GetProperty("result").GetProperty("wasHeld").GetBoolean());
+        Assert.True((await CallAsync("backlog.hold", new { id, held = true, move = "m-1" })).GetProperty("result").GetProperty("wasHeld").GetBoolean());
+        // Put back, it is held as it was before.
+        Assert.Null(Reason(await CallAsync("backlog.hold", new { id, held = false, move = "m-1" })));
+        Assert.NotNull(_service.Store.Get(id!)!.HeldAt);
+        Assert.Null(Reason(await CallAsync("backlog.hold", new { id, held = false })));
+        Assert.False((await CallAsync("backlog.hold", new { id, held = true, move = "m-2" })).GetProperty("result").GetProperty("wasHeld").GetBoolean());
 
         _service.Store.Put(_service.Store.Get(id!)! with { State = BacklogStates.Running, ProcessId = "p-1" });
         Assert.NotNull(Reason(await CallAsync("backlog.remove", new { id, ifHeld = true })));
         Assert.NotNull(_service.Store.Get(id!));
         _service.Store.Put(_service.Store.Get(id!)! with { State = BacklogStates.Entered, ProcessId = null });
-        await CallAsync("backlog.hold", new { id, held = false });
+        Assert.Equal("not-moving", Reason(await CallAsync("backlog.hold", new { id, held = false, move = "m-1" })));
+        Assert.Null(Reason(await CallAsync("backlog.hold", new { id, held = false, move = "m-2" })));
         Assert.Equal("not-queued", Reason(await CallAsync("backlog.remove", new { id, ifHeld = true })));
         await CallAsync("backlog.hold", new { id, held = true });
         Assert.Null(Reason(await CallAsync("backlog.remove", new { id, ifHeld = true })));
