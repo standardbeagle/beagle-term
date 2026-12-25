@@ -99,7 +99,7 @@ describe('All projects', () => {
 
   it('asks for no source that it does not show', async () => {
     await show('normal');
-    expect([...new Set(world.asked)].sort()).toEqual(['goal:list', 'plan:accounts', 'plan:machines', 'plan:overview']);
+    expect([...new Set(world.asked)].sort()).toEqual(['goal:list', 'plan:accounts', 'plan:machines', 'plan:overview', 'ui:pref:get']);
   });
 
   it('folds a project nobody is on, and opens it in place', async () => {
