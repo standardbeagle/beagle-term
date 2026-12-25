@@ -216,7 +216,7 @@ internal sealed class TerminalInputWriter
     /// <summary>Whether the holder rule would put the consent question to the user for <paramref name="c"/> now.</summary>
     private bool WouldAskUser(ManagedProcess target, InputCaller c, InputPolicy policy)
     {
-        var holder = target.LiveHolderId;
+        var holder = target.LiveGuardedBy;
         if (policy.HolderMustBeNamed || string.IsNullOrEmpty(holder) || holder == c.Client.Id) return false;
         var callerPid = c.CallerProcessId is { } pid && ProcessTokens.IsIssued(pid) ? pid : null;
         if (_processes.IsRelated(callerPid, target.Id)) return false;
@@ -227,7 +227,7 @@ internal sealed class TerminalInputWriter
     private async Task<InputOutcome?> OwnershipAsync(ManagedProcess target, InputCaller c, InputPolicy policy, string? state,
         bool ask, CancellationToken ct)
     {
-        var holder = target.LiveHolderId;
+        var holder = target.LiveGuardedBy;
         if (string.IsNullOrEmpty(holder) || holder == c.Client.Id) return null;
         // A remote window's keys (RemoteUserKeys): no related-terminal pass and no consent question — the
         // caller is the user on another device, who takes a held terminal only by naming its holder.
@@ -235,6 +235,8 @@ internal sealed class TerminalInputWriter
             return c.Forced.Contains(holder)
                 ? null
                 : InputOutcome.Refused(InputOutcome.Held, state) with { HolderClientId = holder, Holder = holder };
+        if (holder == OwnershipGuard.ReturningWindow && c.Client.IsLocalWindow) return null;
+        if (holder == OwnershipGuard.ReturningWindow && c.Client.IsReturningWindow) return null;
         var callerPid = c.CallerProcessId is { } pid && ProcessTokens.IsIssued(pid) ? pid : null;
         if (_processes.IsRelated(callerPid, target.Id)) return null;
         if (OwnershipGuard.IsUserHeld(holder, c.Client))
@@ -740,7 +742,7 @@ internal sealed record InputPolicy(
     public static readonly InputPolicy ShellResumeNow = ShellResume with { Draft = DraftRule.RefuseIfPresent, Shell = ShellPromptRule.UsersWord };
 
     /// <summary>
-    /// A whole command at the user's press ("Run it again"), for a caller whose keys go by <paramref name="keys"/>: its
+    /// A whole command at the user's press ("Run again"), for a caller whose keys go by <paramref name="keys"/>: its
     /// Enter would run whatever stands before it, so only at a prompt that is proven, with nothing typed at it.
     /// </summary>
     public static InputPolicy CommandAtPrompt(InputPolicy keys) => keys with

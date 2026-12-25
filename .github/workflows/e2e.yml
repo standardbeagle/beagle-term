@@ -267,6 +267,7 @@ jobs:
           $ports | Tee-Object -FilePath $env:GITHUB_ENV -Append
 
       - name: Run smoke specs (local commands only)
+        id: tests
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         timeout-minutes: 20
         env:
@@ -288,7 +289,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host "[smoke] failed (exit $LASTEXITCODE)"; exit 1 }
 
       - name: Upload Playwright report
-        if: always()
+        if: ${{ always() && steps.tests.outcome != 'skipped' }}     # never an earlier job's: dotnet-tests.yml, test-shard
         uses: actions/upload-artifact@v4
         with:
           name: smoke-report-${{ matrix.os }}
@@ -440,6 +441,7 @@ jobs:
       # BEAGLE_PLAYWRIGHT_BUILD_ROOT is pinned so the remote-deploy payloads built by global
       # setup in the first batch are reused (BEAGLE_SKIP_SESSION_SERVER_BUILD) by the rest.
       - name: Run Playwright E2E tests (batched)
+        id: tests
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         env:
           CI: "true"
@@ -489,7 +491,7 @@ jobs:
           if ($failed -gt 0) { Write-Host "[e2e] $failed batch(es) failed"; exit 1 }
 
       - name: Upload Playwright report
-        if: always()
+        if: ${{ always() && steps.tests.outcome != 'skipped' }}     # never an earlier job's: dotnet-tests.yml, test-shard
         uses: actions/upload-artifact@v4
         with:
           name: playwright-report

@@ -176,7 +176,7 @@ stateDiagram-v2
 | `reopenShell`: after a restart of the computer a shell opens by itself, in the folder it was in | window | Lost → Opened | `(c is Restarted) and (k is Shell) and (r is Holds)` | r Holds → Done<br>l Holds → Done |  |
 | `reopenChat`: after an orderly restart of the computer a chat opens again by itself; nothing is sent | window | Lost → Opened | `(c is Restarted) and (k is Chat) and (l is Holds)` | l Holds → Done<br>r Holds → Done |  |
 | `resumeChat`: after a power cut the user presses Resume on the chat | window | Lost → Pressed | `(c is Restarted) and (k is Chat) and (not (l is Holds)) and (r is Holds)` | r Holds → Done |  |
-| `runItAgain`: after a restart of the computer the user presses Run it again (or Reopen) | window | Lost → Pressed | `(c is Restarted) and (not (k is Chat)) and (r is Holds)` | r Holds → Done<br>l Holds → Done |  |
+| `runItAgain`: after a restart of the computer the user presses Run again (or Reopen) | window | Lost → Pressed | `(c is Restarted) and (not (k is Chat)) and (r is Holds)` | r Holds → Done<br>l Holds → Done |  |
 
 ## What always holds
 

@@ -415,6 +415,7 @@ public sealed class DeviceGateTests
     [InlineData("process:run-command")]
     [InlineData("savedScreens:get")]
     [InlineData("savedScreens:set")]
+    [InlineData("process:typing")]
     [InlineData("sm:exec")]
     [InlineData("desktop:shutdown")]
     [InlineData("desktop:addProcess")]

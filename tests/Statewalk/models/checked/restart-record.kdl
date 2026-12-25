@@ -130,7 +130,7 @@ machine "Terminal" {
         requires "r is Holds" bound=#true
         effect instance="r" from="Holds" to="Done"
     }
-    action "runItAgain" description="after a restart of the computer the user presses Run it again (or Reopen)" {
+    action "runItAgain" description="after a restart of the computer the user presses Run again (or Reopen)" {
         move from="Lost" to="Pressed"
         roles "window"
         requires "c is Restarted" bound=#true

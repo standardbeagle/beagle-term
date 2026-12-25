@@ -6,7 +6,7 @@ sidebar_position: 2
 
 # Configuration
 
-Settings are changed in the Settings screen, which has three categories: General, Appearance and Shell. The values are stored in the local `sessions.db` database, so they are per instance (see `BEAGLETERM_INSTANCE`).
+Change settings in the Settings screen, which covers General, Appearance, Privacy, Secrets, Claude accounts, Remote access, Shell, Object styles, Add-ons and Commands & widgets (plus sections contributed by settings, such as Terminal). The values are stored in the local `sessions.db` database, so they are per instance (see `BEAGLETERM_INSTANCE`).
 
 The one configuration file is `paths.conf`. It moves the folders BeagleTerm keeps its files in; see [File locations](#file-locations).
 
@@ -63,11 +63,10 @@ Per-port forwarding choices (Forward, Always, Never) are stored in the same data
 |----------|-------------|
 | `BEAGLETERM_INSTANCE` | Runs an isolated instance with its own database, sockets and remote install directory. |
 | `BEAGLE_UPDATE`, `BEAGLE_UPDATE_CHANNEL`, `BEAGLE_UPDATE_URL` | Update behaviour; see [Auto-update](../auto-update.md). |
-| `BEAGLE_CONTROL_SOCKET` | Path to the app-level control socket (read by `bctl`; exported by the app into local terminals). |
+| `BEAGLE_CONTROL_SOCKET` | Path to the app-level control socket (read by `bctl`). |
 | `BEAGLE_CONTROL_KEY` | Authentication key for the control socket. |
 | `BEAGLE_DAEMON_SOCKET` | Path to the session-server daemon socket (read by `bctl op`). |
 | `BEAGLE_DAEMON_KEY` | Authentication key for the daemon, if it needs one. |
-| `BEAGLE_SOCKET`, `BEAGLE_KEY`, `BEAGLE_SESSION` | Set in each local PTY: that session's terminal socket, its key and its session id. `BEAGLE_TERMINAL_SOCKET` and `BEAGLE_TERMINAL_AUTH` carry the same socket and key under the names the SDKs read. |
 | `BEAGLE_ACP_COMMAND` | Agent command for a bare `/acp`. |
 | `BEAGLE_SCREEN_SCROLLBACK` | Server-side scrollback lines kept for reattach. Default 500. |
 | `BEAGLE_PATHS_FILE` and the location variables | See [File locations](#file-locations). |

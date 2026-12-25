@@ -28,7 +28,7 @@ internal sealed partial class FleetAllocations : IDisposable
     /// <see cref="FleetOveruse.SuspectPollEvery"/> itself.
     /// </summary>
     internal static readonly TimeSpan PassingInterval = TimeSpan.FromSeconds(60);
-    /// <summary>How long a snapshot read counts as someone looking. A visible window reads every 30 seconds.</summary>
+    /// <summary>How long a snapshot read counts as someone looking. A window in use reads every 30 seconds.</summary>
     internal static readonly TimeSpan InterestWindow = TimeSpan.FromMinutes(2);
     private long _passingTicks;
     private long _watchingTicks;
@@ -58,7 +58,7 @@ internal sealed partial class FleetAllocations : IDisposable
 
     /// <summary>
     /// How long another machine is left alone after a poll. Over a connection a window holds, asking costs a message: every
-    /// 15 seconds while a window is visible, else once a minute. Otherwise it starts ssh, which on Windows is a new process and a new
+    /// 15 seconds while a window is in use, else once a minute. Otherwise it starts ssh, which on Windows is a new process and a new
     /// connection each time: every 15 seconds only while someone has the fleet open.
     /// <para>The daemon reads the polls too, window or not: the over-use check, the holds, the wait and stalled notices. So only
     /// a machine with nothing on it (<paramref name="work"/> false) gets the long wait, and that one is shorter than every
@@ -124,6 +124,8 @@ internal sealed partial class FleetAllocations : IDisposable
 
     /// <summary>Sources of the facts only the server can give; set by it.</summary>
     internal Func<IReadOnlyList<FleetLeaseView>> Leases { get; set; } = () => [];
+    /// <summary>Those of <see cref="Leases"/> known to be current: what may be judged, not only shown.</summary>
+    internal Func<IReadOnlyList<FleetLeaseView>> CurrentLeases { get; set; } = () => [];
     internal Func<IReadOnlyList<FleetResource>> Resources { get; set; } = () => [];
     internal Func<IReadOnlyList<FleetAgentFact>> Agents { get; set; } = () => [];
 
@@ -143,9 +145,14 @@ internal sealed partial class FleetAllocations : IDisposable
         Surfaces.SurfaceRpcHandler surfaces, Events.EventBus? bus)
     {
         if (!Aggregates || !FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
-        var overuse = new FleetOveruse(new FleetOveruseHost(this, processes, messages, surfaces.Store, bus));
+        var host = new FleetOveruseHost(this, processes, messages, surfaces.Store, bus);
+        var overuse = new FleetOveruse(host);
         _overuseQuestions = surfaces.RegisterDaemonQuestions(FleetOveruse.QuestionIdPrefix, overuse.TryAnswer);
         UseOveruse(overuse);
+        // Leases that look stuck (docs/features/fleet-leases.md): only this daemon sees both the leases and what runs on their machines.
+        var stuck = new FleetStuckLeases(new FleetStuckLeasesHost(this, processes, host, messages), _time);
+        _stuckLeaseQuestions = surfaces.RegisterDaemonQuestions(FleetStuckLeases.QuestionIdPrefix, stuck.TryAnswer);
+        UseStuckLeases(stuck);
     }
 
     /// <summary>
@@ -164,6 +171,18 @@ internal sealed partial class FleetAllocations : IDisposable
     {
         var before = Annotate;
         Annotate = before is null ? annotate : s => annotate(before(s));
+    }
+
+    private FleetStuckLeases? _stuckLeases;
+    private IDisposable? _stuckLeaseQuestions;
+
+    /// <summary>The check for leases that look stuck, on the aggregating daemon once started (its agents' replies go to it).</summary>
+    internal FleetStuckLeases? StuckLeases => _stuckLeases;
+
+    internal void UseStuckLeases(FleetStuckLeases check)
+    {
+        AddAnnotation(check.Annotate);
+        _stuckLeases = check;
     }
 
     private IDisposable? _provenance;
@@ -355,7 +374,7 @@ internal sealed partial class FleetAllocations : IDisposable
     private static ITmanTransport? DefaultTransport(FleetMachineSpec spec) => spec.Reach switch
     {
         "local" => new LocalTmanTransport(spec.Name),
-        "ssh" when spec.Ssh is { } target => new SshTmanTransport(spec.Name, target),
+        "ssh" when spec.Ssh is { } target => new SshTmanTransport(spec.Name, target, string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase)),
         "wsl" when spec.Wsl is { } distro && OperatingSystem.IsWindows() => new WslTmanTransport(spec.Name, distro),
         _ => null,
     };
@@ -410,9 +429,10 @@ internal sealed partial class FleetAllocations : IDisposable
     /// snapshot when the log does not reach back to it, it is another daemon's, or the reader does not take steps.
     /// </summary>
     /// <param name="watching">Whether the reader has the fleet open; false for a window that shows its lines in passing.</param>
-    public object SnapshotSince(long? since, string? instanceId, bool watching = true)
+    /// <param name="looking">False for a window nobody has touched for a while: it is answered, and counts as nobody looking.</param>
+    public object SnapshotSince(long? since, string? instanceId, bool watching = true, bool looking = true)
     {
-        NoteInterest(watching);
+        if (looking) NoteInterest(watching);
         lock (_gate)
         {
             var snap = Current();
@@ -868,6 +888,8 @@ internal sealed partial class FleetAllocations : IDisposable
         _overuseQuestions?.Dispose();
         _provenance?.Dispose();
         _overuse?.Dispose();
+        _stuckLeaseQuestions?.Dispose();
+        _stuckLeases?.Dispose();
         Runs?.Dispose();
         _push?.Dispose();
         Holds.Dispose();

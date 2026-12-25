@@ -8,8 +8,9 @@
  * desktop what the tab path does, without making it a tab: it connects the owner process's session
  * under its own key (the one a reattach uses, so the reattach finds the same manager), asks the
  * daemon about the recorded terminals, and restarts each one the daemon's ledger says comes back —
- * by the same rule (`continuable[id].restart`), through the same restart plan (resume record first,
- * else the recorded argv), naming the record it continues (`continueOf`) so the daemon takes it once
+ * by the same rule (`returnsBy`), the same way (an agent's conversation from its resume record, a shell
+ * or a command somebody asked to have run again from the recorded argv), naming the record it continues
+ * (`continueOf`) so the daemon takes it once
  * and continues an agent that was working. The desktop's record is then moved to the new process
  * (record the new attachment, then forget the old), so reattaching the desktop attaches to it.
  *
@@ -21,7 +22,7 @@
 import type { DesktopAttachmentWire, RecordedPtySession } from './desktop-shared';
 import { verdictFor, type RestoreVerdicts } from './restore-verdict';
 import {
-  parseContinuable, parseResumable,
+  parseContinuable, parseResumable, returnsBy,
   type RestartRecord, type RestartResult, type ResumeCommand
 } from '$lib/utils/process-resume';
 
@@ -127,8 +128,13 @@ export function createDetachedRestart(deps: DetachedRestartDeps) {
       const decision = continuable[rec.sessionId];
       // Ended with the computer: the reattach opens it, with the note of what ran in it. Nobody would see that here.
       if (decision?.gone) continue;
-      if (!decision?.restart) {
-        if (decision) deps.log(`[detached-restart] ${rec.sessionId} not restarted by itself: ${decision.why}`);
+      const by = returnsBy(decision);
+      const cmd = by === 'conversation' ? resumable[rec.sessionId] : undefined;
+      // A conversation with no resume record is not started from its command line: that may hold its first prompt.
+      if (!decision || !by || (by === 'conversation' && !cmd)) {
+        if (decision) {
+          deps.log(`[detached-restart] ${rec.sessionId} not restarted by itself: ${by ? 'its conversation has no resume record' : decision.why}`);
+        }
         continue;
       }
       handled.add(rec.sessionId);
@@ -137,10 +143,9 @@ export function createDetachedRestart(deps: DetachedRestartDeps) {
         sendSpawn({ ...info, continueOf: rec.sessionId }, (spawned) => deps.moveRecord(desktopId, rec, owner.id, spawned))
           ? `detached-restart:${rec.sessionId}` : null;
       try {
-        const cmd = resumable[rec.sessionId];
         const result = await (cmd
           ? deps.resume(cmd, sessionManagerId, rec.sessionId, spawnFor)
-          : deps.restart({ command: rec.command, argv: rec.argv, cwd: rec.cwd, continueOf: rec.sessionId }, sessionManagerId, spawnFor));
+          : deps.restart({ command: rec.command, argv: rec.argv, cwd: rec.cwd, continueOf: rec.sessionId, byItself: true }, sessionManagerId, spawnFor));
         if (result.ok) {
           restarted++;
           deps.log(`[detached-restart] ${rec.sessionId} on detached desktop ${desktopId} restarted by itself (${decision.why})`);

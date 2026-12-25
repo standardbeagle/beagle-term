@@ -205,7 +205,7 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
                 await Task.Delay(50);
 
             Assert.True(File.Exists(target), "the write must not be cancelled by the disconnect");
-            Assert.Equal("keep-me-intact", await File.ReadAllTextAsync(target));
+            Assert.Equal("keep-me-intact", SharedFile.ReadAllText(target));
         }
         finally
         {

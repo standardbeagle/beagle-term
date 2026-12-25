@@ -54,7 +54,7 @@ internal sealed class ProjectMessageHandler : IMessageHandler
             _ => Window.Into(new Dictionary<string, object?> { ["subscribe"] = true })));
         register("notice:get", p => RelayAsync("notice:get", "notice.get", p,
             q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null));
-        register("notice:read", p => RelayAsync("notice:read", "notice.read", p, NoticeSetArgs));
+        register("notice:read", p => RelayAsync("notice:read", "notice.read", p, ReadArgs));
         register("notice:dismiss", p => RelayAsync("notice:dismiss", "notice.dismiss", p, NoticeSetArgs));
         register("notice:action", p => RelayAsync("notice:action", "notice.action", p,
             q => Str(q, "id", MaxIdChars) is { } id && Str(q, "actionId", MaxIdChars) is { } action
@@ -67,8 +67,8 @@ internal sealed class ProjectMessageHandler : IMessageHandler
             _ => Window.Into(new Dictionary<string, object?> { ["subscribe"] = true })));
         register("post:get", p => RelayAsync("post:get", "post.get", p,
             q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null));
-        register("post:read", p => RelayAsync("post:read", "post.read", p, NoticeSetArgs));
-        register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, NoticeSetArgs));
+        register("post:read", p => RelayAsync("post:read", "post.read", p, ReadArgs));
+        register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, q => SetArgs(q, "closed")));
         register("post:action", p => RelayAsync("post:action", "post.action", p,
             q => Str(q, "id", MaxIdChars) is { } id && Str(q, "actionId", MaxIdChars) is { } action
                 ? new() { ["id"] = id, ["actionId"] = action } : null));
@@ -133,6 +133,17 @@ internal sealed class ProjectMessageHandler : IMessageHandler
 
     private const int MaxIdChars = 64;
     private const int MaxNoticeIds = 500;
+
+    /// <summary>Which posts were read, and whether the user took them off their lists (<c>clear</c>) or only opened them.</summary>
+    internal static Dictionary<string, object?>? ReadArgs(JsonElement p) => SetArgs(p, "clear");
+
+    /// <summary>The set, with <paramref name="flag"/> when it was given.</summary>
+    private static Dictionary<string, object?>? SetArgs(JsonElement p, string flag)
+    {
+        var args = NoticeSetArgs(p);
+        if (args is not null && p.TryGetProperty(flag, out var c) && c.ValueKind == JsonValueKind.True) args[flag] = true;
+        return args;
+    }
 
     /// <summary>Notices by id, or every one in a project (its daemon key).</summary>
     private static Dictionary<string, object?>? NoticeSetArgs(JsonElement p)

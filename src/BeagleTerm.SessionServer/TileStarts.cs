@@ -46,7 +46,17 @@ internal sealed class TileStarts
     {
         /// <summary>In an answer: it is not there, and no daemon saw it end. It went with the one that ran it.</summary>
         public bool Lost { get; init; }
+
+        /// <summary>
+        /// Every process of the tile before this one, newest first. Its row is only written while a window is open, so after
+        /// several restarts it can still name any of them. On disk too: after a crash a terminal can still run, and the row can
+        /// still name one from before it.
+        /// </summary>
+        public IReadOnlyList<string> Before { get; init; } = [];
     }
+
+    /// <summary>How many of a tile's earlier processes are known. The oldest stays and the one after it goes: with no window open, the row names that one.</summary>
+    internal const int MaxBefore = 256;
 
     /// <summary>One request's hold on its tiles, from before anything is started until it is known how that went.</summary>
     internal sealed class Start(TileStarts owner, IReadOnlyList<Key> keys, string argv)
@@ -107,7 +117,7 @@ internal sealed class TileStarts
         Started,
         /// <summary>It did not start. Who waited is told: trying again is the user's decision, who may have cancelled it.</summary>
         Failed,
-        /// <summary>Whoever asked went away before anything ran: who waited starts it.</summary>
+        /// <summary>Whoever asked went away before anything ran, or a respawn of the pane got nowhere: who waited looks again.</summary>
         Abandoned,
     }
 
@@ -117,7 +127,8 @@ internal sealed class TileStarts
     private readonly object _gate = new();
     private readonly object _file = new(); // taken before _gate, never under it
     private readonly HashSet<string> _owed = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Start> _underWay = new(StringComparer.Ordinal);
+    /// <summary>Oldest first. More than one only when a pane is respawned twice at once: a request to start a tile waits for all.</summary>
+    private readonly Dictionary<string, List<Start>> _underWay = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Started> _started = new(StringComparer.Ordinal);
     private long _seq;
     private int _waiting;
@@ -127,6 +138,9 @@ internal sealed class TileStarts
     /// tile when it starts one, and a restarted daemon has forgotten. Null when the desktop is kept elsewhere.
     /// </summary>
     internal Func<string, (string ProcessId, string? Instance)?>? RowProcess { get; set; }
+
+    /// <summary>The tile whose row names a process: a pane's tile is made by the window, so no start here names it.</summary>
+    internal Func<string, string?>? RowTile { get; set; }
 
     /// <summary>This daemon, on what it starts.</summary>
     internal string Instance { get; set; } = SessionServer.InstanceId;
@@ -168,7 +182,7 @@ internal sealed class TileStarts
         lock (_gate)
         {
             foreach (var key in keys)
-                if (_underWay.TryGetValue(key.Name, out var other)) return new Claim(null, other, null);
+                if (_underWay.TryGetValue(key.Name, out var others)) return new Claim(null, others[0], null);
             for (var i = 0; i < keys.Count; i++)
             {
                 var current = CurrentOf(_started.GetValueOrDefault(keys[i].Name), rows[i], argv);
@@ -181,9 +195,83 @@ internal sealed class TileStarts
                 return new Claim(null, null, live ? current : current with { Ended = true, Lost = !current.Ended });
             }
             var mine = new Start(this, keys, argv);
-            foreach (var key in keys) _underWay[key.Name] = mine;
+            Hold(mine);
             return new Claim(mine, null, null);
         }
+    }
+
+    /// <summary>
+    /// What a tile runs as far as this daemon knows, for a desktop's shutdown: the process it was started as, also while its
+    /// row still names the one before or none, and whether a start of it is under way.
+    /// </summary>
+    internal (string? ProcessId, bool UnderWay) Of(string tile)
+    {
+        var row = RowProcess?.Invoke(tile);
+        lock (_gate)
+            return (CurrentOf(_started.GetValueOrDefault(TilePrefix + tile), row, "")?.ProcessId, _underWay.ContainsKey(TilePrefix + tile));
+    }
+
+    /// <summary>The tile <paramref name="processId"/> was started as; null when no start of it is known.</summary>
+    internal string? TileOf(string processId)
+    {
+        lock (_gate)
+            return _started.FirstOrDefault(s => s.Value.ProcessId == processId && s.Key.StartsWith(TilePrefix, StringComparison.Ordinal)).Key?[TilePrefix.Length..];
+    }
+
+    /// <summary>
+    /// What runs now for a terminal that was cut off, as far as this daemon knows: a restart of it
+    /// (<c>continueOf</c>), or of that one, which its record on a desktop may not name yet.
+    /// </summary>
+    internal (string? ProcessId, bool UnderWay) ContinuedBy(string processId)
+    {
+        lock (_gate)
+        {
+            string? last = null;
+            var seen = new HashSet<string>(StringComparer.Ordinal) { processId };
+            while (_started.TryGetValue(ContinuePrefix + (last ?? processId), out var next) && seen.Add(next.ProcessId)) last = next.ProcessId;
+            return (last, _underWay.ContainsKey(ContinuePrefix + (last ?? processId)));
+        }
+    }
+
+    /// <summary>
+    /// A process is about to be started in the place of <paramref name="processId"/> without a request that names its tile
+    /// (<c>pane.respawn</c>): the start is under way until <see cref="Start.Finish"/>, also beside another of the same tile
+    /// (tests/Statewalk/models/pane-respawns.kdl). Null when no tile is known.
+    /// </summary>
+    internal Start? Replacing(string processId, string argv)
+    {
+        var row = RowTile?.Invoke(processId);
+        lock (_gate)
+        {
+            var names = NamesOf(processId, row);
+            if (names.Count == 0) return null;
+            var mine = new Start(this, [.. names.Select(n => new Key(n, processId))], argv);
+            Hold(mine);
+            return mine;
+        }
+    }
+
+    private List<string> NamesOf(string processId, string? rowTile)
+    {
+        var names = _started.Where(s => s.Value.ProcessId == processId && s.Key.StartsWith(TilePrefix, StringComparison.Ordinal)).Select(s => s.Key).ToList();
+        if (rowTile is { Length: > 0 and <= 128 } && !names.Contains(TilePrefix + rowTile)) names.Add(TilePrefix + rowTile);
+        return names;
+    }
+
+    /// <summary>
+    /// A process was started in the place of another without a request that names its tile (<c>pane.respawn</c>): the tile the
+    /// one was started as, or whose row names it, has the other from now on, before its row says so.
+    /// </summary>
+    internal void Replaced(string processId, string by, string argv)
+    {
+        var row = RowTile?.Invoke(processId);
+        lock (_gate)
+        {
+            var names = NamesOf(processId, row);
+            if (names.Count == 0) return;
+            foreach (var name in names) Set(name, After(name, new Started(by, argv, processId, Seq: ++_seq, Instance: Instance)));
+        }
+        Save();
     }
 
     /// <summary>
@@ -191,7 +279,8 @@ internal sealed class TileStarts
     /// daemon's start nor what that took the place of: the tile was given another process since (a pane started again).
     /// </summary>
     private static Started? CurrentOf(Started? here, (string ProcessId, string? Instance)? row, string argv) =>
-        row is null || (here is not null && (row.Value.ProcessId == here.ProcessId || row.Value.ProcessId == here.Replaced))
+        row is null || (here is not null && (row.Value.ProcessId == here.ProcessId || row.Value.ProcessId == here.Replaced
+            || here.Before.Contains(row.Value.ProcessId)))
             ? here : new Started(row.Value.ProcessId, argv, Instance: row.Value.Instance);
 
     internal async Task<Outcome> WaitAsync(Start other, CancellationToken ct)
@@ -206,7 +295,7 @@ internal sealed class TileStarts
         lock (_gate)
         {
             start.Begun = [.. start.Keys.Select(k => (k.Name, _started.GetValueOrDefault(k.Name)))];
-            foreach (var key in start.Keys) Set(key.Name, new Started(processId, start.Argv, key.Replaces, Seq: ++_seq, Instance: Instance));
+            foreach (var key in start.Keys) Set(key.Name, After(key.Name, new Started(processId, start.Argv, key.Replaces, Seq: ++_seq, Instance: Instance)));
         }
         if (Save()) return true;
         TakeBack(start);
@@ -245,17 +334,34 @@ internal sealed class TileStarts
         Save();
     }
 
+    /// <summary><paramref name="started"/>, with the processes <paramref name="name"/> had before it.</summary>
+    private Started After(string name, Started started)
+    {
+        if (started.Replaced is not { } replaced) return started;
+        var before = _started.GetValueOrDefault(name) is { } last && last.ProcessId == replaced ? last.Before : [];
+        return started with { Before = before.Count < MaxBefore ? [replaced, .. before] : [replaced, .. before.Take(MaxBefore - 2), before[^1]] };
+    }
+
     private void Set(string name, Started started)
     {
         _started[name] = started;
         _owed.Add(name);
     }
 
+    private void Hold(Start start)
+    {
+        foreach (var name in start.Keys.Select(k => k.Name).Distinct())
+        {
+            if (!_underWay.TryGetValue(name, out var held)) _underWay[name] = held = [];
+            held.Add(start);
+        }
+    }
+
     private void Release(Start start)
     {
         lock (_gate)
             foreach (var key in start.Keys)
-                if (_underWay.TryGetValue(key.Name, out var held) && ReferenceEquals(held, start)) _underWay.Remove(key.Name);
+                if (_underWay.TryGetValue(key.Name, out var held) && held.Remove(start) && held.Count == 0) _underWay.Remove(key.Name);
     }
 
     /// <summary>The process is over. What it was the start of stays started.</summary>
@@ -293,11 +399,12 @@ internal sealed class TileStarts
                 using var db = OpenFile();
                 CreateTable(db);
                 using var cmd = db.CreateCommand();
-                cmd.CommandText = "SELECT name, process, argv, replaced, ended, exit_code, instance FROM tile_starts ORDER BY seq";
+                cmd.CommandText = "SELECT name, process, argv, replaced, ended, exit_code, instance, earlier FROM tile_starts ORDER BY seq";
                 using var r = cmd.ExecuteReader();
                 while (r.Read())
                     read.Add((r.GetString(0), new Started(r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3),
-                        r.GetInt64(4) != 0, r.IsDBNull(5) ? null : r.GetInt32(5), Instance: r.IsDBNull(6) ? null : r.GetString(6))));
+                        r.GetInt64(4) != 0, r.IsDBNull(5) ? null : r.GetInt32(5), Instance: r.IsDBNull(6) ? null : r.GetString(6))
+                        { Before = r.IsDBNull(7) ? [] : JsonSerializer.Deserialize<List<string>>(r.GetString(7)) ?? [] }));
             }
             lock (_gate)
                 foreach (var (name, started) in read) _started.TryAdd(name, started with { Seq = ++_seq });
@@ -336,8 +443,8 @@ internal sealed class TileStarts
                     if (started is not null)
                     {
                         cmd.CommandText = """
-                            INSERT OR REPLACE INTO tile_starts(name, process, argv, replaced, ended, exit_code, instance, seq)
-                            VALUES ($n, $p, $a, $r, $e, $x, $i, (SELECT COALESCE(MAX(seq), 0) + 1 FROM tile_starts))
+                            INSERT OR REPLACE INTO tile_starts(name, process, argv, replaced, ended, exit_code, instance, earlier, seq)
+                            VALUES ($n, $p, $a, $r, $e, $x, $i, $b, (SELECT COALESCE(MAX(seq), 0) + 1 FROM tile_starts))
                             """;
                         cmd.Parameters.AddWithValue("$p", started.ProcessId);
                         cmd.Parameters.AddWithValue("$a", started.Argv);
@@ -345,6 +452,7 @@ internal sealed class TileStarts
                         cmd.Parameters.AddWithValue("$e", started.Ended ? 1 : 0);
                         cmd.Parameters.AddWithValue("$x", (object?)started.ExitCode ?? DBNull.Value);
                         cmd.Parameters.AddWithValue("$i", (object?)started.Instance ?? DBNull.Value);
+                        cmd.Parameters.AddWithValue("$b", started.Before.Count > 0 ? JsonSerializer.Serialize(started.Before) : DBNull.Value);
                     }
                     cmd.ExecuteNonQuery();
                 }
@@ -366,7 +474,11 @@ internal sealed class TileStarts
         cmd.CommandText = """
             CREATE TABLE IF NOT EXISTS tile_starts(name TEXT PRIMARY KEY, process TEXT NOT NULL, argv TEXT NOT NULL,
               replaced TEXT, ended INTEGER NOT NULL DEFAULT 0, exit_code INTEGER, instance TEXT, seq INTEGER NOT NULL);
+            SELECT COUNT(*) FROM pragma_table_info('tile_starts') WHERE name = 'earlier';
             """;
+        if ((long)cmd.ExecuteScalar()! > 0) return;
+        // An older build that writes a row leaves this empty in it, so it never speaks for another process.
+        cmd.CommandText = "ALTER TABLE tile_starts ADD COLUMN earlier TEXT";
         cmd.ExecuteNonQuery();
     }
 
@@ -375,13 +487,14 @@ internal sealed class TileStarts
     {
         lock (_gate)
             return _started.OrderBy(s => s.Value.Seq)
-                .Select(s => new LiveUpgrade.HandedStart(s.Key, s.Value.ProcessId, s.Value.Argv, s.Value.Replaced, s.Value.Ended, s.Value.ExitCode, s.Value.Instance)).ToList();
+                .Select(s => new LiveUpgrade.HandedStart(s.Key, s.Value.ProcessId, s.Value.Argv, s.Value.Replaced, s.Value.Ended, s.Value.ExitCode, s.Value.Instance,
+                    s.Value.Before.Count > 0 ? s.Value.Before : null)).ToList();
     }
 
     internal void Import(IEnumerable<LiveUpgrade.HandedStart>? handed)
     {
         lock (_gate)
             foreach (var h in handed ?? [])
-                Set(h.Name, new Started(h.ProcessId, h.Argv, h.Replaced, h.Ended, h.ExitCode, ++_seq, h.Instance));
+                Set(h.Name, new Started(h.ProcessId, h.Argv, h.Replaced, h.Ended, h.ExitCode, ++_seq, h.Instance) { Before = h.Before ?? [] });
     }
 }

@@ -30,7 +30,7 @@ import { createEarlyExecutionEvents } from './early-execution-events';
 import { expandObjectsBatch, type SmObjectsPayload } from './object-batch';
 import { appendExecution, backgroundExecution, endExecution, endedExecution, endingOf, inlinePtyProcessOf, type EndReason } from './desktop-shared';
 import { turnIndex } from './turn-index.svelte';
-import { CONTINUED_NOTE } from '$lib/utils/replace-flow';
+import { CAME_BACK_NOTE } from '$lib/utils/replace-flow';
 import { notTypedText, type ReopenedNote } from '$lib/utils/gone-work';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { coalesceText } from './text-coalesce';
@@ -521,17 +521,6 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   }
 
   /**
-   * Runs again a command a stop or replace of the session server cut off, on the process that ran it — when the
-   * daemon said it should (`sm:history`'s `recovered.rerun`, the shutdown ledger's rule). The daemon takes its record
-   * once (`rerunOf`), so a second window that tries is refused and runs nothing. Returns false when nothing was sent.
-   */
-  function rerunOn(processId: string, command: string, rerunOf: string): boolean {
-    const proc = ctx.ownerOf(processId)?.process;
-    if (!proc || !command.trim()) return false;
-    return submit(proc, command, true, undefined, undefined, { rerunOf });
-  }
-
-  /**
    * @param submittedAtMs `performance.now()` at the keypress, when work ran between it and here
    *   (slash-command checks); the `fe.cmd.*` marks run from it.
    * @param onPtyRoute When given, the backend decides in this same request whether the command
@@ -545,7 +534,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     bashMode: boolean,
     submittedAtMs?: number,
     onPtyRoute?: PtyRouteHandler,
-    opts?: { rerunOf?: string; shell?: ExecutionTarget['shell']; consoleSeq?: number; acceptId?: string; enhance?: EnhanceKey; submittedAt?: number }
+    opts?: { shell?: ExecutionTarget['shell']; consoleSeq?: number; acceptId?: string; enhance?: EnhanceKey; submittedAt?: number }
   ): boolean {
     if (!proc.sessionId) return false;
     // Checked BEFORE the pending block exists. A process with a session but no session manager (a
@@ -572,10 +561,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       ...(opts?.submittedAt !== undefined ? { submittedAt: new Date(opts.submittedAt) } : { untyped: true }),
       ...(opts?.shell ? { hostKey: opts.shell.hostKey } : {}),
       ...(opts?.consoleSeq ? { consoleSeq: opts.consoleSeq } : {}),
-      // A re-run after a server replace says so at the top of its block: the user did not type it this time.
-      outputs: opts?.rerunOf
-        ? [{ type: 'info', message: 'Run again automatically: the session server was replaced while this command ran.' }]
-        : []
+      outputs: []
     };
 
     ctx.setExecutionProcess(pendingId, foregroundProcessId);
@@ -602,10 +588,9 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
 
     perfCommandSubmitted(submittedAtMs);
     const routePty = onPtyRoute !== undefined;
-    const rerunOf = opts?.rerunOf;
     const enhance = opts?.enhance;
     // A machine shell's manager is not this process's to rebind: a refusal there is reported, not retried here.
-    pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: !!opts?.shell, routePty, ...(rerunOf ? { rerunOf } : {}), ...(enhance ? { enhance } : {}) });
+    pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: !!opts?.shell, routePty, ...(enhance ? { enhance } : {}) });
     if (onPtyRoute) ptyRouteHandlers.set(pendingId, onPtyRoute);
     send('sm:exec', {
       sessionManagerId,
@@ -613,7 +598,6 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       bashMode,
       executionId: pendingId,
       ...(routePty ? { routePty: true } : {}),
-      ...(rerunOf ? { rerunOf } : {}),
       ...(enhance ? { enhance } : {}),
       // The CLI's order: the machine's daemon keeps it on the command's history entry.
       ...(opts?.consoleSeq ? { consoleSeq: opts.consoleSeq } : {}),
@@ -629,7 +613,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
    * longer knows the session manager can be sent again after the rebind. Removed once the
    * execution starts or fails for good.
    */
-  const pendingExecRequests = new Map<string, { command: string; bashMode: boolean; retried: boolean; routePty: boolean; rerunOf?: string; enhance?: EnhanceKey }>();
+  const pendingExecRequests = new Map<string, { command: string; bashMode: boolean; retried: boolean; routePty: boolean; enhance?: EnhanceKey }>();
   /**
    * How each in-flight `routePty` exec is spawned if the backend routes it to a PTY. Kept apart
    * from `pendingExecRequests` because clearing the screen drops the retry request but not the
@@ -671,7 +655,6 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       executionId,
       routePty: true,
       launchConfirmed: true,
-      ...(request.rerunOf ? { rerunOf: request.rerunOf } : {}),
       ...(request.enhance ? { enhance: request.enhance } : {})
     });
     return true;
@@ -735,7 +718,6 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
         bashMode: request.bashMode,
         executionId,
         ...(request.routePty ? { routePty: true } : {}),
-        ...(request.rerunOf ? { rerunOf: request.rerunOf } : {}),
         ...(request.enhance ? { enhance: request.enhance } : {})
       });
     });
@@ -1044,7 +1026,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   function createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string; continueOf?: string; submittedAt?: number; untyped?: true }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string; continueOf?: string; submittedAt?: number; untyped?: true; rerun?: true }
   ): string | null {
     const argv = tileArgv(tile);
     // The tile's process as this window sees it now, when it decides to start one: another window that decided the same
@@ -1061,7 +1043,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       ...(opts.untyped ? { untyped: true } : {}),
       ...(opts.attachSessionId
         ? { attachSessionId: opts.attachSessionId }
-        : { tileStart: { startOf: processId, ...(replaces ? { replaces } : {}) } })
+        : { tileStart: { startOf: processId, ...(replaces ? { replaces } : {}), ...(opts.rerun ? { rerun: true } : {}) } })
     });
   }
 
@@ -1072,6 +1054,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
    * desktop.svelte.ts), but there is nothing live to attach to, so without this the pane simply
    * would not appear and the loss would still be invisible in the place the user is looking. The
    * block is closed immediately — it is a record of something that ended, not a running terminal.
+   * Its line is information, not an error: nothing failed.
    */
   function createLostSessionExecution(
     processId: string,
@@ -1104,7 +1087,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       command,
       sessionId: ctx.getActiveSessionId() ?? '',
       startTime: now,
-      outputs: [{ type: 'error', message }],
+      outputs: [{ type: 'info', message }],
       lostSessionId,
       ...(where?.sessionManagerId ? { sessionManagerId: where.sessionManagerId } : {}),
       ...(where?.cwd ? { renderState: { cwd: where.cwd } } : {})
@@ -1139,10 +1122,10 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   }
   // A replace the user asked for restarts its casualties itself; a restart that started settles
   // its tombstone exactly as the marker's Restart does.
-  interruptions.setLostSessionSettler((sessionId, continuedAs, reopened) => {
+  interruptions.setLostSessionSettler((sessionId, cameBackAs, by, reopened) => {
     dismissLostSession(sessionId);
-    if (continuedAs && reopened) noteReopened(continuedAs, reopened);
-    else if (continuedAs) noteContinued(continuedAs);
+    if (cameBackAs && reopened) noteReopened(cameBackAs, reopened);
+    else if (cameBackAs && by) noteCameBack(cameBackAs, CAME_BACK_NOTE[by]);
   });
 
   /** What the block of a shell that opened again after a restart of the computer says, with what ran in it. */
@@ -1155,7 +1138,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     });
   }
 
-  /** "Run it again": runs the line in its shell, once. Resolves what to tell the user when it was not typed. */
+  /** "Run again": runs the line in its shell, once. Resolves what to tell the user when it was not typed. */
   async function runAgain(executionId: string): Promise<string | null> {
     const processId = ctx.getExecutionProcess(executionId);
     const block = processId ? ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId) : undefined;
@@ -1171,14 +1154,14 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     return null;
   }
 
-  /** "Continued after the server update" on a block a replace's Continue started in a stopped terminal's place. */
-  function noteContinued(executionId: string) {
+  /** Says on the block in a stopped terminal's place how it came back: its conversation goes on, or it started again. */
+  function noteCameBack(executionId: string, message: string) {
     const processId = ctx.getExecutionProcess(executionId);
     if (!processId) return;
     ctx.updateProcessState(processId, (s) => {
       const e = s.executions.find((x) => x.id === executionId);
-      if (!e || e.outputs.some((o) => o.type === 'info' && o.message === CONTINUED_NOTE)) return;
-      e.outputs = [...e.outputs, { type: 'info', message: CONTINUED_NOTE }];
+      if (!e || e.outputs.some((o) => o.type === 'info' && o.message === message)) return;
+      e.outputs = [...e.outputs, { type: 'info', message }];
     });
   }
 
@@ -1932,7 +1915,6 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     execute,
     executeOn,
     addWithdrawn,
-    rerunOn,
     captureTarget,
     resolveTarget,
     reportDroppedCommand,

@@ -52,6 +52,7 @@ internal static class LostWorkAnswer
             @continue = false,
             ready = false,
             why = "computer-restarted",
+            back = e.Shell ? ComesBack.Shell : ComesBack.No,
             cwd = e.Folder,
             gone = new
             {

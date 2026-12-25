@@ -24,7 +24,8 @@
 // the terminal's secret. `continueOf`, which any client can send, proves nothing.
 //
 // `coldRestart` is a computer (or a daemon) that goes down with its terminals; `crashRecovery` a daemon that dies and starts
-// again over its files with the terminals still running; `liveUpgrade` the hand-over to a newer daemon.
+// again over its files with the terminals still running; `liveUpgrade` the hand-over to a newer daemon;
+// `liveUpgradeFromOlder` the same from one that did not record conversations yet, with terminals that have run since before.
 //
 // What a window that is already open shows is observed too, from the post.changed it was sent: it never asks again by itself.
 // Observed over the wire: msg.recv {peek} and surface.waitEvent {waitMs: 0, ack: []} as every agent that runs, post.get for the
@@ -32,6 +33,9 @@
 // Not modelled: an agent that leaves the conversation while its terminal goes on (/clear, or quitting to the shell), surfaces,
 // agents whose conversation id the daemon cannot prove (they behave as in `answers` and `mailbox-durable`), the 90 days after which
 // what nobody resumed is let go.
+//
+// Unprotected (unprotected/follow-resumed-agent.kdl), what waits stays with the process that ended: statewalk check finds send,
+// coldRestart, resume.
 model "follow-resumed-agent"
 fixture "one-conversation-three-agents"
 
@@ -62,6 +66,12 @@ machine "Daemon" {
     action "liveUpgrade" environment=#true description="a newer daemon takes the terminals over" {
         move from="Serving" to="Serving"
         roles "host"
+    }
+    action "liveUpgradeFromOlder" environment=#true description="the same from a daemon that kept no record of conversations: the newer one reads them from the resume records" {
+        move from="Serving" to="Serving"
+        roles "host"
+        // With one terminal of the conversation: which of two came first, and what an ended one left, an older daemon did not write down.
+        requires "count(Agent, Holding) == 1 and count(Agent, Second) == 0" bound=#true
     }
 }
 

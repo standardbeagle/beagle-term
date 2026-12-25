@@ -27,7 +27,7 @@ import RunAgain from './RunAgain.svelte';
 let shown: ReturnType<typeof mount> | undefined;
 afterEach(() => { if (shown) unmount(shown); shown = undefined; document.body.innerHTML = ''; });
 
-describe('Run it again', () => {
+describe('Run again', () => {
   it('says why nothing was typed, and can be pressed again', async () => {
     state.answer = 'Not typed: there is unsent text in this terminal. Send or clear it first.';
     shown = mount(RunAgain, { target: document.body, props: { executionId: 'e-1', line: 'npm run dev' } });

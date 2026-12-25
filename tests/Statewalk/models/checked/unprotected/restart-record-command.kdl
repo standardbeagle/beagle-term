@@ -91,7 +91,7 @@ machine "Terminal" {
         effect instance="r" from="Holds" to="Done"
         effect instance="l" from="Holds" to="Done"
     }
-    action "runItAgain" description="after a restart of the computer the user presses Run it again (or Reopen)" {
+    action "runItAgain" description="after a restart of the computer the user presses Run again (or Reopen)" {
         move from="Lost" to="Pressed"
         roles "window"
         requires "c is Restarted" bound=#true

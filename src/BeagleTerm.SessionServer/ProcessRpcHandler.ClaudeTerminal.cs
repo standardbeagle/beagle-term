@@ -99,7 +99,7 @@ internal sealed partial class ProcessRpcHandler
             return;
         }
         // Ending the chat's CLI is the holding window's to decide, as process.input and process.kill are.
-        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.AttachedClientId, ct, SubjectOf(managed)))
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.GuardedBy, ct, SubjectOf(managed)))
             return;
         if (_terminalHandovers.Holds(chatId))
         {

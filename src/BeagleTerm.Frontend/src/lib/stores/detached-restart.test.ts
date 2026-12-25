@@ -28,7 +28,10 @@ function harness(reply: Awaited<ReturnType<DetachedRestartDeps['list']>>) {
       const id = spawn(rec.command, { command: rec.argv?.[0], args: [...(rec.argv ?? []).slice(1)], cwd: rec.cwd ?? undefined, continueOf: rec.continueOf });
       return id ? { ok: true as const, executionId: id } : { ok: false as const, message: 'no' };
     }),
-    resume: vi.fn(() => ({ ok: false as const, message: 'unused' })),
+    resume: vi.fn((cmd, _sm, continueOf, spawn) => {
+      const id = spawn(cmd.argv.join(' '), { command: cmd.argv[0], args: cmd.argv.slice(1), cwd: cmd.cwd, continueOf });
+      return id ? { ok: true as const, executionId: id } : { ok: false as const, message: 'no' };
+    }),
     spawn: vi.fn((): DetachedSpawn => (info, onSpawned) => { spawned.push({ info, done: onSpawned }); return true; }),
     moveRecord: vi.fn(),
     keyOf: () => 'local',
@@ -41,7 +44,7 @@ describe('detached-restart', () => {
   it('restarts a detached desktop\'s cut-off terminal when its host comes up, and moves the record', async () => {
     const { deps, spawned, restart } = harness({
       verdicts: { 'old-1': { verdict: 'daemon-restarted' } },
-      continuable: { 'old-1': { restart: true, continue: true, why: 'agent-was-working' } }
+      continuable: { 'old-1': { restart: true, continue: false, why: 'x', back: 'asked' } }
     });
     restart.setDetached([desktop([pty('old-1')])]);
 
@@ -58,6 +61,47 @@ describe('detached-restart', () => {
     // Never twice, whatever comes up again.
     expect(await restart.hostUp('local', 'daemon-new')).toBe(0);
     expect(spawned).toHaveLength(1);
+  });
+
+  const casualty = (decision: object, resumable?: object) => harness({
+    verdicts: { 'old-1': { verdict: 'daemon-restarted' } },
+    continuable: { 'old-1': { restart: true, continue: true, why: 'x', ...decision } },
+    ...(resumable ? { resumable: { 'old-1': resumable } } : {})
+  });
+  const record = { argv: ['claude', '--resume', 'c-1'], cwd: '/home/me/work' };
+
+  it('goes on with a conversation from its resume record, and never from its command line', async () => {
+    const known = casualty({ back: 'conversation' }, record);
+    known.restart.setDetached([desktop([pty('old-1')])]);
+    expect(await known.restart.hostUp('local', 'daemon-new')).toBe(1);
+    expect(known.spawned[0].info).toMatchObject({ command: 'claude', args: ['--resume', 'c-1'], continueOf: 'old-1' });
+    expect(known.deps.restart).not.toHaveBeenCalled();
+
+    const unknown = casualty({ back: 'conversation' });
+    unknown.restart.setDetached([desktop([pty('old-1')])]);
+    expect(await unknown.restart.hostUp('local', 'daemon-new')).toBe(0);
+    expect(unknown.spawned).toHaveLength(0);
+  });
+
+  it('opens a shell again as recorded, whatever a program in it left as a resume record', async () => {
+    const { deps, spawned, restart } = casualty({ back: 'shell' }, record);
+    restart.setDetached([desktop([pty('old-1')])]);
+    expect(await restart.hostUp('local', 'daemon-new')).toBe(1);
+    expect(deps.resume).not.toHaveBeenCalled();
+    // `byItself`: no resume rule is applied to one nobody asked for.
+    expect(deps.restart).toHaveBeenCalledWith(expect.objectContaining({ byItself: true }), 'sm-1', expect.any(Function));
+    expect(spawned[0].info.args).toEqual(['--dangerously-skip-permissions']);
+  });
+
+  it.each([
+    ['the server says nothing does', { restart: false, back: 'none', why: 'not-run-again' }],
+    ['the server does not say what coming back means (an older one)', {}],
+    ['the server uses a word this page does not know', { back: 'somehow' }]
+  ])('starts nothing when %s, not even from a resume record', async (_when, decision) => {
+    const { spawned, restart } = casualty(decision, record);
+    restart.setDetached([desktop([pty('old-1')])]);
+    expect(await restart.hostUp('local', 'daemon-new')).toBe(0);
+    expect(spawned).toHaveLength(0);
   });
 
   it('connects nothing when the host\'s daemon is the one the records were made under (a reload, no restart)', async () => {
@@ -81,7 +125,7 @@ describe('detached-restart', () => {
     const { spawned, restart } = harness({
       verdicts: { 'old-1': { verdict: 'daemon-restarted' } },
       continuable: { 'old-1': {
-        restart: true, continue: false, ready: false, why: 'computer-restarted', cwd: '/home/me/work',
+        restart: true, back: 'shell', continue: false, ready: false, why: 'computer-restarted', cwd: '/home/me/work',
         gone: { cause: 'machine', at: null, shell: true, folder: 'there', program: { name: 'npm', line: 'npm run dev' } }
       } }
     });

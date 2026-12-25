@@ -165,7 +165,17 @@ if (-not $env:BEAGLE_COMMIT_DATE) {
     $commitDate = git -C $repo log -1 --format=%cI 2>$null
     if ($LASTEXITCODE -eq 0 -and $commitDate) { $env:BEAGLE_COMMIT_DATE = "$commitDate".Trim() }
 }
-dotnet publish $project -c $Configuration -r $rid -o $publishDir @versionArgs @(Get-FleetMsBuildArgs)
+# The commit the package names in `build-commit`, as scripts/build.sh writes it (scripts/push-windows-commit.sh reads it).
+# Read before anything is built. Outside a git checkout the package names none.
+$buildCommit = git -C $repo rev-parse --verify --quiet HEAD 2>$null
+if ($LASTEXITCODE -ne 0) { $buildCommit = $null }
+elseif (git -C $repo status --porcelain) { $buildCommit = "$buildCommit changed" }
+# The app and its local server load the same copies of the shared files, so both publishes precompile them
+# (Precompile.targets). The payload publishes the app runs through Exec do not get the property.
+# BEAGLE_PRECOMPILE=off builds a package without it.
+$precompiled = $env:BEAGLE_PRECOMPILE -ne 'off'
+$precompile = "-p:BeaglePrecompile=$("$precompiled".ToLowerInvariant())"
+dotnet publish $project -c $Configuration -r $rid -o $publishDir $precompile @versionArgs @(Get-FleetMsBuildArgs)
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
 
 # --- re-sync wwwroot ---------------------------------------------------------------
@@ -258,7 +268,7 @@ $serverProj  = Join-Path $repo 'src\BeagleTerm.SessionServer\BeagleTerm.SessionS
 
 Write-Host "==> Publishing local session server (win-x64)" -ForegroundColor Cyan
 if (Test-Path $serverStage) { Remove-Item -Recurse -Force $serverStage }
-dotnet publish $serverProj -c $Configuration -r $rid -p:SkipSessionServer=true -p:SkipFrontend=true -o $serverStage --nologo -v:q @versionArgs @(Get-FleetMsBuildArgs)
+dotnet publish $serverProj -c $Configuration -r $rid $precompile -p:SkipSessionServer=true -p:SkipFrontend=true -o $serverStage --nologo -v:q @versionArgs @(Get-FleetMsBuildArgs)
 if ($LASTEXITCODE -ne 0) { throw "local session server publish failed ($LASTEXITCODE)" }
 
 $copied = 0
@@ -313,12 +323,13 @@ Copy-Item -Force (Join-Path $publishDir 'bctl.exe') (Join-Path $publishDir 'tmux
 Copy-Item -Force (Join-Path $publishDir 'bctl.exe') (Join-Path $publishDir 'program-ask.exe')
 Copy-AgentPlugin -Destination $publishDir
 Copy-Notice -Destination $publishDir
+if ($buildCommit) { [System.IO.File]::WriteAllText((Join-Path $publishDir 'build-commit'), "$buildCommit`n") }
 
 # --- package verification ----------------------------------------------------------
 # Delegated to scripts/verify-package.ps1 so the "is this shippable" rules live in one
 # place and can be run (and tested) against any package directory independently.
 Write-Host "==> Verifying package" -ForegroundColor Cyan
-& (Join-Path $PSScriptRoot 'verify-package.ps1') -Path $publishDir -Rid $rid
+& (Join-Path $PSScriptRoot 'verify-package.ps1') -Path $publishDir -Rid $rid -ExpectPrecompiled:$precompiled
 if ($LASTEXITCODE -ne 0) { throw "Package verification failed — refusing to ship a broken build." }
 
 $size = '{0:N0} MB' -f ((Get-ChildItem $publishDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)

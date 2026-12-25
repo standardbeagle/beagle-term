@@ -195,16 +195,16 @@ nor honours the switch. An uninstall leaves the files, encrypted, like all user 
 | Work | After a reboot |
 |---|---|
 | A shell at its prompt | a new shell in the same folder, under the old screen, with a line between them: "Reopened after a restart at 03:12" |
-| A shell with a program running in it | the same, and the line names the program: "`npm run dev` was running", with **Run it again** |
-| A terminal that was one command (`/tile npm test`) | the old screen and **Run it again**. Never by itself |
+| A shell with a program running in it | the same, and the line names the program: "`npm run dev` was running", with **Run again** |
+| A terminal that was one command (`/tile npm test`) | the old screen and **Run again**. Never by itself |
 | A PowerShell tab | a new session in the same folder with its history; a line says the variables are gone |
 | A `/claude` or `/acp` chat | open on its conversation, resumed with no message sent. The agent waits for the user |
 | An editor draft, the desktops | as today: back |
 
-This differs on purpose from what an announced server replacement does. There the ledger re-runs a
-cut-off test run by itself, seconds later, with the user present. A reboot may be hours later and on
-another network, and a command typed yesterday against a database is not safe because it is not on a
-list of dangerous ones. **The re-run list does not apply after a reboot; everything asks.**
+An announced server replacement follows the same rule: a command it cut off stays ended until the user
+runs it again ([shutdown-alerts.md](../features/shutdown-alerts.md)). A command typed yesterday against a
+database is not safe because it is not on a list of dangerous ones. The one exception is an operation
+whose starter asked for a re-run (`bctl op start --rerun`).
 
 Built (part O) in `Shutdown/LostWorkAnswer.cs`, the one place where a window is told about lost work. An orderly shutdown of the
 computer also writes the ledger, so the ledger records the start of the computer it was written in and starts nothing but
@@ -234,7 +234,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | `BeagleTerm.exe`, `bctl.exe`, `beagle-web.exe`, `program-ask.exe`, `tmux-shim\tmux.exe` | the per-user install folder | yes (every packed `.exe` and `.dll`, when the signing secrets are set) |
 | `Update.exe`, `Setup.exe` | the per-user install root | yes |
 | `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%USERPROFILE%\.config\beagleterm\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
-| `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\.config\beagleterm\ptyhost\<hash>\` | to be verified file by file (PR J) |
+| `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\.config\beagleterm\ptyhost\<hash>\` | checked file by file (`scripts/check-signatures.ps1`): a signed release with an unsigned program or script in it fails |
 | `dotnet.exe` as a runspace host | `…\.config\beagleterm\pshost\<hash>\` | as above |
 | The ps-bash module (`.psd1`, `.psm1`, `.ps1xml`) | unpacked to `%TEMP%\ps-bash` | **no** |
 | BeagleTerm's own PowerShell functions | from inside the DLLs, as text | as their DLL |
@@ -245,8 +245,10 @@ Each of these is a requirement. "Today" was read from the code and, where marked
   allow `.config`. Scripts unpacked to `%TEMP%` are the classic thing to block. Plan: copies move under one
   folder beside the install, the module ships inside the install and signed, and the list above is
   published with a ready-made publisher rule (PR J, PR K).
-- A blocked start is recognised (Win32 error 1260 and 4551) and said: which file, which rule
-  kind, and the sentence to send to IT. It is never retried from another place.
+- A blocked start is recognised (AppLocker, App Control and antivirus, by Windows' error number) and said where a
+  missing program is said: the program, the kind of rule, what still works, whom to ask and where Windows recorded it
+  (`WindowsBlock`, `ProgramBlockedException`). It is never retried from another place. **Done.** Still open: a PTY host
+  that is blocked falls back to terminals inside the server, and only the log says that they no longer survive a crash.
 
 ### 7.2 PowerShell under policy
 
@@ -260,6 +262,10 @@ Each of these is a requirement. "Today" was read from the code and, where marked
   still applies. A policy set with `Set-ExecutionPolicy` on the machine does **not**: we override it, and
   for every script the user then runs. That is broader than we need (our own signed module) and an auditor
   would call it evasion. Decision 5.
+- **A refused script is explained.** After PowerShell's own message comes the rule, who set it (Group Policy, the account,
+  the computer, the session), what still works and what to do; under Group Policy that is only "ask your administrator"
+  (`PowerShellBlock`). The same for limited mode, antivirus, and a ps-bash module that PowerShell refuses to load, which
+  used to count as loaded. **Done**, ahead of decision 5, so nothing is refused without a reason once the override goes.
 
 ### 7.3 Profiles and folders
 
@@ -291,7 +297,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | D | A lost PTY host is a loss, said once, with Reopen | 2 days | no |
 | E | `/claude` chats survive a server crash | 3 days | no |
 | F | A hung server is noticed, with Restart it | 2 days | 4 for automatic |
-| G | A damaged or locked database: moved aside, daily good copy, said | 3 days | no |
+| **G** | A damaged or locked database: moved aside, daily good copy, said | done, **open** | no |
 | H | Runspace hosts survive an upgrade and a crash | 4 days | no (still off) |
 | I | Warm spare runspace host; Windows memory and start-up measured | 2 days | no (still off) |
 | J | The file inventory as a test in the release (every file signed), and blocked starts explained | 2 days | no |
@@ -323,4 +329,4 @@ About 45 working days in all. A to D and F are the ones a user feels in the firs
    old folder kept for one release.* `BEAGLE_DATA_DIR` keeps working.
 7. **After a reboot, reopen shells by itself, or show the old desktop with a button per terminal?** *Recommended: reopen shells and resume
    chats without sending anything; ask for every command.* **Answered: yes**, 24 December 2026. A command is only shown, with
-   Run it again, a terminal that was one command included.
+   Run again, a terminal that was one command included.

@@ -176,6 +176,32 @@ func TestServeRunStartsTheEntryInItsFolderAndWaitsForItToListen(t *testing.T) {
 	}
 }
 
+// Only a server asks to be run again after the session server stopped. serve.detect lists the project's other scripts
+// too, and those are commands: a deploy must never repeat because it was started from the same list.
+func TestServeRunAsksForARerunOnlyForAServer(t *testing.T) {
+	const detect = `{"path":"/w/app","directory":"/w/app","isDirectory":true,"notes":[],
+	"static":{"id":"static","label":"static","command":"python3","args":["-m","http.server","8123"],"port":8123,"url":"http://127.0.0.1:8123/"},
+	"commands":[{"id":"package.json:dev","label":"dev","command":"pnpm","args":["dev"],"serveLike":true},
+	{"id":"package.json:build","label":"build","command":"pnpm","args":["run","build"],"serveLike":false},
+	{"id":"package.json:deploy","label":"deploy","command":"pnpm","args":["run","deploy"]}]}`
+	for entry, want := range map[string]bool{"dev": true, "static": true, "build": false, "deploy": false} {
+		c := &scriptedCaller{results: map[string]string{
+			"serve.detect": detect, "sm.connect": `{"sessionManagerId":"sm1"}`, "process.spawn": `{"processId":"p9"}`,
+		}}
+		if _, err := serveRun(c, "/w/app", entry, false, 30); err != nil {
+			t.Fatalf("%s: %v", entry, err)
+		}
+		if _, sent := lastSpawn(c)["rerun"]; sent != want {
+			t.Errorf("%s: rerun sent = %v, want %v", entry, sent, want)
+		}
+	}
+	// A command line is no entry: serve never starts one, with or without a re-run.
+	c := &scriptedCaller{results: map[string]string{"serve.detect": detect}}
+	if _, err := serveRun(c, "/w/app", "pnpm dev", false, 30); err == nil || lastSpawn(c) != nil {
+		t.Fatalf("serve started something the daemon did not list: %v", err)
+	}
+}
+
 func TestServeRunNeverStartsOneAlreadyRunning(t *testing.T) {
 	c := &scriptedCaller{results: map[string]string{"serve.detect": serveDetectReply}}
 	r, err := serveRun(c, "/w/app", "preview", true, 30)

@@ -12,6 +12,7 @@ import { tryTransition } from '$lib/types/session-models';
 import { base64ToBytes } from '$lib/utils/base64';
 import { cellPixelFields } from '$lib/terminal/cell-pixels';
 import type { AnswerName } from '$lib/terminal/question-answers';
+import type { TypedNumber } from '$lib/terminal/typing-queue';
 import { autoContinueFields } from '$lib/stores/auto-continue.svelte';
 
 interface ProcessCreatedPayload {
@@ -91,6 +92,8 @@ export interface SendInputOptions {
   typist?: string;
   /** The question of the program that this, a terminal's own reply, answers (terminal/question-answers.ts). */
   answers?: AnswerName;
+  /** The key's number: it may be sent again, and `process:input-ack` answers it (terminal/typing-queue.ts). */
+  typed?: TypedNumber;
 }
 
 /** What was typed into a program and never read, once it has ended. */
@@ -680,6 +683,7 @@ function createProcessStore() {
     if (opts?.turnStart) payload.turnStart = true;
     if (opts?.typist) payload.typist = opts.typist;
     if (opts?.answers) payload.answers = opts.answers;
+    if (opts?.typed) payload.typed = opts.typed;
     send('process:input', payload);
     return correlationId;
   }

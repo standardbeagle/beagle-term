@@ -14,7 +14,7 @@
 
 import { hostLabelOf } from '$lib/utils/host-name';
 import { describeGone, reopenedNote, type GoneWork, type ReopenedNote } from '$lib/utils/gone-work';
-import type { RestartChoice, RestartResult, ResumeCommand } from '$lib/utils/process-resume';
+import type { RestartChoice, RestartResult, ResumeCommand, ReturnsBy } from '$lib/utils/process-resume';
 import { resumeRecords, type ResumeTarget } from '$lib/stores/resume-records';
 import { flushSync } from 'svelte';
 import { on } from '$lib/stores/messages';
@@ -59,6 +59,12 @@ export type InterruptionReason =
 const DAEMON_NOTICE_REASONS: ReadonlySet<InterruptionReason> = new Set(['daemon-stopped']);
 
 export type LostWith = 'terminal-host';
+
+/**
+ * Starts a lost session again. `choice` is the directory the user picked. `byItself` says nobody pressed anything: it
+ * then runs as recorded, with no resume rule applied (`RestartRecord.byItself`).
+ */
+export type RestartLost = (sessionId: string, choice?: RestartChoice, byItself?: boolean) => RestartResult | Promise<RestartResult>;
 
 export interface Interruption {
   /** Stable id so a banner can be dismissed and a pane marker can be matched to it. */
@@ -128,12 +134,17 @@ export interface Interruption {
    * the marker just offers it. Restarting also retires the record, as a dismiss would — but only
    * once it says it started: a refused or failed restart leaves the tombstone up with its reason.
    */
-  restart?: (sessionId: string, choice?: RestartChoice) => RestartResult | Promise<RestartResult>;
+  restart?: RestartLost;
   /**
    * True when this session's restart will have to ask where to run it (no directory recorded and
    * none provable): the marker then says "Restart in…" rather than promising a plain Restart.
    */
   restartNeedsCwd?: (sessionId: string) => boolean;
+  /**
+   * True when {@link restart} runs a command a second time, rather than opening a shell or going on with a
+   * conversation: the marker then says the command was not run again, and its button reads "Run again".
+   */
+  runsAgain?: (sessionId: string) => boolean;
   /**
    * The resume command the lost terminal's own program recorded (OSC 7577), as the daemon that ran
    * it answered restore — undefined when it recorded none. The daemon decides it; the marker only
@@ -151,11 +162,11 @@ export interface Interruption {
    */
   resumeTarget?: (sessionId: string) => ResumeTarget | undefined;
   /**
-   * What the daemon decided about bringing this casualty back by itself (its shutdown ledger, `continuable`):
-   * true restart it, false never (not re-runnable, run once, switched off), undefined when the daemon recorded
-   * nothing (an older daemon, a crash). The reporter reads the daemon's answer; this store only acts on it.
+   * How the daemon said this casualty comes back by itself (its shutdown ledger, read by `returnsBy`): `restart` runs
+   * {@link restart}, `conversation` resumes {@link resumeCommand} and nothing else, null leaves it to the user. The
+   * reporter reads the daemon's answer; this store only acts on it. No answer is no permission.
    */
-  autoRestart?: (sessionId: string) => boolean | undefined;
+  autoRestart?: (sessionId: string) => ReturnsBy | null;
   /** The session ended with the computer: what the daemon knows of it. */
   gone?: (sessionId: string) => GoneWork | undefined;
   at: Date;
@@ -244,14 +255,26 @@ export function describeInterruption(i: Interruption): string {
  */
 const isStillRunning = (detail?: string): boolean => detail?.startsWith('Still running.') === true;
 
-/** The marker written into an affected pane. */
-export function describeLostSession(reason: InterruptionReason, detail?: string, lostWith?: LostWith): string {
+/**
+ * The marker written into an affected pane. `runsAgain`: a command was cut off (`Interruption.runsAgain`), so it says
+ * that it was not run again.
+ */
+export function describeLostSession(reason: InterruptionReason, detail?: string, lostWith?: LostWith, runsAgain = false): string {
   const suffix = detail ? ` (${detail})` : '';
+  if (runsAgain && reason === 'daemon-restarted') {
+    const when = lostWith ? LOST_WITH_TEXT[lostWith] : 'the session server restarted';
+    return `This command was cut off when ${when}. It was not run again.${suffix}`;
+  }
   if (lostWith) return `session lost: ${LOST_WITH_TEXT[lostWith]}${suffix}`;
   if (reason === 'held-elsewhere') return `session held elsewhere: ${REASON_TEXT[reason]}${suffix}`;
   if (reason === 'unverified' && isStillRunning(detail)) return detail!;
   if (reason === 'unverified') return `session unverified: ${REASON_TEXT[reason]}${suffix}`;
   return `session lost: ${REASON_TEXT[reason]}${suffix}`;
+}
+
+/** The line a tombstone block shows for a lost terminal, naming what it ran. */
+export function lostSessionLine(command: string, runsAgain: boolean): string {
+  return runsAgain ? `Cut off, not run again: ${command}` : `${describeLostSession('daemon-restarted')} — ${command || 'session'}`;
 }
 
 /** What a reporter hands {@link interruptions.report}. */
@@ -272,20 +295,22 @@ export interface ReportInput {
   retry?: (byUser?: boolean) => void | Promise<unknown>;
   retire?: (sessionId: string) => void;
   ownerProcessId?: string;
-  restart?: (sessionId: string, choice?: RestartChoice) => RestartResult | Promise<RestartResult>;
+  restart?: RestartLost;
   /**
    * True when this session's restart will have to ask where to run it (no directory recorded and
    * none provable): the marker then says "Restart in…" rather than promising a plain Restart.
    */
   restartNeedsCwd?: (sessionId: string) => boolean;
+  /** Whether its restart runs a command a second time (see `Interruption.runsAgain`). */
+  runsAgain?: (sessionId: string) => boolean;
   /** The lost terminal's OSC 7577 resume command, as its daemon answered (see `Interruption.resumeCommand`). */
   resumeCommand?: (sessionId: string) => ResumeCommand | undefined;
   /** Runs it as a fresh terminal under the same owner (see `Interruption.resume`). */
   resume?: (sessionId: string) => RestartResult | Promise<RestartResult>;
   /** Where its resume goes (see `Interruption.resumeTarget`). */
   resumeTarget?: (sessionId: string) => ResumeTarget | undefined;
-  /** The daemon's verdict on bringing it back by itself (see `Interruption.autoRestart`). */
-  autoRestart?: (sessionId: string) => boolean | undefined;
+  /** How the daemon said it comes back by itself (see `Interruption.autoRestart`). */
+  autoRestart?: (sessionId: string) => ReturnsBy | null;
   /** It ended with the computer (see `Interruption.gone`). */
   gone?: (sessionId: string) => GoneWork | undefined;
   /**
@@ -377,8 +402,8 @@ function createInterruptionStore() {
    * Hosts whose server the user just chose to replace (Replace now, Replace all, or Replace in the
    * replace dialog), with when. A replace ends every session that host's daemon holds, and the
    * user knows it, because they asked for it. So for this window the daemon's stop, its restart
-   * and each pane's casualty are not news: no toast, and every lost session with a Restart is
-   * restarted at once. Only a restart that is refused, or that fails, is said.
+   * and each pane's casualty are not news: no toast. What comes back by itself is the daemon's
+   * decision, as after any other stop; a command that was cut off waits on its marker.
    */
   const expectedReplacements = new Map<string, number>();
   const expectingReplacement = (host: string | undefined): boolean => {
@@ -391,25 +416,31 @@ function createInterruptionStore() {
   };
 
   /** What a successful auto-restart settles, like the marker's own Restart (removes the tombstone). */
-  let settleLost: (sessionId: string, continuedAs?: string, reopened?: ReopenedNote) => void = (sessionId) => store.dismissSession(sessionId);
+  let settleLost: (sessionId: string, cameBackAs?: string, by?: ReturnsBy, reopened?: ReopenedNote) => void = (sessionId) => store.dismissSession(sessionId);
+
+  /** How `sessionId` comes back with nobody asking, or null. A conversation only from its resume record. */
+  function comesBackBy(entry: Interruption, sessionId: string): ReturnsBy | null {
+    const by = entry.autoRestart?.(sessionId);
+    if (by === 'conversation') return entry.resumeTarget && entry.resumeCommand?.(sessionId) ? by : null;
+    return by === 'restart' && entry.restart ? by : null;
+  }
 
   /**
-   * Restarts each lost session of an expected replacement, after the reporter's own flow has drawn
+   * Brings back each lost session the daemon said comes back by itself, after the reporter's own flow has drawn
    * its tombstones (the marker's Restart runs later than the report, and so does this).
    */
   function autoRestart(entry: Interruption, host: string, chosen: ReadonlySet<string>, expected: boolean) {
     const run = entry.restart;
-    if (!run && !entry.resumeTarget) return;
     setTimeout(() => {
       void (async () => {
         const refused: string[] = [];
         const refusedIds: string[] = [];
-        const settle = (sessionId: string, result: RestartResult) => {
-          // The new block says it continued after the server update (the replace flow's Continue).
+        const settle = (sessionId: string, result: RestartResult, by: ReturnsBy) => {
+          // The new block says how it came back: its conversation goes on, or it started again.
           if (result.ok) {
             console.info(`[interruptions] restarted ${sessionId} by itself after the server ${expected ? 'replace' : 'restart'}`);
             const gone = entry.gone?.(sessionId);
-            settleLost(sessionId, result.executionId, gone && reopenedNote(gone, host === entry.sessionManagerId ? undefined : host));
+            settleLost(sessionId, result.executionId, by, gone && reopenedNote(gone, host === entry.sessionManagerId ? undefined : host));
           } else {
             console.info(`[interruptions] ${sessionId} not restarted by itself: ${result.message}`);
             refused.push(result.message);
@@ -418,34 +449,38 @@ function createInterruptionStore() {
         };
         const lost = [...entry.sessionIds].filter((id) => chosen.has(id) && lostSessions.get(id) === 'daemon-restarted');
 
-        // Continue, the replace flow's last phase. A terminal with a resume record (its program's OSC 7577
-        // report, or one the daemon synthesised — claude --resume <id>) is resumed from it through the one
-        // resume path, all of them in one call: each independent, none retried, every outcome back.
+        // An agent's conversation is resumed from its record (its program's OSC 7577 report, or one the daemon
+        // synthesised — claude --resume <id>) through the one resume path, all of them in one call: each
+        // independent, none retried, every outcome back. With no record, nothing runs. A record alone starts
+        // nothing either: any program can leave one.
         const byRecord: string[] = [];
         const items: Parameters<typeof resumeRecords>[0][number][] = [];
         const restartOnly: string[] = [];
         for (const sessionId of lost) {
-          const cmd = entry.gone?.(sessionId) ? undefined : entry.resumeCommand?.(sessionId);
+          const by = comesBackBy(entry, sessionId);
+          if (by === 'restart') { restartOnly.push(sessionId); continue; }
+          if (by !== 'conversation') continue;
+          const cmd = entry.resumeCommand?.(sessionId);
           const target = cmd ? entry.resumeTarget?.(sessionId) : undefined;
-          if (cmd && target) {
-            byRecord.push(sessionId);
-            items.push({ record: { kind: 'argv', ...cmd }, target });
-          } else restartOnly.push(sessionId);
+          if (!cmd || !target) continue;
+          byRecord.push(sessionId);
+          items.push({ record: { kind: 'argv', ...cmd }, target });
         }
         try {
-          resumeRecords(items).forEach((result, i) => settle(byRecord[i], result));
+          resumeRecords(items).forEach((result, i) => settle(byRecord[i], result, 'conversation'));
         } catch (err) {
           refused.push(err instanceof Error ? err.message : String(err));
           refusedIds.push(...byRecord);
         }
 
-        // The rest restart the standard way. Never with a choice of directory: nothing unattended picks one.
+        // A shell, or a command somebody asked to have run again: the standard restart, as recorded (`byItself`).
+        // Never with a choice of directory: nothing unattended picks one.
         // A record whose directory is neither recorded nor provable is refused here and stays for the user's
         // own "Restart in…" on its marker; one with no restart at all keeps its tombstone.
         for (const sessionId of restartOnly) {
           if (!run) continue;
           try {
-            settle(sessionId, await run(sessionId));
+            settle(sessionId, await run(sessionId, undefined, true), 'restart');
           } catch (err) {
             refused.push(err instanceof Error ? err.message : String(err));
             refusedIds.push(sessionId);
@@ -560,6 +595,7 @@ function createInterruptionStore() {
         ownerProcessId: input.ownerProcessId,
         restart: input.restart,
         restartNeedsCwd: input.restartNeedsCwd,
+        runsAgain: input.runsAgain,
         resumeCommand: input.resumeCommand,
         resume: input.resume,
         resumeTarget: input.resumeTarget,
@@ -598,17 +634,13 @@ function createInterruptionStore() {
       append(entry);
       input.onSurface?.();
 
-      // A replace the user asked for: its casualties are expected, so they restart instead of
-      // waiting for a click, and nothing is toasted — except what the daemon says must not run again.
-      // And whatever a stop or replace cut off that the daemon decided comes back by itself (its shutdown
-      // ledger: it was not already stopped), however the replace started — this window, another, an
-      // upgrade, `tman stop-daemon` — restarts the same way.
+      // Whatever a stop, crash or replace cut off that the daemon decided comes back by itself (its shutdown
+      // ledger) does, however the replace started — this window, another, an upgrade, `tman stop-daemon`.
+      // Everything else waits for the user: a command never runs a second time by itself, and no answer from
+      // the daemon is not a yes. After a replace the user asked for, nothing here is news.
       if (entry.reason === 'daemon-restarted') {
         const expected = expectingReplacement(hostOf(input));
-        const chosen = new Set(entry.sessionIds.filter((id) => {
-          const verdict = entry.autoRestart?.(id);
-          return expected ? verdict !== false : verdict === true;
-        }));
+        const chosen = new Set(entry.sessionIds.filter((id) => comesBackBy(entry, id) !== null));
         if (chosen.size > 0) autoRestart(entry, hostOf(input), chosen, expected);
         if (expected || chosen.size === entry.sessionIds.length) return;
       }
@@ -712,7 +744,7 @@ function createInterruptionStore() {
       // Each pane that held a session marks it, with Restart, and the Inbox lists them: no toast (see report()).
       notificationStore.record(
         'Session daemon restarted',
-        `The session daemon on ${host} restarted, so the sessions it was running are gone. Each pane that held one says so, with Restart.`,
+        `The session daemon on ${host} restarted, so the sessions it was running are gone. Each pane that held one says so. A command that was cut off is not run again by itself.`,
         { severity: 'warning', scope: 'host', dedupeKey: `daemon-restarted:${input.connectionKey}` }
       );
     },
@@ -736,7 +768,7 @@ function createInterruptionStore() {
      * actions (they own the tombstone block, which this store cannot reach). Defaults to dismissing
      * the marker alone.
      */
-    setLostSessionSettler(fn: (sessionId: string, continuedAs?: string, reopened?: ReopenedNote) => void) {
+    setLostSessionSettler(fn: (sessionId: string, cameBackAs?: string, by?: ReturnsBy, reopened?: ReopenedNote) => void) {
       settleLost = fn;
     },
 

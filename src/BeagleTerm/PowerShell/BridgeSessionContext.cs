@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Sessions;
@@ -133,10 +134,11 @@ public sealed class BridgeSessionContext : ISessionContext
         if (e.Params is not { } p) return;
         if (!p.TryGetProperty("cwd", out var cwdEl) || cwdEl.ValueKind != JsonValueKind.String) return;
 
-        // Scope to this session: one bridge carries every session on that host.
-        if (p.TryGetProperty("sessionId", out var sidEl)
-            && sidEl.GetString() is { } sid
-            && sid != WireSessionId)
+        // Scope to this session: one bridge carries every session on that host. One that names no session is about
+        // something else: process.activity says where a TERMINAL is, and moved every session of its host there.
+        if (!p.TryGetProperty("sessionId", out var sidEl)
+            || sidEl.ValueKind != JsonValueKind.String
+            || sidEl.GetString() != WireSessionId)
         {
             return;
         }
@@ -223,6 +225,8 @@ public sealed class BridgeSessionContext : ISessionContext
         string.IsNullOrEmpty(SessionManagerId) ? _sessionId : SessionManagerId;
 
     public string? Host => FallbackHostname();
+
+    public string? OtherComputer => _config.ConnectionKey == TransportConfig.LocalConnectionKey ? null : _config.HostLabel;
 
     public async Task<int> ExecuteAsync(
         string command,
@@ -463,6 +467,7 @@ public sealed class BridgeSessionContext : ISessionContext
         {
             // An older daemon has no such method: nothing expanded, the caller keeps the typed words.
             if (response.Error?.Code == JsonRpcProtocol.MethodNotFound) return null;
+            if (BridgeRefusals.IsSessionManagerGone(response.Error)) throw new SessionEndedException();
             throw new InvalidOperationException(
                 $"ps.resolveLaunch failed: {response.Error?.Message ?? "unknown error"}");
         }
@@ -499,6 +504,7 @@ public sealed class BridgeSessionContext : ISessionContext
         var resolveSessionId = string.IsNullOrEmpty(sessionManagerId) ? WireSessionId : sessionManagerId;
         var response = await bridge.SendRequestAsync("ps.resolveCommand", new { sessionId = resolveSessionId, command }, ct);
 
+        if (BridgeRefusals.IsSessionManagerGone(response.Error)) throw new SessionEndedException();
         if (response.IsError)
             throw new InvalidOperationException(
                 $"ps.resolveCommand failed: {response.Error?.Message ?? "unknown error"}");
