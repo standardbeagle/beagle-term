@@ -54,7 +54,8 @@
     if (!read) return;
     if (await (editing === 'title' ? projectGoalsStore.rename(read, title) : projectGoalsStore.setDay(read, dueOn))) { await stop(); return; }
     const told = projectGoalsStore.toldAt(read.goal.id);
-    if (told) read = { ...read, goal: told };
+    // Now from the host that has it, which may be another one.
+    if (told) read = { ...(goal ?? read), goal: told };
   }
   async function remove() {
     if (goal && (await projectGoalsStore.remove(goal))) onClose();

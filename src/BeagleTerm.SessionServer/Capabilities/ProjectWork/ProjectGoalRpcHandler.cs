@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer.Projects;
@@ -19,6 +20,8 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
     internal const long GoneAfterMs = 30L * 24 * 60 * 60 * 1000;
 
     private readonly HostWork _host;
+    /// <summary>The user's changes that have begun and may still wait for git or GitHub, whatever connection they came on.</summary>
+    private readonly ConcurrentDictionary<Task, byte> _underWay = new();
     private GoalStore Store => _host.Goals;
 
     public override string CapabilityId => CapabilityIds.ProjectGoals;
@@ -38,7 +41,13 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
         Change(ProjectGoalCapabilityMethods.Restore, (_, r, _) => Answer(Store.Restore(Id(r), Revision(r))));
         Change(ProjectGoalCapabilityMethods.Link, (c, r, ct) => LinkAsync(c, r, Id(r), ct));
         Change(ProjectGoalCapabilityMethods.Unlink, (c, r, ct) => LinkAsync(c, r, null, ct));
-        Change(ProjectGoalCapabilityMethods.Merge, (_, r, _) => Answer(Merge(r)));
+        Change(ProjectGoalCapabilityMethods.Merge, async (_, r, ct) =>
+        {
+            // An empty one asks that what was asked before is done (GoalCarrier). The connection keeps its own order, but a change may have
+            // come on one that is gone since, and it is still made.
+            if (Sent(r, "goals").Count + Sent(r, "links").Count == 0) await Task.WhenAll(_underWay.Keys).WaitAsync(ct).ConfigureAwait(false);
+            return Merge(r);
+        });
         Change(ProjectGoalCapabilityMethods.Take, (_, r, ct) => TakeAsync(Id(r, "suggestion"), Seen(r), ct));
         Change(ProjectGoalCapabilityMethods.Refuse, (_, r, _) =>
         {
@@ -62,12 +71,21 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
     /// a connection that ever showed a terminal's token. That window is the local one to the daemon of every host it is connected to, so
     /// it carries the change to them.
     /// </summary>
-    private void Change(string method, Func<ServerClient, JsonRpcRequest, CancellationToken, Task<object?>> change) => Serve(method, (client, request, ct) =>
+    private void Change(string method, Func<ServerClient, JsonRpcRequest, CancellationToken, Task<object?>> change) => Serve(method, async (client, request, ct) =>
     {
         client.TryDeclareWindow(request);
         if (!CallerIdentity.Of(client, request).IsLocalWindow)
             throw new GoalStore.Refusal(GoalRefusals.WindowOnly, "Only the user changes goals, in the BeagleTerm window on their computer; an agent can suggest one (bctl project suggest-goal)");
-        return change(client, request, ct);
+        // A merge waits for the others, so none waits for a merge.
+        if (method == ProjectGoalCapabilityMethods.Merge) return await change(client, request, ct).ConfigureAwait(false);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _underWay.TryAdd(done.Task, 0);
+        try { return await change(client, request, ct).ConfigureAwait(false); }
+        finally
+        {
+            _underWay.TryRemove(done.Task, out _);
+            done.SetResult();
+        }
     });
 
     /// <param name="answer">Null: it has answered itself.</param>

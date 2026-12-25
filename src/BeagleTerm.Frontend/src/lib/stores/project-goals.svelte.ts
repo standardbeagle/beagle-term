@@ -209,6 +209,9 @@ function createProjectGoalsStore() {
   async function edit(g: PlanGoal, args: { title?: string; dueOn?: string | null; state?: 'open' | 'done' }, words: string): Promise<boolean> {
     const at = g.goal.id;
     return (await change(at, async () => {
+      // Read from another host while the form was open. The host asked here may not have it yet, and would take this for the newer one.
+      const newest = byId.get(at);
+      if (newest && isNewer(newest.goal, g.goal)) return failGoal(at, newest.hostKey, { ok: false, text: '', refusal: { reason: 'changed', goal: newest.goal, link: null } });
       // The day is always said: a change that leaves it out would be one that takes it away.
       const { dueOn = g.goal.dueOn ?? null, ...rest } = args;
       const a = await ask('goal:edit', g.hostKey, { id: at, revision: g.goal.revision, dueOn, ...rest });

@@ -24,6 +24,8 @@ public sealed class ProjectGoalsTests : IDisposable
     private readonly ProjectGoalRpcHandler _handler;
     private TimeZoneInfo _zone = TimeZoneInfo.Utc;
     private bool _unplaced;
+    /// <summary>What git takes to answer.</summary>
+    private Func<Task> _git = () => Task.CompletedTask;
     private const string Key = "origin:github.com/acme/web";
 
     public ProjectGoalsTests()
@@ -35,12 +37,16 @@ public sealed class ProjectGoalsTests : IDisposable
     private HostWork Host(GitHubReposTests.Gh gh, GoalStore goals) => new(gh, _time, new WorktrackTasksTests.Worktrack { Installed = false })
     {
         Projects = () => [_web],
-        Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>([
+        Everywhere = async _ =>
+        {
+            await _git();
+            return [
             (new LiveTerminal(_terminal, "helper", "claude", "working", default, null, "/w/web"), new ProjectRef(_web.Key, "web", "git"),
                 new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "topic")),
             .. _unplaced ? [(new LiveTerminal("elsewhere", "elsewhere", "claude", "working", default, null, "/w/slow"), (ProjectRef?)null, new RepoIdentity(RepoIdentityStates.Error))]
                 : Array.Empty<(LiveTerminal, ProjectRef?, RepoIdentity)>(),
-        ]),
+            ];
+        },
         Goals = goals,
         Zone = () => _zone,
     };
@@ -109,6 +115,30 @@ public sealed class ProjectGoalsTests : IDisposable
         public async Task<string?> Reason(string method, object args) => (await Refused(method, args)).GetProperty("reason").GetString();
 
         public ValueTask DisposeAsync() => _client.DisposeAsync();
+    }
+
+    /// <summary>The window lost its connection while git was asked, and asks on the next one whether all is done.</summary>
+    [Fact]
+    public async Task AnEmptyMerge_WaitsForAChangeOfAnotherConnection()
+    {
+        await using var before = Window();
+        await using var after = Window();
+        var goal = (await before.Call<GoalChange>("goal.create", new { title = "Autumn harvest" })).Goals[0];
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _git = () => { asked.TrySetResult(); return answer.Task; };
+        var link = before.Call<GoalChange>("goal.link", new { id = goal.Id, project = "web", piece = "branch:topic", seen = (string?)null });
+        await asked.Task.WaitAsync(TestTimeouts.Hang);
+        var settled = after.Call<GoalMergeResponse>("goal.merge", new { goals = Array.Empty<Goal>(), links = Array.Empty<GoalLink>() });
+        // One that brings something waits for nobody.
+        await using var third = Window();
+        await third.Call<GoalMergeResponse>("goal.merge", new { goals = new[] { goal }, links = Array.Empty<GoalLink>() });
+        Assert.False(settled.IsCompleted);
+
+        answer.SetResult();
+        await settled;
+        Assert.Single(_host.Goals.Read().Links);
+        await link;
     }
 
     private Connection Window() => new(_handler, new() { ["window"] = true });

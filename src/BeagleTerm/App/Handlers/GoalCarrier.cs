@@ -186,7 +186,8 @@ internal sealed class GoalCarrier : IDisposable
     {
         lock (_gate)
         {
-            if (!_lanes.TryGetValue(hostKey, out var lane) || lane.Bridge is null) return;
+            if (!_lanes.TryGetValue(hostKey, out var lane)) return;
+            // Also while it is away: the change may be written there still, after it is back.
             Doubt(lane);
             Start(lane);
         }
@@ -416,7 +417,7 @@ internal sealed class GoalCarrier : IDisposable
 
     /// <summary>
     /// A change that gave no answer in time may still wait there for git or GitHub and be written later, and a reading does not wait for it.
-    /// A merge does: a host makes the changes of one connection in the order they came. So an empty one is asked before the host is read.
+    /// An empty merge does, on whatever connection the change came. So one is asked before the host is read.
     /// </summary>
     private async Task SettleAsync(Lane lane, ISessionBridge bridge, int doubts, CancellationToken gone)
     {

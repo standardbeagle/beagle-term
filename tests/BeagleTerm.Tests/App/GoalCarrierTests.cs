@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.SessionServer.Capabilities.ProjectWork;
@@ -295,6 +296,20 @@ public sealed class GoalCarrierTests : IDisposable
         _here.Goals.Create("Written late", null);
         written.SetResult();
         await Until(() => Titles(_cellar).Length == 1, "the goal on the other host");
+    }
+
+    [Fact]
+    public async Task ADoubtAboutAHostThatIsAway_IsSettledWhenItIsBack()
+    {
+        Connect(_here);
+        var before = Connect(_cellar);
+        await Until(() => before.Count("goal.records") > 0, "the comparison");
+        before.Drop();
+        _carrier.Unsure(_cellar.Key);
+        var asked = new ConcurrentQueue<string>();
+        var after = Connect(_cellar, b => b.OnAsked = method => { asked.Enqueue(method); return Task.CompletedTask; });
+        await Until(() => after.Count("goal.records") > 0, "the comparison after it is back");
+        Assert.Equal("goal.merge", asked.First());
     }
 
     [Fact]

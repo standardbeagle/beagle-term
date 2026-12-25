@@ -262,12 +262,8 @@ describe('a goal', () => {
     press(at('goal-set-day'));
     await settle();
     type(at('goal-day'), '2026-04-10');
-    // Another window gives it another day, and this page reads it while the form is open.
+    // Another window gives it another day, which this page has not read yet.
     const now = { ...projectGoalsStore.goal('g-1')!.goal, revision: 7, dueOn: '2026-04-02' };
-    s.goals = s.goals!.map((h) => (h.result ? { ...h, result: { ...h.result, goals: h.result.goals.map((g) => (g.goal.id === 'g-1' ? { ...g, goal: now } : g)) } } : h));
-    await projectGoalsStore.refresh();
-    await settle();
-    expect(words(at('goal-day-text'))).toContain('2 Apr');
     const answer = world.answer!;
     world.answer = async (t, p) => {
       if (t === 'goal:edit' && p.revision !== 7) throw refusal('changed', 'The goal was changed meanwhile', { goal: now });
@@ -281,6 +277,28 @@ describe('a goal', () => {
     await submit();
     expect(changes().map((c) => [c.payload.revision, c.payload.dueOn])).toEqual([[3, '2026-04-10'], [7, '2026-04-10']]);
     expect(one(id('goal-form'))).toBeNull();
+  });
+
+  it('that is newer on another host while its form is open is not written over on the one that lacks the change', async () => {
+    const s = withGoals();
+    await show(s);
+    await openGoal('Sign-in without passwords');
+    press(at('goal-set-day'));
+    await settle();
+    type(at('goal-day'), '2026-04-10');
+    const now = { ...projectGoalsStore.goal('g-1')!.goal, revision: 7, dueOn: '2026-04-02' };
+    const [mine] = s.goals!;
+    const copy = mine.result!.goals.find((g) => g.goal.id === 'g-1')!;
+    s.goals = [mine, { ...mine, hostKey: SECOND, label: 'cellar', result: { ...mine.result!, goals: [{ ...copy, goal: now, pieces: [], piecesTotal: 0 }] } }];
+    await projectGoalsStore.refresh();
+    await settle();
+    expect(words(at('goal-day-text'))).toContain('2 Apr');
+    await submit();
+    // The first host would have taken it: it has the old one.
+    expect(changes()).toEqual([]);
+    expect(words(at('goal-fault'))).toContain('It was changed meanwhile, so nothing was done.');
+    await submit();
+    expect(changes().map((c) => [c.payload.hostKey, c.payload.revision, c.payload.dueOn])).toEqual([[SECOND, 7, '2026-04-10']]);
   });
 
   it('says which computer gets a change later', async () => {
