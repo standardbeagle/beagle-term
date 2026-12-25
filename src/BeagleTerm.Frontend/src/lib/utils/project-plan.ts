@@ -149,14 +149,18 @@ function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOver
   const ids = new Set(twice.map((p) => p.id));
   const total = distinctTotal(parts.map((x) => x.p), pieces.length);
   const onlyLeast: string[] = total.least ? ['piecesTotal'] : [];
-  // `elsewhere`: how many of another host's pieces may be the same ones and count as something else there.
+  /** How many of another host's pieces may be among those this one has and did not list: all it does not list itself. */
+  const mayBeSame = (own: Set<string>, other: ProjectOverview) => other.piecesTotal - other.pieces.filter((p) => own.has(p.id)).length;
+  // `elsewhere`: how many of a host's pieces would keep the same piece of another host from counting here.
   const once = (name: string, n: (c: OverviewCounts) => number, is: (p: WorkPiece) => boolean, elsewhere: (p: ProjectOverview) => number) => {
-    if (total.least && parts.some((x) => x.p.pieces.length < x.p.piecesTotal && n(x.p.counts) > x.p.pieces.filter(is).length)) {
-      onlyLeast.push(name);
-      const others = parts.reduce((s, x) => s + elsewhere(x.p), 0);
-      return Math.max(pieces.filter(is).length, ...parts.map((x) => n(x.p.counts) - others + elsewhere(x.p)));
-    }
-    return sum(n) - all.filter((p) => ids.has(p.id) && is(p)).length + twice.filter(is).length;
+    const notListed = (p: ProjectOverview) => (p.pieces.length < p.piecesTotal ? Math.max(0, n(p.counts) - p.pieces.filter(is).length) : 0);
+    if (!total.least || parts.every((x) => notListed(x.p) === 0)) return sum(n) - all.filter((p) => ids.has(p.id) && is(p)).length + twice.filter(is).length;
+    onlyLeast.push(name);
+    return Math.max(pieces.filter(is).length, ...parts.map((x) => {
+      const own = new Set(x.p.pieces.map((p) => p.id));
+      const same = parts.reduce((s, o) => (o === x ? s : s + Math.min(elsewhere(o.p), mayBeSame(own, o.p))), 0);
+      return pieces.filter((p) => own.has(p.id) && is(p)).length + Math.max(0, notListed(x.p) - same);
+    }));
   };
   const sum = (n: (c: OverviewCounts) => number) => parts.reduce((s, x) => s + n(x.p.counts), 0);
   const github = bestRead(parts, (x) => x.p.github).p;
