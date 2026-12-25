@@ -273,7 +273,7 @@ internal static partial class ProcessTokens
     /// <summary>Test seam: positions the scan has looked at on this thread (samples and window lookups).</summary>
     [ThreadStatic] internal static long ScanProbesForTest;
 
-    private static bool IsTokenChar<T>(T c) where T : unmanaged, IBinaryInteger<T>
+    internal static bool IsTokenChar<T>(T c) where T : unmanaged, IBinaryInteger<T>
     {
         var v = uint.CreateTruncating(c);
         return v < 128 && s_tokenChar[v];
