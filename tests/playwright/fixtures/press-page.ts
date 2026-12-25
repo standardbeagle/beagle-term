@@ -65,6 +65,15 @@ export async function firstPressLands(page: Page, poster: ReturnType<typeof pres
     return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
   };
   const inThePage = () => page.evaluate(() => document.activeElement?.tagName === 'IFRAME');
+  /**
+   * After a press in the page: the user is in it, and stays. The window hears of the press from the page and then lets the keys through; a key
+   * in that instant is dropped (docs/features/surfaces.md), and a test types faster than any hand.
+   */
+  const letIn = async () => {
+    await expect.poll(inThePage, 'the press did not lead into the page').toBe(true);
+    await page.waitForTimeout(EVERY_MS * 2);
+    expect(await inThePage(), 'the user was sent out of the page').toBe(true);
+  };
   /** Typed into the terminal while the page tries: it is shut by that, and has heard nothing. */
   const type = async (text: string) => {
     const [heard, already] = [await inPage.locator('#heard').textContent(), poster.inTerminal().length];
@@ -82,6 +91,7 @@ export async function firstPressLands(page: Page, poster: ReturnType<typeof pres
 
   // The browser lets a page take the focus only once the user has pressed in it.
   await inPage.locator('#field').click();
+  await letIn();
   await page.keyboard.type('mine');
   await expect(inPage.locator('#field')).toHaveValue('mine');
 
@@ -171,7 +181,7 @@ export async function firstPressLands(page: Page, poster: ReturnType<typeof pres
   await expect(card.getByTestId('frame-link'), 'the first tap on a link did nothing').toContainText('ftp://example.com/x');
   await backToTerminal();
   await tap('#field');
-  await expect.poll(inThePage).toBe(true);
+  await letIn();
   await page.keyboard.type('finger');
   await expect(inPage.locator('#field'), 'the first tap in a field did not lead into it').toHaveValue(/finger/);
   await shot('finger');
